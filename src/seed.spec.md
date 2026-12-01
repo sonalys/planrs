@@ -60,7 +60,7 @@ only which documents the seed creates and the access relations it installs.
 - **FR-SEED-004** The gallery shall contain a view of the read-only checklist
   page's checklist block, of its table block, and of one of its text blocks,
   each expressed as a `view` block with `$ref` (the page) and `block` (the
-  viewed block's id) (DR-0034).
+  viewed block's id) (DR-0036).
 - **FR-SEED-005** The gallery shall contain one local checklist, one local table,
   and user properties including a `Tags` list, so views, tags, tables, and
   checklists appear on one page.
@@ -80,7 +80,7 @@ only which documents the seed creates and the access relations it installs.
 - **FR-SEED-009** Every seeded checklist block shall name a list document of
   its own (`checklist.$ref`) whose `parent` is the block's page and whose
   entries are parts of that list, and no seeded page shall keep checklist
-  entries in a page-level `checklist` section (`FR-CHECK-054`, DR-0034).
+  entries in a page-level `checklist` section (`FR-CHECK-054`, DR-0036).
 - **FR-SEED-010** The project hub shall hold a view of the launch checklist's
   checklist block, and the feature tour a view of the gallery's canvas block,
   so a new workspace shows views of a checklist, a table, a text block, and a

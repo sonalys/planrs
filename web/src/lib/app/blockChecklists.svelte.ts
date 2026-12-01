@@ -38,7 +38,7 @@ class BlockChecklistsState {
 export const blockChecklistsState = new BlockChecklistsState()
 
 /**
- * DR-0034: the list a block shows. A checklist block names its own list in
+ * DR-0036: the list a block shows. A checklist block names its own list in
  * `checklist.$ref`; a view names a block of another page, and shows that
  * block's list while the block is a checklist.
  */

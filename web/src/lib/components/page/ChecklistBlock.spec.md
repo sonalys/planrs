@@ -422,7 +422,7 @@ remain references.
   after a reload.
 - `FR-CHECK-041` — verified in the running app: the pasted block has the
   `Checklist` label, no view bar, and no source control, before and after a
-  reload. Since DR-0034 a pasted checklist is stored as a `checklist` block
+  reload. Since DR-0036 a pasted checklist is stored as a `checklist` block
   naming its list (`pasteChecklistSection` in `checklistPaste.ts`), so it is
   told from a view by its block type alone (`isReadOnlyView` in
   `pageSections.svelte.ts`).
@@ -474,4 +474,4 @@ remain references.
   `deepClone.test.ts` duplicates a page and asserts its checklist block names
   the cloned list; `PageSections.view.browser.test.ts` keeps a checklist
   block with a list of its own editable. Verified in the running app: two
-  `/checklist` blocks on one page keep their own entries (DR-0034).
+  `/checklist` blocks on one page keep their own entries (DR-0036).

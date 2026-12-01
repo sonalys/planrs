@@ -64,7 +64,7 @@ const CHECKLIST_LIST_TITLE: &str = "📋 Checklist";
 
 /// One seeded page block. A checklist block is written once its page exists:
 /// its list document is a part of the page and its entries are parts of the
-/// list (DR-0023, DR-0034), so the page id must be known first.
+/// list (DR-0023, DR-0036), so the page id must be known first.
 enum SeedBlock {
     /// A block stored as it is.
     Stored(Value),
@@ -1122,7 +1122,7 @@ fn checklist_section(entries: &'static [(&'static str, bool)]) -> SeedBlock {
     }
 }
 
-/// A view of the block `block` of the page `source`, read-only (DR-0034).
+/// A view of the block `block` of the page `source`, read-only (DR-0036).
 fn view_block(source: DocumentId, block: &str) -> SeedBlock {
     SeedBlock::Stored(json!({
         "id": new_id(),
@@ -1381,7 +1381,7 @@ mod tests {
                 if kind != "checklist" {
                     continue;
                 }
-                // DR-0034: every checklist block names a list of its own,
+                // DR-0036: every checklist block names a list of its own,
                 // a part of the page whose entries are parts of the list.
                 let list_id = section["checklist"]["$ref"]
                     .as_str()
@@ -1478,7 +1478,7 @@ mod tests {
         );
         assert_eq!(welcome["Owner"]["value"]["$user"], json!(actor.to_string()));
 
-        // DR-0034: a view names one block of another page, never a view.
+        // DR-0036: a view names one block of another page, never a view.
         let block_of = |page: DocumentId, block: &str| {
             snapshots[&page]
                 .blocks

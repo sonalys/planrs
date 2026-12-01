@@ -70,7 +70,7 @@ class ChecklistItemsState {
         (section) =>
           // FR-CHECK-054: a checklist block that names its own list.
           (section.type === 'checklist' && section.checklist !== undefined) ||
-          // DR-0034: a view whose block is a checklist of another page.
+          // DR-0036: a view whose block is a checklist of another page.
           (section.type === 'view' &&
             !section.draft &&
             section.view !== undefined &&

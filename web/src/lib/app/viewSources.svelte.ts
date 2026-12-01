@@ -18,7 +18,7 @@ import { sameValue } from '@/lib/utils/equality'
 import { canReadReference } from './access.svelte'
 
 /**
- * Live, read-only copies of the pages that views show (DR-0034).
+ * Live, read-only copies of the pages that views show (DR-0036).
  *
  * A view names one block of another page (FR-SECTION-077). Every holder of a
  * page shares one stream of that page's document and one local replica of

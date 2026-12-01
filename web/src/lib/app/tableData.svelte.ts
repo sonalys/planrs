@@ -18,7 +18,7 @@ class TableDataState {
   tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   tableDocRedacted = $state<Record<DocumentId, boolean>>({})
   /**
-   * DR-0034: the tables the open page's views show, by view block id, with
+   * DR-0036: the tables the open page's views show, by view block id, with
    * where their pages are in being read.
    */
   viewTables = $derived.by(() => {

@@ -58,7 +58,7 @@ export function pageSectionFocusKey(key: PageSectionKey): string | null {
 }
 
 /**
- * What a view shows (DR-0034): its block while its page is read, or why
+ * What a view shows (DR-0036): its block while its page is read, or why
  * there is nothing to show (FR-SECTION-081).
  */
 export type ViewTarget =
