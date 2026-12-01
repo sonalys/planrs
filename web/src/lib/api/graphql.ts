@@ -1,6 +1,11 @@
 import { ApiError } from './client'
 import { userId } from '@/lib/models/ids'
-import type { UserDirectoryEntry, UserSummary, WhoAmI } from '@/lib/models/types'
+import type {
+  MemberProfile,
+  UserDirectoryEntry,
+  UserSummary,
+  WhoAmI,
+} from '@/lib/models/types'
 
 /** Thin client for the single server GraphQL endpoint. The WS remains the
  * real-time transport; everything transactional goes through here. */
@@ -37,26 +42,45 @@ export async function graphqlRequest<T>(
   return body?.data as T
 }
 
+/** A member's name and picture as GraphQL returns them (FR-OIDC-052). */
+interface GraphqlProfile {
+  firstName?: string | null
+  lastName?: string | null
+  avatarUrl?: string | null
+}
+
+const PROFILE_FIELDS = 'firstName lastName avatarUrl'
+
+function memberProfile(user: GraphqlProfile): MemberProfile {
+  return {
+    first_name: user.firstName ?? null,
+    last_name: user.lastName ?? null,
+    avatar_url: user.avatarUrl ?? null,
+  }
+}
+
 export async function graphqlMe(): Promise<WhoAmI | null> {
   const data = await graphqlRequest<{
-    me: { id: string; username: string; role: string } | null
-  }>(`query Me { me { id username role } }`)
+    me: ({ id: string; username: string; role: string } & GraphqlProfile) | null
+  }>(`query Me { me { id username role ${PROFILE_FIELDS} } }`)
   return data.me
     ? {
         user_id: userId(data.me.id),
         username: data.me.username,
         role: data.me.role,
+        ...memberProfile(data.me),
       }
     : null
 }
 
 export async function graphqlUsers(): Promise<UserDirectoryEntry[]> {
   const data = await graphqlRequest<{
-    users: Array<{ id: string; username: string }>
-  }>(`query Users { users { id username } }`)
+    users: Array<{ id: string; username: string } & GraphqlProfile>
+  }>(`query Users { users { id username ${PROFILE_FIELDS} } }`)
   return data.users.map((user) => ({
     id: userId(user.id),
     username: user.username,
+    ...memberProfile(user),
   }))
 }
 
@@ -67,11 +91,12 @@ export async function graphqlUsers(): Promise<UserDirectoryEntry[]> {
  */
 export async function graphqlShareUsers(): Promise<UserSummary[]> {
   const data = await graphqlRequest<{
-    users: Array<{ id: string; username: string; role: string }>
-  }>(`query ShareUsers { users { id username role } }`)
+    users: Array<{ id: string; username: string; role: string } & GraphqlProfile>
+  }>(`query ShareUsers { users { id username role ${PROFILE_FIELDS} } }`)
   return data.users.map((user) => ({
     id: userId(user.id),
     username: user.username,
     role: user.role,
+    ...memberProfile(user),
   }))
 }

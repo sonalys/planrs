@@ -9,7 +9,14 @@
     setupPasswordError: string
     setupPasswordConfirmError: string
     setupBusy: boolean
+    /** The single sign-on provider's name, or `null` without single sign-on. */
+    ssoName: string | null
+    /** Whether the server accepts password setup (FR-OIDC-063). */
+    passwordSignIn: boolean
+    /** Why the last single sign-on failed (FR-OIDC-042). */
+    ssoError: string
     onsubmit: () => void
+    onsso: () => void
   }
 
   let {
@@ -20,10 +27,29 @@
     setupPasswordError = $bindable(),
     setupPasswordConfirmError = $bindable(),
     setupBusy,
+    ssoName,
+    passwordSignIn,
+    ssoError,
     onsubmit,
+    onsso,
   }: Props = $props()
 </script>
 
+{#if !passwordSignIn && ssoName}
+  <!-- FR-OIDC-062, FR-OIDC-063: the first single sign-on becomes the administrator. -->
+  <section class="login-card">
+    <div class="splash-mark">p</div>
+    <h1>Set up your workspace</h1>
+    <p class="muted">
+      This workspace is brand new. The first person to sign in with {ssoName}
+      becomes the administrator and can let everyone else in.
+    </p>
+    {#if ssoError}
+      <p class="error" role="alert">{ssoError}</p>
+    {/if}
+    <button type="button" onclick={onsso}>Set up with {ssoName}</button>
+  </section>
+{:else}
 <section class="login-card">
   <div class="splash-mark">p</div>
   <h1>Create your admin account</h1>
@@ -115,3 +141,4 @@
     </button>
   </form>
 </section>
+{/if}

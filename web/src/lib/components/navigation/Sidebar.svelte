@@ -1,8 +1,10 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import InlineForm from '@/lib/forms/InlineForm.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
   import type { ContextTarget } from '@/lib/navigation/contextTarget'
+  import { avatarColor } from '@/lib/utils/avatar'
   import { formatTime } from '@/lib/utils/format'
   import type { ResolvedFolder, SidebarRow } from '@/lib/models/folders'
   import type { DocumentId, UserId } from '@/lib/models/ids'
@@ -650,8 +652,18 @@
           disabled={!session}
           onclick={() => openUserProfile(session?.user_id)}
         >
-          <span class="avatar" aria-hidden="true">
-            {displayUsername().slice(0, 1).toUpperCase()}
+          <!-- FR-PROFILE-060, FR-PROFILE-061: the shown name, and the
+               picture or its initial on the member's colour. -->
+          <span
+            class="avatar"
+            aria-hidden="true"
+            style:background={session ? avatarColor(session.user_id) : null}
+            style:color={session ? '#fff' : null}
+          >
+            <MemberAvatar
+              name={displayUsername()}
+              avatarUrl={session?.avatar_url}
+            />
           </span>
           <span class="sidebar-user-name">
             {displayUsername()}

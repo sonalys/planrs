@@ -15,7 +15,9 @@ import type {
   ActivityPerson,
   DocumentActivity,
   DocumentSummary,
+  UserDirectoryEntry,
 } from '@/lib/models/types'
+import { memberDisplayName } from '@/lib/models/users'
 import { formatTime } from '@/lib/utils/format'
 import {
   accessState,
@@ -124,11 +126,25 @@ export function pageTitle(id: DocumentId): string {
     : '📄 Untitled'
 }
 
+/** The directory entry for a member, with their name and picture. */
+export function directoryUser(id: UserId): UserDirectoryEntry | null {
+  return membersState.userDirectory.find((user) => user.id === id) ?? null
+}
+
+/** A member's username, or their id when the directory does not have them. */
+export function userUsername(id: UserId): string {
+  if (id === '') return ''
+  return directoryUser(id)?.username ?? id
+}
+
+/**
+ * The name the app shows for a member (FR-PROFILE-060), or their id when the
+ * directory does not have them.
+ */
 export function userLabel(id: UserId): string {
   if (id === '') return ''
-  return (
-    membersState.userDirectory.find((user) => user.id === id)?.username ?? id
-  )
+  const user = directoryUser(id)
+  return (user && memberDisplayName(user)) || id
 }
 
 export function touchSelectedDocument(): void {

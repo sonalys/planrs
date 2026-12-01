@@ -63,8 +63,14 @@ pausing should not erase it while the same person is still on the page.
 - **FR-PRESENCE-001** The system shall relay awareness to every subscriber of a
   document, including read-only subscribers, and shall exclude the local client
   from its own presence list.
-- **FR-PRESENCE-002** Presence entries shall be deduplicated by username and
-  limited to the eight most relevant users, sorted by name.
+- **FR-PRESENCE-002** Presence entries shall be deduplicated by member (by
+  user id, or by name for a client without one, such as a guest) and limited
+  to the eight most relevant users, sorted by name.
+- **FR-PRESENCE-018** Each client shall publish its member's id and shown
+  name (`FR-PROFILE-060`) in its presence, and presence avatars shall show the
+  picture the member directory has for that id, never an address a peer
+  publishes, falling back to the name's first letter on the member's colour
+  when there is none or it fails to load (`FR-PROFILE-061`).
 
 ### Text awareness
 
@@ -160,7 +166,12 @@ pausing should not erase it while the same person is still on the page.
   disappears from the other tab once its awareness times out.
 
 - `FR-PRESENCE-001`–`FR-PRESENCE-002` — `awareness.test.ts` covers local-client
-  exclusion, name deduplication, ordering, and the eight-user limit.
+  exclusion, deduplication by user id and by name for guests, ordering, and the
+  eight-user limit.
+- `FR-PRESENCE-018` — `awareness.test.ts` takes the picture from the
+  directory by id, ignores one a peer publishes, and drops a non-web one; `PresenceAvatars.test.ts` renders it
+  and falls back to the letter; `RemoteTextSelection.test.ts` labels a remote
+  selection with the shown name published in presence.
 - `FR-PRESENCE-003`, `FR-PRESENCE-007` — `awareness.test.ts` covers report
   normalization, context-aware relocation, offset-only ranges, stale-range
   rejection, and per-block grouping; `textSelectionState.browser.test.ts`

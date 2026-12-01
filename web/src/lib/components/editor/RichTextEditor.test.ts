@@ -517,6 +517,73 @@ describe('RichTextEditor', () => {
     })
   })
 
+  // FR-PROFILE-060, FR-PROFILE-061, FR-PROFILE-062
+  it('lists members in the mention picker by shown name, username, and picture', async () => {
+    const adaId = userId('0190a000-0000-7000-8000-000000000093')
+    const graceId = userId('0190a000-0000-7000-8000-000000000094')
+    const onchange = vi.fn()
+    const { editor } = await setup({
+      value: '',
+      onchange,
+      users: [
+        {
+          id: adaId,
+          username: 'ada_l',
+          first_name: 'Ada',
+          last_name: 'Lovelace',
+          avatar_url: 'https://id.example/ada.png',
+        },
+        { id: graceId, username: 'grace', avatar_url: 'javascript:alert(1)' },
+      ],
+    })
+
+    await userEvent.type(editor, '@')
+
+    const picker = await screen.findByRole('dialog', {
+      name: 'Mention a user',
+    })
+    const [ada, grace] = Array.from(
+      picker.querySelectorAll<HTMLElement>('[role="option"]'),
+    )
+    // A full name shows with the username beside it, and the picture.
+    expect(ada?.querySelector('.mention-picker-name')).toHaveTextContent(
+      'Ada Lovelace',
+    )
+    expect(ada?.querySelector('.mention-picker-username')).toHaveTextContent(
+      '@ada_l',
+    )
+    expect(
+      ada?.querySelector('.mention-picker-avatar img')?.getAttribute('src'),
+    ).toBe('https://id.example/ada.png')
+    // Without a name, the username; an unsafe picture falls back to the letter.
+    expect(grace?.querySelector('.mention-picker-name')).toHaveTextContent(
+      '@grace',
+    )
+    expect(grace?.querySelector('.mention-picker-username')).toBeNull()
+    expect(grace?.querySelector('.mention-picker-avatar img')).toBeNull()
+    expect(grace?.querySelector('.mention-picker-avatar')).toHaveTextContent(
+      'G',
+    )
+
+    // A member is found by their name, not only their username.
+    await userEvent.type(editor, 'love')
+    await waitFor(() =>
+      expect(picker.querySelectorAll('[role="option"]')).toHaveLength(1),
+    )
+    const match = picker.querySelector<HTMLElement>('[role="option"]')
+    expect(match).toHaveTextContent('Ada Lovelace')
+
+    // The inserted mention stays the username.
+    if (!match) throw new Error('mention option missing')
+    await userEvent.click(match)
+    await waitFor(() =>
+      expect(onchange.mock.calls.at(-1)?.[0] ?? '').toContain(
+        `data-user-id="${adaId}"`,
+      ),
+    )
+    expect(editor).toHaveTextContent('@ada_l')
+  })
+
   it('closes the reference picker when a compact checklist label blurs', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000096')
     const onblur = vi.fn()

@@ -17,6 +17,7 @@ import {
   type AwarenessCanvasView,
   type AwarenessPointer,
   type AwarenessPresence,
+  type AwarenessUser,
   awarenessChangePlan,
   CANVAS_SELECTION_FIELD,
   CANVAS_VIEW_FIELD,
@@ -37,8 +38,9 @@ import {
   REMOTE_ORIGIN,
 } from '@/lib/collab/pageBlocks'
 import { UpdateBatcher } from '@/lib/collab/updateBatcher'
-import type { DocumentId, UserId } from '@/lib/models/ids'
+import type { DocumentId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
+import { memberDisplayName } from '@/lib/models/users'
 import {
   cellFocusKeyFromTarget,
   focusKeyFromTarget,
@@ -63,6 +65,7 @@ import {
 import { connectionState } from './connection.svelte'
 import {
   applySubscriptionActivity,
+  directoryUser,
   documentsState,
   documentSummary,
   loadPageActivity,
@@ -119,9 +122,7 @@ class PageDocumentState {
 
 export const pageDocumentState = new PageDocumentState()
 
-let collabUser = $state<{ id?: UserId; name: string; color: string } | null>(
-  null,
-)
+let collabUser = $state<AwarenessUser | null>(null)
 
 const collabUpdateBatchers = new Map<DocumentSocket, UpdateBatcher>()
 
@@ -218,21 +219,25 @@ function makeHandlers(token: number) {
   }
 }
 
-function collaborationIdentity(): {
-  id?: UserId
-  name: string
-  color: string
-} {
-  const id = authState.session?.user_id ?? 'public'
-  const username =
-    authState.session?.username?.trim() || (authState.publicMode ? 'Guest' : '')
+/**
+ * What this client publishes as its awareness `user`: the member's id and
+ * shown name (FR-PROFILE-060). Others find the picture in their member
+ * directory (FR-PRESENCE-018).
+ */
+function collaborationIdentity(): AwarenessUser {
+  const session = authState.session
+  const id = session?.user_id ?? 'public'
+  const name =
+    (session ? memberDisplayName(session) : '') ||
+    (authState.publicMode ? 'Guest' : '')
   return {
-    ...(authState.session?.user_id ? { id: authState.session.user_id } : {}),
-    name: username || `User ${id.slice(0, 6)}`,
+    ...(session?.user_id ? { id: session.user_id } : {}),
+    name: name || `User ${id.slice(0, 6)}`,
     color: avatarColor(id),
   }
 }
 
+/** The signed-in member's shown name, or `Guest` for a public visitor. */
 export function displayUsername(): string {
   return collaborationIdentity().name
 }
@@ -243,6 +248,7 @@ function refreshAwarenessUsers(awareness: Awareness): void {
     awareness.getStates(),
     awareness.clientID,
     (clientId) => meta.get(clientId)?.lastUpdated ?? 0,
+    (id) => directoryUser(id)?.avatar_url,
   )
   // A pointer inside a canvas updates awareness many times a second; what
   // did not change keeps its identity, so nothing that reads it runs again.

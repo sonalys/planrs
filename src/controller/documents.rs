@@ -2,9 +2,9 @@
 //! the placement rules they share.
 
 use super::access::{
-    AccessPrincipal, admin_role_subjects, can_create_in_folder, can_manage_workspace,
-    document_access, document_access_by_id, document_access_control, effective_relations,
-    folder_access, grant_admin_editor, valid_folder_key,
+    AccessPrincipal, can_create_in_folder, can_manage_workspace, document_access,
+    document_access_by_id, document_access_control, effective_relations, folder_access,
+    valid_folder_key,
 };
 use super::error::{ServiceError, service_backend};
 use super::events::{publish_document_access_change, publish_subject_relations};
@@ -215,11 +215,6 @@ pub(super) async fn create_document_with_id_service(
             .await
             .map_err(service_backend)?;
         publish_subject_relations(state, &principal.subject_id)
-            .await
-            .map_err(service_backend)?;
-    }
-    if content_type == "workspace-index" {
-        grant_admin_editor(state, "document", &document.id.to_string())
             .await
             .map_err(service_backend)?;
     }
@@ -478,7 +473,6 @@ pub(super) async fn apply_document_batch_service(
     // What each earlier operation stores as its properties, so a clone of it
     // is placed by what it will hold.
     let mut stored_properties: HashMap<DocumentId, Value> = HashMap::new();
-    let mut admin_subjects = None;
     let mut entries = Vec::with_capacity(operations.len());
     for operation in operations {
         // A clone mirrors its source's direct grants, so it is writable
@@ -542,22 +536,9 @@ pub(super) async fn apply_document_batch_service(
         .await?;
         let (parent, direct) = match source {
             None => {
-                // The caller owns what they create.
-                let mut direct = vec![(principal.subject_id.clone(), "owner".to_string())];
-                if operation
-                    .properties
-                    .get("content_type")
-                    .and_then(Value::as_str)
-                    == Some("workspace-index")
-                {
-                    if admin_subjects.is_none() {
-                        admin_subjects =
-                            Some(admin_role_subjects(state).await.map_err(service_backend)?);
-                    }
-                    for subject in admin_subjects.iter().flatten() {
-                        direct.push((subject.clone(), "editor".to_string()));
-                    }
-                }
+                // The caller owns what they create. Administrators write a
+                // workspace index through their level alone (FR-ACCESS-005).
+                let direct = vec![(principal.subject_id.clone(), "owner".to_string())];
                 (PendingParent::Writable, direct)
             }
             Some((parent, direct, _)) => (parent, direct),

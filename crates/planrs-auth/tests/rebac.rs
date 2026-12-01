@@ -25,13 +25,16 @@
 //! 3. The `owner` relation always grants write access. Every document has
 //!    exactly one owner, who can transfer ownership; deleting the owner
 //!    relation is rejected.
-//! 4. Admins are ordinary relation subjects: `role:admin` holds the workspace
-//!    system admin grant and an editor grant on the workspace tree.
+//! 4. Admins are ordinary relation subjects: a role's level is one tuple on
+//!    the workspace system resource, `admin` or `member`. `admin` there also
+//!    writes the workspace tree and the workspace index, which are linked to
+//!    the system resource; `member` grants nothing by itself.
 //! 5. Checklist pages with a `parent` document id inherit that page's access.
 //!    Legacy checklist documents without a parent stay readable/writable for
 //!    authenticated users.
 //! 6. The workspace index document is readable by every authenticated user;
-//!    writing it requires an explicit editor or owner grant.
+//!    writing it requires an explicit editor or owner grant, or `admin` on the
+//!    workspace.
 //! 7. The `public` role is capped at read, even when an editor grant addresses
 //!    the public wildcard; public principals never write or create.
 //!
@@ -110,13 +113,11 @@ fn member(relations: Vec<AccessRelation>, documents: Vec<DocumentMeta>) -> Acces
     AccessControl::new(Role::Member, relations, documents)
 }
 
-/// Admins are ordinary relation subjects: a system admin grant and a folder
-/// editor grant. There is no role-based access path in the resolver.
+/// Admins are ordinary relation subjects: one `admin` tuple on the workspace
+/// (FR-ACCESS-005, DR-0039). There is no role-based access path in the
+/// resolver.
 fn admin_relations() -> Vec<AccessRelation> {
-    vec![
-        role_relation("admin", "admin", "system", "workspace"),
-        role_relation("admin", "editor", "folder", ROOT_FOLDER),
-    ]
+    vec![role_relation("admin", "admin", "system", "workspace")]
 }
 
 fn admin(documents: Vec<DocumentMeta>) -> AccessControl {
@@ -180,6 +181,108 @@ fn admin_capabilities_come_from_relations() {
     assert!(!member.can_manage_folders());
     assert!(!member.can_share());
     assert_eq!(member.folder_access(ROOT_FOLDER), AccessLevel::None);
+}
+
+// FR-ACCESS-005, FR-WORKSPACE-006
+#[test]
+fn one_workspace_admin_tuple_writes_the_tree_and_the_index() {
+    let index = document(DocumentId::new(), "workspace-index", None, None);
+    let page = document(
+        DocumentId::new(),
+        "page",
+        Some(PROJECTS_ARCHIVE_FOLDER),
+        None,
+    );
+    let child = document(DocumentId::new(), "checklist", None, Some(page.id));
+    let documents = vec![index.clone(), page.clone(), child.clone()];
+
+    // A custom role at level `admin`, with nothing else.
+    let steward = AccessControl::new(
+        Role::Member,
+        vec![role_relation(
+            "steward",
+            "admin",
+            "system",
+            WORKSPACE_SYSTEM,
+        )],
+        documents.clone(),
+    );
+    assert!(steward.is_admin());
+    for folder in [ROOT_FOLDER, PROJECTS_FOLDER, PROJECTS_ARCHIVE_FOLDER] {
+        assert_eq!(
+            steward.folder_access(folder),
+            AccessLevel::Write,
+            "{folder}"
+        );
+        assert!(steward.can_create_folder(folder), "{folder}");
+    }
+    for document in [&index, &page, &child] {
+        assert_eq!(steward.document_access(document), AccessLevel::Write);
+    }
+    // A direct grant still takes precedence over the inherited write.
+    let restricted = AccessControl::new(
+        Role::Member,
+        vec![
+            role_relation("steward", "admin", "system", WORKSPACE_SYSTEM),
+            relation("viewer", "document", &page.id.to_string()),
+        ],
+        documents.clone(),
+    );
+    assert_eq!(restricted.document_access(&page), AccessLevel::Read);
+
+    // A role at level `member` holds no capability by its level alone.
+    let engineering = AccessControl::new(
+        Role::Member,
+        vec![role_relation(
+            "engineering",
+            "member",
+            "system",
+            WORKSPACE_SYSTEM,
+        )],
+        documents,
+    );
+    assert!(!engineering.is_admin());
+    assert_eq!(engineering.folder_access(ROOT_FOLDER), AccessLevel::None);
+    assert_eq!(engineering.document_access(&page), AccessLevel::None);
+    assert_eq!(engineering.document_access(&index), AccessLevel::Read);
+}
+
+// FR-ACCESS-005, FR-WORKSPACE-005
+#[test]
+fn workspace_admin_reaches_only_the_workspace_tree() {
+    let stray = document(
+        DocumentId::new(),
+        "page",
+        Some("0190a000-0000-7000-8000-0000000000ff/0190a000-0000-7000-8000-0000000000fe"),
+        None,
+    );
+    let named = document(DocumentId::new(), "page", Some("elsewhere/notes"), None);
+    let admin = admin(vec![stray.clone(), named.clone()]);
+    assert_eq!(admin.document_access(&stray), AccessLevel::None);
+    assert_eq!(admin.document_access(&named), AccessLevel::None);
+    assert_eq!(
+        admin.folder_access("0190a000-0000-7000-8000-0000000000ff"),
+        AccessLevel::None
+    );
+}
+
+// FR-AUTH-005
+#[test]
+fn public_principals_never_hold_workspace_capabilities() {
+    let page = document(DocumentId::new(), "page", Some(PROJECTS_FOLDER), None);
+    let public = AccessControl::new(
+        Role::Public,
+        vec![AccessRelation {
+            subject_id: SubjectId::public(),
+            object_type: "system".to_string(),
+            object_id: ObjectId::from(WORKSPACE_SYSTEM),
+            relation: "admin".to_string(),
+        }],
+        vec![page.clone()],
+    );
+    assert!(!public.is_admin());
+    assert_eq!(public.folder_access(ROOT_FOLDER), AccessLevel::None);
+    assert_eq!(public.document_access(&page), AccessLevel::None);
 }
 
 #[test]

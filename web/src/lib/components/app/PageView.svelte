@@ -21,6 +21,7 @@
   import { connectionState } from '@/lib/app/connection.svelte'
   import { documentsState, pageTitle } from '@/lib/app/documents.svelte'
   import { layoutState } from '@/lib/app/layout.svelte'
+  import { membersState } from '@/lib/app/members.svelte'
   import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
   import {
     addPageProperty,
@@ -99,7 +100,8 @@
       networkOnline={connectionState.networkOnline}
       {restoreTrashedPage}
       pageCanWrite={accessState.pageCanWrite}
-      {activityName}
+      activityName={(person) =>
+        activityName(person, membersState.userDirectory)}
       {openUserProfile}
     />
 

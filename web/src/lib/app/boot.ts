@@ -24,6 +24,8 @@ import {
 } from './access.svelte'
 import {
   authState,
+  autoRedirectToSso,
+  refreshAuthMethods,
   handleUnauthorized,
   loadInvitation,
   updateLocalAuthIdentity,
@@ -70,6 +72,7 @@ import {
 } from './references.svelte'
 import { handleHashChange, routingState } from './routing.svelte'
 import { closeSettings } from './settings.svelte'
+import { dropSsoErrorFromAddress, readSsoError, ssoErrorMessage } from './sso'
 import { stopTableSubscriptions } from './tableData.svelte'
 import { workspaceIndexState } from './workspaceIndex.svelte'
 import { loadWorkspace, resetDeviceStateForSetup } from './workspaceLoad'
@@ -112,7 +115,13 @@ export function startApp() {
   }
   const uninstallTouchDrag = installTouchDrag()
   const uninstallCaretActivation = installCaretActivationGuard()
-  const onlineListener = () => handleBrowserOnline()
+  const onlineListener = () => {
+    handleBrowserOnline()
+    // A sign-in screen shown offline learns the methods once it can ask.
+    if (!authState.session) {
+      void refreshAuthMethods().then(() => autoRedirectToSso())
+    }
+  }
   const offlineListener = () => handleBrowserOffline()
   const hashListener = () => void handleHashChange()
   const focusInListener = (event: FocusEvent) => handleSectionFocusIn(event)
@@ -182,6 +191,13 @@ export function startApp() {
     // An access snapshot may have arrived while WASM was loading.
     rebuildAccessControl()
 
+    // FR-OIDC-042: a refused single sign-on comes back with `sso_error`; keep
+    // its message for the sign-in screen and drop it from the address.
+    const ssoErrorCode = readSsoError(location.search)
+    if (ssoErrorCode !== null) dropSsoErrorFromAddress()
+    // Offline, the methods the server named last stand.
+    const methodsRequest = refreshAuthMethods()
+
     // A fresh workspace belongs to the first visitor. The setup screen is
     // shown before any login or cached-session path so no generated
     // credentials are ever needed.
@@ -189,6 +205,13 @@ export function startApp() {
       authState.setupRequired = (await api.setupStatus()).required
     } catch (error) {
       if (isNetworkError(error)) connectionState.networkOnline = false
+    }
+    await methodsRequest
+    if (ssoErrorCode !== null) {
+      authState.ssoError = ssoErrorMessage(
+        ssoErrorCode,
+        authState.authMethods.oidc?.name ?? 'Single sign-on',
+      )
     }
     if (authState.setupRequired) {
       // A workspace without accounts cannot own any cached page, route, or
@@ -277,7 +300,12 @@ export function startApp() {
     } finally {
       authState.booting = false
     }
-  })()
+  })().finally(() => {
+    // FR-OIDC-041: the first screen is settled; a sign-in screen may now
+    // start single sign-on by itself.
+    authState.bootSettled = true
+    autoRedirectToSso()
+  })
   return () => {
     uninstallTouchDrag()
     uninstallCaretActivation()

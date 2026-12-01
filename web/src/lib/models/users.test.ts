@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { userId } from './ids'
-import { isOwnProfile, replaceDirectoryUser, replaceManagedUser } from './users'
+import {
+  hasFullName,
+  isOwnProfile,
+  memberDisplayName,
+  memberMatchesQuery,
+  memberSearchOption,
+  replaceDirectoryUser,
+  replaceManagedUser,
+  safeAvatarUrl,
+  userInitial,
+} from './users'
 import type { UserDirectoryEntry, UserSummary } from './types'
 
 function summary(id: string, username: string, role = 'writer'): UserSummary {
@@ -68,6 +78,165 @@ describe('replaceDirectoryUser', () => {
     const updated = replaceDirectoryUser(users, directoryEntry(BOB, 'bob'))
 
     expect(updated).toEqual(users)
+  })
+
+  // FR-PROFILE-060
+  it('keeps the name and picture, and only the directory fields', () => {
+    const users = [
+      {
+        ...directoryEntry(BOB, 'bob'),
+        first_name: 'Bob',
+        last_name: 'Stone',
+        avatar_url: 'https://id.example/bob.png',
+      },
+    ]
+
+    const renamed = replaceDirectoryUser(users, {
+      ...summary(BOB, 'robert'),
+      last_name: null,
+    })
+
+    expect(renamed).toEqual([
+      {
+        id: userId(BOB),
+        username: 'robert',
+        first_name: 'Bob',
+        last_name: null,
+        avatar_url: 'https://id.example/bob.png',
+      },
+    ])
+  })
+})
+
+// FR-PROFILE-060, FR-PROFILE-061
+describe('memberDisplayName', () => {
+  it('shows the first and last name when the account has either', () => {
+    expect(
+      memberDisplayName({
+        username: 'ada',
+        first_name: ' Ada ',
+        last_name: 'Lovelace',
+      }),
+    ).toBe('Ada Lovelace')
+    expect(memberDisplayName({ username: 'ada', first_name: 'Ada' })).toBe(
+      'Ada',
+    )
+    expect(
+      memberDisplayName({ username: 'ada', first_name: null, last_name: 'L' }),
+    ).toBe('L')
+  })
+
+  it('falls back to the username', () => {
+    expect(memberDisplayName({ username: 'ada' })).toBe('ada')
+    expect(
+      memberDisplayName({ username: 'ada', first_name: ' ', last_name: null }),
+    ).toBe('ada')
+    expect(memberDisplayName({})).toBe('')
+  })
+
+  // FR-PROFILE-062
+  it('tells whether the username shows beside a full name', () => {
+    expect(hasFullName({ username: 'ada', first_name: 'Ada' })).toBe(true)
+    expect(hasFullName({ username: 'ada' })).toBe(false)
+  })
+
+  it('takes the initial from the shown name', () => {
+    expect(
+      userInitial({ username: 'zed', first_name: 'ada', last_name: null }),
+    ).toBe('A')
+    expect(userInitial({ username: 'zed' })).toBe('Z')
+    expect(userInitial({ username: ' ' })).toBe('?')
+  })
+})
+
+// FR-PROFILE-060
+describe('memberMatchesQuery', () => {
+  const ada = { username: 'ada_l', first_name: 'Ada', last_name: 'Lovelace' }
+
+  it('matches the username', () => {
+    expect(memberMatchesQuery(ada, 'ada_')).toBe(true)
+    expect(memberMatchesQuery({ username: 'grace' }, 'gra')).toBe(true)
+  })
+
+  it('matches the first, last, or full name', () => {
+    expect(memberMatchesQuery(ada, 'Ada')).toBe(true)
+    expect(memberMatchesQuery(ada, 'love')).toBe(true)
+    expect(memberMatchesQuery(ada, 'Ada Lovelace')).toBe(true)
+    expect(memberMatchesQuery(ada, 'a lov')).toBe(true)
+  })
+
+  it('ignores case and surrounding spaces', () => {
+    expect(memberMatchesQuery(ada, 'LOVELACE')).toBe(true)
+    expect(memberMatchesQuery(ada, '  aDa_L  ')).toBe(true)
+  })
+
+  it('matches everyone on an empty query', () => {
+    expect(memberMatchesQuery(ada, '')).toBe(true)
+    expect(memberMatchesQuery({ username: 'grace' }, '   ')).toBe(true)
+    expect(memberMatchesQuery({}, '')).toBe(true)
+  })
+
+  it('rejects a query in neither the username nor the name', () => {
+    expect(memberMatchesQuery(ada, 'hopper')).toBe(false)
+    expect(memberMatchesQuery({ username: 'grace' }, 'ada')).toBe(false)
+    expect(memberMatchesQuery({}, 'ada')).toBe(false)
+  })
+})
+
+// FR-PROFILE-060, FR-PROFILE-062
+describe('memberSearchOption', () => {
+  it('titles a member by full name with the username and role beside it', () => {
+    expect(
+      memberSearchOption({
+        ...summary(ALICE, 'ada_l', 'admin'),
+        first_name: 'Ada',
+        last_name: 'Lovelace',
+      }),
+    ).toEqual({
+      id: userId(ALICE),
+      title: 'Ada Lovelace',
+      description: '@ada_l · admin',
+      keywords: 'ada_l',
+    })
+  })
+
+  it('titles a member without a name by username, with only the role', () => {
+    expect(memberSearchOption(summary(BOB, 'bob'))).toEqual({
+      id: userId(BOB),
+      title: 'bob',
+      description: 'writer',
+      keywords: 'bob',
+    })
+  })
+
+  it('drops an empty role from the description', () => {
+    expect(
+      memberSearchOption({
+        ...summary(CAROL, 'carol', ''),
+        first_name: 'Carol',
+      }).description,
+    ).toBe('@carol')
+    expect(memberSearchOption(summary(CAROL, 'carol', ' ')).description).toBe(
+      '',
+    )
+  })
+})
+
+// FR-PROFILE-061, FR-PRESENCE-018
+describe('safeAvatarUrl', () => {
+  it('keeps only absolute http and https URLs', () => {
+    expect(safeAvatarUrl('https://id.example/a.png')).toBe(
+      'https://id.example/a.png',
+    )
+    expect(safeAvatarUrl('http://id.example/a.png')).toBe(
+      'http://id.example/a.png',
+    )
+    expect(safeAvatarUrl('javascript:alert(1)')).toBeNull()
+    expect(safeAvatarUrl('data:image/png;base64,AAAA')).toBeNull()
+    expect(safeAvatarUrl('/relative.png')).toBeNull()
+    expect(safeAvatarUrl('')).toBeNull()
+    expect(safeAvatarUrl(null)).toBeNull()
+    expect(safeAvatarUrl(42)).toBeNull()
   })
 })
 

@@ -22,6 +22,10 @@ pub enum RepositoryError {
     /// workspace.
     #[error("At least one admin is required")]
     LastAdministrator,
+    /// The account already has an identity from that provider, or the
+    /// identity already belongs to another live account (`FR-OIDC-020`).
+    #[error("The account is already linked to another identity")]
+    IdentityTaken,
     /// A client-supplied CRDT update does not decode or apply.
     #[error("Invalid document update: {0}")]
     InvalidUpdate(String),
@@ -69,6 +73,7 @@ impl RepositoryError {
                 | Self::DocumentIdTaken(_)
                 | Self::DocumentTrashed
                 | Self::LastAdministrator
+                | Self::IdentityTaken
                 | Self::InvalidUpdate(_)
         )
     }
@@ -114,6 +119,7 @@ mod tests {
             RepositoryError::DocumentIdTaken(DocumentId::new()),
             RepositoryError::DocumentTrashed,
             RepositoryError::LastAdministrator,
+            RepositoryError::IdentityTaken,
             RepositoryError::InvalidUpdate("truncated".to_string()),
         ] {
             assert!(error.is_caller_error());

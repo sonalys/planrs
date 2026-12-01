@@ -1,11 +1,38 @@
-import { render, screen } from '@testing-library/svelte'
+import { render, screen, within } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/client')>()
+  return {
+    ...actual,
+    api: { ...actual.api, listRoles: vi.fn(), createRole: vi.fn() },
+  }
+})
+
 import SettingsPage from './SettingsPage.svelte'
+import { ApiError, api } from '@/lib/api/client'
+import { authState } from '@/lib/app/auth.svelte'
+import { connectionState } from '@/lib/app/connection.svelte'
+import { membersState } from '@/lib/app/members.svelte'
 import { userId } from '@/lib/models/ids'
 import type { UserSummary } from '@/lib/models/types'
 
 const alice = userId('0190a000-0000-7000-8000-000000000301')
+const bob = userId('0190a000-0000-7000-8000-000000000302')
+const carol = userId('0190a000-0000-7000-8000-000000000303')
+
+beforeEach(() => {
+  vi.mocked(api.listRoles).mockReset()
+  vi.mocked(api.createRole).mockReset()
+  vi.mocked(api.listRoles).mockImplementation(async () => membersState.roles)
+  connectionState.networkOnline = true
+  membersState.roles = []
+  membersState.rolesError = ''
+  membersState.roleNotice = ''
+  membersState.roleBusy = null
+  authState.authMethods = { password: true, oidc: null }
+})
 
 function setup(overrides: Record<string, unknown> = {}) {
   const callbacks = {
@@ -115,5 +142,167 @@ describe('SettingsPage', () => {
     expect(screen.getByText('alice')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Edit' }))
     expect(onStartUserEdit).toHaveBeenCalledWith(member)
+  })
+
+  // FR-PROFILE-060, FR-PROFILE-061, FR-PROFILE-062
+  it('names the signed-in member by their full name and picture', () => {
+    setup({
+      // As in the app, the presence name is already the shown name.
+      displayUsername: () => 'Alice Liddell',
+      session: {
+        user_id: alice,
+        username: 'alice',
+        role: 'admin',
+        first_name: 'Alice',
+        last_name: 'Liddell',
+        avatar_url: 'https://id.example/alice.png',
+      },
+    })
+
+    expect(screen.getByRole('heading', { name: 'Alice Liddell' })).toBeVisible()
+    expect(screen.getByText('@alice')).toBeVisible()
+    expect(document.querySelector('.settings-avatar img')).toHaveAttribute(
+      'src',
+      'https://id.example/alice.png',
+    )
+  })
+
+  // FR-PROFILE-060, FR-PROFILE-061
+  it('shows the username and its letter without a full name or picture', () => {
+    setup()
+
+    expect(screen.getByRole('heading', { name: 'alice' })).toBeVisible()
+    expect(screen.queryByText('@alice')).toBeNull()
+    expect(document.querySelector('.settings-avatar img')).toBeNull()
+    expect(document.querySelector('.settings-avatar')).toHaveTextContent('A')
+  })
+
+  // FR-PROFILE-060, FR-PROFILE-061, FR-PROFILE-062
+  it('lists members by full name with the username beside it', () => {
+    const named: UserSummary = {
+      id: alice,
+      username: 'alice',
+      role: 'admin',
+      first_name: 'Alice',
+      last_name: 'Liddell',
+      avatar_url: 'https://id.example/alice.png',
+    }
+    setup({
+      settingsTab: 'users',
+      isAdmin: true,
+      managedUsers: [named, { id: bob, username: 'bob', role: 'member' }],
+      editingUser: { id: alice, username: 'alice', password: '', role: 'admin' },
+    })
+
+    const [aliceRow, bobRow] = within(
+      document.querySelector('.user-list') as HTMLElement,
+    ).getAllByRole('listitem')
+    expect(
+      within(aliceRow).getByRole('button', { name: 'Alice Liddell' }),
+    ).toBeVisible()
+    expect(within(aliceRow).getByText('@alice')).toBeVisible()
+    expect(aliceRow.querySelector('.user-avatar img')).toHaveAttribute(
+      'src',
+      'https://id.example/alice.png',
+    )
+    // The edit form still changes the username, not the name.
+    expect(within(aliceRow).getByLabelText('Username')).toHaveValue('alice')
+    expect(within(bobRow).getByRole('button', { name: 'bob' })).toBeVisible()
+    expect(within(bobRow).queryByText('@bob')).toBeNull()
+    expect(bobRow.querySelector('.user-avatar')).toHaveTextContent('B')
+  })
+
+  // FR-OIDC-061
+  it('offers no invitation link while only single sign-on signs people in', () => {
+    authState.authMethods = {
+      password: false,
+      oidc: { name: 'Pocket ID', auto_redirect: false },
+    }
+    setup({ settingsTab: 'users', isAdmin: true })
+
+    expect(
+      screen.queryByRole('button', { name: /create invitation link/i }),
+    ).toBeNull()
+    expect(screen.getByText(/signing in with Pocket ID/)).toBeVisible()
+  })
+
+  // FR-MEMBER-007, FR-ACCESS-005
+  it('marks members of any administering role as administrators', () => {
+    setup({
+      settingsTab: 'users',
+      isAdmin: true,
+      roles: [{ name: 'steward', is_admin: true, builtin: false }],
+      managedUsers: [
+        { id: bob, username: 'bob', role: 'steward' },
+        { id: carol, username: 'carol', role: 'member' },
+      ],
+    })
+
+    const [bobRow, carolRow] = within(
+      document.querySelector('.user-list') as HTMLElement,
+    ).getAllByRole('listitem')
+    expect(bobRow.querySelector('.role-badge')).toHaveClass('admin')
+    expect(carolRow.querySelector('.role-badge')).not.toHaveClass('admin')
+  })
+
+  // FR-MEMBER-011
+  it('lists the roles in the members tab with the members holding each', () => {
+    setup({
+      settingsTab: 'users',
+      isAdmin: true,
+      roles: [
+        { name: 'admin', is_admin: true, builtin: true },
+        { name: 'member', is_admin: false, builtin: true },
+        { name: 'editors', is_admin: false, builtin: false },
+        { name: 'guests', is_admin: false, builtin: false },
+      ],
+      managedUsers: [
+        { id: alice, username: 'alice', role: 'admin' },
+        { id: bob, username: 'bob', role: 'member' },
+        { id: carol, username: 'carol', role: 'editors' },
+      ],
+    })
+
+    const roles = screen.getByRole('list', { name: 'Roles' })
+    expect(within(roles).getAllByText('1 member')).toHaveLength(3)
+    expect(within(roles).getByText('0 members')).toBeVisible()
+    expect(
+      screen.getByRole('button', { name: 'Delete the editors role' }),
+    ).toHaveAccessibleDescription(
+      'Held by 1 member; move them to another role first.',
+    )
+    expect(
+      screen.getByRole('button', { name: 'Delete the guests role' }),
+    ).toBeEnabled()
+  })
+
+  // FR-MEMBER-008, FR-MEMBER-011
+  it("shows the server's refusal of a new role", async () => {
+    const user = userEvent.setup()
+    vi.mocked(api.createRole).mockRejectedValue(
+      new ApiError(409, 'Role already exists'),
+    )
+    setup({ settingsTab: 'users', isAdmin: true })
+
+    await user.type(screen.getByLabelText('New role'), 'reviewers')
+    await user.click(screen.getByRole('button', { name: 'Create role' }))
+    expect(api.createRole).toHaveBeenCalledWith('reviewers', false)
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Role already exists',
+    )
+    expect(screen.getByLabelText('New role')).toHaveValue('reviewers')
+  })
+
+  // FR-MEMBER-008
+  it('refuses an invalid role name before asking the server', async () => {
+    const user = userEvent.setup()
+    setup({ settingsTab: 'users', isAdmin: true })
+
+    await user.type(screen.getByLabelText('New role'), 'Big Team')
+    await user.click(screen.getByRole('button', { name: 'Create role' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Use lowercase letters, numbers, hyphens, and underscores.',
+    )
+    expect(api.createRole).not.toHaveBeenCalled()
   })
 })

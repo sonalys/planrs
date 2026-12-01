@@ -4,7 +4,7 @@
     reason = "test fakes fail loudly"
 )]
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -17,9 +17,9 @@ use crate::{
         DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository,
         DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
         InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
-        RepositoryError, RepositoryResult, RoleSummary, SessionRepository, SubjectId, User,
-        UserDocumentActivity, UserId, UserRepository, UserSummary, clone_properties,
-        plan_batch_document,
+        RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
+        User, UserDocumentActivity, UserId, UserProfile, UserRepository, UserSummary,
+        clone_properties, plan_batch_document,
     },
 };
 
@@ -33,18 +33,30 @@ fn rejected(context: &'static str) -> RepositoryError {
     RepositoryError::storage::<&str>(context)("in-memory repository")
 }
 
+/// Access tuples keyed by `(subject, object type, object id)`, like the
+/// `access_relations` primary key.
+type RelationStore = std::sync::Arc<Mutex<HashMap<(String, String, String), String>>>;
+
 pub struct InMemoryUserRepository {
     users: std::sync::Mutex<Vec<User>>,
-    roles: std::sync::Mutex<BTreeMap<String, bool>>,
+    roles: std::sync::Mutex<BTreeSet<String>>,
     deleted: std::sync::Mutex<HashSet<UserId>>,
+    /// `(issuer, subject)` to account, like `user_identities`.
+    identities: std::sync::Mutex<HashMap<(String, String), UserId>>,
+    /// Where role levels live (DR-0039). Shared with an
+    /// [`InMemoryAccessRepository`] made by [`InMemoryAccessRepository::sharing`],
+    /// as both are one table in PostgreSQL.
+    relations: RelationStore,
 }
 
 impl InMemoryUserRepository {
     pub fn new() -> Self {
         Self {
             users: std::sync::Mutex::new(Vec::new()),
-            roles: std::sync::Mutex::new(BTreeMap::new()),
+            roles: std::sync::Mutex::new(BTreeSet::new()),
             deleted: std::sync::Mutex::new(HashSet::new()),
+            identities: std::sync::Mutex::new(HashMap::new()),
+            relations: RelationStore::default(),
         }
     }
 
@@ -69,9 +81,25 @@ impl Default for InMemoryUserRepository {
     }
 }
 
-/// Whether `role` administers the workspace; an unknown role does not.
-fn administers(roles: &BTreeMap<String, bool>, role: &str) -> bool {
-    roles.get(role).copied().unwrap_or(false)
+/// The key of a role's level tuple on the workspace.
+fn level_key(role: &str) -> (String, String, String) {
+    (
+        SubjectId::role(role).to_string(),
+        "system".to_string(),
+        crate::auth::WORKSPACE_SYSTEM.to_string(),
+    )
+}
+
+fn level(is_admin: bool) -> String {
+    if is_admin { "admin" } else { "member" }.to_string()
+}
+
+/// Whether `role` administers the workspace: its level tuple is `admin`. An
+/// unknown role, or one without a level, does not.
+fn administers(relations: &HashMap<(String, String, String), String>, role: &str) -> bool {
+    relations
+        .get(&level_key(role))
+        .is_some_and(|relation| relation == "admin")
 }
 
 /// Whether a live account other than `id` has a role that administers the
@@ -79,33 +107,96 @@ fn administers(roles: &BTreeMap<String, bool>, role: &str) -> bool {
 fn another_administrator_remains(
     users: &[User],
     deleted: &HashSet<UserId>,
-    roles: &BTreeMap<String, bool>,
+    relations: &HashMap<(String, String, String), String>,
     id: UserId,
 ) -> bool {
-    users
-        .iter()
-        .any(|user| user.id != id && !deleted.contains(&user.id) && administers(roles, &user.role))
+    users.iter().any(|user| {
+        user.id != id && !deleted.contains(&user.id) && administers(relations, &user.role)
+    })
 }
 
 #[async_trait::async_trait]
 impl UserRepository for InMemoryUserRepository {
     async fn ensure_role(&self, name: &str, is_admin: bool) -> RepositoryResult<()> {
-        self.roles
-            .lock()
-            .unwrap()
-            .insert(name.to_string(), is_admin);
+        let mut relations = self.relations.lock().await;
+        self.roles.lock().unwrap().insert(name.to_string());
+        relations.insert(level_key(name), level(is_admin));
         Ok(())
     }
 
     async fn list_roles(&self) -> RepositoryResult<Vec<RoleSummary>> {
+        let relations = self.relations.lock().await;
         let roles = self.roles.lock().unwrap();
-        Ok(roles
+        let mut summaries: Vec<RoleSummary> = roles
             .iter()
-            .map(|(name, is_admin)| RoleSummary {
+            .map(|name| RoleSummary {
                 name: name.clone(),
-                is_admin: *is_admin,
+                is_admin: administers(&relations, name),
             })
-            .collect())
+            .collect();
+        // As PostgreSQL orders them: administering roles first.
+        summaries.sort_by(|left, right| {
+            right
+                .is_admin
+                .cmp(&left.is_admin)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        Ok(summaries)
+    }
+
+    async fn create_role(&self, name: &str, is_admin: bool) -> RepositoryResult<bool> {
+        let mut relations = self.relations.lock().await;
+        if !self.roles.lock().unwrap().insert(name.to_string()) {
+            return Ok(false);
+        }
+        relations.insert(level_key(name), level(is_admin));
+        Ok(true)
+    }
+
+    async fn set_role_level(&self, name: &str, is_admin: bool) -> RepositoryResult<bool> {
+        // Lock order everywhere: relations, deleted, users, then the rest.
+        let mut relations = self.relations.lock().await;
+        let deleted = self.deleted.lock().unwrap();
+        let users = self.users.lock().unwrap();
+        if !self.roles.lock().unwrap().contains(name) {
+            return Ok(false);
+        }
+        let live = |user: &&User| !deleted.contains(&user.id);
+        let held = users.iter().filter(live).any(|user| user.role == name);
+        let remains = users
+            .iter()
+            .filter(live)
+            .any(|user| user.role != name && administers(&relations, &user.role));
+        if administers(&relations, name) && !is_admin && held && !remains {
+            return Err(RepositoryError::LastAdministrator);
+        }
+        relations.insert(level_key(name), level(is_admin));
+        Ok(true)
+    }
+
+    async fn delete_role(&self, name: &str) -> RepositoryResult<RoleDeletion> {
+        let mut relations = self.relations.lock().await;
+        let deleted = self.deleted.lock().unwrap();
+        let mut users = self.users.lock().unwrap();
+        let mut roles = self.roles.lock().unwrap();
+        if !roles.contains(name) {
+            return Ok(RoleDeletion::NotFound);
+        }
+        // Active invitations live in another fake; the controller checks
+        // them before it gets here, and PostgreSQL checks both in one unit.
+        if users
+            .iter()
+            .any(|user| user.role == name && !deleted.contains(&user.id))
+        {
+            return Ok(RoleDeletion::InUse);
+        }
+        for user in users.iter_mut().filter(|user| user.role == name) {
+            user.role = "member".to_string();
+        }
+        let subject = SubjectId::role(name).to_string();
+        relations.retain(|(holder, _, _), _| *holder != subject);
+        roles.remove(name);
+        Ok(RoleDeletion::Deleted)
     }
 
     async fn create_user(&self, user: &User) -> RepositoryResult<()> {
@@ -145,20 +236,16 @@ impl UserRepository for InMemoryUserRepository {
         let mut summaries: Vec<UserSummary> = users
             .iter()
             .filter(|user| !deleted.contains(&user.id))
-            .map(|user| UserSummary {
-                id: user.id,
-                username: user.username.clone(),
-                role: user.role.clone(),
-            })
+            .map(User::summary)
             .collect();
         summaries.sort_by(|left, right| left.username.cmp(&right.username));
         Ok(summaries)
     }
 
     async fn update_user(&self, user: &UserSummary) -> RepositoryResult<()> {
+        let relations = self.relations.lock().await;
         let deleted = self.deleted.lock().unwrap();
         let mut users = self.users.lock().unwrap();
-        let roles = self.roles.lock().unwrap();
         if deleted.contains(&user.id) {
             return Err(rejected("User not found"));
         }
@@ -166,9 +253,9 @@ impl UserRepository for InMemoryUserRepository {
         // are one unit, as under the advisory lock in PostgreSQL.
         if users.iter().any(|existing| {
             existing.id == user.id
-                && administers(&roles, &existing.role)
-                && !administers(&roles, &user.role)
-        }) && !another_administrator_remains(&users, &deleted, &roles, user.id)
+                && administers(&relations, &existing.role)
+                && !administers(&relations, &user.role)
+        }) && !another_administrator_remains(&users, &deleted, &relations, user.id)
         {
             return Err(RepositoryError::LastAdministrator);
         }
@@ -188,27 +275,121 @@ impl UserRepository for InMemoryUserRepository {
     }
 
     async fn soft_delete_user(&self, id: UserId, _actor_id: UserId) -> RepositoryResult<bool> {
+        let relations = self.relations.lock().await;
         let mut deleted = self.deleted.lock().unwrap();
         let users = self.users.lock().unwrap();
-        let roles = self.roles.lock().unwrap();
         let Some(user) = users.iter().find(|user| user.id == id) else {
             return Ok(false);
         };
         if deleted.contains(&id) {
             return Ok(false);
         }
-        if administers(&roles, &user.role)
-            && !another_administrator_remains(&users, &deleted, &roles, id)
+        if administers(&relations, &user.role)
+            && !another_administrator_remains(&users, &deleted, &relations, id)
         {
             return Err(RepositoryError::LastAdministrator);
         }
         Ok(deleted.insert(id))
     }
+
+    async fn set_user_profile(&self, id: UserId, profile: &UserProfile) -> RepositoryResult<()> {
+        let deleted = self.deleted.lock().unwrap();
+        let mut users = self.users.lock().unwrap();
+        // Like PostgreSQL's UPDATE, an unknown or deleted account is left be.
+        if let Some(user) = users
+            .iter_mut()
+            .find(|user| user.id == id && !deleted.contains(&user.id))
+        {
+            user.profile = profile.clone();
+        }
+        Ok(())
+    }
+
+    async fn get_user_by_identity(
+        &self,
+        issuer: &str,
+        subject: &str,
+    ) -> RepositoryResult<Option<User>> {
+        let Some(id) = self
+            .identities
+            .lock()
+            .unwrap()
+            .get(&(issuer.to_string(), subject.to_string()))
+            .copied()
+        else {
+            return Ok(None);
+        };
+        self.get_user_by_id(id).await
+    }
+
+    async fn link_identity(&self, id: UserId, issuer: &str, subject: &str) -> RepositoryResult<()> {
+        let deleted = self.deleted.lock().unwrap();
+        let live = self
+            .users
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|user| user.id == id && !deleted.contains(&user.id));
+        if !live {
+            return Err(rejected("User not found"));
+        }
+        let mut identities = self.identities.lock().unwrap();
+        let has_issuer = identities
+            .iter()
+            .any(|((linked_issuer, _), user)| *user == id && linked_issuer == issuer);
+        let key = (issuer.to_string(), subject.to_string());
+        let held_by_live = identities
+            .get(&key)
+            .is_some_and(|user| *user != id && !deleted.contains(user));
+        if has_issuer || held_by_live {
+            return Err(RepositoryError::IdentityTaken);
+        }
+        identities.insert(key, id);
+        Ok(())
+    }
+
+    async fn create_user_with_identity(
+        &self,
+        user: &User,
+        issuer: &str,
+        subject: &str,
+    ) -> RepositoryResult<()> {
+        let deleted = self.deleted.lock().unwrap();
+        let mut users = self.users.lock().unwrap();
+        let mut identities = self.identities.lock().unwrap();
+        if users
+            .iter()
+            .any(|existing| !deleted.contains(&existing.id) && existing.username == user.username)
+        {
+            return Err(RepositoryError::UsernameTaken);
+        }
+        let key = (issuer.to_string(), subject.to_string());
+        if identities
+            .get(&key)
+            .is_some_and(|linked| !deleted.contains(linked))
+        {
+            return Err(RepositoryError::IdentityTaken);
+        }
+        users.push(user.clone());
+        identities.insert(key, user.id);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
 pub struct InMemoryAccessRepository {
-    relations: Mutex<HashMap<(String, String, String), String>>,
+    relations: RelationStore,
+}
+
+impl InMemoryAccessRepository {
+    /// An access repository over the same tuples as `users`, so role levels
+    /// written through the user repository reach access checks, as they do
+    /// in PostgreSQL's one `access_relations` table.
+    pub fn sharing(users: &InMemoryUserRepository) -> Self {
+        Self {
+            relations: users.relations.clone(),
+        }
+    }
 }
 
 #[async_trait::async_trait]
@@ -397,6 +578,23 @@ impl OnboardingRepository for InMemoryOnboardingRepository {
             return Ok(false);
         }
         self.users.create_user(user).await?;
+        *self.onboarding_complete.lock().unwrap() = true;
+        Ok(true)
+    }
+
+    async fn create_initial_admin_with_identity(
+        &self,
+        user: &User,
+        issuer: &str,
+        subject: &str,
+    ) -> RepositoryResult<bool> {
+        let _guard = self.setup_lock.lock().await;
+        if *self.onboarding_complete.lock().unwrap() {
+            return Ok(false);
+        }
+        self.users
+            .create_user_with_identity(user, issuer, subject)
+            .await?;
         *self.onboarding_complete.lock().unwrap() = true;
         Ok(true)
     }
@@ -1895,6 +2093,7 @@ mod tests {
             username: username.to_string(),
             password_hash: "not-a-real-hash".to_string(),
             role: "member".to_string(),
+            profile: UserProfile::default(),
         };
         let alice = member("alice");
         let bob = member("bob");

@@ -154,4 +154,52 @@ describe('UserProfile', () => {
     expect(within(section).getByText('alice_2')).toBeVisible()
     expect(screen.queryByText('alice')).toBeNull()
   })
+
+  // FR-PROFILE-060, FR-PROFILE-062
+  it('shows the full name with the username beside it, and changes the username', async () => {
+    const user = userEvent.setup()
+    const { container } = setup({
+      displayName: 'Alice Liddell',
+      account: account(),
+    })
+    await screen.findByText('Notes')
+
+    expect(
+      screen.getByRole('heading', { level: 1, name: 'Alice Liddell' }),
+    ).toBeVisible()
+    expect(screen.getByText('@alice')).toBeVisible()
+    expect(
+      container.querySelector('.user-profile-avatar')?.textContent?.trim(),
+    ).toBe('A')
+
+    const section = screen.getByRole('region', { name: 'Account' })
+    expect(within(section).getByText('alice')).toBeVisible()
+    await user.click(
+      within(section).getByRole('button', { name: 'Change username' }),
+    )
+    expect(within(section).getByRole('textbox')).toHaveValue('alice')
+  })
+
+  // FR-PROFILE-060
+  it('shows no separate username when the member has no full name', async () => {
+    setup()
+    await screen.findByText('Notes')
+
+    expect(screen.queryByText('@alice')).toBeNull()
+  })
+
+  // FR-PROFILE-061
+  it('shows the account picture in the avatar', async () => {
+    const { container } = setup({
+      displayName: 'Alice Liddell',
+      avatarUrl: 'https://images.example.test/alice.png',
+    })
+    await screen.findByText('Notes')
+
+    const picture = container.querySelector('.user-profile-avatar img')
+    expect(picture).toHaveAttribute(
+      'src',
+      'https://images.example.test/alice.png',
+    )
+  })
 })

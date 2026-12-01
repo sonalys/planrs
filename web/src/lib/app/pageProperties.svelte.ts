@@ -38,7 +38,7 @@ import {
   documentSummary,
   pageTitle,
   touchSelectedDocument,
-  userLabel,
+  userUsername,
 } from './documents.svelte'
 import { membersState } from './members.svelte'
 import { noticesState, showError } from './notices.svelte'
@@ -487,7 +487,7 @@ function propertyReferenceLabel(
   if (entry.type === 'user') {
     const user = entry.value as { $user?: unknown } | null
     const mention = tryUserId(user?.$user)
-    return mention ? `@${userLabel(mention)}` : ''
+    return mention ? `@${userUsername(mention)}` : ''
   }
   if (entry.type === 'coordinates') {
     const point = entry.value as { lat?: unknown; lng?: unknown } | null

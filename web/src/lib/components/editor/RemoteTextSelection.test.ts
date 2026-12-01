@@ -1,9 +1,11 @@
 import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import RemoteTextSelection from './RemoteTextSelection.svelte'
-import type {
-  AwarenessBlockSelection,
-  AwarenessTextSelectionPart,
+import {
+  type AwarenessBlockSelection,
+  type AwarenessTextSelectionPart,
+  collectAwarenessPresence,
+  SELECTION_FIELD,
 } from '@/lib/collab/awareness'
 import { documentId, userId } from '@/lib/models/ids'
 
@@ -50,6 +52,77 @@ describe('RemoteTextSelection', () => {
       'Alice',
     )
     expect(container.querySelector('.remote-selection-caret')).toBeNull()
+  })
+
+  // FR-PROFILE-060, FR-PRESENCE-018
+  it('labels a selection and a caret with the shown name it is given', () => {
+    const { container } = render(RemoteTextSelection, {
+      text: 'Hello world',
+      selections: [
+        selection(
+          { anchor: 6, head: 11, text: 'world' },
+          { name: 'Ada Lovelace' },
+        ),
+        selection(
+          { anchor: 2, head: 2, text: '' },
+          {
+            clientId: 2,
+            id: userId('0190a000-0000-7000-8000-000000000502'),
+            name: 'Grace Hopper',
+          },
+        ),
+      ],
+    })
+
+    expect(
+      container.querySelector(
+        '.remote-selection-highlight .remote-selection-label',
+      ),
+    ).toHaveTextContent('Ada Lovelace')
+    expect(
+      container.querySelector('.remote-selection-caret .remote-selection-label'),
+    ).toHaveTextContent('Grace Hopper')
+  })
+
+  // FR-PROFILE-060, FR-PRESENCE-018
+  it('labels a selection read from awareness with the published shown name', () => {
+    const { selections } = collectAwarenessPresence(
+      [
+        [
+          2,
+          {
+            user: {
+              id: '0190a000-0000-7000-8000-000000000503',
+              name: 'Ada Lovelace',
+              color: '#123456',
+            },
+            [SELECTION_FIELD]: {
+              parts: [
+                {
+                  block: 'section-1',
+                  kind: 'text',
+                  anchor: 6,
+                  head: 11,
+                  text: 'world',
+                  prefix: 'Hello ',
+                  suffix: '',
+                },
+              ],
+            },
+          },
+        ],
+      ],
+      1,
+    )
+
+    const { container } = render(RemoteTextSelection, {
+      text: 'Hello world',
+      selections: selections['section-1'] ?? [],
+    })
+
+    expect(container.querySelector('.remote-selection-label')).toHaveTextContent(
+      'Ada Lovelace',
+    )
   })
 
   it('does not add template whitespace around the mirrored text', () => {

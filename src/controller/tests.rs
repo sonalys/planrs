@@ -488,7 +488,8 @@ fn detached_batch_writer() -> Arc<InMemoryDocumentBatchWriter> {
 fn test_state() -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
     let documents = Arc::new(InMemoryDocumentRepository::default());
-    let access = Arc::new(InMemoryAccessRepository::default());
+    // Role levels written through the users fake reach access checks.
+    let access = Arc::new(InMemoryAccessRepository::sharing(&users));
     Arc::new(AppState::new(Dependencies {
         user_repository: users.clone(),
         document_repository: documents.clone(),
@@ -497,6 +498,7 @@ fn test_state() -> Arc<AppState> {
         onboarding_repository: Arc::new(InMemoryOnboardingRepository::with_users(users)),
         invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
         document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
+        oidc: None,
     }))
 }
 
@@ -527,8 +529,8 @@ impl Drop for TestServer {
 impl TestServer {
     async fn start() -> Self {
         let documents = Arc::new(InMemoryDocumentRepository::default());
-        let access = Arc::new(InMemoryAccessRepository::default());
         let users = Arc::new(InMemoryUserRepository::new());
+        let access = Arc::new(InMemoryAccessRepository::sharing(&users));
         let state = Arc::new(AppState::new(Dependencies {
             user_repository: users.clone(),
             document_repository: documents.clone(),
@@ -540,6 +542,7 @@ impl TestServer {
                 documents.clone(),
                 access.clone(),
             )),
+            oidc: None,
         }));
         let app = app_with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -772,6 +775,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
         invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
         document_batch_writer: detached_batch_writer(),
+        oidc: None,
     }));
     let response = login(
         State(state.clone()),
@@ -893,19 +897,23 @@ async fn first_visitor_creates_the_admin_account_without_documents() {
         .list_subject_relations(&SubjectId::role("admin"))
         .await
         .unwrap();
-    for (object_type, object_id, relation) in [
-        ("system", crate::auth::WORKSPACE_SYSTEM, "admin"),
-        ("folder", WORKSPACE_FOLDER, "editor"),
-    ] {
-        assert!(
-            admin_relations.iter().any(|granted| {
-                granted.object_type == object_type
-                    && granted.object_id.as_str() == object_id
-                    && granted.relation == relation
-            }),
-            "admin role is missing {object_type}:{object_id}#{relation}"
-        );
-    }
+    // FR-WORKSPACE-003, FR-WORKSPACE-006, FR-ACCESS-005: the role's level is
+    // its whole grant; it needs no folder or index grant.
+    let granted: Vec<_> = admin_relations
+        .iter()
+        .map(|granted| {
+            (
+                granted.object_type.as_str(),
+                granted.object_id.as_str(),
+                granted.relation.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        granted,
+        [("system", crate::auth::WORKSPACE_SYSTEM, "admin")],
+        "the admin role holds exactly its level"
+    );
     let relations = state
         .dependencies
         .access_repository
@@ -4502,6 +4510,7 @@ async fn two_websocket_sessions_share_inline_reference_updates() {
                 documents.clone(),
                 access,
             )),
+            oidc: None,
         },
         std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
     );
@@ -4659,6 +4668,7 @@ async fn serves_built_frontend_beside_the_api() {
             onboarding_repository: Arc::new(InMemoryOnboardingRepository::new()),
             invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
             document_batch_writer: detached_batch_writer(),
+            oidc: None,
         },
         &dir,
     );
@@ -6347,6 +6357,18 @@ async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
         )
         .await
         .unwrap();
+    // A grant on the root of the chain, addressed to a role.
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::role("member"),
+            "folder",
+            WORKSPACE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
 
     let admin_backend = ServerWorkspaceBackend {
         state: &state,
@@ -6362,7 +6384,7 @@ async fn folder_relations_reads_an_ancestor_chain_in_one_call() {
             && relation.relation == "viewer"
     }));
     assert!(relations.iter().any(|relation| {
-        relation.subject_id == SubjectId::role("admin")
+        relation.subject_id == SubjectId::role("member")
             && relation.object_id.as_str() == WORKSPACE_FOLDER
     }));
 

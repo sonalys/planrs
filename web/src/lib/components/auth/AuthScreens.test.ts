@@ -13,6 +13,7 @@ import SignInScreen from './SignInScreen.svelte'
 describe('SignInScreen', () => {
   function setup(overrides: Record<string, unknown> = {}) {
     const onsubmit = vi.fn()
+    const onsso = vi.fn()
     render(SignInScreen, {
       loginUsername: '',
       loginPassword: '',
@@ -20,11 +21,59 @@ describe('SignInScreen', () => {
       loggingIn: false,
       offlineLoginAvailable: false,
       localAuth: null,
+      ssoName: null,
+      passwordSignIn: true,
+      ssoError: '',
       onsubmit,
+      onsso,
       ...overrides,
     })
-    return { onsubmit }
+    return { onsubmit, onsso }
   }
+
+  it('offers no single sign-on without a provider', () => {
+    setup()
+    expect(screen.queryByRole('button', { name: /Sign in with/ })).toBeNull()
+    expect(screen.queryByText('or')).toBeNull()
+  })
+
+  // FR-OIDC-040
+  it('offers single sign-on next to the password form', async () => {
+    const { onsso, onsubmit } = setup({ ssoName: 'Acme ID' })
+    expect(screen.getByText('or')).toBeVisible()
+    expect(screen.getByLabelText('Username')).toBeVisible()
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Sign in with Acme ID' }),
+    )
+    expect(onsso).toHaveBeenCalledOnce()
+    expect(onsubmit).not.toHaveBeenCalled()
+  })
+
+  // FR-OIDC-063
+  it('offers only single sign-on while password sign-in is disabled', () => {
+    setup({
+      ssoName: 'Acme ID',
+      passwordSignIn: false,
+      offlineLoginAvailable: true,
+      localAuth: { username: 'admin' },
+    })
+    expect(
+      screen.getByRole('button', { name: 'Sign in with Acme ID' }),
+    ).toBeVisible()
+    expect(screen.queryByLabelText('Username')).toBeNull()
+    expect(screen.queryByLabelText('Password')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Continue' })).toBeNull()
+    expect(screen.queryByText(/Offline sign-in/)).toBeNull()
+    expect(screen.queryByText('or')).toBeNull()
+  })
+
+  // FR-OIDC-042
+  it('announces why single sign-on failed', () => {
+    setup({ ssoName: 'Acme ID', ssoError: 'Single sign-on was cancelled.' })
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Single sign-on was cancelled.',
+    )
+  })
 
   it('submits the credentials and keeps typed values', async () => {
     const { onsubmit } = setup()
@@ -58,6 +107,7 @@ describe('SignInScreen', () => {
 describe('SetupScreen', () => {
   function setup(overrides: Record<string, unknown> = {}) {
     const onsubmit = vi.fn()
+    const onsso = vi.fn()
     render(SetupScreen, {
       setupUsername: '',
       setupPassword: '',
@@ -66,11 +116,45 @@ describe('SetupScreen', () => {
       setupPasswordError: '',
       setupPasswordConfirmError: '',
       setupBusy: false,
+      ssoName: null,
+      passwordSignIn: true,
+      ssoError: '',
       onsubmit,
+      onsso,
       ...overrides,
     })
-    return { onsubmit }
+    return { onsubmit, onsso }
   }
+
+  it('keeps the password setup while password sign-in is enabled', () => {
+    setup({ ssoName: 'Acme ID' })
+    expect(
+      screen.getByRole('button', { name: 'Create admin account' }),
+    ).toBeVisible()
+    expect(screen.queryByRole('button', { name: /Set up with/ })).toBeNull()
+  })
+
+  // FR-OIDC-062, FR-OIDC-063
+  it('sets up through single sign-on while password sign-in is disabled', async () => {
+    const { onsso, onsubmit } = setup({
+      ssoName: 'Acme ID',
+      passwordSignIn: false,
+      ssoError: 'Acme ID could not complete the sign-in. Try again.',
+    })
+    expect(
+      screen.getByText(/first person to sign in with Acme ID/),
+    ).toBeVisible()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Acme ID could not complete the sign-in. Try again.',
+    )
+    expect(screen.queryByLabelText('Username')).toBeNull()
+    expect(screen.queryByLabelText('Password')).toBeNull()
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Set up with Acme ID' }),
+    )
+    expect(onsso).toHaveBeenCalledOnce()
+    expect(onsubmit).not.toHaveBeenCalled()
+  })
 
   it('submits the form and reports field errors', async () => {
     const { onsubmit } = setup({

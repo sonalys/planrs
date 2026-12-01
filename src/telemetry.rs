@@ -257,11 +257,42 @@ fn route_label(request: &Request) -> String {
     )
 }
 
+/// Query parameters whose values are credentials or protocol secrets, such
+/// as the single sign-on callback's authorization code (`NFR-OIDC-002`).
+const SECRET_QUERY_PARAMETERS: [&str; 9] = [
+    "code",
+    "state",
+    "nonce",
+    "token",
+    "id_token",
+    "access_token",
+    "refresh_token",
+    "code_verifier",
+    "session_state",
+];
+
+/// The query string as traces may record it: every secret parameter keeps
+/// its name and loses its value.
+fn loggable_query(query: &str) -> String {
+    query
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((name, _))
+                if SECRET_QUERY_PARAMETERS.contains(&name.to_ascii_lowercase().as_str()) =>
+            {
+                format!("{name}=[redacted]")
+            }
+            _ => pair.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 /// Axum middleware that starts the server span, joins an incoming W3C
 /// `traceparent`, and records the HTTP semantic-convention attributes.
 pub async fn trace_http(request: Request, next: Next) -> Response {
     let method = request.method().clone();
-    let query = request.uri().query().unwrap_or("").to_string();
+    let query = loggable_query(request.uri().query().unwrap_or(""));
     let route = route_label(&request);
     let path = route.clone();
     let user_agent = request
@@ -359,6 +390,7 @@ where
 
 #[cfg(test)]
 mod tests {
+
     //! Observability requirements.
     //!
     //! - Every HTTP request is a server span, incoming W3C `traceparent`
@@ -417,5 +449,21 @@ mod tests {
     fn default_filter_enables_sql_query_timing() {
         let filter = EnvFilter::new(DEFAULT_FILTER);
         assert!(filter.to_string().contains("sqlx::query=debug"));
+    }
+
+    // NFR-OIDC-002
+    #[test]
+    fn secret_query_parameters_are_redacted() {
+        assert_eq!(
+            loggable_query("code=abc123&state=xyz&return=%23%2F&sso_error=expired"),
+            "code=[redacted]&state=[redacted]&return=%23%2F&sso_error=expired"
+        );
+        assert_eq!(
+            loggable_query("error=access_denied&state=s"),
+            "error=access_denied&state=[redacted]"
+        );
+        assert_eq!(loggable_query("CODE=abc"), "CODE=[redacted]");
+        assert_eq!(loggable_query(""), "");
+        assert_eq!(loggable_query("flag"), "flag");
     }
 }

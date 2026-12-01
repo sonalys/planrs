@@ -8,9 +8,11 @@ use super::invitations::{
     accept_invitation, archive_invitation, create_invitation, get_invitation, list_invitations,
     revoke_invitation,
 };
+use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
+use super::roles::{create_role, delete_role, list_roles, update_role};
 use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
-use super::users::{create_user, delete_user, list_roles, list_users, update_user};
+use super::users::{create_user, delete_user, list_users, update_user};
 use super::ws_session::websocket;
 use crate::{
     ports::repository::{DocumentId, DocumentUpdate},
@@ -37,6 +39,9 @@ pub struct Dependencies {
     pub invitation_repository: Arc<dyn ports::repository::InvitationRepository>,
     /// Writes documents and their access relations as one unit (DR-0022).
     pub document_batch_writer: Arc<dyn ports::repository::DocumentBatchWriter>,
+    /// The single sign-on provider, when `PLANRS_OIDC_ISSUER` configures one
+    /// (DR-0038).
+    pub oidc: Option<Arc<crate::oidc::OidcProvider>>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
@@ -77,8 +82,12 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/setup", get(setup_status).post(create_initial_admin))
         .route("/login", post(login))
         .route("/logout", post(logout))
+        .route("/auth/methods", get(sign_in_methods))
+        .route("/auth/oidc/login", get(oidc_login))
+        .route("/auth/oidc/callback", get(oidc_callback))
         .route("/users", get(list_users).post(create_user))
-        .route("/roles", get(list_roles))
+        .route("/roles", get(list_roles).post(create_role))
+        .route("/roles/{name}", patch(update_role).delete(delete_role))
         .route("/users/{user_id}", patch(update_user).delete(delete_user))
         .route(
             "/invitations",

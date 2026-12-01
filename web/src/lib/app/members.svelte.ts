@@ -13,6 +13,7 @@ import type {
 import {
   replaceDirectoryUser,
   replaceManagedUser,
+  updatedProfile,
   type UserEditState,
   validUsername,
 } from '@/lib/models/users'
@@ -60,6 +61,16 @@ class MembersState {
   createdInvitationLink = $state('')
   editingUser = $state<UserEditState | null>(null)
   savingUser = $state(false)
+  /** The role request in flight; every role action waits for it. */
+  roleBusy = $state<RoleAction | null>(null)
+  rolesError = $state('')
+  roleNotice = $state('')
+}
+
+/** A role request in flight, for the settings role list (FR-MEMBER-011). */
+export interface RoleAction {
+  kind: 'create' | 'level' | 'delete'
+  name: string
 }
 
 export const membersState = new MembersState()
@@ -127,7 +138,11 @@ function applyUserSummary(updated: UserSummary): void {
   )
   cacheJson('users', membersState.userDirectory)
   if (authState.session?.user_id === updated.id) {
-    authState.session = { ...authState.session, username: updated.username }
+    authState.session = {
+      ...authState.session,
+      username: updated.username,
+      ...updatedProfile(updated, authState.session),
+    }
     cacheJson('session', authState.session)
     updateLocalAuthIdentity()
     refreshCollaborationIdentity()
@@ -152,6 +167,8 @@ async function loadUsers(): Promise<void> {
       if (fresh) {
         authState.session = fresh
         cacheJson('session', fresh)
+        updateLocalAuthIdentity()
+        refreshCollaborationIdentity()
       }
     }
   } catch (error) {
@@ -190,6 +207,9 @@ export async function loadShareUsers(): Promise<void> {
         id: user.id,
         username: user.username,
         role: '',
+        first_name: user.first_name ?? null,
+        last_name: user.last_name ?? null,
+        avatar_url: user.avatar_url ?? null,
       })),
     )
   }
@@ -207,6 +227,8 @@ export async function loadShareUsers(): Promise<void> {
       if (fresh) {
         authState.session = fresh
         cacheJson('session', fresh)
+        updateLocalAuthIdentity()
+        refreshCollaborationIdentity()
       }
     }
     if (authState.isAdmin) {
@@ -241,20 +263,25 @@ export async function loadShareUsers(): Promise<void> {
   }
 }
 
+/// Show a role list and keep the invitation form on a role that still exists.
+function setRoles(next: RoleSummary[]): void {
+  membersState.roles = next
+  const available = new Set([
+    'admin',
+    'member',
+    ...membersState.roles.map((role) => role.name),
+  ])
+  if (!available.has(membersState.inviteRoleDraft)) {
+    membersState.inviteRoleDraft = available.has('member')
+      ? 'member'
+      : [...available][0]
+  }
+}
+
 async function loadRoles(): Promise<void> {
   if (!connectionState.networkOnline) return
   try {
-    membersState.roles = await api.listRoles()
-    const available = new Set([
-      'admin',
-      'member',
-      ...membersState.roles.map((role) => role.name),
-    ])
-    if (!available.has(membersState.inviteRoleDraft)) {
-      membersState.inviteRoleDraft = available.has('member')
-        ? 'member'
-        : [...available][0]
-    }
+    setRoles(await api.listRoles())
   } catch (error) {
     if (handleUnauthorized(error)) {
       closeSettings()
@@ -289,6 +316,146 @@ async function loadInvitations(): Promise<void> {
 
 export function loadMembers(): void {
   void Promise.all([loadUsers(), loadRoles(), loadInvitations()])
+}
+
+/**
+ * How many loaded members hold each role, for the settings role list
+ * (FR-MEMBER-011).
+ */
+export function roleMemberCounts(
+  users: readonly UserSummary[],
+): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const user of users) {
+    counts.set(user.role, (counts.get(user.role) ?? 0) + 1)
+  }
+  return counts
+}
+
+const ROLE_NAME_RULE =
+  'Use lowercase letters, numbers, hyphens, and underscores.'
+
+/** Why the server would refuse a new role name, or `null` (FR-MEMBER-008). */
+function newRoleProblem(name: string): string | null {
+  if (name === '') return 'Enter a role name.'
+  if (!/^[a-z0-9_-]+$/.test(name)) return ROLE_NAME_RULE
+  if (name === 'public') return 'The name public is reserved.'
+  if (membersState.roles.some((role) => role.name === name)) {
+    return 'Role already exists.'
+  }
+  return null
+}
+
+/**
+ * Run one role request at a time, online only, and show its rejection in the
+ * role list. Resolves to whether the server accepted it.
+ */
+async function runRoleAction(
+  action: RoleAction,
+  verb: string,
+  request: () => Promise<void>,
+): Promise<boolean> {
+  if (membersState.roleBusy) return false
+  membersState.roleNotice = ''
+  if (!requireOnline(verb)) {
+    membersState.rolesError = `${verb} needs a connection.`
+    return false
+  }
+  membersState.roleBusy = action
+  membersState.rolesError = ''
+  try {
+    await request()
+  } catch (error) {
+    if (handleUnauthorized(error)) {
+      closeSettings()
+      return false
+    }
+    membersState.rolesError = isNetworkError(error)
+      ? `${verb} needs a connection.`
+      : errorText(error)
+    return false
+  } finally {
+    membersState.roleBusy = null
+  }
+  // The server's list may also hold roles single sign-on created meanwhile.
+  void loadRoles()
+  return true
+}
+
+/** FR-MEMBER-008: resolves to whether the role was created. */
+export async function createRole(
+  rawName: string,
+  isAdmin: boolean,
+): Promise<boolean> {
+  const name = rawName.trim()
+  const problem = newRoleProblem(name)
+  if (problem) {
+    membersState.roleNotice = ''
+    membersState.rolesError = problem
+    return false
+  }
+  return runRoleAction({ kind: 'create', name }, 'Creating a role', async () => {
+    const created = await api.createRole(name, isAdmin)
+    setRoles([
+      ...membersState.roles.filter((role) => role.name !== created.name),
+      created,
+    ])
+    membersState.roleNotice = `Created the ${created.name} role.`
+  })
+}
+
+/** FR-MEMBER-009: switch a role that is not built in between the levels. */
+export async function setRoleLevel(
+  role: RoleSummary,
+  isAdmin: boolean,
+): Promise<void> {
+  if (role.builtin) {
+    membersState.rolesError = 'Built-in roles cannot be changed.'
+    return
+  }
+  if (role.is_admin === isAdmin) return
+  await runRoleAction(
+    { kind: 'level', name: role.name },
+    'Changing a role',
+    async () => {
+      const updated = await api.updateRole(role.name, isAdmin)
+      setRoles(
+        membersState.roles.map((entry) =>
+          entry.name === updated.name ? updated : entry,
+        ),
+      )
+      membersState.roleNotice = updated.is_admin
+        ? `The ${updated.name} role now administers the workspace.`
+        : `The ${updated.name} role is now a member role.`
+    },
+  )
+}
+
+/** FR-MEMBER-010: delete a role nobody holds, after a confirmation. */
+export function deleteRole(role: RoleSummary): void {
+  if (role.builtin) {
+    membersState.rolesError = 'Built-in roles cannot be deleted.'
+    return
+  }
+  requestConfirm({
+    title: `Delete the ${role.name} role?`,
+    message:
+      'Pages shared with this role lose that access. Removed members and past invitations that named it will name member instead.',
+    confirmLabel: 'Delete role',
+    action: async () => {
+      await runRoleAction(
+        { kind: 'delete', name: role.name },
+        'Deleting a role',
+        async () => {
+          await api.deleteRole(role.name)
+          setRoles(
+            membersState.roles.filter((entry) => entry.name !== role.name),
+          )
+          membersState.roleNotice = `Deleted the ${role.name} role.`
+        },
+      )
+    },
+  })
 }
 
 export async function createInvitation(): Promise<void> {

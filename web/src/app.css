@@ -8337,11 +8337,29 @@ th {
   position: absolute;
   top: 14px;
   left: 10px;
-  padding: 1px 6px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px 1px 2px;
   border-radius: 8px;
   color: #fff;
   font-size: 11px;
   white-space: nowrap;
+}
+
+/* FR-PRESENCE-018: the person's picture, or their initial, before the name. */
+.canvas-pointer-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 0.25);
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .canvas-hint {

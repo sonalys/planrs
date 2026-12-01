@@ -53,6 +53,8 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0033](0033-server-composition-and-errors.md) | The server controller is one module per concern; repository ports return a typed error and storage failures never reach clients verbatim; strict lints for both targets | `FR-AUTH`, `FR-API` |
 | [DR-0035](0035-client-seeded-demo-workspace.md) | Setup creates no documents; the client detects an empty workspace and an administrator adds the demo in one document batch | `FR-WORKSPACE`, `FR-SEED`, `NFR-SEED` |
 | [DR-0037](0037-views-name-a-block.md) | A view names one block of another page by id (any kind but a view) and is resolved live and read-only; every checklist block names its own list document (partly supersedes DR-0023) | `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-CANVAS` |
+| [DR-0038](0038-oidc-sign-in.md) | Optional OpenID Connect sign-in configured by environment: `openidconnect` crate, stateless pending-sign-in cookie, accounts linked by issuer and subject (username linking opt-in), and provider groups choosing the one workspace role | `FR-OIDC`, `FR-AUTH`, `FR-MEMBER` |
+| [DR-0039](0039-role-levels-as-relations.md) | A role's level is one relation on the workspace, `admin` or `member`; `admin` there also writes the workspace tree and index; the `is_admin` flag is gone | `FR-WORKSPACE`, `FR-ACCESS`, `FR-MEMBER`, `FR-OIDC` |
 
 ## Conventions
 

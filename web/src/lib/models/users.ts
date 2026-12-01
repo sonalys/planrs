@@ -1,5 +1,6 @@
 import type {
   InvitationSummary,
+  MemberProfile,
   UserDirectoryEntry,
   UserSummary,
 } from './types'
@@ -55,14 +56,112 @@ export function replaceDirectoryUser(
 ): UserDirectoryEntry[] {
   return users.map((user) =>
     user.id === updated.id
-      ? { id: updated.id, username: updated.username }
+      ? {
+          id: updated.id,
+          username: updated.username,
+          ...updatedProfile(updated, user),
+        }
       : user,
   )
 }
 
-export function userInitial(user: UserSummary): string {
-  const name = user.username.trim()
-  return (name.slice(0, 1) || '?').toUpperCase()
+/**
+ * A member's name and picture after an update; a field the update does not
+ * carry keeps its previous value, while `null` clears it.
+ */
+export function updatedProfile(
+  next: MemberProfile,
+  previous: MemberProfile,
+): MemberProfile {
+  return {
+    first_name:
+      next.first_name === undefined ? previous.first_name : next.first_name,
+    last_name:
+      next.last_name === undefined ? previous.last_name : next.last_name,
+    avatar_url:
+      next.avatar_url === undefined ? previous.avatar_url : next.avatar_url,
+  }
+}
+
+/** The fields a member's shown name comes from. */
+interface NamedMember extends MemberProfile {
+  username?: string | null
+}
+
+/**
+ * The name the app shows for a member: the first and last name when the
+ * account has either, and the username otherwise (FR-PROFILE-060).
+ */
+export function memberDisplayName(user: NamedMember): string {
+  const fullName = [user.first_name, user.last_name]
+    .map((part) => part?.trim() ?? '')
+    .filter((part) => part !== '')
+    .join(' ')
+  return fullName || (user.username?.trim() ?? '')
+}
+
+/** Whether a member is shown by a full name, so the username shows beside it. */
+export function hasFullName(user: NamedMember): boolean {
+  return memberDisplayName(user) !== (user.username?.trim() ?? '')
+}
+
+/**
+ * A people-picker entry for a member: the shown name as the title, the
+ * username beside a full name and the role as the description, and the
+ * username as a search keyword (FR-PROFILE-060, FR-PROFILE-062).
+ */
+export function memberSearchOption(user: UserSummary): {
+  id: UserId
+  title: string
+  description: string
+  keywords: string
+} {
+  return {
+    id: user.id,
+    title: memberDisplayName(user) || user.username,
+    description: [hasFullName(user) ? `@${user.username.trim()}` : '', user.role]
+      .filter((part) => part.trim() !== '')
+      .join(' · '),
+    keywords: user.username,
+  }
+}
+
+/**
+ * Whether a member matches a people search by username or shown name
+ * (FR-PROFILE-060); an empty query matches everyone.
+ */
+export function memberMatchesQuery(user: NamedMember, query: string): boolean {
+  const text = query.trim().toLowerCase()
+  if (text === '') return true
+  return [user.username ?? '', memberDisplayName(user)].some((field) =>
+    field.toLowerCase().includes(text),
+  )
+}
+
+/** The first letter of the member's shown name (FR-PROFILE-061). */
+export function userInitial(user: NamedMember): string {
+  return nameInitial(memberDisplayName(user))
+}
+
+/** The first letter of a name, upper-cased, or `?` for an empty name. */
+export function nameInitial(name: string): string {
+  return (Array.from(name.trim())[0] ?? '?').toUpperCase()
+}
+
+/**
+ * A picture URL the app may load: absolute `http` or `https` only, matching
+ * what the server stores (FR-OIDC-051). Anything else shows the letter.
+ */
+export function safeAvatarUrl(value: unknown): string | null {
+  if (typeof value !== 'string' || value.trim() === '') return null
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' || url.protocol === 'http:'
+      ? url.href
+      : null
+  } catch {
+    return null
+  }
 }
 
 export function roleLabel(role: string): string {

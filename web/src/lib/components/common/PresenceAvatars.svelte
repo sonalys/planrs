@@ -1,12 +1,16 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import type { UserId } from '@/lib/models/ids'
+  import MemberAvatar from './MemberAvatar.svelte'
 
   export interface PresenceUser {
     clientId: number
+    /** The member's shown name (FR-PROFILE-060). */
     name: string
     color: string
     id?: UserId
+    /** The member's picture; the bubble shows the initial without one. */
+    avatar?: string
   }
 
   interface Props {
@@ -212,7 +216,8 @@
             onpick(user)
           }}
         >
-          {user.name.slice(0, 1).toUpperCase()}
+          <!-- FR-PRESENCE-018: the picture, or the initial on the colour. -->
+          <MemberAvatar name={user.name} avatarUrl={user.avatar} />
         </button>
       {:else}
         <button
@@ -226,7 +231,8 @@
           aria-expanded={cardUser?.clientId === user.clientId}
           onclick={(event) => openCard(event, user)}
         >
-          {user.name.slice(0, 1).toUpperCase()}
+          <!-- FR-PRESENCE-018: the picture, or the initial on the colour. -->
+          <MemberAvatar name={user.name} avatarUrl={user.avatar} />
         </button>
       {/if}
     {/each}
@@ -262,7 +268,7 @@
               style={`background: ${user.color}`}
               aria-hidden="true"
             >
-              {user.name.slice(0, 1).toUpperCase()}
+              <MemberAvatar name={user.name} avatarUrl={user.avatar} />
             </span>
             {#if onpick}
               <button
@@ -317,7 +323,7 @@
         style={`background: ${cardUser.color}`}
         aria-hidden="true"
       >
-        {cardUser.name.slice(0, 1).toUpperCase()}
+        <MemberAvatar name={cardUser.name} avatarUrl={cardUser.avatar} />
       </span>
       <div class="presence-card-meta">
         <p class="presence-card-name">{cardUser.name}</p>
@@ -389,6 +395,7 @@
   .presence-avatar {
     position: relative;
     z-index: 0;
+    overflow: hidden;
     padding: 0;
     color: #fff;
     cursor: pointer;
@@ -485,6 +492,7 @@
     flex: none;
     width: 22px;
     height: 22px;
+    overflow: hidden;
     border-radius: 50%;
     color: #fff;
     font-size: 10px;
@@ -546,6 +554,7 @@
     flex: none;
     width: 38px;
     height: 38px;
+    overflow: hidden;
     border-radius: 50%;
     color: #fff;
     font-size: 15px;

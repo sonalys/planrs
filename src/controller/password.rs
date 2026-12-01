@@ -85,9 +85,27 @@ pub async fn hash(password: String) -> Result<String, PasswordError> {
     blocking(move || hash_blocking(&password)).await?
 }
 
+/// What the stored hash of an account without a password starts with. bcrypt
+/// hashes start with `$2`, so no password verifies against it.
+const UNUSABLE_PREFIX: &str = "!no-password!";
+
+/// A stored password hash that no password matches, for an account made by
+/// single sign-on (`FR-OIDC-024`). It is random, so sessions bound to it end
+/// when the owner later sets a password, as for any password change.
+pub fn unusable_hash() -> String {
+    use rand::distr::{Alphanumeric, SampleString};
+    format!(
+        "{UNUSABLE_PREFIX}{}",
+        Alphanumeric.sample_string(&mut rand::rng(), 32)
+    )
+}
+
 /// Whether `password` matches `hash`. `None` stands for an account that does
-/// not exist: the answer is always `false`, after the same work.
+/// not exist, and an account without a password counts as one: the answer is
+/// always `false`, after the same work, so neither can be told from a wrong
+/// password by the response time.
 pub async fn verify(password: String, hash: Option<String>) -> bool {
+    let hash = hash.filter(|hash| !hash.starts_with(UNUSABLE_PREFIX));
     blocking(move || {
         let known = hash.is_some();
         let Some(hash) = hash.or_else(|| ABSENT_ACCOUNT_HASH.clone()) else {
@@ -120,6 +138,16 @@ mod tests {
     async fn an_absent_account_never_verifies() {
         assert!(!verify("no account has this password".to_string(), None).await);
         assert!(!verify(String::new(), None).await);
+    }
+
+    // FR-OIDC-024, FR-AUTH-007
+    #[tokio::test]
+    async fn an_account_without_a_password_never_verifies() {
+        let stored = unusable_hash();
+        assert_ne!(stored, unusable_hash());
+        assert!(!verify(String::new(), Some(stored.clone())).await);
+        assert!(!verify(stored.clone(), Some(stored.clone())).await);
+        assert!(!verify("no account has this password".to_string(), Some(stored)).await);
     }
 
     // FR-AUTH-008

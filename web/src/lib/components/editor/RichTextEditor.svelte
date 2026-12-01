@@ -59,11 +59,13 @@
   import {
     MAX_SELECTION_PARTS,
     SELECTION_FIELD,
+    awarenessMemberKey,
     normalizeSelectionReport,
     type AwarenessOpaqueReference,
     type AwarenessOpaqueSelectionPart,
     type AwarenessSelectionPart,
     type AwarenessTextSelectionPart,
+    type AwarenessUser,
   } from '@/lib/collab/awareness'
   import { registerSelectionBlockSerializer } from '@/lib/collab/selectionReport'
 
@@ -137,6 +139,13 @@
   } from '@/lib/editor/virtualSections'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
+  import type { MemberProfile } from '@/lib/models/types'
+  import {
+    hasFullName,
+    memberDisplayName,
+    memberMatchesQuery,
+  } from '@/lib/models/users'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
 import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import {
     type ReferenceDocumentOption,
@@ -833,7 +842,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           return () => {
             const entries = [...target.getStates()]
             // One person can have several tabs. Keep the newest report for a
-            // name so the editor does not draw a second caret or name tag.
+            // member (by user id, or by name for a guest) so the editor does
+            // not draw a second caret or name tag (FR-PRESENCE-002).
             const owners = new Map<
               string,
               { client: number; updated: number }
@@ -841,12 +851,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             for (const [client, state] of entries) {
               if (client === target.clientID) continue
               const value = state as Record<string, unknown>
-              const user = value.user as { name?: unknown } | undefined
-              const name =
-                typeof user?.name === 'string'
-                  ? user.name.trim().toLowerCase()
-                  : ''
-              if (name === '') continue
+              const member = awarenessMemberKey(value.user)
+              if (member === '') continue
               const report = normalizeSelectionReport(
                 value[SELECTION_FIELD],
               )
@@ -856,20 +862,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                 ) ?? false
               if (!scoped) continue
               const updated = target.meta.get(client)?.lastUpdated ?? 0
-              const current = owners.get(name)
+              const current = owners.get(member)
               if (!current || updated > current.updated) {
-                owners.set(name, { client, updated })
+                owners.set(member, { client, updated })
               }
             }
             const states = new Map<number, Record<string, unknown>>()
             for (const [client, state] of entries) {
               const value = state as Record<string, unknown>
-              const user = value.user as { name?: unknown } | undefined
-              const name =
-                typeof user?.name === 'string'
-                  ? user.name.trim().toLowerCase()
-                  : ''
-              const owner = name ? owners.get(name) : undefined
+              const member = awarenessMemberKey(value.user)
+              const owner = member ? owners.get(member) : undefined
               if (owner && owner.client !== client) {
                 states.set(client, {
                   ...value,
@@ -1338,13 +1340,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     property: string | null
   }
 
-  type MentionUser = { id: UserId; username: string }
+  /** A member the mention picker offers, with their name and picture. */
+  type MentionUser = { id: UserId; username: string } & MemberProfile
 
   interface CollaborationConfig {
     doc: Y.Doc
     section: string
     awareness: Awareness
-    user: { name: string; color: string }
+    /** Published as the awareness `user`: shown name and picture (FR-PRESENCE-018). */
+    user: AwarenessUser
   }
 
   interface Props {
@@ -1365,8 +1369,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     nativeSelection?: boolean
     collaboration?: CollaborationConfig | null
     referenceOptions?: ReferenceDocumentOption[]
-    users?: Array<{ id: UserId; username: string }>
-    currentUser?: { id: UserId; username: string } | null
+    users?: MentionUser[]
+    currentUser?: MentionUser | null
     onDocumentReferencePick?: (option: ReferenceDocumentOption) => void
     onOpenReference?: (
       id: DocumentId,
@@ -3566,13 +3570,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   function currentMentionOptions(): MentionUser[] {
     const query = mentionQuery.trim().toLowerCase()
-    const matches = users.filter((user) => {
-      if (query === '') return true
-      return (
-        user.username.toLowerCase().includes(query) ||
-        user.id.toLowerCase().includes(query)
-      )
-    })
+    // FR-PROFILE-060: a member is found by username or shown name.
+    const matches = users.filter(
+      (user) =>
+        memberMatchesQuery(user, query) ||
+        user.id.toLowerCase().includes(query),
+    )
     if (query === 'me' && currentUser) {
       return [
         currentUser,
@@ -5848,10 +5851,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               onmouseenter={() => (mentionIndex = index)}
               onclick={() => insertMention(user)}
             >
-              <span class="mention-picker-avatar">
-                {user.username.slice(0, 2).toUpperCase()}
+              <!-- FR-PROFILE-060–062: picture or initial, the shown name,
+                   and the username beside a full name. The inserted mention
+                   stays @username. -->
+              <span class="mention-picker-avatar" aria-hidden="true">
+                <MemberAvatar
+                  name={memberDisplayName(user) || user.username}
+                  avatarUrl={user.avatar_url}
+                />
               </span>
-              <span class="mention-picker-name">@{user.username}</span>
+              {#if hasFullName(user)}
+                <span class="mention-picker-name">{memberDisplayName(user)}</span>
+                <span class="mention-picker-username">@{user.username}</span>
+              {:else}
+                <span class="mention-picker-name">@{user.username}</span>
+              {/if}
               {#if currentUser?.id === user.id}
                 <span class="mention-picker-you">you</span>
               {/if}
@@ -5891,3 +5905,20 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     </div>
   {/if}
 </div>
+
+<style>
+  /* FR-PROFILE-061: the picture fills the mention picker's avatar bubble. */
+  .mention-picker-avatar {
+    overflow: hidden;
+  }
+
+  /* FR-PROFILE-062: the username beside a full name. */
+  .mention-picker-username {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--muted);
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>

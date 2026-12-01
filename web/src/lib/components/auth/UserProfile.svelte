@@ -4,11 +4,17 @@
   import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
   import type { AccountControls } from '@/lib/models/users'
   import type { WorkspaceSocket } from '@/lib/api/workspaceSocket'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import AccountSettings from './AccountSettings.svelte'
 
   interface Props {
     userId: UserId
+    /** The account's username; the own profile's account section changes it. */
     username: string
+    /** The member's shown name (FR-PROFILE-060); the username when omitted. */
+    displayName?: string
+    /** The account's picture (FR-PROFILE-061). */
+    avatarUrl?: string | null
     color?: string
     workspace: Pick<WorkspaceSocket, 'userActivity' | 'userDocuments'>
     onOpenDocument: (id: DocumentId) => void
@@ -19,11 +25,17 @@
   let {
     userId,
     username,
+    displayName = '',
+    avatarUrl = null,
     color = 'var(--accent)',
     workspace,
     onOpenDocument,
     account = null,
   }: Props = $props()
+
+  let shownName = $derived(displayName.trim() || username)
+  // FR-PROFILE-062: a full name keeps the username beside it.
+  let showUsername = $derived(shownName !== username.trim() && username.trim() !== '')
 
   let activity = $state.raw<UserActivityEntry[]>([])
   let created = $state.raw<DocumentSummary[]>([])
@@ -126,22 +138,25 @@
   })
 </script>
 
-<section class="user-profile" aria-label={`Profile for ${username}`}>
+<section class="user-profile" aria-label={`Profile for ${shownName}`}>
   <header class="user-profile-head">
     <span
       class="user-profile-avatar"
       style={`background: ${color}`}
       aria-hidden="true"
     >
-      {(username.trim().slice(0, 1) || '?').toUpperCase()}
+      <MemberAvatar name={shownName} {avatarUrl} />
     </span>
     <div class="user-profile-heading">
       <div class="user-profile-name">
-        <h1>{username}</h1>
+        <h1>{shownName}</h1>
         {#if account}
           <span class="you-pill">You</span>
         {/if}
       </div>
+      {#if showUsername}
+        <p class="user-profile-username muted">@{username.trim()}</p>
+      {/if}
       <p class="muted small">
         {account
           ? 'Your account, your recent edits, and the pages you created.'
@@ -302,6 +317,7 @@
     flex: none;
     width: 56px;
     height: 56px;
+    overflow: hidden;
     border-radius: 50%;
     color: #fff;
     font-size: 23px;
@@ -331,6 +347,11 @@
 
   .user-profile-heading p {
     margin: 2px 0 0;
+  }
+
+  .user-profile-username {
+    overflow-wrap: anywhere;
+    font-size: 13px;
   }
 
   .user-profile-grid {

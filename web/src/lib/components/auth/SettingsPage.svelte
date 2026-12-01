@@ -1,7 +1,17 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
+  import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import InvitationRow from './InvitationRow.svelte'
+  import RoleManager from './RoleManager.svelte'
+  import { authState } from '@/lib/app/auth.svelte'
   import Select from '@/lib/forms/Select.svelte'
+  import {
+    createRole,
+    deleteRole,
+    membersState,
+    roleMemberCounts,
+    setRoleLevel,
+  } from '@/lib/app/members.svelte'
   import { avatarColor } from '@/lib/utils/avatar'
   import { formatBytes, formatTime } from '@/lib/utils/format'
   import {
@@ -18,9 +28,10 @@
     WhoAmI,
   } from '@/lib/models/types'
   import {
+    hasFullName,
     invitationStatus,
+    memberDisplayName,
     roleLabel,
-    userInitial,
     type UserEditState,
   } from '@/lib/models/users'
 
@@ -152,8 +163,8 @@
     // Keep the built-in roles selectable even before the role list loads, and
     // merge custom roles from the server without duplicating admin/member.
     const merged = new Map<string, RoleSummary>([
-      ['admin', { name: 'admin', is_admin: true }],
-      ['member', { name: 'member', is_admin: false }],
+      ['admin', { name: 'admin', is_admin: true, builtin: true }],
+      ['member', { name: 'member', is_admin: false, builtin: true }],
     ])
     for (const role of roles) merged.set(role.name, role)
     return [...merged.values()].sort((left, right) => {
@@ -161,6 +172,15 @@
       return left.name.localeCompare(right.name)
     })
   })
+
+  // FR-MEMBER-007, FR-ACCESS-005: any role at level `admin` administers, not
+  // only the role named `admin`.
+  const adminRoles = $derived(
+    new Set(roleOptions.filter((role) => role.is_admin).map((role) => role.name)),
+  )
+  // FR-OIDC-061: with password sign-in disabled, people join through single
+  // sign-on and invitations cannot be accepted.
+  const invitationsOpen = $derived(authState.authMethods.password)
 
   const activeInvitations = $derived(
     invitations.filter(
@@ -171,6 +191,23 @@
     invitations.filter(
       (invitation) => invitationStatus(invitation) !== 'Active',
     ),
+  )
+
+  // FR-MEMBER-011: what holds each role, so the role list can say why a role
+  // in use cannot be deleted.
+  const memberCounts = $derived(roleMemberCounts(managedUsers))
+  const invitedRoles = $derived(
+    new Set(activeInvitations.map((invitation) => invitation.role)),
+  )
+
+  // FR-PROFILE-060: the user tab names the signed-in member by their full
+  // name when the account has one.
+  const sessionUsername = $derived(session?.username?.trim() ?? '')
+  const sessionName = $derived(
+    session
+      ? memberDisplayName({ ...session, username: sessionUsername }) ||
+          displayUsername()
+      : '',
   )
 </script>
 
@@ -231,14 +268,17 @@
             style={`--avatar-color: ${avatarColor(session.user_id)}`}
             aria-hidden="true"
           >
-            {displayUsername().slice(0, 1).toUpperCase()}
+            <MemberAvatar name={sessionName} avatarUrl={session.avatar_url} />
           </span>
           <div class="settings-profile-info">
-            <h3>{displayUsername()}</h3>
+            <h3>{sessionName}</h3>
             <div class="settings-profile-meta">
+              {#if sessionUsername !== '' && sessionName !== sessionUsername}
+                <span class="muted small">@{sessionUsername}</span>
+              {/if}
               <span
                 class="role-badge"
-                class:admin={session.role === 'admin'}
+                class:admin={adminRoles.has(session.role ?? '')}
               >
                 {session.role ?? 'member'}
               </span>
@@ -274,7 +314,7 @@
               <span>Role</span>
               <span
                 class="role-badge"
-                class:admin={session.role === 'admin'}
+                class:admin={adminRoles.has(session.role ?? '')}
               >
                 {session.role ?? 'member'}
               </span>
@@ -470,88 +510,103 @@
           </div>
         </section>
       {:else if isAdmin}
-        <section class="card settings-card">
-          <div class="settings-card-head">
-            <div>
-              <h3>Invite member</h3>
-              <p class="muted small">
-                Create a single-use link. Choose the role before sharing it.
-              </p>
-            </div>
-          </div>
-          <form
-            class="settings-password-form"
-            onsubmit={(event) => {
-              event.preventDefault()
-              void onCreateInvitation()
-            }}
-          >
-            <div class="settings-form-grid">
-              <label>
-                Role
-                <Select
-                  ariaLabel="Invitation role"
-                  value={inviteRoleDraft}
-                  options={roleOptions.map((role) => ({
-                    value: role.name,
-                    label:
-                      role.is_admin && role.name !== 'admin'
-                        ? `${role.name} (admin)`
-                        : role.name,
-                  }))}
-                  onchange={(value) => (inviteRoleDraft = value)}
-                />
-              </label>
-              <label>
-                Username
-                <input
-                  bind:value={inviteUsernameDraft}
-                  autocomplete="off"
-                  placeholder="Suggest a username (optional)"
-                />
-              </label>
-            </div>
-            <label class="settings-checkbox">
-              <input type="checkbox" bind:checked={pinInviteUsername} />
-              <span>Pin username (cannot be changed when they register)</span>
-            </label>
-            <div class="settings-form-actions">
-              <button type="submit" disabled={creatingInvitation}>
-                {creatingInvitation ? 'Creating…' : 'Create invitation link'}
-              </button>
-            </div>
-          </form>
-          {#if createdInvitation}
-            <div class="invitation-created">
-              <p class="muted small">
-                Share this link ({createdInvitation.invitation.role}, expires
-                {formatTime(createdInvitation.invitation.expires_at)}). It can
-                be used once.
-              </p>
-              <div class="invite-link-row">
-                <input
-                  readonly
-                  value={createdInvitationLink}
-                  aria-label="Invitation link"
-                  onfocus={(event) => event.currentTarget.select()}
-                />
-                <button
-                  type="button"
-                  class="secondary small"
-                  onclick={() => void onCopyCreatedInvitation()}
-                >
-                  Copy link
-                </button>
+        {#if !invitationsOpen}
+          <section class="card settings-card">
+            <div class="settings-card-head">
+              <div>
+                <h3>Invite member</h3>
+                <p class="muted small">
+                  Password sign-in is turned off, so invitation links are too.
+                  People join by signing in with {authState.authMethods.oidc
+                    ?.name ?? 'single sign-on'}.
+                </p>
               </div>
             </div>
-          {/if}
-          {#if invitationsError}
-            <p class="error small" role="alert">{invitationsError}</p>
-          {/if}
-          {#if invitationNotice}
-            <p class="muted small" role="status">{invitationNotice}</p>
-          {/if}
-        </section>
+          </section>
+        {:else}
+          <section class="card settings-card">
+            <div class="settings-card-head">
+              <div>
+                <h3>Invite member</h3>
+                <p class="muted small">
+                  Create a single-use link. Choose the role before sharing it.
+                </p>
+              </div>
+            </div>
+            <form
+              class="settings-password-form"
+              onsubmit={(event) => {
+                event.preventDefault()
+                void onCreateInvitation()
+              }}
+            >
+              <div class="settings-form-grid">
+                <label>
+                  Role
+                  <Select
+                    ariaLabel="Invitation role"
+                    value={inviteRoleDraft}
+                    options={roleOptions.map((role) => ({
+                      value: role.name,
+                      label:
+                        role.is_admin && role.name !== 'admin'
+                          ? `${role.name} (admin)`
+                          : role.name,
+                    }))}
+                    onchange={(value) => (inviteRoleDraft = value)}
+                  />
+                </label>
+                <label>
+                  Username
+                  <input
+                    bind:value={inviteUsernameDraft}
+                    autocomplete="off"
+                    placeholder="Suggest a username (optional)"
+                  />
+                </label>
+              </div>
+              <label class="settings-checkbox">
+                <input type="checkbox" bind:checked={pinInviteUsername} />
+                <span>Pin username (cannot be changed when they register)</span>
+              </label>
+              <div class="settings-form-actions">
+                <button type="submit" disabled={creatingInvitation}>
+                  {creatingInvitation ? 'Creating…' : 'Create invitation link'}
+                </button>
+              </div>
+            </form>
+            {#if createdInvitation}
+              <div class="invitation-created">
+                <p class="muted small">
+                  Share this link ({createdInvitation.invitation.role}, expires
+                  {formatTime(createdInvitation.invitation.expires_at)}). It can
+                  be used once.
+                </p>
+                <div class="invite-link-row">
+                  <input
+                    readonly
+                    value={createdInvitationLink}
+                    aria-label="Invitation link"
+                    onfocus={(event) => event.currentTarget.select()}
+                  />
+                  <button
+                    type="button"
+                    class="secondary small"
+                    onclick={() => void onCopyCreatedInvitation()}
+                  >
+                    Copy link
+                  </button>
+                </div>
+              </div>
+            {/if}
+            {#if invitationsError}
+              <p class="error small" role="alert">{invitationsError}</p>
+            {/if}
+            {#if invitationNotice}
+              <p class="muted small" role="status">{invitationNotice}</p>
+            {/if}
+          </section>
+        {/if}
 
         <section class="card settings-card settings-members">
           <div class="settings-card-head">
@@ -636,7 +691,10 @@
                       style={`--avatar-color: ${avatarColor(user.id)}`}
                       aria-hidden="true"
                     >
-                      {userInitial(user)}
+                      <MemberAvatar
+                        name={memberDisplayName(user)}
+                        avatarUrl={user.avatar_url}
+                      />
                     </span>
                     <div class="user-identity">
                       <div class="user-name-line">
@@ -645,18 +703,21 @@
                           class="inline-user-link user-name-link"
                           onclick={() => onOpenUserProfile(user.id)}
                         >
-                          {user.username}
+                          {memberDisplayName(user)}
                         </button>
                         {#if isSelf}
                           <span class="you-pill">You</span>
                         {/if}
                         <span
                           class="role-badge"
-                          class:admin={user.role === 'admin'}
+                          class:admin={adminRoles.has(user.role)}
                         >
                           {roleLabel(user.role)}
                         </span>
                       </div>
+                      {#if hasFullName(user)}
+                        <span class="muted small">@{user.username}</span>
+                      {/if}
                     </div>
                     {#if editingUser?.id !== user.id}
                       <div class="user-actions">
@@ -727,6 +788,19 @@
             </ul>
           {/if}
         </section>
+
+        <RoleManager
+          roles={roleOptions}
+          {memberCounts}
+          {invitedRoles}
+          online={networkOnline}
+          busy={membersState.roleBusy}
+          error={membersState.rolesError}
+          notice={membersState.roleNotice}
+          onCreate={createRole}
+          onSetLevel={(role, isAdmin) => void setRoleLevel(role, isAdmin)}
+          onDelete={deleteRole}
+        />
       {/if}
     </div>
   </section>

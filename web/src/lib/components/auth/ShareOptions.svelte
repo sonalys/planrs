@@ -4,6 +4,11 @@
   import { isRoleSubject, roleSubject, tryUserId } from '@/lib/models/ids'
   import type { UserId } from '@/lib/models/ids'
   import type { UserSummary } from '@/lib/models/types'
+  import {
+    hasFullName,
+    memberDisplayName,
+    memberSearchOption,
+  } from '@/lib/models/users'
 
   const PUBLIC_OPTIONS = [
     { value: '', label: 'Restricted' },
@@ -109,8 +114,10 @@
   interface DirectGrant {
     id: UserId
     relation: string
-    username: string
-    workspaceRole: string
+    /** The member's shown name (FR-PROFILE-060). */
+    name: string
+    /** The username beside a full name, the role, and whether it is you. */
+    detail: string
     isCurrent: boolean
   }
 
@@ -123,19 +130,25 @@
         const id = tryUserId(subject)
         if (!id) return []
         const user = usersById.get(id)
+        const isCurrent = id === currentUserId
+        const handle = user && hasFullName(user) ? `@${user.username.trim()}` : ''
         return [
           {
             id,
             relation,
-            username: user?.username ?? `Unknown user ${id.slice(0, 8)}`,
-            workspaceRole: user?.role ?? '',
-            isCurrent: id === currentUserId,
+            name: user
+              ? memberDisplayName(user) || user.username
+              : `Unknown user ${id.slice(0, 8)}`,
+            detail: [handle, user?.role ?? '', isCurrent ? 'you' : '']
+              .filter((part) => part.trim() !== '')
+              .join(' · '),
+            isCurrent,
           },
         ]
       })
       .sort((left, right) => {
         if (left.isCurrent !== right.isCurrent) return left.isCurrent ? -1 : 1
-        return left.username.localeCompare(right.username)
+        return left.name.localeCompare(right.name)
       }),
   )
 
@@ -144,12 +157,8 @@
   const peopleOptions = $derived(
     users
       .filter((user) => !grantedIds.has(user.id))
-      .sort((left, right) => left.username.localeCompare(right.username))
-      .map((user) => ({
-        id: user.id,
-        title: user.username,
-        description: user.role,
-      })),
+      .map(memberSearchOption)
+      .sort((left, right) => left.title.localeCompare(right.title)),
   )
 
   const roleList = $derived.by(() => {
@@ -292,14 +301,12 @@
               class="inline-user-link user-name-link"
               onclick={() => onOpenUser(grant.id)}
             >
-              {grant.username}
+              {grant.name}
             </button>
-            <span class="muted small">
-              {grant.workspaceRole}{grant.isCurrent ? ' · you' : ''}
-            </span>
+            <span class="muted small">{grant.detail}</span>
           </div>
           <Select
-            ariaLabel={`Role for ${grant.username}`}
+            ariaLabel={`Role for ${grant.name}`}
             value={grant.relation}
             options={userOptions}
             disabled={saving}

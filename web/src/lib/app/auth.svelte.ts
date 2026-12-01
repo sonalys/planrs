@@ -8,7 +8,7 @@ import {
   verifyLocalCredential,
 } from '@/lib/api/wasm'
 import { type UserId, uuidv7 } from '@/lib/models/ids'
-import type { WhoAmI } from '@/lib/models/types'
+import type { AuthMethods, MemberProfile, WhoAmI } from '@/lib/models/types'
 import {
   type AccountControls,
   isOwnProfile,
@@ -27,9 +27,16 @@ import { applyOfflineAccessContext } from './offline.svelte'
 import { refreshCollaborationIdentity } from './pageDocument.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import { routingState } from './routing.svelte'
+import {
+  readAutoRedirectAt,
+  recordAutoRedirect,
+  shouldAutoRedirect,
+  startSso,
+} from './sso'
 import { finishSignIn, loadWorkspace } from './workspaceLoad'
 
-export interface LocalAuth {
+/** The offline sign-in identity; the name and picture are optional extras. */
+export interface LocalAuth extends MemberProfile {
   user_id: UserId
   username: string
   role: string
@@ -39,9 +46,17 @@ export interface LocalAuth {
 
 class AuthState {
   booting = $state(true)
+  /**
+   * Set once boot has chosen the first screen; only then may a sign-in screen
+   * redirect to the provider by itself (FR-OIDC-041, FR-OIDC-043).
+   */
+  bootSettled = false
   bootError = $state('')
   session = $state<WhoAmI | null>(null)
   publicMode = $state(false)
+  authMethods = $state<AuthMethods>(cachedAuthMethods())
+  /** The message for the `sso_error` the app opened with (FR-OIDC-042). */
+  ssoError = $state('')
   loginUsername = $state('')
   loginPassword = $state('')
   loginError = $state('')
@@ -69,11 +84,16 @@ class AuthState {
   invitationPasswordError = $state('')
   invitationPasswordConfirmError = $state('')
   invitationBusy = $state(false)
+  // The mention picker's "me" entry carries the name and picture too
+  // (FR-PROFILE-060, FR-PROFILE-061).
   currentUserSummary = $derived(
     this.session
       ? {
           id: this.session.user_id,
           username: this.session.username?.trim() || this.session.user_id,
+          first_name: this.session.first_name ?? null,
+          last_name: this.session.last_name ?? null,
+          avatar_url: this.session.avatar_url ?? null,
         }
       : null,
   )
@@ -92,6 +112,13 @@ class AuthState {
       : null,
   )
   isGuest = $derived(this.publicMode && !this.session)
+  signInShown = $derived(
+    !this.booting &&
+      !this.setupRequired &&
+      !this.invitationCode &&
+      !this.session &&
+      !this.publicMode,
+  )
   authMode = $derived(
     this.booting ||
       this.setupRequired ||
@@ -102,8 +129,70 @@ class AuthState {
 
 export const authState = new AuthState()
 
+/**
+ * Starts single sign-on without a click while the sign-in screen shows and
+ * the server asks for it (FR-OIDC-041). The setup and invitation screens and
+ * public link visitors never get here (FR-OIDC-043).
+ */
+export function autoRedirectToSso(): boolean {
+  if (!authState.bootSettled || !authState.signInShown) return false
+  const now = Date.now()
+  if (
+    !shouldAutoRedirect({
+      methods: authState.authMethods,
+      online: connectionState.networkOnline && navigator.onLine,
+      search: location.search,
+      ssoErrorShown: authState.ssoError !== '',
+      lastAutoRedirectAt: readAutoRedirectAt(),
+      now,
+    })
+  ) {
+    return false
+  }
+  recordAutoRedirect(now)
+  startSso(true)
+  return true
+}
+
+/**
+ * The sign-in methods the server offered last, so a start without a
+ * connection still shows them (FR-OIDC-040, FR-OIDC-063). Local storage is
+ * untrusted, so anything unexpected counts as password sign-in only.
+ */
+function cachedAuthMethods(): AuthMethods {
+  const cached = readJson<unknown>('authMethods', null)
+  if (typeof cached !== 'object' || cached === null) {
+    return { password: true, oidc: null }
+  }
+  const { password, oidc } = cached as Partial<AuthMethods>
+  return {
+    password: password !== false,
+    oidc:
+      typeof oidc === 'object' && oidc !== null && typeof oidc.name === 'string'
+        ? { name: oidc.name, auto_redirect: oidc.auto_redirect === true }
+        : null,
+  }
+}
+
+/**
+ * Asks the server which sign-in methods it offers and remembers the answer.
+ * Without a connection the last answer stands.
+ */
+export async function refreshAuthMethods(): Promise<void> {
+  try {
+    const methods = await api.authMethods()
+    authState.authMethods = methods
+    cacheJson('authMethods', methods)
+  } catch {
+    // Offline: keep what the server said last.
+  }
+}
+
 export function handleUnauthorized(error: unknown): boolean {
   if (error instanceof ApiError && error.status === 401) {
+    // Only a member whose session ended goes back through single sign-on; a
+    // public link visitor stays where they are (FR-OIDC-043).
+    const sessionEnded = authState.session !== null
     authState.session = null
     authState.publicMode = false
     accessState.accessRelations = []
@@ -117,6 +206,10 @@ export function handleUnauthorized(error: unknown): boolean {
     cacheJson('session', null)
     cacheJson('accessRelations', [])
     rebuildAccessControl()
+    if (sessionEnded && authState.bootSettled) {
+      authState.ssoError = ''
+      autoRedirectToSso()
+    }
     return true
   }
   return false
@@ -131,6 +224,7 @@ export function saveLocalAuth(password: string): void {
       user_id: authState.session.user_id,
       username: authState.session.username ?? '',
       role: authState.session.role ?? 'member',
+      ...profileOf(authState.session),
       salt,
       verifier,
     }
@@ -140,12 +234,22 @@ export function saveLocalAuth(password: string): void {
   }
 }
 
+/** The name and picture of a session or account, without its other fields. */
+function profileOf(profile: MemberProfile): MemberProfile {
+  return {
+    first_name: profile.first_name ?? null,
+    last_name: profile.last_name ?? null,
+    avatar_url: profile.avatar_url ?? null,
+  }
+}
+
 export function updateLocalAuthIdentity(): void {
   if (!authState.localAuth || !authState.session) return
   authState.localAuth = {
     ...authState.localAuth,
     username: authState.session.username ?? authState.localAuth.username,
     role: authState.session.role ?? authState.localAuth.role,
+    ...profileOf(authState.session),
   }
   cacheJson('localAuth', authState.localAuth)
 }
@@ -173,6 +277,7 @@ async function loginOffline(): Promise<boolean> {
     user_id: authState.localAuth.user_id,
     username: authState.localAuth.username,
     role: authState.localAuth.role,
+    ...profileOf(authState.localAuth),
   }
   connectionState.networkOnline = false
   authState.offlineLoginAvailable = false
@@ -224,7 +329,12 @@ export async function submitSetup(): Promise<void> {
     window.history.replaceState(null, '', '#/')
     routingState.lastAppliedHash = '#/'
     await finishSignIn(
-      { user_id: user.id, username: user.username, role: user.role },
+      {
+        user_id: user.id,
+        username: user.username,
+        role: user.role,
+        ...profileOf(user),
+      },
       authState.setupPassword,
     )
   } catch (error) {
@@ -303,7 +413,12 @@ export async function joinWithInvitation(): Promise<void> {
     window.history.replaceState(null, '', '#/')
     routingState.lastAppliedHash = '#/'
     await finishSignIn(
-      { user_id: user.id, username: user.username, role: user.role },
+      {
+        user_id: user.id,
+        username: user.username,
+        role: user.role,
+        ...profileOf(user),
+      },
       password,
     )
   } catch (error) {

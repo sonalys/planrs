@@ -1,8 +1,6 @@
 //! Who may do what: the principal of a request and the access checks
 //! built on the relation model.
 
-use super::error::HandlerError;
-use super::events::publish_subject_relations;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
@@ -110,39 +108,6 @@ pub(super) async fn workspace_admin_capability(
             );
             Box::new(StatusCode::INTERNAL_SERVER_ERROR.into_response())
         })
-}
-
-/// Every role that administers the workspace, as relation subjects.
-pub(super) async fn admin_role_subjects(state: &AppState) -> RepositoryResult<Vec<SubjectId>> {
-    let mut subjects = vec![SubjectId::role("admin")];
-    for role in state
-        .dependencies
-        .user_repository
-        .list_roles()
-        .await?
-        .into_iter()
-        .filter(|role| role.is_admin && role.name != "admin")
-    {
-        subjects.push(SubjectId::role(&role.name));
-    }
-    Ok(subjects)
-}
-
-/// Grants every admin role editor access to a newly created system document.
-pub(super) async fn grant_admin_editor(
-    state: &AppState,
-    object_type: &str,
-    object_id: &str,
-) -> Result<(), HandlerError> {
-    for subject in admin_role_subjects(state).await? {
-        state
-            .dependencies
-            .access_repository
-            .set_relation(&subject, object_type, object_id, "editor")
-            .await?;
-        publish_subject_relations(state, &subject).await?;
-    }
-    Ok(())
 }
 
 /// Admins can manage any grant. Document owners can manage grants on their own
