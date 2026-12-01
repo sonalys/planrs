@@ -1,0 +1,351 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError, api } from '@/lib/api/client'
+import {
+  cacheJson,
+  clearDeviceData,
+  queuePropertyPatch,
+  readJson,
+  readPropertyPatches,
+  SIGNED_OUT_KEY,
+} from '@/lib/api/offline'
+import { reconnectAccess } from '@/lib/api/socket'
+import { documentId, type UserId } from '@/lib/models/ids'
+import type { AccessRelation, WhoAmI } from '@/lib/models/types'
+import { applyAccessRelations } from './access.svelte'
+import { authState } from './auth.svelte'
+import { connectionState, workspace } from './connection.svelte'
+import { flushQueuedProperties } from './pageProperties.svelte'
+import {
+  confirmSignedInAccount,
+  deviceDataOnHold,
+  discardOtherAccountChanges,
+  handleSessionEnded,
+  isSignedOutMarked,
+  readDeviceOwner,
+  sessionState,
+  signOut,
+  signOutKeepingDeviceData,
+  watchSignOutInOtherTabs,
+} from './session.svelte'
+
+vi.mock('@/lib/api/offline', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/offline')>()),
+  clearDeviceData: vi.fn(async () => {}),
+}))
+
+vi.mock('@/lib/api/socket', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/socket')>()),
+  reconnectAccess: vi.fn(),
+}))
+
+/*
+ * Requirements: signing out ends the session, clears the device, and keeps
+ * single sign-on from starting by itself; an ended session keeps the
+ * member's unsent changes and cached access until they sign in again; and
+ * another account never replays or sees the device owner's data
+ * (session.spec.md).
+ */
+
+const ada: WhoAmI = { user_id: 'u-ada' as UserId, username: 'ada' }
+const bob: WhoAmI = { user_id: 'u-bob' as UserId, username: 'bob' }
+const relation = {
+  subject_id: 'u-ada',
+  object_type: 'document',
+  object_id: '0190a000-0000-7000-8000-000000000c02',
+  relation: 'editor',
+} as unknown as AccessRelation
+
+/** The device holds `count` unsent changes (queued relation edits). */
+function unsent(count: number): void {
+  vi.spyOn(workspace, 'pendingDocuments').mockReturnValue(0)
+  vi.spyOn(workspace, 'pendingMutations').mockReturnValue(count)
+}
+
+let replace: ReturnType<typeof vi.fn>
+let reload: ReturnType<typeof vi.fn>
+
+beforeEach(async () => {
+  // Leave any state an earlier test left behind.
+  await confirmSignedInAccount(ada)
+  localStorage.clear()
+  replace = vi.fn()
+  reload = vi.fn()
+  vi.stubGlobal('location', {
+    hash: '#/page/1',
+    search: '',
+    pathname: '/app/',
+    assign: vi.fn(),
+    replace,
+    reload,
+  })
+  vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+  unsent(0)
+  vi.mocked(clearDeviceData).mockReset().mockResolvedValue()
+  vi.mocked(reconnectAccess).mockReset()
+  authState.session = null
+  authState.publicMode = false
+  authState.localAuth = null
+  authState.bootSettled = false
+  authState.loginUsername = ''
+  connectionState.networkOnline = true
+  sessionState.signingOut = false
+  sessionState.signOutError = ''
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+  localStorage.clear()
+})
+
+describe('the signed-out mark', () => {
+  // FR-SESSION-006
+  it('is read from local storage and cleared by the next sign-in', async () => {
+    expect(isSignedOutMarked()).toBe(false)
+    localStorage.setItem(SIGNED_OUT_KEY, '1')
+    expect(isSignedOutMarked()).toBe(true)
+    await confirmSignedInAccount(ada)
+    expect(isSignedOutMarked()).toBe(false)
+  })
+})
+
+describe('the device owner', () => {
+  it('is nobody on a device without data', () => {
+    expect(readDeviceOwner()).toBeNull()
+  })
+
+  it('comes from the cached session on an older device, else the offline verifier', () => {
+    cacheJson('session', { ...ada, role: 'member' })
+    expect(readDeviceOwner()).toEqual({ user_id: 'u-ada', username: 'ada' })
+    expect(readJson('deviceOwner', null)).toEqual({
+      user_id: 'u-ada',
+      username: 'ada',
+    })
+
+    localStorage.clear()
+    cacheJson('localAuth', { ...bob, role: 'member', salt: 's', verifier: 'v' })
+    expect(readDeviceOwner()).toEqual({ user_id: 'u-bob', username: 'bob' })
+  })
+
+  it('is recorded at every sign-in', async () => {
+    expect(await confirmSignedInAccount(ada)).toBe('proceed')
+    expect(readJson('deviceOwner', null)).toEqual({
+      user_id: 'u-ada',
+      username: 'ada',
+    })
+  })
+})
+
+describe('another account', () => {
+  beforeEach(() => {
+    cacheJson('deviceOwner', { user_id: 'u-ada', username: 'ada' })
+  })
+
+  it('lets the device owner proceed without clearing anything', async () => {
+    unsent(3)
+    expect(await confirmSignedInAccount(ada)).toBe('proceed')
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(sessionState.otherAccount).toBeNull()
+  })
+
+  // FR-SESSION-022
+  it('deletes the device data first when nothing is unsent', async () => {
+    expect(await confirmSignedInAccount(bob)).toBe('proceed')
+    expect(clearDeviceData).toHaveBeenCalledOnce()
+    expect(readDeviceOwner()).toEqual({ user_id: 'u-bob', username: 'bob' })
+  })
+
+  // FR-SESSION-020, FR-SESSION-021
+  it('waits for the choice and replays nothing when changes are unsent', async () => {
+    unsent(3)
+    cacheJson('accessRelations', [relation])
+    const flush = vi.spyOn(workspace, 'flushMutations').mockResolvedValue()
+
+    expect(await confirmSignedInAccount(bob)).toBe('blocked')
+    expect(sessionState.otherAccount).toEqual({
+      ownerUsername: 'ada',
+      unsentCount: 3,
+    })
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(reconnectAccess).not.toHaveBeenCalled()
+    expect(readDeviceOwner()?.user_id).toBe('u-ada')
+    expect(deviceDataOnHold()).toBe(true)
+
+    // A snapshot arriving meanwhile neither replays nor replaces anything.
+    applyAccessRelations([])
+    expect(flush).not.toHaveBeenCalled()
+    expect(readJson('accessRelations', null)).toEqual([relation])
+  })
+
+  // FR-SESSION-021
+  it('deletes the device data and opens the new account on request', async () => {
+    unsent(3)
+    await confirmSignedInAccount(bob)
+    await discardOtherAccountChanges()
+    expect(clearDeviceData).toHaveBeenCalledOnce()
+    expect(readDeviceOwner()).toEqual({ user_id: 'u-bob', username: 'bob' })
+    expect(sessionState.otherAccount).toBeNull()
+    expect(reload).toHaveBeenCalledOnce()
+  })
+
+  // FR-SESSION-021, FR-SESSION-006
+  it('signs out keeping the device data on request', async () => {
+    unsent(3)
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    await confirmSignedInAccount(bob)
+    expect(await signOutKeepingDeviceData()).toBe(true)
+    expect(logout).toHaveBeenCalledWith()
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(isSignedOutMarked()).toBe(true)
+    expect(sessionState.otherAccount).toBeNull()
+    expect(readDeviceOwner()?.user_id).toBe('u-ada')
+    expect(replace).toHaveBeenCalledWith('/app/')
+  })
+})
+
+describe('an ended session', () => {
+  // FR-SESSION-010, FR-SESSION-011, FR-SESSION-012
+  it('shows the sign-in screen for the member and keeps their data', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    unsent(2)
+    cacheJson('accessRelations', [relation])
+    authState.session = ada
+
+    await handleSessionEnded()
+
+    expect(authState.session).toBeNull()
+    expect(authState.loginUsername).toBe('ada')
+    expect(sessionState.ended).toBe(true)
+    expect(sessionState.endedUsername).toBe('ada')
+    expect(sessionState.unsentCount).toBe(2)
+    expect(readJson('accessRelations', null)).toEqual([relation])
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(logout).not.toHaveBeenCalled()
+
+    // Snapshots keep the cached access while the session is over.
+    applyAccessRelations([])
+    expect(readJson('accessRelations', null)).toEqual([relation])
+  })
+
+  // FR-SESSION-011
+  it('keeps a property patch the server refused because the session ended', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000c01')
+    queuePropertyPatch(id, { done: true })
+    authState.session = ada
+    vi.spyOn(workspace, 'flushDocumentMutations').mockResolvedValue(false)
+    vi.spyOn(workspace, 'updateDocumentProperties').mockRejectedValue(
+      new ApiError(401, 'Unauthorized'),
+    )
+
+    await flushQueuedProperties()
+
+    expect(readPropertyPatches()).toEqual([
+      expect.objectContaining({ id, properties: { done: true } }),
+    ])
+    expect(sessionState.ended).toBe(true)
+  })
+
+  // FR-SESSION-016
+  it('clears an ended cookie for a visitor, keeping the device data', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    authState.publicMode = true
+
+    await handleSessionEnded()
+
+    expect(logout).toHaveBeenCalledWith()
+    expect(reconnectAccess).toHaveBeenCalledOnce()
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(sessionState.ended).toBe(false)
+    expect(authState.publicMode).toBe(true)
+  })
+
+  // FR-SESSION-014
+  it("keeps the sign-in screen up for the owner's unsent changes", async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    cacheJson('deviceOwner', { user_id: 'u-ada', username: 'ada' })
+    unsent(4)
+
+    await handleSessionEnded()
+
+    expect(sessionState.ended).toBe(true)
+    expect(sessionState.endedUsername).toBe('ada')
+    expect(sessionState.unsentCount).toBe(4)
+    expect(authState.loginUsername).toBe('ada')
+    expect(logout).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-013
+  it('ends when the device owner signs in again', async () => {
+    authState.session = ada
+    await handleSessionEnded()
+    expect(await confirmSignedInAccount(ada)).toBe('proceed')
+    expect(sessionState.ended).toBe(false)
+    expect(deviceDataOnHold()).toBe(true) // nobody is signed in yet
+    authState.session = ada
+    expect(deviceDataOnHold()).toBe(false)
+  })
+})
+
+describe('signing out', () => {
+  // FR-SESSION-002
+  it('does nothing while the device is offline', async () => {
+    const logout = vi.spyOn(api, 'logout').mockResolvedValue()
+    connectionState.networkOnline = false
+    expect(await signOut()).toBe(false)
+    connectionState.networkOnline = true
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(false)
+    expect(await signOut()).toBe(false)
+    expect(logout).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-005
+  it('keeps everything and says so when the server does not confirm', async () => {
+    vi.spyOn(api, 'logout').mockRejectedValue(new ApiError(500, 'down'))
+    expect(await signOut()).toBe(false)
+    expect(sessionState.signOutError).not.toBe('')
+    expect(sessionState.signingOut).toBe(false)
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(isSignedOutMarked()).toBe(false)
+    expect(replace).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-004, FR-SESSION-006
+  it('ends the session, clears the device, marks the sign-out, and reloads', async () => {
+    let markedDuringRequest: boolean | null = null
+    const logout = vi.spyOn(api, 'logout').mockImplementation(async () => {
+      markedDuringRequest = isSignedOutMarked()
+    })
+
+    expect(await signOut()).toBe(true)
+
+    expect(logout).toHaveBeenCalledWith({ forgetDevice: true })
+    expect(markedDuringRequest).toBe(false)
+    expect(clearDeviceData).toHaveBeenCalledOnce()
+    expect(isSignedOutMarked()).toBe(true)
+    expect(replace).toHaveBeenCalledWith('/app/')
+  })
+})
+
+describe('signing out in another tab', () => {
+  function signOutElsewhere(key = SIGNED_OUT_KEY, newValue: string | null = '1') {
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue }))
+  }
+
+  // FR-SESSION-007
+  it('reloads a signed-in tab to the sign-in screen', () => {
+    const stop = watchSignOutInOtherTabs()
+    signOutElsewhere()
+    expect(replace).not.toHaveBeenCalled()
+
+    authState.session = ada
+    signOutElsewhere('planrs:offline:session')
+    signOutElsewhere(SIGNED_OUT_KEY, null)
+    expect(replace).not.toHaveBeenCalled()
+    signOutElsewhere()
+    expect(replace).toHaveBeenCalledWith('/app/')
+
+    stop()
+    signOutElsewhere()
+    expect(replace).toHaveBeenCalledOnce()
+  })
+})

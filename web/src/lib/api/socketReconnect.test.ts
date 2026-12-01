@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, newSectionId } from '@/lib/models/ids'
 import { cacheDocumentInitial, snapshotFromState } from './offline'
-import { DocumentSocket } from './socket'
+import { setSessionEndedHandler } from './sessionEnd'
+import { DocumentSocket, reconnectAccess, subscribeAccess } from './socket'
 import { initWasm, WasmCrdtDocument } from './wasm'
 
 class OpenWebSocket {
@@ -36,6 +37,12 @@ class OpenWebSocket {
     if (this.readyState === OpenWebSocket.CLOSED) return
     this.readyState = OpenWebSocket.CLOSED
     this.onclose?.(new CloseEvent('close', { code: 1000 }))
+  }
+
+  /** The server closes the connection with `code`. */
+  serverClose(code: number): void {
+    this.readyState = OpenWebSocket.CLOSED
+    this.onclose?.(new CloseEvent('close', { code }))
   }
 
   receiveJSON(message: unknown): void {
@@ -149,5 +156,49 @@ describe('document socket reconnect', () => {
       expect(initialTitles).toContain('Server title'),
     )
     second.close()
+  })
+})
+
+describe('ended session on the transport', () => {
+  beforeEach(() => {
+    OpenWebSocket.instances = []
+    vi.stubGlobal('WebSocket', OpenWebSocket)
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+  })
+
+  afterEach(() => {
+    setSessionEndedHandler(null)
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  // FR-SESSION-010, FR-SESSION-011, FR-AUTH-017
+  it('stops after a 4401 close until reconnectAccess, and reconnects after any other close', async () => {
+    const ended = vi.fn()
+    setSessionEndedHandler(ended)
+    const unsubscribe = subscribeAccess(() => {})
+    const first = await openedSocket()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    first.serverClose(4401)
+    expect(ended).toHaveBeenCalledOnce()
+    const afterEnd = OpenWebSocket.instances.length
+    vi.advanceTimersByTime(60_000)
+    // The same cookie is refused again: no reconnect timer.
+    expect(OpenWebSocket.instances).toHaveLength(afterEnd)
+
+    // Signing in again resumes the transport (FR-SESSION-013).
+    reconnectAccess()
+    expect(OpenWebSocket.instances).toHaveLength(afterEnd + 1)
+    vi.useRealTimers()
+    const resumed = await openedSocket()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+
+    resumed.serverClose(1006)
+    vi.advanceTimersByTime(60_000)
+    expect(OpenWebSocket.instances.length).toBeGreaterThan(afterEnd + 1)
+    expect(ended).toHaveBeenCalledOnce()
+    unsubscribe()
   })
 })

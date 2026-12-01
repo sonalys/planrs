@@ -1,0 +1,295 @@
+import { api } from '@/lib/api/client'
+import {
+  cacheJson,
+  clearDeviceData,
+  readJson,
+  SIGNED_OUT_KEY,
+} from '@/lib/api/offline'
+import { reconnectAccess } from '@/lib/api/socket'
+import type { WhoAmI } from '@/lib/models/types'
+import { authState, type LocalAuth, showSignInScreen } from './auth.svelte'
+import { connectionState, countUnsentChanges } from './connection.svelte'
+
+/*
+ * What the app does with the device data when a session ends: signing out,
+ * a session that ended while the device held unsent changes, and another
+ * account signing in on a device that holds someone else's data
+ * (session.spec.md, DR-0040).
+ */
+
+/** The account whose device data the device holds. */
+interface DeviceOwner {
+  user_id: string
+  username: string
+}
+
+/** The device owner's unsent changes another account found (FR-SESSION-021). */
+interface OtherAccount {
+  ownerUsername: string
+  unsentCount: number
+}
+
+class SessionState {
+  /** The member's session ended; the sign-in screen shows (FR-SESSION-010). */
+  ended = $state(false)
+  /** Whose session ended, for the sign-in notice. */
+  endedUsername = $state('')
+  /** The unsent changes that sync once the member signs in again. */
+  unsentCount = $state(0)
+  /** Set while another account's sign-in waits for the choice (FR-SESSION-021). */
+  otherAccount = $state<OtherAccount | null>(null)
+  signingOut = $state(false)
+  /** Why signing out failed (FR-SESSION-005), or empty. */
+  signOutError = $state('')
+}
+
+export const sessionState = new SessionState()
+
+/** The account that signed in while another one owns the device data. */
+let pendingAccount: DeviceOwner | null = null
+/** The work started by the last ended session, so repeated reports share it. */
+let sessionEndWork: Promise<void> | null = null
+
+/** Whether someone signed out on this device since the last sign-in (FR-SESSION-006). */
+export function isSignedOutMarked(): boolean {
+  try {
+    return localStorage.getItem(SIGNED_OUT_KEY) !== null
+  } catch {
+    return false
+  }
+}
+
+function markSignedOut(): void {
+  try {
+    localStorage.setItem(SIGNED_OUT_KEY, String(Date.now()))
+  } catch {
+    // Without local storage the sign-in screen may start single sign-on again.
+  }
+}
+
+function clearSignedOutMark(): void {
+  try {
+    localStorage.removeItem(SIGNED_OUT_KEY)
+  } catch {
+    // Nothing was stored.
+  }
+}
+
+function deviceOwnerOf(value: unknown): DeviceOwner | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { user_id, username } = value as Partial<DeviceOwner>
+  if (typeof user_id !== 'string' || user_id === '') return null
+  return { user_id, username: typeof username === 'string' ? username : '' }
+}
+
+function writeDeviceOwner(owner: DeviceOwner): void {
+  cacheJson('deviceOwner', {
+    user_id: owner.user_id,
+    username: owner.username,
+  })
+}
+
+/**
+ * The account whose data the device holds. A device from before the owner
+ * was recorded takes it from the cached session, else from the offline
+ * sign-in verifier; a device with neither has no owner.
+ */
+export function readDeviceOwner(): DeviceOwner | null {
+  const stored = deviceOwnerOf(readJson<unknown>('deviceOwner', null))
+  if (stored) return stored
+  const legacy =
+    deviceOwnerOf(readJson<WhoAmI | null>('session', null)) ??
+    deviceOwnerOf(readJson<LocalAuth | null>('localAuth', null))
+  if (legacy) writeDeviceOwner(legacy)
+  return legacy
+}
+
+/** The signed-in account becomes the device owner; an ended session is over. */
+function acceptAccount(account: DeviceOwner): void {
+  writeDeviceOwner(account)
+  clearSignedOutMark()
+  sessionState.ended = false
+  sessionState.endedUsername = ''
+  sessionState.unsentCount = 0
+  sessionState.otherAccount = null
+  pendingAccount = null
+  sessionEndWork = null
+}
+
+/**
+ * The gate every sign-in passes once the server has named the account and
+ * before anything replays or loads (FR-SESSION-020–FR-SESSION-022). The
+ * device owner, or a device without one, proceeds. Another account
+ * proceeds on a device without unsent changes after its data is deleted;
+ * with unsent changes it waits for the person's choice.
+ */
+export async function confirmSignedInAccount(
+  user: Pick<WhoAmI, 'user_id' | 'username'>,
+): Promise<'proceed' | 'blocked'> {
+  const account = { user_id: user.user_id, username: user.username ?? '' }
+  const owner = readDeviceOwner()
+  if (owner && owner.user_id !== account.user_id) {
+    const unsent = await countUnsentChanges()
+    if (unsent > 0) {
+      pendingAccount = account
+      sessionState.otherAccount = {
+        ownerUsername: owner.username,
+        unsentCount: unsent,
+      }
+      return 'blocked'
+    }
+    await clearDeviceData()
+  }
+  acceptAccount(account)
+  return 'proceed'
+}
+
+/**
+ * FR-SESSION-021: delete the device owner's data and open the account that
+ * signed in. The reload drops every in-memory copy; boot then finds this
+ * account as the owner.
+ */
+export async function discardOtherAccountChanges(): Promise<void> {
+  const account = pendingAccount
+  if (!account) return
+  await clearDeviceData()
+  acceptAccount(account)
+  location.reload()
+}
+
+/**
+ * FR-SESSION-021: sign the other account out and keep the device data. A
+ * plain logout keeps the data; the signed-out mark keeps single sign-on from
+ * starting again by itself (FR-SESSION-006).
+ */
+export async function signOutKeepingDeviceData(): Promise<boolean> {
+  sessionState.signOutError = ''
+  try {
+    await api.logout()
+  } catch {
+    sessionState.signOutError = 'Signing out failed. Try again.'
+    return false
+  }
+  markSignedOut()
+  sessionState.otherAccount = null
+  pendingAccount = null
+  location.replace(location.pathname)
+  return true
+}
+
+async function refreshUnsentCount(): Promise<void> {
+  try {
+    sessionState.unsentCount = await countUnsentChanges()
+  } catch {
+    // The notice keeps the last count.
+  }
+}
+
+/**
+ * FR-SESSION-016: ask the server to clear an ended session's cookie, keeping
+ * the device data, and reconnect as the public user.
+ */
+export async function clearEndedSession(): Promise<void> {
+  try {
+    await api.logout()
+  } catch {
+    // The next request presents the cookie again and is refused again.
+  }
+  reconnectAccess()
+}
+
+async function settleWithoutMember(clearCookie: boolean): Promise<void> {
+  const owner = readDeviceOwner()
+  if (owner) {
+    const unsent = await countUnsentChanges().catch(() => 0)
+    if (unsent > 0) {
+      // FR-SESSION-014: the owner's changes keep the sign-in screen up.
+      sessionState.ended = true
+      sessionState.endedUsername = owner.username
+      sessionState.unsentCount = unsent
+      showSignInScreen(owner.username)
+      return
+    }
+  }
+  if (clearCookie) await clearEndedSession()
+}
+
+/**
+ * The device's session ended (FR-AUTH-016, FR-AUTH-017). A signed-in member
+ * gets the sign-in screen with their username and the unsent-change count,
+ * and the device keeps their data (FR-SESSION-010–FR-SESSION-012). Nobody
+ * signed in: the owner's unsent changes still keep the sign-in screen up
+ * (FR-SESSION-014); otherwise `clearCookie` clears the ended session so the
+ * visitor continues as the public user (FR-SESSION-016).
+ */
+export function handleSessionEnded(clearCookie = true): Promise<void> {
+  const member = authState.session
+  if (member) {
+    sessionState.ended = true
+    sessionState.endedUsername = member.username ?? ''
+    showSignInScreen(member.username ?? '')
+    sessionEndWork = refreshUnsentCount()
+    return sessionEndWork
+  }
+  if (sessionEndWork) return sessionEndWork
+  const work = settleWithoutMember(clearCookie).finally(() => {
+    if (!sessionState.ended && sessionEndWork === work) sessionEndWork = null
+  })
+  sessionEndWork = work
+  return work
+}
+
+/**
+ * Whether the device data waits for its owner: their session ended, another
+ * account waits for the choice, or nobody is signed in on a device that has
+ * an owner. Access snapshots then neither replace the cached access nor send
+ * the owner's changes (FR-SESSION-011, FR-SESSION-012, FR-SESSION-020).
+ */
+export function deviceDataOnHold(): boolean {
+  if (sessionState.ended || sessionState.otherAccount !== null) return true
+  return authState.session === null && readDeviceOwner() !== null
+}
+
+/**
+ * FR-SESSION-004–FR-SESSION-006: end the session, have the browser clear the
+ * site's data, delete the device data, and reload to the sign-in screen.
+ * Resolves `false` and keeps everything when the device is offline or the
+ * server does not confirm.
+ */
+export async function signOut(): Promise<boolean> {
+  if (sessionState.signingOut) return false
+  if (!connectionState.networkOnline || !navigator.onLine) return false
+  sessionState.signingOut = true
+  sessionState.signOutError = ''
+  try {
+    await api.logout({ forgetDevice: true })
+  } catch {
+    sessionState.signOutError = 'Signing out failed. Try again.'
+    sessionState.signingOut = false
+    return false
+  }
+  // After the response: `Clear-Site-Data` removes local storage too. The
+  // mark goes first so other tabs still signed in see it (FR-SESSION-007).
+  markSignedOut()
+  try {
+    await clearDeviceData()
+  } catch {
+    // The reload still drops every in-memory copy.
+  }
+  location.replace(location.pathname)
+  return true
+}
+
+/**
+ * FR-SESSION-007: a sign-out in another tab reloads this one to the sign-in
+ * screen when it still shows a member's workspace.
+ */
+export function watchSignOutInOtherTabs(): () => void {
+  const listener = (event: StorageEvent) => {
+    if (event.key !== SIGNED_OUT_KEY || event.newValue === null) return
+    if (!authState.session && !sessionState.ended) return
+    location.replace(location.pathname)
+  }
+  window.addEventListener('storage', listener)
+  return () => window.removeEventListener('storage', listener)
+}

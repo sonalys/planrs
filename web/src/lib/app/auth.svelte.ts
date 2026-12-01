@@ -1,6 +1,7 @@
 import { api, ApiError } from '@/lib/api/client'
 import { graphqlMe } from '@/lib/api/graphql'
 import { cacheJson, isNetworkError, readJson } from '@/lib/api/offline'
+import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { reconnectAccess } from '@/lib/api/socket'
 import {
   errorText,
@@ -27,6 +28,12 @@ import { applyOfflineAccessContext } from './offline.svelte'
 import { refreshCollaborationIdentity } from './pageDocument.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import { routingState } from './routing.svelte'
+import {
+  confirmSignedInAccount,
+  handleSessionEnded,
+  isSignedOutMarked,
+  readDeviceOwner,
+} from './session.svelte'
 import {
   readAutoRedirectAt,
   recordAutoRedirect,
@@ -143,6 +150,7 @@ export function autoRedirectToSso(): boolean {
       online: connectionState.networkOnline && navigator.onLine,
       search: location.search,
       ssoErrorShown: authState.ssoError !== '',
+      signedOut: isSignedOutMarked(),
       lastAutoRedirectAt: readAutoRedirectAt(),
       now,
     })
@@ -188,31 +196,41 @@ export async function refreshAuthMethods(): Promise<void> {
   }
 }
 
+/** A `401` means the session ended; the session layer decides what follows. */
 export function handleUnauthorized(error: unknown): boolean {
-  if (error instanceof ApiError && error.status === 401) {
-    // Only a member whose session ended goes back through single sign-on; a
-    // public link visitor stays where they are (FR-OIDC-043).
-    const sessionEnded = authState.session !== null
-    authState.session = null
-    authState.publicMode = false
-    accessState.accessRelations = []
-    accessState.hydratedDocuments = {}
-    accessState.deniedReferenceIds = {}
-    failedDocumentRequests.clear()
-    if (authState.localAuth) {
-      authState.offlineLoginAvailable = true
-      authState.loginUsername = authState.localAuth.username
-    }
-    cacheJson('session', null)
-    cacheJson('accessRelations', [])
-    rebuildAccessControl()
-    if (sessionEnded && authState.bootSettled) {
-      authState.ssoError = ''
-      autoRedirectToSso()
-    }
-    return true
+  if (!isSessionEndedError(error)) return false
+  void handleSessionEnded()
+  return true
+}
+
+/**
+ * Replaces the workspace with the sign-in screen. `endedUsername` names the
+ * member whose session ended: it fills in the username (FR-SESSION-010),
+ * their cached access and pages stay on the device (FR-SESSION-012), and
+ * single sign-on may start again (FR-OIDC-041). `null` is a visitor, who is
+ * never redirected (FR-OIDC-043).
+ */
+export function showSignInScreen(endedUsername: string | null): void {
+  authState.session = null
+  authState.publicMode = false
+  accessState.accessRelations = []
+  accessState.hydratedDocuments = {}
+  accessState.deniedReferenceIds = {}
+  failedDocumentRequests.clear()
+  if (authState.localAuth) {
+    authState.offlineLoginAvailable = true
+    authState.loginUsername = authState.localAuth.username
   }
-  return false
+  if (endedUsername) authState.loginUsername = endedUsername
+  cacheJson('session', null)
+  if (endedUsername === null && readDeviceOwner() === null) {
+    cacheJson('accessRelations', [])
+  }
+  rebuildAccessControl()
+  if (endedUsername !== null && authState.bootSettled) {
+    authState.ssoError = ''
+    autoRedirectToSso()
+  }
 }
 
 export function saveLocalAuth(password: string): void {
@@ -245,6 +263,8 @@ function profileOf(profile: MemberProfile): MemberProfile {
 
 export function updateLocalAuthIdentity(): void {
   if (!authState.localAuth || !authState.session) return
+  // Another account's session never renames the device owner's verifier.
+  if (authState.localAuth.user_id !== authState.session.user_id) return
   authState.localAuth = {
     ...authState.localAuth,
     username: authState.session.username ?? authState.localAuth.username,
@@ -463,6 +483,9 @@ export async function login(): Promise<void> {
     await api.login(authState.loginUsername, authState.loginPassword)
     const fresh = await graphqlMe()
     if (!fresh) throw new ApiError(401, 'Invalid username or password')
+    // FR-SESSION-020, FR-SESSION-021: nothing replays or loads before the
+    // account is known to own the device data.
+    if ((await confirmSignedInAccount(fresh)) === 'blocked') return
     authState.session = fresh
     connectionState.networkOnline = true
     authState.publicMode = false

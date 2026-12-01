@@ -7,7 +7,7 @@ import {
   refreshAuthMethods,
 } from './auth.svelte'
 import { ApiError, api } from '@/lib/api/client'
-import { readJson } from '@/lib/api/offline'
+import { readJson, SIGNED_OUT_KEY } from '@/lib/api/offline'
 import {
   dropSsoErrorFromAddress,
   readAutoRedirectAt,
@@ -39,6 +39,7 @@ function context(overrides: Partial<Parameters<typeof shouldAutoRedirect>[0]>) {
     online: true,
     search: '',
     ssoErrorShown: false,
+    signedOut: false,
     lastAutoRedirectAt: null,
     now: 1_000_000,
     ...overrides,
@@ -142,6 +143,11 @@ describe('shouldAutoRedirect', () => {
     expect(
       shouldAutoRedirect(context({ search: '?sso_error=cancelled' })),
     ).toBe(false)
+  })
+
+  // FR-SESSION-006, FR-OIDC-041
+  it('waits for a click after someone signed out on the device', () => {
+    expect(shouldAutoRedirect(context({ signedOut: true }))).toBe(false)
   })
 
   it('keeps the password form for ?login=password', () => {
@@ -254,6 +260,17 @@ describe('starting single sign-on', () => {
     expect(autoRedirectToSso()).toBe(false)
     expect(assign).not.toHaveBeenCalled()
     expect(replace).not.toHaveBeenCalled()
+  })
+
+  // FR-SESSION-006
+  it('never redirects after a sign-out on the device', () => {
+    localStorage.setItem(SIGNED_OUT_KEY, '1')
+    try {
+      expect(autoRedirectToSso()).toBe(false)
+      expect(replace).not.toHaveBeenCalled()
+    } finally {
+      localStorage.removeItem(SIGNED_OUT_KEY)
+    }
   })
 
   // FR-OIDC-043

@@ -50,6 +50,7 @@ import {
   syncReferenceValueSubscriptions,
 } from './references.svelte'
 import { routingState } from './routing.svelte'
+import { deviceDataOnHold } from './session.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 import { loadPublicWorkspace } from './workspaceLoad'
@@ -266,9 +267,14 @@ export async function refreshAccessRelations(force = false): Promise<void> {
  * the WASM auth model; there is no polling.
  */
 export function applyAccessRelations(relations: AccessRelation[]): void {
+  // FR-SESSION-011, FR-SESSION-012, FR-SESSION-020: while the device data
+  // waits for its owner, a snapshot neither replaces the cached access nor
+  // sends the owner's queued changes; a public page still sees its grants.
+  const onHold = deviceDataOnHold()
+  if (onHold && !authState.publicMode) return
   const subject =
     authState.session?.user_id ?? (authState.publicMode ? '*' : '')
-  const nextRelations = mergeQueuedMutations(relations)
+  const nextRelations = onHold ? relations : mergeQueuedMutations(relations)
   const changed =
     JSON.stringify(accessState.accessRelations) !==
     JSON.stringify(nextRelations)
@@ -281,14 +287,20 @@ export function applyAccessRelations(relations: AccessRelation[]): void {
     accessState.deniedReferenceIds = {}
     failedDocumentRequests.clear()
   }
-  cacheJson('accessRelations', nextRelations)
-  persistOfflineAccess(nextRelations)
+  if (!onHold) {
+    cacheJson('accessRelations', nextRelations)
+    persistOfflineAccess(nextRelations)
+  }
   rebuildAccessControl()
   // A grant may add pages that were filtered out of the current list, and a
   // revoke removes them. Refetch once per real change, never on connect.
   if (changed && connectionState.networkOnline) void resolvePageTree(true)
   // A reconnect may deliver a fresh snapshot before queued edits flush.
-  if (connectionState.networkOnline && workspace.pendingMutations() > 0) {
+  if (
+    !onHold &&
+    connectionState.networkOnline &&
+    workspace.pendingMutations() > 0
+  ) {
     void workspace.flushMutations()
   }
 }

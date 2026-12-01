@@ -1,4 +1,5 @@
 import type { AuthMethods } from '@/lib/models/types'
+import { flushCollabUpdates } from './pageDocument.svelte'
 
 /*
  * Single sign-on on the signed-out screens: the start URL, the error codes the
@@ -64,6 +65,8 @@ interface AutoRedirectContext {
   online: boolean
   search: string
   ssoErrorShown: boolean
+  /** Someone signed out on this device since the last sign-in. */
+  signedOut: boolean
   lastAutoRedirectAt: number | null
   now: number
 }
@@ -72,16 +75,19 @@ interface AutoRedirectContext {
  * Whether showing the sign-in screen starts single sign-on without a click
  * (FR-OIDC-041). `?login=password` keeps the password form, except when
  * password sign-in is disabled and there is no form to keep (FR-OIDC-063).
+ * After a sign-out it waits for a click until the next sign-in
+ * (FR-SESSION-006).
  */
 export function shouldAutoRedirect({
   methods,
   online,
   search,
   ssoErrorShown,
+  signedOut,
   lastAutoRedirectAt,
   now,
 }: AutoRedirectContext): boolean {
-  if (!methods.oidc?.auto_redirect || !online) return false
+  if (!methods.oidc?.auto_redirect || !online || signedOut) return false
   if (ssoErrorShown || readSsoError(search) !== null) return false
   const params = new URLSearchParams(search)
   if (methods.password && params.get('login') === 'password') return false
@@ -114,8 +120,11 @@ export function recordAutoRedirect(now: number): void {
  * Starts single sign-on, returning to the current route (FR-OIDC-040). An
  * automatic start replaces the sign-in screen in the history, so Back from
  * the provider does not land on a screen that sends the person there again.
+ * The edits typed so far are stored first, so they are among the unsent
+ * changes after the return (FR-SESSION-015).
  */
 export function startSso(automatic = false): void {
+  flushCollabUpdates()
   const url = ssoLoginUrl(location.hash)
   if (automatic) location.replace(url)
   else location.assign(url)
