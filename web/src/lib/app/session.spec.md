@@ -87,7 +87,8 @@ DR-0040.
 ### Ended session
 
 - **FR-SESSION-010** When the session ends while a member is signed in, the
-  app shall show the sign-in screen with the member's username filled in and,
+  app shall show the sign-in screen with the member's username filled in, the
+  password empty, and,
   when the device holds unsent changes, say how many will sync after signing
   in.
 - **FR-SESSION-011** While the session has ended, the app shall send none of

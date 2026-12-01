@@ -226,6 +226,8 @@ export function showSignInScreen(endedUsername: string | null): void {
     authState.loginUsername = authState.localAuth.username
   }
   if (endedUsername) authState.loginUsername = endedUsername
+  // FR-SESSION-010: whoever sits at the device must type the password again.
+  authState.loginPassword = ''
   cacheJson('session', null)
   if (endedUsername === null && readDeviceOwner() === null) {
     cacheJson('accessRelations', [])
@@ -307,6 +309,7 @@ async function loginOffline(): Promise<boolean> {
   authState.offlineLoginAvailable = false
   authState.publicMode = false
   authState.loginError = ''
+  authState.loginPassword = ''
   cacheJson('session', authState.session)
   refreshCollaborationIdentity()
   applyOfflineAccessContext()
@@ -496,6 +499,8 @@ export async function login(): Promise<void> {
     reconnectAccess()
     cacheJson('session', authState.session)
     saveLocalAuth(authState.loginPassword)
+    // Used; the sign-in screen shown after the session ends must not hold it.
+    authState.loginPassword = ''
     updateLocalAuthIdentity()
     refreshCollaborationIdentity()
     await refreshAccessRelations(true)

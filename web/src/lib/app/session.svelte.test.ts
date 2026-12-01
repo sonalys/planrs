@@ -249,11 +249,14 @@ describe('an ended session', () => {
     unsent(2)
     cacheJson('accessRelations', [relation])
     authState.session = ada
+    // A password left from the last sign-in must not be offered again.
+    authState.loginPassword = 'ada-password'
 
     await handleSessionEnded()
 
     expect(authState.session).toBeNull()
     expect(authState.loginUsername).toBe('ada')
+    expect(authState.loginPassword).toBe('')
     expect(sessionState.ended).toBe(true)
     expect(sessionState.endedUsername).toBe('ada')
     expect(sessionState.unsentCount).toBe(2)
