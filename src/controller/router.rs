@@ -1,5 +1,6 @@
 //! The route table and the state every handler shares.
 
+use super::awareness::AwarenessOwners;
 use super::events::{AccessEvent, AwarenessEvent};
 use super::graphql::execute_graphql;
 use super::hub::Topics;
@@ -107,6 +108,8 @@ pub(super) struct AppState {
     pub(super) dependencies: Dependencies,
     pub(super) updates: Topics<DocumentId, DocumentUpdate>,
     pub(super) awareness: Topics<DocumentId, AwarenessEvent>,
+    /// Which connection publishes each awareness client (DR-0036).
+    pub(super) awareness_owners: AwarenessOwners,
     pub(super) access: Topics<String, AccessEvent>,
 }
 
@@ -116,6 +119,7 @@ impl AppState {
             dependencies,
             updates: Topics::new(256),
             awareness: Topics::new(256),
+            awareness_owners: AwarenessOwners::default(),
             access: Topics::new(64),
         }
     }

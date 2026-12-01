@@ -164,6 +164,11 @@ use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
     tungstenite::{Message as ClientMessage, client::IntoClientRequest},
 };
+use yrs::{
+    ClientID,
+    sync::awareness::{AwarenessUpdate, AwarenessUpdateEntry},
+    updates::{decoder::Decode, encoder::Encode},
+};
 
 type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
@@ -739,7 +744,7 @@ async fn seed_page_shape(state: &AppState, document_id: DocumentId, title: &str)
     .into_iter()
     .map(|request| serde_json::from_value(request).unwrap())
     {
-        process_ws_message(state, document_id, request, Some(actor), true)
+        process_ws_message(state, "session", document_id, request, Some(actor), true)
             .await
             .unwrap();
     }
@@ -3436,7 +3441,7 @@ async fn cloning_preserves_source_author_and_direct_relations() {
         }),
     ] {
         let message = serde_json::from_value(request).unwrap();
-        process_ws_message(&state, source.id, message, Some(author_id), true)
+        process_ws_message(&state, "session", source.id, message, Some(author_id), true)
             .await
             .unwrap();
     }
@@ -3759,7 +3764,7 @@ async fn trashed_documents_are_read_only_but_visitable() {
     }))
     .unwrap();
     let author = UserId::new();
-    process_ws_message(&state, page.id, message, Some(author), true)
+    process_ws_message(&state, "session", page.id, message, Some(author), true)
         .await
         .unwrap();
     let message = serde_json::from_value(serde_json::json!({
@@ -3768,7 +3773,7 @@ async fn trashed_documents_are_read_only_but_visitable() {
     }))
     .unwrap();
     let editor = UserId::new();
-    process_ws_message(&state, page.id, message, Some(editor), true)
+    process_ws_message(&state, "session", page.id, message, Some(editor), true)
         .await
         .unwrap();
 
@@ -3885,7 +3890,15 @@ async fn websocket_commands_are_persisted_as_incremental_updates() {
     {
         let message = serde_json::from_value(request).unwrap();
         assert!(matches!(
-            process_ws_message(&state, document.id, message, Some(UserId::new()), true).await,
+            process_ws_message(
+                &state,
+                "session",
+                document.id,
+                message,
+                Some(UserId::new()),
+                true
+            )
+            .await,
             Ok(WsReply::BroadcastUpdate)
         ));
     }
@@ -3899,7 +3912,15 @@ async fn websocket_commands_are_persisted_as_incremental_updates() {
     }))
     .unwrap();
     assert!(matches!(
-        process_ws_message(&state, document.id, message, Some(UserId::new()), true).await,
+        process_ws_message(
+            &state,
+            "session",
+            document.id,
+            message,
+            Some(UserId::new()),
+            true
+        )
+        .await,
         Ok(WsReply::BroadcastUpdate)
     ));
 
@@ -3908,8 +3929,15 @@ async fn websocket_commands_are_persisted_as_incremental_updates() {
         "section": "title"
     }))
     .unwrap();
-    let Ok(WsReply::Direct(WsServerMessage::Section { value, .. })) =
-        process_ws_message(&state, document.id, message, Some(UserId::new()), true).await
+    let Ok(WsReply::Direct(WsServerMessage::Section { value, .. })) = process_ws_message(
+        &state,
+        "session",
+        document.id,
+        message,
+        Some(UserId::new()),
+        true,
+    )
+    .await
     else {
         panic!("expected a section response");
     };
@@ -3943,9 +3971,16 @@ async fn websocket_awareness_updates_are_relayed() {
         "update": "AQIDBA=="
     }))
     .unwrap();
-    process_ws_message(&state, document.id, message, Some(UserId::new()), true)
-        .await
-        .unwrap();
+    process_ws_message(
+        &state,
+        "session",
+        document.id,
+        message,
+        Some(UserId::new()),
+        true,
+    )
+    .await
+    .unwrap();
     let event = receiver.recv().await.unwrap();
     let AwarenessEvent::Update(update) = event else {
         panic!("expected an awareness update");
@@ -3953,9 +3988,16 @@ async fn websocket_awareness_updates_are_relayed() {
     assert_eq!(update, "AQIDBA==");
 
     let request = serde_json::from_value(serde_json::json!({"type": "awareness_request"})).unwrap();
-    process_ws_message(&state, document.id, request, Some(UserId::new()), true)
-        .await
-        .unwrap();
+    process_ws_message(
+        &state,
+        "session",
+        document.id,
+        request,
+        Some(UserId::new()),
+        true,
+    )
+    .await
+    .unwrap();
     let event = receiver.recv().await.unwrap();
     assert!(matches!(event, AwarenessEvent::Request));
 }
@@ -4059,6 +4101,158 @@ async fn read_only_subscribers_share_awareness_without_write_access() {
     assert_eq!(
         expect_error(&mut viewer).await["message"],
         json!("Forbidden")
+    );
+}
+
+/// A base64 Yjs awareness update with `(client id, clock, JSON state)`
+/// entries, as a browser sends it.
+fn awareness_update(entries: &[(u64, u32, &str)]) -> String {
+    let clients = entries
+        .iter()
+        .map(|&(client_id, clock, json)| {
+            (
+                ClientID::new(client_id),
+                AwarenessUpdateEntry {
+                    clock,
+                    json: json.into(),
+                },
+            )
+        })
+        .collect();
+    BASE64.encode(AwarenessUpdate { clients }.encode_v1())
+}
+
+/// The entries of a relayed awareness message, by client id.
+fn awareness_entries(message: &Value) -> BTreeMap<u64, (u32, String)> {
+    let bytes = BASE64.decode(message["update"].as_str().unwrap()).unwrap();
+    AwarenessUpdate::decode_v1(&bytes)
+        .unwrap()
+        .clients
+        .into_iter()
+        .map(|(client_id, entry)| (client_id.get(), (entry.clock, entry.json.to_string())))
+        .collect()
+}
+
+async fn send_awareness(socket: &mut ClientSocket, document_id: DocumentId, update: String) {
+    send_json(
+        socket,
+        json!({ "type": "awareness", "document_id": document_id, "update": update }),
+    )
+    .await;
+}
+
+/// A page and two connections subscribed to it: the one that will leave and
+/// the one that watches.
+async fn awareness_pair(server: &TestServer) -> (DocumentId, String, ClientSocket, ClientSocket) {
+    let (_editor_id, token) = server.session("editor", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Shared page"
+        }))
+        .await;
+    let mut leaving = server.connect(&token).await;
+    consume_initial_access(&mut leaving).await;
+    let _initial = subscribe_stream(&mut leaving, page.id).await;
+    let mut watching = server.connect(&token).await;
+    consume_initial_access(&mut watching).await;
+    let _initial = subscribe_stream(&mut watching, page.id).await;
+    (page.id, token, leaving, watching)
+}
+
+const ADA: &str = r#"{"user":{"name":"Ada"}}"#;
+
+// FR-PRESENCE-016
+#[tokio::test]
+async fn closing_a_connection_removes_its_awareness_clients() {
+    let server = TestServer::start().await;
+    let (page_id, _token, mut leaving, mut watching) = awareness_pair(&server).await;
+
+    send_awareness(&mut leaving, page_id, awareness_update(&[(42, 3, ADA)])).await;
+    let published = next_text_of_type(&mut watching, "awareness").await;
+    assert_eq!(
+        awareness_entries(&published),
+        BTreeMap::from([(42, (3, ADA.to_string()))])
+    );
+
+    leaving.close(None).await.unwrap();
+    let removal = next_text_of_type(&mut watching, "awareness").await;
+    assert_eq!(removal["document_id"], json!(page_id));
+    assert_eq!(
+        awareness_entries(&removal),
+        BTreeMap::from([(42, (3, "null".to_string()))])
+    );
+    assert_eq!(server.state.awareness_owners.len(), 0);
+}
+
+// FR-PRESENCE-016
+#[tokio::test]
+async fn unsubscribing_removes_the_connections_awareness_clients() {
+    let server = TestServer::start().await;
+    let (page_id, _token, mut leaving, mut watching) = awareness_pair(&server).await;
+
+    send_awareness(&mut leaving, page_id, awareness_update(&[(42, 3, ADA)])).await;
+    next_text_of_type(&mut watching, "awareness").await;
+
+    send_json(
+        &mut leaving,
+        json!({ "type": "unsubscribe", "document_id": page_id, "mode": { "kind": "stream" } }),
+    )
+    .await;
+    let removal = next_text_of_type(&mut watching, "awareness").await;
+    assert_eq!(removal["document_id"], json!(page_id));
+    assert_eq!(
+        awareness_entries(&removal),
+        BTreeMap::from([(42, (3, "null".to_string()))])
+    );
+}
+
+// FR-PRESENCE-016
+#[tokio::test]
+async fn a_client_that_moved_to_another_connection_keeps_its_presence() {
+    let server = TestServer::start().await;
+    let (page_id, token, mut leaving, mut watching) = awareness_pair(&server).await;
+
+    // The old connection publishes client 42 and client 7.
+    send_awareness(
+        &mut leaving,
+        page_id,
+        awareness_update(&[(42, 3, ADA), (7, 1, "{}")]),
+    )
+    .await;
+    next_text_of_type(&mut watching, "awareness").await;
+
+    // The tab behind client 42 reconnects and publishes it again.
+    let mut reconnected = server.connect(&token).await;
+    consume_initial_access(&mut reconnected).await;
+    let _initial = subscribe_stream(&mut reconnected, page_id).await;
+    send_awareness(&mut reconnected, page_id, awareness_update(&[(42, 4, ADA)])).await;
+    let moved = next_text_of_type(&mut watching, "awareness").await;
+    assert_eq!(
+        awareness_entries(&moved),
+        BTreeMap::from([(42, (4, ADA.to_string()))])
+    );
+
+    // The old connection's close removes only the client it still owns.
+    leaving.close(None).await.unwrap();
+    let removal = next_text_of_type(&mut watching, "awareness").await;
+    assert_eq!(
+        awareness_entries(&removal),
+        BTreeMap::from([(7, (1, "null".to_string()))])
+    );
+
+    // And nothing removes client 42 after that.
+    send_awareness(
+        &mut reconnected,
+        page_id,
+        awareness_update(&[(43, 1, "{}")]),
+    )
+    .await;
+    let next = next_text_of_type(&mut watching, "awareness").await;
+    assert_eq!(
+        awareness_entries(&next),
+        BTreeMap::from([(43, (1, "{}".to_string()))])
     );
 }
 
@@ -4176,9 +4370,16 @@ async fn websocket_subscriptions_emit_document_and_selected_section_events() {
         }),
     ] {
         let message = serde_json::from_value(request).unwrap();
-        process_ws_message(&state, document.id, message, Some(UserId::new()), true)
-            .await
-            .unwrap();
+        process_ws_message(
+            &state,
+            "session",
+            document.id,
+            message,
+            Some(UserId::new()),
+            true,
+        )
+        .await
+        .unwrap();
     }
 
     let loaded = state

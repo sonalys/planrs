@@ -1,6 +1,7 @@
 //! The HTTP, GraphQL, and WebSocket surface of the server.
 
 mod access;
+mod awareness;
 mod documents;
 mod error;
 mod events;

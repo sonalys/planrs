@@ -14,7 +14,8 @@ Implemented by: `awareness.ts`, `selectionReport.ts`, `caretActivation.ts`,
 `web/src/lib/components/editor/RichTextEditor.svelte`. Related specs:
 [`product.spec.md`](../../../../docs/specs/product.spec.md) (`FR-COLLAB`) and
 [`0004-collaboration-transport.md`](../../../../docs/design/0004-collaboration-transport.md),
-[`0021-unified-selection-block.md`](../../../../docs/design/0021-unified-selection-block.md).
+[`0021-unified-selection-block.md`](../../../../docs/design/0021-unified-selection-block.md),
+[`0036-awareness-removed-on-close.md`](../../../../docs/design/0036-awareness-removed-on-close.md).
 
 ## Context
 
@@ -117,6 +118,18 @@ pausing should not erase it while the same person is still on the page.
   and view blocks, publishing awareness shall not change, collapse, or interrupt
   the native selection range.
 
+### Leaving
+
+- **FR-PRESENCE-016** When a client's connection to the server closes, or the
+  client stops subscribing to a document, the system shall remove that
+  client's presence from that document for every other subscriber at once,
+  without waiting for the awareness timeout; a client that already publishes
+  through another connection shall keep its presence.
+- **FR-PRESENCE-017** When another client's presence is removed or times out,
+  the system shall take it out of every view of the page at once: the
+  presence list, carets and selections, focused blocks and cells, and canvas
+  pointers and selections.
+
 ## Non-functional requirements
 
 - **NFR-PRESENCE-001** Awareness shall remain an ephemeral relay: the server and
@@ -133,6 +146,18 @@ pausing should not erase it while the same person is still on the page.
   [`TableBlock.spec.md`](../components/table/TableBlock.spec.md) (`FR-TABLE`).
 
 ## Acceptance criteria
+
+- `FR-PRESENCE-016` — `src/controller/tests.rs` closes and unsubscribes one
+  connection and asserts the other receives a removal for its awareness
+  client, and that a client that moved to a new connection is not removed;
+  the unit tests in `src/controller/awareness.rs` cover malformed updates,
+  removals passed on by other connections, and several documents;
+  running app: closing a tab clears its avatar, pointer, and canvas
+  selection in the other tab within a second.
+- `FR-PRESENCE-017` — `awareness.test.ts` (`awarenessChangePlan`) redraws
+  the page's presence when another client times out or a remote update
+  arrives; running app: a tab whose connection is cut without a close
+  disappears from the other tab once its awareness times out.
 
 - `FR-PRESENCE-001`–`FR-PRESENCE-002` — `awareness.test.ts` covers local-client
   exclusion, name deduplication, ordering, and the eight-user limit.

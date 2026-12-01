@@ -9,7 +9,8 @@ use super::error::{HandlerError, client_message};
 use super::events::{
     AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
     publish_awareness, publish_awareness_request, publish_document_access_change, publish_update,
-    subscribe_access_events, subscribe_awareness, subscribe_updates,
+    release_all_awareness, release_awareness, subscribe_access_events, subscribe_awareness,
+    subscribe_updates,
 };
 use super::router::AppState;
 use super::session::{AuthenticatedUser, SessionHash};
@@ -352,6 +353,9 @@ async fn run_websocket_session(
     for subscription in subscriptions.values() {
         subscription.task.abort();
     }
+    // FR-PRESENCE-016: however the connection ended, its awareness clients
+    // leave with it.
+    release_all_awareness(&state, session_id);
     result
 }
 
@@ -412,6 +416,20 @@ pub(super) fn ws_event_span(
 }
 
 impl WsSession<'_> {
+    fn subscribes_to(&self, document_id: DocumentId) -> bool {
+        self.subscriptions
+            .values()
+            .any(|subscription| subscription.document_id == document_id)
+    }
+
+    /// FR-PRESENCE-016: a connection that no longer subscribes to a document,
+    /// in any mode, takes its presence off it.
+    fn release_if_left(&self, document_id: DocumentId) {
+        if !self.subscribes_to(document_id) {
+            release_awareness(self.state, self.session_id, document_id);
+        }
+    }
+
     async fn handle_text(&mut self, socket: &mut WebSocket, text: &str) -> bool {
         let message: WsClientMessage = match serde_json::from_str(text) {
             Ok(message) => message,
@@ -451,12 +469,9 @@ impl WsSession<'_> {
                 if let Some(subscription) = self.subscriptions.remove(&(document_id, mode)) {
                     subscription.task.abort();
                 }
-                if !self
-                    .subscriptions
-                    .values()
-                    .any(|subscription| subscription.document_id == document_id)
-                {
+                if !self.subscribes_to(document_id) {
                     self.assemblers.remove(&document_id);
+                    release_awareness(self.state, self.session_id, document_id);
                 }
             }
             command => {
@@ -464,6 +479,7 @@ impl WsSession<'_> {
                 if let Err(error) = handle_ws_command(
                     self.state,
                     socket,
+                    self.session_id,
                     self.principal,
                     self.subscriptions,
                     self.actor_id,
@@ -603,18 +619,27 @@ impl WsSession<'_> {
                     );
                     return false;
                 }
+                self.release_if_left(document_id);
                 true
             }
             HubEvent::AccessChanged {
                 document_id: None,
                 relations: Some(relations),
             } => {
+                let subscribed = self
+                    .subscriptions
+                    .values()
+                    .map(|subscription| subscription.document_id)
+                    .collect::<HashSet<_>>();
                 if let Err(error) =
                     apply_access_relations(socket, self.principal, self.subscriptions, relations)
                         .await
                 {
                     tracing::debug!(%error, "Access relation update failed");
                     return false;
+                }
+                for document_id in subscribed {
+                    self.release_if_left(document_id);
                 }
                 true
             }
@@ -980,6 +1005,7 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
 async fn handle_ws_command(
     state: &AppState,
     socket: &mut WebSocket,
+    session_id: &str,
     principal: &AccessPrincipal,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
     actor_id: Option<UserId>,
@@ -1003,7 +1029,7 @@ async fn handle_ws_command(
     if is_write && !revalidate_write_access(state, principal, document_id, subscriptions).await? {
         return Err("Forbidden".to_string().into());
     }
-    match process_ws_message(state, document_id, message, actor_id, is_write).await? {
+    match process_ws_message(state, session_id, document_id, message, actor_id, is_write).await? {
         WsReply::Direct(message) => Ok(send_ws_message(socket, &message).await?),
         WsReply::BroadcastUpdate | WsReply::NoChange => Ok(()),
     }
@@ -1167,6 +1193,7 @@ pub(super) fn initial_section_values(
 
 pub(super) async fn process_ws_message(
     state: &AppState,
+    session_id: &str,
     document_id: DocumentId,
     message: WsClientMessage,
     actor_id: Option<UserId>,
@@ -1180,8 +1207,8 @@ pub(super) async fn process_ws_message(
     {
         return Err("Forbidden".to_string().into());
     }
-    if let WsClientMessage::Awareness { update, .. } = &message {
-        publish_awareness(state, document_id, update.clone());
+    if let WsClientMessage::Awareness { update, .. } = message {
+        publish_awareness(state, session_id, document_id, update);
         return Ok(WsReply::NoChange);
     }
     if matches!(&message, WsClientMessage::AwarenessRequest { .. }) {

@@ -53,6 +53,7 @@ is a catch-all:
 | `ws_protocol` | the WebSocket wire format and chunking |
 | `ws_session` | one connection: subscriptions, messages, relayed events |
 | `events`, `hub` | what is published on a change, and the topics that carry it |
+| `awareness` | which connection publishes each awareness client (DR-0036) |
 | `error` | handler errors and what a client is told |
 | `tests` | the behavior tests of the whole surface |
 

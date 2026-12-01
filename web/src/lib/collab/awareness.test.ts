@@ -4,6 +4,7 @@ import {
   MAX_SELECTION_CONTEXT,
   MAX_SELECTION_PARTS,
   MAX_SELECTION_TEXT,
+  awarenessChangePlan,
   CANVAS_SELECTION_FIELD,
   CANVAS_VIEW_FIELD,
   POINTER_FIELD,
@@ -217,6 +218,26 @@ describe('collectAwarenessPresence', () => {
       { name: 'Alice', x: 10, y: 20, zoom: 2 },
       { name: 'Bob', x: 10, y: 20, zoom: 0.5 },
     ])
+  })
+
+  // FR-PRESENCE-017
+  it('redraws the others when a remote state arrives or another client times out', () => {
+    const none = { added: [], updated: [], removed: [] }
+    expect(awarenessChangePlan({ ...none, updated: [3] }, 'remote', 9)).toEqual({
+      refresh: true,
+      send: [],
+    })
+    // Another client timed out here: the page drops it and passes it on.
+    expect(awarenessChangePlan({ ...none, removed: [3] }, 'timeout', 9)).toEqual({
+      refresh: true,
+      send: [3],
+    })
+    // This client's own change is sent and redraws nothing.
+    expect(awarenessChangePlan({ ...none, updated: [9] }, 'local', 9)).toEqual({
+      refresh: false,
+      send: [9],
+    })
+    expect(awarenessChangePlan(none, undefined, 9)).toEqual({ refresh: false, send: [] })
   })
 
   // FR-CANVAS-062, FR-CANVAS-063
