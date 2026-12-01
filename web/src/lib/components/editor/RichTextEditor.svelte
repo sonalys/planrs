@@ -2589,10 +2589,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   /**
-   * Add sections after the section `afterId`, with their entries in the
-   * page's block list, as one step of this editor's history (DR-0026).
-   * `replaceEmpty` takes the section `afterId` away if it is a text section
-   * that still holds nothing.
+   * Add sections at the section `afterId`, with their entries in the page's
+   * block list, as one step of this editor's history (DR-0026).
+   *
+   * FR-SECTION-075: they go where the caret is. With the caret inside the
+   * text of that section they stand between the text before it and the text
+   * after it, which becomes a section of its own; with nothing before the
+   * caret they go before the section, and otherwise after it. `replaceEmpty`
+   * takes the section away if it is a text section that still holds nothing.
    */
   function insertPageSections(
     afterId: string,
@@ -2604,39 +2608,100 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (!page || !editor || sections.length === 0) return null
     const view = editor.view
     const { doc, schema } = view.state
-    let anchor: { from: number; to: number } | null = null
+    let anchor: { from: number; to: number; node: ProseMirrorNode } | null = null
     doc.forEach((node, offset) => {
       if (String(node.attrs.id ?? '') === afterId) {
-        anchor = { from: offset, to: offset + node.nodeSize }
+        anchor = { from: offset, to: offset + node.nodeSize, node }
       }
     })
-    const target = anchor as { from: number; to: number } | null
+    const target = anchor as {
+      from: number
+      to: number
+      node: ProseMirrorNode
+    } | null
     const held = currentFlowSections().find((entry) => entry.id === afterId)
     const replaced =
       replaceEmpty &&
       target !== null &&
       held?.type === 'text' &&
       flowSectionValueEmpty(held)
+    // Where the caret divides the section, when it is in its text.
+    const caret = view.state.selection.to
+    const within =
+      !replaced &&
+      target !== null &&
+      target.node.type.name === 'flowSection' &&
+      caret > target.from &&
+      caret < target.to
+    const holds = (from: number, to: number): boolean => {
+      let found = false
+      if (from < to) {
+        doc.nodesBetween(from, to, (node) => {
+          if (node.isLeaf) found = true
+          return !found
+        })
+      }
+      return found
+    }
+    const place: 'before' | 'split' | 'after' =
+      !within || !target || !holds(caret, target.to)
+        ? 'after'
+        : holds(target.from, caret)
+          ? 'split'
+          : 'before'
     const added = schema.nodeFromJSON(
       flowDocumentJSON(sections, flowContentExtensions()),
     ).content
+    const tailId = place === 'split' ? newSectionId() : null
     // Everything from here to the second call is one step to undo.
     page.manager.stopCapturing()
     const transaction = view.state.tr.setMeta(flowStructureUpdate, true)
-    transaction.insert(target ? target.to : doc.content.size, added)
+    let at = target ? target.to : doc.content.size
+    if (target && place === 'before') {
+      at = target.from
+    } else if (target && tailId) {
+      // Every node around the caret is divided, up to the section; the part
+      // after the caret is a section of its own.
+      const depth = doc.resolve(caret).depth
+      transaction.split(caret, depth, [
+        { type: target.node.type, attrs: { ...target.node.attrs, id: tailId } },
+      ])
+      at = caret + depth
+    }
+    transaction.insert(at, added)
     if (replaced && target) transaction.delete(target.from, target.to)
     view.dispatch(transaction)
+    const tail = tailId
+      ? serializeFlowSections(view.state.doc).find(
+          (entry) => entry.id === tailId,
+        )
+      : undefined
     page.doc.transact(() => {
       const list = pageBlocksOf(page.doc)
-      const at = list
+      const held = list
         .toArray()
         .findIndex((entry) => pageBlockId(entry) === afterId)
-      let index = at < 0 ? list.length : at + 1
+      let index =
+        held < 0 ? list.length : place === 'before' ? held : held + 1
       for (const block of blocks) {
         insertPageBlock(list, index, block)
         index += 1
       }
-      if (replaced && at >= 0) removePageBlock(list, at)
+      if (tail) {
+        insertPageBlock(
+          list,
+          index,
+          tail.type === 'heading'
+            ? {
+                id: tail.id,
+                type: 'heading',
+                value: tail.value,
+                level: tail.level,
+              }
+            : { id: tail.id, type: 'text', value: tail.value },
+        )
+      }
+      if (replaced && held >= 0) removePageBlock(list, held)
     }, ySyncPluginKey)
     page.manager.stopCapturing()
     return { replaced }
@@ -4148,10 +4213,19 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               ? ClipboardContent.fromDataTransfer(event.clipboardData)
               : null)
           if (!data) return false
+          const checklistEntries = parseChecklistClipboard(
+            data.getData(CHECKLIST_CLIPBOARD_MIME),
+          )
           // FR-SECTION-059: a copied run of blocks is rebuilt as blocks.
-          const pageBlocks =
+          // Entries copied inside a checklist are one such block: pasted
+          // into the text of a page document they make a checklist, placed
+          // and recorded like any other pasted block (FR-SECTION-075).
+          const pageBlocks: PageClipboardBlock[] | null =
             flowMode && onpastepage && view.editable
-              ? parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
+              ? (parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME)) ??
+                (checklistEntries && recordsPageStructure()
+                  ? [{ type: 'checklist', entries: checklistEntries }]
+                  : null))
               : null
           if (pageBlocks && onpastepage) {
             const sectionId = sectionIdAt(
@@ -4179,9 +4253,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               return true
             }
           }
-          const checklistEntries = parseChecklistClipboard(
-            data.getData(CHECKLIST_CLIPBOARD_MIME),
-          )
           if (checklistEntries && onpastechecklist) {
             event.preventDefault()
             commandUndo = null
