@@ -61,9 +61,9 @@ one live workspace index; another enforces one owner relation per object.
 
 ## Code anchors
 
-- `migrations/202611260001_initial.sql` — tables, indexes, constraints.
+- `migrations/202612010001_baseline.sql` — tables, indexes, constraints.
 - `src/adapters/postgres.rs` — snapshot interval, update append, load/replay,
   compaction, purge.
-- `src/adapters/repository.rs` — in-memory contract and repository tests.
+- `src/adapters/memory.rs` — in-memory contract and repository tests.
 - `src/main.rs` — hourly maintenance constants and loop.
 - `src/ports/repository.rs` — repository traits and retention operations.
