@@ -134,8 +134,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   beside its content at the block's height, whether inside the block's frame
   (an image narrower than the page) or in the page margin, the system shall
   place the caret after that block, shown as in `FR-SECTION-050`, so that
-  Backspace or Delete removes the block (`FR-SECTION-010`). The browser's own
-  text caret shall never be shown inside an opaque block's frame. A press
+  Backspace or Delete removes the block (`FR-SECTION-010`). Where a line of
+  text is at the press's height, such as a checklist entry, `FR-SECTION-070`
+  applies instead and the caret goes to the end of that line. The browser's
+  own text caret shall never be shown inside an opaque block's frame. A press
   with a finger or a pen is left to the browser.
 - **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`
   or `FR-SECTION-072`, the system shall select from that caret to the
@@ -562,9 +564,9 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every
   trailing block caret.
 - `FR-SECTION-026`, `FR-SECTION-027` (canvas and image blocks) —
-  `PageSections.selection.browser.test.ts` or `ImageBlock.browser.test.ts`
-  steps from the text after a canvas and after an image to the position
-  after it with ArrowLeft and Backspace.
+  `PageSections.navigation.browser.test.ts` steps from the text after a
+  canvas and after an image to the position after it with ArrowLeft and
+  Backspace.
 - `FR-SECTION-026`, `FR-SECTION-027` — verified in the running app in Chromium
   and Firefox on a page with a table and a checklist between paragraphs:
   ArrowLeft and Backspace at the start of the paragraph below focus the caret
