@@ -128,9 +128,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   downwards, whether it started in the page text or beside it, the system
   shall move the selection's end in place on every pointer move: the
   selection shall never disappear, collapse, or show a different range for a
-  frame in between, so it does not blink. While the pointer is at the height
-  of the gap between two blocks, the selection shall keep the end it had
-  just before the pointer entered the gap, and stay highlighted.
+  frame in between, so it does not blink. The gaps between blocks shall count
+  for nothing in deciding the selection's end: a pointer at the height of a
+  gap, in the content or beside it, shall end the selection as at the nearer
+  edge of the block above or below it (the end of the block above, or the
+  start of the block below), and the selection shall stay highlighted.
 - **FR-SECTION-069** While a pointer that is dragging a selection is over a
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
