@@ -24,7 +24,7 @@
     tableCellReferenceDisplay,
     tableCellSelectionText,
     tableCellValueForColumn,
-    tableColumnIsReference,
+    tableColumnLinksByHand,
   } from '@/lib/table/tableCells'
   import { accessState, referenceDisplayAccess } from '@/lib/app/access.svelte'
   import { openTableCellSetup } from '@/lib/app/cellSetup.svelte'
@@ -108,7 +108,7 @@
     tableCellsState.tableCellEdit.columnId === column.id}
   {@const cellBinding = linkedTableCellConfig(config, row.$ref, column)}
   {@const cellBoundWritable = accessState.pageCanWrite && cellBinding !== null}
-  {@const hasLinkAction = cellBoundWritable && tableColumnIsReference(column)}
+  {@const hasLinkAction = cellBoundWritable && tableColumnLinksByHand(column)}
   {@const cellTypeMismatch =
     cellBinding !== null &&
     !cellRedacted &&

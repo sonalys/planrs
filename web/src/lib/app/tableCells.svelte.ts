@@ -50,7 +50,7 @@ import {
   tableCellValueFromHtml,
   tableCellValueUnchanged,
   tableColumnBindingPath,
-  tableColumnIsReference,
+  tableColumnLinksByHand,
   tableDocValuesAfterSave,
   tableRowStoredTitle,
 } from '@/lib/table/tableCells'
@@ -307,12 +307,14 @@ async function startTableCellEdit(
     target = id
   }
   let cell = tableCellConfig(target, column)
-  if (!cell && tableColumnIsReference(column)) {
+  // FR-TABLE-075: an unlinked column's cell is linked by hand before it
+  // takes a value, as a reference column's is.
+  if (!cell && tableColumnLinksByHand(column)) {
     openTableCellSetup(target, column)
     return
   }
-  // FR-TABLE-067: only a reference column links a cell by hand; any other
-  // column keeps its value on the row page, as a new column does.
+  // FR-TABLE-067: any other column keeps its value on the row page, as a new
+  // column does.
   cell ??= await bindTableCellToRow(target, column)
   if (!cell) return
   if (cell.path === '') {
@@ -814,7 +816,7 @@ export function tableCellSaveTarget(
   column: TableColumnConfig,
 ): TableCellConfig | null {
   const cell = tableCellConfig(rowRef, column)
-  if (!cell && tableColumnIsReference(column)) {
+  if (!cell && tableColumnLinksByHand(column)) {
     openTableCellSetup(rowRef, column)
     return null
   }

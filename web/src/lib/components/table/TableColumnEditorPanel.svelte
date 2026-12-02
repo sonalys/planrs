@@ -7,20 +7,61 @@
     type PropertyType,
     tableColumnType,
   } from '@/lib/models/properties'
+  import {
+    type TableColumnTypeChange,
+    type TableColumnTypeChangeChoice,
+    tableColumnTypeChangeChosen,
+  } from '@/lib/table/tableCells'
   import type { TableColumnEditorState } from '@/lib/table/tableEditors'
 
   interface Props {
     editor: TableColumnEditorState
     unpublished: boolean
+    /**
+     * What can be done with the column's values when its type changes
+     * (FR-TABLE-070); empty when there is nothing to ask.
+     */
+    choices?: TableColumnTypeChangeChoice[]
     onclose: () => void
     /** The draft belongs to the page; the panel only reports edits to it. */
-    onchange: (draft: { name?: string; type?: PropertyType }) => void
+    onchange: (draft: {
+      name?: string
+      type?: PropertyType
+      change?: TableColumnTypeChange
+    }) => void
     onSave: () => void
     onRemove: () => void
   }
 
-  let { editor, unpublished, onclose, onchange, onSave, onRemove }: Props =
-    $props()
+  let {
+    editor,
+    unpublished,
+    choices = [],
+    onclose,
+    onchange,
+    onSave,
+    onRemove,
+  }: Props = $props()
+
+  const id = $props.id()
+
+  const LABELS: Record<TableColumnTypeChange, string> = {
+    convert: 'Convert values',
+    empty: 'Start empty',
+    unlink: 'Unlink rows',
+  }
+
+  const chosen = $derived(tableColumnTypeChangeChosen(choices, editor.change))
+
+  function hint(change: TableColumnTypeChange): string {
+    if (change === 'convert') {
+      return `Values that cannot be read as ${editor.type} become empty.`
+    }
+    if (change === 'empty') {
+      return `Every row of this table gets an empty ${editor.type} value.`
+    }
+    return 'Values stay on the row pages. Link each cell by hand.'
+  }
 
   const position = (node: HTMLElement) =>
     floatAnchoredPanel(node, editor.anchor)
@@ -62,6 +103,31 @@
         onchange={(value) => onchange({ type: tableColumnType(value) })}
       />
     </label>
+    {#if choices.length > 0}
+      <!-- FR-TABLE-070, FR-TABLE-080: what happens to the values already in
+           the column; a choice with nothing to act on says why. -->
+      <fieldset class="table-column-values">
+        <legend>Existing values</legend>
+        {#each choices as choice (choice.value)}
+          <div class="table-column-value-choice">
+            <input
+              type="radio"
+              id="{id}-{choice.value}"
+              name="{id}-values"
+              value={choice.value}
+              checked={chosen === choice.value}
+              disabled={choice.unavailable !== ''}
+              aria-describedby="{id}-{choice.value}-hint"
+              onchange={() => onchange({ change: choice.value })}
+            />
+            <label for="{id}-{choice.value}">{LABELS[choice.value]}</label>
+            <p id="{id}-{choice.value}-hint" class="small muted">
+              {choice.unavailable || hint(choice.value)}
+            </p>
+          </div>
+        {/each}
+      </fieldset>
+    {/if}
     {#if editor.error}
       <p id="table-column-editor-error" class="error small" role="alert">
         {editor.error}

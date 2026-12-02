@@ -69,7 +69,7 @@ export const tableRowsState = new TableRowsState()
  * page, and its `source` names the table block, since a page can hold
  * several tables.
  */
-function tableRowSource(id: DocumentId): string | null {
+export function tableRowSource(id: DocumentId): string | null {
   return (
     partSource(tableDataState.tableDocValues[id]) ??
     partSource(documentSummary(id)?.properties)

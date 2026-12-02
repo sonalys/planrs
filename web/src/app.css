@@ -5652,6 +5652,57 @@ div.table-column-button:hover {
   outline: none;
 }
 
+/* FR-TABLE-070: what happens to a column's values when its type changes. */
+.table-column-values {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.table-column-values legend {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--muted);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.table-column-value-choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 6px;
+  align-items: center;
+  font-size: 13px;
+}
+
+.table-column-value-choice p {
+  grid-column: 2;
+  margin: 0;
+}
+
+.table-column-editor .table-column-value-choice input[type='radio'] {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  accent-color: var(--accent);
+}
+
+.table-column-editor .table-column-value-choice input[type='radio']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.table-column-value-choice input:disabled + label {
+  color: var(--muted);
+}
+
 .table-row-link {
   display: flex;
   flex-direction: column;

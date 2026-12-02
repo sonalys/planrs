@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import type { TableColumnTypeChangeChoice } from '@/lib/table/tableCells'
 import type { TableColumnEditorState } from '@/lib/table/tableEditors'
 import TableColumnEditorPanel from './TableColumnEditorPanel.svelte'
 
@@ -8,9 +9,14 @@ import TableColumnEditorPanel from './TableColumnEditorPanel.svelte'
  * Requirements: the column dialog is a form. Enter in the name field saves
  * like the button, an empty name cannot be saved, and a problem with the name
  * is shown on the field. The dialog reports edits; the page owns the draft.
+ * When a column's type changes, it asks what to do with the existing values
+ * (FR-TABLE-070), and says why a choice is unavailable (FR-TABLE-080).
  */
 
-async function setup(overrides: Partial<TableColumnEditorState> = {}) {
+async function setup(
+  overrides: Partial<TableColumnEditorState> = {},
+  choices: TableColumnTypeChangeChoice[] = [],
+) {
   // The panel floats next to the header control that opened it.
   const anchor = document.createElement('button')
   anchor.dataset.testAnchor = ''
@@ -21,6 +27,7 @@ async function setup(overrides: Partial<TableColumnEditorState> = {}) {
     anchor: '[data-test-anchor]',
     name: 'Status',
     type: 'string',
+    change: null,
     insertIndex: null,
     error: '',
     ...overrides,
@@ -30,6 +37,7 @@ async function setup(overrides: Partial<TableColumnEditorState> = {}) {
   render(TableColumnEditorPanel, {
     editor,
     unpublished: false,
+    choices,
     onclose: vi.fn(),
     onchange,
     onSave,
@@ -91,5 +99,62 @@ describe('TableColumnEditorPanel', () => {
     expect(name).toHaveAccessibleDescription(
       'This table already has a column named "Status".',
     )
+  })
+
+  // FR-TABLE-070
+  it('asks what to do with the existing values when the type changes', async () => {
+    const { onchange } = await setup(
+      { mode: 'edit', type: 'integer' },
+      [
+        { value: 'convert', unavailable: '' },
+        { value: 'empty', unavailable: '' },
+        { value: 'unlink', unavailable: '' },
+      ],
+    )
+
+    const group = screen.getByRole('group', { name: 'Existing values' })
+    const convert = screen.getByRole('radio', { name: 'Convert values' })
+    const empty = screen.getByRole('radio', { name: 'Start empty' })
+    const unlink = screen.getByRole('radio', { name: 'Unlink rows' })
+    for (const radio of [convert, empty, unlink]) {
+      expect(group).toContainElement(radio)
+    }
+    expect(convert).toBeChecked()
+    expect(convert).toHaveAccessibleDescription(
+      'Values that cannot be read as integer become empty.',
+    )
+    expect(unlink).toHaveAccessibleDescription(
+      'Values stay on the row pages. Link each cell by hand.',
+    )
+
+    await userEvent.click(unlink)
+    expect(onchange).toHaveBeenCalledWith({ change: 'unlink' })
+  })
+
+  // FR-TABLE-080
+  it('shows a choice with nothing to act on as unavailable, with the reason', async () => {
+    await setup({ mode: 'edit', type: 'list' }, [
+      {
+        value: 'convert',
+        unavailable: 'string values cannot become list values.',
+      },
+      { value: 'empty', unavailable: '' },
+      { value: 'unlink', unavailable: '' },
+    ])
+
+    const convert = screen.getByRole('radio', { name: 'Convert values' })
+    expect(convert).toBeDisabled()
+    expect(convert).toHaveAccessibleDescription(
+      'string values cannot become list values.',
+    )
+    expect(screen.getByRole('radio', { name: 'Start empty' })).toBeChecked()
+  })
+
+  // FR-TABLE-070
+  it('asks nothing when there is no choice to make', async () => {
+    await setup({ mode: 'edit' })
+
+    expect(screen.queryByRole('group', { name: 'Existing values' })).toBeNull()
+    expect(screen.queryByRole('radio')).toBeNull()
   })
 })

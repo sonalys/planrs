@@ -61,6 +61,21 @@ describe('page clipboard format', () => {
     expect(parsePageClipboard(serializePageClipboard(blocks))).toEqual(blocks)
   })
 
+  // FR-TABLE-074: a copied unlinked column stays unlinked (DR-0043).
+  it('keeps a column unlinked through the clipboard', () => {
+    const unlinked: PageClipboardBlock = {
+      type: 'table',
+      table: {
+        ...table,
+        columns: [{ id: COLUMN, name: 'Estimate', type: 'integer', unlinked: true }],
+        cells: {},
+      },
+    }
+    expect(parsePageClipboard(serializePageClipboard([unlinked]))).toEqual([
+      unlinked,
+    ])
+  })
+
   // FR-SECTION-057
   it('rejects a payload with a block it does not understand', () => {
     const payload = (extra: unknown) =>

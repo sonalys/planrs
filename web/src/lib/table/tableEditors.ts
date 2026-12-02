@@ -1,5 +1,6 @@
 import type { ColumnId, DocumentId, TableRowKey } from '@/lib/models/ids'
 import type { PropertyType } from '@/lib/models/properties'
+import type { TableColumnTypeChange } from './tableCells'
 
 export interface TableColumnEditorState {
   mode: 'new' | 'edit'
@@ -7,6 +8,12 @@ export interface TableColumnEditorState {
   anchor: string
   name: string
   type: PropertyType
+  /**
+   * What to do with the column's values when its type changes
+   * (FR-TABLE-070); `null` until the writer picks, which means the first
+   * available choice.
+   */
+  change: TableColumnTypeChange | null
   insertIndex: number | null
   error: string
 }

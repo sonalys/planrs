@@ -88,7 +88,12 @@ function parseTable(value: unknown): TableSectionConfig | null {
     const id = tryColumnId(column.id)
     if (!id || typeof column.name !== 'string') return null
     if (typeof column.type !== 'string') return null
-    columns.push({ id, name: column.name, type: column.type })
+    // DR-0043: a pasted unlinked column stays unlinked.
+    columns.push(
+      column.unlinked === true
+        ? { id, name: column.name, type: column.type, unlinked: true }
+        : { id, name: column.name, type: column.type },
+    )
   }
   const rows: TableSectionConfig['rows'] = []
   for (const row of value.rows) {

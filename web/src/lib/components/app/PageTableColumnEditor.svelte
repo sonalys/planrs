@@ -8,6 +8,7 @@
     runTableColumnMenuAction,
     saveTableColumn,
     tableColumnEditorUnpublished,
+    tableColumnTypeChangeChoicesFor,
     tableColumnsState,
   } from '@/lib/app/tableColumns.svelte'
   import { tableDataState } from '@/lib/app/tableData.svelte'
@@ -17,6 +18,7 @@
   <TableColumnEditorPanel
     editor={tableColumnsState.tableColumnEditor}
     unpublished={tableColumnEditorUnpublished(tableColumnsState.tableColumnEditor)}
+    choices={tableColumnTypeChangeChoicesFor(tableColumnsState.tableColumnEditor)}
     onclose={dismissTableColumnEditor}
     onchange={(draft) => {
       if (!tableColumnsState.tableColumnEditor) return
