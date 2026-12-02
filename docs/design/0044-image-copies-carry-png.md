@@ -19,14 +19,19 @@ behavior is `FR-IMAGE-025` and `FR-IMAGE-026` in
   `ClipboardItem` carries three parts:
   - `text/html`: the planrs carrier followed by `<img>` with the blob's
     absolute URL and its text alternative;
-  - `image/png`: the blob's bytes, passed as a promise so the item is built
-    while the key press still counts as the member's action; an image stored
-    in another format is redrawn on an `OffscreenCanvas` and encoded as PNG;
+  - `image/png`: bytes the device already has, never a new download: the
+    image the block shows (`web/src/lib/editor/shownImages.ts`) or the copy
+    queued on the device (DR-0043). They are passed as a promise so the item
+    is built while the key press still counts as the member's action; an
+    image stored in another format is redrawn on an `OffscreenCanvas` and
+    encoded as PNG. A block that shows no image copies without the part;
   - no `text/plain`: applications such as chat clients, and the page's own
     paste rule (`FR-IMAGE-002`), paste text instead of an image whenever both
     arrive, and Chrome's own "Copy image" writes no text either.
-- When the image cannot be read or converted, the write is repeated without
-  the image, so the planrs carrier is still copied.
+- When the image cannot be converted, the write is repeated without the
+  image, so the planrs carrier is still copied; because no download is
+  involved, the first write normally succeeds while the key press still
+  counts. When even that fails, the page says so.
 - A paste that carries the planrs carrier pastes the blocks from it before
   any image file is considered, so copying and pasting inside planrs never
   uploads (`FR-IMAGE-026`).
@@ -38,9 +43,9 @@ behavior is `FR-IMAGE-025` and `FR-IMAGE-026` in
 
 - **Positive** — An image block pastes as the image into other applications
   and as the same block inside planrs, from one copy.
-- **Negative** — Copying an image block reads its bytes from the server, so
-  the image part is missing offline unless the image is queued on the device
-  (DR-0043). A copy of an image together with text carries no image.
+- **Negative** — A block that does not show its image yet (loading,
+  uploading elsewhere, redacted, offline) copies without the image part. A
+  copy of an image together with text carries no image.
 - **Invariants** — The planrs carrier is always on the clipboard for a copy
   of an image block (`FR-IMAGE-025`); a paste prefers it over files
   (`FR-IMAGE-026`).
