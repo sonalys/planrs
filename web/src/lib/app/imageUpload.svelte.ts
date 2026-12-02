@@ -1,6 +1,7 @@
 import {
   dropQueuedUpload,
   hasQueuedUpload,
+  QueueStorageError,
   type RejectedBlob,
 } from '@/lib/api/blobQueue'
 import {
@@ -23,6 +24,7 @@ import {
   findPageSection,
   forgetSectionState,
   insertPageSectionsAt,
+  pageImageBlobs,
   pageSectionIndex,
   pageSectionsState,
 } from './pageSections.svelte'
@@ -122,16 +124,19 @@ function uploadFailure(file: File, error: unknown): string {
 }
 
 /**
- * Why an image could not be queued: the server refused its pending blob
- * document, or the device could not keep it (FR-IMAGE-035).
+ * Why an image could not be queued: the device could not keep it
+ * (FR-IMAGE-035), or its pending blob document was not made, which is said
+ * as for an upload (FR-IMAGE-007). A GraphQL refusal may come with status
+ * 200.
  */
 function queueFailure(file: File, error: unknown): string {
-  if (error instanceof ApiError) {
-    return error.status >= 400
-      ? uploadFailure(file, error)
-      : `Could not upload ${fileLabel(file)}: the server refused it.`
+  if (error instanceof QueueStorageError) {
+    return `Could not keep ${fileLabel(file)} on this device to upload later: its storage is full or unavailable.`
   }
-  return `Could not keep ${fileLabel(file)} on this device to upload later: its storage is full or unavailable.`
+  if (error instanceof ApiError && error.status < 400) {
+    return `Could not upload ${fileLabel(file)}: the server refused it.`
+  }
+  return uploadFailure(file, error)
 }
 
 /**
@@ -316,16 +321,25 @@ export function pasteImageFiles(
         replaceEmpty,
         insert,
       )
-      const queued = uploaded.filter((image) => image.queued)
+      let queued = uploaded.filter((image) => image.queued)
       if (problem) {
         errors.push(problem)
-        // No block shows them: their bytes are not kept for an upload.
+        // The block list may have taken some after all (its change is kept
+        // when a later step fails): only an image no block shows loses its
+        // bytes, which are not kept for an upload.
+        const shown =
+          routingState.selectedId === page ? pageImageBlobs() : new Set<string>()
+        const dropped = queued.filter(
+          (image) => image.block.image && !shown.has(image.block.image.blob),
+        )
         await Promise.all(
-          queued.flatMap((image) =>
+          dropped.flatMap((image) =>
             image.block.image ? [dropQueuedUpload(image.block.image.blob)] : [],
           ),
         )
-      } else if (queued.length > 0 && !offline()) {
+        queued = queued.filter((image) => !dropped.includes(image))
+      }
+      if (queued.length > 0 && !offline()) {
         // Only the upload failed: send it as soon as the documents allow.
         void workspace.flushDocumentMutations()
       }

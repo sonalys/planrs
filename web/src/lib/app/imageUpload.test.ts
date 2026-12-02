@@ -29,6 +29,18 @@ const fake = vi.hoisted(() => ({
   queueFails: null as Error | null,
   references: [] as Array<{ blob: string; document: string }>,
   flushes: 0,
+  /** Image blobs the page's block list holds. */
+  pageBlobs: [] as string[],
+  /** Queued uploads forgotten because no block shows them. */
+  dropped: [] as string[],
+}))
+
+// The real queue, except that forgetting an upload is recorded.
+vi.mock('@/lib/api/blobQueue', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/blobQueue')>()),
+  dropQueuedUpload: async (blob: string) => {
+    fake.dropped.push(blob)
+  },
 }))
 
 vi.mock('./connection.svelte', () => ({
@@ -66,6 +78,7 @@ vi.mock('./documents.svelte', () => ({
 vi.mock('./pageSections.svelte', () => ({
   findPageSection: () => null,
   forgetSectionState: () => {},
+  pageImageBlobs: () => new Set(fake.pageBlobs),
   pageSectionIndex: (id: string) =>
     fake.sections.findIndex((section) => section.id === id),
   pageSectionsState: {
@@ -93,6 +106,8 @@ const {
   reportRejectedImages,
   shareImagesWith,
 } = await import('./imageUpload.svelte')
+
+const { QueueStorageError } = await import('@/lib/api/blobQueue')
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000a1')
 
@@ -184,6 +199,8 @@ beforeEach(() => {
   fake.queueFails = null
   fake.references = []
   fake.flushes = 0
+  fake.pageBlobs = []
+  fake.dropped = []
   imageAnswer = { width: 640, height: 480 }
   noticesState.editorNotice = ''
   noticesState.noticeTone = 'success'
@@ -534,7 +551,9 @@ describe('adding images offline', () => {
   // FR-IMAGE-035
   it('adds no block when the device cannot keep the image', async () => {
     fake.online = false
-    fake.queueFails = new DOMException('Quota exceeded', 'QuotaExceededError')
+    fake.queueFails = new QueueStorageError(
+      new DOMException('Quota exceeded', 'QuotaExceededError'),
+    )
     const insert = vi.fn<Insert>(() => ({ replaced: false }))
     await addOffline([png('a.png')], insert)
     expect(insert).not.toHaveBeenCalled()
@@ -543,6 +562,39 @@ describe('adding images offline', () => {
     expect(noticesState.editorNotice).toBe(
       'Could not keep “a.png” on this device to upload later: its storage is full or unavailable.',
     )
+  })
+
+  // FR-IMAGE-007, FR-IMAGE-035: only the device failing to keep the image is
+  // a storage problem; a pending blob document that was not made is said as
+  // an upload failure.
+  it('does not take a blob document that was not made for full storage', async () => {
+    fake.online = false
+    const insert = vi.fn<Insert>(() => ({ replaced: false }))
+    fake.queueFails = new ApiError(200, 'The parent is not a page')
+    await addOffline([png('a.png')], insert)
+    expect(noticesState.editorNotice).toBe(
+      'Could not upload “a.png”: the server refused it.',
+    )
+    fake.queueFails = new Error('The local document could not be made')
+    await addOffline([png('b.png')], insert)
+    expect(noticesState.editorNotice).toBe('Could not upload “b.png”.')
+    expect(insert).not.toHaveBeenCalled()
+  })
+
+  // FR-IMAGE-030, FR-IMAGE-009: when the block list reports a failure after
+  // taking some of the blocks, an image a block shows keeps its bytes; only
+  // the others are forgotten.
+  it('keeps the bytes of the images the page took after all', async () => {
+    fake.online = false
+    fake.insertSucceeds = false
+    fake.pageBlobs = ['0190a000-0000-7000-8000-000000000001']
+    await addOffline([png('a.png'), png('b.png')], null)
+    expect(fake.queued.map((entry) => entry.blob)).toEqual([
+      '0190a000-0000-7000-8000-000000000001',
+      '0190a000-0000-7000-8000-000000000002',
+    ])
+    expect(fake.dropped).toEqual(['0190a000-0000-7000-8000-000000000002'])
+    expect(noticesState.noticeTone).toBe('error')
   })
 
   // FR-IMAGE-007, FR-BLOB-019: the server refused the pending blob document.

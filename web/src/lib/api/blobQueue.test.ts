@@ -27,6 +27,8 @@ import {
   type BlobQueueDrain,
   drainBlobQueue,
   dropQueuedUpload,
+  hasQueuedUpload,
+  QueueStorageError,
   queueBlobReference,
   queueBlobUpload,
   queuedImageStatus,
@@ -275,26 +277,31 @@ describe('queueing an image', () => {
     ])
   })
 
-  // FR-IMAGE-035: a device that cannot keep the image makes no document.
+  // FR-IMAGE-035: a device that cannot keep the image makes no document, and
+  // says the storage failed.
   it('makes nothing when the device cannot keep the image', async () => {
-    vi.mocked(putQueuedBlob).mockRejectedValueOnce(
-      new DOMException('Quota exceeded', 'QuotaExceededError'),
-    )
+    const quota = new DOMException('Quota exceeded', 'QuotaExceededError')
+    vi.mocked(putQueuedBlob).mockRejectedValueOnce(quota)
     const client = new WorkspaceClient({ isOnline: () => false })
-    await expect(client.queueBlobUpload(png('a.png'), PAGE)).rejects.toThrow(
-      'Quota exceeded',
-    )
+    const failure = await client
+      .queueBlobUpload(png('a.png'), PAGE)
+      .then(() => null, (error: unknown) => error)
+    expect(failure).toBeInstanceOf(QueueStorageError)
+    expect((failure as Error).cause).toBe(quota)
     expect(readDocumentMutations()).toEqual([])
     expect(await queuedBlobCount()).toBe(0)
   })
 
-  // FR-IMAGE-007, FR-BLOB-019: a refused document keeps no bytes either.
+  // FR-IMAGE-007, FR-BLOB-019: a refused document keeps no bytes either, and
+  // the refusal is not taken for a storage failure.
   it('drops the bytes when the server refuses the blob document', async () => {
     vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
     const client = new WorkspaceClient({ isOnline: () => true })
-    await expect(client.queueBlobUpload(png('a.png'), PAGE)).rejects.toThrow(
-      'Forbidden',
-    )
+    const failure = await client
+      .queueBlobUpload(png('a.png'), PAGE)
+      .then(() => null, (error: unknown) => error)
+    expect(failure).toBeInstanceOf(ApiError)
+    expect(failure).not.toBeInstanceOf(QueueStorageError)
     expect(await queuedBlobCount()).toBe(0)
   })
 
@@ -304,10 +311,39 @@ describe('queueing an image', () => {
     await queueUpload(blob)
     await queueBlobReference({ blob, document: OTHER_PAGE, owner: null })
     expect(await queuedBlobCount()).toBe(2)
-    // An image whose block was not added after all is forgotten.
+    expect(await hasQueuedUpload(blob)).toBe(true)
+    // An image whose block was not added after all is forgotten; its
+    // reference stays.
     await dropQueuedUpload(blob)
     expect(await queuedBlobCount()).toBe(1)
     expect(await readQueuedImage(blob)).toBeNull()
+    expect(await hasQueuedUpload(blob)).toBe(false)
+  })
+
+  // Asking whether an image is queued reads no bytes: only the index.
+  it('answers whether an upload is queued without reading it', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000b012')
+    const reference = documentId('0190a000-0000-7000-8000-00000000b013')
+    await queueUpload(blob)
+    await queueBlobReference({ blob: reference, document: OTHER_PAGE, owner: null })
+    const reads = [
+      vi.spyOn(IDBObjectStore.prototype, 'get'),
+      vi.spyOn(IDBObjectStore.prototype, 'getAll'),
+      vi.spyOn(IDBIndex.prototype, 'get'),
+      vi.spyOn(IDBIndex.prototype, 'getAll'),
+      vi.spyOn(IDBObjectStore.prototype, 'openCursor'),
+      vi.spyOn(IDBIndex.prototype, 'openCursor'),
+    ]
+    try {
+      expect(await hasQueuedUpload(blob)).toBe(true)
+      // A reference is no upload.
+      expect(await hasQueuedUpload(reference)).toBe(false)
+      await dropQueuedUpload(blob)
+      for (const read of reads) expect(read).not.toHaveBeenCalled()
+    } finally {
+      for (const read of reads) read.mockRestore()
+    }
+    expect(await hasQueuedUpload(blob)).toBe(false)
   })
 })
 

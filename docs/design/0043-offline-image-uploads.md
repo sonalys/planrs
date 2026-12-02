@@ -46,7 +46,12 @@ gone or that they may not see. The behavior is specified in
   (`FR-DOC-006`). A pending document whose bytes never arrive is deleted
   after 30 days.
 - **The bytes wait in IndexedDB.** The `planrs-offline` database gains a
-  `blobs` store (database version 4; older databases are upgraded in place).
+  `blobs` store (database version 4) and, in version 5, an index of its
+  records by `[kind, blob]`, so whether an image's upload is queued is
+  answered from the index without reading its bytes; older databases are
+  upgraded in place, keeping their records. A tab whose database a newer
+  version upgraded cannot open it again and asks the member to reload; an
+  older tab that keeps it open holds the upgrade back until it closes.
   Each record holds the blob document id, the page, the name, media type,
   size, the bytes as an `ArrayBuffer` (a `Blob` does not survive every
   IndexedDB implementation, including the one the tests run on), the device

@@ -3,6 +3,8 @@ import {
   cacheJson,
   forgetDocument,
   onDeviceDataClear,
+  onOfflineStorageProblem,
+  type OfflineStorageProblem,
   pendingDocumentUpdateCount,
   queuedBlobCount,
   readPropertyPatches,
@@ -70,6 +72,20 @@ onDeviceDataClear(() => {
     clearTimeout(connectionState.workspaceCacheTimer)
     connectionState.workspaceCacheTimer = null
   }
+})
+
+/** What the member can do when this page cannot use the device's storage. */
+const OFFLINE_STORAGE_PROBLEMS: Record<OfflineStorageProblem, string> = {
+  stale:
+    'A newer version of planrs was opened in another tab. Reload this page to keep saving changes on this device.',
+  blocked:
+    'Another tab has an older version of planrs open. Close or reload it to keep saving changes on this device.',
+}
+
+// Writes to the device fail, or wait, until the member reloads or closes a
+// tab: say so once instead of losing them unseen.
+onOfflineStorageProblem((problem) => {
+  showWarning(OFFLINE_STORAGE_PROBLEMS[problem])
 })
 
 // Feature code uses this socket; it never branches on connectivity itself.

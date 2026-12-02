@@ -288,11 +288,19 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   server error is tried again at growing waits (fake timers), against
   stubbed Web Locks one tab sends the queue at a time and an image another
   tab is still preparing is left, and the other tabs' labels follow the
-  sending tab;
+  sending tab; whether an upload is queued is answered without reading its
+  bytes, and a device that cannot keep the bytes fails with its own error;
   `web/src/lib/app/imageUpload.test.ts` queues an image offline or when its
-  upload gets no answer, refuses one the device cannot keep, and queues
-  references; `web/src/lib/api/offline.test.ts` opens the
-  new store and keeps older databases; `session.svelte.test.ts` counts and
+  upload gets no answer, refuses one the device cannot keep, says a pending
+  blob document that was not made as an upload failure rather than full
+  storage, keeps the bytes of the images the page took when the block list
+  reports a failure, and queues references;
+  `web/src/lib/app/pageSections.svelte.test.ts` reads those images from the
+  block list; `web/src/lib/api/offline.test.ts` opens the
+  new store, indexes it by kind, and keeps version 3 and 4 databases, and
+  reports a database a newer version upgraded or an older tab holds open,
+  which `web/src/lib/app/connection.svelte.test.ts` shows as the notice to
+  reload; `session.svelte.test.ts` counts and
   keeps them through an ended session;
   `web/src/lib/components/page/ImageBlock.offline.browser.test.ts` inserts an image
   offline, reloads, sees it from the device, and sees it uploaded with the

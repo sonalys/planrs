@@ -15,6 +15,7 @@ import {
   readQueuedBlob,
   readQueuedBlobKeys,
   readQueuedBlobUpload,
+  readQueuedBlobUploadKey,
   removeQueuedBlob,
 } from './offline'
 import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
@@ -178,12 +179,27 @@ export async function readQueuedImage(blob: DocumentId): Promise<Blob | null> {
   return new Blob([record.bytes], { type: record.media_type })
 }
 
-/** Whether this device still holds `blob`'s bytes for upload. */
+/**
+ * Whether this device still holds `blob`'s bytes for upload, answered
+ * without reading them.
+ */
 export async function hasQueuedUpload(blob: DocumentId): Promise<boolean> {
   try {
-    return (await readQueuedBlobUpload(blob)) !== null
+    return (await readQueuedBlobUploadKey(blob)) !== null
   } catch {
     return false
+  }
+}
+
+/**
+ * The device could not keep an image's bytes to upload later: its storage
+ * is full or unavailable (FR-IMAGE-035). Other failures of
+ * `queueBlobUpload` are the pending blob document's.
+ */
+export class QueueStorageError extends Error {
+  constructor(cause: unknown) {
+    super('The device could not keep the image to upload later', { cause })
+    this.name = 'QueueStorageError'
   }
 }
 
@@ -220,7 +236,9 @@ export function pendingBlobProperties(
  * FR-IMAGE-030, FR-IMAGE-035: keep `file` on the device to upload as `blob`
  * for `page`, then make its pending blob document with `create`. The bytes
  * are stored first, so a device that cannot keep them makes no document;
- * when `create` fails the bytes are dropped again. Rejects in both cases.
+ * when `create` fails the bytes are dropped again. Rejects in both cases:
+ * with a `QueueStorageError` when the bytes could not be kept, and with
+ * `create`'s own error otherwise.
  */
 export async function queueBlobUpload(
   file: Blob & { name?: string },
@@ -245,7 +263,11 @@ export async function queueBlobUpload(
     queuedAt: Date.now(),
   }
   const prepare = async (): Promise<void> => {
-    await putQueuedBlob(record)
+    try {
+      await putQueuedBlob(record)
+    } catch (error) {
+      throw new QueueStorageError(error)
+    }
     try {
       await target.create()
     } catch (error) {
@@ -289,8 +311,8 @@ async function prepared(blob: DocumentId): Promise<boolean> {
  */
 export async function dropQueuedUpload(blob: DocumentId): Promise<void> {
   try {
-    const record = await readQueuedBlobUpload(blob)
-    if (record) await removeQueuedBlob(record.key)
+    const key = await readQueuedBlobUploadKey(blob)
+    if (key !== null) await removeQueuedBlob(key)
   } catch {
     // Storage that cannot be read holds nothing to drop.
   }
