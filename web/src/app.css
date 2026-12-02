@@ -9015,6 +9015,20 @@ th {
   }
 }
 
+/* The colour is what a swatch says, so forced colours keep it; the current
+   choice is outlined, since forced colours drop the ring's box-shadow. */
+@media (forced-colors: active) {
+  .canvas-root .canvas-swatch {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+  }
+
+  .canvas-root .canvas-swatch[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+
 .canvas-width {
   display: grid;
   place-items: center;

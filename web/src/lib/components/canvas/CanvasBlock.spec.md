@@ -500,7 +500,8 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-143`, `FR-CANVAS-073`, `FR-CANVAS-071` — `CanvasBlock.test.ts`
   draws a shape's stroke, text, and background, and an arrow, in their inks'
   colour variables; `canvas.test.ts` (`canvasPaint`) names the variables;
-  `canvasInks.test.ts` finds both variants of every ink in `app.css`; running
+  `canvasInks.test.ts` finds both variants of every ink in `app.css`;
+  `ViewBlockPreview.test.ts` draws a miniature in its ink; running
   app: in the dark scheme the sheet is dark, a red shape is drawn in the dark
   red variants with no filter, the grid follows a pan and a zoom, and
   expanding animates from and back to the block.

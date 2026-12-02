@@ -1530,13 +1530,7 @@
 
   // The shortcuts belong to the surface, so a control hands the focus back.
   function refocus(event: MouseEvent): void {
-    // A colour field, as in the value editor, keeps focus in its popup;
-    // taking it back to the surface would close the popup (FR-PROP-062).
-    if (
-      (event.target as HTMLElement | null)?.closest(
-        'summary, input, .color-field',
-      )
-    ) {
+    if ((event.target as HTMLElement | null)?.closest('summary, input')) {
       return
     }
     surface?.focus({ preventScroll: true })
@@ -1653,6 +1647,13 @@
   function valueText(object: CanvasObject, property: CanvasProperty): string {
     const value = object[property]
     if (typeof value === 'number') return String(Math.round(value))
+    // An ink by the name its swatch shows (FR-CANVAS-146).
+    if (property === 'stroke' || property === 'fill') {
+      return (
+        FILL_CHOICES.find((choice) => choice.name === value)?.label ??
+        String(value)
+      )
+    }
     return value === '' ? '—' : String(value)
   }
 

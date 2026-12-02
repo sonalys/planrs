@@ -9,6 +9,7 @@ import { CANVAS_INKS } from './canvas'
  * the variants must read on the sheets (FR-CANVAS-143, FR-CANVAS-147).
  */
 
+// Tests run from `web/`, as `src/test/setup.ts` assumes.
 const css = readFileSync(resolve('src/app.css'), 'utf8')
 
 /** The `--ink-*` declarations of the first `:root` block after `from`. */

@@ -657,6 +657,18 @@ describe('CanvasBlock', () => {
     expect(onchange).toHaveBeenCalledWith([
       { id: first, values: { stroke: 'teal' } },
     ])
+    // The Data tab names an ink as its swatch does.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Data' }))
+    const shown = (name: string) =>
+      Array.from(
+        document.querySelectorAll('.canvas-data-row'),
+        (row) => [
+          row.querySelector('.canvas-data-name')?.textContent?.trim(),
+          row.querySelector('.canvas-data-value')?.textContent?.trim(),
+        ],
+      ).find(([label]) => label === name)?.[1]
+    expect(shown('Stroke')).toBe('Red')
+    expect(shown('Background')).toBe('None')
   })
 
   // FR-CANVAS-143
