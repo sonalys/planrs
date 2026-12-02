@@ -117,6 +117,13 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   the selection shall end before the block while the pointer is in its upper
   half and after it in its lower half, so it covers the block wholly once the
   pointer passes its middle.
+- **FR-SECTION-085** A double-click in the blank space beside the page
+  content shall select only what is at the press's height: the word at the
+  start or end of the line of text there (where `FR-SECTION-070` places the
+  caret), nothing more than the caret after the block for an opaque block
+  there (`FR-SECTION-083`), and nothing where neither is. It shall never
+  select or mark as selected a block or text at another height, such as the
+  page's first image block.
 - **FR-SECTION-069** While a pointer that is dragging a selection is over a
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
@@ -511,6 +518,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   space right of the image, past its middle and before it, and asserts the
   selection covers the image block, or ends before it, as it does with the
   pointer over the image; and the same at a table's height.
+- `FR-SECTION-085` — `PageSections.selection.browser.test.ts` double-clicks
+  with a real pointer in the left and right margins beside a paragraph,
+  beside an image, and beside empty space on a page whose first block is an
+  image, and asserts the selection holds only the word at that line (or the
+  caret after the block), and no image block is marked selected.
 - `FR-SECTION-074` — `PageSections.selection.browser.test.ts` presses the
   page editor's own box just above a checklist and asserts that the press is
   not left to the browser, that the selection is outside the checklist while
