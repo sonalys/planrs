@@ -1,3 +1,33 @@
+<script module lang="ts">
+  /**
+   * FR-IMAGE-024, FR-IMAGE-028: every image block on the page follows the
+   * selection through one document listener, which looks at the selection
+   * once per change; a collapsed one (typing) selects no block.
+   */
+  type SelectionWatcher = (selection: Selection | null) => void
+
+  const selectionWatchers = new Set<SelectionWatcher>()
+
+  function selectionChanged(): void {
+    const selection = document.getSelection()
+    const ranged = selection !== null && !selection.isCollapsed ? selection : null
+    for (const watch of selectionWatchers) watch(ranged)
+  }
+
+  function watchSelection(watch: SelectionWatcher): () => void {
+    if (selectionWatchers.size === 0) {
+      document.addEventListener('selectionchange', selectionChanged)
+    }
+    selectionWatchers.add(watch)
+    return () => {
+      selectionWatchers.delete(watch)
+      if (selectionWatchers.size === 0) {
+        document.removeEventListener('selectionchange', selectionChanged)
+      }
+    }
+  }
+</script>
+
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import {
@@ -95,6 +125,8 @@
   let retryDelay = FIRST_RETRY_MS
   /** Bumped by every load and stop; an older load's answer is ignored. */
   let loadToken = 0
+  /** The load under way, until it settles or is stopped. */
+  let loading: number | null = null
 
   function offline(): boolean {
     return (
@@ -106,6 +138,7 @@
   /** Abandon the load under way and the retry waiting. */
   function stop(): void {
     loadToken += 1
+    loading = null
     controller?.abort()
     controller = null
     if (retryTimer !== null) clearTimeout(retryTimer)
@@ -200,8 +233,18 @@
   async function load(): Promise<void> {
     stop()
     const token = loadToken
+    loading = token
+    try {
+      await loadImage(token)
+    } finally {
+      if (loading === token) loading = null
+    }
+  }
+
+  async function loadImage(token: number): Promise<void> {
     const id = blob
     if (!id) {
+      // FR-IMAGE-012: not a blob id; nothing to ask, now or later.
       view = { state: 'redacted' }
       return
     }
@@ -220,7 +263,10 @@
     }
     const abort = new AbortController()
     controller = abort
-    view = { state: 'loading', loaded: 0, total: null }
+    // A redacted image asked again keeps saying so until bytes arrive.
+    if (view.state !== 'redacted') {
+      view = { state: 'loading', loaded: 0, total: null }
+    }
     let response: Response
     try {
       response = await fetch(blobUrl(id), {
@@ -239,8 +285,10 @@
       return
     }
     if (response.status === 404) {
-      // FR-IMAGE-040: removed, or not readable; it looks the same.
+      // FR-IMAGE-040: removed, or not readable; it looks the same. Access
+      // can arrive later (FR-IMAGE-022): ask again at growing intervals.
       view = { state: 'redacted' }
+      retryLater()
       return
     }
     if (!response.ok) {
@@ -271,19 +319,31 @@
     failed()
   }
 
-  /** The **Retry** button, and the connection coming back. */
+  /** The connection coming back, and the queue dropping the device's copy. */
   function retryNow(): void {
     retryDelay = FIRST_RETRY_MS
     void load()
   }
 
+  /**
+   * FR-IMAGE-040: the **Retry** button. It goes away as the block loads, so
+   * focus moves to the image's box first and is not dropped on the page.
+   */
+  function retryPressed(): void {
+    focusTarget()?.focus({ preventScroll: true })
+    retryNow()
+  }
+
   // FR-IMAGE-039, FR-IMAGE-040: back online, try what could not be loaded.
+  // The app and the browser both say so; a load already under way for one
+  // of them is not started over for the other.
   function reconnect(): void {
+    if (!started || blob === null || loading !== null) return
     if (
-      started &&
-      (view.state === 'offline' ||
-        view.state === 'failed' ||
-        view.state === 'uploading')
+      view.state === 'offline' ||
+      view.state === 'failed' ||
+      view.state === 'uploading' ||
+      view.state === 'redacted'
     ) {
       retryNow()
     }
@@ -293,11 +353,15 @@
     if (connectionState.networkOnline) untrack(reconnect)
   })
 
-  /** The box that scrolls the block, where "near the screen" is measured. */
+  /**
+   * The box that scrolls the block, where "near the screen" is measured: an
+   * ancestor that scrolls vertically now, or else the viewport. A box that
+   * only may scroll would make "a screen" its own small height.
+   */
   function scrollRoot(element: Element): Element | null {
     for (let node = element.parentElement; node; node = node.parentElement) {
-      const { overflowY } = getComputedStyle(node)
-      if (overflowY === 'auto' || overflowY === 'scroll') return node
+      if (node.scrollHeight <= node.clientHeight) continue
+      if (/auto|scroll/.test(getComputedStyle(node).overflowY)) return node
     }
     return null
   }
@@ -353,26 +417,31 @@
     if (!id) return
     return watchBlobQueue((changed, event) => {
       if (changed !== id) return
-      if (event === 'sent' || event === 'dropped') queued = null
-      else if (queued !== null) queued = event
+      if (event === 'sent') {
+        queued = null
+      } else if (event === 'dropped') {
+        // The device's copy is gone without reaching the server (refused,
+        // FR-IMAGE-032): show what the server has, not the bytes it lacks.
+        queued = null
+        if (started) retryNow()
+      } else if (queued !== null) {
+        queued = event
+      }
     })
   })
 
   // FR-IMAGE-024, FR-IMAGE-028: a selection that holds the whole block shows
   // it as selected, as focus does.
-  function trackSelection(): void {
-    const selection = document.getSelection()
-    const next =
-      figure !== null &&
-      selection !== null &&
-      !selection.isCollapsed &&
-      selection.containsNode(figure)
-    if (next !== selected) selected = next
-  }
+  $effect(() =>
+    watchSelection((selection) => {
+      const next =
+        selection !== null && figure !== null && selection.containsNode(figure)
+      if (next !== selected) selected = next
+    }),
+  )
 </script>
 
 <svelte:window ononline={reconnect} />
-<svelte:document onselectionchange={trackSelection} />
 
 <!-- The blob and the text alternative stay readable when the image is not. -->
 <figure
@@ -452,7 +521,7 @@
           type="button"
           class="secondary small image-block-retry"
           aria-label={`Retry ${alt}`}
-          onclick={retryNow}
+          onclick={retryPressed}
         >
           Retry
         </button>

@@ -250,6 +250,39 @@ describe('loading near the screen', () => {
     await until(() => expect(stateOf(container)).toBe('shown'))
     expect(observers).toEqual([])
   })
+
+  // FR-IMAGE-036: "a screen" is the box that scrolls the page, when one
+  // does; a box that only may scroll is not it.
+  it('measures near the screen in the ancestor that scrolls, else the viewport', async () => {
+    const scroller = document.createElement('div')
+    scroller.style.overflowY = 'auto'
+    const wrapper = document.createElement('div')
+    wrapper.style.overflowY = 'auto'
+    scroller.append(wrapper)
+    document.body.append(scroller)
+    const size = (element: HTMLElement, scrollHeight: number, clientHeight: number) => {
+      Object.defineProperty(element, 'scrollHeight', { configurable: true, value: scrollHeight })
+      Object.defineProperty(element, 'clientHeight', { configurable: true, value: clientHeight })
+    }
+    try {
+      // Only the outer box has more content than it shows.
+      size(wrapper, 300, 300)
+      size(scroller, 2_000, 600)
+      render(ImageBlock, { target: wrapper, props: { image: { blob, alt: 'Plan' } } })
+      await until(() => expect(observers).toHaveLength(1))
+      expect(observers[0]?.options?.root).toBe(scroller)
+
+      // Nothing scrolls: the viewport.
+      size(scroller, 600, 600)
+      const other = document.createElement('div')
+      wrapper.append(other)
+      render(ImageBlock, { target: other, props: { image: { blob, alt: 'Other' } } })
+      await until(() => expect(observers).toHaveLength(2))
+      expect(observers[1]?.options?.root).toBeNull()
+    } finally {
+      scroller.remove()
+    }
+  })
 })
 
 describe('an image not shown', () => {
@@ -298,13 +331,81 @@ describe('an image not shown', () => {
     expect(container.querySelector('img')).toBeNull()
   })
 
+  // FR-IMAGE-040: access can arrive later, so a redacted image is asked
+  // again at growing intervals while the page is open.
+  it('asks again for a redacted image at growing intervals and shows it once readable', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fetchMock.mockImplementation(async () => bytes(404))
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('redacted'))
+
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(downloads()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => expect(downloads()).toHaveLength(2))
+    // Asked again, it keeps saying so; it does not flash "Loading".
+    expect(stateOf(container)).toBe('redacted')
+
+    fetchMock.mockImplementation(async () => bytes())
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(downloads()).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    await until(() => expect(stateOf(container)).toBe('shown'))
+  })
+
+  // FR-IMAGE-039, FR-IMAGE-040: back online, a redacted image is asked again.
+  it('asks again for a redacted image when the browser is back online', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    fetchMock.mockImplementation(async () => bytes(404))
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('redacted'))
+    fetchMock.mockImplementation(async () => bytes())
+
+    await fireEvent(window, new Event('online'))
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    expect(downloads()).toHaveLength(2)
+  })
+
+  // FR-IMAGE-039: the app and the browser both say the connection is back;
+  // the image is asked once, and that request is not cut off.
+  it('asks once when the app and the browser both come back online', async () => {
+    connectionState.networkOnline = false
+    const signals: AbortSignal[] = []
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      if (init.signal) signals.push(init.signal)
+      return bytes()
+    })
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('offline'))
+
+    connectionState.networkOnline = true
+    window.dispatchEvent(new Event('online'))
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    expect(downloads()).toHaveLength(1)
+    expect(signals.some((signal) => signal.aborted)).toBe(false)
+  })
+
   // FR-IMAGE-012, FR-IMAGE-040: a value that is not a blob id is never asked.
   it('does not request a blob id that is not one', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const { container } = render(ImageBlock, {
       image: { blob: '../users' as DocumentId },
       eager: true,
     })
     await until(() => expect(stateOf(container)).toBe('redacted'))
+    // Not later, and not when the connection comes back.
+    await vi.advanceTimersByTimeAsync(10 * 60_000)
+    await fireEvent(window, new Event('online'))
+    await new Promise((resolve) => setImmediate(resolve))
     expect(fetchMock).not.toHaveBeenCalled()
     expect(figure(container).dataset.blob).toBeUndefined()
   })
@@ -323,6 +424,35 @@ describe('an image not shown', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Retry Plan' }))
     await until(() => expect(stateOf(container)).toBe('shown'))
     expect(downloads()).toHaveLength(2)
+  })
+
+  // FR-IMAGE-040: Retry goes away as the image loads; focus stays on the
+  // image's box, and then on the image.
+  it('keeps focus on the image box when Retry is pressed', async () => {
+    fetchMock.mockImplementationOnce(async () => bytes(500))
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('failed'))
+    let answer: (response: Response) => void = () => {}
+    fetchMock.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    )
+    const retry = screen.getByRole('button', { name: 'Retry Plan' })
+    retry.focus()
+    await fireEvent.click(retry)
+
+    await until(() => expect(stateOf(container)).toBe('loading'))
+    expect(screen.queryByRole('button', { name: /Retry/ })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('img', { name: 'Plan' }))
+    expect(document.activeElement?.classList.contains('image-block-focus')).toBe(true)
+
+    answer(bytes())
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    await until(() =>
+      expect(document.activeElement).toBe(container.querySelector('img.image-block-focus')),
+    )
   })
 
   // FR-IMAGE-040: and tries again at growing intervals, also after a
@@ -431,6 +561,70 @@ describe('an image queued on this device', () => {
     // Still the device's copy: nothing was downloaded.
     expect(downloads()).toEqual([])
     expect(stateOf(container)).toBe('shown')
+  })
+
+  // FR-IMAGE-032: a queued image the server refused is dropped from the
+  // device; the block shows what the server has, not the bytes it lacks.
+  it('asks the server again once the device drops its copy', async () => {
+    await queue()
+    connectionState.networkOnline = false
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('shown'))
+
+    connectionState.networkOnline = true
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      init.method === 'POST'
+        ? new Response(JSON.stringify({ error: 'refused' }), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        : bytes(404),
+    )
+    await drainBlobQueue({ owner: null })
+
+    await until(() => expect(stateOf(container)).toBe('redacted'))
+    expect(downloads()).toEqual([`/api/blobs/${blob}`])
+    expect(container.querySelector('img')).toBeNull()
+    expect(screen.queryByText('Waiting to upload')).toBeNull()
+  })
+})
+
+describe('the selection', () => {
+  // FR-IMAGE-024, FR-IMAGE-028: one listener follows the selection for every
+  // image block on the page.
+  it('follows the selection for several blocks with one document listener', async () => {
+    const added = vi.spyOn(document, 'addEventListener')
+    const removed = vi.spyOn(document, 'removeEventListener')
+    const selectionListeners = (spy: typeof added) =>
+      spy.mock.calls.filter(([type]) => type === 'selectionchange')
+    const first = render(ImageBlock, { image: { blob, alt: 'First' }, eager: true })
+    const second = render(ImageBlock, {
+      image: { blob: documentId('0190a000-0000-7000-8000-0000000000c2'), alt: 'Second' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(second.container)).toBe('shown'))
+    expect(selectionListeners(added)).toHaveLength(1)
+
+    // A selection over the second block selects it, not the first.
+    const range = document.createRange()
+    range.selectNode(figure(second.container))
+    document.getSelection()?.removeAllRanges()
+    document.getSelection()?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+    await until(() => expect(figure(second.container).dataset.selected).toBe(''))
+    expect(figure(first.container).dataset.selected).toBeUndefined()
+    // A collapsed selection, as while typing, selects no block.
+    document.getSelection()?.collapseToStart()
+    document.dispatchEvent(new Event('selectionchange'))
+    await until(() => expect(figure(second.container).dataset.selected).toBeUndefined())
+
+    first.unmount()
+    expect(selectionListeners(removed)).toHaveLength(0)
+    second.unmount()
+    expect(selectionListeners(removed)).toHaveLength(1)
   })
 })
 
