@@ -39,8 +39,14 @@
   import { blobUrl } from '@/lib/api/client'
   import { connectionState } from '@/lib/app/connection.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import type { ImageLayout } from '@/lib/app/imageBlocks.svelte'
   import { rememberShownImage } from '@/lib/editor/shownImages'
-  import { imageDimension } from '@/lib/models/image'
+  import {
+    MIN_IMAGE_DISPLAY_WIDTH,
+    imageAlign,
+    imageDimension,
+    imageDisplayWidth,
+  } from '@/lib/models/image'
   import { isDocumentId } from '@/lib/models/ids'
   import { REDACTED_REFERENCE } from '@/lib/models/references'
   import type { ImageBlockConfig } from '@/lib/models/types'
@@ -53,9 +59,30 @@
      * near the screen (FR-IMAGE-036).
      */
     eager?: boolean
+    /**
+     * FR-IMAGE-045: the member can write the page, so the image offers its
+     * resize handle and layout panel.
+     */
+    canWrite?: boolean
+    /**
+     * FR-IMAGE-044, FR-IMAGE-046: store a new layout; resolves once it is
+     * stored or refused.
+     */
+    onlayout?: (layout: ImageLayout) => unknown
   }
 
-  let { image, eager = false }: Props = $props()
+  let { image, eager = false, canWrite = false, onlayout }: Props = $props()
+
+  /** FR-IMAGE-046: the choices of the layout panel, as the canvas has them. */
+  const ALIGNMENTS = [
+    { value: 'left', label: 'Align left' },
+    { value: 'center', label: 'Align centre' },
+    { value: 'right', label: 'Align right' },
+  ] as const
+
+  /** FR-IMAGE-047: the width slider, in percent of the page column. */
+  const MIN_WIDTH_PERCENT = 10
+  const MAX_WIDTH_PERCENT = 100
 
   /** FR-IMAGE-041: the file extension of each image media type. */
   const EXTENSIONS: Record<string, string> = {
@@ -117,6 +144,13 @@
       ? image.alt
       : 'Image',
   )
+  // FR-IMAGE-043, FR-IMAGE-046: the width and place a writer gave it.
+  const storedWidth = $derived(imageDisplayWidth(image?.displayWidth))
+  const align = $derived(imageAlign(image?.align) ?? 'left')
+  /** The width shown while a resize is under way, before it is stored. */
+  let draftWidth = $state<number | null>(null)
+  const shownWidth = $derived(draftWidth ?? storedWidth)
+  const editable = $derived(canWrite && onlayout !== undefined)
 
   let view = $state<View>({ state: 'idle' })
   /** FR-IMAGE-038: an image queued on this device, waiting or uploading. */
@@ -502,11 +536,237 @@
       if (shared !== inSelection) inSelection = shared
     }),
   )
+
+  /**
+   * FR-IMAGE-043: the widest the image may be, the content width of the box
+   * that holds its block (the page column).
+   */
+  function columnWidth(): number {
+    const block = figure?.closest<HTMLElement>('[data-page-section]') ?? figure
+    const holder = block?.parentElement
+    if (!holder) return figure?.getBoundingClientRect().width ?? 0
+    const style = getComputedStyle(holder)
+    const padding =
+      (Number.parseFloat(style.paddingInlineStart) || 0) +
+      (Number.parseFloat(style.paddingInlineEnd) || 0)
+    return Math.max(MIN_IMAGE_DISPLAY_WIDTH, holder.clientWidth - padding)
+  }
+
+  /** The width the image is shown at now, in pixels. */
+  function currentWidth(): number {
+    const shown = figure?.querySelector<HTMLElement>('.image-block-focus')
+    return shown?.getBoundingClientRect().width ?? shownWidth ?? width ?? 0
+  }
+
+  function clampWidth(value: number, column: number): number {
+    return Math.round(
+      Math.min(Math.max(value, MIN_IMAGE_DISPLAY_WIDTH), Math.max(column, MIN_IMAGE_DISPLAY_WIDTH)),
+    )
+  }
+
+  /**
+   * Counts the resize gestures, so a store that settles late leaves the
+   * draft of a gesture that started after it alone.
+   */
+  let gesture = 0
+
+  /**
+   * FR-IMAGE-044: store a layout once, then show what is stored; the draft
+   * width stays on screen until then, so the image does not jump back.
+   */
+  async function storeLayout(layout: ImageLayout): Promise<void> {
+    const mine = gesture
+    try {
+      await onlayout?.(layout)
+    } finally {
+      if (mine === gesture && !resizing) draftWidth = null
+    }
+  }
+
+  /** A resize under way with the handle (FR-IMAGE-043). */
+  let resizing: {
+    pointerId: number
+    startX: number
+    startWidth: number
+    column: number
+    /** How the width follows the pointer: both sides of a centred image. */
+    factor: number
+    /** The pointer moved; a press that did not move resizes nothing. */
+    moved: boolean
+  } | null = null
+
+  function startResize(event: PointerEvent): void {
+    if (!editable || event.button !== 0 || !event.isPrimary) return
+    // No text selection, no block selection, and no drag of the block.
+    event.preventDefault()
+    event.stopPropagation()
+    const handle = event.currentTarget as HTMLElement
+    gesture += 1
+    resizing = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startWidth: currentWidth(),
+      column: columnWidth(),
+      factor: align === 'center' ? 2 : align === 'right' ? -1 : 1,
+      moved: false,
+    }
+    handle.setPointerCapture(event.pointerId)
+  }
+
+  function moveResize(event: PointerEvent): void {
+    const current = resizing
+    if (!current || event.pointerId !== current.pointerId) return
+    event.preventDefault()
+    const dx = event.clientX - current.startX
+    if (!current.moved && Math.abs(dx) < 2) return
+    current.moved = true
+    draftWidth = clampWidth(current.startWidth + dx * current.factor, current.column)
+  }
+
+  function endResize(event: PointerEvent): void {
+    const current = resizing
+    if (!current || event.pointerId !== current.pointerId) return
+    resizing = null
+    const next = draftWidth
+    // FR-IMAGE-044: one write, when the handle is let go; a press that did
+    // not move, or came back where it started, changes nothing.
+    if (!current.moved || next === null || next === Math.round(current.startWidth)) {
+      draftWidth = null
+      return
+    }
+    void storeLayout({ displayWidth: next })
+  }
+
+  /** A gesture the browser took away (a cancel) changes nothing. */
+  function cancelResize(): void {
+    if (!resizing) return
+    resizing = null
+    draftWidth = null
+  }
+
+  // The handle goes away with write access or in reorder mode: a resize
+  // under way ends with it, unstored.
+  $effect(() => {
+    if (!editable) untrack(cancelResize)
+  })
+
+  /** FR-IMAGE-047: the shown width in percent of the page column. */
+  let sliderColumn = $state(0)
+  /**
+   * FR-IMAGE-047: the slider starts at 10 percent, or at the smallest width
+   * an image takes (48 pixels) on a narrow column.
+   */
+  const minPercent = $derived(
+    sliderColumn
+      ? Math.min(
+          MAX_WIDTH_PERCENT,
+          Math.max(
+            MIN_WIDTH_PERCENT,
+            Math.ceil((MIN_IMAGE_DISPLAY_WIDTH / sliderColumn) * 100),
+          ),
+        )
+      : MIN_WIDTH_PERCENT,
+  )
+  const widthPercent = $derived.by(() => {
+    const column = sliderColumn
+    const shown = shownWidth ?? width
+    if (!column || !shown) return MAX_WIDTH_PERCENT
+    return Math.min(
+      MAX_WIDTH_PERCENT,
+      Math.max(minPercent, Math.round((Math.min(shown, column) / column) * 100)),
+    )
+  })
+
+  function measureColumn(): void {
+    sliderColumn = columnWidth()
+  }
+
+  function slideWidth(event: Event): void {
+    const percent = Number((event.currentTarget as HTMLInputElement).value)
+    // The column may have changed since the panel opened.
+    measureColumn()
+    gesture += 1
+    draftWidth = clampWidth((percent / 100) * sliderColumn, sliderColumn)
+  }
+
+  function commitSlider(): void {
+    const next = draftWidth
+    if (next === null) return
+    void storeLayout({ displayWidth: next })
+  }
+
+  /**
+   * FR-IMAGE-047: the natural size again. The button goes away with the
+   * stored width, so focus moves to the image first and the panel stays
+   * (FR-IMAGE-045).
+   */
+  function resetSize(): void {
+    draftWidth = null
+    figure
+      ?.querySelector<HTMLElement>('.image-block-focus')
+      ?.focus({ preventScroll: true })
+    void storeLayout({ displayWidth: null })
+  }
+
+  /**
+   * FR-IMAGE-045: the layout panel is open. It opens from its button, as the
+   * canvas opens its property editor from a menu, so it covers nothing until
+   * asked for; it closes on Escape, from its button, and when focus leaves
+   * the block.
+   */
+  let layoutOpen = $state(false)
+  let layoutToggle = $state<HTMLButtonElement | null>(null)
+
+  function toggleLayout(): void {
+    layoutOpen = !layoutOpen
+    if (layoutOpen) measureColumn()
+  }
+
+  function layoutFocusOut(event: FocusEvent): void {
+    const to = event.relatedTarget
+    if (!(to instanceof Node) || !figure?.contains(to)) layoutOpen = false
+  }
+
+  // Where a click does not focus a button (Safari, Firefox on macOS), focus
+  // may never be in the block: a press outside it, or Escape anywhere,
+  // closes the panel as well.
+  $effect(() => {
+    if (!layoutOpen) return
+    const press = (event: PointerEvent): void => {
+      if (event.target instanceof Node && figure?.contains(event.target)) return
+      layoutOpen = false
+    }
+    const key = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      layoutOpen = false
+    }
+    document.addEventListener('pointerdown', press, true)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('pointerdown', press, true)
+      document.removeEventListener('keydown', key)
+    }
+  })
+
+  function layoutKeydown(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || !layoutOpen) return
+    event.preventDefault()
+    event.stopPropagation()
+    layoutOpen = false
+    layoutToggle?.focus({ preventScroll: true })
+  }
+
+  /** FR-IMAGE-046 */
+  function chooseAlign(value: (typeof ALIGNMENTS)[number]['value']): void {
+    if (value === align) return
+    void storeLayout({ align: value })
+  }
 </script>
 
 <svelte:window ononline={reconnect} />
 
 <!-- The blob and the text alternative stay readable when the image is not. -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <figure
   class="image-block"
   bind:this={figure}
@@ -515,6 +775,11 @@
   data-state={view.state}
   data-selected={selected ? '' : undefined}
   data-in-selection={inSelection ? '' : undefined}
+  data-align={align}
+  data-resizing={draftWidth !== null ? '' : undefined}
+  data-layout-open={layoutOpen ? '' : undefined}
+  onfocusout={editable ? layoutFocusOut : undefined}
+  onkeydown={editable ? layoutKeydown : undefined}
 >
   <!-- FR-IMAGE-028: the image takes focus when it is clicked or reached
        with the arrow keys; it is not a Tab stop of its own. -->
@@ -526,6 +791,7 @@
       {alt}
       width={sized ? width : undefined}
       height={sized ? height : undefined}
+      style:inline-size={shownWidth !== undefined ? `${shownWidth}px` : undefined}
       decoding="async"
       draggable="false"
       tabindex="-1"
@@ -561,7 +827,11 @@
       class="image-block-placeholder image-block-focus"
       class:sized
       class:skeleton={view.state === 'idle' || view.state === 'loading'}
-      style:inline-size={sized ? `${width}px` : undefined}
+      style:inline-size={shownWidth !== undefined
+        ? `${shownWidth}px`
+        : sized
+          ? `${width}px`
+          : undefined}
       style:aspect-ratio={sized ? `${width} / ${height}` : undefined}
       role="img"
       aria-label={alt}
@@ -605,6 +875,95 @@
           onclick={retryPressed}
         >
           Retry
+        </button>
+      {/if}
+    </div>
+  {/if}
+  {#if editable}
+    <!-- FR-IMAGE-043: the handle is for a pointer; the width slider of the
+         layout panel is its keyboard and single-click equivalent
+         (FR-IMAGE-047), so the handle is no stop of its own. -->
+    <span
+      class="image-block-resize"
+      aria-hidden="true"
+      data-side={align === 'right' ? 'start' : 'end'}
+      onpointerdown={startResize}
+      onpointermove={moveResize}
+      onpointerup={endResize}
+      onpointercancel={cancelResize}
+      onlostpointercapture={cancelResize}
+    ></span>
+    <!-- FR-IMAGE-045: the button that opens the image's layout, over its
+         top-right corner beside Download, shown as Download is
+         (FR-IMAGE-041). It draws the
+         alignment in force. Not draggable, and its click is its own, as for
+         Download. -->
+    <button
+      type="button"
+      class="image-block-layout-toggle"
+      bind:this={layoutToggle}
+      draggable="false"
+      aria-label={`Layout of ${alt}`}
+      title="Image layout"
+      aria-expanded={layoutOpen}
+      aria-controls={`${uid}-layout`}
+      onclick={toggleLayout}
+    >
+      <span class="align-glyph" data-align={align} aria-hidden="true"></span>
+    </button>
+    <div
+      class="image-block-layout"
+      id={`${uid}-layout`}
+      role="group"
+      aria-label={`Layout of ${alt}`}
+      hidden={!layoutOpen}
+    >
+      <div class="image-block-layout-field">
+        <span class="image-block-layout-name" id={`${uid}-align`}>Align</span>
+        <div
+          class="image-block-layout-choices"
+          role="group"
+          aria-labelledby={`${uid}-align`}
+        >
+          {#each ALIGNMENTS as choice (choice.value)}
+            <button
+              type="button"
+              class="image-block-choice"
+              data-choice={`align:${choice.value}`}
+              aria-pressed={align === choice.value}
+              aria-label={choice.label}
+              title={choice.label}
+              onclick={() => chooseAlign(choice.value)}
+            >
+              <span class="align-glyph" data-align={choice.value} aria-hidden="true"
+              ></span>
+            </button>
+          {/each}
+        </div>
+      </div>
+      <div class="image-block-layout-field">
+        <label class="image-block-layout-name" for={`${uid}-width`}>Width</label>
+        <input
+          id={`${uid}-width`}
+          class="image-block-width"
+          type="range"
+          min={minPercent}
+          max={MAX_WIDTH_PERCENT}
+          step="1"
+          value={widthPercent}
+          aria-valuetext={`${widthPercent}% of the page width`}
+          onpointerdown={measureColumn}
+          oninput={slideWidth}
+          onchange={commitSlider}
+        />
+      </div>
+      {#if storedWidth !== undefined}
+        <button
+          type="button"
+          class="image-block-layout-reset"
+          onclick={resetSize}
+        >
+          Original size
         </button>
       {/if}
     </div>

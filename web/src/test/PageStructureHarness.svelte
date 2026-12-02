@@ -18,6 +18,7 @@
     ViewBlockConfig,
   } from '@/lib/models/types'
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
+  import { imageWithLayout } from '@/lib/app/imageBlocks.svelte'
   import PageSectionsHarness from './PageSectionsHarness.svelte'
 
   /*
@@ -202,6 +203,21 @@
     }))
   }
 
+  // As the app does (`setImageLayout`): the page editor writes the image
+  // block's new value as one step of its history (FR-IMAGE-044).
+  const setImageLayout: ComponentProps<
+    typeof PageSectionsHarness
+  >['onSetImageLayout'] = (id, layout, editor) => {
+    const block = sections.find((entry) => entry.id === id)
+    if (block?.type !== 'image' || !block.image) return false
+    return (
+      editor()?.writePageBlock(id, {
+        ...block,
+        image: imageWithLayout(block.image, layout),
+      }) ?? false
+    )
+  }
+
   const pastePageBlocks: ComponentProps<
     typeof PageSectionsHarness
   >['onPastePageBlocks'] = (_sectionId, pasted, replaceEmpty, insert) => {
@@ -251,4 +267,5 @@
   {onShowLinkBlockAsLink}
   {onSetLinkBlockLayout}
   {onLinkBlockAdded}
+  onSetImageLayout={setImageLayout}
 />

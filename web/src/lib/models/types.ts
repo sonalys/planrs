@@ -237,7 +237,17 @@ export interface ImageBlockConfig {
   width?: number
   height?: number
   alt?: string
+  /**
+   * FR-IMAGE-043: the width a writer gave the image, in CSS pixels; without
+   * it the image is shown at its natural size (DR-0049).
+   */
+  displayWidth?: number
+  /** FR-IMAGE-046: where the image sits in the page column; left without. */
+  align?: ImageAlign
 }
+
+/** Where an image sits in the page column besides the left (DR-0049). */
+export type ImageAlign = 'center' | 'right'
 
 /**
  * A link block (FR-LINK): the link and the preview its writer stored, without

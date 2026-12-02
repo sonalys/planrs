@@ -1,6 +1,6 @@
 # Rich text flow editing Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Scope: the page's single rich-text root, Backspace deletion of an empty page
 text section inside it, deleting or typing over a selection that spans page
@@ -11,6 +11,7 @@ and `FR-SECTION`. This spec covers only those behaviors; the rest of the editor
 content contract remains the `FR-EDITOR` gap.
 
 Implemented by: `RichTextEditor.svelte`, `richTextBubbleMenus.ts`,
+`textAlign.ts` (paragraph and heading alignment, DR-0049),
 `virtualSections.ts`, `PageSections.svelte`,
 `web/src/lib/app/pageSections.svelte.ts`, `PageBody.svelte`.
 Related specs: [`PageSections.spec.md`](../page/PageSections.spec.md),
@@ -136,6 +137,22 @@ section and ends inside a later one.
 - **FR-EDITOR-042** When the system fills a page's collaborative body from its
   stored blocks on first open, that fill shall not be an undo step: the undo
   shortcut on a page that was just opened shall leave its content in place.
+- **FR-EDITOR-045** When a writer selects text in page text, the floating
+  formatting toolbar shall offer a text alignment button that expands a menu
+  of **Align left**, **Align centre**, and **Align right**, drawn as the
+  canvas text alignment choices are, with the alignment of the selection's
+  first paragraph or heading shown pressed and on the button itself.
+  Choosing one shall align every paragraph and heading the selection touches
+  as one undo step; **Align left** removes the alignment, as left is where
+  text starts.
+- **FR-EDITOR-046** When a page holds aligned paragraphs or headings, the
+  system shall keep their alignment in the page's collaborative body and
+  show it to every reader, after a refresh, and in a view of that text
+  block (DR-0049).
+- **FR-EDITOR-047** When a writer copies aligned text in page text and pastes
+  it into page text, the pasted paragraphs and headings shall keep their
+  alignment; a pasted `text-align` other than left, centre, or right shall
+  be dropped.
 - **FR-EDITOR-041** While the Shift key is held, the system shall not show the
   floating formatting toolbar, whether the selection is extended with the arrow
   keys or with a click, and shall hide a toolbar that is already visible; when
@@ -264,6 +281,19 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   text and the `page-body` fragment are still there. Verified in the running
   app: on a seeded page opened for the first time, `Ctrl+Z` leaves all
   fourteen blocks; before, it emptied the page.
+- `FR-EDITOR-045` — `RichTextEditor.browser.test.ts` selects across two of
+  three paragraphs, opens the toolbar's **Text alignment** menu, finds
+  **Align left** pressed, chooses **Align centre**, and finds exactly the two
+  paragraphs centred, the choice pressed and drawn on the button, and both
+  back with one undo; `textAlign.test.ts` aligns a heading, a paragraph, and
+  a list paragraph with one command, removes it with left, reports the first
+  block's alignment, and reads a selection after the last block as left.
+- `FR-EDITOR-046` — `textAlign.test.ts` reads and writes the `text-align`
+  style of paragraphs and headings, and keeps it when a paragraph becomes a
+  heading and back. Running-app check: a centred paragraph
+  stays centred after a reload.
+- `FR-EDITOR-047` — `textAlign.test.ts` keeps centre and right through the
+  paste sanitizer and drops `justify` and other styles.
 - `FR-EDITOR-041` — `RichTextEditor.browser.test.ts` holds Shift and extends a
   selection with the arrow keys and with a click, asserting no toolbar is shown
   until Shift is released, and presses Shift over a visible toolbar, asserting

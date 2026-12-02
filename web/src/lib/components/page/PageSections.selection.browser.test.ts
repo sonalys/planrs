@@ -1266,6 +1266,13 @@ describe('PageSections caret after a block from a press beside it', () => {
       if (!found) throw new Error(`caret after ${id} missing`)
       return found
     }
+    const startOf = (id: string): HTMLElement => {
+      const found = block(id).querySelector<HTMLElement>(
+        `[data-block-start="${id}"]`,
+      )
+      if (!found) throw new Error(`caret before ${id} missing`)
+      return found
+    }
     /** A real mouse press at a point of the viewport. */
     const press = async (x: number, y: number): Promise<void> => {
       const box = container.getBoundingClientRect()
@@ -1277,7 +1284,16 @@ describe('PageSections caret after a block from a press beside it', () => {
         },
       ])
     }
-    return { container, labels, picture, block, caretOf, press, onRemoveBlockEnd }
+    return {
+      container,
+      labels,
+      picture,
+      block,
+      caretOf,
+      startOf,
+      press,
+      onRemoveBlockEnd,
+    }
   }
 
   /** The caret is after the block, and no text caret is left inside it. */
@@ -1413,28 +1429,267 @@ describe('PageSections caret after a block from a press beside it', () => {
     )
   })
 
-  // FR-SECTION-073, FR-SECTION-083
-  it('leaves a press left of a table to the browser', async () => {
-    const { container, block, caretOf, press } = await setupBlocks()
+  // FR-SECTION-090, FR-SECTION-073, FR-SECTION-094
+  it('puts the caret before a table, a canvas, an image, or an empty checklist from a press in the left margin', async () => {
+    const { container, block, startOf, press, onRemoveBlockEnd } =
+      await setupBlocks()
     // As tall as a table of several rows: no line of text is near the
     // middle of it.
     block(tableBlock).style.minBlockSize = '240px'
-    const box = block(tableBlock).getBoundingClientRect()
-    let prevented: boolean | null = null
-    const watch = (event: MouseEvent): void => {
-      prevented = event.defaultPrevented
+    const left = container.getBoundingClientRect().left + 12
+    // A view's gutter holds its source control (FR-SECTION-020), which
+    // takes its own presses: that is no blank space.
+    const ids = [tableBlock, canvasBlock, imageBlock, emptyChecklist]
+    for (const id of ids) {
+      const element = block(id)
+      const box = element.getBoundingClientRect()
+      expect(box.height, id).toBeGreaterThan(0)
+      expect(box.left, id).toBeGreaterThan(left)
+      let prevented: boolean | null = null
+      const watch = (event: MouseEvent): void => {
+        prevented = event.defaultPrevented
+      }
+      window.addEventListener('mousedown', watch)
+      try {
+        await press(left, box.top + box.height / 2)
+      } finally {
+        window.removeEventListener('mousedown', watch)
+      }
+      // The browser puts no caret of its own there.
+      expect(prevented, id).toBe(true)
+      await expectCaretAfter(element, startOf(id))
+      // FR-SECTION-094: Delete there removes the block.
+      await userEvent.keyboard('{Delete}')
+      expect(onRemoveBlockEnd).toHaveBeenLastCalledWith(id)
     }
-    window.addEventListener('mousedown', watch)
-    try {
-      await press(
-        container.getBoundingClientRect().left + 12,
-        box.top + box.height / 2,
+    expect(onRemoveBlockEnd).toHaveBeenCalledTimes(ids.length)
+  })
+
+  // FR-SECTION-090, FR-SECTION-070
+  it('puts the caret at the start of a checklist entry from a press left of it', async () => {
+    const { container, labels, startOf, press } = await setupBlocks()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const row = first.closest<HTMLElement>('.check-row')?.getBoundingClientRect()
+    if (!row) throw new Error('row missing')
+
+    await press(container.getBoundingClientRect().left + 10, row.top + row.height / 2)
+
+    // A line of text at the press's height keeps the caret on that line.
+    await waitFor(() => expect(document.activeElement).toBe(first))
+    expect(document.activeElement).not.toBe(startOf(checklist))
+  })
+})
+
+describe('PageSections caret before a block', () => {
+  const above = '0190a000-0000-7000-8000-000000000c01'
+  const emptyAbove = '0190a000-0000-7000-8000-000000000c02'
+  const picture = '0190a000-0000-7000-8000-000000000c03'
+  const below = '0190a000-0000-7000-8000-000000000c04'
+  const canvasAbove = '0190a000-0000-7000-8000-000000000c05'
+
+  function centredImage(id: string): PageSectionEntry {
+    // Nothing serves the blob, so its message stands in the image's box.
+    return section(id, {
+      type: 'image',
+      image: {
+        blob: documentId('0190a000-0000-7000-8000-000000000c13'),
+        alt: 'Plan',
+        width: 200,
+        height: 100,
+        align: 'center',
+      },
+    })
+  }
+
+  async function setupBefore(sections: PageSectionEntry[]) {
+    const onRemoveBlockEnd = vi.fn()
+    const onRemoveEmptyTextSection = vi.fn()
+    const onAddSectionBefore = vi.fn()
+    const { container } = render(PageSectionsHarness, {
+      sections,
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      onRemoveBlockEnd,
+      onRemoveEmptyTextSection,
+      onAddSectionBefore,
+    })
+    container.style.padding = '40px 30px'
+    const shown = (): HTMLElement => {
+      const found = container.querySelector<HTMLElement>(
+        '.image-section .image-block-focus',
       )
-    } finally {
-      window.removeEventListener('mousedown', watch)
+      if (!found) throw new Error('image missing')
+      return found
     }
-    expect(prevented).toBe(false)
-    expect(document.activeElement).not.toBe(caretOf(tableBlock))
+    await waitFor(() => expect(shown().getBoundingClientRect().height).toBeGreaterThan(0))
+    const caret = (side: 'start' | 'end', id: string): HTMLElement => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-block-${side}="${id}"]`,
+      )
+      if (!found) throw new Error(`caret ${side} of ${id} missing`)
+      return found
+    }
+    const press = async (x: number, y: number): Promise<void> => {
+      const box = container.getBoundingClientRect()
+      await userEvent.pointer([
+        {
+          target: container,
+          coords: { x: x - box.left, y: y - box.top },
+          keys: '[MouseLeft]',
+        },
+      ])
+    }
+    const text = (content: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === content,
+      )
+      if (!found) throw new Error(`paragraph ${content} missing`)
+      return found
+    }
+    return {
+      container,
+      shown,
+      caret,
+      press,
+      text,
+      onRemoveBlockEnd,
+      onRemoveEmptyTextSection,
+      onAddSectionBefore,
+    }
+  }
+
+  /** The caret is in the page text, in `content`, at `offset`. */
+  function caretInText(content: string, offset: number): void {
+    const selection = window.getSelection()
+    expect(selection?.anchorNode?.textContent).toBe(content)
+    expect(selection?.anchorOffset).toBe(offset)
+    expect(document.activeElement?.matches('[data-flow-editor]')).toBe(true)
+  }
+
+  // FR-SECTION-089, FR-SECTION-090, FR-SECTION-091, FR-SECTION-092, FR-SECTION-096
+  it('puts the caret just left of a centred image from a press beside it, and moves it as a text caret', async () => {
+    const { shown, caret, press, onAddSectionBefore, onRemoveBlockEnd } =
+      await setupBefore([
+        section(above, { type: 'text', value: '<p>text above</p>' }),
+        centredImage(picture),
+        section(below, { type: 'text', value: '<p>text below</p>' }),
+      ])
+    const image = shown().getBoundingClientRect()
+    const frame = shown().closest<HTMLElement>('[data-section-widget-frame]')
+    // Centred: the blank space left of the image is the block's frame.
+    expect(image.left - (frame?.getBoundingClientRect().left ?? 0)).toBeGreaterThan(40)
+
+    await press(image.left - 20, image.top + image.height / 2)
+
+    const before = caret('start', picture)
+    await waitFor(() => expect(document.activeElement).toBe(before))
+    expect(window.getSelection()?.rangeCount ?? 0).toBe(0)
+    // FR-SECTION-089: a bar just left of the image, as tall as the image.
+    await waitFor(() => {
+      const bar = before.getBoundingClientRect()
+      const box = shown().getBoundingClientRect()
+      expect(bar.right).toBeLessThanOrEqual(box.left)
+      expect(bar.right).toBeGreaterThanOrEqual(box.left - 6)
+      expect(Math.abs(bar.top - box.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(bar.bottom - box.bottom)).toBeLessThanOrEqual(1)
+      expect(bar.width).toBeGreaterThan(0)
+    })
+    expect(before.getAttribute('tabindex')).toBe('-1')
+
+    // FR-SECTION-091: End and Home, as at the ends of a line.
+    const scroller = document.scrollingElement
+    const scrolled = scroller?.scrollTop
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(caret('end', picture))
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(caret('end', picture))
+    await userEvent.keyboard('{Home}')
+    expect(document.activeElement).toBe(before)
+    await userEvent.keyboard('{Home}')
+    expect(document.activeElement).toBe(before)
+    expect(scroller?.scrollTop).toBe(scrolled)
+
+    // FR-SECTION-092: Right is the image; Left from there is back before it.
+    await userEvent.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(shown())
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(before)
+    // Left from before the image is the end of the text above.
+    await userEvent.keyboard('{ArrowLeft}')
+    await waitFor(() => caretInText('text above', 'text above'.length))
+
+    // FR-SECTION-093: Right at the end of that text is before the image.
+    await userEvent.keyboard('{ArrowRight}')
+    await waitFor(() => expect(document.activeElement).toBe(before))
+    // FR-SECTION-096: Enter starts a line above the block.
+    await userEvent.keyboard('{Enter}')
+    expect(onAddSectionBefore).toHaveBeenCalledWith(picture)
+    // No key moved or removed anything else.
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+  })
+
+  // FR-SECTION-095
+  it('acts on the block above with Backspace before a block', async () => {
+    const { caret, text, onRemoveEmptyTextSection, onRemoveBlockEnd } =
+      await setupBefore([
+        section(above, { type: 'text', value: '<p>text above</p>' }),
+        section(emptyAbove, { type: 'text', value: '' }),
+        centredImage(picture),
+        section(below, { type: 'text', value: '<p>text below</p>' }),
+      ])
+    // An empty text block above goes; the caret stays before the image.
+    const before = caret('start', picture)
+    before.focus()
+    await userEvent.keyboard('{Backspace}')
+    expect(onRemoveEmptyTextSection).toHaveBeenCalledWith(emptyAbove)
+    expect(document.activeElement).toBe(before)
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+    expect(text('text above')).toBeDefined()
+  })
+
+  // FR-SECTION-095, FR-SECTION-092
+  it('steps after an opaque block above with Backspace or Left, and keeps still before the first block', async () => {
+    const { caret, onRemoveBlockEnd } = await setupBefore([
+      section(canvasAbove, { type: 'canvas', canvas: { objects: [] } }),
+      centredImage(picture),
+      section(below, { type: 'text', value: '<p>text below</p>' }),
+    ])
+    const before = caret('start', picture)
+    before.focus()
+    await userEvent.keyboard('{Backspace}')
+    expect(document.activeElement).toBe(caret('end', canvasAbove))
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+
+    before.focus()
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(caret('end', canvasAbove))
+
+    // Before the page's first block, Left, Up, and Backspace keep still.
+    const first = caret('start', canvasAbove)
+    first.focus()
+    await userEvent.keyboard('{ArrowLeft}{ArrowUp}{Backspace}')
+    expect(document.activeElement).toBe(first)
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+  })
+
+  // FR-SECTION-093, FR-SECTION-094
+  it('steps before the block below with Delete at the end of the text, where Delete removes it', async () => {
+    const { caret, text, onRemoveBlockEnd } = await setupBefore([
+      section(above, { type: 'text', value: '<p>text above</p>' }),
+      centredImage(picture),
+      section(below, { type: 'text', value: '<p>text below</p>' }),
+    ])
+    await userEvent.click(text('text above'))
+    await userEvent.keyboard('{End}{Delete}')
+    const before = caret('start', picture)
+    await waitFor(() => expect(document.activeElement).toBe(before))
+    expect(text('text above')).toBeDefined()
+
+    await userEvent.keyboard('{Delete}')
+    expect(onRemoveBlockEnd).toHaveBeenCalledWith(picture)
+    // The caret goes on at the start of what followed the block.
+    await waitFor(() => caretInText('text below', 0))
   })
 })
 

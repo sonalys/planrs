@@ -73,6 +73,7 @@
     showLinkBlockAsLink,
   } from '@/lib/app/linkBlocks.svelte'
   import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
+  import { setImageLayout } from '@/lib/app/imageBlocks.svelte'
   import { membersState } from '@/lib/app/members.svelte'
   import {
     collaborationFor,
@@ -80,6 +81,7 @@
   } from '@/lib/app/pageDocument.svelte'
   import {
     addSectionAfter,
+    addSectionBefore,
     confirmRemoveSection,
     focusAdjacentPageSection,
     pageSectionLabel,
@@ -252,6 +254,7 @@
   {showLinkBlockAsLink}
   {setLinkBlockLayout}
   {linkBlockAdded}
+  {setImageLayout}
   checklistIndent={(item, direction, sectionId) =>
     void indentChecklistItem(item, direction, sectionId)}
   checklistPasteSection={pasteChecklistSection}
@@ -309,6 +312,7 @@
   checklistEntryEditorPanel={checklistEntryEditorPanel}
   {addChecklistItemAfter}
   {addSectionAfter}
+  {addSectionBefore}
   {applyTextSectionCommand}
   {beginChecklistDrag}
   {beginTableColumnDrag}

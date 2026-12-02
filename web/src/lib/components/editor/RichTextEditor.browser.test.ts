@@ -329,6 +329,70 @@ describe('RichTextEditor heading toolbar', () => {
   })
 })
 
+describe('RichTextEditor text alignment', () => {
+  // FR-EDITOR-045
+  it('aligns the selected paragraphs from the toolbar menu, as one undo step', async () => {
+    const result = render(RichTextEditor, {
+      value: '',
+      flowSections: [
+        {
+          id: '0190a000-0000-7000-8000-000000000711',
+          type: 'text',
+          value: '<p>first line</p><p>second line</p><p>third line</p>',
+        },
+      ],
+      onFlowSectionsChange: () => {},
+      onchange: () => {},
+    })
+    const editor = result.container.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    if (!editor) throw new Error('flow editor missing')
+    await waitFor(() => expect(editor.textContent).toContain('third line'))
+    const [first, second] = [...editor.querySelectorAll('p')]
+    const from = first?.firstChild
+    const to = second?.firstChild
+    if (!from || !to) throw new Error('text missing')
+    editor.focus()
+    const range = document.createRange()
+    range.setStart(from, 2)
+    range.setEnd(to, 3)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+
+    const button = (label: string) =>
+      document.body.querySelector<HTMLElement>(
+        `:scope > .rich-text-toolbar [aria-label="${label}"]`,
+      )
+    const toggle = await waitFor(() => {
+      const found = button('Text alignment')
+      if (!found) throw new Error('alignment button missing')
+      return found
+    })
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    await userEvent.click(toggle)
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    expect(button('Align left')?.getAttribute('aria-pressed')).toBe('true')
+    const centre = button('Align centre')
+    if (!centre) throw new Error('Align centre missing')
+    await userEvent.click(centre)
+
+    // Both paragraphs the selection touches, and nothing else. A changed
+    // paragraph is drawn anew: read the editor's paragraphs again.
+    const aligned = () =>
+      [...editor.querySelectorAll('p')].map((paragraph) => paragraph.style.textAlign)
+    await waitFor(() => expect(aligned()).toEqual(['center', 'center', '']))
+    expect(button('Align centre')?.getAttribute('aria-pressed')).toBe('true')
+    expect(
+      toggle.querySelector('.align-glyph')?.getAttribute('data-align'),
+    ).toBe('center')
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(aligned()).toEqual(['', '', '']))
+  })
+})
+
 describe('RichTextEditor toolbar while Shift is held', () => {
   function shownToolbars(): HTMLElement[] {
     return attachedToolbars().filter(

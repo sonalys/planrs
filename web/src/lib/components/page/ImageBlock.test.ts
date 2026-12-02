@@ -118,6 +118,36 @@ describe('showing the image', () => {
     expect(figureElement?.dataset.alt).toBe('Floor plan')
   })
 
+  // FR-IMAGE-045, FR-IMAGE-043: only a writer gets the layout controls.
+  it('offers the resize handle and Layout button to writers only', async () => {
+    const reader = render(ImageBlock, {
+      image: { blob, width: 640, height: 480, alt: 'Floor plan' },
+      eager: true,
+    })
+    await until(() => expect(document.querySelector('img')).not.toBeNull())
+    expect(reader.container.querySelector('.image-block-resize')).toBeNull()
+    expect(reader.container.querySelector('.image-block-layout-toggle')).toBeNull()
+    expect(reader.container.querySelector('.image-block-layout')).toBeNull()
+    reader.unmount()
+
+    const writer = render(ImageBlock, {
+      image: { blob, width: 640, height: 480, alt: 'Floor plan', displayWidth: 320, align: 'right' },
+      eager: true,
+      canWrite: true,
+      onlayout: () => true,
+    })
+    await until(() => expect(writer.container.querySelector('img')).not.toBeNull())
+    // FR-IMAGE-043: the stored width is shown; the handle is on the side
+    // away from the alignment.
+    expect(writer.container.querySelector<HTMLElement>('img')?.style.inlineSize).toBe('320px')
+    expect(
+      writer.container.querySelector<HTMLElement>('.image-block-resize')?.dataset.side,
+    ).toBe('start')
+    expect(
+      screen.getByRole('button', { name: 'Layout of Floor plan' }).getAttribute('aria-expanded'),
+    ).toBe('false')
+  })
+
   // FR-IMAGE-011
   it('falls back to "Image" and reserves no size it does not know', async () => {
     render(ImageBlock, { image: { blob, width: 640 }, eager: true })

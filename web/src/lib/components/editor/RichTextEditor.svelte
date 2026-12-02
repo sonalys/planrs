@@ -141,6 +141,12 @@
     sectionRange,
     serializeFlowSections,
   } from '@/lib/editor/virtualSections'
+  import {
+    TEXT_ALIGN_CHOICES,
+    TextAlign,
+    type TextAlignChoice,
+    selectionTextAlign,
+  } from '@/lib/editor/textAlign'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { MemberProfile } from '@/lib/models/types'
@@ -612,6 +618,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       }),
       TextStyle,
       Color,
+      // FR-EDITOR-046, DR-0049: alignment is part of every page schema.
+      TextAlign,
     ]
   }
 
@@ -1618,6 +1626,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   let ready = $state(false)
   let revision = $state(0)
   let colorOpen = $state(false)
+  /** FR-EDITOR-045: the text alignment menu of the toolbar is open. */
+  let alignOpen = $state(false)
+  let alignToggle = $state<HTMLButtonElement | null>(null)
+  /** Per editor: a page has several toolbars, each with its own menu. */
+  const alignUid = $props.id()
+  const alignMenuId = `${alignUid}-align`
   let linkOpen = $state(false)
   let linkLabel = $state('')
   let linkUrl = $state('')
@@ -1817,6 +1831,17 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   function resetTextColor(): void {
     run((current) => current.chain().focus().unsetColor().run())
     colorOpen = false
+  }
+
+  /** FR-EDITOR-045: the alignment of the selection's first paragraph. */
+  function currentTextAlign(): TextAlignChoice {
+    revision
+    return editor ? selectionTextAlign(editor.state) : 'left'
+  }
+
+  /** FR-EDITOR-045: align what the selection touches; the menu stays open. */
+  function applyTextAlign(value: TextAlignChoice): void {
+    run((current) => current.chain().focus().setTextAlign(value).run())
   }
 
   function normalizeLinkHref(value: string): string {
@@ -2208,6 +2233,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     linkUrl = typeof href === 'string' ? href : ''
     linkOpen = true
     colorOpen = false
+    alignOpen = false
   }
 
   function applyLink(): void {
@@ -3439,6 +3465,33 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return true
   }
 
+  /**
+   * FR-SECTION-093: from the end of a text or heading section that is
+   * followed by an opaque block, step onto the caret target before that
+   * block, where Delete removes it.
+   */
+  function focusBlockStartAfter(view: EditorView): boolean {
+    const { doc, selection } = view.state
+    const currentId = sectionIdAt(doc, selection.from)
+    if (!currentId) return false
+    const range = sectionTextRange(currentId)
+    if (!range || selection.to < range.to) return false
+    let nextId: string | null = null
+    for (let index = 0; index + 1 < doc.childCount; index += 1) {
+      if (String(doc.child(index).attrs.id ?? '') === currentId) {
+        nextId = String(doc.child(index + 1).attrs.id ?? '')
+        break
+      }
+    }
+    if (!nextId || !sectionRange(doc, nextId)?.atom) return false
+    const caret = view.dom.querySelector<HTMLElement>(
+      `[data-block-start="${CSS.escape(nextId)}"]`,
+    )
+    if (!caret) return false
+    caret.focus()
+    return true
+  }
+
   /** Make the editor's selection the one the browser placed in its text. */
   function adoptNativeSelection(view: EditorView): void {
     if (view.isDestroyed || !view.editable || !view.hasFocus()) return
@@ -4635,6 +4688,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         }),
         TextStyle,
         Color,
+        TextAlign,
         Placeholder.configure({
           placeholder: ({ node }) =>
             flowMode && node.type.name === 'heading'
@@ -5293,6 +5347,20 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           if (
             flowMode &&
             !readOnly &&
+            (event.key === 'Delete' || event.key === 'ArrowRight') &&
+            !event.shiftKey &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            view.state.selection.empty &&
+            focusBlockStartAfter(view)
+          ) {
+            event.preventDefault()
+            return true
+          }
+          if (
+            flowMode &&
+            !readOnly &&
             onBackspaceEmptySection &&
             event.key === 'Backspace' &&
             !event.shiftKey &&
@@ -5425,6 +5493,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       onSelectionUpdate: ({ editor: current }) => {
         if (current.state.selection.empty) {
           colorOpen = false
+          alignOpen = false
           linkOpen = false
         }
         if (slashOpen) {
@@ -5879,6 +5948,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return () => {
       ready = false
       colorOpen = false
+      alignOpen = false
       bubblePointerDown = false
       bubbleShiftDown = false
       commandUndo = null
@@ -6139,6 +6209,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       )
     }
     colorOpen = false
+    alignOpen = false
     linkOpen = false
     if (referenceOpen) closeReferencePicker()
     if (mentionOpen) closeMentionPicker()
@@ -6367,6 +6438,62 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         >
           H3
         </button>
+        <!-- FR-EDITOR-045: the canvas's alignment choices, in a menu. -->
+        <div class="rich-text-align-control">
+          <button
+            type="button"
+            bind:this={alignToggle}
+            class:active={alignOpen || currentTextAlign() !== 'left'}
+            title="Text alignment"
+            aria-label="Text alignment"
+            aria-expanded={alignOpen}
+            aria-controls={alignMenuId}
+            onclick={() => {
+              alignOpen = !alignOpen
+              colorOpen = false
+            }}
+          >
+            <span
+              class="align-glyph"
+              data-align={currentTextAlign()}
+              aria-hidden="true"
+            ></span>
+          </button>
+          {#if alignOpen}
+            <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+            <div
+              class="rich-text-aligns"
+              id={alignMenuId}
+              role="group"
+              aria-label="Text alignment"
+              onkeydown={(event) => {
+                if (event.key !== 'Escape') return
+                event.preventDefault()
+                event.stopPropagation()
+                alignOpen = false
+                alignToggle?.focus()
+              }}
+            >
+              {#each TEXT_ALIGN_CHOICES as choice (choice.value)}
+                <button
+                  type="button"
+                  class:active={currentTextAlign() === choice.value}
+                  aria-pressed={currentTextAlign() === choice.value}
+                  title={choice.label}
+                  aria-label={choice.label}
+                  data-align-choice={choice.value}
+                  onclick={() => applyTextAlign(choice.value)}
+                >
+                  <span
+                    class="align-glyph"
+                    data-align={choice.value}
+                    aria-hidden="true"
+                  ></span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
       {/if}
       <button
         type="button"
@@ -6417,7 +6544,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         title="Text color"
         aria-label="Text color"
         aria-expanded={colorOpen}
-        onclick={() => (colorOpen = !colorOpen)}
+        onclick={() => {
+          colorOpen = !colorOpen
+          alignOpen = false
+        }}
       >
         <span
           class="rich-text-color-a"

@@ -36,6 +36,7 @@
     onActivateTable?: (sectionId: string) => void
     onRemoveBlockEnd?: (sectionId: string) => void
     onAddSectionAfter?: (sectionId: string) => void
+    onAddSectionBefore?: (sectionId: string) => void
     checklistItems?: ChecklistItemState[]
     checklistSupported?: boolean
     tableRowDrag?: ComponentProps<typeof PageSections>['tableRowDrag']
@@ -88,6 +89,8 @@
       typeof PageSections
     >['setLinkBlockLayout']
     onLinkBlockAdded?: ComponentProps<typeof PageSections>['linkBlockAdded']
+    /** FR-IMAGE-044, FR-IMAGE-046: store an image's layout; none unless given. */
+    onSetImageLayout?: ComponentProps<typeof PageSections>['setImageLayout']
   }
 
   let {
@@ -108,6 +111,7 @@
     onActivateTable,
     onRemoveBlockEnd,
     onAddSectionAfter,
+    onAddSectionBefore,
     checklistItems = [],
     checklistSupported = false,
     tableRowDrag = null,
@@ -136,6 +140,7 @@
     onShowLinkBlockAsLink,
     onSetLinkBlockLayout,
     onLinkBlockAdded,
+    onSetImageLayout,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -242,6 +247,9 @@
     addSectionAfter: async (id) => {
       onAddSectionAfter?.(id)
     },
+    addSectionBefore: async (id) => {
+      onAddSectionBefore?.(id)
+    },
     applyTextSectionCommand: (sectionId, commandId, html, insert) =>
       onTextSectionCommand?.(sectionId, commandId, html, insert),
     // svelte-ignore state_referenced_locally
@@ -256,6 +264,8 @@
     setLinkBlockLayout: onSetLinkBlockLayout,
     // svelte-ignore state_referenced_locally
     linkBlockAdded: onLinkBlockAdded,
+    // svelte-ignore state_referenced_locally
+    setImageLayout: onSetImageLayout,
     beginChecklistDrag: () => {},
     beginTableColumnDrag: () => {},
     beginTableRowDrag: () => {},
