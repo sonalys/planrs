@@ -4,11 +4,18 @@
   import type { DocumentId } from '@/lib/models/ids'
   import { propertyLabel } from '@/lib/models/properties'
   import type { PageSectionEntry } from '@/lib/models/types'
-  import { referenceDisplayAccess } from '@/lib/app/access.svelte'
+  import {
+    accessState,
+    referenceDisplayAccess,
+  } from '@/lib/app/access.svelte'
   import { canvasLoading, canvasObjects } from '@/lib/app/canvas.svelte'
   import { pageTitle } from '@/lib/app/documents.svelte'
   import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
-  import { focusAdjacentPageSection } from '@/lib/app/pageSections.svelte'
+  import {
+    addSectionAfter,
+    focusAdjacentPageSection,
+  } from '@/lib/app/pageSections.svelte'
+  import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
   import {
     loadReferenceTarget,
     referencesState,
@@ -58,4 +65,8 @@
   onlink={ignore}
   onunlink={ignore}
   onexit={(direction) => focusAdjacentPageSection(section.id, direction)}
+  onblockend={() => focusBlockEnd(section.id)}
+  onenter={accessState.pageCanWrite
+    ? () => void addSectionAfter(section.id)
+    : undefined}
 />

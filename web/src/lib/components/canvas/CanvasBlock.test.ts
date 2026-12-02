@@ -1806,6 +1806,54 @@ describe('CanvasBlock', () => {
     expect(onexit).toHaveBeenLastCalledWith(1)
   })
 
+  // FR-CANVAS-143
+  it('takes part in the page caret moves as an image block does', async () => {
+    const onblockend = vi.fn(() => true)
+    const onenter = vi.fn()
+    const { surface, pointer, onexit } = setup({ onblockend, onenter })
+    // Right is the caret after the block; left the end of the block above.
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    expect(onblockend).toHaveBeenCalledTimes(1)
+    await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
+    expect(onexit).toHaveBeenLastCalledWith(-1)
+    // Down on the page's last block stops after it.
+    onexit.mockReturnValueOnce(false)
+    await fireEvent.keyDown(surface, { key: 'ArrowDown' })
+    expect(onexit).toHaveBeenLastCalledWith(1)
+    expect(onblockend).toHaveBeenCalledTimes(2)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(onenter).toHaveBeenCalledTimes(1)
+    // While an object is selected the keys keep their canvas meaning.
+    await pointer('pointerdown', 150, 130)
+    await pointer('pointerup', 150, 130)
+    onexit.mockClear()
+    await fireEvent.keyDown(surface, { key: 'ArrowRight' })
+    await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(onblockend).toHaveBeenCalledTimes(2)
+    expect(onexit).not.toHaveBeenCalled()
+    expect(onenter).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-CANVAS-143, FR-CANVAS-004
+  it('moves a reader caret out of the canvas but adds nothing on Enter', async () => {
+    const onblockend = vi.fn(() => false)
+    const { surface, onexit, oncreate } = setup({ canWrite: false, onblockend })
+    // A reader has no caret after the block: the canvas keeps the focus.
+    const right = new KeyboardEvent('keydown', {
+      key: 'ArrowRight',
+      bubbles: true,
+      cancelable: true,
+    })
+    surface.dispatchEvent(right)
+    expect(onblockend).toHaveBeenCalledTimes(1)
+    expect(right.defaultPrevented).toBe(true)
+    await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
+    expect(onexit).toHaveBeenLastCalledWith(-1)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(oncreate).not.toHaveBeenCalled()
+  })
+
   // FR-CANVAS-038
   it('selects everything with Ctrl+A', async () => {
     const { surface, selectedIds } = setup()

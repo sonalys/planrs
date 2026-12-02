@@ -1,11 +1,13 @@
 <script lang="ts">
   import type { ComponentProps } from 'svelte'
+  import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
   import PageSections from '@/lib/components/page/PageSections.svelte'
   import { createDraft } from '@/lib/forms/draft.svelte'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { ChecklistItemState } from '@/lib/models/checklist'
   import type { SectionCommand } from '@/lib/models/sectionCommands'
   import type { PageSectionEntry } from '@/lib/models/types'
+  import { focusBlockEnd } from '@/lib/navigation/focusNavigation'
   import {
     focusAdjacentChecklistEntry as focusAdjacentChecklist,
     focusAdjacentPageSection,
@@ -69,6 +71,11 @@
     >['applyTextSectionCommand']
     onPasteImageFiles?: ComponentProps<typeof PageSections>['pasteImageFiles']
     imageUploads?: number
+    /**
+     * Render each canvas block as a real, empty canvas wired as the page
+     * wires it (`PageCanvas.svelte`); without it a canvas is an empty frame.
+     */
+    realCanvas?: boolean
   }
 
   let {
@@ -111,6 +118,7 @@
     onTextSectionCommand,
     onPasteImageFiles,
     imageUploads = 0,
+    realCanvas = false,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -285,6 +293,26 @@
 {#snippet tableCellSetup()}{/snippet}
 {#snippet viewSourceEditor()}{/snippet}
 {#snippet checklistEntryEditorPanel()}{/snippet}
+{#snippet canvasBlock(section: PageSectionEntry)}
+  <CanvasBlock
+    sectionId={section.id}
+    objects={[]}
+    height={240}
+    canWrite={pageCanWrite}
+    oncreate={async () => null}
+    onchange={() => {}}
+    onremove={() => {}}
+    onduplicate={async () => []}
+    onlayer={() => {}}
+    onheight={() => {}}
+    onlink={() => {}}
+    onunlink={() => {}}
+    onexit={(direction) =>
+      focusAdjacentPageSection(sections, section.id, direction)}
+    onblockend={() => focusBlockEnd(section.id)}
+    onenter={pageCanWrite ? () => onAddSectionAfter?.(section.id) : undefined}
+  />
+{/snippet}
 
 <PageSections
   {...pageProps}
@@ -304,6 +332,7 @@
   {tableCellSetup}
   {viewSourceEditor}
   checklistEntryEditorPanel={checklistEntryEditorPanel}
+  canvasBlock={realCanvas ? canvasBlock : undefined}
 />
 
 <p data-testid="index">{newSectionMenuIndex}</p>

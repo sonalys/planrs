@@ -512,12 +512,16 @@ style panel for the selection, and zoom controls in a corner.
 
 ## Acceptance criteria
 
-- `FR-CANVAS-143` — `PageSections.navigation.browser.test.ts` or the canvas
-  browser tests focus a real canvas between two paragraphs and press
-  ArrowRight, ArrowLeft, ArrowDown on a last canvas, and Enter, and come back
-  from the position after it with ArrowLeft and ArrowUp;
-  `PageSections.selection.browser.test.ts` presses with a real pointer right
-  of a real canvas and asserts the caret is after it.
+- `FR-CANVAS-143` — `PageSections.navigation.browser.test.ts` ("caret moves
+  around a real canvas", with the harness's `realCanvas`) focuses a real
+  canvas between two paragraphs and presses ArrowRight, ArrowLeft, ArrowDown
+  on a last canvas, and Enter, comes back from the position after it with
+  ArrowLeft and ArrowUp, checks that a reader's Enter adds nothing, and
+  presses with a real pointer right of the real canvas and asserts the caret
+  is after it; `CanvasBlock.test.ts` asserts that the keys keep their canvas
+  meaning while an object is selected. The keys are handled in
+  `CanvasBlock.svelte` (`onblockend`, `onenter`), wired in `PageCanvas.svelte`
+  and `ViewCanvas.svelte`.
 - `FR-CANVAS-001` — `sectionCommands.test.ts` finds the command by an alias;
   `virtualSections.test.ts` keeps the `canvas` kind through the page document;
   running app: `/canvas` inserts the block.
