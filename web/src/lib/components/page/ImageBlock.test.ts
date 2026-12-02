@@ -692,18 +692,33 @@ describe('the selection', () => {
     await until(() => expect(stateOf(second.container)).toBe('shown'))
     expect(selectionListeners(added)).toHaveLength(1)
 
-    // A selection over the second block selects it, not the first.
+    // A selection of the second block alone selects it, not the first, and
+    // shows no tint: that is a click's selection (FR-IMAGE-024).
     const range = document.createRange()
     range.selectNode(figure(second.container))
     document.getSelection()?.removeAllRanges()
     document.getSelection()?.addRange(range)
     document.dispatchEvent(new Event('selectionchange'))
     await until(() => expect(figure(second.container).dataset.selected).toBe(''))
+    expect(figure(second.container).dataset.inSelection).toBeUndefined()
     expect(figure(first.container).dataset.selected).toBeUndefined()
+
+    // FR-IMAGE-042: one selection over both holds each with other content.
+    const both = document.createRange()
+    both.setStartBefore(figure(first.container))
+    both.setEndAfter(figure(second.container))
+    document.getSelection()?.removeAllRanges()
+    document.getSelection()?.addRange(both)
+    document.dispatchEvent(new Event('selectionchange'))
+    await until(() => expect(figure(first.container).dataset.inSelection).toBe(''))
+    expect(figure(second.container).dataset.inSelection).toBe('')
+    expect(figure(first.container).dataset.selected).toBe('')
+
     // A collapsed selection, as while typing, selects no block.
     document.getSelection()?.collapseToStart()
     document.dispatchEvent(new Event('selectionchange'))
     await until(() => expect(figure(second.container).dataset.selected).toBeUndefined())
+    expect(figure(first.container).dataset.inSelection).toBeUndefined()
 
     first.unmount()
     expect(selectionListeners(removed)).toHaveLength(0)

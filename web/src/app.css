@@ -2927,6 +2927,8 @@ progress.image-block-progress {
   color: var(--text);
   opacity: 0;
   pointer-events: none;
+  /* Above the selection tint (FR-IMAGE-042). */
+  z-index: 1;
 }
 
 .image-block:hover .image-block-download,
@@ -2980,20 +2982,62 @@ progress.image-block-progress {
   }
 }
 
-/* FR-IMAGE-024, FR-IMAGE-028: a focused or selected image block shows a
-   border around the image. It shows on a click too, so it is not limited to
-   :focus-visible; it doubles as the selected state. */
-.image-block-focus:focus,
-.image-block[data-selected] .image-block-focus {
+/* FR-IMAGE-024, FR-IMAGE-028: a focused image block shows a border around
+   the image, and only while it has focus: a click focuses it, so the border
+   is not limited to :focus-visible. A larger selection never shows it
+   (FR-IMAGE-042). */
+img.image-block-focus:focus {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
+/* One border at a time: on a placeholder, focus turns the box's own dashed
+   border into the focus border, at the same place and size (border-box),
+   instead of drawing a second one around it. */
+.image-block-placeholder:focus {
+  border: 2px solid var(--accent);
+  outline: none;
+}
+
 @media (forced-colors: active) {
-  .image-block-focus:focus,
-  .image-block[data-selected] .image-block-focus {
+  img.image-block-focus:focus {
     outline-color: Highlight;
   }
+
+  .image-block-placeholder:focus {
+    border-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-042: the block is not text. The browser paints neither its image
+   (Chromium tints a selected image) nor the words of its placeholder, badge,
+   and controls as selected. `user-select` keeps them out of a selection where
+   the page is not being edited; `::selection` keeps them unpainted while a
+   drag across blocks makes the page editable for a moment, where
+   `user-select` does not apply. The range itself, which copy and cut read
+   (FR-SECTION-057), is unchanged. */
+.image-block {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image-block::selection,
+.image-block *::selection {
+  background-color: transparent;
+}
+
+/* FR-IMAGE-042: one tint over the whole box of a block a larger selection
+   covers, in every state, in the color the browser selects text with
+   (`Highlight`, the default of `::selection`), see-through so the image
+   stays visible. Forced colors keep it: it is `Highlight` there too. */
+.image-block[data-in-selection]::after {
+  content: '';
+  position: absolute;
+  inset: 4px 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, Highlight 60%, transparent);
+  forced-color-adjust: none;
+  pointer-events: none;
 }
 
 /* FR-IMAGE-008: images are uploading. */

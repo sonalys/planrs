@@ -1,6 +1,6 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cdp, userEvent } from 'vitest/browser'
 import { imageUploadState, pasteImageFiles } from '@/lib/app/imageUpload.svelte'
 import { noticesState } from '@/lib/app/notices.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
@@ -803,6 +803,280 @@ describe('downloading a shown image', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(reads.slice(read)).toEqual([])
     expect(blocks).toEqual([])
+  })
+})
+
+describe('image blocks in a selection and in focus', () => {
+  const shownBlob = documentId('0190a000-0000-7000-8000-0000000000d8')
+  const redactedBlob = documentId('0190a000-0000-7000-8000-0000000000d9')
+  const otherBlob = documentId('0190a000-0000-7000-8000-0000000000da')
+
+  /** The server has no `redactedBlob` for this member (FR-IMAGE-040). */
+  function serveRedacted(): void {
+    const serve = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).includes(redactedBlob)
+          ? Promise.resolve(new Response('', { status: 404 }))
+          : serve(input, init),
+      ),
+    )
+  }
+
+  async function blocksPage(): Promise<{
+    container: HTMLElement
+    shown: HTMLElement
+    redacted: HTMLElement
+    other: HTMLElement
+    before: HTMLElement
+    after: HTMLElement
+  }> {
+    serveRedacted()
+    const container = setup([
+      text('<p>Before</p>'),
+      image(shownBlob, 'Plan'),
+      image(redactedBlob, 'Gone'),
+      text('<p>After</p>'),
+      image(otherBlob, 'Other'),
+    ])
+    const shown = await imageFocus(container)
+    const redacted = await imageFocus(container, 'redacted')
+    // Further down, it loads near the screen; once shown, its image stays.
+    const other = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        `.image-block[data-blob="${otherBlob}"][data-state="shown"] .image-block-focus`,
+      )
+      if (!found) throw new Error('other image missing')
+      return found
+    })
+    return {
+      container,
+      shown,
+      redacted,
+      other,
+      before: await paragraph(container, 'Before'),
+      after: await paragraph(container, 'After'),
+    }
+  }
+
+  function figureOf(element: HTMLElement): HTMLElement {
+    const found = element.closest<HTMLElement>('figure.image-block')
+    if (!found) throw new Error('figure missing')
+    return found
+  }
+
+  /** The tint a block shows, or null: the color of its overlay. */
+  function tint(element: HTMLElement): string | null {
+    const overlay = getComputedStyle(figureOf(element), '::after')
+    return overlay.content === 'none' ? null : overlay.backgroundColor
+  }
+
+  /** The color the tint has, resolved by the browser as for the block. */
+  function selectionTint(container: HTMLElement): string {
+    const swatch = document.createElement('div')
+    swatch.style.background = 'color-mix(in srgb, Highlight 60%, transparent)'
+    // Forced colors would paint a plain box in `Canvas`, as they would the tint.
+    swatch.style.forcedColorAdjust = 'none'
+    container.append(swatch)
+    try {
+      return getComputedStyle(swatch).backgroundColor
+    } finally {
+      swatch.remove()
+    }
+  }
+
+  function accent(container: HTMLElement): string {
+    const swatch = document.createElement('span')
+    swatch.style.color = 'var(--accent)'
+    container.append(swatch)
+    try {
+      return getComputedStyle(swatch).color
+    } finally {
+      swatch.remove()
+    }
+  }
+
+  function outlined(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0
+  }
+
+  /** The box of `element` once the page has stopped laying it out. */
+  async function steadyBox(element: HTMLElement): Promise<DOMRect> {
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+    let last = element.getBoundingClientRect()
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await frame()
+      await frame()
+      const next = element.getBoundingClientRect()
+      if (
+        next.width === last.width &&
+        next.height === last.height &&
+        next.top === last.top &&
+        next.left === last.left
+      ) {
+        return next
+      }
+      last = next
+    }
+    throw new Error('the box never settled')
+  }
+
+  /** Select from the start of `from` to the end of `to`, as script would. */
+  function selectAcross(from: HTMLElement, to: HTMLElement): Selection {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    const range = document.createRange()
+    range.setStart(from, 0)
+    range.setEnd(to, to.childNodes.length)
+    const selection = window.getSelection()
+    if (!selection) throw new Error('no selection')
+    selection.removeAllRanges()
+    selection.addRange(range)
+    return selection
+  }
+
+  // FR-IMAGE-042, FR-IMAGE-028
+  it('tints each block a larger selection covers, in every state, with no border', async () => {
+    const { container, shown, redacted, other, before, after } = await blocksPage()
+    const expected = selectionTint(container)
+
+    const selection = selectAcross(before, after)
+
+    await waitFor(() => expect(tint(shown)).toBe(expected))
+    expect(tint(redacted)).toBe(expected)
+    expect(figureOf(shown).hasAttribute('data-in-selection')).toBe(true)
+    expect(figureOf(redacted).hasAttribute('data-in-selection')).toBe(true)
+    // Exactly the covered blocks.
+    expect(tint(other)).toBeNull()
+    expect(figureOf(other).hasAttribute('data-in-selection')).toBe(false)
+    // A selection is no focus: no border on either.
+    expect(outlined(shown)).toBe(false)
+    expect(outlined(redacted)).toBe(false)
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
+    // The placeholder's words are not selected text.
+    const message = figureOf(redacted).querySelector<HTMLElement>('.image-block-message')
+    const label = figureOf(redacted).querySelector<HTMLElement>('.image-block-redacted')
+    if (!message || !label) throw new Error('redacted text missing')
+    expect(getComputedStyle(message).userSelect).toBe('none')
+    expect(getComputedStyle(label).userSelect).toBe('none')
+    expect(selection.toString()).not.toContain('This image was removed')
+    // Nor is the image painted as selected by the browser.
+    expect(getComputedStyle(shown, '::selection').backgroundColor).toBe('rgba(0, 0, 0, 0)')
+
+    // A click focuses the image: its border, and the tint goes with the
+    // larger selection.
+    await userEvent.click(shown)
+    await waitFor(() => expect(document.activeElement).toBe(shown))
+    expect(outlined(shown)).toBe(true)
+    await waitFor(() => expect(tint(shown)).toBeNull())
+    expect(tint(redacted)).toBeNull()
+  })
+
+  // FR-IMAGE-042: forced colors keep the tint, in `Highlight`.
+  it('keeps the tint in forced colors', async () => {
+    const { container, shown, before, after } = await blocksPage()
+    // The provider's session type is only declared for its own test context.
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    try {
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'forced-colors', value: 'active' }],
+      })
+      await waitFor(() =>
+        expect(matchMedia('(forced-colors: active)').matches).toBe(true),
+      )
+      selectAcross(before, after)
+      await waitFor(() => expect(tint(shown)).not.toBeNull())
+      expect(tint(shown)).toBe(selectionTint(container))
+      expect(getComputedStyle(figureOf(shown), '::after').forcedColorAdjust).toBe('none')
+    } finally {
+      await session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
+
+  // FR-IMAGE-028: one border at a time on a placeholder.
+  it('turns a focused placeholder’s own border into the focus border', async () => {
+    const { container, redacted, after } = await blocksPage()
+    const resting = await steadyBox(redacted)
+    let style = getComputedStyle(redacted)
+    expect(style.borderTopStyle).toBe('dashed')
+    expect(outlined(redacted)).toBe(false)
+
+    await userEvent.click(redacted)
+    await waitFor(() => expect(document.activeElement).toBe(redacted))
+    style = getComputedStyle(redacted)
+    expect(outlined(redacted)).toBe(false)
+    expect(style.borderTopStyle).toBe('solid')
+    expect(style.borderTopWidth).toBe('2px')
+    expect(style.borderTopColor).toBe(accent(container))
+    // In place: nothing moves or grows.
+    const focused = await steadyBox(redacted)
+    expect(focused.width).toBeCloseTo(resting.width, 1)
+    expect(focused.height).toBeCloseTo(resting.height, 1)
+    expect(focused.top).toBeCloseTo(resting.top, 1)
+
+    await userEvent.click(after)
+    await waitFor(() => expect(document.activeElement).not.toBe(redacted))
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
+    expect(outlined(redacted)).toBe(false)
+  })
+
+  // FR-IMAGE-028: a text selection never focuses an image.
+  it('leaves focus off an image a drag selection passes over', async () => {
+    const { shown, redacted, before, after } = await blocksPage()
+    const from = before.getBoundingClientRect()
+    const to = after.getBoundingClientRect()
+    await userEvent.pointer([
+      { target: before, coords: { x: 2, y: from.height / 2 }, keys: '[MouseLeft>]' },
+      { target: shown, coords: { x: 10, y: 10 } },
+      { target: after, coords: { x: to.width / 2, y: to.height / 2 } },
+      { target: after, coords: { x: to.width - 2, y: to.height / 2 } },
+      { keys: '[/MouseLeft]' },
+    ])
+
+    expect(document.activeElement).not.toBe(shown)
+    expect(document.activeElement).not.toBe(redacted)
+    expect(outlined(shown)).toBe(false)
+    expect(outlined(redacted)).toBe(false)
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
+  })
+
+  // FR-IMAGE-028: needs `PageSections.svelte` to focus an image on a click
+  // (press and release without a drag) instead of on the press; until then
+  // a drag that starts on an image focuses it. Remove `.fails` with that
+  // change.
+  it.fails('leaves focus off an image a drag selection starts on', async () => {
+    const { shown, after } = await blocksPage()
+    const to = after.getBoundingClientRect()
+    await userEvent.pointer([
+      { target: shown, coords: { x: 10, y: 10 }, keys: '[MouseLeft>]' },
+      { target: shown, coords: { x: 30, y: 30 } },
+      { target: after, coords: { x: to.width - 2, y: to.height / 2 } },
+      { keys: '[/MouseLeft]' },
+    ])
+
+    expect(document.activeElement).not.toBe(shown)
+    expect(outlined(shown)).toBe(false)
+  })
+
+  // FR-IMAGE-028, FR-IMAGE-042: select all in the text tints the images and
+  // focuses none of them.
+  it('tints and does not focus the images on select all in the page text', async () => {
+    const { container, shown, redacted, other, before } = await blocksPage()
+    await userEvent.click(before)
+    await userEvent.keyboard('{Control>}a{/Control}')
+
+    const expected = selectionTint(container)
+    await waitFor(() => expect(tint(shown)).toBe(expected))
+    expect(tint(redacted)).toBe(expected)
+    expect(tint(other)).toBe(expected)
+    for (const element of [shown, redacted, other]) {
+      expect(document.activeElement).not.toBe(element)
+      expect(outlined(element)).toBe(false)
+    }
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
   })
 })
 

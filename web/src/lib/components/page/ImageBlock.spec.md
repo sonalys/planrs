@@ -339,6 +339,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   asserts an image narrower than the page gives a block, focus outline, and
   after-block caret no wider than the image, and an image wider than the
   page is scaled down with its aspect ratio kept.
+- `FR-IMAGE-028` (one border, focus only) —
+  `web/src/lib/components/page/ImageBlock.browser.test.ts` focuses a redacted
+  placeholder and finds one solid accent border in an unchanged box, then the
+  dashed border again on blur; a drag from the text above across images to the
+  text below, and Ctrl+A, focus no image and show no border; a click focuses
+  the image and shows it.
 - `FR-IMAGE-042` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   selects from a paragraph above across a shown image, a loading or
   redacted placeholder, and a paragraph below, and asserts each covered

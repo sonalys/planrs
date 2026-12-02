@@ -125,6 +125,8 @@
   let started = $state(false)
   let figure = $state<HTMLElement | null>(null)
   let selected = $state(false)
+  /** FR-IMAGE-042: wholly in a selection that holds other content too. */
+  let inSelection = $state(false)
 
   const message = $derived.by(() => {
     switch (view.state) {
@@ -457,13 +459,47 @@
     })
   })
 
-  // FR-IMAGE-024, FR-IMAGE-028: a selection that holds the whole block shows
-  // it as selected, as focus does.
+  /** A range around `node`, from just before it to just after it. */
+  function rangeAround(node: Node): Range {
+    const range = document.createRange()
+    range.selectNode(node)
+    return range
+  }
+
+  /** Whether `outer` reaches from before `inner` starts to after it ends. */
+  function encloses(outer: Range, inner: Range): boolean {
+    return (
+      outer.compareBoundaryPoints(Range.START_TO_START, inner) <= 0 &&
+      outer.compareBoundaryPoints(Range.END_TO_END, inner) >= 0
+    )
+  }
+
+  // FR-IMAGE-024: `selected` while a selection holds the whole block.
+  // FR-IMAGE-042: `inSelection` while it does so together with other
+  // content, which shows the selection tint; the border is focus's alone
+  // (FR-IMAGE-028). Decided from the ranges, as copy and cut read them
+  // (FR-SECTION-057): the browser's own `containsNode` answers from the
+  // selection it paints, which the page editor's select all hides.
   $effect(() =>
     watchSelection((selection) => {
-      const next =
-        selection !== null && figure !== null && selection.containsNode(figure)
-      if (next !== selected) selected = next
+      const element = figure
+      let covered = false
+      let shared = false
+      if (selection !== null && element?.parentNode) {
+        const own = rangeAround(element)
+        // A click selects the block's frame on the page, and nothing else.
+        const block = rangeAround(
+          element.closest('[data-section-widget-frame]') ?? element,
+        )
+        for (let index = 0; index < selection.rangeCount; index += 1) {
+          const range = selection.getRangeAt(index)
+          if (!encloses(range, own)) continue
+          covered = true
+          if (selection.rangeCount > 1 || !encloses(block, range)) shared = true
+        }
+      }
+      if (covered !== selected) selected = covered
+      if (shared !== inSelection) inSelection = shared
     }),
   )
 </script>
@@ -478,6 +514,7 @@
   data-alt={alt}
   data-state={view.state}
   data-selected={selected ? '' : undefined}
+  data-in-selection={inSelection ? '' : undefined}
 >
   <!-- FR-IMAGE-028: the image takes focus when it is clicked or reached
        with the arrow keys; it is not a Tab stop of its own. -->
