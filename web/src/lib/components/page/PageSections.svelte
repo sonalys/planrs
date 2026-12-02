@@ -757,9 +757,12 @@
     // Moving a finger scrolls; touch selections grow by their native handles.
     if (isTouchPointer(event)) return
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
+    // A move the browser's own drag answers must not be undone by the end an
+    // earlier move put back (`holdDragEnd`).
+    cancelAnimationFrame(dragEndFrame)
     const start = bridgeStart
     if (!start) return
-    if (extendToImageEdge(event, start)) return
+    if (extendToBlockEdge(event, start)) return
     const focus = caretRangeAtPoint(event.clientX, event.clientY)
     if (!focus) return
     const focusElement =
@@ -828,39 +831,124 @@
     bridgeFocus = { node: settled.startContainer, offset: settled.startOffset }
     bridgePoint = { x: event.clientX, y: event.clientY }
     document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    holdDragEnd(start, bridgeFocus)
   }
 
   /**
-   * FR-SECTION-084: a drag at the height of an image block ends before or
-   * after that block (`imageEdgeAtHeight`), whether the pointer is over the
-   * image or over the blank space beside it.
+   * FR-SECTION-084, FR-SECTION-086: a drag over the content whose end the
+   * pointer's height decides (`dragEndByHeight`), in the gap between two
+   * blocks or on an image or a canvas, not what the browser hits there.
    */
-  function extendToImageEdge(
+  function extendToBlockEdge(
     event: PointerEvent,
     start: NonNullable<typeof bridgeStart>,
   ): boolean {
     // A press in the blank space between blocks keeps its caret (FR-SECTION-074).
     if (!usePageRoot || bridgeBlank) return false
+    // A hand is not still while it presses: a click near a gap stays a click.
+    const press = gesturePress
+    if (
+      press &&
+      Math.hypot(event.clientX - press.x, event.clientY - press.y) <= 3
+    ) {
+      return false
+    }
     const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
       '[data-flow-editor]',
     )
-    const edge = pageEditor ? imageEdgeAtHeight(pageEditor, event.clientY) : null
+    const edge = pageEditor
+      ? dragEndByHeight(pageEditor, event.clientX, event.clientY, start)
+      : null
     const selection = window.getSelection()
     if (!edge || !selection) return false
-    // The range now passes an opaque block: the bridge keeps it from here on,
-    // as it does once a drag enters any widget.
-    bridgeCrossedWidget = true
-    openPageSelectionBridge(edge.frame)
+    const end: SelectionPoint = { node: edge.node, offset: edge.offset }
+    const endElement = end.node instanceof Element ? end.node : end.node.parentElement
+    // An end between two blocks is no editor's (the start's editor would
+    // move it into a block of its own text), and one in another editor
+    // leaves the start's: the bridge keeps the range from here on, as it
+    // does once a drag enters any widget. An end in the start's own editor
+    // stays that editor's.
+    if (
+      end.node === pageEditor ||
+      endElement?.closest('.rich-text-content') !== start.editor
+    ) {
+      bridgeCrossedWidget = true
+      openPageSelectionBridge(end.node)
+      if (pageEditor) openFramesFor(edge, start, pageEditor)
+    }
     if (event.cancelable) event.preventDefault()
     try {
-      selection.setBaseAndExtent(start.node, start.offset, edge.node, edge.offset)
+      selection.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
     } catch {
       return true
     }
-    bridgeFocus = { node: edge.node, offset: edge.offset }
-    bridgePoint = null
-    document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    if (selectionBridgeActive) {
+      bridgeFocus = end
+      bridgePoint = null
+      document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    }
+    holdDragEnd(start, end)
     return true
+  }
+
+  /**
+   * Open the frames an end between two blocks needs (`blockSide`), and only
+   * those besides the start's. The browser shows a range ending between two
+   * opaque blocks only while a frame next to the end is open, and moves the
+   * end into an open one: one left open from earlier in the drag could take
+   * it into the block whose edge it is, which would then show as partly
+   * selected.
+   */
+  function openFramesFor(
+    edge: BlockEdge,
+    start: SelectionPoint,
+    pageEditor: HTMLElement,
+  ): void {
+    if (edge.node !== pageEditor) {
+      for (const frame of edge.frames) openPageSelectionBridge(frame)
+      return
+    }
+    for (const frame of pageEditor.querySelectorAll<HTMLElement>(
+      ':scope > [data-section-widget-frame][contenteditable="true"]',
+    )) {
+      if (edge.frames.includes(frame) || frame.contains(start.node)) continue
+      // As the bridge leaves a frame it closes (`deactivatePageSelectionBridge`).
+      frame.setAttribute('contenteditable', 'false')
+    }
+    for (const frame of edge.frames) openPageSelectionBridge(frame)
+  }
+
+  let dragEndFrame = 0
+
+  /**
+   * FR-SECTION-086: keep the end the page gave a drag selection on screen.
+   *
+   * The browser's own drag selection, of a press in page text, cannot be
+   * cancelled from a pointer move: it moves the end to its own hit test
+   * after the page's listeners have run, on the same move. In the gap between
+   * blocks that is a place far off or one with no highlight, and the frame
+   * painted next showed it before `selectionchange` put the page's end back.
+   * Put it back before that frame paints instead.
+   */
+  function holdDragEnd(start: SelectionPoint, end: SelectionPoint): void {
+    cancelAnimationFrame(dragEndFrame)
+    dragEndFrame = requestAnimationFrame(() => {
+      const selection = window.getSelection()
+      if (!selection) return
+      if (
+        selection.anchorNode === start.node &&
+        selection.anchorOffset === start.offset &&
+        selection.focusNode === end.node &&
+        selection.focusOffset === end.offset
+      ) {
+        return
+      }
+      try {
+        selection.setBaseAndExtent(start.node, start.offset, end.node, end.offset)
+      } catch {
+        // The nodes were replaced since the move; the next one resolves again.
+      }
+    })
   }
 
   /**
@@ -1051,43 +1139,192 @@
   }
 
   /**
-   * FR-SECTION-084: where a drag selection ends at the height of an image
-   * block, decided by the pointer's height alone: before the block in its
-   * upper half, after it in its lower half. Null when no image block is at
-   * that height.
-   *
-   * An image block hugs its image (FR-IMAGE-010), so its frame is a line of
-   * the page with blank space beside the image. The browser's hit test,
-   * there and over the image alike, answers with a place inside the block,
-   * where the selection never covers it.
+   * Where a drag selection ends by the pointer's height alone. `frames` are
+   * the frames an end between blocks needs open (`openFramesFor`).
    */
-  function imageEdgeAtHeight(
+  type BlockEdge = SelectionPoint & { frames: HTMLElement[] }
+
+  /** The text blocks of a section of page text: its lines' boxes. */
+  const TEXT_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, pre'
+
+  /** A block of the page's column, top to bottom. */
+  type ColumnBlock = {
+    element: HTMLElement
+    box: DOMRect
+    /** The index of the block's section among the page editor's nodes. */
+    index: number
+    /**
+     * A line block of page text, a checklist entry's row, or an opaque
+     * block taken whole.
+     */
+    kind: 'line' | 'entry' | 'opaque'
+    /**
+     * Whether the block's start or end is its opaque section's: an opaque
+     * block's, and a checklist's first entry's start and last entry's end.
+     * A selection to there selects the section wholly, or none of it.
+     */
+    startsSection: boolean
+    endsSection: boolean
+  }
+
+  /**
+   * FR-SECTION-084, FR-SECTION-086, FR-SECTION-087: where a drag selection
+   * from `start` ends by the blocks the pointer is among, or null where the
+   * line, checklist entry, or table row at the pointer decides instead.
+   *
+   * The page is a column of blocks: the paragraphs, headings, and code
+   * blocks of its text, the entries of its checklists, and its other opaque
+   * blocks.
+   *
+   * - The gaps between blocks count for nothing: in one, the selection ends
+   *   at the gap's near edge, on the side it started from (the end of the
+   *   block above, or the start of the block below), so every block between
+   *   the start and the gap is wholly selected and nothing past it.
+   * - A block with no text of its own (an image, a canvas) is one unit, as a
+   *   character is: at its height the selection ends before it left of the
+   *   middle of its own box, and after it right of that middle.
+   * - Above the first block the selection ends at its start, and below the
+   *   last block at its end, so either can be selected wholly.
+   *
+   * Left to a hit test, a gap answered with a place in a block far off, or
+   * between two blocks where nothing is highlighted; an image block a place
+   * inside it, or beside it where it hugs its image (FR-IMAGE-010); and
+   * above the first block, a place in the title or none.
+   */
+  function dragEndByHeight(
     pageEditor: HTMLElement,
+    x: number,
     y: number,
-  ): (SelectionPoint & { frame: HTMLElement }) | null {
+    start: SelectionPoint,
+  ): BlockEdge | null {
+    const edge = blockEdgeAt(pageEditor, x, y, start)
+    if (!edge || edge.node !== pageEditor) return edge
+    // The browser moves an end between blocks into an open block next to
+    // it, and never into a closed one. Open the one past the end, outside
+    // the selection, so the blocks inside are selected wholly; with none
+    // there, the one inside.
+    const range = document.createRange()
+    range.setStart(pageEditor, edge.offset)
+    let forward = true
+    try {
+      forward = range.comparePoint(start.node, start.offset) <= 0
+    } catch {
+      // A start the page no longer holds: the next move resolves again.
+    }
+    const outside = pageEditor.childNodes[forward ? edge.offset : edge.offset - 1]
+    const inside = pageEditor.childNodes[forward ? edge.offset - 1 : edge.offset]
+    const open = outside ?? inside
+    return {
+      ...edge,
+      frames:
+        open instanceof HTMLElement && open.matches('[data-section-widget-frame]')
+          ? [open]
+          : [],
+    }
+  }
+
+  function blockEdgeAt(
+    pageEditor: HTMLElement,
+    x: number,
+    y: number,
+    start: SelectionPoint,
+  ): BlockEdge | null {
+    let above: ColumnBlock | null = null
     const children = pageEditor.childNodes
     for (let index = 0; index < children.length; index += 1) {
-      const frame = children[index]
-      if (!(frame instanceof HTMLElement)) continue
-      const id = frame.dataset.sectionWidgetFrame
-      if (id === undefined) continue
-      const box = frame.getBoundingClientRect()
-      // Blocks are in page order, so nothing further down is at this height.
-      if (box.top > y) break
-      if (box.height <= 0 || y > box.bottom) continue
-      const block = frame.querySelector<HTMLElement>(
-        `.image-section[data-page-section="${CSS.escape(id)}"]`,
-      )
-      if (!block) return null
-      const shown = block.getBoundingClientRect()
-      const middle = shown.height > 0 ? shown.top + shown.height / 2 : box.top + box.height / 2
-      return {
-        node: pageEditor,
-        offset: y < middle ? index : index + 1,
-        frame,
+      const section = children[index]
+      // Overlays and decorations the editor holds are no blocks.
+      if (!(section instanceof HTMLElement)) continue
+      const opaque = section.matches('[data-section-widget-frame]')
+      if (!opaque && !section.matches('.flow-section')) continue
+      // A checklist's entries select one by one (FR-SECTION-004): its rows
+      // are blocks, and the space around and between them is gaps.
+      const entries = opaque
+        ? [...section.querySelectorAll<HTMLElement>('.check-row')].filter(
+            (row) => row.querySelector('.rich-text-content') !== null,
+          )
+        : []
+      const elements = !opaque
+        ? [...section.querySelectorAll<HTMLElement>(TEXT_BLOCK_SELECTOR)]
+        : entries.length > 0
+          ? entries
+          : [section]
+      const kind = !opaque ? 'line' : entries.length > 0 ? 'entry' : 'opaque'
+      for (const element of elements) {
+        const box = element.getBoundingClientRect()
+        if (box.height <= 0) continue
+        const block: ColumnBlock = {
+          element,
+          box,
+          index,
+          kind,
+          startsSection: opaque && element === elements[0],
+          endsSection: opaque && element === elements.at(-1),
+        }
+        if (y < box.top) {
+          // FR-SECTION-087: above the first block, its start.
+          if (!above) return blockSide(pageEditor, block, false)
+          // FR-SECTION-086: in the gap between `above` and this block.
+          return startsBefore(start, element)
+            ? blockSide(pageEditor, above, true)
+            : blockSide(pageEditor, block, false)
+        }
+        if (y <= box.bottom) {
+          if (kind !== 'opaque' || !hasNoText(section)) return null
+          // FR-SECTION-084: one unit; the middle of its own box decides.
+          const own =
+            section
+              .querySelector<HTMLElement>('[data-page-section]')
+              ?.getBoundingClientRect() ?? box
+          return blockSide(pageEditor, block, x >= own.left + own.width / 2)
+        }
+        above = block
       }
     }
-    return null
+    // FR-SECTION-087: below the last block, its end.
+    return above ? blockSide(pageEditor, above, true) : null
+  }
+
+  /** Whether an opaque block has no text of its own: an image or a canvas. */
+  function hasNoText(frame: HTMLElement): boolean {
+    const id = frame.dataset.sectionWidgetFrame
+    const type = pageSections.find((section) => section.id === id)?.type
+    return type === 'image' || type === 'canvas'
+  }
+
+  /** Whether a selection's start is above a block: before it, or at it. */
+  function startsBefore(start: SelectionPoint, element: HTMLElement): boolean {
+    const range = document.createRange()
+    range.setStartBefore(element)
+    try {
+      return range.comparePoint(start.node, start.offset) <= 0
+    } catch {
+      return false
+    }
+  }
+
+  /** The end (`after`) or the start of a block of the page's column. */
+  function blockSide(
+    pageEditor: HTMLElement,
+    block: ColumnBlock,
+    after: boolean,
+  ): BlockEdge | null {
+    const { box, index } = block
+    if (after ? block.endsSection : block.startsSection) {
+      // Which frames this end needs open is the caller's (`dragEndByHeight`).
+      return { node: pageEditor, offset: after ? index + 1 : index, frames: [] }
+    }
+    // The end of its last line, or the start of its first: of an entry,
+    // those of its label.
+    const element =
+      block.kind === 'entry'
+        ? (block.element.querySelector<HTMLElement>('.rich-text-content') ??
+          block.element)
+        : block.element
+    const point = after
+      ? selectionPointNear([element], box.right, box.bottom)
+      : selectionPointNear([element], box.left, box.top)
+    return point ? { ...point, frames: [] } : null
   }
 
   /**
@@ -1146,6 +1383,18 @@
 
   /** What kind of pointer the gesture in progress was started with. */
   let gesturePointerType = ''
+
+  /** Where the gesture in progress pressed. */
+  let gesturePress: { x: number; y: number } | null = null
+
+  /** The image the gesture in progress pressed on (`pressImageBlock`). */
+  let pressedImage: {
+    sectionId: string
+    image: HTMLElement
+    frame: HTMLElement
+    x: number
+    y: number
+  } | null = null
 
   /**
    * Whether the gesture in progress pressed beside an opaque block and put
@@ -1424,11 +1673,14 @@
    * drag start left over from an earlier, cancelled gesture must not take it.
    */
   function beginPointerGesture(event: PointerEvent): void {
+    cancelAnimationFrame(dragEndFrame)
     keyboardSelectionColumn = null
     dragBesideContent = null
     pressedBesideContent = null
     pressedAfterBlock = false
+    pressedImage = null
     gesturePointerType = event.pointerType
+    gesturePress = { x: event.clientX, y: event.clientY }
     const target = event.target
     if (
       !selectionBridgeActive &&
@@ -1452,19 +1704,50 @@
 
   function selectBesideContent(): void {
     const point = dragBesideContent
-    const start = bridgeStart
     const bridge = selectionBridgeElement
+    const pageEditor = bridge?.querySelector<HTMLElement>('[data-flow-editor]')
+    const image = pressedImage
+    if (image && point && pageEditor) {
+      // FR-SECTION-084: a drag from an image never covers that image; it
+      // selects from the image's edge facing the pointer.
+      const index = Array.prototype.indexOf.call(pageEditor.childNodes, image.frame)
+      if (index >= 0) {
+        bridgeStart = {
+          node: pageEditor,
+          offset: point.y >= image.y ? index + 1 : index,
+          editor: pageEditor,
+        }
+      }
+    }
+    const start = bridgeStart
     if (!point || !start || !bridge || bridgeBlank) return
-    const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
     const selection = window.getSelection()
     if (!pageEditor || !selection) return
-    // FR-SECTION-084: an image block has no line; at its height its halves
-    // decide the end, as they do over the content.
-    const edge = imageEdgeAtHeight(pageEditor, point.y)
+    // FR-SECTION-084, FR-SECTION-086: in a gap, and on an image or a
+    // canvas, the blocks' heights decide, as over the content.
+    const edge = dragEndByHeight(pageEditor, point.x, point.y, start)
+    // On a checklist entry's row the line at the pointer's height is that
+    // entry's, also beside its label (FR-SECTION-072).
+    const row = edge
+      ? null
+      : [...pageEditor.querySelectorAll<HTMLElement>('.check-row')].find(
+          (entry) => {
+            const box = entry.getBoundingClientRect()
+            return point.y >= box.top && point.y <= box.bottom
+          },
+        )
+    const label = row?.querySelector<HTMLElement>('.rich-text-content')
     const target: SelectionPoint | null = edge
       ? { node: edge.node, offset: edge.offset }
-      : selectionPointNear(selectionStops(pageEditor), point.x, point.y)
+      : selectionPointNear(
+          label ? [label] : selectionStops(pageEditor),
+          point.x,
+          point.y,
+        )
     if (!target) return
+    // FR-SECTION-086: the browser's own drag of a press in page text moves
+    // the end after this, also when it is already in place.
+    holdDragEnd(start, target)
     if (
       selection.anchorNode === start.node &&
       selection.anchorOffset === start.offset &&
@@ -1475,10 +1758,10 @@
     }
     const targetElement =
       target.node instanceof Element ? target.node : target.node.parentElement
-    // An end beside an image block passes that opaque block: the browser
-    // shows such a range only while the block's frame is open.
+    // An end between two blocks is no editor's: the editable ancestor holds
+    // it, as it holds one that leaves the start's editor.
     const crosses =
-      edge !== null ||
+      target.node === pageEditor ||
       targetElement?.closest('.rich-text-content') !== start.editor
     if (pressedAfterBlock) {
       // FR-SECTION-071: a drag from after a block (FR-SECTION-083) selects
@@ -1492,8 +1775,9 @@
     }
     // A range inside one editor is that editor's own; one that leaves it
     // needs the editable ancestor, as when the pointer crosses over content.
-    if (crosses || selectionBridgeActive || pressedAfterBlock) {
-      openPageSelectionBridge(edge?.frame ?? target.node)
+    if (crosses || selectionBridgeActive || pressedAfterBlock || image) {
+      openPageSelectionBridge(target.node)
+      if (edge) openFramesFor(edge, start, pageEditor)
     }
     try {
       selection.setBaseAndExtent(
@@ -1593,7 +1877,7 @@
       const [first] = copied.blocks
       const image =
         copied.blocks.length === 1 && first?.type === 'image' ? first.image : null
-      const plain = selection.toString()
+      const plain = plainTextWithoutImages(selection)
       data.setData(
         'text/plain',
         // FR-IMAGE-025: text next to an image makes other applications paste
@@ -1787,8 +2071,10 @@
   }
 
   /**
-   * FR-IMAGE-024, FR-IMAGE-028: a press on an image focuses and selects its
-   * block. The browser would start a selection of its own instead.
+   * FR-IMAGE-024, FR-IMAGE-028: a press on an image starts no selection of
+   * the browser's own; the click it becomes focuses and selects its block
+   * (`clickImageBlock`). Moved, it is a drag selection the page makes
+   * (`selectBesideContent`), which leaves focus where it was.
    */
   function pressImageBlock(event: MouseEvent, sectionId: string): void {
     if (event.button !== 0) return
@@ -1797,9 +2083,28 @@
       event.target instanceof Element
         ? event.target.closest<HTMLElement>('.image-block-focus')
         : null
-    if (!image) return
+    const frame = image?.closest<HTMLElement>('[data-section-widget-frame]')
+    if (!image || !frame) return
     event.preventDefault()
-    selectWholeBlock(sectionId, image)
+    pressedImage = { sectionId, image, frame, x: event.clientX, y: event.clientY }
+    if (usePageRoot && gesturePointerType === 'mouse') {
+      pressedBesideContent = { x: event.clientX, y: event.clientY, moved: false }
+    }
+  }
+
+  /**
+   * FR-IMAGE-024, FR-IMAGE-028: a click on an image, a press released where
+   * it was, focuses and selects its block. A press that moved was a drag.
+   */
+  function clickImageBlock(event: MouseEvent, sectionId: string): void {
+    const press = pressedImage
+    pressedImage = null
+    if (!press || press.sectionId !== sectionId) return
+    if (!(event.target instanceof Node) || !press.image.contains(event.target)) {
+      return
+    }
+    if (Math.hypot(event.clientX - press.x, event.clientY - press.y) > 4) return
+    selectWholeBlock(sectionId, press.image)
   }
 
   /** The keys of a focused image block, as after a block (FR-SECTION-026). */
@@ -1967,9 +2272,38 @@
     }
   }
 
-  /** The visible text of a table or view block, one line per row. */
+  /**
+   * The plain text of a selection, image blocks left out. An image has no
+   * text of its own: a shown one adds none to a selection's text, and a block
+   * that shows a message in its place (one redacted, or still uploading)
+   * adds none either. While the page is editable for a drag (the selection
+   * bridge), the browser counts text it is told not to select, so those
+   * messages would be copied; laid out without the image blocks for this
+   * one read, they are not. Nothing is painted in between.
+   */
+  function plainTextWithoutImages(selection: Selection): string {
+    const range = selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+    const hidden: Array<[HTMLElement, string]> = []
+    for (const block of selectionBridgeElement?.querySelectorAll<HTMLElement>(
+      '.image-section[data-page-section]',
+    ) ?? []) {
+      if (!range?.intersectsNode(block)) continue
+      hidden.push([block, block.style.display])
+      block.style.display = 'none'
+    }
+    try {
+      return selection.toString()
+    } finally {
+      for (const [block, display] of hidden) block.style.display = display
+    }
+  }
+
+  /**
+   * The visible text of a table or view block, one line per row. An image
+   * block has none (`plainTextWithoutImages`).
+   */
   function renderedBlockText(frame: HTMLElement | null): string {
-    if (!frame) return ''
+    if (!frame || frame.querySelector('.image-section')) return ''
     const rows = [...frame.querySelectorAll('tr, .check-row')]
     if (rows.length === 0) return (frame.textContent ?? '').trim()
     return rows
@@ -2770,6 +3104,7 @@
         data-focus-key={section.id}
         inert={pageReorderMode}
         onmousedown={(event) => pressImageBlock(event, section.id)}
+        onclick={(event) => clickImageBlock(event, section.id)}
         onfocusin={(event) => {
           if (
             event.target instanceof HTMLElement &&

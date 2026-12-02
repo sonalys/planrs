@@ -1043,11 +1043,60 @@ describe('image blocks in a selection and in focus', () => {
     expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
   })
 
-  // FR-IMAGE-028: needs `PageSections.svelte` to focus an image on a click
-  // (press and release without a drag) instead of on the press; until then
-  // a drag that starts on an image focuses it. Remove `.fails` with that
-  // change.
-  it.fails('leaves focus off an image a drag selection starts on', async () => {
+  // FR-IMAGE-025, FR-IMAGE-040: a copy's plain text is the page's text; an
+  // image block adds none, and a placeholder's message is never part of it.
+  it('copies no placeholder text in the plain text of a selection across images', async () => {
+    const clipboard = useTestClipboard()
+    try {
+      serveRedacted()
+      const container = setup([
+        text('<p>Before</p>'),
+        image(shownBlob, 'Plan'),
+        image(redactedBlob, 'Gone'),
+      ])
+      const redacted = await imageFocus(container, 'redacted')
+      const before = await paragraph(container, 'Before')
+      const message = figureOf(redacted).querySelector<HTMLElement>('.image-block-message')
+      const label = figureOf(redacted).querySelector<HTMLElement>('.image-block-redacted')
+      const frame = redacted.closest<HTMLElement>('[data-section-widget-frame]')
+      const messageText = message?.textContent?.trim() ?? ''
+      const labelText = label?.textContent?.trim() ?? ''
+      if (!frame || messageText === '' || labelText === '') {
+        throw new Error('redacted image missing')
+      }
+      // From the text down past the last block, a redacted image: the
+      // selection ends at the end of that block (FR-SECTION-087), and with no
+      // block after it, its frame is open for the page's selection.
+      const from = before.getBoundingClientRect()
+      await userEvent.pointer([
+        { target: before, coords: { x: 2, y: from.height / 2 }, keys: '[MouseLeft>]' },
+        { target: before, coords: { x: 20, y: from.height / 2 } },
+      ])
+      const below = frame.getBoundingClientRect().bottom + 8
+      await userEvent.pointer([
+        { target: document.documentElement, coords: { x: from.left + 20, y: below } },
+        { keys: '[/MouseLeft]' },
+      ])
+      await waitFor(() => expect(frame.getAttribute('contenteditable')).toBe('true'))
+      await userEvent.keyboard('{Control>}c{/Control}')
+
+      const plain = clipboard.written()?.getData('text/plain') ?? ''
+      expect(plain).toContain('Before')
+      expect(plain).not.toContain(messageText)
+      expect(plain).not.toContain(labelText)
+      // Both images go as their blocks.
+      const blocks = parsePageClipboard(
+        clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
+      )
+      expect(blocks?.filter((block) => block.type === 'image')).toHaveLength(2)
+    } finally {
+      clipboard.restore()
+    }
+  })
+
+  // FR-IMAGE-028: an image takes focus on a click (a press released without
+  // a drag), not on the press.
+  it('leaves focus off an image a drag selection starts on', async () => {
     const { shown, after } = await blocksPage()
     const to = after.getBoundingClientRect()
     await userEvent.pointer([
