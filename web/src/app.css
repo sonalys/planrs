@@ -8873,6 +8873,7 @@ th {
 
 .canvas-field {
   display: grid;
+  flex-shrink: 0;
   grid-template-columns: 76px 1fr;
   align-items: center;
   gap: 8px;
