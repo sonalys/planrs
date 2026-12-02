@@ -27,6 +27,15 @@ const preview = {
 type Paused = { requestId: string }
 let listener: ((event: Paused) => void) | null = null
 
+/** The browser's DevTools session; its type is only declared for the provider. */
+function devtools(): {
+  send: (method: string, params?: object) => Promise<unknown>
+  on: (event: string, listener: (event: Paused) => void) => void
+  off: (event: string, listener: (event: Paused) => void) => void
+} {
+  return cdp() as unknown as ReturnType<typeof devtools>
+}
+
 /** A PNG of the shape most page previews have (1.91:1), as base64. */
 function thumbnail(): string {
   const canvas = document.createElement('canvas')
@@ -40,7 +49,7 @@ function thumbnail(): string {
 }
 
 beforeEach(async () => {
-  const session = cdp()
+  const session = devtools()
   const body = thumbnail()
   listener = (event) => {
     void session.send('Fetch.fulfillRequest', {
@@ -57,7 +66,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  const session = cdp()
+  const session = devtools()
   await session.send('Fetch.disable')
   if (listener) session.off('Fetch.requestPaused', listener)
   listener = null
