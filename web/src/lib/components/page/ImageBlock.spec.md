@@ -46,7 +46,7 @@ unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 [`PageSections.spec.md`](PageSections.spec.md) (`FR-SECTION`, block
 placement, removal, undo, clipboard),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`),
-DR-0042, DR-0043, and DR-0044.
+DR-0042, DR-0044, and DR-0045.
 
 ## Context
 

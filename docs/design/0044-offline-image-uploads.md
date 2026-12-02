@@ -1,4 +1,4 @@
-# DR-0043: Offline image uploads through a pending blob document
+# DR-0044: Offline image uploads through a pending blob document
 
 Status: accepted (2026-12-02); amends the "online-only" consequence of
 DR-0042

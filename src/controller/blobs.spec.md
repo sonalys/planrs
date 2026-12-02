@@ -23,7 +23,7 @@ read-only blob documents), `src/ports/blob_store.rs` (storage port),
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-API`),
 [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
-(`FR-IMAGE`, the first client), DR-0042, and DR-0043 (offline uploads).
+(`FR-IMAGE`, the first client), DR-0042, and DR-0044 (offline uploads).
 
 ## Context
 
@@ -83,7 +83,7 @@ access rule are built this way is recorded in DR-0042.
   body and check it again before it creates the blob document. That document
   becomes the blob's first referrer.
 - **FR-BLOB-018** An upload may name its blob document's id with the `id`
-  query parameter, a UUIDv7 chosen by the client (DR-0043). When the id names
+  query parameter, a UUIDv7 chosen by the client (DR-0044). When the id names
   no document, the server shall create the blob document under it. When it
   names a pending blob document the member owns (`FR-BLOB-019`), and the
   upload's `document` is one of its referrers, the server shall store the

@@ -180,7 +180,7 @@ export class ClipboardContent implements ClipboardData {
 
   /**
    * Put this content on a clipboard event. No empty text goes with it: a
-   * lone image block copies as its HTML only (DR-0044).
+   * lone image block copies as its HTML only (DR-0045).
    */
   writeTo(data: DataTransfer): void {
     const { plain, html } = this.wire()

@@ -519,7 +519,7 @@ describe('database upgrade', () => {
     })
   }
 
-  // DR-0043, FR-IMAGE-030: version 4 adds the queue of images, version 5
+  // DR-0044, FR-IMAGE-030: version 4 adds the queue of images, version 5
   // its index by kind, and both keep everything an older database holds.
   it('adds the blob queue to a version 3 database and keeps its data', async () => {
     vi.resetModules()
@@ -553,7 +553,7 @@ describe('database upgrade', () => {
     expect(await offlineDatabaseVersion()).toBe(5)
   })
 
-  // DR-0043: version 5 indexes the queued records of a version 4 database by
+  // DR-0044: version 5 indexes the queued records of a version 4 database by
   // kind and blob, keeping them, so an upload is found without its bytes.
   it('indexes the blob queue of a version 4 database and keeps it', async () => {
     vi.resetModules()

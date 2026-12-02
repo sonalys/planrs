@@ -127,7 +127,7 @@ describe('ClipboardContent', () => {
     expect(ClipboardContent.fromDataTransfer(null).types).toEqual([])
   })
 
-  // FR-IMAGE-025, DR-0044: a lone image block carries no text on the copy
+  // FR-IMAGE-025, DR-0045: a lone image block carries no text on the copy
   // event either, so other applications paste the image.
   it('puts no empty text on a clipboard event', () => {
     const values = new Map<string, string>()

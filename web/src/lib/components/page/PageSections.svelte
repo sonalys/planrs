@@ -1619,7 +1619,7 @@
           imageClipboardHtml(image, new URL(blobUrl(blob), location.href).href),
         )
         // From the bytes the block shows, or the copy queued on this device;
-        // never a new download (DR-0044). A block that shows nothing has no
+        // never a new download (DR-0045). A block that shows nothing has no
         // queued copy either, and the write goes on without the image.
         const shown = shownImage(blob)
         data.setImage(
