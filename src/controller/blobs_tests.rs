@@ -558,6 +558,80 @@ async fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
     assert!(workspace.blob_documents().await.is_empty());
 }
 
+// FR-BLOB-018
+#[tokio::test]
+async fn an_upload_under_a_client_chosen_id_replays_safely() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let bob = workspace.member("bob", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let bobs_page = workspace.page(PROJECTS_FOLDER, &bob).await;
+    let id = DocumentId::new();
+    let query = |id: &str| format!("?document={page}&name=Offline.png&id={id}");
+
+    // Created under the id the image block already names.
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &query(&id.to_string()),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = json_body(response).await;
+    assert_eq!(created["id"], json!(id));
+    assert_eq!(created["name"], json!("Offline.png"));
+
+    // A replay of the same upload changes nothing and says what is stored.
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &query(&id.to_string()),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await, created);
+    assert_eq!(workspace.blob_documents().await.len(), 1);
+    assert_eq!(workspace.files(), vec![sha256(PNG)]);
+
+    // Someone else's blob, or a document that is not a blob, is refused.
+    let response = workspace
+        .upload_with(
+            Some(&bob),
+            &format!("?document={bobs_page}&id={id}"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &query(&page.to_string()),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // Only a version 7 UUID is an id.
+    for invalid in ["123e4567-e89b-42d3-a456-426614174000", "not-an-id"] {
+        let response = workspace
+            .upload_with(
+                Some(&alice),
+                &query(invalid),
+                Some("image/png"),
+                Body::from(PNG),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
+    assert_eq!(workspace.blob_documents().await.len(), 1);
+}
+
 // FR-BLOB-017
 #[tokio::test]
 async fn uploads_and_references_from_another_origin_are_refused() {

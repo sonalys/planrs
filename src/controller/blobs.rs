@@ -73,11 +73,82 @@ const BLOB_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
 /// unchanged blob costs a `304` (`FR-BLOB-013`).
 const BLOB_CACHE_CONTROL: &str = "private, no-cache";
 
-/// `POST /api/blobs?document=…&name=…` (`FR-BLOB-004`, `FR-BLOB-006`).
+/// `POST /api/blobs?document=…&name=…&id=…` (`FR-BLOB-004`, `FR-BLOB-006`,
+/// `FR-BLOB-018`).
 #[derive(Debug, Default, serde::Deserialize)]
 pub(super) struct UploadQuery {
     document: Option<String>,
     name: Option<String>,
+    /// The blob document's id, chosen by a client while it was offline.
+    id: Option<String>,
+}
+
+/// What an upload's `id` names (`FR-BLOB-018`).
+enum RequestedBlob {
+    /// Nothing yet: the blob document is created under the id.
+    New,
+    /// A blob document the member uploaded before: the upload is a replay.
+    Replayed(DocumentSummary),
+}
+
+/// Decides what a client-chosen blob document id names. A replay by the
+/// member who uploaded it is answered with the stored document; an id that
+/// names anyone else's document, or any other document, is refused without
+/// saying more, as for offline document creation (DR-0022, DR-0043).
+async fn requested_blob(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    id: DocumentId,
+) -> Result<RequestedBlob, ServiceError> {
+    let Some(existing) = state
+        .dependencies
+        .document_repository
+        .get_document_summary(id)
+        .await
+        .map_err(service_backend)?
+    else {
+        return Ok(RequestedBlob::New);
+    };
+    let is_blob = existing
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(BLOB_CONTENT_TYPE);
+    let owned = state
+        .dependencies
+        .access_repository
+        .get_relation(&principal.subject_id, "document", &id.to_string())
+        .await
+        .map_err(service_backend)?
+        .as_deref()
+        == Some("owner");
+    if is_blob && owned {
+        Ok(RequestedBlob::Replayed(existing))
+    } else {
+        Err(ServiceError::Forbidden)
+    }
+}
+
+/// The `201`/`200` answer of an upload: the blob document's metadata.
+fn upload_response(status: StatusCode, document: &DocumentSummary) -> Response {
+    let property = |key: &str| document.properties.get(key).cloned().unwrap_or(Value::Null);
+    let mut response = (
+        status,
+        Json(json!({
+            "id": document.id,
+            "name": property("name"),
+            "media_type": property("media_type"),
+            "size": property("size"),
+            "sha256": property("sha256"),
+        })),
+    )
+        .into_response();
+    insert_header(
+        &mut response,
+        LOCATION,
+        &format!("/api/blobs/{}", document.id),
+    );
+    response
 }
 
 fn plain(status: StatusCode, message: impl Into<String>) -> Response {
@@ -263,20 +334,34 @@ async fn require_writable(
     }
 }
 
+/// Why a blob document was not stored.
+enum BlobCreateError {
+    /// The id names a document already (`FR-BLOB-018`).
+    IdTaken,
+    Service(ServiceError),
+}
+
+impl From<ServiceError> for BlobCreateError {
+    fn from(error: ServiceError) -> Self {
+        Self::Service(error)
+    }
+}
+
 /// Stores a blob document with its owner relation as one unit, so a failure
 /// leaves neither (`FR-BLOB-008`). Access was checked by the caller; the
 /// reserved content type is allowed here alone (`FR-BLOB-021`).
 async fn create_blob_document(
     state: &AppState,
     principal: &AccessPrincipal,
+    id: DocumentId,
     properties: Value,
-) -> Result<DocumentSummary, ServiceError> {
+) -> Result<DocumentSummary, BlobCreateError> {
     // Every document records an owner, so creation requires a real user.
     let Some(actor_id) = principal.subject_id.user_id() else {
-        return Err(ServiceError::Forbidden);
+        return Err(ServiceError::Forbidden.into());
     };
     let entry = DocumentBatchEntry {
-        id: DocumentId::new(),
+        id,
         source: None,
         properties,
         update: None,
@@ -288,13 +373,14 @@ async fn create_blob_document(
         .apply_document_batch(actor_id, std::slice::from_ref(&entry))
         .await
         .map_err(|error| match error {
-            DocumentBatchError::Storage(error) => service_backend(error),
+            DocumentBatchError::IdTaken(_) => BlobCreateError::IdTaken,
+            DocumentBatchError::Storage(error) => service_backend(error).into(),
             error => {
                 tracing::error!(
                     error = &error as &dyn std::error::Error,
                     "Failed to store a blob document"
                 );
-                ServiceError::Backend
+                ServiceError::Backend.into()
             }
         })?
         .into_iter()
@@ -354,6 +440,27 @@ pub(super) async fn upload_blob(
         Ok(name) => name,
         Err(message) => return plain(StatusCode::BAD_REQUEST, message),
     };
+    // FR-BLOB-018: a client that was offline names the id it already gave
+    // the image block. A replay is answered before any byte is read.
+    let requested = match query.id.as_deref().map(DocumentId::parse) {
+        None => None,
+        Some(Ok(id)) if id.as_uuid().get_version_num() == 7 => Some(id),
+        Some(_) => {
+            return plain(
+                StatusCode::BAD_REQUEST,
+                "The blob id must be a version 7 UUID",
+            );
+        }
+    };
+    if let Some(id) = requested {
+        match requested_blob(&state, &principal, id).await {
+            Ok(RequestedBlob::New) => {}
+            Ok(RequestedBlob::Replayed(existing)) => {
+                return upload_response(StatusCode::OK, &existing);
+            }
+            Err(error) => return service_error(error),
+        }
+    }
     if declared_length(&headers).is_some_and(|length| length > MAX_BLOB_BYTES) {
         return too_large();
     }
@@ -406,28 +513,18 @@ pub(super) async fn upload_blob(
     if let (Some(name), Some(properties)) = (&name, properties.as_object_mut()) {
         properties.insert("name".to_string(), json!(name));
     }
-    let created = match create_blob_document(&state, &principal, properties).await {
-        Ok(created) => created,
-        Err(error) => return service_error(error),
-    };
-
-    let mut response = (
-        StatusCode::CREATED,
-        Json(json!({
-            "id": created.id,
-            "name": name,
-            "media_type": media_type,
-            "size": size,
-            "sha256": key.as_str(),
-        })),
-    )
-        .into_response();
-    insert_header(
-        &mut response,
-        LOCATION,
-        &format!("/api/blobs/{}", created.id),
-    );
-    response
+    let id = requested.unwrap_or_default();
+    match create_blob_document(&state, &principal, id, properties).await {
+        Ok(created) => upload_response(StatusCode::CREATED, &created),
+        // The same upload replayed concurrently: the other request stored
+        // it first (FR-BLOB-018).
+        Err(BlobCreateError::IdTaken) => match requested_blob(&state, &principal, id).await {
+            Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
+            Ok(RequestedBlob::New) => internal_error(),
+            Err(error) => service_error(error),
+        },
+        Err(BlobCreateError::Service(error)) => service_error(error),
+    }
 }
 
 /// The blob document `id` names, when the principal can read it; `None`
