@@ -5,17 +5,19 @@ Status: proposed (2026-12-02)
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
 Scope: the HTTP endpoints that store and return binary files ("blobs") of up
-to 50 MiB, the document that holds each blob's metadata, where the bytes are
-kept, and how bytes nobody refers to are removed.
+to 50 MiB, the document that holds each blob's metadata, who may read a blob
+(the documents that reference it), how identical bytes are stored once, and
+how blobs and bytes nobody refers to are removed.
 
-Implemented by: `src/controller/blobs.rs` (endpoints, headers, orphan sweep),
-`src/controller/router.rs` (routes), `src/controller/access.rs` and
-`src/controller/documents.rs` (read-only blob documents, reserved content
-type), `src/ports/blob_store.rs` (storage port),
+Implemented by: `src/controller/blobs.rs` (endpoints, headers, retention),
+`src/controller/router.rs` (routes), `src/controller/access.rs` (loading a
+blob's referrers for access checks), `src/controller/documents.rs` (reserved
+content type), `crates/planrs-auth/src/lib.rs` (the `referrer` relation and
+read-only blob documents), `src/ports/blob_store.rs` (storage port),
 `src/adapters/filesystem_blobs.rs` (filesystem storage),
 `src/ports/repository.rs`, `src/adapters/postgres.rs`, and
-`src/adapters/memory.rs` (blob paths in use), and `src/main.rs`
-(configuration, maintenance).
+`src/adapters/memory.rs` (referrers, blob paths, unreferenced blobs), and
+`src/main.rs` (configuration, maintenance).
 
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-API`),
@@ -26,26 +28,33 @@ Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 
 Images in pages need bytes that are too large for the CRDT document and the
 offline cache. Blobs are stored outside both; the document model still
-decides who can read them. Why the bytes and the metadata are kept this way
-is recorded in DR-0042.
+decides who can read them. A blob belongs to the documents that show it: the
+readers of any of them may read it. Why the bytes, the metadata, and the
+access rule are built this way is recorded in DR-0042.
 
 ## Actors
 
-- **Member** — a signed-in user who uploads blobs and reads the blobs of
-  documents they can read.
+- **Member** — a signed-in user who uploads blobs, references them from
+  documents they can write, and reads the blobs of documents they can read.
 - **Public principal** — a visitor without a session; reads blobs only through
-  public grants.
+  public grants on a referring document.
 - **System** — the background maintenance job.
 
 ## Definitions
 
-- **Blob** — the bytes of one upload.
-- **Blob document** — the document that holds one blob's metadata. Its
-  content type is `blob`.
+- **Blob** — the bytes of one upload. Bytes never change once stored.
+- **Blob document** — the document that holds one upload's metadata. Its
+  content type is `blob`. Every upload makes a new blob document, even when
+  its bytes are already stored.
 - **Blob store** — where the bytes are kept; today a directory on the
   server's filesystem.
-- **Path** — the key the blob store keeps the bytes under: a UUID that is
-  not the blob document's id.
+- **Digest** — the SHA-256 of a blob's bytes as 64 lowercase hexadecimal
+  characters. The blob store keeps bytes under their digest, so identical
+  bytes are stored once.
+- **Path** — the key a blob document names its bytes by in the blob store:
+  its digest.
+- **Referrer** — a document that references a blob document, such as the page
+  an image is shown in. A blob document lists its referrers.
 - **Size limit** — 50 MiB, 52,428,800 bytes.
 
 ## Functional requirements
@@ -53,10 +62,10 @@ is recorded in DR-0042.
 ### Upload
 
 - **FR-BLOB-001** When a member sends `POST /api/blobs` with a body no larger
-  than the size limit, the server shall store the body as a new blob, create
-  its blob document, and answer `201 Created` with a `Location` of
+  than the size limit, the server shall store the body, create a new blob
+  document for it, and answer `201 Created` with a `Location` of
   `/api/blobs/{id}` and the JSON object
-  `{ "id", "name", "media_type", "size" }`, where `id` is the blob
+  `{ "id", "name", "media_type", "size", "sha256" }`, where `id` is the blob
   document's id.
 - **FR-BLOB-002** The server shall accept a body of any content. It shall
   record the media type from the `Content-Type` request header, lowercased and
@@ -65,13 +74,13 @@ is recorded in DR-0042.
 - **FR-BLOB-003** When the declared `Content-Length` exceeds the size limit,
   or the body turns out to exceed it while it is read, the server shall answer
   `413` and keep no bytes and no document from that request.
-- **FR-BLOB-004** An upload shall place its blob document with a `parent`
-  document id or a `folder` key query parameter, under the placement rules of
-  any new document (`FR-DOC-004`, `FR-DOC-012`): a member who may not create
-  there gets `403`, a parent they cannot read or that does not exist gets
-  `404`, a malformed parent or folder gets `400`, and an upload with neither
-  parameter succeeds only for an administrator. The server shall decide this
-  before it reads the body.
+- **FR-BLOB-004** An upload shall name, with the `document` query parameter,
+  the document the blob is uploaded for, and the member shall be able to write
+  that document: a missing or malformed `document` gets `400`, a document the
+  member can only read gets `403`, and one that does not exist or that they
+  cannot read gets `404`. The server shall decide this before it reads the
+  body and check it again before it creates the blob document. That document
+  becomes the blob's first referrer.
 - **FR-BLOB-005** The server shall answer `401` to an upload without a
   session, and keep nothing.
 - **FR-BLOB-006** The server shall record the optional `name` query parameter,
@@ -83,12 +92,18 @@ is recorded in DR-0042.
 ### Storage
 
 - **FR-BLOB-007** The server shall keep a blob's bytes in the blob store under
-  a new UUIDv7 path, and its metadata in PostgreSQL as a blob document whose
-  properties are `content_type: "blob"`, its placement (`parent` or `folder`),
-  `name`, `media_type`, `size` (bytes), and `path`.
+  their digest, and its metadata in PostgreSQL as a blob document whose
+  properties are `content_type: "blob"`, `name`, `media_type`, `size`
+  (bytes), `sha256` (the digest), `path` (the digest), and `referrers` (the
+  referrer document ids). A blob document has no `parent` or `folder`; its
+  uploader is its owner.
 - **FR-BLOB-008** When storing the bytes or creating the blob document fails,
-  the server shall answer with an error and leave neither bytes nor a document
-  from that request; no path shall ever name partially written bytes.
+  the server shall answer with an error and leave no document from that
+  request; no path shall ever name partially written bytes.
+- **FR-BLOB-009** When an upload's bytes are already in the blob store, the
+  server shall keep the stored bytes unchanged, store nothing new, and still
+  create a new blob document for the upload with that upload's own name and
+  media type.
 
 ### Download
 
@@ -107,32 +122,54 @@ is recorded in DR-0042.
   `image/webp`, and `image/avif`, and `Content-Disposition: attachment` with
   the blob's name (when it has one) for every other media type.
 - **FR-BLOB-013** A blob download shall carry
-  `Cache-Control: private, no-cache` and an `ETag` derived from the blob
-  document id. When the request's `If-None-Match` names that tag and the
-  principal can read the blob, the server shall answer `304` without the
-  bytes.
+  `Cache-Control: private, no-cache` and an `ETag` of the blob's digest. When
+  the request's `If-None-Match` names that tag and the principal can read the
+  blob, the server shall answer `304` without the bytes.
 - **FR-BLOB-014** When a readable blob document's bytes are missing from the
   blob store, the server shall answer `404` and log the inconsistency as an
   error.
+
+### References
+
+- **FR-BLOB-015** When a member who can read a blob document and write another
+  document sends `PUT /api/blobs/{id}/references/{document}`, the server shall
+  add that document to the blob's referrers and answer `204`; when it is
+  already a referrer, the server shall change nothing and answer `204`. The
+  server shall answer `401` without a session, `404` when the blob is
+  malformed, missing, unreadable, or not a blob document, `400` when the
+  document id is malformed, `404` when the document is missing or unreadable,
+  and `403` when the member can only read the document.
 
 ### Blob documents
 
 - **FR-BLOB-020** A blob document shall be read-only for every principal,
   including its owner and administrators: the server shall refuse content
-  updates, property changes, and moves of it as it refuses them for a
-  document the principal can only read. It shall still be trashed, restored,
-  and purged together with the document it is placed under.
+  updates, property changes, moves, and deletion of it as it refuses them for
+  a document the principal can only read. Only the references endpoint
+  (`FR-BLOB-015`) and the maintenance job (`FR-BLOB-031`) change it.
 - **FR-BLOB-021** The server shall refuse, with `400`, to create a document of
   content type `blob` by any means other than an upload (GraphQL creation,
   cloning, document batches), and to change a document's content type to or
   from `blob`.
+- **FR-BLOB-022** A principal who can read any of a blob document's referrers
+  shall be able to read the blob document, through the access model's
+  `referrer` relation, in addition to its owner and any direct grant on it.
+  Being able to write a referrer shall not make the blob writable.
+- **FR-BLOB-023** Only a blob document's referrers shall grant access through
+  the `referrer` relation; a `referrers` property on any other document shall
+  have no effect on access.
 
 ### Retention
 
 - **FR-BLOB-030** The background maintenance job shall delete stored bytes
-  whose path no blob document names, once they are more than one hour old,
-  including partially written bytes of uploads that never finished. Bytes a
-  blob document names, trashed or not, shall be kept.
+  whose digest no blob document names, once they are more than one hour old,
+  including partially written bytes of uploads that never finished. Bytes any
+  blob document names shall be kept, and stored bytes that a new upload
+  matches shall count as new again.
+- **FR-BLOB-031** The background maintenance job shall permanently delete blob
+  documents that are more than one hour old and none of whose referrers
+  exists any more. A referrer in the trash still exists and keeps the blob
+  document.
 
 ### Configuration
 
@@ -147,27 +184,34 @@ is recorded in DR-0042.
   download out of it, holding at most a bounded buffer of a blob in memory.
 - **NFR-BLOB-002** Request traces shall name the route template, never a blob
   id or name (`NFR-OBS-002`); audit events shall record an upload as a
-  document creation with content type `blob`.
+  document creation with content type `blob`, and a new reference as
+  `blob.referenced`.
 
 ## Out of scope
 
 - Offline uploads and offline display; the browser cache rules for
   `/api/` are unchanged.
-- Renaming, moving, or replacing a blob; a new upload makes a new blob.
+- Removing a referrer when a document stops showing a blob; referrers are
+  only added, and leave with the referrer document itself.
+- Renaming or replacing a blob; a new upload makes a new blob document.
 - Range requests, resumable uploads, upload progress, and quotas.
-- Storage other than the local filesystem.
+- Storage other than one server's local filesystem.
 
 ## Acceptance criteria
 
-- `FR-BLOB-001`–`FR-BLOB-008`, `FR-BLOB-010`–`FR-BLOB-014`,
-  `FR-BLOB-020`, `FR-BLOB-021`, `FR-BLOB-030` —
-  `src/controller/blobs_tests.rs` drives the routes through the full HTTP
-  stack against the in-memory repositories and a temporary filesystem store.
-- `FR-BLOB-008`, `FR-BLOB-030`, `NFR-BLOB-001` —
-  `src/adapters/filesystem_blobs.rs` unit tests write, limit, read, list, and
-  delete files in a temporary directory.
-- `FR-BLOB-007`, `FR-BLOB-030` (storage) — `tests/postgres_repository.rs`
-  lists blob paths in PostgreSQL when `PLANRS_TEST_DATABASE_URL` is set.
+- `FR-BLOB-001`–`FR-BLOB-015`, `FR-BLOB-020`–`FR-BLOB-022`,
+  `FR-BLOB-030`, `FR-BLOB-031` — `src/controller/blobs_tests.rs` drives
+  the routes through the full HTTP stack against the in-memory repositories
+  and a temporary filesystem store.
+- `FR-BLOB-022`, `FR-BLOB-023`, `FR-BLOB-020` (access level) —
+  `crates/planrs-auth/tests/rebac.rs`.
+- `FR-BLOB-008`, `FR-BLOB-009`, `FR-BLOB-030`, `NFR-BLOB-001` —
+  `src/adapters/filesystem_blobs.rs` unit tests write, deduplicate, limit,
+  read, and sweep files in a temporary directory.
+- `FR-BLOB-007`, `FR-BLOB-015`, `FR-BLOB-030`, `FR-BLOB-031` (storage) —
+  `tests/postgres_repository.rs` when `PLANRS_TEST_DATABASE_URL` is set.
 - `FR-BLOB-040` — `src/main.rs` unit test for the directory setting.
-- Running-app check: an image uploaded from a page is stored under
-  `PLANRS_BLOB_DIR`, shown in the page, and answered `304` on reload.
+- Running-app check: an image uploaded from a page is stored once under
+  `PLANRS_BLOB_DIR` by its digest, shown in the page, and answered `304` on
+  reload; another member who can read only a second page sees the image after
+  it is pasted there.

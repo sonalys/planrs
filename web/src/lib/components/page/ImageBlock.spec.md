@@ -31,7 +31,8 @@ and headings live in the `page-body` fragment; every other block is an opaque
 widget whose value is one JSON entry in `page_blocks`. An image block is such
 a widget. Its value names a blob document by id (`FR-BLOB`); the bytes are
 fetched from `/api/blobs/{id}` only when the block is shown, so a page stays
-small to sync and cache.
+small to sync and cache. The page that shows an image is one of the blob's
+referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 
 ## Actors
 
@@ -66,9 +67,10 @@ small to sync and cache.
 - **FR-IMAGE-004** Paste and drop shall ignore files that are not image files,
   and dropping any file onto the page shall never make the browser leave the
   app to open the file.
-- **FR-IMAGE-005** The page shall upload an image as a blob placed under the
-  page itself (`parent` is the page), so the page's readers can see it
-  (`FR-BLOB-004`).
+- **FR-IMAGE-005** The page shall upload an image for the page itself (the
+  upload's `document` is the page), so the page becomes the blob's first
+  referrer and its readers can see the image (`FR-BLOB-004`,
+  `FR-BLOB-022`).
 - **FR-IMAGE-006** The page shall not upload an image larger than the size
   limit; it shall show an error that names the limit and insert no block for
   that image.
@@ -108,15 +110,22 @@ small to sync and cache.
   it shall paste image blocks that show the same images without uploading
   them again. A pasted image block whose blob id is not a UUID shall be
   dropped, as clipboard content is untrusted (`FR-SECTION-063`).
+- **FR-IMAGE-022** After pasting image blocks into a page, the page shall add
+  itself as a referrer of each pasted image's blob (`FR-BLOB-015`), so the
+  page's readers can see them. When adding a reference fails, the paste shall
+  stay and the page shall show one warning that some images may not be
+  visible to the page's other readers.
+- **FR-IMAGE-023** After a page is duplicated, the new page shall be added as a
+  referrer of the blob of every image block it holds, with the same warning
+  when that fails.
 
 ## Out of scope
 
 - Offline uploads and offline display of images.
 - Resizing, cropping, captions, editing the text alternative, and alignment.
 - Views of an image block (`FR-SECTION-077`).
-- Re-homing an image when its block is pasted into another page or the page
-  is duplicated: the block keeps naming the original blob document, which
-  keeps the original page's readers (DR-0042).
+- Removing a page as a referrer when its image block is removed: referrers
+  are only added (DR-0042).
 - Non-image files as blocks.
 
 ## Acceptance criteria
@@ -129,10 +138,14 @@ small to sync and cache.
   message.
 - `FR-IMAGE-021` — `web/src/lib/editor/pageClipboard.test.ts` keeps valid
   image blocks and drops invalid ones.
+- `FR-IMAGE-022`, `FR-IMAGE-023` — `web/src/lib/app/imageUpload.test.ts`
+  (or the paste and duplication tests) add references for pasted and
+  duplicated image blocks and warn once on failure.
 - `FR-IMAGE-001`–`FR-IMAGE-004`, `FR-IMAGE-009`, `FR-IMAGE-014`,
   `FR-IMAGE-020` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   inserts image blocks by slash command, paste, and drop with a stubbed
   upload, ignores other files, and removes and restores a block with undo.
 - Running-app check: pasting a screenshot and dropping an image file into a
   page show image blocks; reloading shows them again; a second member who can
-  read the page sees them.
+  read the page sees them; an image block pasted into a page the second
+  member can read, but the first page they cannot, shows its image to them.

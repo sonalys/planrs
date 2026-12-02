@@ -283,6 +283,10 @@ members or public links.
 - **FR-ACCESS-009** The workspace index shall not inherit access from a folder
   or a parent document, and a document whose parent is the workspace index
   shall not inherit access from it.
+- **FR-ACCESS-010** A `blob` document shall be readable by whoever can read
+  one of the documents that reference it, and writable by nobody
+  ([`blobs.spec.md`](../../src/controller/blobs.spec.md) `FR-BLOB-020`,
+  `FR-BLOB-022`, DR-0042).
 
 ## Real-time collaboration
 
