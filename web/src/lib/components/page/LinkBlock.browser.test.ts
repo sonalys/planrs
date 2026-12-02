@@ -343,7 +343,7 @@ describe('switching between a link and a block', () => {
     const container = setup([text('<p>Before</p>'), block, text('<p>After</p>')])
     const button = await waitFor(() => {
       const found = container.querySelector<HTMLButtonElement>(
-        '.link-card .link-card-actions button',
+        '.link-card .link-card-actions button[aria-label^="Show as link"]',
       )
       if (!found) throw new Error('actions missing')
       return found
@@ -351,9 +351,10 @@ describe('switching between a link and a block', () => {
     expect(button.getAttribute('aria-label')).toBe(
       'Show as link: Example article',
     )
-    // A block with a preview is not asked for one again, and one without an
-    // image has no layout to choose.
-    expect(container.querySelector('.link-card-actions button + button')).toBeNull()
+    // A block with a preview is not asked for one again.
+    expect(
+      container.querySelector('.link-card-actions button[aria-label^="Load preview"]'),
+    ).toBeNull()
     await userEvent.click(button)
 
     await waitFor(() => expect(types()).toEqual(['text', 'text', 'text']))
@@ -424,5 +425,36 @@ describe('choosing the card layout', () => {
       ).toBe('side'),
     )
     expect(requests).toHaveLength(0)
+  })
+
+  // FR-LINK-040: Enter on the layout in use, or at the caret after the
+  // block, leaves the layout as it is.
+  it('leaves the layout alone when Enter is pressed', async () => {
+    const block: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'link',
+      link: { href: HREF, preview: { title: 'Example article' }, layout: 'stacked' },
+    }
+    const container = setup([text('<p>Before</p>'), block])
+    const pressed = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>(
+        '.link-card-actions button[aria-label="Image on top"]',
+      )
+      if (!found) throw new Error('layout control missing')
+      return found
+    })
+    pressed.focus()
+    await userEvent.keyboard('{Enter}')
+    const end = container.querySelector<HTMLElement>(
+      `[data-block-end="${block.id}"]`,
+    )
+    if (!end) throw new Error('caret after the block missing')
+    end.focus()
+    await userEvent.keyboard('{Enter}')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(linkOf(1)).toEqual(block.link)
+    expect(
+      container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+    ).toBe('stacked')
   })
 })

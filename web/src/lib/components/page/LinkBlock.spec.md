@@ -143,11 +143,12 @@ the linked site (DR-0047).
 
 ### Card layout
 
-- **FR-LINK-040** A writer shall be able to switch a link block whose preview
-  has an image between the side and stacked layouts with a layout control on
-  the card that reports which layout is in use. The choice shall be stored in
-  the block, so every reader sees the same layout, and shall be one undoable
-  step.
+- **FR-LINK-040** A writer shall be able to switch any link block between the
+  side and stacked layouts with a layout control on the card that reports
+  which layout is in use. The choice shall be stored in the block, so every
+  reader sees the same layout, and shall be one undoable step. A card without
+  an image keeps the choice and shows it once it has one (`FR-LINK-018`,
+  `FR-LINK-041`).
 - **FR-LINK-041** A link block shall keep its layout when its preview is
   stored (`FR-LINK-003`, `FR-LINK-022`) and when it is copied and pasted
   (`FR-LINK-031`). A stored or pasted layout that is neither side nor stacked
@@ -194,8 +195,9 @@ the linked site (DR-0047).
 - `FR-LINK-016`, `FR-LINK-017`, `FR-LINK-024`, `FR-LINK-040`, `FR-LINK-041` —
   `web/src/lib/components/page/LinkBlock.test.ts` puts the actions inside the
   card, shows the stored layout (any other value as side), reports the layout
-  in use and reports only a new choice, and offers the layout control only
-  to a writer of a card with an image.
+  in use and reports only a new choice, and offers the layout control to a
+  writer of every card, with or without an image or a preview, and never to
+  a reader.
 - `FR-LINK-016`–`FR-LINK-018`, `FR-LINK-024` —
   `web/src/lib/components/page/LinkPreviewCard.browser.test.ts` answers the
   thumbnail through the browser's network layer and measures the card: in

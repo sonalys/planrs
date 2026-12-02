@@ -45,11 +45,9 @@
   // which link they change.
   const name = $derived(value ? (value.preview?.title ?? linkHost(value.href)) : '')
 
-  // FR-LINK-018, FR-LINK-040: only a card with an image has a layout to
-  // choose.
-  const canChooseLayout = $derived(
-    Boolean(onLayoutChange && value?.preview?.image),
-  )
+  // FR-LINK-040: every card has a layout to choose; one without an image
+  // keeps it until it has one (FR-LINK-018).
+  const canChooseLayout = $derived(Boolean(onLayoutChange && value))
   const canLoadPreview = $derived(
     Boolean(onLoadPreview && value && !value.preview && !loading && online),
   )

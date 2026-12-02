@@ -10,8 +10,8 @@ import LinkBlock from './LinkBlock.svelte'
  * thumbnail blob is loaded (FR-LINK-013); readers see the card only
  * (FR-LINK-014); a writer can show it as a link (FR-LINK-020) and ask again
  * for a missing preview while online (FR-LINK-022) from actions inside the
- * card (FR-LINK-024), and choose the layout of a card with an image
- * (FR-LINK-016, FR-LINK-017, FR-LINK-040, FR-LINK-041).
+ * card (FR-LINK-024), and choose the card's layout (FR-LINK-016,
+ * FR-LINK-017, FR-LINK-040, FR-LINK-041).
  */
 
 const blob = documentId('0190a000-0000-7000-8000-0000000000c1')
@@ -167,24 +167,38 @@ describe('LinkBlock', () => {
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('stacked')
   })
 
-  // FR-LINK-014, FR-LINK-018, FR-LINK-040: a reader, and a card without an
-  // image, have no layout to choose.
-  it('offers the layout only to a writer of a card with an image', () => {
-    const reader = render(LinkBlock, {
+  // FR-LINK-014, FR-LINK-040: a reader has no layout to choose.
+  it('offers no layout to a reader', () => {
+    render(LinkBlock, {
       link: { href: 'https://example.com/a', preview },
       canWrite: false,
       onLayoutChange: vi.fn(),
     })
     expect(screen.queryByRole('group')).toBeNull()
-    reader.unmount()
+  })
+
+  // FR-LINK-018, FR-LINK-040: a card without an image, or without a preview,
+  // has a layout to choose too, kept for when it has an image.
+  it('offers the layout on a card without an image', async () => {
+    const onLayoutChange = vi.fn()
     const withoutImage = { title: preview.title, site: preview.site }
-    render(LinkBlock, {
-      link: { href: 'https://example.com/a', preview: withoutImage },
+    const textOnly = render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview: withoutImage, layout: 'stacked' },
       canWrite: true,
-      onLayoutChange: vi.fn(),
+      onLayoutChange,
     })
-    expect(screen.queryByRole('group')).toBeNull()
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Image on top' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    await fireEvent.click(screen.getByRole('button', { name: 'Image beside text' }))
+    expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('side')
+    textOnly.unmount()
+    render(LinkBlock, {
+      link: { href: 'https://example.com/a' },
+      canWrite: true,
+      onLayoutChange,
+    })
+    expect(screen.getByRole('group', { name: 'Layout: example.com' })).toBeTruthy()
   })
 
   // FR-LINK-022, FR-LINK-005
