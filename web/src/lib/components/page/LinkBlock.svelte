@@ -7,6 +7,11 @@
     type LinkShownAs,
   } from '@/lib/models/link'
   import type { LinkBlockConfig } from '@/lib/models/types'
+  import {
+    PAGE_CLIPBOARD_MIME,
+    serializePageClipboard,
+  } from '@/lib/editor/pageClipboard'
+  import CopyLinkButton from './CopyLinkButton.svelte'
   import LinkLayoutChoice from './LinkLayoutChoice.svelte'
   import LinkPreviewCard from './LinkPreviewCard.svelte'
 
@@ -55,9 +60,28 @@
   const canLoadPreview = $derived(
     Boolean(onLoadPreview && value && !value.preview && !loading && online),
   )
-  // FR-LINK-014: a reader gets no actions.
-  const hasActions = $derived(
-    canWrite && Boolean(value) && (choices.length > 0 || canLoadPreview),
+  // FR-LINK-049: copying is for everyone who sees the card; changing it
+  // only for a writer (FR-LINK-014).
+  const canChange = $derived(
+    canWrite && (choices.length > 0 || canLoadPreview),
+  )
+  // FR-LINK-049, FR-LINK-031: the block as the app copies it, so a paste in
+  // the app makes the same card without asking for its preview again.
+  const copiedBlock = $derived(
+    value
+      ? {
+          [PAGE_CLIPBOARD_MIME]: serializePageClipboard([
+            {
+              type: 'link',
+              link: {
+                href: value.href,
+                ...(value.preview ? { preview: value.preview } : {}),
+                ...(layout === 'stacked' ? { layout } : {}),
+              },
+            },
+          ]),
+        }
+      : {},
   )
 
   function choose(choice: LinkShownAs): void {
@@ -69,7 +93,13 @@
 
 <!-- FR-LINK-024, FR-LINK-026: the actions are inside the card. -->
 {#snippet actions()}
-  {#if choices.length > 0}
+  {#if value}
+    <CopyLinkButton href={value.href} formats={copiedBlock} />
+  {/if}
+  {#if canChange}
+    <span class="link-actions-divider" aria-hidden="true"></span>
+  {/if}
+  {#if canWrite && choices.length > 0}
     <LinkLayoutChoice
       current={layout}
       {choices}
@@ -77,7 +107,7 @@
       onchoose={choose}
     />
   {/if}
-  {#if canLoadPreview}
+  {#if canWrite && canLoadPreview}
     <button
       type="button"
       aria-label={`Load preview: ${name}`}
@@ -92,7 +122,7 @@
       link={value}
       {loading}
       {layout}
-      actions={hasActions ? actions : undefined}
+      {actions}
     />
   {:else}
     <p class="link-section-unavailable">Link unavailable</p>

@@ -1,5 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
+import {
+  type ClipboardContent,
+  setClipboardAccess,
+} from '@/lib/editor/clipboardCommands'
+import {
+  PAGE_CLIPBOARD_MIME,
+  parsePageClipboard,
+} from '@/lib/editor/pageClipboard'
 import { documentId } from '@/lib/models/ids'
 import LinkBlock from './LinkBlock.svelte'
 
@@ -77,14 +85,57 @@ describe('LinkBlock', () => {
   })
 
   // FR-LINK-014
-  it('offers no actions to a reader', () => {
+  it('offers a reader nothing but Copy link', () => {
     render(LinkBlock, {
       link: { href: 'https://example.com/a' },
       canWrite: false,
       onShowAsLink: vi.fn(),
       onLoadPreview: vi.fn(),
+      onLayoutChange: vi.fn(),
     })
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(
+      screen.getAllByRole('button').map((button) => button.ariaLabel),
+    ).toEqual(['Copy link'])
+  })
+
+  // FR-LINK-049, FR-LINK-031: Copy link comes first, set apart, and copies
+  // the block with its preview and layout as well as its address.
+  it('copies the block with its preview and layout from Copy link', async () => {
+    const copied: ClipboardContent[] = []
+    setClipboardAccess({
+      canWrite: () => true,
+      write: async (content) => {
+        copied.push(content)
+      },
+    })
+    try {
+      const link = { href: 'https://example.com/a', preview, layout: 'stacked' as const }
+      const { container } = render(LinkBlock, {
+        link,
+        canWrite: true,
+        onShowAsLink: vi.fn(),
+        onLayoutChange: vi.fn(),
+      })
+      const parts = [...(container.querySelector('.link-card-actions')?.children ?? [])]
+      expect(parts.map((part) => part.ariaLabel ?? part.className)).toEqual([
+        'Copy link',
+        'link-copy-status',
+        'link-actions-divider',
+        'Show Example article as',
+      ])
+      await fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+      await vi.waitFor(() => expect(copied).toHaveLength(1))
+      const content = copied[0]
+      if (!content) throw new Error('nothing copied')
+      expect(content.getData('text/plain')).toBe('https://example.com/a')
+      expect(content.getData('text/html')).toContain('href="https://example.com/a"')
+      expect(parsePageClipboard(content.getData(PAGE_CLIPBOARD_MIME))).toEqual([
+        { type: 'link', link },
+      ])
+      await vi.waitFor(() => expect(screen.getByRole('status').textContent).toBe('Copied'))
+    } finally {
+      setClipboardAccess(null)
+    }
   })
 
   // FR-LINK-020, FR-LINK-022

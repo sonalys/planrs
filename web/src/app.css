@@ -3263,7 +3263,8 @@ button.property-link-toggle[aria-pressed="true"] {
   transition: opacity 120ms ease;
 }
 
-.link-card:is(:hover, :focus-within) > .link-card-actions {
+.link-card:is(:hover, :focus-within) > .link-card-actions,
+.link-card-actions:has(.link-copy-status:not(:empty)) {
   opacity: 1;
 }
 
@@ -3353,7 +3354,9 @@ button.property-link-toggle[aria-pressed="true"] {
   translate: -100% 0;
 }
 
-.rich-text-link-popup-copy {
+/* FR-LINK-047, FR-LINK-049: Copy link, on the link popup and on a link
+   block's card, with the outcome of its last copy. */
+.link-copy-button {
   display: inline-grid;
   place-items: center;
   min-inline-size: 26px;
@@ -3367,28 +3370,36 @@ button.property-link-toggle[aria-pressed="true"] {
 }
 
 @media (hover: hover) {
-  .rich-text-link-popup-copy:hover {
+  .link-copy-button:hover {
     background: var(--hover);
     color: var(--text);
   }
 }
 
-.rich-text-link-popup-copy:focus-visible {
+.link-copy-button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.rich-text-link-popup-copy[data-copied] {
+.link-copy-button[data-copied] {
   color: var(--accent);
 }
 
-.rich-text-link-popup-copy[data-failed] {
+.link-copy-button[data-failed] {
   color: var(--warn);
 }
 
-/* The outcome of a copy, read out and shown under the popup; empty and
-   invisible otherwise, kept in the page so it is announced. */
-.rich-text-link-popup-status {
+@media (pointer: coarse) {
+  .link-copy-button {
+    min-inline-size: 32px;
+    min-block-size: 32px;
+  }
+}
+
+/* The outcome, read out and shown beside the actions; empty and invisible
+   otherwise, kept in the page so it is announced. Under the link popup;
+   above a card's actions, which sit at the card's bottom. */
+.link-copy-status {
   position: absolute;
   inset-block-start: calc(100% + 4px);
   inset-inline-end: 0;
@@ -3397,16 +3408,22 @@ button.property-link-toggle[aria-pressed="true"] {
   background: var(--text);
   color: var(--page);
   font-size: 0.75rem;
+  line-height: 1.4;
   white-space: nowrap;
   opacity: 0;
   pointer-events: none;
 }
 
-.rich-text-link-popup-status:not(:empty) {
+.link-card-actions .link-copy-status {
+  inset-block: auto calc(100% + 4px);
+}
+
+.link-copy-status:not(:empty) {
   opacity: 1;
 }
 
-.rich-text-link-popup-divider {
+/* Sets Copy link apart from the ways to change the link. */
+.link-actions-divider {
   align-self: stretch;
   inline-size: 1px;
   margin-inline: 2px;

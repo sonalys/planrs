@@ -408,8 +408,8 @@ describe('switching between a link and a block', () => {
     )
     expect(parts).toEqual([
       'Copy link',
-      'rich-text-link-popup-status',
-      'rich-text-link-popup-divider',
+      'link-copy-status',
+      'link-actions-divider',
       'Show link as',
     ])
     expect(

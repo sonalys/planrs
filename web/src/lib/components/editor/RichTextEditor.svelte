@@ -101,7 +101,6 @@
   import {
     type ClipboardData,
     ClipboardContent,
-    copyContent,
     type PasteRequest,
     registerClipboardOwner,
   } from '@/lib/editor/clipboardCommands'
@@ -177,7 +176,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   } from '@/lib/models/sectionCommands'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
-  import Icon from '@/lib/components/common/Icon.svelte'
+  import CopyLinkButton from '@/lib/components/page/CopyLinkButton.svelte'
   import LinkLayoutChoice from '@/lib/components/page/LinkLayoutChoice.svelte'
   import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
 
@@ -3047,7 +3046,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    * over, with where it goes on screen. `linkPopupAnchor` is the link's
    * element, read again when a choice is made.
    */
-  let linkPopup = $state<{ left: number; top: number } | null>(null)
+  let linkPopup = $state<{ left: number; top: number; href: string } | null>(
+    null,
+  )
   let linkPopupAnchor: HTMLAnchorElement | null = null
   let linkPopupTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -3083,7 +3084,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     keepLinkPopup()
     linkPopup = null
     linkPopupAnchor = null
-    linkPopupCopied = null
   }
 
   /** The pointer left the link or the popup; it may be on its way between. */
@@ -3102,7 +3102,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }
     const anchor = event.target.closest('a')
     if (!(anchor instanceof HTMLAnchorElement) || !editorElement?.contains(anchor)) return
-    if (!previewableLinkAt(anchor)) return
+    const link = previewableLinkAt(anchor)
+    if (!link) return
     keepLinkPopup()
     // Below the link's last line, its end edge at the link's end (the
     // popup's own CSS moves it back by its width).
@@ -3112,6 +3113,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     linkPopup = {
       left: Math.max(144, Math.min(end.right, window.innerWidth - 8)),
       top: end.bottom + 8,
+      href: link.href,
     }
   }
 
@@ -3121,32 +3123,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const next = event.relatedTarget
     if (next instanceof globalThis.Node && linkPopupAnchor.contains(next)) return
     leaveLinkPopup()
-  }
-
-  /** FR-LINK-047: what the popup's last copy did, shown for a moment. */
-  let linkPopupCopied = $state<'copied' | 'failed' | null>(null)
-  let linkPopupCopiedTimer: ReturnType<typeof setTimeout> | null = null
-
-  /** FR-LINK-047: copy the popup's link: its address as text and as a link. */
-  async function copyPopupLink(): Promise<void> {
-    const href = linkPopupAnchor ? linkHref(linkPopupAnchor.getAttribute('href')) : null
-    if (!href) return
-    const link = document.createElement('a')
-    link.href = href
-    link.textContent = href
-    const content = new ClipboardContent()
-    content.setData('text/plain', href)
-    content.setData('text/html', link.outerHTML)
-    const copied = await copyContent(content)
-    if (linkPopupCopiedTimer) clearTimeout(linkPopupCopiedTimer)
-    linkPopupCopied = null
-    requestAnimationFrame(() => {
-      linkPopupCopied = copied ? 'copied' : 'failed'
-    })
-    linkPopupCopiedTimer = setTimeout(() => {
-      linkPopupCopied = null
-      linkPopupCopiedTimer = null
-    }, 1600)
   }
 
   /** FR-LINK-046: a card choice of the popup makes a block of its link. */
@@ -6198,26 +6174,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onpointerenter={keepLinkPopup}
     onpointerleave={leaveLinkPopup}
   >
-    <button
-      type="button"
-      class="rich-text-link-popup-copy"
-      aria-label="Copy link"
-      title="Copy link"
-      data-copied={linkPopupCopied === 'copied' ? '' : undefined}
-      data-failed={linkPopupCopied === 'failed' ? '' : undefined}
-      onclick={copyPopupLink}
-    >
-      <Icon name={linkPopupCopied === 'copied' ? 'check' : 'copy'} size={16} />
-    </button>
-    <!-- The copy's outcome, seen and announced alike. -->
-    <span class="rich-text-link-popup-status" role="status"
-      >{linkPopupCopied === 'copied'
-        ? 'Copied'
-        : linkPopupCopied === 'failed'
-          ? 'Copy failed'
-          : ''}</span
-    >
-    <span class="rich-text-link-popup-divider" aria-hidden="true"></span>
+    <CopyLinkButton href={linkPopup.href} />
+    <span class="link-actions-divider" aria-hidden="true"></span>
     <LinkLayoutChoice
       current="link"
       label="Show link as"

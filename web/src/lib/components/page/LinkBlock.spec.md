@@ -136,8 +136,9 @@ the linked site (DR-0047).
   link block that has none with **Load preview**, while online.
 - **FR-LINK-023** Each of these changes, and a stored preview, shall be one
   undoable step.
-- **FR-LINK-024** On a device that can hover, a writer's actions on a link
-  block (the choices of `FR-LINK-042`, and **Load preview**) shall be inside
+- **FR-LINK-024** On a device that can hover, the actions on a link block
+  (**Copy link** of `FR-LINK-049`, and for a writer the choices of
+  `FR-LINK-042` and **Load preview**) shall be inside
   the card, in its bottom corner at the end of the line (the bottom right in
   left-to-right text).
 - **FR-LINK-025** On a device that can hover, the actions shall show only
@@ -187,6 +188,13 @@ the linked site (DR-0047).
 - **FR-LINK-048** The popup of `FR-LINK-046` shall not appear while a mouse
   button is held down or Shift is held, as the formatting toolbar does not
   while a selection is being made.
+- **FR-LINK-049** A link block's actions shall offer, to readers and
+  writers, first and set apart from the ways to change the block, a **Copy
+  link** button that copies the block as copying it with the page would
+  (`FR-LINK-031`): its address as plain text and as a link, and the block
+  with its preview and layout for a paste in the app, which then asks for no
+  preview; it shall work where the browser refuses the page the clipboard
+  (`FR-SECTION-088`), and show whether the copy was made.
 
 ### Editing as a block
 
@@ -233,6 +241,11 @@ the linked site (DR-0047).
   choices with the layout in use reported and only another choice acted on
   (link as Show as link), and offers them to a writer of every card, with or
   without an image or a preview, and never to a reader.
+- `FR-LINK-049`, `FR-LINK-031`, `FR-LINK-014` —
+  `web/src/lib/components/page/LinkBlock.test.ts` gives a reader nothing but
+  **Copy link**, puts it first and set apart from the choices, and asserts
+  it copies the address as text and as a link and the block with its
+  preview and layout in the app's format, then shows "Copied".
 - `FR-LINK-016`–`FR-LINK-019`, `FR-LINK-026`, `FR-LINK-027` —
   `web/src/lib/components/page/LinkPreviewCard.browser.test.ts` answers the
   thumbnail through the browser's network layer and measures the card: in

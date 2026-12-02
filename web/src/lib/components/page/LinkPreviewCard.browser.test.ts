@@ -1,6 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
+import { setClipboardAccess } from '@/lib/editor/clipboardCommands'
 import { documentId } from '@/lib/models/ids'
 import type { LinkBlockConfig } from '@/lib/models/types'
 import LinkBlock from './LinkBlock.svelte'
@@ -250,6 +251,8 @@ describe('link card layouts', () => {
       opened()
     }
     document.addEventListener('click', follow)
+    // Copy link writes a clipboard of the test's own.
+    setClipboardAccess({ canWrite: () => true, write: async () => {} })
     try {
       expectTouchDevice()
       const { article } = await card({ href: 'https://example.com/a', preview }, 400)
@@ -261,6 +264,7 @@ describe('link card layouts', () => {
       expect(opened).not.toHaveBeenCalled()
     } finally {
       document.removeEventListener('click', follow)
+      setClipboardAccess(null)
     }
   })
 })
