@@ -21,13 +21,13 @@ storage, access, and retention),
 [`LinkBlock.spec.md`](../../web/src/lib/components/page/LinkBlock.spec.md)
 (`FR-LINK`, link blocks in pages),
 [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
-(`FR-PROP`, link values in properties and table cells), and DR-0045.
+(`FR-PROP`, link values in properties and table cells), and DR-0047.
 
 ## Context
 
 A browser cannot read other sites' pages, so the web app asks the server to
 fetch a link's page once, when a member adds the link; the preview is then
-kept in the document and readers never fetch anything (DR-0045). Fetching a
+kept in the document and readers never fetch anything (DR-0047). Fetching a
 URL a member chose, from inside the server's network, must never reach
 anything but the public web.
 

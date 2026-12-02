@@ -126,7 +126,7 @@ openidconnect = { version = "4.1.0", default-features = false, features = [
     "accept-rfc3339-timestamps",
     "accept-string-booleans",
 ] }
-# Link previews (DR-0045): the scraper's rules, and an HTTP client of its own
+# Link previews (DR-0047): the scraper's rules, and an HTTP client of its own
 # whose resolver refuses addresses that are not public. Same reqwest and TLS
 # stack as the single sign-on client: rustls with ring and webpki roots.
 planrs-link-preview.workspace = true

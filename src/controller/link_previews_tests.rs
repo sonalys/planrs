@@ -1,4 +1,4 @@
-//! The link preview endpoint (`FR-UNFURL`, DR-0045) through the full HTTP
+//! The link preview endpoint (`FR-UNFURL`, DR-0047) through the full HTTP
 //! stack, with a fake fetcher, the in-memory repositories, and a temporary
 //! blob store.
 

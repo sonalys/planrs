@@ -4,7 +4,7 @@
   import LinkPreviewCard from './LinkPreviewCard.svelte'
 
   interface Props {
-    /** The block's link and stored preview (DR-0045). */
+    /** The block's link and stored preview (DR-0047). */
     link: LinkBlockConfig | null | undefined
     /** The writer who asked is waiting for the preview (FR-LINK-005). */
     loading?: boolean
@@ -28,7 +28,7 @@
   }: Props = $props()
 
   // The block's value comes from the page, which any writer can change: only
-  // an `http` or `https` link with a valid preview is shown (DR-0045).
+  // an `http` or `https` link with a valid preview is shown (DR-0047).
   const value = $derived(parseLinkValue(link))
   // The same buttons stand beside every link block of a page; their names say
   // which link they change.

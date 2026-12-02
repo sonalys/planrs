@@ -1,7 +1,7 @@
 import { tryDocumentId, type DocumentId } from './ids'
 
 /**
- * A link with an optional preview (DR-0045). The same value is a `url`
+ * A link with an optional preview (DR-0047). The same value is a `url`
  * property's value (FR-PROP-064) and, without `display`, a link block's value
  * (FR-LINK). The member who adds the link stores its preview; readers only
  * show it.

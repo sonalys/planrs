@@ -14,7 +14,7 @@ import {
 import { routingState } from './routing.svelte'
 
 /**
- * Link blocks in a page (FR-LINK, DR-0045): asking for a block's preview and
+ * Link blocks in a page (FR-LINK, DR-0047): asking for a block's preview and
  * storing it, and turning a block back into a link in the text.
  */
 

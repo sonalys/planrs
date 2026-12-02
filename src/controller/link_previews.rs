@@ -1,5 +1,5 @@
 //! `POST /api/link-previews?document=…`: the preview of a link a member adds
-//! to a document (`FR-UNFURL`, DR-0045).
+//! to a document (`FR-UNFURL`, DR-0047).
 //!
 //! The page is fetched through the [`LinkPreviewFetcher`] port, which decides
 //! how it may be reached. This module decides who may ask, for which

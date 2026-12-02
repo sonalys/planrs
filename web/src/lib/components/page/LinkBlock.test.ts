@@ -65,7 +65,7 @@ describe('LinkBlock', () => {
     expect(screen.getByRole('link', { name: 'Example article' })).toBeTruthy()
   })
 
-  // DR-0045: a stored link that is not http or https is never a link.
+  // DR-0047: a stored link that is not http or https is never a link.
   it('shows no link for a stored value that is not http or https', () => {
     const { container } = render(LinkBlock, {
       link: { href: 'javascript:alert(1)' },

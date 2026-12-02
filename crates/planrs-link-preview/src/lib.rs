@@ -1,5 +1,5 @@
 //! Link previews without a network (`FR-UNFURL` in
-//! `src/controller/link_previews.spec.md`, DR-0045).
+//! `src/controller/link_previews.spec.md`, DR-0047).
 //!
 //! This crate decides which links may be fetched ([`PreviewableLink`]) and
 //! which addresses may be connected to ([`is_public_address`]), reads a

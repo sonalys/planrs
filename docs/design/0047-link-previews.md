@@ -1,4 +1,4 @@
-# DR-0045: Link previews made once by the pasting member and kept in the document
+# DR-0047: Link previews made once by the pasting member and kept in the document
 
 Status: accepted (2026-12-02)
 

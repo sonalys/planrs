@@ -1,4 +1,4 @@
-//! Fetching a linked page for its preview (DR-0045, `FR-UNFURL`). The
+//! Fetching a linked page for its preview (DR-0047, `FR-UNFURL`). The
 //! adapter decides how the page is reached; the rules for what it may reach
 //! and how the page is read live in `planrs-link-preview`.
 

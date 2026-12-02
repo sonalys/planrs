@@ -32,7 +32,7 @@ Related specs: [`link_previews.spec.md`](../../../../../src/controller/link_prev
 follows), [`PageSections.spec.md`](PageSections.spec.md) (`FR-SECTION`),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`,
 links in text), [`properties.spec.md`](../../models/properties.spec.md)
-(`FR-PROP`, links in properties and table cells), and DR-0045.
+(`FR-PROP`, links in properties and table cells), and DR-0047.
 
 ## Context
 
@@ -40,7 +40,7 @@ A link in a page's text is a Link mark (`FR-EDITOR-018`). A previewed link is
 a page block: an opaque widget whose value is one entry in `page_blocks`
 (DR-0014). The member who adds the link asks the server for its preview once
 and stores it in the block; readers see the stored preview and never contact
-the linked site (DR-0045).
+the linked site (DR-0047).
 
 ## Actors
 
@@ -51,7 +51,7 @@ the linked site (DR-0045).
 ## Definitions
 
 - **Link value** — `{ href, preview? }`; `preview` is
-  `{ title, description?, site?, image?: { blob } }` (DR-0045).
+  `{ title, description?, site?, image?: { blob } }` (DR-0047).
 - **Link block** — a page block of type `link` whose value is a link value.
 - **Lone link** — pasted plain text that is, after trimming, exactly one
   `http` or `https` URL.

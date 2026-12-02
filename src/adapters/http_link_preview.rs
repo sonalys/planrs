@@ -1,4 +1,4 @@
-//! The guarded HTTP fetcher of link previews (DR-0045, `FR-UNFURL-010`–
+//! The guarded HTTP fetcher of link previews (DR-0047, `FR-UNFURL-010`–
 //! `FR-UNFURL-013`, `FR-UNFURL-030`, `NFR-UNFURL-001`–`NFR-UNFURL-004`).
 //!
 //! The client resolves every host name itself and refuses an answer with any

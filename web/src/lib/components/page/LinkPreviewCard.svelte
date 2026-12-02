@@ -3,7 +3,7 @@
   import { linkHost, linkImageBlob, type LinkValue } from '@/lib/models/link'
 
   interface Props {
-    /** The link and the preview stored with it (DR-0045). */
+    /** The link and the preview stored with it (DR-0047). */
     link: LinkValue
     /** The member who added the link is waiting for its preview (FR-LINK-005). */
     loading?: boolean

@@ -5,7 +5,7 @@ import type { LinkPreview } from '@/lib/models/link'
 import { urlPropertyLink } from '@/lib/models/properties'
 
 /**
- * Asking for link previews (DR-0045). The member who adds a link asks the
+ * Asking for link previews (DR-0047). The member who adds a link asks the
  * server once and stores the answer in the document; readers never ask.
  */
 

@@ -241,7 +241,7 @@ export interface ImageBlockConfig {
 
 /**
  * A link block (FR-LINK): the link and the preview its writer stored, without
- * the `display` a property's link has (DR-0045).
+ * the `display` a property's link has (DR-0047).
  */
 export type LinkBlockConfig = Omit<LinkValue, 'display'>
 

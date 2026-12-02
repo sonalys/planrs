@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-# Link previews without a network (DR-0045): which links and addresses may be
+# Link previews without a network (DR-0047): which links and addresses may be
 # fetched, what a page's head says about it, and what an image's bytes are.
 # The server's fetcher feeds it; it also builds for the WASM core.
 [dependencies]

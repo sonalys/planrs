@@ -49,7 +49,7 @@ pub struct Dependencies {
     /// Where uploaded files' bytes are kept (DR-0042).
     pub blob_store: Arc<dyn ports::blob_store::BlobStore>,
     /// Fetches linked pages for their previews; `None` when
-    /// `PLANRS_LINK_PREVIEWS` turns them off (DR-0045, `FR-UNFURL-040`).
+    /// `PLANRS_LINK_PREVIEWS` turns them off (DR-0047, `FR-UNFURL-040`).
     pub link_previews: Option<Arc<dyn ports::link_preview::LinkPreviewFetcher>>,
 }
 

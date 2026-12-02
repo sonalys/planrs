@@ -29,7 +29,7 @@ Related specs: [product.spec.md](../../../../docs/specs/product.spec.md)
 (`FR-LINK`), [link_previews.spec.md](../../../../src/controller/link_previews.spec.md)
 (`FR-UNFURL`), [DR-0002](../../../../docs/design/0002-crdt-document-model.md)
 for how typed properties persist in the CRDT document model, and
-[DR-0045](../../../../docs/design/0045-link-previews.md) for link previews.
+[DR-0047](../../../../docs/design/0047-link-previews.md) for link previews.
 
 ## Context
 
@@ -291,7 +291,7 @@ one-field-per-line editors; see the open questions.
 
 - **FR-PROP-064** A `url` value shall be stored as
   `{ "type": "url", "value": <link> }`, where the link is
-  `{ "href", "display"?, "preview"? }` (DR-0045): `href` is an absolute `http`
+  `{ "href", "display"?, "preview"? }` (DR-0047): `href` is an absolute `http`
   or `https` URL, `display` is `compact` (the default) or `preview`, and
   `preview` is `{ "title", "description"?, "site"?, "image"?: { "blob" } }`.
   An empty `url` value shall be `null`. A list or dictionary item of type
