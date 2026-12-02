@@ -53,7 +53,15 @@ gone or that they may not see. The behavior is specified in
   owner, and its place in the queue. Queued references (`PUT /api/blobs/{id}/references/{document}`)
   wait in the same store as records without bytes, so uploads and references
   keep one order. The queue drains after the document outbox, one record at
-  a time, and a record is deleted only once the server confirms it.
+  a time, and a record is deleted only once the server confirms it. A `404`
+  waits only while the blob document or page is still among the queued
+  creations; after that it is a refusal. A server error is tried again
+  after 5 seconds, doubling up to 5 minutes, and an answer the client cannot
+  read is given up after five tries. One tab drains at a time under the Web
+  Lock `planrs-blob-queue`; a tab holds `planrs-blob-prepare:<blob>` while it
+  stores an image's bytes and makes its pending document, and the drain
+  leaves that record until the lock is free. A `BroadcastChannel` tells the
+  other tabs which image is being sent, for their labels.
 - **Queued records are unsent changes.** They are counted with the document
   outbox for the sign-out warning and the ended-session screen, kept while
   the session has ended, sent only for the device owner, and deleted with the

@@ -283,7 +283,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 
 - `FR-IMAGE-030`–`FR-IMAGE-035` — `web/src/lib/api/blobQueue.test.ts`
   stores, shows, orders, sends, retries, and drops queued uploads and
-  references against a stubbed server, and counts them as unsent changes;
+  references against a stubbed server, and counts them as unsent changes:
+  a `404` waits only while the blob document or page is still queued, a
+  server error is tried again at growing waits (fake timers), against
+  stubbed Web Locks one tab sends the queue at a time and an image another
+  tab is still preparing is left, and the other tabs' labels follow the
+  sending tab;
   `web/src/lib/app/imageUpload.test.ts` queues an image offline or when its
   upload gets no answer, refuses one the device cannot keep, and queues
   references; `web/src/lib/api/offline.test.ts` opens the

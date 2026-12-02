@@ -24,6 +24,7 @@ vi.mock('./offline', async (importOriginal) => {
 })
 
 import {
+  type BlobQueueDrain,
   drainBlobQueue,
   dropQueuedUpload,
   queueBlobReference,
@@ -36,7 +37,9 @@ import {
 import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
 import {
+  newUpdateKey,
   putQueuedBlob,
+  queueDocumentMutation,
   queuedBlobCount,
   readDocumentMutations,
   readQueuedBlob,
@@ -56,9 +59,12 @@ import { WorkspaceClient } from './workspaceSocket'
  * (FR-IMAGE-031). When the connection returns and the owner is confirmed,
  * the queued uploads and references are sent one at a time, in order, after
  * the documents made before them; the copy is deleted only once the server
- * confirms; a missing document waits, a refusal is dropped and reported
- * (FR-IMAGE-032, FR-IMAGE-033). Queued records are unsent changes, sent
- * only for the device owner (FR-IMAGE-034).
+ * confirms; a document still queued on the device waits, a `404` otherwise
+ * and any other refusal is dropped and reported; a server error is tried
+ * again at growing waits; one tab of the device sends the queue at a time,
+ * and the others' labels follow it (FR-IMAGE-032, FR-IMAGE-033,
+ * FR-IMAGE-038). Queued records are unsent changes, sent only for the
+ * device owner (FR-IMAGE-034).
  */
 
 const PAGE = documentId('0190a000-0000-7000-8000-00000000b001')
@@ -145,9 +151,55 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  // Going offline cancels a wait a failing test left for the next one.
+  window.dispatchEvent(new Event('offline'))
+  vi.useRealTimers()
   setSessionEndedHandler(null)
   vi.unstubAllGlobals()
+  Reflect.deleteProperty(navigator, 'locks')
 })
+
+/** Longer than the longest wait between two tries (5 min). */
+const LONGEST_WAIT = 6 * 60_000
+
+/** Let storage reads and the requests after them run. */
+async function settle(): Promise<void> {
+  for (let tick = 0; tick < 30; tick += 1) {
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+}
+
+/**
+ * Web Locks as a browser grants them to every tab of a device: exclusive by
+ * name, handed to the next waiter on release, and refused at once to an
+ * `ifAvailable` request while held.
+ */
+function useLocks() {
+  const held = new Set<string>()
+  const waiters = new Map<string, Array<() => void>>()
+  const request = async (name: string, ...rest: unknown[]): Promise<unknown> => {
+    const callback = rest.at(-1) as (lock: { name: string } | null) => unknown
+    const options = (rest.length > 1 ? rest[0] : {}) as { ifAvailable?: boolean }
+    if (held.has(name)) {
+      if (options.ifAvailable) return callback(null)
+      await new Promise<void>((resolve) => {
+        waiters.set(name, [...(waiters.get(name) ?? []), resolve])
+      })
+    } else {
+      held.add(name)
+    }
+    try {
+      return await callback({ name })
+    } finally {
+      const next = waiters.get(name)?.shift()
+      if (next) next()
+      else held.delete(name)
+    }
+  }
+  const locks = { held, request }
+  Object.defineProperty(navigator, 'locks', { value: locks, configurable: true })
+  return locks
+}
 
 describe('queueing an image', () => {
   // FR-IMAGE-030, FR-BLOB-019: the pending blob document is made through the
@@ -399,11 +451,12 @@ describe('sending the queue', () => {
   })
 
   // FR-IMAGE-032, FR-IMAGE-033: a blob document or page the server does not
-  // have yet keeps that image, and its references, for later; other images
-  // still go.
+  // have yet, as it is still queued on the device, keeps that image, and its
+  // references, for later; other images still go.
   it('tries an image again later when its document is not on the server', async () => {
     const missing = documentId('0190a000-0000-7000-8000-00000000b081')
     const ready = documentId('0190a000-0000-7000-8000-00000000b082')
+    queueDocumentMutation({ kind: 'create', id: missing, properties: {} })
     await queueUpload(missing)
     await queueBlobReference({ blob: missing, document: OTHER_PAGE, owner: null })
     await queueUpload(ready)
@@ -416,6 +469,31 @@ describe('sending the queue', () => {
     expect(await queuedBlobCount()).toBe(2)
     expect(await readQueuedImage(missing)).not.toBeNull()
     expect(await readQueuedImage(ready)).toBeNull()
+  })
+
+  // FR-IMAGE-032, FR-IMAGE-033: once the device has sent both documents, a
+  // `404` is the server's answer: dropped and reported, never retried.
+  it('drops an image and a reference answered 404 once nothing is queued for them', async () => {
+    const gone = documentId('0190a000-0000-7000-8000-00000000b083')
+    const shared = documentId('0190a000-0000-7000-8000-00000000b084')
+    // Another document's creation does not keep them.
+    queueDocumentMutation({ kind: 'create', id: OTHER_PAGE, properties: {} })
+    await queueUpload(gone)
+    await queueBlobReference({ blob: shared, document: PAGE, owner: null })
+    answer({
+      [gone]: () => new Response('', { status: 404 }),
+      [shared]: () => new Response('', { status: 404 }),
+    })
+    const onRejected = vi.fn<(rejected: RejectedBlob[]) => void>()
+    await drainBlobQueue({ owner: null, onRejected })
+    expect(await queuedBlobCount()).toBe(0)
+    expect(onRejected).toHaveBeenCalledTimes(1)
+    expect(
+      onRejected.mock.calls[0]?.[0].map((record) => [record.kind, record.blob]),
+    ).toEqual([
+      ['upload', gone],
+      ['reference', shared],
+    ])
   })
 
   // FR-IMAGE-032, FR-IMAGE-022: a refusal drops the record and is reported
@@ -488,5 +566,253 @@ describe('sending the queue', () => {
     await queued
     await drainBlobQueue({ owner: null })
     expect(requests()).toEqual([`POST ${blob}`])
+  })
+})
+
+describe('after a server error', () => {
+  // FR-IMAGE-032: sent again 5 s later, then at doubling waits; once the
+  // server takes a record the next failure waits 5 s again.
+  it('sends the queue again at growing waits', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0c1')
+    await queueUpload(blob)
+    let failures = 2
+    answer({
+      [blob]: () =>
+        failures-- > 0 ? new Response('', { status: 500 }) : stored(blob),
+    })
+    let next: Promise<void> = Promise.resolve()
+    const retry = vi.fn(() => {
+      next = drainBlobQueue(options)
+    })
+    const options: BlobQueueDrain = { owner: null, retry }
+
+    await drainBlobQueue(options)
+    expect(requests()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(retry).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    await next
+    expect(requests()).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(9_999)
+    expect(retry).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await next
+    expect(requests()).toHaveLength(3)
+    expect(await queuedBlobCount()).toBe(0)
+
+    const later = documentId('0190a000-0000-7000-8000-00000000b0c2')
+    await queueUpload(later)
+    failures = 1
+    answer({
+      [later]: () =>
+        failures-- > 0 ? new Response('', { status: 500 }) : stored(later),
+    })
+    await drainBlobQueue(options)
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(retry).toHaveBeenCalledTimes(3)
+    await next
+    expect(await queuedBlobCount()).toBe(0)
+  })
+
+  // FR-IMAGE-032: no wait goes on while the device is offline, nor once a
+  // drain went through the queue.
+  it('stops waiting when the device goes offline or the queue was sent', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0c3')
+    await queueUpload(blob)
+    answer({ [blob]: () => new Response('', { status: 502 }) })
+    const retry = vi.fn()
+
+    await drainBlobQueue({ owner: null, retry })
+    window.dispatchEvent(new Event('offline'))
+    await vi.advanceTimersByTimeAsync(LONGEST_WAIT)
+    expect(retry).not.toHaveBeenCalled()
+
+    await drainBlobQueue({ owner: null, retry })
+    answer({ [blob]: () => stored(blob) })
+    await drainBlobQueue({ owner: null })
+    await vi.advanceTimersByTimeAsync(LONGEST_WAIT)
+    expect(retry).not.toHaveBeenCalled()
+    expect(await queuedBlobCount()).toBe(0)
+  })
+
+  // FR-IMAGE-032: a dropped connection waits for the connection instead.
+  it('does not wait after a request got no answer', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0c4')
+    await queueUpload(blob)
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    const retry = vi.fn()
+    await drainBlobQueue({ owner: null, retry })
+    await vi.advanceTimersByTimeAsync(LONGEST_WAIT)
+    expect(retry).not.toHaveBeenCalled()
+  })
+
+  // FR-IMAGE-032: the wait goes back through the workspace client's checks,
+  // so nothing is sent once the device is offline.
+  it('tries again through the workspace client, which sends nothing offline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let online = true
+    const client = new WorkspaceClient({ isOnline: () => online })
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0c5')
+    await queueUpload(blob)
+    answer({ [blob]: () => new Response('', { status: 500 }) })
+
+    await client.flushBlobQueue()
+    await vi.advanceTimersByTimeAsync(5_000)
+    await settle()
+    expect(requests()).toHaveLength(2)
+    online = false
+    await vi.advanceTimersByTimeAsync(10_000)
+    await settle()
+    expect(requests()).toHaveLength(2)
+    expect(await queuedBlobCount()).toBe(1)
+  })
+
+  // An answer the page cannot read is tried again like a server error, and
+  // the record is dropped as refused after five.
+  it('drops a record that keeps getting an answer the page cannot read', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0c6')
+    await queueUpload(blob)
+    answer({ [blob]: () => new Response('not the blob', { status: 201 }) })
+    const onRejected = vi.fn<(rejected: RejectedBlob[]) => void>()
+    for (let attempt = 1; attempt < 5; attempt += 1) {
+      await drainBlobQueue({ owner: null, onRejected })
+      expect(await queuedBlobCount()).toBe(1)
+    }
+    expect(onRejected).not.toHaveBeenCalled()
+    await drainBlobQueue({ owner: null, onRejected })
+    expect(requests()).toHaveLength(5)
+    expect(await queuedBlobCount()).toBe(0)
+    expect(onRejected).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('one tab at a time', () => {
+  // FR-IMAGE-032: the drain holds the queue lock; while another tab holds
+  // it this one sends nothing, and looks again once that tab is done.
+  it('leaves the queue to the tab sending it, then looks again', async () => {
+    const locks = useLocks()
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0d1')
+    await queueUpload(blob)
+    let locked = false
+    answer({
+      [blob]: () => {
+        locked = locks.held.has('planrs-blob-queue')
+        return stored(blob)
+      },
+    })
+    let done: () => void = () => {}
+    const otherTab = locks.request(
+      'planrs-blob-queue',
+      () => new Promise<void>((resolve) => (done = resolve)),
+    )
+    let next: Promise<void> = Promise.resolve()
+    const retry = vi.fn(() => {
+      next = drainBlobQueue({ owner: null })
+    })
+
+    await drainBlobQueue({ owner: null, retry })
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(retry).not.toHaveBeenCalled()
+    done()
+    await otherTab
+    await vi.waitFor(() => expect(retry).toHaveBeenCalledTimes(1))
+    await next
+    expect(requests()).toEqual([`POST ${blob}`])
+    expect(locked).toBe(true)
+  })
+
+  // FR-IMAGE-030: an image whose pending blob document another tab is still
+  // making is not sent; it goes once the document is made.
+  it('leaves an image another tab is still preparing', async () => {
+    const locks = useLocks()
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0d2')
+    answer({ [blob]: () => stored(blob) })
+    let made: () => void = () => {}
+    const otherTab = locks.request(`planrs-blob-prepare:${blob}`, async () => {
+      await putQueuedBlob({
+        key: newUpdateKey(),
+        kind: 'upload',
+        blob,
+        document: PAGE,
+        name: 'a.png',
+        media_type: 'image/png',
+        size: 3,
+        bytes: new Uint8Array([1, 2, 3]).buffer,
+        owner: null,
+        queuedAt: Date.now(),
+      })
+      await new Promise<void>((resolve) => (made = resolve))
+    })
+    await vi.waitFor(async () => expect(await queuedBlobCount()).toBe(1))
+
+    await drainBlobQueue({ owner: null })
+    expect(fetchMock).not.toHaveBeenCalled()
+    made()
+    await otherTab
+    await drainBlobQueue({ owner: null })
+    expect(requests()).toEqual([`POST ${blob}`])
+  })
+
+  it('holds the prepare lock from storing an image until its document is made', async () => {
+    const locks = useLocks()
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0d3')
+    const name = `planrs-blob-prepare:${blob}`
+    let heldWhileMaking = false
+    await queueBlobUpload(png('a.png'), {
+      blob,
+      page: PAGE,
+      owner: null,
+      create: async () => {
+        heldWhileMaking = locks.held.has(name) && (await queuedBlobCount()) === 1
+      },
+    })
+    expect(heldWhileMaking).toBe(true)
+    expect(locks.held.has(name)).toBe(false)
+  })
+})
+
+describe('in other tabs', () => {
+  // FR-IMAGE-038: the labels follow the tab that sends the queue.
+  it('follows the uploads another tab sends', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0e1')
+    const tab = new BroadcastChannel('planrs-blob-queue')
+    const events: string[] = []
+    const stop = watchBlobQueue((changed, event) => events.push(`${changed} ${event}`))
+    try {
+      tab.postMessage({ blob, event: 'uploading' })
+      await vi.waitFor(() => expect(queuedImageStatus(blob)).toBe('uploading'))
+      tab.postMessage({ blob: '../users', event: 'uploading' })
+      tab.postMessage({ blob, event: 'gone' })
+      tab.postMessage({ blob, event: 'sent' })
+      await vi.waitFor(() => expect(events).toHaveLength(2))
+      expect(events).toEqual([`${blob} uploading`, `${blob} sent`])
+      expect(queuedImageStatus(blob)).toBe('waiting')
+    } finally {
+      stop()
+      tab.close()
+    }
+  })
+
+  it('tells the other tabs how its uploads go', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-00000000b0e2')
+    await queueUpload(blob)
+    answer({ [blob]: () => stored(blob) })
+    const tab = new BroadcastChannel('planrs-blob-queue')
+    const heard: unknown[] = []
+    tab.onmessage = (message) => heard.push(message.data)
+    try {
+      await drainBlobQueue({ owner: null })
+      await vi.waitFor(() =>
+        expect(heard).toEqual([
+          { blob, event: 'uploading' },
+          { blob, event: 'sent' },
+        ]),
+      )
+    } finally {
+      tab.close()
+    }
   })
 })

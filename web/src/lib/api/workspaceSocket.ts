@@ -1502,6 +1502,12 @@ export class WorkspaceClient implements WorkspaceSocket {
       owner: this.options.deviceOwner?.() ?? null,
       onOffline: () => this.options.onOffline?.(),
       onRejected: (rejected) => this.options.onBlobsRejected?.(rejected),
+      // After a server error, or another tab's drain: through these checks
+      // again, so nothing goes while offline, signed out, or behind a
+      // queued creation.
+      retry: () => {
+        void this.flushBlobQueue()
+      },
     })
   }
 
