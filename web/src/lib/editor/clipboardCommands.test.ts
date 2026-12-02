@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { noticesState } from '@/lib/app/notices.svelte'
 import {
+  COPY_FAILED_WARNING,
   ClipboardContent,
   packClipboardHtml,
   pngImage,
+  registerClipboardOwner,
+  setClipboardAccess,
   unpackClipboardHtml,
   writeSystemClipboard,
 } from './clipboardCommands'
@@ -121,6 +125,73 @@ describe('ClipboardContent', () => {
   it('reads nothing from an empty clipboard', () => {
     expect(ClipboardContent.fromWire('', '').types).toEqual([])
     expect(ClipboardContent.fromDataTransfer(null).types).toEqual([])
+  })
+
+  // FR-IMAGE-025, DR-0044: a lone image block carries no text on the copy
+  // event either, so other applications paste the image.
+  it('puts no empty text on a clipboard event', () => {
+    const values = new Map<string, string>()
+    const event = {
+      clearData: () => values.clear(),
+      setData: (type: string, value: string) => values.set(type, value),
+    } as unknown as DataTransfer
+    const content = new ClipboardContent()
+    content.setData('text/plain', '')
+    content.setData('text/html', '<img src="https://planrs.test/b" alt="Plan">')
+    content.setData(PAGE, '{"version":1}')
+
+    content.writeTo(event)
+    expect([...values.keys()]).toEqual(['text/html'])
+
+    const text = new ClipboardContent()
+    text.setData('text/plain', 'visible')
+    text.writeTo(event)
+    expect(Object.fromEntries(values)).toEqual({ 'text/plain': 'visible' })
+  })
+})
+
+// FR-IMAGE-025: when nothing could be copied, the page says so.
+describe('a copy that could not be written', () => {
+  afterEach(() => {
+    setClipboardAccess(null)
+    window.getSelection()?.removeAllRanges()
+    vi.restoreAllMocks()
+  })
+
+  it('shows one warning when the copy shortcut cannot write the clipboard', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setClipboardAccess({
+      canWrite: () => true,
+      write: () => Promise.reject(new Error('denied')),
+    })
+    const owner = document.createElement('div')
+    owner.textContent = 'copied'
+    document.body.append(owner)
+    const release = registerClipboardOwner(owner, {
+      order: 'outer',
+      copy: ({ data }) => {
+        data.setData('text/plain', 'copied')
+        return true
+      },
+    })
+    try {
+      window.getSelection()?.selectAllChildren(owner)
+      const key = new KeyboardEvent('keydown', {
+        key: 'c',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      owner.dispatchEvent(key)
+      expect(key.defaultPrevented).toBe(true)
+      await vi.waitFor(() =>
+        expect(noticesState.editorNotice).toBe(COPY_FAILED_WARNING),
+      )
+      expect(noticesState.noticeTone).toBe('warning')
+    } finally {
+      release()
+      owner.remove()
+    }
   })
 })
 

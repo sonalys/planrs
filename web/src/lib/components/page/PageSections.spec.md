@@ -495,6 +495,9 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   running app: a drag up the margin held at the top edge scrolls the page to
   its top with the selection reaching the first heading (Firefox 161), and
   one held at the bottom edge scrolls it to its end (Chromium and Firefox).
+  For an `FR-SECTION-083` press, the same file drags with a real pointer
+  from right of a table into the paragraph below and asserts the selection
+  starts right after the table and reaches into the paragraph.
 - `FR-SECTION-074` — `PageSections.selection.browser.test.ts` presses the
   page editor's own box just above a checklist and asserts that the press is
   not left to the browser, that the selection is outside the checklist while

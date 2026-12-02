@@ -5,12 +5,15 @@
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
   import {
+    CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
     PAGE_COVERS_EVENT,
     PAGE_CUT_EVENT,
     type PageCoversDetail,
+    parseChecklistClipboard,
   } from '@/lib/editor/checklistClipboard'
-  import { blobUrl, readBlob } from '@/lib/api/client'
+  import { readQueuedImage } from '@/lib/api/blobQueue'
+  import { blobUrl } from '@/lib/api/client'
   import {
     imageClipboardHtml,
     PAGE_CLIPBOARD_MIME,
@@ -32,6 +35,7 @@
     type PlaceCaretDetail,
     type RichTextSelectionHandle,
   } from '@/lib/editor/richTextSelection'
+  import { shownImage } from '@/lib/editor/shownImages'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
   import type { ChecklistItemState } from '@/lib/models/checklist'
@@ -1199,10 +1203,17 @@
       event.preventDefault()
       pressedAfterBlock = true
       deactivatePageSelectionBridge(true)
-      bridgeStart = null
       caret.focus({ preventScroll: true })
       // The caret is the bar after the block, not a text caret anywhere.
       window.getSelection()?.removeAllRanges()
+      // FR-SECTION-071: a drag from here selects from the position after the
+      // block, between it and the next one, to the pointer.
+      bridgeStart = {
+        node: pageEditor,
+        offset: Array.prototype.indexOf.call(pageEditor.childNodes, frame) + 1,
+        editor: pageEditor,
+      }
+      pressedBesideContent = { x, y, moved: false }
       return true
     }
     return false
@@ -1341,9 +1352,19 @@
       target.node instanceof Element ? target.node : target.node.parentElement
     const crosses =
       targetElement?.closest('.rich-text-content') !== start.editor
+    if (pressedAfterBlock) {
+      // FR-SECTION-071: a drag from after a block (FR-SECTION-083) selects
+      // now; the bar after the block lets go of focus, so a key pressed next
+      // no longer removes the block. The range starts between two blocks,
+      // where no editor holds a caret: the editable ancestor holds it.
+      const active = document.activeElement
+      if (active instanceof HTMLElement && active.matches('[data-block-end]')) {
+        active.blur()
+      }
+    }
     // A range inside one editor is that editor's own; one that leaves it
     // needs the editable ancestor, as when the pointer crosses over content.
-    if (crosses || selectionBridgeActive) {
+    if (crosses || selectionBridgeActive || pressedAfterBlock) {
       openPageSelectionBridge(target.node)
     }
     try {
@@ -1469,7 +1490,19 @@
           'text/html',
           imageClipboardHtml(image, new URL(blobUrl(blob), location.href).href),
         )
-        data.setImage(() => readBlob(blob))
+        // From the bytes the block shows, or the copy queued on this device;
+        // never a new download (DR-0044). A block that shows nothing has no
+        // queued copy either, and the write goes on without the image.
+        const shown = shownImage(blob)
+        data.setImage(
+          shown
+            ? () => Promise.resolve(shown)
+            : () =>
+                readQueuedImage(blob).then((queued) => {
+                  if (!queued) throw new Error('The block shows no image')
+                  return queued
+                }),
+        )
       } else if (!cut) {
         // The page document can't serialize the contents of its widget atoms.
         // Use the rendered selection, leaving out editor controls and node IDs.
@@ -1528,18 +1561,28 @@
    * a block of the page such as an image or a table does. Image files are
    * added right after that block, or at the end of the page (FR-IMAGE-027);
    * blocks copied in planrs pasted while a block has focus go there too
-   * (FR-IMAGE-026). The page text and text fields take their own pastes.
+   * (FR-IMAGE-026). The page text and text fields take their own pastes. A
+   * focused checklist checkbox is its checklist's focus, but copied checklist
+   * entries stay the checklist's to paste (FR-CHECK). A paste as plain text
+   * (Shift) is text only: no blocks and no images.
    */
-  function pasteOutsidePageText({ data, event }: PasteRequest): boolean {
+  function pasteOutsidePageText({ data, event, plain }: PasteRequest): boolean {
     const bridge = selectionBridgeElement
     const handle = pageEditorHandle()
-    if (!pageCanWrite || !bridge || !handle?.pasteAfter) return false
+    if (plain || !pageCanWrite || !bridge || !handle?.pasteAfter) return false
     const active = document.activeElement
     const at = active && active !== document.body ? active : document.body
     if (takesTextPaste(at)) return false
     // A paste elsewhere in the app, such as the sidebar, is not the page's.
     const inPage = bridge.contains(at)
     if (!inPage && !at.contains(bridge)) return false
+    if (
+      inPage &&
+      at.closest('.checklist') &&
+      parseChecklistClipboard(data.getData(CHECKLIST_CLIPBOARD_MIME))
+    ) {
+      return false
+    }
     const blocks = inPage
       ? parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
       : null

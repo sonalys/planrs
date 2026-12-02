@@ -22,6 +22,11 @@
  * event clipboard and the asynchronous one in every browser.
  */
 
+import { showWarning } from '@/lib/app/notices.svelte'
+
+/** Shown when a copy or cut could not write the clipboard at all. */
+export const COPY_FAILED_WARNING = 'Could not copy to the clipboard.'
+
 /** What an owner reads and writes; `DataTransfer` satisfies it too. */
 export interface ClipboardData {
   readonly types: readonly string[]
@@ -113,7 +118,9 @@ export class ClipboardContent implements ClipboardData {
   /**
    * FR-IMAGE-025: an image that goes on the clipboard as `image/png` next to
    * the text and HTML, where the clipboard can be written directly. `read`
-   * gives the image's bytes in any format; it is called only then.
+   * gives the image's bytes in any format, from bytes the device already has
+   * (never a download: the write must finish while the key press still
+   * counts as the member's); it is called only then.
    */
   setImage(read: () => Promise<Blob>): void {
     this.#image = read
@@ -171,11 +178,14 @@ export class ClipboardContent implements ClipboardData {
     return content
   }
 
-  /** Put this content on a clipboard event. */
+  /**
+   * Put this content on a clipboard event. No empty text goes with it: a
+   * lone image block copies as its HTML only (DR-0044).
+   */
   writeTo(data: DataTransfer): void {
     const { plain, html } = this.wire()
     data.clearData()
-    data.setData('text/plain', plain)
+    if (plain !== '' || html === '') data.setData('text/plain', plain)
     if (html !== '') data.setData('text/html', html)
   }
 }
@@ -404,7 +414,10 @@ function install(): () => void {
 
   function write(content: ClipboardContent): void {
     void access.write(content).catch((error: unknown) => {
+      // FR-IMAGE-025: nothing was copied, not even without the image; the
+      // member is told, not only the console.
       console.warn('Could not write to the clipboard', error)
+      showWarning(COPY_FAILED_WARNING)
     })
   }
 

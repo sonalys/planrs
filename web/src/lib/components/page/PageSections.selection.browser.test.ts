@@ -1436,3 +1436,84 @@ describe('PageSections caret after a block from a press beside it', () => {
     expect(document.activeElement).not.toBe(caretOf(tableBlock))
   })
 })
+
+describe('PageSections drag from beside a block', () => {
+  const tableBlock = '0190a000-0000-7000-8000-000000000b01'
+  const below = '0190a000-0000-7000-8000-000000000b02'
+
+  // FR-SECTION-071, FR-SECTION-083
+  it('selects from after a table to the pointer for a drag that starts beside it', async () => {
+    const onRemoveBlockEnd = vi.fn()
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(checklist, { type: 'checklist' }),
+        section(tableBlock, {
+          type: 'table',
+          table: {
+            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000b11') }],
+            cells: {},
+          },
+        }),
+        section(below, { type: 'text', value: '<p>below the table text</p>' }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistSupported: true,
+      onRemoveBlockEnd,
+    })
+    container.style.padding = '40px 30px'
+    const { flow } = await flowAndLabels(container)
+    const table = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-page-section="${tableBlock}"]`,
+      )
+      if (!found) throw new Error('table missing')
+      return found
+    })
+    const frame = table.closest<HTMLElement>('[data-section-widget-frame]')
+    const paragraph = [...container.querySelectorAll<HTMLElement>('p')].find(
+      (entry) => entry.textContent === 'below the table text',
+    )
+    const text = paragraph?.firstChild
+    if (!frame || !paragraph || !text) throw new Error('blocks missing')
+    const word = document.createRange()
+    word.setStart(text, 0)
+    word.setEnd(text, 'below the'.length)
+    const end = word.getBoundingClientRect()
+    const box = container.getBoundingClientRect()
+    const tableBox = table.getBoundingClientRect()
+    const right = box.width - 10
+    const at = (x: number, y: number) => ({
+      target: container,
+      coords: { x, y: y - box.top },
+    })
+
+    await userEvent.pointer([
+      { ...at(right, tableBox.top + tableBox.height / 2), keys: '[MouseLeft>]' },
+      at(right - 10, tableBox.bottom - 4),
+      at(end.right - box.left, end.top + end.height / 2),
+      { keys: '[/MouseLeft]' },
+    ])
+
+    // From the position after the table, between it and the text below, to
+    // the pointer in that text.
+    const after = Array.prototype.indexOf.call(flow.childNodes, frame) + 1
+    await waitFor(() => {
+      const selection = window.getSelection()
+      expect(selection?.anchorNode).toBe(flow)
+      expect(selection?.anchorOffset).toBe(after)
+      expect(paragraph.contains(selection?.focusNode ?? null)).toBe(true)
+    })
+    const selection = window.getSelection()
+    const range = selection?.getRangeAt(0)
+    expect(range?.intersectsNode(frame)).toBe(false)
+    expect(selection?.toString().trim()).toBe('below the')
+    // The selection, not the caret after the table, takes the next key.
+    const caret = table.querySelector(`[data-block-end="${tableBlock}"]`)
+    expect(document.activeElement).not.toBe(caret)
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+  })
+})

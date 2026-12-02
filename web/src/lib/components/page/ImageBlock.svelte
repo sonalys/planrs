@@ -8,6 +8,7 @@
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
   import { connectionState } from '@/lib/app/connection.svelte'
+  import { rememberShownImage } from '@/lib/editor/shownImages'
   import { imageDimension } from '@/lib/models/image'
   import { isDocumentId } from '@/lib/models/ids'
   import { REDACTED_REFERENCE } from '@/lib/models/references'
@@ -87,6 +88,8 @@
 
   let shownBlob: string | null = null
   let objectUrl: string | null = null
+  /** Takes the shown bytes back out of the registry a copy reads. */
+  let forgetShown: (() => void) | null = null
   let controller: AbortController | null = null
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let retryDelay = FIRST_RETRY_MS
@@ -112,6 +115,8 @@
   function revoke(): void {
     if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
     objectUrl = null
+    forgetShown?.()
+    forgetShown = null
   }
 
   /** FR-IMAGE-037, FR-IMAGE-040: try again at growing intervals. */
@@ -152,6 +157,8 @@
     const hadFocus = focusTarget() === document.activeElement
     revoke()
     objectUrl = url
+    // FR-IMAGE-025: a copy takes these bytes, not a new download.
+    if (shownBlob) forgetShown = rememberShownImage(shownBlob, data)
     view = { state: 'shown', url }
     retryDelay = FIRST_RETRY_MS
     if (!hadFocus) return
@@ -257,7 +264,11 @@
 
   /** The image the bytes made cannot be drawn. */
   function undrawable(url: string): void {
-    if (view.state === 'shown' && view.url === url) failed()
+    if (view.state !== 'shown' || view.url !== url) return
+    // Bytes that draw nothing are not an image to copy.
+    forgetShown?.()
+    forgetShown = null
+    failed()
   }
 
   /** The **Retry** button, and the connection coming back. */

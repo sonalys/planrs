@@ -11,6 +11,7 @@ import {
   parsePageClipboard,
   serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
+import { shownImage } from '@/lib/editor/shownImages'
 import {
   type DocumentId,
   documentId,
@@ -821,8 +822,10 @@ describe('image blocks selected and focused', () => {
         text('<p>After</p>'),
       ])
       await userEvent.click(await imageFocus(container))
-      // The block downloaded its image; the copy reads it once more.
+      // The block downloaded and shows its image; the copy takes those bytes.
+      await waitFor(() => expect(shownImage(blob)).toBeDefined())
       const downloaded = reads.length
+      const shown = shownImage(blob)
       await userEvent.keyboard('{Control>}c{/Control}')
 
       const written = clipboard.written()
@@ -838,7 +841,9 @@ describe('image blocks selected and focused', () => {
       expect(read).not.toBeNull()
       const bytes = await read?.()
       expect(bytes?.type).toBe('image/png')
-      expect(reads.slice(downloaded)).toEqual([`/api/blobs/${blob}`])
+      // The bytes the block shows, never a new download.
+      expect(bytes).toBe(shown)
+      expect(reads.slice(downloaded)).toEqual([])
       // A copy changes nothing: the page document told of no change.
       expect(blocks).toEqual([])
       expect(container.querySelector('.image-section')).not.toBeNull()

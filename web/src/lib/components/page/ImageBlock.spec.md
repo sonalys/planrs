@@ -19,8 +19,8 @@ through the document queue; `flushBlobQueue` sends the queue after it),
 `connection.svelte.ts` (queued records among the unsent changes, the device
 owner), `imageFiles.ts` (picking and
 filtering image files), `models/image.ts` (the block value), `client.ts`
-(`uploadBlob`, `addBlobReference`, `blobUrl`, `readBlob`, which reads a
-queued image from the device), `sectionCommands.ts` and
+(`uploadBlob`, `addBlobReference`, `blobUrl`), `shownImages.ts` (the bytes
+the page shows, by blob, which a copy takes), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
 (paste and drop of image files, the place fixed when they arrive, and
 `pasteAfter` for a paste outside the page text),
@@ -327,12 +327,16 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - `FR-IMAGE-027` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   pastes image files with nothing focused, with an image block selected, and
   on a page whose only block is an image, and leaves a paste into the title
-  alone.
+  alone; `web/src/lib/components/page/PageSections.paste.browser.test.ts`
+  pastes them with a checklist checkbox focused, a table cell selected, and
+  a canvas focused, leaves copied checklist entries to the checklist, and
+  leaves a plain-text (Shift) paste alone.
 - `FR-IMAGE-024`–`FR-IMAGE-026` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   selects an image block by clicking it, copies it with an `image/png` part
-  and the planrs representation, and pastes that copy as the same blob
-  without an upload; `web/src/lib/editor/clipboardCommands.test.ts` writes
-  the image part.
+  taken from the bytes the block shows (no new download) and the planrs
+  representation, and pastes that copy as the same blob without an upload;
+  `web/src/lib/editor/clipboardCommands.test.ts` writes the image part, the
+  write without it, and the warning when nothing could be written.
 - `FR-IMAGE-022`, `FR-IMAGE-023` — `web/src/lib/app/imageUpload.test.ts`
   adds each valid blob reference once; `web/src/lib/app/imageReferences.test.ts`
   runs the paste and duplication code, which add references for pasted and
