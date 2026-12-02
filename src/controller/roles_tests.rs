@@ -50,6 +50,7 @@ impl Workspace {
             invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
             document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
             oidc: None,
+            blob_store: super::tests::test_blob_store(),
         }));
         crate::seed::seed_roles(users.as_ref()).await.unwrap();
         let root = User::new("root".to_string(), "x".to_string()).with_role("admin");

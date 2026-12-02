@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// A role and whether its level administers the workspace. The level is one
 /// relation from `role:<name>` to the workspace system resource, `admin` or
@@ -359,6 +359,23 @@ pub trait DocumentRepository: Sync + Send {
     /// its descendants that are in the trash themselves and their access
     /// relations. A live descendant is kept.
     async fn purge_trashed_before(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
+    /// The `path` of every blob document: the blob store keys still in use
+    /// (`FR-BLOB-030`).
+    async fn blob_paths(&self) -> RepositoryResult<HashSet<String>>;
+    /// Appends `referrer` to the `referrers` of the blob document `blob`, as
+    /// one step. Returns `false`, changing nothing, when `blob` is not a
+    /// blob document, already names `referrer`, or names `limit` referrers
+    /// (`FR-BLOB-015`).
+    async fn add_blob_referrer(
+        &self,
+        blob: DocumentId,
+        referrer: DocumentId,
+        limit: usize,
+    ) -> RepositoryResult<bool>;
+    /// Hard-deletes, with their access relations, the blob documents created
+    /// before `before` none of whose referrers exists any more; a trashed
+    /// referrer still exists. Returns how many were deleted (`FR-BLOB-031`).
+    async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
 }
 
 /// One document of a batch, already authorized and resolved by the caller.

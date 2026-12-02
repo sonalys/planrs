@@ -185,10 +185,45 @@ pub(super) async fn document_access_context(
 ) -> RepositoryResult<(AccessControl, Vec<DocumentMeta>)> {
     let document_meta = DocumentMeta::from_properties(document.id, &document.properties);
     let relations = effective_relations(state, principal).await?;
+    let parent = document_meta.parent.clone();
+    let referrers = document_meta.blob_referrers().to_vec();
     let mut documents = vec![document_meta];
-    let mut visited = HashSet::new();
-    visited.insert(document.id);
-    let mut parent = documents[0].parent.clone();
+    let mut visited = HashSet::from([document.id]);
+    push_ancestors(state, parent, &mut visited, &mut documents).await?;
+    // A blob document is read through the documents that refer to it
+    // (`FR-BLOB-022`), so each of them is resolved like a parent: with its
+    // own chain of ancestors. Documents shared by several chains are loaded
+    // once, and `planrs_auth::MAX_BLOB_REFERRERS` bounds how many chains a
+    // blob has.
+    for referrer in referrers {
+        if !visited.insert(referrer) {
+            continue;
+        }
+        let Some(summary) = state
+            .dependencies
+            .document_repository
+            .get_document_summary(referrer)
+            .await?
+        else {
+            continue;
+        };
+        let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
+        let parent = meta.parent.clone();
+        documents.push(meta);
+        push_ancestors(state, parent, &mut visited, &mut documents).await?;
+    }
+    let control = AccessControl::new(principal.role, relations, documents.clone());
+    Ok((control, documents))
+}
+
+/// Loads the chain of ancestors that starts at `parent` into `documents`,
+/// skipping documents already `visited`.
+async fn push_ancestors(
+    state: &AppState,
+    mut parent: Option<String>,
+    visited: &mut HashSet<DocumentId>,
+    documents: &mut Vec<DocumentMeta>,
+) -> RepositoryResult<()> {
     let mut depth = 0;
     while let Some(parent_id) = parent.take() {
         // The same bound the access model resolves to, so the server and the
@@ -215,8 +250,7 @@ pub(super) async fn document_access_context(
         documents.push(meta);
         depth += 1;
     }
-    let control = AccessControl::new(principal.role, relations, documents.clone());
-    Ok((control, documents))
+    Ok(())
 }
 
 #[tracing::instrument(name = "access.document_control", skip_all)]

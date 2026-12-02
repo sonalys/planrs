@@ -12,6 +12,9 @@ services:
       # OTEL_SERVICE_NAME: planrs
     ports:
       - "${APP_PORT:-3000}:3000"
+    volumes:
+      # Uploaded file bytes; their metadata is in Postgres, so keep both.
+      - blob_data:/app/data/blobs
     depends_on:
       postgres:
         condition: service_started
@@ -36,3 +39,4 @@ services:
 
 volumes:
   postgres_data:
+  blob_data:

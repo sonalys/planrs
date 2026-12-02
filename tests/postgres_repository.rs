@@ -139,6 +139,18 @@ fn edit_of(state: &[u8], name: &str, value: Value) -> Vec<u8> {
 }
 
 impl Database {
+    /// A stored document with exactly `properties` and no content update,
+    /// as the server stores a blob document: an update would replace the
+    /// properties outside the CRDT projection.
+    async fn insert(&self, properties: Value) -> DocumentId {
+        let id = DocumentId::new();
+        self.repository
+            .create_document_with_id(id, &properties)
+            .await
+            .unwrap();
+        id
+    }
+
     /// A stored page with one update by `author`.
     async fn seed(&self, author: UserId, properties: Value) -> DocumentId {
         let id = DocumentId::new();
@@ -642,6 +654,170 @@ async fn purge_leaves_documents_trashed_after_the_cutoff() {
             .unwrap();
         assert_eq!(purged, 0);
         assert!(database.exists(id).await);
+    })
+    .await;
+}
+
+/// A blob document's properties as an upload stores them (`FR-BLOB-007`).
+fn blob_properties(path: &str, referrers: &[DocumentId]) -> Value {
+    json!({
+        "content_type": "blob",
+        "media_type": "image/png",
+        "size": 3,
+        "sha256": path,
+        "path": path,
+        "referrers": referrers,
+    })
+}
+
+// FR-BLOB-007, FR-BLOB-015, FR-BLOB-030
+#[tokio::test]
+async fn blob_paths_and_referrers_live_in_the_blob_documents() {
+    with_database(|database| async move {
+        let actor = UserId::new();
+        let page = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let other = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let first_path = "a".repeat(64);
+        let second_path = "b".repeat(64);
+        let blob = database.insert(blob_properties(&first_path, &[page])).await;
+        let trashed = database
+            .insert(blob_properties(&second_path, &[page]))
+            .await;
+        database
+            .repository
+            .delete_document(trashed, actor)
+            .await
+            .unwrap();
+        // A page that claims a path names no bytes.
+        database
+            .insert(json!({ "content_type": "page", "path": "c".repeat(64) }))
+            .await;
+
+        assert_eq!(
+            database.repository.blob_paths().await.unwrap(),
+            std::collections::HashSet::from([first_path, second_path])
+        );
+
+        let add = async |blob: DocumentId, referrer: DocumentId, limit: usize| {
+            database
+                .repository
+                .add_blob_referrer(blob, referrer, limit)
+                .await
+                .unwrap()
+        };
+        assert!(add(blob, other, 64).await);
+        // Already a referrer, no room, or not a blob: nothing changes.
+        assert!(!add(blob, other, 64).await);
+        assert!(!add(blob, DocumentId::new(), 2).await);
+        assert!(!add(page, other, 64).await);
+        let referrers = async |id: DocumentId| {
+            database
+                .repository
+                .get_document_summary(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .properties
+                .get("referrers")
+                .cloned()
+        };
+        assert_eq!(referrers(blob).await, Some(json!([page, other])));
+        assert_eq!(referrers(page).await, None);
+
+        // Concurrent requests add one referrer once.
+        let third = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let (first, second) = tokio::join!(add(blob, third, 64), add(blob, third, 64));
+        assert!(first ^ second, "{first} {second}");
+        assert_eq!(referrers(blob).await, Some(json!([page, other, third])));
+    })
+    .await;
+}
+
+// FR-BLOB-031
+#[tokio::test]
+async fn blob_documents_without_a_remaining_referrer_are_purged() {
+    with_database(|database| async move {
+        let actor = UserId::new();
+        let path = "d".repeat(64);
+        let gone = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let trashed = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let live = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let unreferenced = database.insert(blob_properties(&path, &[gone])).await;
+        let in_trash = database
+            .insert(blob_properties(&path, &[gone, trashed]))
+            .await;
+        let shown = database.insert(blob_properties(&path, &[gone, live])).await;
+        let malformed = database
+            .insert(json!({ "content_type": "blob", "path": path, "referrers": ["not-an-id"] }))
+            .await;
+        let without = database
+            .insert(json!({ "content_type": "blob", "path": path }))
+            .await;
+        database
+            .repository
+            .set_relation(
+                &SubjectId::user(actor),
+                "document",
+                &unreferenced.to_string(),
+                "owner",
+            )
+            .await
+            .unwrap();
+        database
+            .repository
+            .delete_document(gone, actor)
+            .await
+            .unwrap();
+        database
+            .repository
+            .purge_trashed_before(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        database
+            .repository
+            .delete_document(trashed, actor)
+            .await
+            .unwrap();
+
+        // Too young to go.
+        let purged = database
+            .repository
+            .purge_unreferenced_blobs(Utc::now() - chrono::Duration::hours(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 0);
+
+        let purged = database
+            .repository
+            .purge_unreferenced_blobs(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 3);
+        for id in [unreferenced, malformed, without] {
+            assert!(!database.exists(id).await, "{id} was kept");
+        }
+        for id in [in_trash, shown, trashed, live] {
+            assert!(database.exists(id).await, "{id} was purged");
+        }
+        // The delete trigger took the blob's grants with it.
+        let relations = database
+            .repository
+            .list_object_relations("document", &unreferenced.to_string())
+            .await
+            .unwrap();
+        assert!(relations.is_empty());
     })
     .await;
 }

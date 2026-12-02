@@ -16,8 +16,9 @@ content type), `crates/planrs-auth/src/lib.rs` (the `referrer` relation and
 read-only blob documents), `src/ports/blob_store.rs` (storage port),
 `src/adapters/filesystem_blobs.rs` (filesystem storage),
 `src/ports/repository.rs`, `src/adapters/postgres.rs`, and
-`src/adapters/memory.rs` (referrers, blob paths, unreferenced blobs), and
-`src/main.rs` (configuration, maintenance).
+`src/adapters/memory.rs` (referrers, blob paths, unreferenced blobs),
+`src/telemetry.rs` (blob names kept out of traces), and `src/main.rs`
+(configuration, maintenance).
 
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-API`),
@@ -139,6 +140,9 @@ access rule are built this way is recorded in DR-0042.
   malformed, missing, unreadable, or not a blob document, `400` when the
   document id is malformed, `404` when the document is missing or unreadable,
   and `403` when the member can only read the document.
+- **FR-BLOB-016** A blob document shall have at most 64 referrers. When a
+  reference would add a 65th, the server shall answer `409` and change
+  nothing; access decisions consider at most the first 64 referrers.
 
 ### Blob documents
 
@@ -199,7 +203,7 @@ access rule are built this way is recorded in DR-0042.
 
 ## Acceptance criteria
 
-- `FR-BLOB-001`–`FR-BLOB-015`, `FR-BLOB-020`–`FR-BLOB-022`,
+- `FR-BLOB-001`–`FR-BLOB-016`, `FR-BLOB-020`–`FR-BLOB-022`,
   `FR-BLOB-030`, `FR-BLOB-031` — `src/controller/blobs_tests.rs` drives
   the routes through the full HTTP stack against the in-memory repositories
   and a temporary filesystem store.
@@ -208,9 +212,12 @@ access rule are built this way is recorded in DR-0042.
 - `FR-BLOB-008`, `FR-BLOB-009`, `FR-BLOB-030`, `NFR-BLOB-001` —
   `src/adapters/filesystem_blobs.rs` unit tests write, deduplicate, limit,
   read, and sweep files in a temporary directory.
-- `FR-BLOB-007`, `FR-BLOB-015`, `FR-BLOB-030`, `FR-BLOB-031` (storage) —
+- `FR-BLOB-007`, `FR-BLOB-015`, `FR-BLOB-016`, `FR-BLOB-030`, `FR-BLOB-031`
+  (storage) —
   `tests/postgres_repository.rs` when `PLANRS_TEST_DATABASE_URL` is set.
 - `FR-BLOB-040` — `src/main.rs` unit test for the directory setting.
+- `NFR-BLOB-002` — `src/telemetry.rs` unit test redacts the `name` query
+  parameter.
 - Running-app check: an image uploaded from a page is stored once under
   `PLANRS_BLOB_DIR` by its digest, shown in the page, and answered `304` on
   reload; another member who can read only a second page sees the image after

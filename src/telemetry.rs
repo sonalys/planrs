@@ -257,9 +257,10 @@ fn route_label(request: &Request) -> String {
     )
 }
 
-/// Query parameters whose values are credentials or protocol secrets, such
-/// as the single sign-on callback's authorization code (`NFR-OIDC-002`).
-const SECRET_QUERY_PARAMETERS: [&str; 9] = [
+/// Query parameters whose values traces must not record: credentials or
+/// protocol secrets, such as the single sign-on callback's authorization code
+/// (`NFR-OIDC-002`), and the name of an uploaded file (`NFR-BLOB-002`).
+const SECRET_QUERY_PARAMETERS: [&str; 10] = [
     "code",
     "state",
     "nonce",
@@ -269,6 +270,7 @@ const SECRET_QUERY_PARAMETERS: [&str; 9] = [
     "refresh_token",
     "code_verifier",
     "session_state",
+    "name",
 ];
 
 /// The query string as traces may record it: every secret parameter keeps
@@ -465,5 +467,14 @@ mod tests {
         assert_eq!(loggable_query("CODE=abc"), "CODE=[redacted]");
         assert_eq!(loggable_query(""), "");
         assert_eq!(loggable_query("flag"), "flag");
+    }
+
+    // NFR-BLOB-002
+    #[test]
+    fn uploaded_file_names_are_redacted() {
+        assert_eq!(
+            loggable_query("document=0190a000-0000-7000-8000-000000000001&name=Payroll%202026.pdf"),
+            "document=0190a000-0000-7000-8000-000000000001&name=[redacted]"
+        );
     }
 }

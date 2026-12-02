@@ -46,7 +46,7 @@ behavior is specified in [`blobs.spec.md`](../../src/controller/blobs.spec.md)
   the document, so it grants a document's readers nothing its writer could not
   already hand them by downloading and uploading the bytes again. The server
   loads a blob's referrers and their ancestors when it decides access to the
-  blob.
+  blob; a blob has at most 64 referrers, which bounds that work.
 - **Blob documents are read-only, and only uploads make them.** Their
   `properties` sit outside the CRDT projection, so a content update would
   overwrite them (the row projection keeps only `content_type`, `folder`, and

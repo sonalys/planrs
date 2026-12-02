@@ -1,5 +1,8 @@
 /target
 
+# Uploaded blobs of a local server (PLANRS_BLOB_DIR defaults to data/blobs)
+/data/
+
 # Project-local agent tooling installed by scripts/setup-agent-lsp.sh
 /.opencode/tools/
 

@@ -2,6 +2,7 @@
 
 mod access;
 mod awareness;
+pub mod blobs;
 mod documents;
 mod error;
 mod events;
@@ -20,6 +21,8 @@ mod workspace;
 mod ws_protocol;
 mod ws_session;
 
+#[cfg(test)]
+mod blobs_tests;
 #[cfg(test)]
 mod oidc_tests;
 #[cfg(test)]

@@ -147,6 +147,7 @@ const TEAM_FOLDER: &str = concat!(
 );
 
 use crate::{
+    adapters::filesystem_blobs::FilesystemBlobStore,
     adapters::memory::{
         InMemoryAccessRepository, InMemoryDocumentBatchWriter, InMemoryDocumentRepository,
         InMemoryInvitationRepository, InMemoryOnboardingRepository, InMemorySessionRepository,
@@ -486,6 +487,14 @@ fn detached_batch_writer() -> Arc<InMemoryDocumentBatchWriter> {
     ))
 }
 
+/// A blob store in a fresh temporary directory, created only when a test
+/// stores something in it.
+pub(super) fn test_blob_store() -> Arc<FilesystemBlobStore> {
+    Arc::new(FilesystemBlobStore::new(
+        std::env::temp_dir().join(format!("planrs-test-blobs-{}", Uuid::now_v7())),
+    ))
+}
+
 fn test_state() -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
     let documents = Arc::new(InMemoryDocumentRepository::default());
@@ -500,6 +509,7 @@ fn test_state() -> Arc<AppState> {
         invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
         document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
         oidc: None,
+        blob_store: test_blob_store(),
     }))
 }
 
@@ -544,6 +554,7 @@ impl TestServer {
                 access.clone(),
             )),
             oidc: None,
+            blob_store: test_blob_store(),
         }));
         let app = app_with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -777,6 +788,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
         document_batch_writer: detached_batch_writer(),
         oidc: None,
+        blob_store: test_blob_store(),
     }));
     let response = login(
         State(state.clone()),
@@ -4706,6 +4718,7 @@ async fn two_websocket_sessions_share_inline_reference_updates() {
                 access,
             )),
             oidc: None,
+            blob_store: test_blob_store(),
         },
         std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
     );
@@ -4864,6 +4877,7 @@ async fn serves_built_frontend_beside_the_api() {
             invitation_repository: Arc::new(InMemoryInvitationRepository::default()),
             document_batch_writer: detached_batch_writer(),
             oidc: None,
+            blob_store: test_blob_store(),
         },
         &dir,
     );
