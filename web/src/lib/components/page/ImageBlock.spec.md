@@ -1,6 +1,6 @@
 # Image Block Specification
 
-Status: implemented (2026-12-02)
+Status: proposed (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -131,6 +131,20 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - **FR-IMAGE-023** After a page is duplicated, the new page shall be added as a
   referrer of the blob of every image block it holds, with the same warning
   when that fails.
+- **FR-IMAGE-024** Clicking an image block shall select the whole block and
+  show it as selected, so that copy, cut, Backspace, and Delete apply to it as
+  to any wholly selected block (`FR-SECTION-057`, `FR-SECTION-058`).
+- **FR-IMAGE-025** When a copy or cut selects exactly one image block and
+  nothing else, and the browser lets the page write images to the
+  clipboard, the clipboard shall carry the image as `image/png` (converted
+  when it is stored in another format) together with the planrs
+  representation of the block (`FR-IMAGE-021`), so other applications paste
+  the image. When the image cannot be read or converted, the copy shall
+  still carry the planrs representation.
+- **FR-IMAGE-026** When a paste into a page carries the planrs representation
+  of blocks, the page shall paste those blocks, naming the same blobs
+  without uploading anything (`FR-IMAGE-021`, `FR-IMAGE-022`), even when the
+  clipboard also carries image files.
 
 ## Out of scope
 
@@ -151,6 +165,11 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   message.
 - `FR-IMAGE-021` — `web/src/lib/editor/pageClipboard.test.ts` keeps valid
   image blocks and drops invalid ones.
+- `FR-IMAGE-024`–`FR-IMAGE-026` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
+  selects an image block by clicking it, copies it with an `image/png` part
+  and the planrs representation, and pastes that copy as the same blob
+  without an upload; `web/src/lib/editor/clipboardCommands.test.ts` writes
+  the image part.
 - `FR-IMAGE-022`, `FR-IMAGE-023` — `web/src/lib/app/imageUpload.test.ts`
   adds each valid blob reference once; `web/src/lib/app/imageReferences.test.ts`
   runs the paste and duplication code, which add references for pasted and
