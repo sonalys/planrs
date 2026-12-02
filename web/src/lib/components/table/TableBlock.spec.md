@@ -236,6 +236,13 @@ reader can arrange a table they cannot edit.
   system shall keep every column at least wide enough for a short word, keep
   the row tools column at its full width, and let the table scroll sideways
   inside the block.
+- **FR-TABLE-085** A local table shall span the full width of the page column
+  it sits in, lined up with the text around it, and its `Add row` control
+  shall be as wide as the table; a linked table view shall span the same
+  width less the bar that marks it as a view.
+- **FR-TABLE-086** The row drag handle shall sit in a gutter outside the
+  table's right edge, in the page margin, so it takes no width from the
+  table's columns.
 
 ### Row documents
 
@@ -525,6 +532,17 @@ shows it outside edit mode.
   narrow block and asserts the column widths and the sideways scroll; the live
   app shows seven columns with a 44px tools column and a reachable
   `Add column` control.
+- `FR-TABLE-085`, `FR-TABLE-086` — `TableBlock.browser.test.ts` lays a table
+  out in a 600px column with a 40px margin beside it and asserts the table and
+  `Add row` span the column and that nothing scrolls sideways; on a desktop
+  pointer (the throwaway desktop config described in
+  `docs/agents/frontend-browser-testing.md`) it also asserts the row grip sits
+  past the table's right edge inside the margin, and on touch, where rows are
+  held to drag, that no grip is shown. The running app (desktop pointer,
+  demo content) measures the Release tracker table and `Add row` at the page
+  column's 664–1328px with the grip at 1327–1353px in the margin, the All
+  features table at the column's 656–1320px and its table view from its view
+  bar to 1320px, and no sideways scroll of the table or the page.
 - `FR-TABLE-027` — `focusNavigation.browser.test.ts` focuses a cell in the
   named block when two blocks contain the same cell key;
   `ViewTableCell.browser.test.ts` covers the arrow keys of a view cell; the

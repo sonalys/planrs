@@ -26,6 +26,8 @@
     onRowDrop: (event: DragEvent, rowRef: TableRowKey) => void
     onAddRow?: () => void
     tableId?: string
+    /** Add the row tools column, as the page does. */
+    withTools?: boolean
   }
 
   let {
@@ -46,16 +48,22 @@
     onRowDrop,
     onAddRow,
     tableId,
+    withTools = false,
   }: Props = $props()
 
   const features = tableFeatures({})
-  const columns = $derived<Array<ColumnDef<typeof features, TableRowConfig>>>(
-    config.columns.map((column) => ({
-      id: column.id,
-      header: () => column.name,
-      cell: (context) => `Cell ${context.row.index + 1}`,
-    })),
-  )
+  const columns = $derived<Array<ColumnDef<typeof features, TableRowConfig>>>([
+    ...config.columns.map(
+      (column): ColumnDef<typeof features, TableRowConfig> => ({
+        id: column.id,
+        header: () => column.name,
+        cell: (context) => `Cell ${context.row.index + 1}`,
+      }),
+    ),
+    ...(withTools
+      ? [{ id: '__tools', header: () => '', cell: () => '' }]
+      : []),
+  ])
   const table = createTable({
     features,
     get columns() {
