@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
