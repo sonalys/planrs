@@ -22,7 +22,10 @@ use std::{
 
 use chrono::Utc;
 use planrs::{
-    adapters::postgres::{PoolConfig, PostgresRepository},
+    adapters::{
+        document_cache::Flushed,
+        postgres::{PoolConfig, PostgresRepository},
+    },
     crdt::CrdtDocument,
     ports::repository::{
         AccessRepository, DocumentBatchEntry, DocumentBatchWriter, DocumentId, DocumentRepository,
@@ -40,6 +43,8 @@ struct Database {
     /// Reads and writes the tables directly, for what the repository does
     /// not expose.
     pool: PgPool,
+    /// The repository's URL, scoped to the test schema.
+    url: String,
 }
 
 /// Runs `test` against a freshly migrated schema and drops the schema
@@ -104,7 +109,12 @@ where
         .await
         .expect("connect to the test schema");
 
-    let outcome = tokio::spawn(test(Database { repository, pool })).await;
+    let outcome = tokio::spawn(test(Database {
+        repository,
+        pool,
+        url: scoped,
+    }))
+    .await;
     sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
         .execute(&admin)
         .await
@@ -166,9 +176,9 @@ impl Database {
         id
     }
 
-    /// The current state of a document: its snapshot with the updates that
-    /// are only in the log applied. Reads the tables directly because
-    /// loading a document materializes its snapshot.
+    /// The current state of a document as stored: its snapshot with the
+    /// updates that are only in the log applied. Reads the tables directly,
+    /// not the repository's cache.
     async fn state(&self, id: DocumentId) -> Vec<u8> {
         let row = sqlx::query(
             "SELECT snapshot, snapshot_event_id, state_current FROM documents WHERE id = $1",
@@ -204,6 +214,30 @@ impl Database {
                 .await
                 .unwrap();
         (row.get("snapshot_event_id"), row.get("state_current"))
+    }
+
+    /// Another server on the same database, with nothing cached: what the
+    /// server is after a restart.
+    async fn restarted(&self) -> PostgresRepository {
+        PostgresRepository::connect(&self.url)
+            .await
+            .expect("connect a second repository")
+    }
+
+    /// Writes back the cached documents and expects no failure.
+    async fn flush(&self) -> usize {
+        let flushed = self.repository.flush_documents().await;
+        assert_eq!(flushed.failed, 0, "a write-back failed");
+        flushed.written
+    }
+
+    /// The row's `xmin`: it changes whenever the row is written.
+    async fn row_version(&self, id: DocumentId) -> String {
+        sqlx::query_scalar("SELECT xmin::text FROM documents WHERE id = $1")
+            .bind(id.as_uuid())
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
     }
 
     async fn exists(&self, id: DocumentId) -> bool {
@@ -249,31 +283,95 @@ impl Database {
     }
 }
 
-// NFR-RELIABILITY-001, DR-0006: materializing a snapshot while reading must
-// not mark the row current when an update committed behind the reader.
+/// The newest event of a document's log.
+async fn newest_event(pool: &PgPool, id: DocumentId) -> i64 {
+    sqlx::query_scalar("SELECT MAX(id) FROM document_updates WHERE document_id = $1")
+        .bind(id.as_uuid())
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn backend_pid(connection: &mut sqlx::PgConnection) -> i32 {
+    sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(connection)
+        .await
+        .unwrap()
+}
+
+// NFR-RELIABILITY-001, DR-0050: an acknowledged update is in the log. A
+// server that stops without writing anything back, as in a crash, loses
+// none of it.
 #[tokio::test]
-async fn load_does_not_materialize_past_a_concurrently_committed_update() {
+async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
     with_database(|database| async move {
         let author = UserId::new();
         let id = database
             .seed(author, json!({ "content_type": "page" }))
             .await;
-        let (snapshot_event_id, state_current) = database.document_row(id).await;
-        assert!(!state_current, "the seed update is only in the log");
+        let mut last = 0;
+        for status in ["one", "two", "three"] {
+            let state = database
+                .repository
+                .load_document(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .document
+                .encode_state();
+            last = database
+                .repository
+                .append_update(id, author, &edit_of(&state, "status", json!(status)))
+                .await
+                .unwrap()
+                .unwrap()
+                .id;
+        }
+        assert!(
+            !database.document_row(id).await.1,
+            "nothing was written back"
+        );
+
+        let restarted = database.restarted().await;
+        let loaded = restarted.load_document(id).await.unwrap().unwrap();
+        assert_eq!(loaded.last_event_id, last);
+        let properties = loaded.document.get_properties().unwrap();
+        assert_eq!(properties.get("title"), Some(&json!("Seed")));
+        assert_eq!(properties.get("status"), Some(&json!("three")));
+        // The restarted server writes the snapshot back at its first flush.
+        assert_eq!(
+            restarted.flush_documents().await,
+            Flushed {
+                written: 1,
+                failed: 0
+            }
+        );
+        assert_eq!(database.document_row(id).await, (last, true));
+    })
+    .await;
+}
+
+// NFR-RELIABILITY-005, DR-0050: a write-back waits for an update that holds
+// the row's KEY SHARE lock, as every log insert does, and must not mark the
+// snapshot current behind it.
+#[tokio::test]
+async fn a_write_back_does_not_mark_the_snapshot_current_behind_a_committed_update() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        assert!(
+            !database.document_row(id).await.1,
+            "the seed is only in the log"
+        );
+        let cached = newest_event(&database.pool, id).await;
         let late = edit_of(&database.state(id).await, "status", json!("late"));
 
-        // A writer in the position of `append_update`: it holds the row lock
-        // and has appended an event it has not committed yet.
+        // Another writer of the log: its event's foreign key holds the row's
+        // KEY SHARE lock until it commits.
         let mut writer = database.pool.begin().await.unwrap();
-        let writer_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-            .fetch_one(&mut *writer)
-            .await
-            .unwrap();
-        sqlx::query("SELECT id FROM documents WHERE id = $1 FOR UPDATE")
-            .bind(id.as_uuid())
-            .execute(&mut *writer)
-            .await
-            .unwrap();
+        let writer_pid = backend_pid(&mut writer).await;
         let late_event_id: i64 = sqlx::query_scalar(
             "INSERT INTO document_updates (document_id, actor_id, update_data) \
              VALUES ($1, $2, $3) RETURNING id",
@@ -284,32 +382,31 @@ async fn load_does_not_materialize_past_a_concurrently_committed_update() {
         .fetch_one(&mut *writer)
         .await
         .unwrap();
-        sqlx::query("UPDATE documents SET state_current = false, updated_at = now() WHERE id = $1")
-            .bind(id.as_uuid())
-            .execute(&mut *writer)
-            .await
-            .unwrap();
 
-        // The reader sees the state before the writer's event and wants to
-        // store it as the snapshot; that waits for the row lock.
-        let reader = tokio::spawn({
+        let flush = tokio::spawn({
             let repository = database.repository.clone();
-            async move { repository.load_document(id).await }
+            async move { repository.flush_documents().await }
         });
         database.wait_until_blocked_by(writer_pid).await;
         writer.commit().await.unwrap();
-        let read = reader.await.unwrap().unwrap().unwrap();
-        // The read began before the commit; either answer is a consistent one.
-        assert!(read.last_event_id < late_event_id);
+        assert_eq!(
+            flush.await.unwrap(),
+            Flushed {
+                written: 1,
+                failed: 0
+            }
+        );
 
-        // The row must still say the log holds something the snapshot lacks.
+        // The snapshot is what the cache held; the row must still say the
+        // log holds more.
         assert_eq!(
             database.document_row(id).await,
-            (snapshot_event_id, false),
+            (cached, false),
             "the snapshot was marked current behind a committed update"
         );
         let loaded = database
-            .repository
+            .restarted()
+            .await
             .load_document(id)
             .await
             .unwrap()
@@ -320,19 +417,231 @@ async fn load_does_not_materialize_past_a_concurrently_committed_update() {
             Some(&json!("late")),
             "the concurrently committed update was dropped"
         );
-        // With nothing racing, that load did store the snapshot.
-        assert_eq!(database.document_row(id).await, (late_event_id, true));
+    })
+    .await;
+}
+
+// NFR-RELIABILITY-005, DR-0050: an update that waits for a write-back reads
+// the row as the write-back committed it. Read from the statement's own
+// snapshot, the row would still look behind and the update would leave the
+// snapshot marked current without it.
+#[tokio::test]
+async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        assert!(
+            !database.document_row(id).await.1,
+            "the seed is only in the log"
+        );
+        let state = database.state(id).await;
+        let written_through = newest_event(&database.pool, id).await;
+
+        // A write-back, as another server does it, that has not committed.
+        let mut write_back = database.pool.begin().await.unwrap();
+        let write_back_pid = backend_pid(&mut write_back).await;
+        sqlx::query("SELECT id FROM documents WHERE id = $1 FOR UPDATE")
+            .bind(id.as_uuid())
+            .execute(&mut *write_back)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true \
+             WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .bind(&state)
+        .bind(written_through)
+        .execute(&mut *write_back)
+        .await
+        .unwrap();
+
+        // The same title again: the update changes neither the listing nor
+        // the author, so only `state_current` can make it write the row.
+        let update = tokio::spawn({
+            let repository = database.repository.clone();
+            let edit = edit_of(&state, "title", json!("Seed"));
+            async move { repository.append_update(id, author, &edit).await }
+        });
+        database.wait_until_blocked_by(write_back_pid).await;
+        write_back.commit().await.unwrap();
+        let event = update.await.unwrap().unwrap().unwrap();
+
         assert_eq!(
-            database.loaded_properties(id).await.get("status"),
-            Some(&json!("late"))
+            database.document_row(id).await,
+            (written_through, false),
+            "the row was left current behind the update"
+        );
+        let loaded = database
+            .restarted()
+            .await
+            .load_document(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.last_event_id, event.id, "a load skipped the update");
+    })
+    .await;
+}
+
+// NFR-RELIABILITY-012, NFR-RELIABILITY-010: the listing projection, author,
+// and activity are stored with the update. An update that changes none of
+// them does not write the row; the flush stores the snapshot and moves the
+// modification time to the newest update.
+#[tokio::test]
+async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .insert(json!({ "content_type": "page", "folder": "projects" }))
+            .await;
+        let first = database
+            .repository
+            .append_update(id, author, &first_update(&[("title", json!("Listed"))]))
+            .await
+            .unwrap()
+            .unwrap();
+        let summary = database
+            .repository
+            .get_document_summary(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.properties["title"], json!("Listed"));
+        assert_eq!(summary.properties["folder"], json!("projects"));
+        let activity = database
+            .repository
+            .get_document_activity(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(activity.author_id, Some(author));
+        assert_eq!(activity.last_editor_id, Some(author));
+
+        let version = database.row_version(id).await;
+        let state = database
+            .repository
+            .load_document(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .encode_state();
+        let second = database
+            .repository
+            .append_update(id, author, &edit_of(&state, "title", json!("Listed")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(second.id > first.id);
+        assert_eq!(
+            database.row_version(id).await,
+            version,
+            "an update that changes no listing data rewrote the row"
+        );
+        let profile = database
+            .repository
+            .list_user_activity(author, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(profile.len(), 1);
+        assert_eq!(profile[0].activity_count, 2);
+        assert_eq!(profile[0].last_event_id, second.id);
+
+        assert_eq!(database.flush().await, 1);
+        assert_eq!(database.document_row(id).await, (second.id, true));
+        let summary = database
+            .repository
+            .get_document_summary(id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.updated_at, second.created_at);
+        assert_eq!(database.flush().await, 0, "nothing is left to write back");
+    })
+    .await;
+}
+
+// NFR-RELIABILITY-008, NFR-RELIABILITY-009
+#[tokio::test]
+async fn eviction_writes_back_the_least_recently_used_document() {
+    with_database(|database| async move {
+        let repository = database.repository.clone().with_document_cache_capacity(1);
+        let author = UserId::new();
+        let mut documents = Vec::new();
+        for title in ["First", "Second"] {
+            let id = DocumentId::new();
+            repository
+                .create_document_with_id(id, &json!({ "content_type": "page" }))
+                .await
+                .unwrap();
+            repository
+                .append_update(id, author, &first_update(&[("title", json!(title))]))
+                .await
+                .unwrap()
+                .unwrap();
+            documents.push(id);
+        }
+        let [first, second] = documents[..] else {
+            unreachable!()
+        };
+        assert_eq!(repository.cached_documents(), 1);
+        assert_eq!(
+            database.document_row(first).await,
+            (newest_event(&database.pool, first).await, true),
+            "the evicted document's snapshot was not stored"
+        );
+        assert!(
+            !database.document_row(second).await.1,
+            "the cached document waits for a flush"
         );
     })
     .await;
 }
 
-// DR-0006: a load reads a document's row and its tail from one snapshot. A
-// newer snapshot stored between the two reads, with the events it contains
-// compacted away, must not leave the load with the old snapshot and no tail.
+// NFR-RELIABILITY-013
+#[tokio::test]
+async fn a_purged_document_is_neither_served_nor_written_back() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        assert!(
+            database
+                .repository
+                .delete_document(id, author)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            database
+                .repository
+                .purge_trashed_before(Utc::now() + chrono::Duration::seconds(1))
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(database.repository.cached_documents(), 0);
+        assert_eq!(database.flush().await, 0);
+
+        // A document made later under the same id starts empty.
+        database
+            .repository
+            .create_document_with_id(id, &json!({ "content_type": "page" }))
+            .await
+            .unwrap();
+        assert_eq!(database.loaded_properties(id).await.get("title"), None);
+    })
+    .await;
+}
+
+// DR-0006, DR-0050: a load of a document that is not cached reads its row
+// and its tail from one snapshot. A newer snapshot stored between the two
+// reads, with the events it contains compacted away, must not leave the
+// load with the old snapshot and no tail.
 #[tokio::test]
 async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
     with_database(|database| async move {
@@ -360,8 +669,9 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
             .execute(&mut *compaction)
             .await
             .unwrap();
+        // A server that has not cached the document reads it from storage.
         let reader = tokio::spawn({
-            let repository = database.repository.clone();
+            let repository = database.restarted().await;
             async move { repository.load_document(id).await }
         });
         database.wait_until_blocked_by(compaction_pid).await;
@@ -430,12 +740,7 @@ async fn compaction_does_not_change_the_author() {
                 .unwrap();
         }
         // Compaction only touches events the stored snapshot contains.
-        database
-            .repository
-            .load_document(id)
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(database.flush().await, 1);
 
         let removed = database
             .repository
@@ -1002,11 +1307,12 @@ async fn a_lock_wait_ends_at_the_lock_timeout() {
     .await;
 }
 
-// DR-0006: storing the loaded state as the snapshot is an optimization of the
-// read. A load whose snapshot write cannot take the row lock in time still
-// returns the document, and stores nothing.
+// NFR-RELIABILITY-006, NFR-RELIABILITY-009, DR-0050: a load stores nothing,
+// so it returns while the row is locked. A write-back that cannot take the
+// row lock in time stores nothing, keeps the document, and the next flush
+// stores it.
 #[tokio::test]
-async fn a_load_returns_the_document_when_its_snapshot_write_times_out() {
+async fn a_timed_out_write_back_keeps_the_document_for_the_next_flush() {
     let config = PoolConfig {
         lock_timeout: Duration::from_millis(300),
         ..PoolConfig::default()
@@ -1027,10 +1333,11 @@ async fn a_load_returns_the_document_when_its_snapshot_write_times_out() {
 
         let started = Instant::now();
         let loaded = database
-            .repository
+            .restarted()
+            .await
             .load_document(id)
             .await
-            .expect("a load whose snapshot write timed out")
+            .expect("a load of a locked row")
             .unwrap();
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(loaded.last_event_id > snapshot_event_id);
@@ -1038,21 +1345,25 @@ async fn a_load_returns_the_document_when_its_snapshot_write_times_out() {
             loaded.document.get_properties().unwrap().get("title"),
             Some(&json!("Seed"))
         );
+
+        let flushed = database.repository.flush_documents().await;
+        assert_eq!(
+            flushed,
+            Flushed {
+                written: 0,
+                failed: 1
+            }
+        );
         holder.rollback().await.unwrap();
         assert_eq!(
             database.document_row(id).await,
             (snapshot_event_id, false),
-            "the timed-out snapshot write stored something"
+            "the timed-out write-back stored something"
         );
+        assert_eq!(database.repository.cached_documents(), 1);
 
-        // With the row free, the next load stores the snapshot.
-        let again = database
-            .repository
-            .load_document(id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(again.last_event_id, loaded.last_event_id);
+        // With the row free, the next flush stores the snapshot.
+        assert_eq!(database.flush().await, 1);
         assert_eq!(
             database.document_row(id).await,
             (loaded.last_event_id, true)
@@ -1122,12 +1433,7 @@ async fn maintenance_outlasts_the_request_statement_timeout() {
         assert!(database.exists(live).await);
 
         // Compaction takes the same longer timeout and still works.
-        database
-            .repository
-            .load_document(live)
-            .await
-            .unwrap()
-            .unwrap();
+        assert_eq!(database.flush().await, 1);
         assert_eq!(
             database
                 .repository

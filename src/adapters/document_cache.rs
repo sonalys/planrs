@@ -270,26 +270,14 @@ impl<S: DocumentStore> DocumentCache<S> {
         index.clock += 1;
         let now = index.clock;
         let Index { slots, order, .. } = &mut *index;
-        let slot = match slots.get_mut(&id) {
-            Some(indexed) => {
-                order.remove(&indexed.used);
-                indexed.used = now;
-                indexed.slot.clone()
-            }
-            None => {
-                let slot = Arc::new(Slot::default());
-                slots.insert(
-                    id,
-                    Indexed {
-                        slot: slot.clone(),
-                        used: now,
-                    },
-                );
-                slot
-            }
-        };
+        let indexed = slots.entry(id).or_insert_with(|| Indexed {
+            slot: Arc::new(Slot::default()),
+            used: now,
+        });
+        order.remove(&indexed.used);
+        indexed.used = now;
         order.insert(now, id);
-        slot
+        indexed.slot.clone()
     }
 
     /// Ends a use of `id`'s slot: drops a slot left empty that nobody else
@@ -365,7 +353,9 @@ impl<S: DocumentStore> DocumentCache<S> {
                     Appended::Stale | Appended::Stored { .. } => {
                         return Err(RepositoryError::storage(
                             "The document changed outside this server",
-                        )(format!("document {id} is ahead of its cached state")));
+                        )(format!(
+                            "document {id} is ahead of its cached state"
+                        )));
                     }
                 }
             }
@@ -516,7 +506,12 @@ impl<S: DocumentStore> DocumentCache<S> {
         let ids: Vec<DocumentId> = self.index().slots.keys().copied().collect();
         let mut flushed = Flushed::default();
         for id in ids {
-            let Some(slot) = self.index().slots.get(&id).map(|indexed| indexed.slot.clone()) else {
+            let Some(slot) = self
+                .index()
+                .slots
+                .get(&id)
+                .map(|indexed| indexed.slot.clone())
+            else {
                 continue;
             };
             let mut guard = slot.entry.lock().await;
@@ -559,7 +554,8 @@ impl<S: DocumentStore> DocumentCache<S> {
     pub(crate) fn spawn_flush(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
         let cache = self.clone();
         tokio::spawn(async move {
-            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            let mut ticks =
+                tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticks.tick().await;
@@ -641,7 +637,9 @@ mod tests {
             Ok(Some(StoredDocument {
                 document: CrdtDocument::restore(&row.snapshot, &updates).unwrap(),
                 created_at: row.created_at,
-                last_event_id: tail.last().map_or(row.snapshot_event_id, |(event, _)| *event),
+                last_event_id: tail
+                    .last()
+                    .map_or(row.snapshot_event_id, |(event, _)| *event),
                 snapshot_current: tail.is_empty(),
                 newest_update_at: None,
             }))
@@ -660,16 +658,16 @@ mod tests {
             if row.trashed {
                 return Ok(Appended::Trashed);
             }
-            if tables
-                .log
-                .iter()
-                .any(|(document, event, _)| *document == append.id && *event > append.after_event_id)
-            {
+            if tables.log.iter().any(|(document, event, _)| {
+                *document == append.id && *event > append.after_event_id
+            }) {
                 return Ok(Appended::Stale);
             }
             tables.next_event += 1;
             let event_id = tables.next_event;
-            tables.log.push((append.id, event_id, append.update.to_vec()));
+            tables
+                .log
+                .push((append.id, event_id, append.update.to_vec()));
             row.properties = append.properties.cloned();
             Ok(Appended::Stored {
                 event_id,
@@ -742,7 +740,12 @@ mod tests {
         document.encode_state_since(&before)
     }
 
-    async fn set(cache: &DocumentCache<FakeStore>, id: DocumentId, name: &str, value: Value) -> i64 {
+    async fn set(
+        cache: &DocumentCache<FakeStore>,
+        id: DocumentId,
+        name: &str,
+        value: Value,
+    ) -> i64 {
         let loaded = cache.load(id).await.unwrap().unwrap();
         cache
             .append_update(id, UserId::new(), &edit(&loaded.document, name, &value))
@@ -752,7 +755,11 @@ mod tests {
             .id
     }
 
-    async fn property(cache: &DocumentCache<FakeStore>, id: DocumentId, name: &str) -> Option<Value> {
+    async fn property(
+        cache: &DocumentCache<FakeStore>,
+        id: DocumentId,
+        name: &str,
+    ) -> Option<Value> {
         cache
             .load(id)
             .await
@@ -791,9 +798,17 @@ mod tests {
         let id = create(&cache);
         let event = set(&cache, id, "title", json!("Logged")).await;
         let tables = cache.store().tables();
-        assert!(tables.log.iter().any(|(document, logged, _)| *document == id && *logged == event));
+        assert!(
+            tables
+                .log
+                .iter()
+                .any(|(document, logged, _)| *document == id && *logged == event)
+        );
         assert_eq!(
-            tables.rows[&id].properties.as_ref().and_then(|properties| properties.get("title")),
+            tables.rows[&id]
+                .properties
+                .as_ref()
+                .and_then(|properties| properties.get("title")),
             Some(&json!("Logged"))
         );
         // Nothing was written back yet: the snapshot is the empty one.
@@ -839,8 +854,15 @@ mod tests {
         let stored = cache.store().tables().rows[&second].snapshot_event_id;
         assert!(stored > 0, "the evicted document's snapshot was stored");
         let before = loads(&cache);
-        assert_eq!(property(&cache, second, "title").await, Some(json!("Second")));
-        assert_eq!(loads(&cache), before + 1, "the evicted document is loaded again");
+        assert_eq!(
+            property(&cache, second, "title").await,
+            Some(json!("Second"))
+        );
+        assert_eq!(
+            loads(&cache),
+            before + 1,
+            "the evicted document is loaded again"
+        );
     }
 
     // NFR-RELIABILITY-008: a document a request is using stays.
@@ -869,13 +891,31 @@ mod tests {
         let kept = create(&cache);
         let other = create(&cache);
         set(&cache, kept, "title", json!("Kept")).await;
-        cache.store().fail_write_backs.store(true, Ordering::Relaxed);
+        cache
+            .store()
+            .fail_write_backs
+            .store(true, Ordering::Relaxed);
         property(&cache, other, "title").await;
         assert_eq!(cache.len(), 2, "the dirty document was not let go");
 
-        assert_eq!(cache.flush().await, Flushed { written: 0, failed: 1 });
-        cache.store().fail_write_backs.store(false, Ordering::Relaxed);
-        assert_eq!(cache.flush().await, Flushed { written: 1, failed: 0 });
+        assert_eq!(
+            cache.flush().await,
+            Flushed {
+                written: 0,
+                failed: 1
+            }
+        );
+        cache
+            .store()
+            .fail_write_backs
+            .store(false, Ordering::Relaxed);
+        assert_eq!(
+            cache.flush().await,
+            Flushed {
+                written: 1,
+                failed: 0
+            }
+        );
         assert!(cache.store().tables().rows[&kept].snapshot_event_id > 0);
     }
 
@@ -890,7 +930,13 @@ mod tests {
         set(&cache, second, "title", json!("Second")).await;
         property(&cache, unchanged, "title").await;
 
-        assert_eq!(cache.flush().await, Flushed { written: 2, failed: 0 });
+        assert_eq!(
+            cache.flush().await,
+            Flushed {
+                written: 2,
+                failed: 0
+            }
+        );
         assert_eq!(cache.flush().await, Flushed::default());
         let tables = cache.store().tables();
         assert_eq!(tables.rows[&first].snapshot_event_id, event);
@@ -908,16 +954,25 @@ mod tests {
         let id = create(&cache);
         let task = cache.spawn_flush(Duration::from_millis(100));
         set(&cache, id, "title", json!("Timed")).await;
-        assert!(write_backs(&cache).is_empty(), "nothing before the interval");
+        assert!(
+            write_backs(&cache).is_empty(),
+            "nothing before the interval"
+        );
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while write_backs(&cache).is_empty() {
-            assert!(std::time::Instant::now() < deadline, "the flush task never ran");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the flush task never ran"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(write_backs(&cache), vec![id]);
         set(&cache, id, "title", json!("Again")).await;
         while write_backs(&cache).len() < 2 {
-            assert!(std::time::Instant::now() < deadline, "the flush task stopped");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the flush task stopped"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         task.abort();
@@ -933,7 +988,10 @@ mod tests {
             .append_update(id, UserId::new(), b"not an update")
             .await
             .unwrap_err();
-        assert!(matches!(error, RepositoryError::InvalidUpdate(_)), "{error:?}");
+        assert!(
+            matches!(error, RepositoryError::InvalidUpdate(_)),
+            "{error:?}"
+        );
         assert_eq!(property(&cache, id, "title").await, Some(json!("Stored")));
     }
 
@@ -944,10 +1002,17 @@ mod tests {
         let loaded = cache.load(id).await.unwrap().unwrap();
         cache.store().tables().rows.get_mut(&id).unwrap().trashed = true;
         let error = cache
-            .append_update(id, UserId::new(), &edit(&loaded.document, "title", &json!("Late")))
+            .append_update(
+                id,
+                UserId::new(),
+                &edit(&loaded.document, "title", &json!("Late")),
+            )
             .await
             .unwrap_err();
-        assert!(matches!(error, RepositoryError::DocumentTrashed), "{error:?}");
+        assert!(
+            matches!(error, RepositoryError::DocumentTrashed),
+            "{error:?}"
+        );
         assert_eq!(property(&cache, id, "title").await, None);
     }
 
@@ -966,7 +1031,14 @@ mod tests {
             tables.log.push((id, event, foreign));
         }
         set(&cache, id, "title", json!("Ours")).await;
-        let properties = cache.load(id).await.unwrap().unwrap().document.get_properties().unwrap();
+        let properties = cache
+            .load(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .get_properties()
+            .unwrap();
         assert_eq!(properties.get("status"), Some(&json!("foreign")));
         assert_eq!(properties.get("title"), Some(&json!("Ours")));
     }

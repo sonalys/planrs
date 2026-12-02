@@ -98,7 +98,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let flush_interval = Duration::from_secs(positive_setting(
         "PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS",
-        env::var("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS").ok().as_deref(),
+        env::var("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS")
+            .ok()
+            .as_deref(),
         document_cache::DEFAULT_FLUSH_INTERVAL.as_secs(),
     )?);
     let postgres = Arc::new(
@@ -344,8 +346,7 @@ mod tests {
     // FR-API-005, FR-API-006
     #[test]
     fn document_cache_settings_come_from_the_environment_or_the_default() {
-        let capacity =
-            |value| positive_setting("PLANRS_DOCUMENT_CACHE_CAPACITY", value, 256_usize);
+        let capacity = |value| positive_setting("PLANRS_DOCUMENT_CACHE_CAPACITY", value, 256_usize);
         assert_eq!(capacity(None), Ok(256));
         assert_eq!(capacity(Some(" ")), Ok(256));
         assert_eq!(capacity(Some("1000")), Ok(1000));
@@ -355,7 +356,10 @@ mod tests {
         assert_eq!(interval(Some(" 30 ")), Ok(30));
         for invalid in ["0", "-1", "1.5", "5s", "many"] {
             let error = interval(Some(invalid)).unwrap_err();
-            assert!(error.contains("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS"), "{error}");
+            assert!(
+                error.contains("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS"),
+                "{error}"
+            );
             assert!(capacity(Some(invalid)).is_err(), "{invalid}");
         }
     }

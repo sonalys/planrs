@@ -176,7 +176,7 @@ impl Database {
 
     /// The current state of a document: its snapshot with the updates that
     /// are only in the log applied, as a clone copies it. Reads the tables
-    /// directly because loading a document materializes its snapshot.
+    /// directly, not the repository's cache.
     async fn state(&self, id: DocumentId) -> Vec<u8> {
         let row = sqlx::query(
             "SELECT snapshot, snapshot_event_id, state_current FROM documents WHERE id = $1",
@@ -203,9 +203,12 @@ impl Database {
             .encode_state()
     }
 
-    /// Loads the document, which stores its current state as the snapshot.
+    /// Stores the document's current state as its snapshot: loading caches
+    /// it, and a flush writes back what the stored snapshot lacks.
     async fn materialize(&self, id: DocumentId) {
         self.repository.load_document(id).await.unwrap().unwrap();
+        let flushed = self.repository.flush_documents().await;
+        assert_eq!(flushed.failed, 0, "a write-back failed");
     }
 
     async fn stored_properties(&self, id: DocumentId) -> serde_json::Map<String, Value> {
