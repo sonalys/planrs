@@ -758,6 +758,11 @@ export interface TableColumnTypeChangePlan {
   config: TableSectionConfig
   /** The row documents whose value is rewritten after the table is saved. */
   rewrites: TableColumnRewrite[]
+  /**
+   * Rows `Start empty` links only once their rewrite has found the document
+   * made for the table (FR-TABLE-073, FR-TABLE-079).
+   */
+  linkAfterRewrite: TableColumnRewrite[]
 }
 
 /**
@@ -766,13 +771,16 @@ export interface TableColumnTypeChangePlan {
  * documents hold (FR-TABLE-071); `empty` links every row document to the
  * column's property and makes the column an ordinary one again
  * (FR-TABLE-073, FR-TABLE-078); `unlink` drops every link of the column and
- * marks it unlinked (FR-TABLE-074).
+ * marks it unlinked (FR-TABLE-074). `ownsRow` may include rows not read yet;
+ * `confirmed` names those already known to be the table's, whose cells
+ * `empty` links at once.
  */
 export function tableColumnTypeChangePlan(
   config: TableSectionConfig,
   next: TableColumnConfig,
   change: TableColumnTypeChange,
   ownsRow: (id: DocumentId) => boolean,
+  confirmed: (id: DocumentId) => boolean = () => true,
 ): TableColumnTypeChangePlan {
   const ordinary: TableColumnConfig = { ...next }
   delete ordinary.unlinked
@@ -790,17 +798,29 @@ export function tableColumnTypeChangePlan(
     const cells = Object.fromEntries(
       Object.entries(config.cells).filter(([key]) => !key.endsWith(suffix)),
     )
-    return { config: { ...config, columns, cells }, rewrites: [] }
+    return {
+      config: { ...config, columns, cells },
+      rewrites: [],
+      linkAfterRewrite: [],
+    }
   }
   const rewrites = tableColumnRewrites(config, next, change, ownsRow)
   if (change === 'convert') {
-    return { config: { ...config, columns }, rewrites }
+    return { config: { ...config, columns }, rewrites, linkAfterRewrite: [] }
   }
   const cells = { ...config.cells }
-  for (const { id, path } of rewrites) {
-    cells[tableCellKey(id, column.id)] = { $ref: id, path }
+  const linkAfterRewrite: TableColumnRewrite[] = []
+  for (const rewrite of rewrites) {
+    if (!confirmed(rewrite.id)) {
+      linkAfterRewrite.push(rewrite)
+      continue
+    }
+    cells[tableCellKey(rewrite.id, column.id)] = {
+      $ref: rewrite.id,
+      path: rewrite.path,
+    }
   }
-  return { config: { ...config, columns, cells }, rewrites }
+  return { config: { ...config, columns, cells }, rewrites, linkAfterRewrite }
 }
 
 /**

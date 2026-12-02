@@ -327,7 +327,9 @@ shows it outside edit mode.
   linked), the system shall show it unavailable with the reason beside it.
 - **FR-TABLE-081** When a row document cannot be rewritten, because the writer
   cannot write or read it or the write fails, the system shall leave it as it
-  is, save the rest, and tell the writer how many rows were not rewritten.
+  is, save the rest, and tell the writer how many rows were not rewritten. A
+  document that turns out not to be made for the table is left alone and not
+  counted (`FR-TABLE-079`).
 - **FR-TABLE-082** While a page is writable, a cell that must be linked by hand
   before it takes a value and is not linked (a cell of a reference column or
   of an unlinked column) shall show, without being edited, that it is not
@@ -336,9 +338,11 @@ shows it outside edit mode.
 - **FR-TABLE-083** When a writer links a cell of an unlinked column that is not
   a reference column to a page without choosing one of its properties, the
   system shall leave the cell unlinked and ask for a property.
-- **FR-TABLE-084** When a column's type changes again while the row documents
-  of an earlier change are still being rewritten, the system shall stop the
-  earlier rewrite, so the later change decides the values.
+- **FR-TABLE-084** When a column's type changes again, the change is undone,
+  or the column is removed while the row documents of a type change are still
+  being rewritten, the system shall stop that rewrite, so the table as it is
+  now decides the values; a change that could not be saved shall not stop
+  it.
 
 ### Column header and menu
 
@@ -687,8 +691,10 @@ shows it outside edit mode.
 - `FR-TABLE-072` — `tableCells.test.ts` covers the type pairs that convert and
   those that never do (`tableColumnTypeConvertible`) and the reason shown.
 - `FR-TABLE-073` — `tableCells.test.ts` links every row document of the table
-  and leaves other cells; `tableColumns.svelte.test.ts` stores the empty value
-  in a row that had the property and in one that did not.
+  and leaves other cells, and leaves a row not confirmed yet to be linked after
+  its rewrite; `tableColumns.svelte.test.ts` stores the empty value in a row
+  that had the property and in one that did not, and links a row not read yet
+  only once its document turns out to be the table's.
 - `FR-TABLE-074` — `tableCells.test.ts` drops every link of the column and
   keeps the others; `tableColumns.svelte.test.ts` finds the column unlinked,
   no document written, and the flag kept when the column is renamed later;
@@ -713,8 +719,9 @@ shows it outside edit mode.
   `TableColumnEditorPanel.browser.test.ts` renders an unavailable choice as a
   disabled radio described by its reason.
 - `FR-TABLE-081` — `tableColumns.svelte.test.ts` fails one write and finds the
-  other rows rewritten and a warning counting the rows left as they were, and
-  tries a row whose document had not been read yet.
+  other rows rewritten and a warning counting only that row, not a document
+  that is not the table's, and tries a row whose document had not been read
+  yet.
 - `FR-TABLE-082` — `tableCells.test.ts` covers which cells must be linked first
   (`tableCellNeedsLink`), which `PageTableCell.svelte` marks `Not linked` with
   the link icon for a writer; the running app shows the mark on an unlinked
@@ -724,4 +731,7 @@ shows it outside edit mode.
   column's cell to it; `TableCellSetupPanel.svelte` labels the action
   `Link property` for such a cell.
 - `FR-TABLE-084` — `tableColumns.svelte.test.ts` holds a row document back
-  while a second type change is saved and finds only the later change written.
+  while a second type change is saved, while the change is undone, while the
+  column is removed, and while a second change fails to save, and finds only
+  the later change written, nothing written, nothing written, and the first
+  change written.

@@ -96,6 +96,7 @@ function useTable(config: TableSectionConfig): void {
 
 const { saveTableColumn, tableColumnsState, tableColumnTypeChangeChoicesFor } =
   await import('./tableColumns.svelte')
+const { saveTableConfig } = await import('./tableData.svelte')
 const { accessState } = await import('./access.svelte')
 const { noticesState } = await import('./notices.svelte')
 
@@ -279,8 +280,34 @@ describe('saving a column type change', () => {
     expect(stored.writes).toEqual([
       { id: written, path: 'Estimate', value: { type: 'integer', value: 3 } },
     ])
+    // The failed write is counted; the document that is not the table's is
+    // left alone, not failed.
     expect(noticesState.noticeTone).toBe('warning')
-    expect(noticesState.editorNotice).toContain('2 rows could not be rewritten')
+    expect(noticesState.editorNotice).toBe(
+      'One row could not be rewritten and keeps its old value.',
+    )
+  })
+
+  // FR-TABLE-073, FR-TABLE-079
+  it('links a row not read yet only once its document turns out to be the table’s', async () => {
+    const ours = rowDocument(undefined)
+    const theirs = rowDocument({ type: 'string', value: 'x' }, 'another-block')
+    // Neither the table nor the document list has read them yet.
+    table.state.tableDocValues = {}
+    const column = estimateTable([ours, theirs], [])
+    editColumn(column, 'integer', 'empty')
+
+    await saveTableColumn()
+
+    // The column's save links nothing it has not confirmed.
+    expect(table.saved[0]?.cells).toEqual({})
+    expect(table.saved.at(-1)?.cells).toEqual({
+      [tableCellKey(ours, column.id)]: { $ref: ours, path: 'Estimate' },
+    })
+    expect(stored.writes).toEqual([
+      { id: ours, path: 'Estimate', value: { type: 'integer', value: 0 } },
+    ])
+    expect(noticesState.editorNotice).toBe('')
   })
 
   // FR-TABLE-079, FR-TABLE-081
@@ -326,5 +353,63 @@ describe('saving a column type change', () => {
       { id: slow, path: 'Estimate', value: { type: 'boolean', value: true } },
     ])
     expect(noticesState.editorNotice).toBe('')
+  })
+
+  /** Start converting a column whose one row document loads only on `load`. */
+  async function heldConversion() {
+    const slow = rowDocument({ type: 'string', value: '1' })
+    let load = () => {}
+    stored.held.set(
+      slow,
+      new Promise<void>((resolve) => {
+        load = resolve
+      }),
+    )
+    const column = estimateTable([slow])
+    editColumn(column, 'integer', 'convert')
+    const saving = saveTableColumn()
+    await vi.waitFor(() => expect(stored.waiting).toBe(1))
+    return { slow, column, saving, load: () => load() }
+  }
+
+  // FR-TABLE-084
+  it('stops the rewrite when the type change is undone', async () => {
+    const { column, saving, load } = await heldConversion()
+
+    // Undo puts the table back as it was, without the column dialog.
+    useTable({ ...table.state.tableConfig, columns: [column] })
+    load()
+    await saving
+
+    expect(stored.writes).toEqual([])
+  })
+
+  // FR-TABLE-084
+  it('stops the rewrite when the column is removed', async () => {
+    const { saving, load } = await heldConversion()
+
+    useTable({ ...table.state.tableConfig, columns: [], cells: {} })
+    load()
+    await saving
+
+    expect(stored.writes).toEqual([])
+  })
+
+  // FR-TABLE-084
+  it('keeps the rewrite going when a later change could not be saved', async () => {
+    const { slow, column, saving, load } = await heldConversion()
+
+    vi.mocked(saveTableConfig).mockResolvedValueOnce(false)
+    editColumn({ ...column, type: 'integer' }, 'boolean', 'convert')
+    await saveTableColumn()
+    expect(tableColumnsState.tableColumnEditor?.error).toBe(
+      'Could not save the column.',
+    )
+    load()
+    await saving
+
+    expect(stored.writes).toEqual([
+      { id: slow, path: 'Estimate', value: { type: 'integer', value: 1 } },
+    ])
   })
 })

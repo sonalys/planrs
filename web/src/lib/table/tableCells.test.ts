@@ -1351,6 +1351,29 @@ describe('tableColumnTypeChangePlan', () => {
     })
   })
 
+  // FR-TABLE-073, FR-TABLE-079
+  it('leaves the link of a row not confirmed yet until its document is', () => {
+    const { column, config, ownsRow, owned, ownedUnlinked } = typeChangeTable()
+    const plan = tableColumnTypeChangePlan(
+      config,
+      { ...column, type: 'integer' },
+      'empty',
+      ownsRow,
+      (id) => id !== ownedUnlinked,
+    )
+    expect(plan.rewrites.map((rewrite) => rewrite.id)).toContain(ownedUnlinked)
+    expect(plan.linkAfterRewrite).toEqual([
+      { id: ownedUnlinked, path: 'Estimate' },
+    ])
+    expect(
+      plan.config.cells[tableCellKey(ownedUnlinked, column.id)],
+    ).toBeUndefined()
+    expect(plan.config.cells[tableCellKey(owned, column.id)]).toEqual({
+      $ref: owned,
+      path: 'Estimate',
+    })
+  })
+
   // FR-TABLE-078
   it('makes an unlinked column an ordinary one again when it starts empty', () => {
     const { column, config, ownsRow } = typeChangeTable()

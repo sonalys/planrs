@@ -52,17 +52,22 @@ still holds the old value. So an unlinked column has to be recorded somewhere.
   edit takes. The documents are written a few at a time. Each one is changed
   separately: there is no transaction across documents. A document that
   cannot be written is left as it is and counted, and the writer is told how
-  many were skipped (`FR-TABLE-081`). A later type change of the same column
-  stops an earlier rewrite that is still running (`FR-TABLE-084`). A change
-  made on this device bumps a per-column counter, which stops the earlier
-  rewrite at once. A change made by someone else stops it once the saved
-  table shows a type that is neither the old type nor the new one; the old
-  type still counts because the saved table can lag behind the save.
+  many were skipped (`FR-TABLE-081`). A rewrite stops when the column's type
+  changes again, when the change is undone, or when the column is removed
+  (`FR-TABLE-084`). A change made on this device bumps a per-column counter,
+  which stops the earlier rewrite at once; a change that fails to save gives
+  the counter back. Otherwise the open table decides: the rewrite stops when
+  the column is gone, or when it shows any type but the new one after it has
+  shown the new one. Until it has, the old type still counts, because the
+  table can lag behind the save. On a page that is no longer open, the
+  rewrite carries on.
 - **Which documents.** Only a row document made for this table is rewritten:
   one whose `source` names the table block (DR-0023). The client checks
   `source` again against the document snapshot it loads before writing. A
   row whose document the client has not read yet is tried as well, and that
-  check decides whether it is written. A
+  check decides whether it is written; `Start empty` links such a row's cell
+  only once the check has passed. A document the check turns away is left
+  alone and not counted as a failure. A
   title is never rewritten, and neither is a property of a page of its own or
   of another page that a cell is linked to (`FR-TABLE-079`).
 - **Conversion rules.** A value is converted the way an edited cell reads it

@@ -14,11 +14,15 @@ import {
   partSource,
   tableColumnType,
 } from '@/lib/models/properties'
-import type { TableColumnConfig } from '@/lib/models/types'
+import type {
+  TableColumnConfig,
+  TableSectionConfig,
+} from '@/lib/models/types'
 import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import {
   type TableColumnRewrite,
   type TableColumnTypeChangeChoice,
+  tableCellKey,
   tableColumnConvertedValue,
   tableColumnNameConflict,
   tableColumnPathHolder,
@@ -327,10 +331,13 @@ export async function saveTableColumn(): Promise<void> {
         )
       : null
   // FR-TABLE-084: a later type change of the column stops the rewrite of an
-  // earlier one still running.
+  // earlier one still running. A save that fails gives it back.
+  const earlierRewrite = columnRewrites.get(column.id)
+  let thisRewrite: number | null = null
   if (existing && tableColumnType(existing.type) !== column.type) {
     rewriteGeneration += 1
-    columnRewrites.set(column.id, rewriteGeneration)
+    thisRewrite = rewriteGeneration
+    columnRewrites.set(column.id, thisRewrite)
   }
   if (change && sectionId && existing) {
     // FR-TABLE-070: the table is saved with the choice applied, then the row
@@ -340,6 +347,7 @@ export async function saveTableColumn(): Promise<void> {
       column,
       change,
       tableRowOwned,
+      tableRowKnown,
     )
     columns = plan.config.columns
     cells = plan.config.cells
@@ -350,14 +358,25 @@ export async function saveTableColumn(): Promise<void> {
       tableColumnType(existing.type),
       type,
     )
-    rewrite = () =>
-      rewriteTableRows(sectionId, plan.rewrites, current, (stored) =>
-        change === 'empty'
-          ? defaultTablePropertyValue(type)
-          : stored === undefined
-            ? undefined
-            : tableColumnConvertedValue(stored, type),
+    rewrite = async () => {
+      const found = await rewriteTableRows(
+        sectionId,
+        plan.rewrites,
+        current,
+        (stored) =>
+          change === 'empty'
+            ? defaultTablePropertyValue(type)
+            : stored === undefined
+              ? undefined
+              : tableColumnConvertedValue(stored, type),
       )
+      await linkRowsAfterRewrite(
+        sectionId,
+        column.id,
+        plan.linkAfterRewrite.filter((row) => found.has(row.id)),
+        current,
+      )
+    }
   } else if (editor.mode === 'edit' && editor.columnId) {
     columns = tableDataState.tableConfig.columns.map((current) =>
       current.id === editor.columnId ? column : current,
@@ -384,6 +403,10 @@ export async function saveTableColumn(): Promise<void> {
     cells,
   })
   if (!saved) {
+    if (thisRewrite !== null && columnRewrites.get(column.id) === thisRewrite) {
+      if (earlierRewrite === undefined) columnRewrites.delete(column.id)
+      else columnRewrites.set(column.id, earlierRewrite)
+    }
     editor.error = 'Could not save the column.'
     return
   }
@@ -415,19 +438,34 @@ export function tableColumnTypeChangeChoicesFor(
   )
 }
 
+/** Whether the table has read the row's document or the document list has. */
+function tableRowKnown(id: DocumentId): boolean {
+  return (
+    tableDataState.tableDocValues[id] !== undefined ||
+    documentSummary(id) !== null
+  )
+}
+
 /**
  * A row document made for the active table block (DR-0023). A row whose
  * document has not been read yet is tried too: the rewrite checks `source`
- * on the document itself before writing, and counts it when it cannot
- * (FR-TABLE-079, FR-TABLE-081).
+ * on the document itself before writing (FR-TABLE-079).
  */
 function tableRowOwned(id: DocumentId): boolean {
   const section = tableDataState.tableSection
   if (!section) return false
-  const known =
-    tableDataState.tableDocValues[id] !== undefined ||
-    documentSummary(id) !== null
-  return !known || tableRowSource(id) === section.id
+  return !tableRowKnown(id) || tableRowSource(id) === section.id
+}
+
+/** The table block `sectionId` as the open page has it, if it is open. */
+function openTable(sectionId: string): TableSectionConfig | null {
+  if (tableDataState.tableSection?.id === sectionId) {
+    return tableDataState.tableConfig
+  }
+  const section = pageSectionsState.pageSections.find(
+    (entry) => entry.id === sectionId && entry.type === 'table',
+  )
+  return section ? (section.table ?? { columns: [], rows: [], cells: {} }) : null
 }
 
 // FR-TABLE-084: the type change each column's rewrite belongs to.
@@ -437,10 +475,11 @@ const columnRewrites = new Map<ColumnId, number>()
 /**
  * Whether a rewrite started for the column's change from `from` to `to` is
  * still the column's latest change (FR-TABLE-084). A later change made here
- * stops it at once; one made by someone else stops it once the table shows a
- * third type. The saved table can lag behind the save for a moment, so the
- * old type still counts. A page that is no longer open does not stop it: the
- * documents are written all the same.
+ * stops it at once. Otherwise the open table decides: the column removed, or
+ * showing any type but `to` once it has shown `to` (another change, someone
+ * else's, or an undo), stops it. Until then the old type still counts, since
+ * the table can lag behind the save for a moment. A page that is no longer
+ * open does not stop it: the documents are written all the same.
  */
 function tableColumnRewriteCurrent(
   sectionId: string,
@@ -449,15 +488,45 @@ function tableColumnRewriteCurrent(
   to: string,
 ): () => boolean {
   const generation = columnRewrites.get(columnId)
+  let applied = false
   return () => {
     if (columnRewrites.get(columnId) !== generation) return false
-    const live = pageSectionsState.pageSections
-      .find((section) => section.id === sectionId)
-      ?.table?.columns.find((column) => column.id === columnId)
-    if (!live) return true
+    const table = openTable(sectionId)
+    if (!table) return true
+    const live = table.columns.find((column) => column.id === columnId)
+    if (!live) return false
     const type = tableColumnType(live.type)
-    return type === to || type === from
+    if (type === to) {
+      applied = true
+      return true
+    }
+    return !applied && type === from
   }
+}
+
+/**
+ * Link the cells of rows whose rewrite found the document made for the table
+ * (FR-TABLE-073), while the change is still the column's latest and the table
+ * is the active one; otherwise the column links them when they are opened
+ * (FR-TABLE-067).
+ */
+async function linkRowsAfterRewrite(
+  sectionId: string,
+  columnId: ColumnId,
+  rows: readonly TableColumnRewrite[],
+  current: () => boolean,
+): Promise<void> {
+  if (rows.length === 0 || !current()) return
+  if (tableDataState.tableSection?.id !== sectionId) return
+  const cells = { ...tableDataState.tableConfig.cells }
+  let added = false
+  for (const { id, path } of rows) {
+    const key = tableCellKey(id, columnId)
+    if (cells[key] !== undefined) continue
+    cells[key] = { $ref: id, path }
+    added = true
+  }
+  if (added) await saveTableConfig({ ...tableDataState.tableConfig, cells })
 }
 
 function propertiesOf(json: string): Record<string, unknown> {
@@ -476,18 +545,21 @@ const ROW_REWRITES_AT_ONCE = 4
 /**
  * Write the value each row document holds for a column after its type
  * changed (FR-TABLE-071, FR-TABLE-073), a few documents at a time. A document
- * the writer cannot write, one that turns out not to be made for this table,
- * and one whose write fails are left as they are and counted (FR-TABLE-081).
- * Once `current` says a later type change took over, the remaining rows are
- * left to it (FR-TABLE-084). `valueFor` gets the stored value and returns the
- * one to store, or `undefined` to leave it.
+ * the writer cannot write, and one whose write fails, are left as they are
+ * and counted (FR-TABLE-081). One that turns out not to be made for this
+ * table is left alone and not counted (FR-TABLE-079). Once `current` says a
+ * later type change took over, the remaining rows are left to it
+ * (FR-TABLE-084). `valueFor` gets the stored value and returns the one to
+ * store, or `undefined` to leave it. Returns the rows whose document was
+ * found to be the table's.
  */
 async function rewriteTableRows(
   sectionId: string,
   rewrites: readonly TableColumnRewrite[],
   current: () => boolean,
   valueFor: (stored: unknown) => unknown,
-): Promise<void> {
+): Promise<Set<DocumentId>> {
+  const found = new Set<DocumentId>()
   let skipped = 0
   let next = 0
   const rewriteRow = async ({ id, path }: TableColumnRewrite) => {
@@ -509,10 +581,8 @@ async function rewriteTableRows(
           if (!current()) return
           const properties = propertiesOf(document.getSection('properties'))
           // FR-TABLE-079: the document is checked again, as it is now.
-          if (partSource(properties) !== sectionId) {
-            skipped += 1
-            return
-          }
+          if (partSource(properties) !== sectionId) return
+          found.add(id)
           const stored = properties[path]
           const value = valueFor(stored)
           if (value === undefined || sameValue(stored, value)) return
@@ -559,6 +629,7 @@ async function rewriteTableRows(
         : `${skipped} rows could not be rewritten and keep their old values.`,
     )
   }
+  return found
 }
 
 export function removeTableColumn(
