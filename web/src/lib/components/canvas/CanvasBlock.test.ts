@@ -995,6 +995,353 @@ describe('CanvasBlock', () => {
     expect(surface).toBeTruthy()
   })
 
+  /** Two boxes joined by an arrow bent through two dots, the arrow selected. */
+  async function bentArrow() {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d00b')
+    const view = setup({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          points: [
+            { x: 250, y: 220 },
+            { x: 330, y: 220 },
+          ],
+        }),
+      ],
+    })
+    // Select the arrow where its line passes through the first dot.
+    await view.pointer('pointerdown', 250, 220)
+    await view.pointer('pointerup', 250, 220)
+    const dot = (index: number) => {
+      const element = view.container.querySelector<HTMLElement>(
+        `[data-canvas-point="${index}"]`,
+      )
+      if (!element) throw new Error(`no dot ${index}`)
+      return element
+    }
+    const press = (
+      target: Element,
+      type: string,
+      x: number,
+      y: number,
+      init: { button?: number; pointerType?: string } = {},
+    ) =>
+      fireEvent(
+        target,
+        Object.assign(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            button: init.button ?? 0,
+          }),
+          { pointerType: init.pointerType ?? 'mouse' },
+        ),
+      )
+    return { ...view, arrow, dot, press }
+  }
+
+  // FR-CANVAS-092
+  it('removes a dot double-clicked although the clicks reach the canvas', async () => {
+    const { pointer, onchange, arrow } = await bentArrow()
+    // The press on the dot captured the pointer, so the browser sends the
+    // double click to the canvas, at the dot.
+    await pointer('dblclick', 331, 222)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: arrow, values: { points: [{ x: 250, y: 220 }] } },
+    ])
+  })
+
+  // FR-CANVAS-148
+  it('offers Remove dot first on a right click on a dot', async () => {
+    const { dot, press, onchange, arrow } = await bentArrow()
+    await press(dot(1), 'contextmenu', 330, 220, { button: 2 })
+    expect(screen.getAllByRole('menuitem')[0]).toHaveAccessibleName(
+      'Remove dot',
+    )
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Remove dot' }))
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: arrow, values: { points: [{ x: 250, y: 220 }] } },
+    ])
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  // FR-CANVAS-148, FR-CANVAS-150
+  it('offers Remove dot when a dot is held on a touch screen, moving nothing', async () => {
+    vi.useFakeTimers()
+    try {
+      const { dot, press, surface, onchange, arrow } = await bentArrow()
+      await press(dot(0), 'pointerdown', 250, 220, { pointerType: 'touch' })
+      // A finger trembles less than the 3 pixels a drag needs.
+      await press(surface, 'pointermove', 251, 221, { pointerType: 'touch' })
+      vi.advanceTimersByTime(600)
+      await tick()
+      expect(screen.getAllByRole('menuitem')[0]).toHaveAccessibleName(
+        'Remove dot',
+      )
+      await press(surface, 'pointerup', 251, 221, { pointerType: 'touch' })
+      expect(onchange).not.toHaveBeenCalled()
+      await fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Remove dot' }),
+      )
+      expect(onchange).toHaveBeenCalledExactlyOnceWith([
+        { id: arrow, values: { points: [{ x: 330, y: 220 }] } },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // FR-CANVAS-148
+  it('withdraws Remove dot when that dot moves while the menu is open', async () => {
+    const { dot, press, rerender, arrow } = await bentArrow()
+    await press(dot(1), 'contextmenu', 330, 220, { button: 2 })
+    expect(screen.getByRole('menuitem', { name: 'Remove dot' })).toBeTruthy()
+    // Someone else removes the first dot: index 1 no longer names it.
+    await rerender({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          points: [{ x: 330, y: 220 }],
+        }),
+      ],
+    })
+    expect(screen.queryByRole('menuitem', { name: 'Remove dot' })).toBeNull()
+    expect(screen.getByRole('menuitem', { name: 'Remove all dots' })).toBeTruthy()
+  })
+
+  // FR-CANVAS-148, FR-CANVAS-150
+  it('opens no menu when a held dot is already being dragged', async () => {
+    vi.useFakeTimers()
+    try {
+      const { dot, press, surface, onchange, arrow } = await bentArrow()
+      await press(dot(0), 'pointerdown', 250, 220, { pointerType: 'touch' })
+      await press(surface, 'pointermove', 250, 223, { pointerType: 'touch' })
+      vi.advanceTimersByTime(600)
+      await tick()
+      expect(screen.queryByRole('menu')).toBeNull()
+      await press(surface, 'pointerup', 250, 223, { pointerType: 'touch' })
+      expect(onchange).toHaveBeenCalledExactlyOnceWith([
+        {
+          id: arrow,
+          values: {
+            points: [
+              { x: 250, y: 223 },
+              { x: 330, y: 220 },
+            ],
+          },
+        },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // FR-CANVAS-149
+  it('offers Remove all dots for an arrow with dots, from the keyboard too', async () => {
+    const { surface, onchange, arrow, rerender, menu } = await bentArrow()
+    await fireEvent.keyDown(surface, { key: 'ContextMenu' })
+    // Opened away from a dot, the menu has no single dot to remove.
+    expect(screen.queryByRole('menuitem', { name: 'Remove dot' })).toBeNull()
+    await fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Remove all dots' }),
+    )
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: arrow, values: { points: [] } },
+    ])
+    await rerender({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, { shape: 'arrow', start: first, end: second }),
+      ],
+    })
+    // Straight already, and a box: nothing to remove.
+    await fireEvent.keyDown(surface, { key: 'ContextMenu' })
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(
+      screen.queryByRole('menuitem', { name: 'Remove all dots' }),
+    ).toBeNull()
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await menu(150, 130)
+    expect(
+      screen.queryByRole('menuitem', { name: 'Remove all dots' }),
+    ).toBeNull()
+  })
+
+  // FR-CANVAS-150
+  it('moves a dot only once a drag goes 3 pixels', async () => {
+    const { container, dot, press, pointer, onchange, arrow } =
+      await bentArrow()
+    // A click on a dot, and on a faint dot, leaves the path as it was.
+    await press(dot(0), 'pointerdown', 250, 220)
+    await pointer('pointermove', 252, 221)
+    await pointer('pointerup', 252, 221)
+    const faint = container.querySelector<HTMLElement>('[data-canvas-midpoint]')
+    if (!faint) throw new Error('no faint dot')
+    const at = {
+      x: Number.parseFloat(faint.style.left),
+      y: Number.parseFloat(faint.style.top),
+    }
+    await press(faint, 'pointerdown', at.x, at.y)
+    await pointer('pointermove', at.x + 1, at.y + 2)
+    await pointer('pointerup', at.x + 1, at.y + 2)
+    expect(onchange).not.toHaveBeenCalled()
+    // Further than that, it is a drag.
+    await press(dot(0), 'pointerdown', 250, 220)
+    await pointer('pointermove', 250, 224)
+    await pointer('pointerup', 250, 224)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      {
+        id: arrow,
+        values: {
+          points: [
+            { x: 250, y: 224 },
+            { x: 330, y: 220 },
+          ],
+        },
+      },
+    ])
+  })
+
+  /** A finger on the canvas: a touch pointer of its own. */
+  const finger = (
+    target: Element,
+    type: string,
+    id: number,
+    x: number,
+    y: number,
+    isPrimary = false,
+  ) =>
+    fireEvent(
+      target,
+      Object.assign(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: y,
+          button: 0,
+        }),
+        { pointerType: 'touch', pointerId: id, isPrimary },
+      ),
+    )
+
+  // FR-CANVAS-151, FR-CANVAS-152
+  it('scrolls and zooms with two fingers about the point between them', async () => {
+    const { surface, container, onchange, pointer, selectedIds } = setup()
+    const world = () =>
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+    await pointer('pointerdown', 350, 130)
+    await pointer('pointerup', 350, 130)
+    expect(selectedIds()).toEqual([second])
+    // The first finger lands on a box, which would select it and start a
+    // move; the second turns that into scrolling and keeps the selection.
+    await finger(surface, 'pointerdown', 1, 150, 130)
+    expect(selectedIds()).toEqual([first])
+    await finger(surface, 'pointerdown', 2, 250, 130)
+    expect(selectedIds()).toEqual([second])
+    // Apart to twice the distance: twice the zoom, and the canvas point that
+    // was between the fingers, (200, 130), is between them still, at
+    // (250, 130): 200 × 2 − 150 = 250.
+    await finger(surface, 'pointermove', 2, 350, 130)
+    expect(world()).toBe('translate(-150px, -130px) scale(2)')
+    // Both down by 50: the view follows.
+    await finger(surface, 'pointermove', 1, 150, 180)
+    await finger(surface, 'pointermove', 2, 350, 180)
+    expect(world()).toBe('translate(-150px, -80px) scale(2)')
+    // Never past 400%.
+    await finger(surface, 'pointermove', 2, 3000, 180)
+    expect(world()).toMatch(/scale\(4\)$/)
+    await finger(surface, 'pointerup', 2, 3000, 180)
+    await finger(surface, 'pointerup', 1, 150, 180)
+    // The box under the first finger stayed where it was.
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-152
+  it('abandons a drawing when a second finger lands, and the finger left starts nothing', async () => {
+    vi.useFakeTimers()
+    try {
+      const { surface, container, oncreate } = setup()
+      const world = () =>
+        container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+      await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+      await finger(surface, 'pointerdown', 1, 400, 200)
+      await finger(surface, 'pointermove', 1, 460, 250)
+      expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+      await finger(surface, 'pointerdown', 2, 500, 300)
+      expect(container.querySelector('.canvas-object.pending')).toBeNull()
+      await finger(surface, 'pointerup', 2, 500, 300)
+      const after = world()
+      // The finger left behind neither draws nor scrolls, held or moved.
+      await finger(surface, 'pointermove', 1, 480, 300)
+      vi.advanceTimersByTime(600)
+      await tick()
+      await finger(surface, 'pointerup', 1, 480, 300)
+      expect(world()).toBe(after)
+      expect(oncreate).not.toHaveBeenCalled()
+      expect(screen.queryByRole('menu')).toBeNull()
+      // A held finger that is joined by a second one opens no menu either.
+      await fireEvent.click(screen.getByRole('button', { name: 'Selection' }))
+      await finger(surface, 'pointerdown', 3, 150, 130)
+      await finger(surface, 'pointerdown', 4, 250, 130)
+      vi.advanceTimersByTime(600)
+      await tick()
+      expect(screen.queryByRole('menu')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // FR-CANVAS-152
+  it('puts back a box a first finger was already dragging when a second lands', async () => {
+    const { surface, container, onchange } = setup()
+    const left = () =>
+      container.querySelector<HTMLElement>(`[data-canvas-object="${first}"]`)
+        ?.style.left
+    await finger(surface, 'pointerdown', 1, 150, 130, true)
+    await finger(surface, 'pointermove', 1, 180, 130)
+    expect(left()).toBe('130px')
+    await finger(surface, 'pointerdown', 2, 300, 300)
+    expect(left()).toBe('100px')
+    await finger(surface, 'pointerup', 2, 300, 300)
+    await finger(surface, 'pointerup', 1, 180, 130)
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-151, FR-CANVAS-152
+  it('keeps two fingers scrolling when a third lifts or is cancelled, and forgets a lost finger', async () => {
+    const { surface, container, onchange } = setup()
+    const world = () =>
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+    await finger(surface, 'pointerdown', 1, 50, 300, true)
+    await finger(surface, 'pointerdown', 2, 150, 300)
+    await finger(surface, 'pointerdown', 3, 250, 300)
+    await finger(surface, 'pointercancel', 3, 250, 300)
+    await finger(surface, 'pointermove', 2, 150, 340)
+    await finger(surface, 'pointermove', 1, 50, 340)
+    expect(world()).toBe('translate(0px, 40px) scale(1)')
+    // Finger 2's lift never reaches the canvas. A new primary touch is the
+    // only finger down, so it drags the box as one finger does.
+    await finger(surface, 'pointerup', 1, 50, 340)
+    await finger(surface, 'pointerdown', 4, 150, 170, true)
+    await finger(surface, 'pointermove', 4, 170, 170)
+    await finger(surface, 'pointerup', 4, 170, 170)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: first, values: { x: 120, y: 100 } },
+    ])
+  })
+
   // FR-CANVAS-036
   it('nudges the selection with the arrow keys and stores it after a pause', async () => {
     vi.useFakeTimers()

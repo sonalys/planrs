@@ -262,7 +262,14 @@
         target: Attachment | null
         moved: boolean
       }
-    | { kind: 'point'; id: DocumentId; index: number; points: Point[] }
+    | {
+        kind: 'point'
+        id: DocumentId
+        index: number
+        points: Point[]
+        start: Point
+        moved: boolean
+      }
     | {
         kind: 'resize'
         handle: CanvasHandle
@@ -271,6 +278,14 @@
         origins: Array<{ id: DocumentId } & Rect>
       }
     | { kind: 'height'; startY: number; origin: number }
+    | {
+        // FR-CANVAS-151: two fingers scroll and zoom the view.
+        kind: 'pinch'
+        ids: [number, number]
+        origin: Viewport
+        mid: Point
+        distance: number
+      }
 
   let surface = $state<HTMLDivElement | null>(null)
   let tool = $state<Tool>('select')
@@ -281,11 +296,23 @@
   let slot = $state<HTMLDivElement | null>(null)
   let root = $state<HTMLDivElement | null>(null)
   // FR-CANVAS-100: where the property editor was opened, inside the canvas.
-  let menu = $state<(Point & { view: 'menu' | 'properties' }) | null>(null)
+  // FR-CANVAS-148: `dot` is the dot the menu was opened on, if any: its
+  // arrow, its place in the path, and where it was.
+  let menu = $state<
+    | (Point & {
+        view: 'menu' | 'properties'
+        dot?: { arrow: DocumentId; index: number; at: Point }
+      })
+    | null
+  >(null)
   let panelTab = $state<'style' | 'text' | 'data'>('style')
   let holdStart: Point | null = null
   let animating = false
   let holdTimer: ReturnType<typeof setTimeout> | null = null
+  /** The fingers on the canvas, where each one is in the surface's pixels. */
+  const touches = new Map<number, Point>()
+  /** What was selected before the first finger touched, to go back to. */
+  let touchSelection: DocumentId[] = []
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
   let editing = $state<{ id: DocumentId; value: string } | null>(null)
   let expanded = $state(false)
@@ -475,6 +502,17 @@
   const menuOpen = $derived(
     menu?.view === 'properties' && canWrite && selected.length > 0,
   )
+  // FR-CANVAS-148: the dot the menu was opened on, while it is still that
+  // arrow's dot where it was; a change from elsewhere or another selection
+  // takes the action away rather than aim it at another dot.
+  const menuDot = $derived.by(() => {
+    const dot = menu?.dot
+    if (!dot || editedArrow?.id !== dot.arrow) return null
+    const point = editedArrow.points[dot.index]
+    return point && point.x === dot.at.x && point.y === dot.at.y
+      ? dot.index
+      : null
+  })
   // FR-CANVAS-101: the menu of things to do with the selection.
   const actionsOpen = $derived(
     menu?.view === 'menu' && canWrite && selected.length > 0,
@@ -786,16 +824,33 @@
     editingValue = null
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
+    if (event.pointerType === 'touch') {
+      // The primary touch is the only finger down: forget any whose lift
+      // never reached the canvas.
+      if (event.isPrimary) touches.clear()
+      touches.set(event.pointerId, screen)
+      if (touches.size >= 2) {
+        if (gesture?.kind !== 'pinch') startPinch()
+        return
+      }
+      touchSelection = selection
+    }
     if (event.pointerType === 'touch' && canWrite) {
       // A long press is the right click of a touch screen.
       if (holdTimer) clearTimeout(holdTimer)
       holdStart = screen
+      const heldDot = dotAt(event)
       holdTimer = setTimeout(() => {
         holdTimer = null
         // Any movement ended the wait, so the finger is still where it
         // came down: this is a press, not a drag.
         gesture = null
         drafts = {}
+        // FR-CANVAS-148: held on a dot, the menu offers to remove it.
+        if (heldDot !== null && editedArrow) {
+          openMenu(screen, editedArrow, heldDot)
+          return
+        }
         const hit = objectAt(point)
         if (hit || inSelectionFrame(point)) openMenu(screen, hit)
       }, 550)
@@ -863,7 +918,14 @@
         index = Number(dot.dataset.canvasMidpoint)
         points.splice(index, 0, { x: point.x, y: point.y })
       }
-      gesture = { kind: 'point', id: editedArrow.id, index, points }
+      gesture = {
+        kind: 'point',
+        id: editedArrow.id,
+        index,
+        points,
+        start: screen,
+        moved: false,
+      }
       capture()
       return
     }
@@ -969,7 +1031,69 @@
     onpointer?.(null)
   }
 
+  /** The point between two fingers, and how far apart they are. */
+  function between(a: Point, b: Point): { mid: Point; distance: number } {
+    return {
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      distance: Math.hypot(a.x - b.x, a.y - b.y),
+    }
+  }
+
+  // FR-CANVAS-152: a second finger abandons what the first one started and
+  // turns the gesture into scrolling and zooming (FR-CANVAS-151).
+  function startPinch(): void {
+    const [a, b] = [...touches.entries()]
+    if (!a || !b) return
+    if (holdTimer) clearTimeout(holdTimer)
+    holdTimer = null
+    drafts = {}
+    hover = null
+    // The first finger's press may have selected or cleared: undo that too.
+    selection = touchSelection
+    gesture = {
+      kind: 'pinch',
+      ids: [a[0], b[0]],
+      origin: viewport,
+      ...between(a[1], b[1]),
+    }
+    for (const id of [a[0], b[0]]) {
+      try {
+        surface?.setPointerCapture(id)
+      } catch {
+        // A synthetic pointer cannot be captured; the gesture still runs.
+      }
+    }
+  }
+
+  function pinchTo(active: Extract<Gesture, { kind: 'pinch' }>): void {
+    const a = touches.get(active.ids[0])
+    const b = touches.get(active.ids[1])
+    if (!a || !b) return
+    const now = between(a, b)
+    // Carry the point between the fingers along with them, then zoom
+    // about where they are now.
+    const carried = {
+      ...active.origin,
+      x: active.origin.x + now.mid.x - active.mid.x,
+      y: active.origin.y + now.mid.y - active.mid.y,
+    }
+    moveView(
+      zoomAt(
+        carried,
+        now.mid,
+        (active.origin.zoom * now.distance) / Math.max(1, active.distance),
+      ),
+    )
+  }
+
   function handlePointerMove(event: PointerEvent): void {
+    if (event.pointerType === 'touch' && touches.has(event.pointerId)) {
+      touches.set(event.pointerId, screenPoint(event))
+      if (gesture?.kind === 'pinch') {
+        pinchTo(gesture)
+        return
+      }
+    }
     reportPointer(event)
     if (holdTimer && holdStart) {
       const at = screenPoint(event)
@@ -985,7 +1109,7 @@
       hover = { at, target: attachAt(at, null) }
       return
     }
-    if (!active || active.kind === 'height') return
+    if (!active || active.kind === 'height' || active.kind === 'pinch') return
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
     if (active.kind === 'arrow' || active.kind === 'end') {
@@ -1008,6 +1132,19 @@
       return
     }
     if (active.kind === 'point') {
+      // FR-CANVAS-150: a dot moves, or a faint one becomes a dot, only once
+      // the pointer has gone 3 pixels; a click or a tap leaves the path.
+      if (
+        !active.moved &&
+        Math.hypot(screen.x - active.start.x, screen.y - active.start.y) <
+          DRAG_THRESHOLD
+      ) {
+        return
+      }
+      active.moved = true
+      // A drag under way is no long press.
+      if (holdTimer) clearTimeout(holdTimer)
+      holdTimer = null
       active.points[active.index] = {
         x: roundCanvas(point.x),
         y: roundCanvas(point.y),
@@ -1096,6 +1233,11 @@
   }
 
   function handlePointerUp(event: PointerEvent): void {
+    touches.delete(event.pointerId)
+    // A third finger lifting leaves the two that scroll and zoom.
+    if (gesture?.kind === 'pinch' && !gesture.ids.includes(event.pointerId)) {
+      return
+    }
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
     const active = gesture
@@ -1104,6 +1246,8 @@
     if (surface?.hasPointerCapture?.(event.pointerId)) {
       surface.releasePointerCapture(event.pointerId)
     }
+    // FR-CANVAS-152: the finger left on the canvas starts nothing.
+    if (active.kind === 'pinch') return
     if (active.kind === 'arrow') {
       if (!active.moved) return
       const to = attachAt(canvasPoint(event), active.from)
@@ -1150,7 +1294,11 @@
     if (active.kind === 'move' || active.kind === 'resize') commitDrafts()
   }
 
-  function handlePointerCancel(): void {
+  function handlePointerCancel(event: PointerEvent): void {
+    touches.delete(event.pointerId)
+    if (gesture?.kind === 'pinch' && !gesture.ids.includes(event.pointerId)) {
+      return
+    }
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
     // The browser took the gesture (a touch scroll): nothing is stored.
@@ -1163,18 +1311,12 @@
     if (!canWrite || tool !== 'select') return
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
-    const dot = target?.closest<HTMLElement>('[data-canvas-point]')
-    if (dot && editedArrow) {
-      // FR-CANVAS-092: a double click takes a dot out of the path.
-      const index = Number(dot.dataset.canvasPoint)
-      onchange([
-        {
-          id: editedArrow.id,
-          values: {
-            points: editedArrow.points.filter((_, at) => at !== index),
-          },
-        },
-      ])
+    // FR-CANVAS-092: a double click takes a dot out of the path. The press
+    // that started it captured the pointer, so the clicks reach the canvas
+    // rather than the dot: the dot is found by where it is.
+    const dot = dotAt(event)
+    if (dot !== null) {
+      removeDots([dot])
       return
     }
     const point = canvasPoint(event)
@@ -1190,7 +1332,11 @@
   // FR-CANVAS-101: the menu opens where the object was right clicked, kept
   // inside the canvas. `hit` is the object under the pointer; from the
   // keyboard there is none and the selection stays as it is.
-  function openMenu(screen: Point, hit: CanvasObject | null = null): void {
+  function openMenu(
+    screen: Point,
+    hit: CanvasObject | null = null,
+    dot: number | null = null,
+  ): void {
     if (!canWrite) return
     if (hit && !selection.includes(hit.id)) selection = grouped([hit.id])
     if (selection.length === 0) return
@@ -1202,7 +1348,76 @@
       view: 'menu',
       x: Math.max(8, Math.min(screen.x, width - 208)),
       y: Math.max(8, Math.min(screen.y, height - 60)),
+      ...(dot !== null && editedArrow?.points[dot]
+        ? {
+            dot: {
+              arrow: editedArrow.id,
+              index: dot,
+              at: { ...editedArrow.points[dot] },
+            },
+          }
+        : {}),
     }
+  }
+
+  /** Screen pixels from a dot's centre that still count as on it. */
+  const DOT_REACH = 10
+
+  /**
+   * The dot of the selected arrow under the pointer, found by the element
+   * pressed or, when the pointer was captured, by position.
+   */
+  function dotAt(event: {
+    target: EventTarget | null
+    clientX: number
+    clientY: number
+  }): number | null {
+    if (!editedArrow) return null
+    const element = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[data-canvas-point]',
+    )
+    // A captured pointer's events reach the canvas: ask the browser what is
+    // under the point, which counts a dot's whole hit area.
+    const under =
+      element ??
+      (typeof document.elementFromPoint === 'function'
+        ? document
+            .elementFromPoint(event.clientX, event.clientY)
+            ?.closest<HTMLElement>('[data-canvas-point]')
+        : null)
+    if (under && surface?.contains(under)) {
+      const index = Number(under.dataset.canvasPoint)
+      return editedArrow.points[index] ? index : null
+    }
+    const at = screenPoint(event)
+    let nearest: number | null = null
+    let best = DOT_REACH
+    editedArrow.points.forEach((point, index) => {
+      const distance = Math.hypot(
+        point.x * viewport.zoom + viewport.x - at.x,
+        point.y * viewport.zoom + viewport.y - at.y,
+      )
+      if (distance <= best) {
+        best = distance
+        nearest = index
+      }
+    })
+    return nearest
+  }
+
+  /**
+   * FR-CANVAS-092, FR-CANVAS-148, FR-CANVAS-149: take dots out of the
+   * selected arrow's path, as one change.
+   */
+  function removeDots(indexes: number[] | 'all'): void {
+    const arrow = editedArrow
+    if (!arrow || arrow.points.length === 0) return
+    const points =
+      indexes === 'all'
+        ? []
+        : arrow.points.filter((_, index) => !indexes.includes(index))
+    if (points.length === arrow.points.length) return
+    onchange([{ id: arrow.id, values: { points } }])
   }
 
   /** Whether a point is inside the frame drawn around the selection. */
@@ -1264,6 +1479,14 @@
 
   function handleContextMenu(event: MouseEvent): void {
     if (!canWrite) return
+    // FR-CANVAS-148: right-clicked on a dot, the menu offers to remove it.
+    const dot = dotAt(event)
+    if (dot !== null && editedArrow) {
+      event.preventDefault()
+      if (editing) commitEditing()
+      openMenu(screenPoint(event), editedArrow, dot)
+      return
+    }
     const point = canvasPoint(event)
     const hit = objectAt(point)
     if (!hit && !inSelectionFrame(point)) return
@@ -1509,6 +1732,29 @@
 
   function handleKeyup(event: KeyboardEvent): void {
     if (event.key === ' ') spaceHeld = false
+  }
+
+  // FR-CANVAS-153: two fingers on the canvas are the canvas's, not the
+  // page's: their touches are cancelled so the page neither scrolls nor
+  // zooms. One finger is left alone, to scroll the page over a canvas that
+  // is not in use. Fingers count wherever on the canvas they landed, a dot
+  // or a handle included. Svelte adds touch listeners as passive, so this
+  // one is added by hand.
+  function twoFingers(node: HTMLElement) {
+    const listener = (event: TouchEvent) => {
+      const onCanvas = Array.from(event.touches).filter(
+        (touch) => touch.target instanceof Node && node.contains(touch.target),
+      ).length
+      if (onCanvas >= 2 && event.cancelable) event.preventDefault()
+    }
+    node.addEventListener('touchstart', listener, { passive: false })
+    node.addEventListener('touchmove', listener, { passive: false })
+    return {
+      destroy: () => {
+        node.removeEventListener('touchstart', listener)
+        node.removeEventListener('touchmove', listener)
+      },
+    }
   }
 
   // A wheel listener that may cancel the scroll has to be registered as not
@@ -1832,6 +2078,7 @@
       style:--canvas-grid-x={`${viewport.x}px`}
       style:--canvas-grid-y={`${viewport.y}px`}
       use:wheel
+      use:twoFingers
       onpointerdown={handlePointerDown}
       onpointermove={handlePointerMove}
       onpointerup={handlePointerUp}
@@ -2213,6 +2460,32 @@
         style:top={`${menu.y}px`}
         use:keepInside={menu}
       >
+        {#if menuDot !== null}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              // Read before `act` closes the menu.
+              const dot = menuDot
+              if (dot !== null) act(() => removeDots([dot]))
+            }}
+          >
+            <Icon name="close" size={14} />
+            <span>Remove dot</span>
+          </button>
+        {/if}
+        {#if editedArrow && editedArrow.points.length > 0}
+          <!-- FR-CANVAS-149: straight from end to end again. -->
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => act(() => removeDots('all'))}
+          >
+            <Icon name="arrow" size={14} />
+            <span>Remove all dots</span>
+          </button>
+          <span class="canvas-menu-divider" role="separator"></span>
+        {/if}
         <button type="button" role="menuitem" onclick={openProperties}>
           <Icon name="palette" size={14} />
           <span>Properties…</span>

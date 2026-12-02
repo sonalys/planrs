@@ -140,6 +140,18 @@ style panel for the selection, and zoom controls in a corner.
   or with the middle button, the system shall scroll the canvas without
   changing any object; where a canvas is scrolled and zoomed to shall be kept
   on the device and never stored in the page.
+- **FR-CANVAS-151** When the viewer moves two fingers on a canvas, the system
+  shall scroll and zoom the view with them: the point of the canvas between
+  the fingers shall stay between them, and the zoom shall change in
+  proportion to the distance between them, between 10% and 400%.
+- **FR-CANVAS-152** When a second finger touches a canvas while a first one
+  is pressing, dragging, drawing, or holding on it, the system shall abandon
+  what the first finger started without storing anything and put back the
+  selection it changed; a finger left on the canvas after the other lifts
+  shall start nothing until it lifts too.
+- **FR-CANVAS-153** While two fingers are on a canvas, wherever on it they
+  landed, the system shall keep the page from scrolling or zooming with them;
+  one finger shall still scroll the page over a canvas that is not in use.
 - **FR-CANVAS-023** When the viewer presses on an object with the selection
   tool, the system shall select the topmost object whose shape contains that
   point, and shall show the selection with a frame and, for a writer, eight
@@ -290,6 +302,25 @@ style panel for the selection, and zoom controls in a corner.
   show its dots and a faint dot in the middle of each stretch; dragging a dot
   shall move it, dragging a faint dot shall add a dot there, and
   double-clicking a dot shall remove it.
+- **FR-CANVAS-148** When a writer right-clicks a dot of the selected arrow, or
+  presses and holds it on a touch screen without moving, the system shall open
+  the menu of `FR-CANVAS-101` for that arrow with Remove dot as its first
+  action, which takes that dot out of the arrow's path as one step of the
+  page's history; if the dot is moved or removed, or the selection changes,
+  while the menu is open, the system shall withdraw that action.
+- **FR-CANVAS-149** While the menu is open for one arrow that has dots, the
+  system shall offer Remove all dots, which takes every dot out of its path as
+  one step, so the arrow is routed from end to end as one with no dots
+  (`FR-CANVAS-098`).
+- **FR-CANVAS-150** The system shall move a dot, or add one from a faint dot,
+  only once the pointer has moved 3 pixels on screen from where it was
+  pressed; a click, a double-click, or a tap that moves less shall neither
+  move a dot nor add one.
+- **FR-CANVAS-154** The system shall draw the dots, the faint dots, and the
+  end handles of the selected arrow in the accent colour at full strength, at
+  least 3:1 against the sheet in either scheme and set off from the line under
+  them, larger on a touch screen; the one under the pointer shall grow and
+  fill to show that it can be pressed.
 - **FR-CANVAS-093** When an object is taken off a canvas, the system shall
   take off the arrows that start or end at it in the same step.
 - **FR-CANVAS-094** When a selection is duplicated, the system shall copy an
@@ -460,8 +491,8 @@ style panel for the selection, and zoom controls in a corner.
   rotation, nested groups, alignment guides, and snapping to the grid.
 - Routing an arrow around objects other than its own two, rounded turns, and
   a choice between straight and right-angled arrows (DR-0034).
-- Pinch zoom, and moving a whole canvas block by touch-and-hold on the canvas
-  (the block's grip still drags it).
+- Moving a whole canvas block by touch-and-hold on the canvas (the block's
+  grip still drags it), and rotating with two fingers.
 - Rich text inside an object; an object's text is plain.
 - A canvas as the source of a view block.
 - Restricting which documents the link form offers; it lists what the table
@@ -518,7 +549,35 @@ style panel for the selection, and zoom controls in a corner.
   from `app.css` and measures them against the sheets and each other.
 - `FR-CANVAS-090`–`FR-CANVAS-092`, `FR-CANVAS-096` — `canvas.test.ts` covers the path, the
   outline points, hit testing, and stored dots; `CanvasBlock.test.ts` draws an
-  arrow with the tool and adds and removes a dot.
+  arrow with the tool, adds a dot, and removes one with a double click that
+  reaches the canvas rather than the dot, as it does once the press captured
+  the pointer; `CanvasBlock.browser.test.ts` double-clicks a dot with real
+  input in Chromium, at its centre and at the corner of where it can be hit,
+  and starts no text there.
+- `FR-CANVAS-148`, `FR-CANVAS-149` — `CanvasBlock.test.ts` opens the menu with
+  a right click and a held touch on a dot and removes that dot, offers Remove
+  all dots for an arrow with dots (also from the keyboard) and not for one
+  without, and removes them in one change, withdraws Remove dot when that dot
+  is removed elsewhere while the menu is open, and opens no menu for a held
+  dot already being dragged; `CanvasBlock.browser.test.ts` right-clicks a dot
+  with real input; running app: a bent arrow straightens.
+- `FR-CANVAS-150` — `CanvasBlock.test.ts` leaves a dot and a faint dot pressed
+  and released within 3 pixels unchanged, and moves a dot dragged further.
+- `FR-CANVAS-154` — `CanvasBlock.browser.test.ts` measures a dot's and a faint
+  dot's ring against the sheet at full strength, finds no hover look kept on
+  a touch screen, and finds the rule that grows and fills a hovered dot where
+  a pointer hovers; running app: the dots of a selected arrow.
+- `FR-CANVAS-151`, `FR-CANVAS-152` — `CanvasBlock.test.ts` pans and zooms with
+  two touch pointers about the point between them, within the zoom limits,
+  abandons a one-finger drag under way and a drawing when a second finger
+  lands, keeps a selection the first finger's press would have changed,
+  leaves the remaining finger idle, keeps scrolling when a third finger lifts
+  or is cancelled, and forgets a finger whose lift never arrived; `CanvasBlock.browser.test.ts` pinches
+  with two real touches in Chromium.
+- `FR-CANVAS-153` — `CanvasBlock.browser.test.ts` finds the touch moves of two
+  fingers cancelled, also with one finger on a dot of a canvas not in use,
+  and those of one finger left to the page; running app: a two-finger drag
+  over a canvas in the page moves the canvas, not the page.
 - `FR-CANVAS-097`, `FR-CANVAS-098`, `FR-CANVAS-099` — `canvas.test.ts` places
   the connection points of each shape, reads and stores the anchors, routes
   straight, L, Z, and U paths that leave and reach each side squarely and
