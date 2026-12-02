@@ -12,7 +12,7 @@ use super::events::{publish_document_access_change, publish_subject_relations};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
-    auth::{BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS, blob_referrers},
+    auth::{BLOB_CONTENT_TYPE, BLOB_PENDING, BLOB_STORED, MAX_BLOB_REFERRERS, blob_referrers},
     ports::{
         blob_store::{BlobKey, BlobStore, BlobStoreError, BlobStream, PutBlob},
         repository::{
@@ -29,7 +29,7 @@ use axum::{
         HeaderMap, HeaderName, HeaderValue, StatusCode,
         header::{
             CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY,
-            CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, X_CONTENT_TYPE_OPTIONS,
+            CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS,
         },
     },
     response::{IntoResponse, Response},
@@ -66,6 +66,9 @@ const INLINE_MEDIA_TYPES: [&str; 5] = [
 /// its bytes before it creates its document, and a client references a blob
 /// after it was uploaded (`FR-BLOB-030`, `FR-BLOB-031`).
 pub const BLOB_GRACE_PERIOD: Duration = Duration::from_hours(1);
+/// How long a pending blob document waits for its upload before the
+/// maintenance job deletes it (`FR-BLOB-032`).
+pub const PENDING_BLOB_LIFETIME: Duration = Duration::from_hours(30 * 24);
 /// Blob bytes are user content on the app's own origin: never sniffed, never
 /// run, never able to load anything (`FR-BLOB-012`).
 const BLOB_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
@@ -87,8 +90,17 @@ pub(super) struct UploadQuery {
 enum RequestedBlob {
     /// Nothing yet: the blob document is created under the id.
     New,
+    /// A pending blob document the member created: the upload stores its
+    /// bytes (`FR-BLOB-019`).
+    Pending(DocumentSummary),
     /// A blob document the member uploaded before: the upload is a replay.
     Replayed(DocumentSummary),
+}
+
+/// Whether a blob document waits for its upload (`FR-BLOB-019`). One without
+/// a `state` counts as stored (`FR-BLOB-007`).
+fn is_pending(document: &DocumentSummary) -> bool {
+    document.properties.get("state").and_then(Value::as_str) == Some(BLOB_PENDING)
 }
 
 /// Decides what a client-chosen blob document id names. A replay by the
@@ -122,7 +134,9 @@ async fn requested_blob(
         .map_err(service_backend)?
         .as_deref()
         == Some("owner");
-    if is_blob && owned {
+    if is_blob && owned && is_pending(&existing) {
+        Ok(RequestedBlob::Pending(existing))
+    } else if is_blob && owned {
         Ok(RequestedBlob::Replayed(existing))
     } else {
         Err(ServiceError::Forbidden)
@@ -181,7 +195,7 @@ fn service_error(error: ServiceError) -> Response {
 }
 
 /// The trimmed blob name, `None` when there is none (`FR-BLOB-006`).
-fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
+pub(super) fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
     let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
         return Ok(None);
     };
@@ -205,19 +219,18 @@ fn is_token(value: &str) -> bool {
 
 /// The `type/subtype` of a media type, lowercased and without parameters;
 /// `None` when it is not a pair of HTTP tokens (`FR-BLOB-002`).
-fn media_type_essence(value: &str) -> Option<String> {
+pub(super) fn media_type_essence(value: &str) -> Option<String> {
     let essence = value.split(';').next().unwrap_or_default().trim();
     let (kind, subtype) = essence.split_once('/')?;
     (is_token(kind) && is_token(subtype)).then(|| essence.to_ascii_lowercase())
 }
 
-/// The media type an upload's `Content-Type` declares.
-fn upload_media_type(headers: &HeaderMap) -> String {
+/// The media type an upload's `Content-Type` declares, when it is usable.
+fn declared_media_type(headers: &HeaderMap) -> Option<String> {
     headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(media_type_essence)
-        .unwrap_or_else(|| DEFAULT_MEDIA_TYPE.to_string())
 }
 
 /// The body size a request declares, if it declares a readable one.
@@ -452,9 +465,11 @@ pub(super) async fn upload_blob(
             );
         }
     };
+    let mut pending = None;
     if let Some(id) = requested {
         match requested_blob(&state, &principal, id).await {
             Ok(RequestedBlob::New) => {}
+            Ok(RequestedBlob::Pending(document)) => pending = Some(document),
             Ok(RequestedBlob::Replayed(existing)) => {
                 return upload_response(StatusCode::OK, &existing);
             }
@@ -468,7 +483,17 @@ pub(super) async fn upload_blob(
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
-    let media_type = upload_media_type(&headers);
+    // A pending blob document may know the media type an upload without a
+    // usable `Content-Type` does not say (`FR-BLOB-002`, `FR-BLOB-019`).
+    let media_type = declared_media_type(&headers)
+        .or_else(|| {
+            pending
+                .as_ref()
+                .and_then(|document| document.properties.get("media_type"))
+                .and_then(Value::as_str)
+                .and_then(media_type_essence)
+        })
+        .unwrap_or_else(|| DEFAULT_MEDIA_TYPE.to_string());
 
     let stream: BlobStream = Box::pin(body.into_data_stream().map_err(io::Error::other));
     let PutBlob { key, size, .. } = match state
@@ -502,16 +527,23 @@ pub(super) async fn upload_blob(
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
-    let mut properties = json!({
-        "content_type": BLOB_CONTENT_TYPE,
+    let mut stored = json!({
+        "state": BLOB_STORED,
         "media_type": media_type,
         "size": size,
         "sha256": key.as_str(),
         "path": key.as_str(),
-        "referrers": [document],
     });
-    if let (Some(name), Some(properties)) = (&name, properties.as_object_mut()) {
-        properties.insert("name".to_string(), json!(name));
+    if let (Some(name), Some(stored)) = (&name, stored.as_object_mut()) {
+        stored.insert("name".to_string(), json!(name));
+    }
+    if let Some(pending) = pending {
+        return fill_pending(&state, &principal, &pending, &stored).await;
+    }
+    let mut properties = stored;
+    if let Some(properties) = properties.as_object_mut() {
+        properties.insert("content_type".to_string(), json!(BLOB_CONTENT_TYPE));
+        properties.insert("referrers".to_string(), json!([document]));
     }
     let id = requested.unwrap_or_default();
     match create_blob_document(&state, &principal, id, properties).await {
@@ -520,10 +552,47 @@ pub(super) async fn upload_blob(
         // it first (FR-BLOB-018).
         Err(BlobCreateError::IdTaken) => match requested_blob(&state, &principal, id).await {
             Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
-            Ok(RequestedBlob::New) => internal_error(),
+            Ok(RequestedBlob::New | RequestedBlob::Pending(_)) => internal_error(),
             Err(error) => service_error(error),
         },
         Err(BlobCreateError::Service(error)) => service_error(error),
+    }
+}
+
+/// Stores an upload's bytes into the member's pending blob document
+/// (`FR-BLOB-018`). Of two uploads into it at once, the second finds it
+/// stored and is answered as a replay.
+async fn fill_pending(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    pending: &DocumentSummary,
+    stored: &Value,
+) -> Response {
+    let documents = &state.dependencies.document_repository;
+    match documents.fill_pending_blob(pending.id, stored).await {
+        Ok(true) => match documents.get_document_summary(pending.id).await {
+            Ok(Some(filled)) => {
+                tracing::info!(
+                    target: "audit",
+                    event = "blob.uploaded",
+                    actor_id = %principal.subject_id,
+                    document_id = %filled.id,
+                    "Uploaded a pending blob"
+                );
+                // Open subscriptions see the stored state.
+                publish_document_access_change(state, filled.id);
+                upload_response(StatusCode::CREATED, &filled)
+            }
+            Ok(None) => not_found(),
+            Err(error) => service_error(service_backend(error)),
+        },
+        Ok(false) => match requested_blob(state, principal, pending.id).await {
+            Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
+            Ok(RequestedBlob::New) => not_found(),
+            Ok(RequestedBlob::Pending(_)) => internal_error(),
+            Err(error) => service_error(error),
+        },
+        Err(error) => service_error(service_backend(error)),
     }
 }
 
@@ -589,6 +658,13 @@ pub(super) async fn download_blob(
         Ok(None) => return not_found(),
         Err(response) => return *response,
     };
+    // FR-BLOB-024: the bytes are on their way; the reader tries again.
+    if is_pending(&document) {
+        let mut response = plain(StatusCode::CONFLICT, "The file is still being uploaded");
+        insert_header(&mut response, RETRY_AFTER, "5");
+        insert_header(&mut response, CACHE_CONTROL, "no-store");
+        return response;
+    }
     let property = |key: &str| document.properties.get(key).and_then(Value::as_str);
     // Only the upload writes `path`, but it is parsed before the store sees
     // it all the same (DR-0042).
@@ -749,9 +825,15 @@ pub async fn maintain_blobs(
     let cutoff = now
         .checked_sub(BLOB_GRACE_PERIOD)
         .unwrap_or(SystemTime::UNIX_EPOCH);
+    let stale_pending = now
+        .checked_sub(PENDING_BLOB_LIFETIME)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     let purged = documents
         .purge_unreferenced_blobs(DateTime::<Utc>::from(cutoff))
-        .await?;
+        .await?
+        + documents
+            .purge_pending_blobs(DateTime::<Utc>::from(stale_pending))
+            .await?;
     // Read before the store is listed: bytes are stored before their
     // document, so anything stored after this read is younger than the
     // cutoff and stays.

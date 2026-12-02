@@ -10,7 +10,7 @@ use super::error::{ServiceError, service_backend};
 use super::events::{publish_document_access_change, publish_subject_relations};
 use super::router::AppState;
 use crate::{
-    auth::{BLOB_CONTENT_TYPE, DocumentMeta},
+    auth::{BLOB_CONTENT_TYPE, BLOB_PENDING, DocumentMeta, MAX_BLOB_REFERRERS},
     ports::repository::{
         DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId, clone_properties,
     },
@@ -39,6 +39,97 @@ async fn validate_document_placement(
     properties: &Value,
 ) -> Result<(), ServiceError> {
     validate_document_placement_among(state, principal, properties, &HashMap::new(), false).await
+}
+
+/// The properties a client may give a pending blob document (`FR-BLOB-019`).
+const PENDING_BLOB_KEYS: [&str; 4] = ["content_type", "referrers", "name", "media_type"];
+
+/// Checks a pending blob document a client creates before its upload
+/// (`FR-BLOB-019`): only the properties it may name, and only referrers the
+/// principal writes, among them documents made earlier in the same batch.
+async fn validate_pending_blob(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    object: &serde_json::Map<String, Value>,
+    pending: &HashMap<DocumentId, PendingParent>,
+) -> Result<(), ServiceError> {
+    let bad = |message: &str| ServiceError::BadRequest(message.to_string());
+    if object
+        .keys()
+        .any(|key| !PENDING_BLOB_KEYS.contains(&key.as_str()))
+    {
+        return Err(bad(
+            "A pending blob document may only name its referrers, name, and media type",
+        ));
+    }
+    if let Some(name) = object.get("name") {
+        let name = name
+            .as_str()
+            .ok_or_else(|| bad("A file name must be text"))?;
+        super::blobs::blob_name(Some(name)).map_err(bad)?;
+    }
+    if let Some(media_type) = object.get("media_type") {
+        media_type
+            .as_str()
+            .and_then(super::blobs::media_type_essence)
+            .ok_or_else(|| bad("Invalid media type"))?;
+    }
+    let referrers = object
+        .get("referrers")
+        .and_then(Value::as_array)
+        .filter(|referrers| (1..=MAX_BLOB_REFERRERS).contains(&referrers.len()))
+        .ok_or_else(|| bad("A pending blob document needs one to 64 referrers"))?;
+    let mut seen = HashSet::new();
+    for referrer in referrers {
+        let referrer = referrer
+            .as_str()
+            .and_then(|id| DocumentId::parse(id).ok())
+            .filter(|id| seen.insert(*id))
+            .ok_or_else(|| bad("Invalid referrer"))?;
+        match pending.get(&referrer) {
+            Some(PendingParent::Writable) => continue,
+            Some(PendingParent::ReadOnlyCopy) => return Err(ServiceError::Forbidden),
+            None => {}
+        }
+        match document_access_by_id(state, principal, referrer).await {
+            Ok(Some(access)) if access.can_write() => {}
+            Ok(Some(access)) if access.can_read() => return Err(ServiceError::Forbidden),
+            Ok(Some(_) | None) => return Err(ServiceError::NotFound),
+            Err(error) => return Err(service_backend(error)),
+        }
+    }
+    Ok(())
+}
+
+/// What a creation stores: the requested properties, and for a pending blob
+/// document the normalized ones with `state: "pending"`, which only the
+/// server sets (`FR-BLOB-019`). Call after the properties were validated.
+fn stored_creation_properties(properties: Value) -> Value {
+    if properties.get("content_type").and_then(Value::as_str) != Some(BLOB_CONTENT_TYPE) {
+        return properties;
+    }
+    let mut stored = serde_json::Map::new();
+    stored.insert("content_type".to_string(), Value::from(BLOB_CONTENT_TYPE));
+    stored.insert("state".to_string(), Value::from(BLOB_PENDING));
+    stored.insert(
+        "referrers".to_string(),
+        properties.get("referrers").cloned().unwrap_or_default(),
+    );
+    if let Some(Ok(Some(name))) = properties
+        .get("name")
+        .and_then(Value::as_str)
+        .map(|name| super::blobs::blob_name(Some(name)))
+    {
+        stored.insert("name".to_string(), Value::from(name));
+    }
+    if let Some(media_type) = properties
+        .get("media_type")
+        .and_then(Value::as_str)
+        .and_then(super::blobs::media_type_essence)
+    {
+        stored.insert("media_type".to_string(), Value::from(media_type));
+    }
+    Value::Object(stored)
 }
 
 /// A blob document is never copied, not even into another content type: a
@@ -92,12 +183,16 @@ async fn validate_document_placement_among(
         .get("content_type")
         .and_then(Value::as_str)
         .unwrap_or("");
-    // A blob document's properties describe stored bytes; only an upload
-    // makes one (`FR-BLOB-021`, DR-0042).
+    // A blob document's properties describe stored bytes: only an upload
+    // makes a stored one, and a client may only make one waiting for its
+    // upload (`FR-BLOB-019`, `FR-BLOB-021`, DR-0043).
     if content_type == BLOB_CONTENT_TYPE {
-        return Err(ServiceError::BadRequest(
-            "Blob documents are created by uploading a file".to_string(),
-        ));
+        if cloning {
+            return Err(ServiceError::BadRequest(
+                "Blob documents are created by uploading a file".to_string(),
+            ));
+        }
+        return validate_pending_blob(state, principal, object, pending).await;
     }
     if matches!(content_type, "workspace-index" | "access-index") {
         if !can_manage_workspace(state, principal)
@@ -214,6 +309,7 @@ pub(super) async fn create_document_with_id_service(
         }
     }
     validate_document_placement(state, principal, &properties).await?;
+    let properties = stored_creation_properties(properties);
     let content_type = properties
         .get("content_type")
         .and_then(Value::as_str)
@@ -575,7 +671,11 @@ pub(super) async fn apply_document_batch_service(
         entries.push(ports::repository::DocumentBatchEntry {
             id: operation.id,
             source: operation.source_id,
-            properties: operation.properties,
+            properties: if operation.source_id.is_none() {
+                stored_creation_properties(operation.properties)
+            } else {
+                operation.properties
+            },
             // Applied whether or not the caller can write the copy: a copy
             // refers to the copies of its parts only once its references are
             // rewritten. Placing the document already took create access,
