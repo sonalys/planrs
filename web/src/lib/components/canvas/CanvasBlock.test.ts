@@ -995,6 +995,175 @@ describe('CanvasBlock', () => {
     expect(surface).toBeTruthy()
   })
 
+  /** Two boxes joined by an arrow bent through two dots, the arrow selected. */
+  async function bentArrow() {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d00b')
+    const view = setup({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, {
+          shape: 'arrow',
+          start: first,
+          end: second,
+          points: [
+            { x: 250, y: 220 },
+            { x: 330, y: 220 },
+          ],
+        }),
+      ],
+    })
+    // Select the arrow where its line passes through the first dot.
+    await view.pointer('pointerdown', 250, 220)
+    await view.pointer('pointerup', 250, 220)
+    const dot = (index: number) => {
+      const element = view.container.querySelector<HTMLElement>(
+        `[data-canvas-point="${index}"]`,
+      )
+      if (!element) throw new Error(`no dot ${index}`)
+      return element
+    }
+    const press = (
+      target: Element,
+      type: string,
+      x: number,
+      y: number,
+      init: { button?: number; pointerType?: string } = {},
+    ) =>
+      fireEvent(
+        target,
+        Object.assign(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            button: init.button ?? 0,
+          }),
+          { pointerType: init.pointerType ?? 'mouse' },
+        ),
+      )
+    return { ...view, arrow, dot, press }
+  }
+
+  // FR-CANVAS-092
+  it('removes a dot double-clicked although the clicks reach the canvas', async () => {
+    const { pointer, onchange, arrow } = await bentArrow()
+    // The press on the dot captured the pointer, so the browser sends the
+    // double click to the canvas, at the dot.
+    await pointer('dblclick', 331, 222)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: arrow, values: { points: [{ x: 250, y: 220 }] } },
+    ])
+  })
+
+  // FR-CANVAS-148
+  it('offers Remove dot first on a right click on a dot', async () => {
+    const { dot, press, onchange, arrow } = await bentArrow()
+    await press(dot(1), 'contextmenu', 330, 220, { button: 2 })
+    expect(screen.getAllByRole('menuitem')[0]).toHaveAccessibleName(
+      'Remove dot',
+    )
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Remove dot' }))
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: arrow, values: { points: [{ x: 250, y: 220 }] } },
+    ])
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  // FR-CANVAS-148, FR-CANVAS-150
+  it('offers Remove dot when a dot is held on a touch screen, moving nothing', async () => {
+    vi.useFakeTimers()
+    try {
+      const { dot, press, surface, onchange, arrow } = await bentArrow()
+      await press(dot(0), 'pointerdown', 250, 220, { pointerType: 'touch' })
+      // A finger trembles less than the 3 pixels a drag needs.
+      await press(surface, 'pointermove', 251, 221, { pointerType: 'touch' })
+      vi.advanceTimersByTime(600)
+      await tick()
+      expect(screen.getAllByRole('menuitem')[0]).toHaveAccessibleName(
+        'Remove dot',
+      )
+      await press(surface, 'pointerup', 251, 221, { pointerType: 'touch' })
+      expect(onchange).not.toHaveBeenCalled()
+      await fireEvent.click(
+        screen.getByRole('menuitem', { name: 'Remove dot' }),
+      )
+      expect(onchange).toHaveBeenCalledExactlyOnceWith([
+        { id: arrow, values: { points: [{ x: 330, y: 220 }] } },
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // FR-CANVAS-149
+  it('offers Remove all dots for an arrow with dots, from the keyboard too', async () => {
+    const { surface, onchange, arrow, rerender, menu } = await bentArrow()
+    await fireEvent.keyDown(surface, { key: 'ContextMenu' })
+    // Opened away from a dot, the menu has no single dot to remove.
+    expect(screen.queryByRole('menuitem', { name: 'Remove dot' })).toBeNull()
+    await fireEvent.click(
+      screen.getByRole('menuitem', { name: 'Remove all dots' }),
+    )
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: arrow, values: { points: [] } },
+    ])
+    await rerender({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, { shape: 'arrow', start: first, end: second }),
+      ],
+    })
+    // Straight already, and a box: nothing to remove.
+    await fireEvent.keyDown(surface, { key: 'ContextMenu' })
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(
+      screen.queryByRole('menuitem', { name: 'Remove all dots' }),
+    ).toBeNull()
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await menu(150, 130)
+    expect(
+      screen.queryByRole('menuitem', { name: 'Remove all dots' }),
+    ).toBeNull()
+  })
+
+  // FR-CANVAS-150
+  it('moves a dot only once a drag goes 3 pixels', async () => {
+    const { container, dot, press, pointer, onchange, arrow } =
+      await bentArrow()
+    // A click on a dot, and on a faint dot, leaves the path as it was.
+    await press(dot(0), 'pointerdown', 250, 220)
+    await pointer('pointermove', 252, 221)
+    await pointer('pointerup', 252, 221)
+    const faint = container.querySelector<HTMLElement>('[data-canvas-midpoint]')
+    if (!faint) throw new Error('no faint dot')
+    const at = {
+      x: Number.parseFloat(faint.style.left),
+      y: Number.parseFloat(faint.style.top),
+    }
+    await press(faint, 'pointerdown', at.x, at.y)
+    await pointer('pointermove', at.x + 1, at.y + 2)
+    await pointer('pointerup', at.x + 1, at.y + 2)
+    expect(onchange).not.toHaveBeenCalled()
+    // Further than that, it is a drag.
+    await press(dot(0), 'pointerdown', 250, 220)
+    await pointer('pointermove', 250, 224)
+    await pointer('pointerup', 250, 224)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      {
+        id: arrow,
+        values: {
+          points: [
+            { x: 250, y: 224 },
+            { x: 330, y: 220 },
+          ],
+        },
+      },
+    ])
+  })
+
   // FR-CANVAS-036
   it('nudges the selection with the arrow keys and stores it after a pause', async () => {
     vi.useFakeTimers()

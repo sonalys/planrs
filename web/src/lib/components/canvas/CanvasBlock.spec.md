@@ -290,6 +290,19 @@ style panel for the selection, and zoom controls in a corner.
   show its dots and a faint dot in the middle of each stretch; dragging a dot
   shall move it, dragging a faint dot shall add a dot there, and
   double-clicking a dot shall remove it.
+- **FR-CANVAS-148** When a writer right-clicks a dot of the selected arrow, or
+  presses and holds it on a touch screen without moving, the system shall open
+  the menu of `FR-CANVAS-101` for that arrow with Remove dot as its first
+  action, which takes that dot out of the arrow's path as one step of the
+  page's history.
+- **FR-CANVAS-149** While the menu is open for one arrow that has dots, the
+  system shall offer Remove all dots, which takes every dot out of its path as
+  one step, so the arrow is routed from end to end as one with no dots
+  (`FR-CANVAS-098`).
+- **FR-CANVAS-150** The system shall move a dot, or add one from a faint dot,
+  only once the pointer has moved 3 pixels on screen from where it was
+  pressed; a click, a double-click, or a tap that moves less shall leave the
+  path as it was.
 - **FR-CANVAS-093** When an object is taken off a canvas, the system shall
   take off the arrows that start or end at it in the same step.
 - **FR-CANVAS-094** When a selection is duplicated, the system shall copy an
@@ -518,7 +531,17 @@ style panel for the selection, and zoom controls in a corner.
   from `app.css` and measures them against the sheets and each other.
 - `FR-CANVAS-090`–`FR-CANVAS-092`, `FR-CANVAS-096` — `canvas.test.ts` covers the path, the
   outline points, hit testing, and stored dots; `CanvasBlock.test.ts` draws an
-  arrow with the tool and adds and removes a dot.
+  arrow with the tool, adds a dot, and removes one with a double click that
+  reaches the canvas rather than the dot, as it does once the press captured
+  the pointer; `CanvasBlock.browser.test.ts` double-clicks a dot with real
+  input in Chromium.
+- `FR-CANVAS-148`, `FR-CANVAS-149` — `CanvasBlock.test.ts` opens the menu with
+  a right click and a held touch on a dot and removes that dot, offers Remove
+  all dots for an arrow with dots (also from the keyboard) and not for one
+  without, and removes them in one change; `CanvasBlock.browser.test.ts`
+  right-clicks a dot with real input; running app: a bent arrow straightens.
+- `FR-CANVAS-150` — `CanvasBlock.test.ts` leaves a dot and a faint dot pressed
+  and released within 3 pixels unchanged, and moves a dot dragged further.
 - `FR-CANVAS-097`, `FR-CANVAS-098`, `FR-CANVAS-099` — `canvas.test.ts` places
   the connection points of each shape, reads and stores the anchors, routes
   straight, L, Z, and U paths that leave and reach each side squarely and

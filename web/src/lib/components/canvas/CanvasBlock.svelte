@@ -262,7 +262,14 @@
         target: Attachment | null
         moved: boolean
       }
-    | { kind: 'point'; id: DocumentId; index: number; points: Point[] }
+    | {
+        kind: 'point'
+        id: DocumentId
+        index: number
+        points: Point[]
+        start: Point
+        moved: boolean
+      }
     | {
         kind: 'resize'
         handle: CanvasHandle
@@ -281,7 +288,11 @@
   let slot = $state<HTMLDivElement | null>(null)
   let root = $state<HTMLDivElement | null>(null)
   // FR-CANVAS-100: where the property editor was opened, inside the canvas.
-  let menu = $state<(Point & { view: 'menu' | 'properties' }) | null>(null)
+  // FR-CANVAS-148: `dot` is the dot of the selected arrow the menu was
+  // opened on, if any.
+  let menu = $state<
+    (Point & { view: 'menu' | 'properties'; dot?: number }) | null
+  >(null)
   let panelTab = $state<'style' | 'text' | 'data'>('style')
   let holdStart: Point | null = null
   let animating = false
@@ -790,12 +801,18 @@
       // A long press is the right click of a touch screen.
       if (holdTimer) clearTimeout(holdTimer)
       holdStart = screen
+      const heldDot = dotAt(event)
       holdTimer = setTimeout(() => {
         holdTimer = null
         // Any movement ended the wait, so the finger is still where it
         // came down: this is a press, not a drag.
         gesture = null
         drafts = {}
+        // FR-CANVAS-148: held on a dot, the menu offers to remove it.
+        if (heldDot !== null && editedArrow) {
+          openMenu(screen, editedArrow, heldDot)
+          return
+        }
         const hit = objectAt(point)
         if (hit || inSelectionFrame(point)) openMenu(screen, hit)
       }, 550)
@@ -863,7 +880,14 @@
         index = Number(dot.dataset.canvasMidpoint)
         points.splice(index, 0, { x: point.x, y: point.y })
       }
-      gesture = { kind: 'point', id: editedArrow.id, index, points }
+      gesture = {
+        kind: 'point',
+        id: editedArrow.id,
+        index,
+        points,
+        start: screen,
+        moved: false,
+      }
       capture()
       return
     }
@@ -1008,6 +1032,16 @@
       return
     }
     if (active.kind === 'point') {
+      // FR-CANVAS-150: a dot moves, or a faint one becomes a dot, only once
+      // the pointer has gone 3 pixels; a click or a tap leaves the path.
+      if (
+        !active.moved &&
+        Math.hypot(screen.x - active.start.x, screen.y - active.start.y) <
+          DRAG_THRESHOLD
+      ) {
+        return
+      }
+      active.moved = true
       active.points[active.index] = {
         x: roundCanvas(point.x),
         y: roundCanvas(point.y),
@@ -1163,18 +1197,12 @@
     if (!canWrite || tool !== 'select') return
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
-    const dot = target?.closest<HTMLElement>('[data-canvas-point]')
-    if (dot && editedArrow) {
-      // FR-CANVAS-092: a double click takes a dot out of the path.
-      const index = Number(dot.dataset.canvasPoint)
-      onchange([
-        {
-          id: editedArrow.id,
-          values: {
-            points: editedArrow.points.filter((_, at) => at !== index),
-          },
-        },
-      ])
+    // FR-CANVAS-092: a double click takes a dot out of the path. The press
+    // that started it captured the pointer, so the clicks reach the canvas
+    // rather than the dot: the dot is found by where it is.
+    const dot = dotAt(event)
+    if (dot !== null) {
+      removeDots([dot])
       return
     }
     const point = canvasPoint(event)
@@ -1190,7 +1218,11 @@
   // FR-CANVAS-101: the menu opens where the object was right clicked, kept
   // inside the canvas. `hit` is the object under the pointer; from the
   // keyboard there is none and the selection stays as it is.
-  function openMenu(screen: Point, hit: CanvasObject | null = null): void {
+  function openMenu(
+    screen: Point,
+    hit: CanvasObject | null = null,
+    dot: number | null = null,
+  ): void {
     if (!canWrite) return
     if (hit && !selection.includes(hit.id)) selection = grouped([hit.id])
     if (selection.length === 0) return
@@ -1202,7 +1234,59 @@
       view: 'menu',
       x: Math.max(8, Math.min(screen.x, width - 208)),
       y: Math.max(8, Math.min(screen.y, height - 60)),
+      ...(dot !== null ? { dot } : {}),
     }
+  }
+
+  /** Screen pixels from a dot's centre that still count as on it. */
+  const DOT_REACH = 10
+
+  /**
+   * The dot of the selected arrow under the pointer, found by the element
+   * pressed or, when the pointer was captured, by position.
+   */
+  function dotAt(event: {
+    target: EventTarget | null
+    clientX: number
+    clientY: number
+  }): number | null {
+    if (!editedArrow) return null
+    const element = (event.target as HTMLElement | null)?.closest<HTMLElement>(
+      '[data-canvas-point]',
+    )
+    if (element) {
+      const index = Number(element.dataset.canvasPoint)
+      return editedArrow.points[index] ? index : null
+    }
+    const at = screenPoint(event)
+    let nearest: number | null = null
+    let best = DOT_REACH
+    editedArrow.points.forEach((point, index) => {
+      const distance = Math.hypot(
+        point.x * viewport.zoom + viewport.x - at.x,
+        point.y * viewport.zoom + viewport.y - at.y,
+      )
+      if (distance <= best) {
+        best = distance
+        nearest = index
+      }
+    })
+    return nearest
+  }
+
+  /**
+   * FR-CANVAS-092, FR-CANVAS-148, FR-CANVAS-149: take dots out of the
+   * selected arrow's path, as one change.
+   */
+  function removeDots(indexes: number[] | 'all'): void {
+    const arrow = editedArrow
+    if (!arrow || arrow.points.length === 0) return
+    const points =
+      indexes === 'all'
+        ? []
+        : arrow.points.filter((_, index) => !indexes.includes(index))
+    if (points.length === arrow.points.length) return
+    onchange([{ id: arrow.id, values: { points } }])
   }
 
   /** Whether a point is inside the frame drawn around the selection. */
@@ -1264,6 +1348,14 @@
 
   function handleContextMenu(event: MouseEvent): void {
     if (!canWrite) return
+    // FR-CANVAS-148: right-clicked on a dot, the menu offers to remove it.
+    const dot = dotAt(event)
+    if (dot !== null && editedArrow) {
+      event.preventDefault()
+      if (editing) commitEditing()
+      openMenu(screenPoint(event), editedArrow, dot)
+      return
+    }
     const point = canvasPoint(event)
     const hit = objectAt(point)
     if (!hit && !inSelectionFrame(point)) return
@@ -2213,6 +2305,32 @@
         style:top={`${menu.y}px`}
         use:keepInside={menu}
       >
+        {#if menu.dot !== undefined && editedArrow?.points[menu.dot]}
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => {
+              // Read before `act` closes the menu.
+              const dot = menu?.dot
+              if (dot !== undefined) act(() => removeDots([dot]))
+            }}
+          >
+            <Icon name="close" size={14} />
+            <span>Remove dot</span>
+          </button>
+        {/if}
+        {#if editedArrow && editedArrow.points.length > 0}
+          <!-- FR-CANVAS-149: straight from end to end again. -->
+          <button
+            type="button"
+            role="menuitem"
+            onclick={() => act(() => removeDots('all'))}
+          >
+            <Icon name="arrow" size={14} />
+            <span>Remove all dots</span>
+          </button>
+          <span class="canvas-menu-divider" role="separator"></span>
+        {/if}
         <button type="button" role="menuitem" onclick={openProperties}>
           <Icon name="palette" size={14} />
           <span>Properties…</span>
