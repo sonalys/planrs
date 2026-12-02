@@ -124,6 +124,10 @@ fn client(
         .referer(false)
         .https_only(https_only)
         .connect_timeout(CONNECT_TIMEOUT)
+        // No idle connections are kept: each request connects again to
+        // addresses the resolver has just checked, and no member can leave
+        // sockets open between previews (NFR-UNFURL-002).
+        .pool_max_idle_per_host(0)
         .timeout(timeout)
         .user_agent(USER_AGENT)
         .build()

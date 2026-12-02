@@ -19,7 +19,7 @@ pub fn clean_text(raw: &str, max_chars: usize) -> Option<String> {
             pending_space = !cleaned.is_empty();
             continue;
         }
-        if character.is_control() {
+        if character.is_control() || is_direction_mark(character) {
             continue;
         }
         if pending_space {
@@ -40,9 +40,28 @@ pub fn clean_text(raw: &str, max_chars: usize) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
+/// Invisible characters that change the direction text is shown in, so a
+/// site cannot make its title read differently from what it says
+/// (`FR-UNFURL-022`).
+fn is_direction_mark(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // FR-UNFURL-022
+    #[test]
+    fn text_direction_marks_go() {
+        assert_eq!(
+            clean_text("gro.\u{202e}elpmaxe\u{202c} \u{2066}x\u{2069}\u{200f}", 300).as_deref(),
+            Some("gro.elpmaxe x")
+        );
+    }
 
     // FR-UNFURL-022
     #[test]

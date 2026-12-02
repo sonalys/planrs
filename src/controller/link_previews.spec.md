@@ -103,14 +103,16 @@ anything but the public web.
 - **FR-UNFURL-020** The server shall read at most the HTML limit of the page
   and stop reading at the end of its `<head>`. It shall decode the page with
   the charset of its `Content-Type`, or of its `<meta charset>` when the header
-  names none, and as UTF-8 otherwise.
+  names no charset the server can decode HTML in, and as UTF-8 otherwise.
 - **FR-UNFURL-021** The title shall be the first non-blank of `og:title`,
   `twitter:title`, and `<title>`. The description shall be the first non-blank
   of `og:description`, `twitter:description`, and
   `<meta name="description">`, or `null`. The site shall be `og:site_name`,
   or else the host without a leading `www.`.
 - **FR-UNFURL-022** Each text shall have runs of whitespace collapsed to one
-  space, control characters removed, and surrounding space trimmed, and shall
+  space, control characters and text-direction marks (`U+200E`, `U+200F`,
+  `U+202A`–`U+202E`, `U+2066`–`U+2069`) removed, and surrounding space
+  trimmed, and shall
   be cut to at most 300 characters for the title, 1000 for the description,
   and 100 for the site.
 - **FR-UNFURL-023** The image link shall be the first of `og:image:secure_url`,
@@ -151,7 +153,7 @@ anything but the public web.
   server; further requests wait for one to finish, within their own time
   limit.
 - **NFR-UNFURL-003** Request traces and logs shall not contain the requested
-  link, its host, or the image link (`NFR-OBS-002`).
+  link, its host, or the image link (`NFR-OBS-002`), at any log level.
 - **NFR-UNFURL-004** The server shall hold at most the HTML limit and the image
   limit of a fetch in memory.
 
@@ -178,6 +180,11 @@ anything but the public web.
   addresses, redirects are checked and counted, bodies are capped, and a
   local test server stands in for a site.
 - `FR-UNFURL-040` — `src/main.rs` unit test for the setting.
+- `NFR-UNFURL-003` — checked by review: errors and `PreviewableLink`'s
+  `Debug` never show the link, the handler's span records no fields, and
+  `src/telemetry.rs` keeps the HTTP client's libraries at `info`, below which
+  they name hosts; the running-app check finds no linked host in the server
+  log at the `debug` level.
 - Running-app check: pasting `https://github.com` alone on an empty line of a
   page shows a card with the site's title and image; another member who can
   read the page sees the same card without the server fetching the site again.
