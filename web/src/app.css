@@ -8291,11 +8291,14 @@ th {
   cursor: crosshair;
 }
 
-/* The one under the pointer grows and fills: it can be pressed. */
-.canvas-dot:hover {
-  border-style: solid;
-  background: var(--canvas-accent);
-  scale: 1.35;
+/* The one under the pointer grows and fills: it can be pressed. Only where
+   the pointer hovers: a touch screen keeps :hover on the last dot tapped. */
+@media (hover: hover) {
+  .canvas-dot:hover {
+    border-style: solid;
+    background: var(--canvas-accent);
+    scale: 1.35;
+  }
 }
 
 .canvas-dot:active {

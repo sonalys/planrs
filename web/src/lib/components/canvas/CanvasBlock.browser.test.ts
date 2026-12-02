@@ -123,6 +123,23 @@ describe('CanvasBlock dots with real input', () => {
     ])
   })
 
+  // FR-CANVAS-092
+  it('removes a dot double-clicked at the corner of where it can be hit', async () => {
+    const { dot, onchange, container } = await bentArrow()
+    const box = dot(0).getBoundingClientRect()
+    // Past the dot's own circle, inside the reach around it, off the line.
+    const reach = box.width / 2 + 5
+    await userEvent.dblClick(dot(0), {
+      position: { x: box.width / 2 + reach * 0.9, y: box.height / 2 - reach * 0.9 },
+    })
+    await expect.poll(() => onchange.mock.calls.length).toBe(1)
+    expect(onchange).toHaveBeenCalledWith([
+      { id: arrow, values: { points: [{ x: 220, y: 200 }] } },
+    ])
+    // No text was started there.
+    expect(container.querySelector('.canvas-text-editor')).toBeNull()
+  })
+
   // FR-CANVAS-148
   it('offers Remove dot first when a dot is right-clicked', async () => {
     const { dot, onchange } = await bentArrow()
@@ -152,10 +169,28 @@ describe('CanvasBlock dots with real input', () => {
         element.className,
       ).toBeGreaterThanOrEqual(3)
     }
-    const accent = getComputedStyle(dot(0)).borderTopColor
+    // This suite is a touch screen: a dot hovered by the last tap keeps no
+    // hover look.
     await userEvent.hover(dot(0))
-    await expect.poll(() => getComputedStyle(dot(0)).scale).toBe('1.35')
-    expect(getComputedStyle(dot(0)).backgroundColor).toBe(accent)
+    expect(dot(0).matches(':hover')).toBe(true)
+    expect(getComputedStyle(dot(0)).scale).toBe('none')
+    // Where a pointer hovers, the dot under it grows and fills. Emulated
+    // media does not reach this frame, so read the rule the page has.
+    const hoverRule = [...document.styleSheets]
+      .flatMap((sheet) => [...sheet.cssRules])
+      .filter(
+        (rule): rule is CSSMediaRule =>
+          rule instanceof CSSMediaRule &&
+          rule.conditionText === '(hover: hover)',
+      )
+      .flatMap((rule) => [...rule.cssRules])
+      .find(
+        (rule): rule is CSSStyleRule =>
+          rule instanceof CSSStyleRule &&
+          rule.selectorText === '.canvas-dot:hover',
+      )
+    expect(hoverRule?.style.scale).toBe('1.35')
+    expect(hoverRule?.style.background).toBe('var(--canvas-accent)')
   })
 })
 
@@ -262,6 +297,34 @@ describe('CanvasBlock with real fingers', () => {
     expect(twoFinger.length).toBeGreaterThan(0)
     expect(twoFinger.every((move) => move.kept)).toBe(true)
     expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-153
+  it('keeps two fingers from the page when one lands on a dot of a canvas not in use', async () => {
+    const { container, dot } = await bentArrow()
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    if (!surface) throw new Error('no canvas surface')
+    surface.blur()
+    const onDot = dot(0).getBoundingClientRect()
+    const box = surface.getBoundingClientRect()
+    const before = view(container)
+    const watch = watchMoves()
+    const a = { x: onDot.left + onDot.width / 2, y: onDot.top + onDot.height / 2 }
+    const b = { x: box.left + 40, y: box.top + 120 }
+    await touch('touchStart', [a])
+    await touch('touchStart', [a, b])
+    for (let step = 1; step <= 4; step += 1) {
+      await touch('touchMove', [
+        { x: a.x, y: a.y + step * 10 },
+        { x: b.x, y: b.y + step * 10 },
+      ])
+    }
+    await touch('touchEnd', [])
+    watch.stop()
+    const twoFinger = watch.moves.filter((move) => move.fingers === 2)
+    expect(twoFinger.length).toBeGreaterThan(0)
+    expect(twoFinger.every((move) => move.kept)).toBe(true)
+    expect(view(container).y - before.y).toBeCloseTo(40, 0)
   })
 
   // FR-CANVAS-153

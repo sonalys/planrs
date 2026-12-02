@@ -296,10 +296,14 @@
   let slot = $state<HTMLDivElement | null>(null)
   let root = $state<HTMLDivElement | null>(null)
   // FR-CANVAS-100: where the property editor was opened, inside the canvas.
-  // FR-CANVAS-148: `dot` is the dot of the selected arrow the menu was
-  // opened on, if any.
+  // FR-CANVAS-148: `dot` is the dot the menu was opened on, if any: its
+  // arrow, its place in the path, and where it was.
   let menu = $state<
-    (Point & { view: 'menu' | 'properties'; dot?: number }) | null
+    | (Point & {
+        view: 'menu' | 'properties'
+        dot?: { arrow: DocumentId; index: number; at: Point }
+      })
+    | null
   >(null)
   let panelTab = $state<'style' | 'text' | 'data'>('style')
   let holdStart: Point | null = null
@@ -498,6 +502,17 @@
   const menuOpen = $derived(
     menu?.view === 'properties' && canWrite && selected.length > 0,
   )
+  // FR-CANVAS-148: the dot the menu was opened on, while it is still that
+  // arrow's dot where it was; a change from elsewhere or another selection
+  // takes the action away rather than aim it at another dot.
+  const menuDot = $derived.by(() => {
+    const dot = menu?.dot
+    if (!dot || editedArrow?.id !== dot.arrow) return null
+    const point = editedArrow.points[dot.index]
+    return point && point.x === dot.at.x && point.y === dot.at.y
+      ? dot.index
+      : null
+  })
   // FR-CANVAS-101: the menu of things to do with the selection.
   const actionsOpen = $derived(
     menu?.view === 'menu' && canWrite && selected.length > 0,
@@ -810,6 +825,9 @@
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
     if (event.pointerType === 'touch') {
+      // The primary touch is the only finger down: forget any whose lift
+      // never reached the canvas.
+      if (event.isPrimary) touches.clear()
       touches.set(event.pointerId, screen)
       if (touches.size >= 2) {
         if (gesture?.kind !== 'pinch') startPinch()
@@ -1124,6 +1142,9 @@
         return
       }
       active.moved = true
+      // A drag under way is no long press.
+      if (holdTimer) clearTimeout(holdTimer)
+      holdTimer = null
       active.points[active.index] = {
         x: roundCanvas(point.x),
         y: roundCanvas(point.y),
@@ -1275,6 +1296,9 @@
 
   function handlePointerCancel(event: PointerEvent): void {
     touches.delete(event.pointerId)
+    if (gesture?.kind === 'pinch' && !gesture.ids.includes(event.pointerId)) {
+      return
+    }
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
     // The browser took the gesture (a touch scroll): nothing is stored.
@@ -1324,7 +1348,15 @@
       view: 'menu',
       x: Math.max(8, Math.min(screen.x, width - 208)),
       y: Math.max(8, Math.min(screen.y, height - 60)),
-      ...(dot !== null ? { dot } : {}),
+      ...(dot !== null && editedArrow?.points[dot]
+        ? {
+            dot: {
+              arrow: editedArrow.id,
+              index: dot,
+              at: { ...editedArrow.points[dot] },
+            },
+          }
+        : {}),
     }
   }
 
@@ -1344,8 +1376,17 @@
     const element = (event.target as HTMLElement | null)?.closest<HTMLElement>(
       '[data-canvas-point]',
     )
-    if (element) {
-      const index = Number(element.dataset.canvasPoint)
+    // A captured pointer's events reach the canvas: ask the browser what is
+    // under the point, which counts a dot's whole hit area.
+    const under =
+      element ??
+      (typeof document.elementFromPoint === 'function'
+        ? document
+            .elementFromPoint(event.clientX, event.clientY)
+            ?.closest<HTMLElement>('[data-canvas-point]')
+        : null)
+    if (under && surface?.contains(under)) {
+      const index = Number(under.dataset.canvasPoint)
       return editedArrow.points[index] ? index : null
     }
     const at = screenPoint(event)
@@ -1693,18 +1734,18 @@
     if (event.key === ' ') spaceHeld = false
   }
 
-  // A wheel listener that may cancel the scroll has to be registered as not
-  // passive, which an element attribute does not do.
   // FR-CANVAS-153: two fingers on the canvas are the canvas's, not the
   // page's: their touches are cancelled so the page neither scrolls nor
   // zooms. One finger is left alone, to scroll the page over a canvas that
-  // is not in use. Svelte adds touch listeners as passive, so this one is
-  // added by hand.
+  // is not in use. Fingers count wherever on the canvas they landed, a dot
+  // or a handle included. Svelte adds touch listeners as passive, so this
+  // one is added by hand.
   function twoFingers(node: HTMLElement) {
     const listener = (event: TouchEvent) => {
-      if (event.targetTouches.length >= 2 && event.cancelable) {
-        event.preventDefault()
-      }
+      const onCanvas = Array.from(event.touches).filter(
+        (touch) => touch.target instanceof Node && node.contains(touch.target),
+      ).length
+      if (onCanvas >= 2 && event.cancelable) event.preventDefault()
     }
     node.addEventListener('touchstart', listener, { passive: false })
     node.addEventListener('touchmove', listener, { passive: false })
@@ -1716,6 +1757,8 @@
     }
   }
 
+  // A wheel listener that may cancel the scroll has to be registered as not
+  // passive, which an element attribute does not do.
   function wheel(node: HTMLElement) {
     const listener = (event: WheelEvent) => {
       // FR-CANVAS-070: a canvas that fills the window zooms with the wheel
@@ -2417,14 +2460,14 @@
         style:top={`${menu.y}px`}
         use:keepInside={menu}
       >
-        {#if menu.dot !== undefined && editedArrow?.points[menu.dot]}
+        {#if menuDot !== null}
           <button
             type="button"
             role="menuitem"
             onclick={() => {
               // Read before `act` closes the menu.
-              const dot = menu?.dot
-              if (dot !== undefined) act(() => removeDots([dot]))
+              const dot = menuDot
+              if (dot !== null) act(() => removeDots([dot]))
             }}
           >
             <Icon name="close" size={14} />
