@@ -107,14 +107,19 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 
 - **FR-IMAGE-010** An image block shall show its image at its natural size,
   scaled down to the page width with its aspect ratio kept, and shall reserve
-  the image's natural width and height before the image loads.
+  the image's natural width and height before the image loads. The block
+  shall be only as wide as the image is shown, never stretched to the page
+  width: its frame, focus border (`FR-IMAGE-028`), selected state, and the
+  caret after it (`FR-SECTION-050`) follow the image's box.
 - **FR-IMAGE-011** An image block's image shall have a text alternative: the
   uploaded file's name without its extension, or `Image` when the file had no
   name.
 - **FR-IMAGE-012** When an image block's image cannot be loaded (deleted, no
   access, or offline), the block shall show a message that the image is
   unavailable instead of a broken image, and shall try again when the
-  browser comes back online.
+  browser comes back online. When the image's natural size is known, the
+  message shall take the box the image would take, with the image's aspect
+  ratio, so the page does not shift when the image comes back.
 - **FR-IMAGE-013** Image blocks shall show on read-only pages and to readers;
   the ways to insert one (`FR-IMAGE-001`–`FR-IMAGE-003`) apply only where the
   page is writable.
@@ -184,6 +189,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - `FR-IMAGE-005`–`FR-IMAGE-008` — `web/src/lib/app/imageUpload.test.ts`
   checks the size limit, the request to `/api/blobs` with the page as parent,
   failures, and the uploading status.
+- `FR-IMAGE-010` (block width) — `web/src/lib/components/page/ImageBlock.browser.test.ts`
+  asserts an image narrower than the page gives a block, focus outline, and
+  after-block caret no wider than the image, and an image wider than the
+  page is scaled down with its aspect ratio kept.
 - `FR-IMAGE-010`–`FR-IMAGE-012` — `web/src/lib/components/page/ImageBlock.test.ts`
   renders the image with its size and text alternative and the unavailable
   message.
