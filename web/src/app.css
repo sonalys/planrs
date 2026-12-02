@@ -3078,14 +3078,17 @@ img.image-block-focus:focus {
   background: var(--code);
 }
 
-@container (min-width: 28rem) {
+@container (min-width: 20rem) {
+  /* The text sets the card's height; size containment keeps the image from
+     stretching the text's rows apart, and it fills their height instead. */
   .link-card > img {
     grid-column: 2;
     grid-row: 1 / span 3;
     align-self: stretch;
-    block-size: 100%;
+    contain: size;
+    block-size: auto;
     min-block-size: 4.5rem;
-    max-block-size: 8rem;
+    max-block-size: none;
     aspect-ratio: auto;
     margin: 0;
   }

@@ -151,6 +151,10 @@ the linked site (DR-0045).
   `noopener noreferrer`, shows no link for a stored value that is not `http`
   or `https`, and offers **Show as link** and **Load preview** only to a
   writer (**Load preview** only without a preview, online, and not loading).
+- `FR-LINK-010` — `web/src/lib/components/editor/RichTextEditor.test.ts`
+  clicks a text link that carries a link card's class and expects the editor
+  to open it in a new tab without an opener, not the browser to follow the
+  link's own `rel` and `target`.
 - `FR-LINK-001`, `FR-LINK-002` — `web/src/lib/editor/clipboardHtml.test.ts`
   takes pasted HTML as a lone link only when it holds nothing but that link.
 - `FR-LINK-031` — `web/src/lib/models/link.test.ts` and

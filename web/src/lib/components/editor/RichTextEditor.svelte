@@ -5413,9 +5413,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const openLink = (event: MouseEvent) => {
       const target = event.target
       if (!(target instanceof Element) || !editor || !ownsDOMPosition(target, editor.view.dom)) return
-      // FR-LINK-010: a link card's own link opens in a new tab, without an
-      // opener or a referrer, as the browser follows it.
-      if (target.closest('.link-card')) return
       // A click that ends a text-selection drag is not a navigation request.
       const currentSelection = window.getSelection()
       if (
