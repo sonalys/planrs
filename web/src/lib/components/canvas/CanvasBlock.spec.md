@@ -113,6 +113,18 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-005** When a canvas has the focus, nothing is selected, and the
   viewer presses Arrow Up or Arrow Down, the system shall move the focus to the
   block above or below.
+- **FR-CANVAS-143** A canvas shall take part in the page's caret moves as an
+  image block does (`FR-IMAGE-029`): when the canvas has the focus and nothing
+  is selected, ArrowRight shall move the caret to the position after the
+  block (`FR-SECTION-010`, shown as in `FR-SECTION-050`), ArrowLeft shall move
+  it to the end of the block above (keeping the focus when there is none),
+  ArrowDown on the page's last block shall move it to the position after the
+  block (`FR-SECTION-029`), and a writer's Enter shall add an empty text block
+  below the canvas with the caret in it. From the position after the block,
+  ArrowLeft and ArrowUp shall give the canvas the focus again
+  (`FR-SECTION-028`), and a press right of the canvas shall place the caret
+  there (`FR-SECTION-083`). While objects are selected, the keys keep their
+  canvas meaning.
 
 ### Objects are documents
 
@@ -500,6 +512,12 @@ style panel for the selection, and zoom controls in a corner.
 
 ## Acceptance criteria
 
+- `FR-CANVAS-143` — `PageSections.navigation.browser.test.ts` or the canvas
+  browser tests focus a real canvas between two paragraphs and press
+  ArrowRight, ArrowLeft, ArrowDown on a last canvas, and Enter, and come back
+  from the position after it with ArrowLeft and ArrowUp;
+  `PageSections.selection.browser.test.ts` presses with a real pointer right
+  of a real canvas and asserts the caret is after it.
 - `FR-CANVAS-001` — `sectionCommands.test.ts` finds the command by an alias;
   `virtualSections.test.ts` keeps the `canvas` kind through the page document;
   running app: `/canvas` inserts the block.
