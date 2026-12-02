@@ -58,7 +58,7 @@
       return `Values that cannot be read as ${editor.type} become empty.`
     }
     if (change === 'empty') {
-      return `Every row of this table gets an empty ${editor.type} value.`
+      return `Rows made in this table get an empty ${editor.type} value.`
     }
     return 'Values stay on the row pages. Link each cell by hand.'
   }

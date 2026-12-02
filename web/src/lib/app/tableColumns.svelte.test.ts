@@ -33,6 +33,9 @@ const table = vi.hoisted(() => ({
 const stored = vi.hoisted(() => ({
   documents: new Map<string, Record<string, unknown>>(),
   failing: new Set<string>(),
+  // A document whose socket waits until the test lets it load.
+  held: new Map<string, Promise<void>>(),
+  waiting: 0,
   writes: [] as Array<{ id: string; path: string; value: unknown }>,
 }))
 
@@ -63,6 +66,11 @@ vi.mock('@/lib/api/documentSockets', () => ({
       ) => void,
     ) => {
       if (stored.failing.has(id)) throw new Error('offline')
+      const held = stored.held.get(id)
+      if (held) {
+        stored.waiting += 1
+        await held
+      }
       const properties = stored.documents.get(id) ?? {}
       action(
         {
@@ -148,6 +156,8 @@ describe('saving a column type change', () => {
     table.state.tableDocValues = {}
     stored.documents.clear()
     stored.failing.clear()
+    stored.held.clear()
+    stored.waiting = 0
     stored.writes = []
   })
 
@@ -271,5 +281,50 @@ describe('saving a column type change', () => {
     ])
     expect(noticesState.noticeTone).toBe('warning')
     expect(noticesState.editorNotice).toContain('2 rows could not be rewritten')
+  })
+
+  // FR-TABLE-079, FR-TABLE-081
+  it('tries a row whose document has not been read yet and lets the document decide', async () => {
+    const unread = rowDocument({ type: 'string', value: '9' })
+    // Neither the table nor the document list has read it yet.
+    table.state.tableDocValues = {}
+    const column = estimateTable([unread])
+    editColumn(column, 'integer', 'convert')
+
+    await saveTableColumn()
+
+    expect(stored.documents.get(unread)?.Estimate).toEqual({
+      type: 'integer',
+      value: 9,
+    })
+  })
+
+  // FR-TABLE-084
+  it('stops an earlier rewrite once the column changes type again', async () => {
+    const slow = rowDocument({ type: 'string', value: '1' })
+    let load = () => {}
+    stored.held.set(
+      slow,
+      new Promise<void>((resolve) => {
+        load = resolve
+      }),
+    )
+    const column = estimateTable([slow])
+    editColumn(column, 'integer', 'convert')
+    const first = saveTableColumn()
+    await vi.waitFor(() => expect(stored.waiting).toBe(1))
+
+    // The table now says integer; the writer changes it again.
+    editColumn({ ...column, type: 'integer' }, 'boolean', 'convert')
+    const second = saveTableColumn()
+    await vi.waitFor(() => expect(stored.waiting).toBe(2))
+    load()
+    await Promise.all([first, second])
+
+    // Only the later change wrote, from the value as it was.
+    expect(stored.writes).toEqual([
+      { id: slow, path: 'Estimate', value: { type: 'boolean', value: true } },
+    ])
+    expect(noticesState.editorNotice).toBe('')
   })
 })

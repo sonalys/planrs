@@ -8,7 +8,11 @@ import {
   tableColumnType,
 } from '@/lib/models/properties'
 import type { TableCellConfig, TableColumnConfig } from '@/lib/models/types'
-import { tableCellKey, tableColumnLinksByHand } from '@/lib/table/tableCells'
+import {
+  tableCellKey,
+  tableColumnIsReference,
+  tableColumnLinksByHand,
+} from '@/lib/table/tableCells'
 import type { TableCellSetupState } from '@/lib/table/tableEditors'
 import {
   canReadReference,
@@ -275,6 +279,12 @@ export async function linkTableCellProperty(): Promise<void> {
   if (!column || !tableColumnLinksByHand(column)) {
     setup.error =
       'Only a cell of a reference column or an unlinked column can be linked.'
+    return
+  }
+  // FR-TABLE-083: only a reference column's cell can hold a page itself; any
+  // other column's cell reads one of the page's properties.
+  if (documentOnly && !tableColumnIsReference(column)) {
+    setup.error = 'Choose a property.'
     return
   }
   const key = tableCellKey(setup.rowRef, setup.columnId)

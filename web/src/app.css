@@ -5177,6 +5177,26 @@ div.table-column-button:hover {
   background: var(--warn-bg);
 }
 
+/* FR-TABLE-082: a cell to link before it takes a value, as opposed to an
+   empty one. Text and an icon carry it, not the colour alone. */
+.table-cell-unlinked {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 0 6px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.table-cell-unlinked svg {
+  flex: none;
+}
+
 .table-cell.is-editing> :not(.table-cell-editor) {
   visibility: hidden;
 }

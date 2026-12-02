@@ -266,6 +266,35 @@ describe('linking table cells', () => {
     })
   })
 
+  // FR-TABLE-083
+  it('asks for a property before linking an unlinked column’s cell to a page', async () => {
+    const row = newDocumentId()
+    const estimate: TableColumnConfig = {
+      ...column('Estimate', 'integer'),
+      unlinked: true,
+    }
+    tableWith(row, [estimate])
+    openTableCellSetup(row, estimate)
+    const setup = cellSetupState.tableCellSetup
+    if (!setup) throw new Error('the link panel did not open')
+    setup.path = ''
+
+    await linkTableCellProperty()
+
+    expect(table.saved).toEqual([])
+    expect(setup.error).toBe('Choose a property.')
+
+    // A reference column's cell can still hold the page itself.
+    const owner = column('Owner', 'reference')
+    tableWith(row, [owner])
+    openTableCellSetup(row, owner)
+    await linkTableCellProperty()
+    expect(table.saved[0]?.cells[tableCellKey(row, owner.id)]).toEqual({
+      $ref: row,
+      path: '',
+    })
+  })
+
   // FR-TABLE-069
   it('says why a column without a property of its own cannot take a value', async () => {
     const row = newDocumentId()

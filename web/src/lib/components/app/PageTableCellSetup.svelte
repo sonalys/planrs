@@ -1,6 +1,6 @@
 <script lang="ts">
   import TableCellSetupPanel from '@/lib/components/table/TableCellSetupPanel.svelte'
-  import { tableCellKey } from '@/lib/table/tableCells'
+  import { tableCellKey, tableColumnIsReference } from '@/lib/table/tableCells'
   import {
     cellSetupState,
     chooseTableCellDoc,
@@ -26,6 +26,11 @@
       tableDataState.tableConfig.cells[
         tableCellKey(cellSetupState.tableCellSetup.rowRef, cellSetupState.tableCellSetup.columnId)
       ],
+    )}
+    propertyRequired={tableDataState.tableConfig.columns.some(
+      (column) =>
+        column.id === cellSetupState.tableCellSetup?.columnId &&
+        !tableColumnIsReference(column),
     )}
     unpublished={tableCellSetupUnpublished(cellSetupState.tableCellSetup)}
     onclose={closeTableCellSetup}

@@ -159,7 +159,9 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-019** When a writer activates a boolean cell with Enter or Space,
   the system shall toggle its value without opening an editor.
 - **FR-TABLE-028** When a cell holds no value, including an unset reference,
-  user, or text value, the system shall show the same empty placeholder.
+  user, or text value, the system shall show the same empty placeholder. A
+  writer's cell that must be linked before it takes a value is marked instead
+  (`FR-TABLE-082`).
 - **FR-TABLE-029** When a writer edits a cell that is the column's own link to
   the row page, the system shall offer the editor of the column's current type,
   starting from the stored value read as that type, so a value entered before
@@ -278,8 +280,9 @@ reader can arrange a table they cannot edit.
 
 Product owner's decisions (2026-12-02): a type change offers exactly three
 choices; values that cannot be converted become empty rather than being kept;
-only row documents made for the table are rewritten; and after unlinking, a
-cell is linked by hand before it takes a value.
+only row documents made for the table are rewritten; after unlinking, a cell
+is linked by hand before it takes a value; and a cell waiting to be linked
+shows it outside edit mode.
 
 - **FR-TABLE-070** When a writer changes the type of an existing column in the
   column dialog and at least one of the choices below has something to act on,
@@ -323,8 +326,19 @@ cell is linked by hand before it takes a value.
   table holds or can hold the column's property, or no cell of the column is
   linked), the system shall show it unavailable with the reason beside it.
 - **FR-TABLE-081** When a row document cannot be rewritten, because the writer
-  cannot write it or the write fails, the system shall leave it as it is, save
-  the rest, and tell the writer how many rows were not rewritten.
+  cannot write or read it or the write fails, the system shall leave it as it
+  is, save the rest, and tell the writer how many rows were not rewritten.
+- **FR-TABLE-082** While a page is writable, a cell that must be linked by hand
+  before it takes a value and is not linked (a cell of a reference column or
+  of an unlinked column) shall show, without being edited, that it is not
+  linked, in text and with a link icon, distinct from the empty placeholder.
+  A reader sees the empty placeholder (`FR-TABLE-028`).
+- **FR-TABLE-083** When a writer links a cell of an unlinked column that is not
+  a reference column to a page without choosing one of its properties, the
+  system shall leave the cell unlinked and ask for a property.
+- **FR-TABLE-084** When a column's type changes again while the row documents
+  of an earlier change are still being rewritten, the system shall stop the
+  earlier rewrite, so the later change decides the values.
 
 ### Column header and menu
 
@@ -699,4 +713,15 @@ cell is linked by hand before it takes a value.
   `TableColumnEditorPanel.browser.test.ts` renders an unavailable choice as a
   disabled radio described by its reason.
 - `FR-TABLE-081` — `tableColumns.svelte.test.ts` fails one write and finds the
-  other rows rewritten and a warning counting the rows left as they were.
+  other rows rewritten and a warning counting the rows left as they were, and
+  tries a row whose document had not been read yet.
+- `FR-TABLE-082` — `tableCells.test.ts` covers which cells must be linked first
+  (`tableCellNeedsLink`), which `PageTableCell.svelte` marks `Not linked` with
+  the link icon for a writer; the running app shows the mark on an unlinked
+  column's cells and keeps `—` on the empty cells of other columns.
+- `FR-TABLE-083` — `cellSetup.svelte.test.ts` refuses to link an unlinked
+  integer column's cell to the page alone and still links a reference
+  column's cell to it; `TableCellSetupPanel.svelte` labels the action
+  `Link property` for such a cell.
+- `FR-TABLE-084` — `tableColumns.svelte.test.ts` holds a row document back
+  while a second type change is saved and finds only the later change written.

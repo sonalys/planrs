@@ -417,6 +417,21 @@ export function tableColumnLinksByHand(
 }
 
 /**
+ * Whether a cell has to be linked by hand before it can take a value, and is
+ * not yet (FR-TABLE-082).
+ */
+export function tableCellNeedsLink(
+  config: TableSectionConfig,
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): boolean {
+  return (
+    tableColumnLinksByHand(column) &&
+    tableCellConfig(config, rowRef, column) === null
+  )
+}
+
+/**
  * A cell of a reference column read from a page that exists on its own
  * renders its field as a reference to that page (FR-TABLE-064). A cell read
  * from a page created only for a table row, and every cell of any other

@@ -26,6 +26,7 @@ import {
   tableCellDisplayEmpty,
   tableCellDisplayValue,
   tableCellIsColumnBinding,
+  tableCellNeedsLink,
   tableCellValueForColumn,
   tableColumnConvertedValue,
   tableColumnIsReference,
@@ -1433,5 +1434,41 @@ describe('tableRowBinding of an unlinked column', () => {
       Status: { type: 'string', value: '' },
     })
     expect(Object.keys(binding.cells)).toEqual([tableCellKey(row, status.id)])
+  })
+})
+
+describe('tableCellNeedsLink', () => {
+  // FR-TABLE-082
+  it('marks a cell that must be linked by hand and is not yet', () => {
+    const row = newDocumentId()
+    const local = newLocalRowId()
+    const owner: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Owner',
+      type: 'reference',
+    }
+    const estimate: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Estimate',
+      type: 'integer',
+      unlinked: true,
+    }
+    const status: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'string',
+    }
+    const config: TableSectionConfig = {
+      columns: [owner, estimate, status],
+      rows: [{ $ref: row }, { $ref: local }],
+      cells: {
+        [tableCellKey(row, estimate.id)]: { $ref: row, path: 'Effort' },
+      },
+    }
+    expect(tableCellNeedsLink(config, row, owner)).toBe(true)
+    expect(tableCellNeedsLink(config, local, estimate)).toBe(true)
+    // Linked, or linked to the row page on its own when opened.
+    expect(tableCellNeedsLink(config, row, estimate)).toBe(false)
+    expect(tableCellNeedsLink(config, row, status)).toBe(false)
   })
 })

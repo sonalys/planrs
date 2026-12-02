@@ -42,18 +42,27 @@ still holds the old value. So an unlinked column has to be recorded somewhere.
   `FR-TABLE-076`), and a new row does not link its cell of that column
   (`FR-TABLE-077`). `Start empty` removes the flag (`FR-TABLE-078`). Linking
   by hand stays limited to reference columns and unlinked columns
-  (`tableColumnLinksByHand`).
+  (`tableColumnLinksByHand`). An unlinked column's cell reads a property,
+  never the page alone (`FR-TABLE-083`), and a writer sees a cell still to be
+  linked marked as such (`FR-TABLE-082`).
 - **Rewriting values on the client.** The writer's browser makes the change.
   It saves the table block first, with the new type and, for `Start empty`
   and `Unlink rows`, the new cell links. Then it writes the value of each row
   document through that document's own CRDT socket, which is the path a cell
   edit takes. The documents are written a few at a time. Each one is changed
-  separately: there is no transaction across documents. A document that cannot be written is
-  left as it is and counted, and the writer is told how many were skipped
-  (`FR-TABLE-081`).
+  separately: there is no transaction across documents. A document that
+  cannot be written is left as it is and counted, and the writer is told how
+  many were skipped (`FR-TABLE-081`). A later type change of the same column
+  stops an earlier rewrite that is still running (`FR-TABLE-084`). A change
+  made on this device bumps a per-column counter, which stops the earlier
+  rewrite at once. A change made by someone else stops it once the saved
+  table shows a type that is neither the old type nor the new one; the old
+  type still counts because the saved table can lag behind the save.
 - **Which documents.** Only a row document made for this table is rewritten:
   one whose `source` names the table block (DR-0023). The client checks
   `source` again against the document snapshot it loads before writing. A
+  row whose document the client has not read yet is tried as well, and that
+  check decides whether it is written. A
   title is never rewritten, and neither is a property of a page of its own or
   of another page that a cell is linked to (`FR-TABLE-079`).
 - **Conversion rules.** A value is converted the way an edited cell reads it
@@ -102,7 +111,9 @@ still holds the old value. So an unlinked column has to be recorded somewhere.
 
 - `web/src/lib/table/tableCells.ts` — `tableColumnTypeConvertible`,
   `tableColumnConvertedValue`, `tableColumnTypeChangeChoices`,
-  `tableColumnTypeChangePlan`, `tableColumnLinksByHand`, `tableRowBinding`.
+  `tableColumnTypeChangePlan`, `tableColumnLinksByHand`,
+  `tableCellNeedsLink`, `tableRowBinding`.
+- `web/src/lib/app/cellSetup.svelte.ts` — linking an unlinked column's cell.
 - `web/src/lib/app/tableColumns.svelte.ts` — `saveTableColumn` applies the
   choice and rewrites the row documents.
 - `web/src/lib/models/types.ts` — `TableColumnConfig.unlinked`.
