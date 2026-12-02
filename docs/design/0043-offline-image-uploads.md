@@ -1,4 +1,4 @@
-# DR-0043: Offline image uploads queued on the device
+# DR-0043: Offline image uploads through a pending blob document
 
 Status: accepted (2026-12-02); amends the "online-only" consequence of
 DR-0042
@@ -12,90 +12,104 @@ client chooses (DR-0022), CRDT updates and relation changes wait in the
 offline outbox (DR-0005), and the session rules decide whose unsent changes
 may be sent (DR-0040, `FR-SESSION`). An image pasted on a plane should behave
 the same way: appear at once, survive a reload, and reach the server when
-the connection returns. The behavior is specified in
+the connection returns. Collaborators who receive the page before the bytes
+must be able to tell an image that is still on its way from one that is
+gone or that they may not see. The behavior is specified in
 [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
-(`FR-IMAGE-030`–`FR-IMAGE-035`) and
-[`blobs.spec.md`](../../src/controller/blobs.spec.md) (`FR-BLOB-018`).
+(`FR-IMAGE-012`, `FR-IMAGE-030`–`FR-IMAGE-040`) and
+[`blobs.spec.md`](../../src/controller/blobs.spec.md) (`FR-BLOB-018`,
+`FR-BLOB-019`, `FR-BLOB-024`, `FR-BLOB-032`).
 
 ## Decision
 
-- **The device chooses the blob document id.** Every image inserted while
-  the upload cannot reach the server gets a UUIDv7 made on the device, and
-  its image block names that id at once. The upload later sends it as the
-  `id` query parameter. As with offline document creation (DR-0022), the
-  server creates the blob document under that id, answers a replay by the
-  same member with the existing document, and refuses an id that names
-  anyone else's document. A replay is harmless: the bytes are deduplicated
-  by their digest (DR-0042).
-- **The bytes and metadata wait in IndexedDB.** The `planrs-offline`
-  database gains a `blobs` store (database version 4; older databases are
-  upgraded in place, and nothing in the other stores changes). Each record
-  holds the blob document id, the page it was inserted in, the name, media
-  type, size, the bytes as a `Blob`, the device owner, and its place in the
+- **The device creates the blob document first, as a pending document.**
+  An image inserted while its upload cannot reach the server gets a UUIDv7
+  made on the device, and the device creates the blob document under it
+  through ordinary offline document creation (DR-0022) with
+  `content_type: "blob"`, the page as its one referrer, and the file's name
+  and media type. That creation sits in the same outbox as the page change
+  that inserts the image block, before it, so the server has the blob
+  document before any collaborator receives the block.
+- **Only the server sets the state.** The server accepts such a creation
+  only with those properties and only when the member can write every
+  referrer, and sets `state: "pending"` itself. The upload later names the
+  same id; the server stores the bytes into the pending document, adds
+  `path`, `sha256`, `size`, and the uploaded media type, and sets
+  `state: "stored"`. A blob document is still read-only to every client
+  (DR-0042): the server changes it only on an upload, a reference, or
+  maintenance. An upload under an unused id still creates the document in
+  one step, as before; a replay of a stored one changes nothing.
+- **A pending blob answers `409`, not `404`.** `GET /api/blobs/{id}` on a
+  pending document the reader can read answers `409` with `Retry-After`, so
+  a reader shows "uploading" and tries again, while `404` still covers a blob
+  that is missing or unreadable, which stay indistinguishable
+  (`FR-DOC-006`). A pending document whose bytes never arrive is deleted
+  after 30 days.
+- **The bytes wait in IndexedDB.** The `planrs-offline` database gains a
+  `blobs` store (database version 4; older databases are upgraded in place).
+  Each record holds the blob document id, the page, the name, media type,
+  size, the bytes as a `Blob`, the device owner, and its place in the
   queue. Queued references (`PUT /api/blobs/{id}/references/{document}`)
   wait in the same store as records without bytes, so uploads and references
-  keep one order.
-- **Queued images show from the device.** An image block whose blob id has a
-  queued record shows an object URL of the stored bytes instead of
-  `/api/blobs/{id}`, on every page of the device that shows it, after a
-  reload too. Images already uploaded are not cached on the device; showing
-  them offline stays out of scope.
-- **The queue drains after the page changes before it.** When the
-  connection returns and the device owner is confirmed (`FR-SESSION-017`),
-  the app sends the document outbox first and then the blob queue, one
-  record at a time, in order. A record is deleted only once the server
-  confirms it. A `404` for the record's page (the page itself may still be
-  queued, or may be created by a batch that has not been applied yet) keeps
-  the record for a later round; any other refusal drops it with an error.
+  keep one order. The queue drains after the document outbox, one record at
+  a time, and a record is deleted only once the server confirms it.
 - **Queued records are unsent changes.** They are counted with the document
   outbox for the sign-out warning and the ended-session screen, kept while
   the session has ended, sent only for the device owner, and deleted with the
-  rest of the device data on sign-out or when another account replaces the
-  owner (`FR-SESSION`).
-- **Readers wait for the bytes.** A collaborator can receive the page update
-  that holds the image block before the device uploads its bytes. The block
-  then shows "Image unavailable" and tries again at growing intervals while
-  the page is open, so the image appears without a reload.
+  rest of the device data (`FR-SESSION`).
+- **An image block downloads its bytes itself.** It fetches
+  `/api/blobs/{id}` (an `<img>` reports no status and no progress), reads the
+  stream to show progress, and shows the result through an object URL. The
+  status decides the state it shows: downloading, uploading (`409`), not
+  available offline, redacted (`404`), or could not be loaded with
+  **Retry**. A queued image shows from the device's copy with a "waiting to
+  upload" or "uploading" label.
 
 ## Consequences
 
 - **Positive** — Images work offline like every other edit, with the same
-  ordering and session guarantees, and no new server state: a queued upload
-  is an ordinary upload with an id.
-- **Negative** — While an offline image is queued, collaborators may see the
-  block without its image. A queued image takes up to 50 MiB of the device's
-  storage until it is sent; a full device refuses the image instead of
-  inserting a block it cannot keep. The image block names an id the server
-  has not seen until the upload succeeds, so a dropped upload leaves a block
-  that stays unavailable.
-- **Invariants** — The device's copy of a queued image is deleted only after
-  the server confirms the upload (`FR-IMAGE-032`). Queued records are never
-  sent as another account (`FR-IMAGE-034`, `FR-SESSION-020`). A replayed
-  upload never creates a second blob document (`FR-BLOB-018`).
+  ordering and session guarantees. Collaborators see that an image is on its
+  way instead of a missing image. The pending state is set and cleared only
+  by the server, so no client can mark a blob uploaded.
+- **Negative** — A pending blob document exists on the server before its
+  bytes do, so readers can see "uploading" for as long as the uploading
+  device stays offline after its document changes were sent, at most until
+  the 30-day cleanup. A queued image takes up to 50 MiB of the device's
+  storage until it is sent; a full device refuses the image. Images are
+  loaded by script, so the browser's own lazy loading and image decoding
+  hints are replaced by the block's own.
+- **Invariants** — Only the server sets `state` (`FR-BLOB-019`). The
+  device's copy of a queued image is deleted only after the server confirms
+  the upload (`FR-IMAGE-032`). Queued records are never sent as another
+  account (`FR-IMAGE-034`). A replayed upload never creates a second blob
+  document (`FR-BLOB-018`).
 - **Follow-up** — Caching uploaded images for offline display, and a way to
   retry or remove a dropped upload from the page.
 
 ## Alternatives considered
 
-- **Hold the page update until the upload succeeds** — would keep
-  collaborators from ever seeing a block without its image, but the CRDT
-  outbox sends whole document updates, and splitting out the part that adds
-  one block would mean a second, image-aware outbox.
-- **Create the blob document through the offline document batch** — blob
-  documents are made only by uploads (`FR-BLOB-021`), because their metadata
-  describes stored bytes; a batch could not carry the bytes or prove them.
+- **Let the upload create the blob document** (the first version of this
+  record) — collaborators could receive the image block before the server
+  knew its blob, and could not tell "still uploading" from "missing" or "not
+  allowed".
+- **Hold the page update until the upload succeeds** — the CRDT outbox sends
+  whole document updates, and splitting out the part that adds one block
+  would mean a second, image-aware outbox.
+- **A client-set upload flag** — any writer could mark a blob uploaded or
+  pending; the state is the server's to say.
 - **Keep queued bytes in the Cache API or OPFS** — IndexedDB already holds
   the outbox and is cleared by the same sign-out path; one store keeps the
   queue's order and its deletion in one transaction.
 
 ## Code anchors
 
+- `src/controller/documents.rs`, `src/controller/blobs.rs` — pending blob
+  documents, filling them on upload, and the `409`.
 - `web/src/lib/api/offline.ts` — the `blobs` store and the unsent-change
   count.
 - The web module that holds and drains the blob queue, and
   `web/src/lib/app/imageUpload.svelte.ts` — queueing on a failed connection.
-- `web/src/lib/components/page/ImageBlock.svelte` — showing queued images and
-  retrying unavailable ones.
-- `src/controller/blobs.rs` — the `id` query parameter and replays.
-- `src/controller/blobs_tests.rs`, the blob queue's tests, and
-  `web/src/lib/api/offline.test.ts` — evidence.
+- `web/src/lib/components/page/ImageBlock.svelte` — downloading, the image
+  states, and showing queued images.
+- `src/controller/blobs_tests.rs`, the blob queue's tests,
+  `web/src/lib/api/offline.test.ts`, and `ImageBlock.test.ts` — evidence.

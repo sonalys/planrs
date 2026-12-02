@@ -83,12 +83,28 @@ access rule are built this way is recorded in DR-0042.
   body and check it again before it creates the blob document. That document
   becomes the blob's first referrer.
 - **FR-BLOB-018** An upload may name its blob document's id with the `id`
-  query parameter, a UUIDv7 chosen by the client while it was offline
-  (DR-0043). The server shall create the blob document under that id. When
-  the id already names a blob document the member owns, the server shall
-  answer `200` with that document's metadata and change nothing, so a
-  replayed upload is harmless; when it names any other document, the server
-  shall answer `403`; when it is not a UUIDv7, `400`.
+  query parameter, a UUIDv7 chosen by the client (DR-0043). When the id names
+  no document, the server shall create the blob document under it. When it
+  names a pending blob document the member owns (`FR-BLOB-019`), the server
+  shall store the bytes into that document, answer `201`, and set its `state`
+  to `stored`. When it names a stored blob document the member owns, the
+  server shall answer `200` with that document's metadata and change
+  nothing, so a replayed upload is harmless. When it names any other
+  document, the server shall answer `403`; when it is not a UUIDv7, `400`.
+- **FR-BLOB-019** A member may create a blob document before its bytes are
+  uploaded, through ordinary document creation (GraphQL creation and
+  document batches, including the ones a device replays after being offline,
+  DR-0022), under a UUIDv7 id: a pending blob document. Its properties may be
+  only `content_type: "blob"`, `referrers` (one to 64 documents, each one the
+  member can write), `name` (as in `FR-BLOB-006`), and `media_type` (as in
+  `FR-BLOB-002`). The server shall refuse any other property, a referrer the
+  member cannot write, and an invalid name or media type with `400` (`403`
+  for a referrer the member can only read), make the member its owner, and
+  set its `state` to `pending`; only the server ever sets `state`.
+- **FR-BLOB-024** When a principal who can read a pending blob document sends
+  `GET /api/blobs/{id}`, the server shall answer `409` with
+  `Retry-After: 5` and no bytes, so a reader can tell a blob still being
+  uploaded from one that is missing or unreadable (`404`).
 - **FR-BLOB-005** The server shall answer `401` to an upload without a
   session, and keep nothing.
 - **FR-BLOB-006** The server shall record the optional `name` query parameter,
@@ -101,10 +117,11 @@ access rule are built this way is recorded in DR-0042.
 
 - **FR-BLOB-007** The server shall keep a blob's bytes in the blob store under
   their digest, and its metadata in PostgreSQL as a blob document whose
-  properties are `content_type: "blob"`, `name`, `media_type`, `size`
-  (bytes), `sha256` (the digest), `path` (the digest), and `referrers` (the
-  referrer document ids). A blob document has no `parent` or `folder`; its
-  uploader is its owner.
+  properties are `content_type: "blob"`, `state: "stored"`, `name`,
+  `media_type`, `size` (bytes), `sha256` (the digest), `path` (the digest),
+  and `referrers` (the referrer document ids). A blob document has no
+  `parent` or `folder`; its uploader is its owner. A blob document without a
+  `state` counts as stored.
 - **FR-BLOB-008** When storing the bytes or creating the blob document fails,
   the server shall answer with an error and leave no document from that
   request; no path shall ever name partially written bytes.
@@ -161,12 +178,13 @@ access rule are built this way is recorded in DR-0042.
 - **FR-BLOB-020** A blob document shall be read-only for every principal,
   including its owner and administrators: the server shall refuse content
   updates, property changes, moves, and deletion of it as it refuses them for
-  a document the principal can only read. Only the references endpoint
-  (`FR-BLOB-015`) and the maintenance job (`FR-BLOB-031`) change it.
+  a document the principal can only read. Only an upload into a pending
+  blob document (`FR-BLOB-018`), the references endpoint (`FR-BLOB-015`),
+  and the maintenance job (`FR-BLOB-031`, `FR-BLOB-032`) change it.
 - **FR-BLOB-021** The server shall refuse, with `400`, to create a document of
-  content type `blob` by any means other than an upload (GraphQL creation,
-  cloning, document batches), and to change a document's content type to or
-  from `blob`.
+  content type `blob` by any means other than an upload or a pending blob
+  document (`FR-BLOB-019`): cloning one is refused, and so is changing a
+  document's content type to or from `blob`.
 - **FR-BLOB-022** A principal who can read any of a blob document's referrers
   shall be able to read the blob document, through the access model's
   `referrer` relation, in addition to its owner and any direct grant on it.
@@ -187,6 +205,9 @@ access rule are built this way is recorded in DR-0042.
   exists any more, and shall remove from every other blob document the
   referrers that no longer exist. A referrer in the trash still exists and
   keeps the blob document.
+- **FR-BLOB-032** The background maintenance job shall permanently delete
+  pending blob documents more than 30 days old, whose upload never
+  arrived.
 
 ### Configuration
 
@@ -219,8 +240,8 @@ access rule are built this way is recorded in DR-0042.
 
 ## Acceptance criteria
 
-- `FR-BLOB-001`–`FR-BLOB-018`, `FR-BLOB-020`–`FR-BLOB-022`,
-  `FR-BLOB-030`, `FR-BLOB-031` — `src/controller/blobs_tests.rs` drives
+- `FR-BLOB-001`–`FR-BLOB-019`, `FR-BLOB-020`–`FR-BLOB-022`,
+  `FR-BLOB-024`, `FR-BLOB-030`–`FR-BLOB-032` — `src/controller/blobs_tests.rs` drives
   the routes through the full HTTP stack against the in-memory repositories
   and a temporary filesystem store.
 - `FR-BLOB-022`, `FR-BLOB-023`, `FR-BLOB-020` (access level) —

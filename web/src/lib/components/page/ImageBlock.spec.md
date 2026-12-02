@@ -119,21 +119,24 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - **FR-IMAGE-030** When the device is offline, or an upload cannot reach the
   server, inserting an image on a page the member can write
   (`FR-IMAGE-001`–`FR-IMAGE-003`, `FR-IMAGE-027`) shall still insert its
-  image block at once, under a blob document id chosen on the device, and
-  shall keep on the device the image's bytes and its blob document's
-  metadata (name, media type, size, and the page it was inserted in), queued
-  for upload. The size limit (`FR-IMAGE-006`) applies offline too.
+  image block at once. The device shall first create the image's blob
+  document under an id it chooses, as a pending blob document whose referrer
+  is the page (`FR-BLOB-019`), through the same queue as every other
+  document it creates offline (DR-0022), so the server has that document
+  before it has the page change that shows the block. The device shall keep
+  the image's bytes queued for upload. The size limit (`FR-IMAGE-006`)
+  applies offline too.
 - **FR-IMAGE-031** An image block whose image is queued on the device shall
-  show the image from the device, on every page of that device that shows
-  the block, including after a reload.
+  show the image from the device (`FR-IMAGE-038`), on every page of that
+  device that shows the block, including after a reload.
 - **FR-IMAGE-032** When the connection returns and the device owner is
-  confirmed (`FR-SESSION-017`), the app shall upload each queued image under
-  its chosen id, in the order queued and after the page changes queued
-  before it (`FR-SYNC-011`), and shall delete the device's copy only once the
-  server has confirmed the upload. An upload refused because its page is not
-  on the server yet shall be tried again later; an upload refused for any
-  other reason shall be dropped from the queue with an error naming the
-  image.
+  confirmed (`FR-SESSION-017`), the app shall upload each queued image into
+  its pending blob document (`FR-BLOB-018`), in the order queued and after
+  the document changes queued before it (`FR-SYNC-011`), and shall delete the
+  device's copy only once the server has confirmed the upload. An upload
+  refused because its blob document or page is not on the server yet shall be
+  tried again later; an upload refused for any other reason shall be dropped
+  from the queue with an error naming the image.
 - **FR-IMAGE-033** A reference that cannot reach the server (`FR-IMAGE-022`,
   `FR-IMAGE-023`) shall be queued on the device and sent when the connection
   returns, after the uploads queued before it, instead of warning.
@@ -157,14 +160,38 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - **FR-IMAGE-011** An image block's image shall have a text alternative: the
   uploaded file's name without its extension, or `Image` when the file had no
   name.
-- **FR-IMAGE-012** When an image block's image cannot be loaded (deleted, no
-  access, or offline), the block shall show a message that the image is
-  unavailable instead of a broken image, and shall try again when the
-  browser comes back online, and also at growing intervals while the page is
-  open, so an image uploaded later from another device appears without a
-  reload. When the image's natural size is known, the
-  message shall take the box the image would take, with the image's aspect
-  ratio, so the page does not shift when the image comes back.
+- **FR-IMAGE-012** An image block shall never show a broken image. Until its
+  image is shown, the block shall take the box the image will take (its
+  natural size and aspect ratio when known, otherwise a default box), show
+  one of the states `FR-IMAGE-036`–`FR-IMAGE-040`, and keep the image's text
+  alternative available to assistive technology, so the page does not shift
+  when the image appears.
+
+#### Image states
+
+- **FR-IMAGE-036** While an image's bytes are downloading, the block shall
+  show a loading placeholder in the image's box, with how much has arrived
+  when the size is known, and shall replace it with the image once all of it
+  has arrived. Images in the first three blocks start downloading at once;
+  the others when they come near the screen.
+- **FR-IMAGE-037** While an image is still being uploaded from another device
+  (its blob document is pending, `FR-BLOB-024`), the block shall say that
+  the image is being uploaded and try again at growing intervals while the
+  page is open, so the image appears without a reload.
+- **FR-IMAGE-038** On the device that queued an image (`FR-IMAGE-030`), the
+  block shall show the image from the device with a small label saying it is
+  waiting to upload while offline, or uploading while it is sent; the label
+  goes away once the upload is confirmed.
+- **FR-IMAGE-039** While the device is offline and the image is neither queued
+  on it nor shown already, the block shall say that the image is not
+  available offline, and load it when the connection returns.
+- **FR-IMAGE-040** When the server answers that the image does not exist or
+  cannot be read (`404`, `FR-BLOB-011`), the block shall show it as redacted,
+  as the app shows a reference it cannot read, saying that the image was
+  removed or that the member has no access to it. When loading fails for any
+  other reason while online (a server error or a dropped connection), the
+  block shall say that the image could not be loaded, offer a **Retry**
+  button, and also try again at growing intervals.
 - **FR-IMAGE-013** Image blocks shall show on read-only pages and to readers;
   the ways to insert one (`FR-IMAGE-001`–`FR-IMAGE-003`) apply only where the
   page is writable.
@@ -250,6 +277,11 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   asserts an image narrower than the page gives a block, focus outline, and
   after-block caret no wider than the image, and an image wider than the
   page is scaled down with its aspect ratio kept.
+- `FR-IMAGE-036`–`FR-IMAGE-040` — `web/src/lib/components/page/ImageBlock.test.ts`
+  renders each state from a stubbed download (progress, `409` pending,
+  offline, `404` redacted, server error with **Retry**, queued on the device
+  with its label) and the box it takes; a running-app check covers the look
+  of each state in light and dark themes.
 - `FR-IMAGE-010`–`FR-IMAGE-012` — `web/src/lib/components/page/ImageBlock.test.ts`
   renders the image with its size and text alternative and the unavailable
   message.
