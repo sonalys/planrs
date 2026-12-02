@@ -759,6 +759,7 @@
     if (event.type === 'pointermove' && (event.buttons & 1) === 0) return
     const start = bridgeStart
     if (!start) return
+    if (extendToImageEdge(event, start)) return
     const focus = caretRangeAtPoint(event.clientX, event.clientY)
     if (!focus) return
     const focusElement =
@@ -827,6 +828,39 @@
     bridgeFocus = { node: settled.startContainer, offset: settled.startOffset }
     bridgePoint = { x: event.clientX, y: event.clientY }
     document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+  }
+
+  /**
+   * FR-SECTION-084: a drag at the height of an image block ends before or
+   * after that block (`imageEdgeAtHeight`), whether the pointer is over the
+   * image or over the blank space beside it.
+   */
+  function extendToImageEdge(
+    event: PointerEvent,
+    start: NonNullable<typeof bridgeStart>,
+  ): boolean {
+    // A press in the blank space between blocks keeps its caret (FR-SECTION-074).
+    if (!usePageRoot || bridgeBlank) return false
+    const pageEditor = selectionBridgeElement?.querySelector<HTMLElement>(
+      '[data-flow-editor]',
+    )
+    const edge = pageEditor ? imageEdgeAtHeight(pageEditor, event.clientY) : null
+    const selection = window.getSelection()
+    if (!edge || !selection) return false
+    // The range now passes an opaque block: the bridge keeps it from here on,
+    // as it does once a drag enters any widget.
+    bridgeCrossedWidget = true
+    openPageSelectionBridge(edge.frame)
+    if (event.cancelable) event.preventDefault()
+    try {
+      selection.setBaseAndExtent(start.node, start.offset, edge.node, edge.offset)
+    } catch {
+      return true
+    }
+    bridgeFocus = { node: edge.node, offset: edge.offset }
+    bridgePoint = null
+    document.dispatchEvent(new Event('planrs-bridge-selectionchange'))
+    return true
   }
 
   /**
@@ -1017,6 +1051,46 @@
   }
 
   /**
+   * FR-SECTION-084: where a drag selection ends at the height of an image
+   * block, decided by the pointer's height alone: before the block in its
+   * upper half, after it in its lower half. Null when no image block is at
+   * that height.
+   *
+   * An image block hugs its image (FR-IMAGE-010), so its frame is a line of
+   * the page with blank space beside the image. The browser's hit test,
+   * there and over the image alike, answers with a place inside the block,
+   * where the selection never covers it.
+   */
+  function imageEdgeAtHeight(
+    pageEditor: HTMLElement,
+    y: number,
+  ): (SelectionPoint & { frame: HTMLElement }) | null {
+    const children = pageEditor.childNodes
+    for (let index = 0; index < children.length; index += 1) {
+      const frame = children[index]
+      if (!(frame instanceof HTMLElement)) continue
+      const id = frame.dataset.sectionWidgetFrame
+      if (id === undefined) continue
+      const box = frame.getBoundingClientRect()
+      // Blocks are in page order, so nothing further down is at this height.
+      if (box.top > y) break
+      if (box.height <= 0 || y > box.bottom) continue
+      const block = frame.querySelector<HTMLElement>(
+        `.image-section[data-page-section="${CSS.escape(id)}"]`,
+      )
+      if (!block) return null
+      const shown = block.getBoundingClientRect()
+      const middle = shown.height > 0 ? shown.top + shown.height / 2 : box.top + box.height / 2
+      return {
+        node: pageEditor,
+        offset: y < middle ? index : index + 1,
+        frame,
+      }
+    }
+    return null
+  }
+
+  /**
    * FR-SECTION-061: keep a drag selection following the pointer while it is
    * outside the page content.
    *
@@ -1091,7 +1165,7 @@
    */
   function placeCaretBesideContent(event: MouseEvent): void {
     // A finger scrolls and a pen drags rows; both keep their own gestures.
-    if (!usePageRoot || !pageCanWrite || gesturePointerType !== 'mouse') return
+    if (!usePageRoot || gesturePointerType !== 'mouse') return
     if (event.button !== 0) return
     // A press with a modifier extends or adds to a selection: the browser's.
     if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
@@ -1100,8 +1174,21 @@
     if (!bridge || !(target instanceof HTMLElement)) return
     const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
     if (!pageEditor) return
-    // The box that scrolls the page is pressed only on its scrollbar.
-    if (target.contains(bridge) && scrollsItsContent(target)) return
+    // The box that scrolls the page also holds the blank space beside a page
+    // narrower than it; only its scrollbar is the scroller's own.
+    if (
+      target.contains(bridge) &&
+      scrollsItsContent(target) &&
+      pressedOnScrollbar(target, event)
+    ) {
+      return
+    }
+    // FR-SECTION-085: the browser answers a second press with the word, or
+    // the block, its hit test lands on, which beside the content can be at
+    // another height. Here a second press selects only what is at its height.
+    const repeated = event.detail >= 2
+    if (repeated && target.contains(bridge)) event.preventDefault()
+    if (!pageCanWrite) return
     if (placeCaretAfterBlockBeside(event, target, pageEditor)) return
     let stops: HTMLElement[]
     if (target.contains(bridge)) {
@@ -1144,6 +1231,9 @@
     event.preventDefault()
     deactivatePageSelectionBridge(true)
     if (!placeCaretInEditor(editor, point)) return
+    // FR-SECTION-085: the start of the line from its left, its end from its
+    // right; a second press selects the word there.
+    if (repeated) selectWordAtCaret(!line || event.clientX <= line.left)
     const selection = window.getSelection()
     // A drag from here goes on from this caret, where the editor has it.
     bridgeStart =
@@ -1222,6 +1312,40 @@
   function scrollsItsContent(element: HTMLElement): boolean {
     if (element.scrollHeight <= element.clientHeight) return false
     return /auto|scroll/.test(getComputedStyle(element).overflowY)
+  }
+
+  /** Whether a press is outside an element's client area: on its scrollbar. */
+  function pressedOnScrollbar(element: HTMLElement, event: MouseEvent): boolean {
+    const box = element.getBoundingClientRect()
+    const left = box.left + element.clientLeft
+    const top = box.top + element.clientTop
+    return (
+      event.clientX < left ||
+      event.clientX >= left + element.clientWidth ||
+      event.clientY < top ||
+      event.clientY >= top + element.clientHeight
+    )
+  }
+
+  /**
+   * FR-SECTION-085: extend the caret a press beside a line put at its start
+   * (forward) or its end (backward) over one word, by the browser's own word
+   * steps, as its double-click finds a word. An empty line has no word: a
+   * step from it would reach into the next line, so the caret stays.
+   */
+  function selectWordAtCaret(forward: boolean): void {
+    const selection = window.getSelection()
+    const caret = selection?.focusNode
+    if (!selection || !caret || !selection.isCollapsed) return
+    const offset = selection.focusOffset
+    const line = (
+      caret instanceof Element ? caret : caret.parentElement
+    )?.closest('p, h1, h2, h3, h4, h5, h6, pre, .rich-text-content')
+    selection.modify('extend', forward ? 'forward' : 'backward', 'word')
+    const focus = selection.focusNode
+    if (!line || !focus || !line.contains(focus) || selection.isCollapsed) {
+      selection.collapse(caret, offset)
+    }
   }
 
   /** The box that scrolls the page content, or null when the window does. */
@@ -1334,11 +1458,12 @@
     const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
     const selection = window.getSelection()
     if (!pageEditor || !selection) return
-    const target = selectionPointNear(
-      selectionStops(pageEditor),
-      point.x,
-      point.y,
-    )
+    // FR-SECTION-084: an image block has no line; at its height its halves
+    // decide the end, as they do over the content.
+    const edge = imageEdgeAtHeight(pageEditor, point.y)
+    const target: SelectionPoint | null = edge
+      ? { node: edge.node, offset: edge.offset }
+      : selectionPointNear(selectionStops(pageEditor), point.x, point.y)
     if (!target) return
     if (
       selection.anchorNode === start.node &&
@@ -1350,7 +1475,10 @@
     }
     const targetElement =
       target.node instanceof Element ? target.node : target.node.parentElement
+    // An end beside an image block passes that opaque block: the browser
+    // shows such a range only while the block's frame is open.
     const crosses =
+      edge !== null ||
       targetElement?.closest('.rich-text-content') !== start.editor
     if (pressedAfterBlock) {
       // FR-SECTION-071: a drag from after a block (FR-SECTION-083) selects
@@ -1365,7 +1493,7 @@
     // A range inside one editor is that editor's own; one that leaves it
     // needs the editable ancestor, as when the pointer crosses over content.
     if (crosses || selectionBridgeActive || pressedAfterBlock) {
-      openPageSelectionBridge(target.node)
+      openPageSelectionBridge(edge?.frame ?? target.node)
     }
     try {
       selection.setBaseAndExtent(

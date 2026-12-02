@@ -1,7 +1,8 @@
-import { render, waitFor } from '@testing-library/svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, render, waitFor } from '@testing-library/svelte'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { routingState } from '@/lib/app/routing.svelte'
 import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import {
   CHECKLIST_CLIPBOARD_MIME,
@@ -1515,5 +1516,512 @@ describe('PageSections drag from beside a block', () => {
     const caret = table.querySelector(`[data-block-end="${tableBlock}"]`)
     expect(document.activeElement).not.toBe(caret)
     expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+  })
+})
+
+describe('PageSections drag selection at the height of a block', () => {
+  const imageBlock = '0190a000-0000-7000-8000-000000000c01'
+  const tableBlock = '0190a000-0000-7000-8000-000000000c02'
+  const tailText = '0190a000-0000-7000-8000-000000000c03'
+  const fetchFromNetwork = globalThis.fetch
+
+  // The image is shown, as on a page whose blob the server has: every blob
+  // download answers with a picture of the block's size.
+  beforeEach(() => {
+    routingState.selectedId = documentId('0190a000-0000-7000-8000-000000000c21')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        if (!url.pathname.startsWith('/api/blobs')) {
+          return fetchFromNetwork(input, init)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = 200
+        canvas.height = 100
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png'),
+        )
+        return new Response(blob, { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    routingState.selectedId = null
+  })
+
+  async function setupDrag() {
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(checklist, { type: 'checklist' }),
+        // Narrower than the page: the block hugs the image (FR-IMAGE-010).
+        section(imageBlock, {
+          type: 'image',
+          image: {
+            blob: documentId('0190a000-0000-7000-8000-000000000c11'),
+            alt: 'Plan',
+            width: 200,
+            height: 100,
+          },
+        }),
+        section(tableBlock, {
+          type: 'table',
+          table: {
+            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000c12') }],
+            cells: {},
+          },
+        }),
+        section(tailText, { type: 'text', value: '<p>tail text after the blocks</p>' }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      checklistSupported: true,
+    })
+    container.style.padding = '40px 30px'
+    const { flow } = await flowAndLabels(container)
+    const picture = (): DOMRect => {
+      const found = container.querySelector<HTMLElement>(
+        '.image-section .image-block-focus',
+      )
+      if (!found) throw new Error('image missing')
+      return found.getBoundingClientRect()
+    }
+    await waitFor(() => expect(picture().height).toBeGreaterThan(0))
+    await waitFor(() =>
+      expect(container.querySelector('.image-section img')).not.toBeNull(),
+    )
+    const frameOf = (id: string): HTMLElement => {
+      const found = container
+        .querySelector(`[data-page-section="${id}"]`)
+        ?.closest<HTMLElement>('[data-section-widget-frame]')
+      if (!found) throw new Error(`frame of ${id} missing`)
+      return found
+    }
+    const paragraph = [...container.querySelectorAll<HTMLElement>('p')].find(
+      (entry) => entry.textContent === 'alpha beta gamma delta',
+    )
+    if (!paragraph) throw new Error('paragraph missing')
+    /** Press in the paragraph above, then move to each point in turn. */
+    const drag = async (...points: Array<{ x: number; y: number }>) => {
+      const box = container.getBoundingClientRect()
+      const at = ({ x, y }: { x: number; y: number }) => ({
+        target: container,
+        coords: { x: x - box.left, y: y - box.top },
+      })
+      const line = paragraph.getBoundingClientRect()
+      await userEvent.pointer([
+        { ...at({ x: line.left + 30, y: line.top + line.height / 2 }), keys: '[MouseLeft>]' },
+        ...points.map(at),
+      ])
+    }
+    const release = () => userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    /** Where the selection ends relative to a block: before, after, or in it. */
+    const endAt = (frame: HTMLElement): string => {
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0) return 'none'
+      const index = Array.prototype.indexOf.call(flow.childNodes, frame)
+      const end = document.createRange()
+      end.setStart(selection.focusNode as Node, selection.focusOffset)
+      const before = document.createRange()
+      before.setStart(flow, index)
+      const after = document.createRange()
+      after.setStart(flow, index + 1)
+      if (end.compareBoundaryPoints(Range.START_TO_START, before) <= 0) return 'before'
+      if (end.compareBoundaryPoints(Range.START_TO_START, after) >= 0) return 'after'
+      return 'inside'
+    }
+    return { container, flow, picture, frameOf, drag, release, endAt }
+  }
+
+  type Column = 'over' | 'beside' | 'edge' | 'margin'
+  type Row = 'upper' | 'lower'
+
+  /**
+   * Drag from the paragraph above to a point at the image's height: over
+   * the image, in the blank space right of it, or at the right edge of the
+   * page content; in the image's upper or lower half. Reports, while the
+   * button is held and after release, where the selection ends and whether
+   * the image shows as selected.
+   */
+  async function dragBesideImage(column: Column, row: Row) {
+    cleanup()
+    const { container, picture, frameOf, drag, release, endAt } =
+      await setupDrag()
+    const frame = frameOf(imageBlock)
+    const figure = container.querySelector<HTMLElement>(
+      `[data-page-section="${imageBlock}"] figure`,
+    )
+    if (!figure) throw new Error('image missing')
+    const shown = picture()
+    const content = frame.getBoundingClientRect()
+    // The block hugs the image; its frame is as wide as the page.
+    expect(content.right - shown.right).toBeGreaterThan(80)
+    const x = {
+      over: shown.left + shown.width / 2,
+      beside: shown.right + 60,
+      edge: content.right - 4,
+      // FR-SECTION-061: in the page margin, outside the content.
+      margin: container.getBoundingClientRect().right - 10,
+    }[column]
+    const y = shown.top + shown.height * (row === 'upper' ? 0.25 : 0.75)
+    if (column !== 'over') {
+      // The blank space beside the image is not the image.
+      expect(figure.contains(document.elementFromPoint(x, y))).toBe(false)
+    }
+    const state = () => ({
+      end: endAt(frame),
+      selected: figure.hasAttribute('data-selected'),
+      text: (window.getSelection()?.toString() ?? '').includes('beta gamma delta'),
+    })
+    await drag({ x: x - 4, y: y - 4 }, { x, y })
+    const held = await waitFor(() => {
+      const now = state()
+      expect(now.end).not.toBe('inside')
+      return now
+    })
+    await release()
+    // Release settles a frame later (`releasePageSelectionBridge`).
+    await new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(done)),
+    )
+    return { held, released: state() }
+  }
+
+  // FR-SECTION-084, FR-SECTION-004
+  it('ends a drag before a narrow image in its upper half and after it in its lower half, beside it as over it', async () => {
+    const results: Record<string, unknown> = {}
+    for (const row of ['upper', 'lower'] as const) {
+      for (const column of ['over', 'beside', 'edge', 'margin'] as const) {
+        results[`${column} ${row}`] = await dragBesideImage(column, row)
+      }
+    }
+    const before = { end: 'before', selected: false, text: true }
+    const after = { end: 'after', selected: true, text: true }
+    // One height, one answer, wherever the pointer is across the page.
+    expect(results).toEqual({
+      'over upper': { held: before, released: before },
+      'beside upper': { held: before, released: before },
+      'edge upper': { held: before, released: before },
+      'margin upper': { held: before, released: before },
+      'over lower': { held: after, released: after },
+      'beside lower': { held: after, released: after },
+      'edge lower': { held: after, released: after },
+      'margin lower': { held: after, released: after },
+    })
+  })
+
+  // FR-SECTION-084, FR-SECTION-019
+  it('ends a drag at a table by its height alone, across the page', async () => {
+    const ends: string[] = []
+    for (const side of ['left', 'right'] as const) {
+      cleanup()
+      const { container, frameOf, drag, release, endAt } = await setupDrag()
+      const frame = frameOf(tableBlock)
+      const table = container.querySelector<HTMLElement>(
+        `[data-page-section="${tableBlock}"]`,
+      )
+      const figure = container.querySelector<HTMLElement>(
+        `[data-page-section="${imageBlock}"] figure`,
+      )
+      if (!table || !figure) throw new Error('blocks missing')
+      const box = table.getBoundingClientRect()
+      // A table is as wide as the page: no blank space beside it.
+      expect(
+        Math.abs(box.width - frame.getBoundingClientRect().width),
+      ).toBeLessThan(2)
+      const x = side === 'left' ? box.left + 12 : box.right - 12
+      const y = box.top + box.height / 2
+      await drag({ x: x - 4, y: y - 4 }, { x, y })
+      // The end is in the table, and the image above it is wholly selected.
+      await waitFor(() => expect(endAt(frame), side).toBe('inside'))
+      expect(figure.hasAttribute('data-selected'), side).toBe(true)
+      ends.push(endAt(frame))
+      await release()
+    }
+    expect(ends).toEqual(['inside', 'inside'])
+  })
+})
+
+describe('PageSections double-click beside the content', () => {
+  const firstImage = '0190a000-0000-7000-8000-000000000d01'
+  const textB = '0190a000-0000-7000-8000-000000000d02'
+  const secondImage = '0190a000-0000-7000-8000-000000000d03'
+  const tailText = '0190a000-0000-7000-8000-000000000d04'
+  const fetchFromNetwork = globalThis.fetch
+
+  beforeEach(() => {
+    routingState.selectedId = documentId('0190a000-0000-7000-8000-000000000d21')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        if (!url.pathname.startsWith('/api/blobs')) {
+          return fetchFromNetwork(input, init)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = 200
+        canvas.height = 100
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png'),
+        )
+        return new Response(blob, { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    routingState.selectedId = null
+  })
+
+  const image = (blob: string) => ({
+    type: 'image' as const,
+    image: { blob: documentId(blob), alt: 'Plan', width: 200, height: 100 },
+  })
+
+  async function setupPage() {
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(firstImage, image('0190a000-0000-7000-8000-000000000d11')),
+        section(textB, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(secondImage, image('0190a000-0000-7000-8000-000000000d12')),
+        section(tailText, {
+          type: 'text',
+          value: '<p>tail text after the blocks</p>',
+        }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: [],
+      checklistSupported: true,
+    })
+    // As the app's page: margins beside the text column, in the box that
+    // scrolls the page.
+    Object.assign(container.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      blockSize: '300px',
+      overflowY: 'auto',
+    })
+    for (const child of container.children) {
+      Object.assign((child as HTMLElement).style, {
+        inlineSize: 'min(300px, 100%)',
+        marginInline: 'auto',
+        padding: '40px 0',
+        flex: 'none',
+      })
+    }
+    await waitFor(() =>
+      expect(container.querySelectorAll('.image-section img')).toHaveLength(2),
+    )
+    expect(container.scrollHeight).toBeGreaterThan(container.clientHeight)
+    const paragraph = [...container.querySelectorAll<HTMLElement>('p')].find(
+      (entry) => entry.textContent === 'alpha beta gamma delta',
+    )
+    const figures = [...container.querySelectorAll<HTMLElement>('figure')]
+    if (!paragraph || figures.length !== 2) throw new Error('blocks missing')
+    /** A real double-click at a height, `x` from the container's left. */
+    const doubleClick = async (x: number, y: number) => {
+      window.getSelection()?.removeAllRanges()
+      const box = container.getBoundingClientRect()
+      await userEvent.dblClick(container, { position: { x, y: y - box.top } })
+      // The page settles a press a frame later at most.
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      )
+    }
+    const selected = () => (window.getSelection()?.toString() ?? '').trim()
+    const marked = () => figures.map((entry) => entry.hasAttribute('data-selected'))
+    return { container, paragraph, figures, doubleClick, selected, marked }
+  }
+
+  // FR-SECTION-085, FR-SECTION-070
+  it('selects the word at the start or end of the line beside a double-click in the margin', async () => {
+    const { container, paragraph, doubleClick, selected, marked } =
+      await setupPage()
+    const line = paragraph.getBoundingClientRect()
+    const y = line.top + line.height / 2
+
+    await doubleClick(10, y)
+    expect(selected()).toBe('alpha')
+    expect(marked()).toEqual([false, false])
+
+    await doubleClick(container.clientWidth - 10, y)
+    expect(selected()).toBe('delta')
+    expect(marked()).toEqual([false, false])
+  })
+
+  // FR-SECTION-085, FR-SECTION-083, FR-SECTION-073
+  it('selects no block and no text at another height for a double-click beside an image or blank space', async () => {
+    const { container, figures, doubleClick, selected, marked } =
+      await setupPage()
+    const [first, second] = figures.map((entry) => entry.getBoundingClientRect())
+    if (!first || !second) throw new Error('images missing')
+    const right = container.clientWidth - 10
+
+    for (const [name, x, y] of [
+      ['left of the first image', 10, first.top + first.height / 2],
+      ['left of the second image', 10, second.top + second.height / 2],
+      ['above the first image', 10, container.getBoundingClientRect().top + 12],
+    ] as const) {
+      await doubleClick(x, y)
+      expect(selected(), name).toBe('')
+      expect(marked(), name).toEqual([false, false])
+    }
+
+    // Right of an image: the caret after it, nothing selected.
+    await doubleClick(right, second.top + second.height / 2)
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute('data-block-end')).toBe(
+        secondImage,
+      ),
+    )
+    expect(selected()).toBe('')
+    expect(marked()).toEqual([false, false])
+
+    // Below the last block, once the page is scrolled to its end.
+    container.scrollTop = container.scrollHeight
+    await doubleClick(10, container.getBoundingClientRect().bottom - 12)
+    expect(selected()).toBe('')
+    expect(marked()).toEqual([false, false])
+  })
+})
+
+describe('PageSections drag from the margin without blinking', () => {
+  const tableBlock = '0190a000-0000-7000-8000-000000000e01'
+  const middleText = '0190a000-0000-7000-8000-000000000e02'
+  const tailText = '0190a000-0000-7000-8000-000000000e03'
+
+  // FR-SECTION-086, FR-SECTION-061, FR-SECTION-071
+  it('moves the end of a drag from the margin in place, never collapsing or re-anchoring it', async () => {
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(checklist, { type: 'checklist' }),
+        section(middleText, {
+          type: 'text',
+          value: '<p>middle one</p><p>middle two</p>',
+        }),
+        section(tableBlock, {
+          type: 'table',
+          table: {
+            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000e11') }],
+            cells: {},
+          },
+        }),
+        section(tailText, { type: 'text', value: '<p>tail one</p><p>tail two</p>' }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      checklistSupported: true,
+    })
+    await flowAndLabels(container)
+    // As the app's page: a column narrower than the box that scrolls it, so
+    // the margin beside it is that box.
+    Object.assign(container.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      overflowY: 'auto',
+    })
+    for (const child of container.children) {
+      Object.assign((child as HTMLElement).style, {
+        inlineSize: 'min(300px, 100%)',
+        marginInline: 'auto',
+        padding: '40px 0',
+        flex: 'none',
+      })
+    }
+    // The page scrolls, a little, and every line passed is in view.
+    container.style.blockSize = `${container.scrollHeight - 16}px`
+    expect(container.scrollHeight).toBeGreaterThan(container.clientHeight)
+    const paragraph = (text: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === text,
+      )
+      if (!found) throw new Error(`paragraph "${text}" missing`)
+      return found
+    }
+    const box = container.getBoundingClientRect()
+    const x = box.width - 10
+    const middleOf = (element: HTMLElement): number => {
+      const rect = element.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    }
+    const startY = middleOf(paragraph('tail one'))
+    const endY = middleOf(paragraph('alpha beta gamma delta'))
+    // Every state the selection shows, at every change and every frame.
+    const seen: Array<{
+      ranges: number
+      collapsed: boolean
+      anchor: Node | null
+      anchorOffset: number
+      text: string
+    }> = []
+    const record = (): void => {
+      const selection = window.getSelection()
+      seen.push({
+        ranges: selection?.rangeCount ?? 0,
+        collapsed: selection?.isCollapsed ?? true,
+        anchor: selection?.anchorNode ?? null,
+        anchorOffset: selection?.anchorOffset ?? 0,
+        text: selection?.toString() ?? '',
+      })
+    }
+    let frame = 0
+    const everyFrame = (): void => {
+      record()
+      frame = requestAnimationFrame(everyFrame)
+    }
+    await userEvent.pointer([
+      { target: container, coords: { x, y: startY - box.top }, keys: '[MouseLeft>]' },
+    ])
+    // FR-SECTION-070: the press put the caret at the end of its line.
+    const anchor = window.getSelection()?.anchorNode
+    expect(paragraph('tail one').contains(anchor ?? null)).toBe(true)
+    const anchorOffset = window.getSelection()?.anchorOffset
+    document.addEventListener('selectionchange', record)
+    frame = requestAnimationFrame(everyFrame)
+    try {
+      const steps = 24
+      for (let step = 1; step <= steps; step += 1) {
+        const y = startY + ((endY - startY) * step) / steps
+        await userEvent.pointer([{ target: container, coords: { x, y: y - box.top } }])
+      }
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      )
+    } finally {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('selectionchange', record)
+    }
+    // From the first step on, the selection is one range from the press's
+    // caret, never collapsed or gone, and it only grows on the way up.
+    const moved = seen.slice(seen.findIndex((state) => !state.collapsed))
+    expect(moved.length).toBeGreaterThan(24)
+    for (const state of moved) {
+      expect(state.ranges).toBe(1)
+      expect(state.collapsed).toBe(false)
+      expect(state.anchor).toBe(anchor)
+      expect(state.anchorOffset).toBe(anchorOffset)
+    }
+    const lengths = moved.map((state) => state.text.length)
+    expect(lengths).toEqual([...lengths].sort((left, right) => left - right))
+    // From the end of the top line, right of it: every line below it, past
+    // the checklist and the table.
+    const last = moved.at(-1)?.text ?? ''
+    expect(last).toContain('first checklist label')
+    expect(last).toContain('middle one')
+    expect(last).toContain('middle two')
+    expect(last).not.toContain('alpha')
   })
 })
