@@ -1,0 +1,138 @@
+import { describe, expect, it } from 'vitest'
+import {
+  linkDisplay,
+  linkHost,
+  linkHref,
+  linkImageBlob,
+  linkPreviewFromAnswer,
+  linkText,
+  loneLink,
+  parseLinkPreview,
+  parseLinkValue,
+} from './link'
+
+const BLOB = '0b7f3c4e-5a8d-4c1e-9f2a-1d3b5c7e9a0b'
+
+describe('link values', () => {
+  // FR-PROP-030, FR-PROP-064
+  it('keeps only http and https hrefs, in the URL parser form', () => {
+    expect(linkHref(' https://example.com ')).toBe('https://example.com/')
+    expect(linkHref('http://example.com/a?b=c')).toBe('http://example.com/a?b=c')
+    expect(linkHref('javascript:alert(1)')).toBeNull()
+    expect(linkHref('ftp://example.com')).toBeNull()
+    expect(linkHref('example.com')).toBeNull()
+    expect(linkHref('')).toBeNull()
+    expect(linkHref(42)).toBeNull()
+  })
+
+  // FR-LINK-031, FR-PROP-064
+  it('reads a link with a valid preview and display', () => {
+    expect(
+      parseLinkValue({
+        href: 'https://example.com',
+        display: 'preview',
+        preview: {
+          title: ' Example ',
+          description: 'A page',
+          site: 'Example',
+          image: { blob: BLOB },
+        },
+      }),
+    ).toEqual({
+      href: 'https://example.com/',
+      display: 'preview',
+      preview: {
+        title: 'Example',
+        description: 'A page',
+        site: 'Example',
+        image: { blob: BLOB },
+      },
+    })
+  })
+
+  // FR-LINK-031
+  it('drops a link whose href is not http or https', () => {
+    expect(parseLinkValue({ href: 'javascript:alert(1)' })).toBeNull()
+    expect(parseLinkValue('https://example.com')).toBeNull()
+    expect(parseLinkValue(null)).toBeNull()
+  })
+
+  // FR-LINK-031
+  it('drops a preview with any invalid part and keeps the link', () => {
+    const href = 'https://example.com/'
+    for (const preview of [
+      { title: '' },
+      { title: 7 },
+      { title: 'x'.repeat(301) },
+      { title: 'Ok', description: 'x'.repeat(1001) },
+      { title: 'Ok', site: 'x'.repeat(101) },
+      { title: 'Ok', image: { blob: 'not-a-uuid' } },
+      { title: 'Ok', image: BLOB },
+    ]) {
+      expect(parseLinkValue({ href, preview })).toEqual({ href })
+    }
+    expect(parseLinkValue({ href, display: 'huge' })).toEqual({ href })
+  })
+
+  it('accepts texts at their limits', () => {
+    expect(
+      parseLinkPreview({
+        title: 'x'.repeat(300),
+        description: 'y'.repeat(1000),
+        site: 'z'.repeat(100),
+      }),
+    ).not.toBeNull()
+  })
+
+  // FR-PROP-065
+  it('names a compact link by its title, else its href', () => {
+    expect(linkText({ href: 'https://example.com/' })).toBe(
+      'https://example.com/',
+    )
+    expect(
+      linkText({ href: 'https://example.com/', preview: { title: 'Example' } }),
+    ).toBe('Example')
+    expect(linkDisplay({ href: 'https://example.com/' })).toBe('compact')
+    expect(
+      linkDisplay({ href: 'https://example.com/', display: 'preview' }),
+    ).toBe('preview')
+  })
+
+  it('reads hosts and thumbnails', () => {
+    expect(linkHost('https://www.example.com/a')).toBe('example.com')
+    expect(linkHost('not a url')).toBe('not a url')
+    expect(
+      linkImageBlob({
+        href: 'https://example.com/',
+        preview: { title: 'x', image: { blob: BLOB as never } },
+      }),
+    ).toBe(BLOB)
+    expect(linkImageBlob(null)).toBeNull()
+  })
+
+  // FR-UNFURL-001
+  it('reads the endpoint answer', () => {
+    expect(
+      linkPreviewFromAnswer({
+        url: 'https://example.com/',
+        title: 'Example',
+        description: null,
+        site: 'example.com',
+        image: { id: BLOB, media_type: 'image/png', size: 10 },
+      }),
+    ).toEqual({ title: 'Example', site: 'example.com', image: { blob: BLOB } })
+    expect(
+      linkPreviewFromAnswer({ title: 'Example', image: null }),
+    ).toEqual({ title: 'Example' })
+    expect(linkPreviewFromAnswer({ title: '' })).toBeNull()
+    expect(linkPreviewFromAnswer('nope')).toBeNull()
+  })
+
+  // FR-LINK-001
+  it('recognises a lone pasted link', () => {
+    expect(loneLink('  https://example.com/a  ')).toBe('https://example.com/a')
+    expect(loneLink('see https://example.com')).toBeNull()
+    expect(loneLink('https://a.com https://b.com')).toBeNull()
+    expect(loneLink('mailto:a@b.c')).toBeNull()
+  })
+})
