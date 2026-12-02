@@ -315,7 +315,8 @@ one-field-per-line editors; see the open questions.
   stored value still has that `href`. Without a connection, or when the server
   answers anything but `200`, the value shall stay without a preview and no
   error shall be shown. Saving an unchanged `href` shall keep the stored
-  preview.
+  preview. When the value has moved to another name by then (a rename), the
+  answer shall be dropped and the value stays without a preview.
 - **FR-PROP-069** List and dictionary items of type `url` shall not ask for
   previews and shall display as compact links.
 - **FR-PROP-070** Copying a `url` value shall copy its `href` as text and a
@@ -323,6 +324,10 @@ one-field-per-line editors; see the open questions.
   cell shall keep its display and preview. When the pasted preview has an
   image and the cell's document is another document, that document shall be
   added as a referrer of the image's blob (`FR-BLOB-015`).
+- **FR-PROP-071** After a page is duplicated, each copied document shall be
+  added as a referrer of the thumbnail blob of every `url` value and `url`
+  list item in its properties (`FR-BLOB-015`), with the same warning as images
+  when that fails (`FR-IMAGE-023`).
 
 ## Out of scope
 
@@ -501,6 +506,9 @@ one-field-per-line editors; see the open questions.
   saving the same `href`, and store nothing once the value holds another
   `href`; `pageProperties.svelte.test.ts` also asks for nothing after a
   rename and stores the preview after the writer has left the page.
+- `FR-PROP-071` — `linkPreviews.test.ts` lists the thumbnails of `url`
+  values and `url` list items and nothing else; `duplicate.ts` shares them
+  with each copy, checked in the running app.
 - `FR-PROP-070` — `tableCells.test.ts` and `properties.test.ts` copy a link's
   `href` as text and a link named by its title as HTML, and paste a copied
   link with its display and preview; `tableCells.svelte.test.ts` pastes a

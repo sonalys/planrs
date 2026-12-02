@@ -22,6 +22,7 @@ const {
   linkPreviewKey,
   linkPreviewPending,
   newLinkHref,
+  propertyLinkImages,
   shareLinkImagesWith,
   storeLinkPreview,
 } = await import('./linkPreviews.svelte')
@@ -278,5 +279,32 @@ describe('shareLinkImagesWith', () => {
   it('asks for nothing without images', async () => {
     await expect(shareLinkImagesWith([], newDocumentId())).resolves.toBe(true)
     expect(client.addBlobReference).not.toHaveBeenCalled()
+  })
+})
+
+describe('propertyLinkImages', () => {
+  // FR-PROP-071
+  it('lists the thumbnails of url values and url list items', () => {
+    const value = newDocumentId()
+    const item = newDocumentId()
+    const preview = (blob: DocumentId) => ({
+      href: HREF,
+      preview: { title: 'Example', image: { blob } },
+    })
+
+    expect(
+      propertyLinkImages({
+        title: 'Page',
+        link: { type: 'url', value: preview(value) },
+        plain: { type: 'url', value: { href: HREF } },
+        empty: { type: 'url', value: null },
+        links: { type: 'list', item_type: 'url', value: [preview(item), null] },
+        text: { type: 'string', value: 'https://example.com/' },
+        fake: {
+          type: 'string',
+          value: preview(newDocumentId()),
+        },
+      }),
+    ).toEqual([value, item])
   })
 })

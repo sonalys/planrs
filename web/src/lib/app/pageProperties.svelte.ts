@@ -11,6 +11,7 @@ import {
 import { errorText, parseSnapshot } from '@/lib/api/wasm'
 import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
 import { type DocumentId, tryDocumentId, tryUserId } from '@/lib/models/ids'
+import { linkText, parseLinkValue } from '@/lib/models/link'
 import {
   applyPropertyPatch,
   INTERNAL_PROPERTY_KEYS,
@@ -213,11 +214,13 @@ export async function flushQueuedProperties(): Promise<boolean> {
 /**
  * Write the page's property map. `askPreviews` asks for the preview of each
  * `url` value saved with a new `href` (FR-PROP-068); a rename, which only
- * moves values, does not.
+ * moves values, does not. `wholeMap` removes the stored properties that
+ * `properties` leaves out; without it only the given keys are written.
  */
 async function writePageProperties(
   properties: Record<string, unknown>,
   askPreviews = true,
+  wholeMap = true,
 ): Promise<boolean> {
   const pageId = routingState.selectedId
   if (!pageId) return false
@@ -240,7 +243,7 @@ async function writePageProperties(
       const href = askPreviews ? newLinkHref(current[key], value) : null
       if (href) newLinks.push([key, href])
     }
-    for (const key of Object.keys(current)) {
+    for (const key of wholeMap ? Object.keys(current) : []) {
       if (Object.hasOwn(next, key)) continue
       updates.push(pageDocumentState.crdt.removeProperty(key))
     }
@@ -300,7 +303,9 @@ async function updateStoredPageProperty(
 ): Promise<void> {
   if (routingState.selectedId === id && pageDocumentState.crdt) {
     const next = apply(parseSnapshot(pageDocumentState.crdt).properties[key])
-    if (next !== undefined) await savePageProperties({ [key]: next })
+    // Only this key: the rest of the map may have changed since the save
+    // that asked for the preview, and is not this write's to restore.
+    if (next !== undefined) await writePageProperties({ [key]: next }, false, false)
     return
   }
   let written: unknown
@@ -552,11 +557,25 @@ function propertyReferenceLabel(
       ? `${point.lat}, ${point.lng}`
       : ''
   }
+  if (entry.type === 'url') return linkLabel(entry.value)
+  if (entry.type === 'list' && entry.itemType === 'url') {
+    const items = Array.isArray(entry.value) ? entry.value : []
+    return items
+      .map(linkLabel)
+      .filter((text) => text !== '')
+      .join(', ')
+  }
   if (entry.type === 'list' || entry.type === 'dict') {
     return entry.value === undefined ? '' : JSON.stringify(entry.value)
   }
   if (entry.value === undefined || entry.value === null) return ''
   return typeof entry.value === 'string' ? entry.value : String(entry.value)
+}
+
+/** A link's text where a reference shows it (FR-PROP-065), or nothing. */
+function linkLabel(value: unknown): string {
+  const link = parseLinkValue(value)
+  return link ? linkText(link) : ''
 }
 
 function propertyValueFor(name: string, type: PropertyType): unknown {

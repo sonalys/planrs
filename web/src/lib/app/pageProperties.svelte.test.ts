@@ -43,7 +43,9 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ),
 }))
 
-const { savePageProperties } = await import('./pageProperties.svelte')
+const { propertyPathLabel, savePageProperties } = await import(
+  './pageProperties.svelte'
+)
 const { pageDocumentState, refreshSnapshot } = await import(
   './pageDocument.svelte'
 )
@@ -158,6 +160,27 @@ describe('saving a link page property', () => {
     expect(openProperty('Docs')).toEqual(other)
   })
 
+  // FR-PROP-068: the preview is written into its own property alone, so a
+  // property the page's view has not caught up with yet is kept.
+  it('stores the preview without touching the other properties', async () => {
+    const answer = deferred<LinkPreview | null>()
+    server.requestLinkPreview.mockReturnValue(answer.promise)
+    openPage()
+    await savePageProperties({ Docs: { type: 'url', value: { href: HREF } } })
+    const remote = { type: 'string', value: 'added elsewhere' }
+    pageDocumentState.crdt?.setProperty('Remote', JSON.stringify(remote))
+
+    answer.resolve(PREVIEW)
+
+    await vi.waitFor(() =>
+      expect(openProperty('Docs')).toEqual({
+        type: 'url',
+        value: { href: HREF, preview: PREVIEW },
+      }),
+    )
+    expect(openProperty('Remote')).toEqual(remote)
+  })
+
   // FR-PROP-068
   it('stores the preview through the page itself once the writer has left it', async () => {
     const answer = deferred<LinkPreview | null>()
@@ -179,5 +202,36 @@ describe('saving a link page property', () => {
       value: { href: HREF, preview: PREVIEW },
     })
     expect(openProperty('Docs')).toBeUndefined()
+  })
+})
+
+describe('propertyPathLabel', () => {
+  // FR-PROP-065: a reference to a link shows the link's text, never the
+  // stored object.
+  it('names a link by its title, else its href, and a url list by its links', () => {
+    expect(
+      propertyPathLabel(
+        { Docs: { type: 'url', value: { href: HREF, preview: PREVIEW } } },
+        'Docs',
+      ),
+    ).toBe('Example Domain')
+    expect(
+      propertyPathLabel({ Docs: { type: 'url', value: { href: HREF } } }, 'Docs'),
+    ).toBe(HREF)
+    expect(
+      propertyPathLabel({ Docs: { type: 'url', value: null } }, 'Docs'),
+    ).toBe('')
+    expect(
+      propertyPathLabel(
+        {
+          Links: {
+            type: 'list',
+            item_type: 'url',
+            value: [{ href: HREF, preview: PREVIEW }, null, { href: 'https://b.test/' }],
+          },
+        },
+        'Links',
+      ),
+    ).toBe('Example Domain, https://b.test/')
   })
 })

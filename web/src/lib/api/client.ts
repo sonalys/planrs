@@ -210,6 +210,9 @@ export async function addBlobReference(
   if (!response.ok) throw await failure(response)
 }
 
+/** How long the app waits for a preview, in milliseconds. */
+const LINK_PREVIEW_TIMEOUT_MS = 20_000
+
 /**
  * Ask the server for the preview of `href`, with `document` as the document
  * the link is added to; its thumbnail becomes a blob that document refers to
@@ -228,7 +231,9 @@ export async function requestLinkPreview(
       credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url: href }),
-      signal: options.signal,
+      // The server answers within ten seconds (NFR-UNFURL-001); a request
+      // that hangs longer ends, so a loading state never sticks.
+      signal: options.signal ?? AbortSignal.timeout(LINK_PREVIEW_TIMEOUT_MS),
     })
     if (response.status !== 200) return null
     return linkPreviewFromAnswer(await response.json())

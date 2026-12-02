@@ -1,5 +1,6 @@
 import { sameValue } from '@/lib/utils/equality'
 import type { DocumentId } from './ids'
+import { parseLinkValue } from './link'
 import {
   propertyEntry,
   propertyValueAtPath,
@@ -152,6 +153,10 @@ export function checklistLabelValue(
       ),
       labelIsReference: true,
     }
+  }
+  // A link shows its address, as the text it was before links held previews.
+  if (entry.type === 'url') {
+    return { label: parseLinkValue(entry.value)?.href ?? '' }
   }
   return { label: typeof entry.value === 'string' ? entry.value : '' }
 }

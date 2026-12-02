@@ -19,6 +19,7 @@ import { authState } from './auth.svelte'
 import { workspace } from './connection.svelte'
 import { documentsState } from './documents.svelte'
 import { IMAGE_SHARE_WARNING, shareImagesWith } from './imageUpload.svelte'
+import { propertyLinkImages, shareLinkImagesWith } from './linkPreviews.svelte'
 import { noticesState, showNotice } from './notices.svelte'
 import { sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
@@ -96,9 +97,30 @@ async function duplicatePage(
     ...documentsState.pageTitles,
     [plan.rootId]: copyTitle || '📄 Untitled',
   }
+  // FR-PROP-071: each copy's readers may read the thumbnails of the links in
+  // the properties it copied from its source.
+  const linksShared = await Promise.all(
+    plan.operations.map(async (operation) => {
+      const sourceId = operation.sourceId
+      if (!sourceId) return true
+      let properties = sourceSnapshot.properties
+      if (sourceId !== id) {
+        const part = await readPageState(sourceId).catch(() => null)
+        if (!part) return true
+        const document = new WasmCrdtDocument()
+        document.loadSnapshot(part)
+        properties = parseSnapshot(document).properties
+      }
+      return shareLinkImagesWith(propertyLinkImages(properties), operation.id)
+    }),
+  )
   // FR-IMAGE-023: the copy's readers may read the images its blocks show.
   // The blocks come from a stored page: only valid blob ids are sent.
-  return shareImagesWith(sourceSnapshot.blocks ?? [], plan.rootId)
+  const imagesShared = await shareImagesWith(
+    sourceSnapshot.blocks ?? [],
+    plan.rootId,
+  )
+  return imagesShared && linksShared.every(Boolean)
 }
 
 /**

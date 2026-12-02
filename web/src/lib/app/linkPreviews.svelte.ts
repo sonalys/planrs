@@ -1,8 +1,12 @@
 import { SvelteSet } from 'svelte/reactivity'
 import { addBlobReference, requestLinkPreview } from '@/lib/api/client'
 import type { DocumentId } from '@/lib/models/ids'
-import type { LinkPreview } from '@/lib/models/link'
-import { urlPropertyLink } from '@/lib/models/properties'
+import {
+  type LinkPreview,
+  linkImageBlob,
+  parseLinkValue,
+} from '@/lib/models/link'
+import { propertyEntry, urlPropertyLink } from '@/lib/models/properties'
 
 /**
  * Asking for link previews (DR-0047). The member who adds a link asks the
@@ -154,4 +158,30 @@ export async function shareLinkImagesWith(
     unique.map((blob) => addBlobReference(blob, document)),
   )
   return results.every((result) => result.status === 'fulfilled')
+}
+
+/**
+ * The thumbnails of the links a document's properties hold: `url` values and
+ * the items of `url` lists (FR-PROP-071).
+ */
+export function propertyLinkImages(
+  properties: Record<string, unknown>,
+): DocumentId[] {
+  const blobs: DocumentId[] = []
+  for (const value of Object.values(properties)) {
+    const entry = propertyEntry(value)
+    const links =
+      entry.type === 'url'
+        ? [entry.value]
+        : entry.type === 'list' &&
+            entry.itemType === 'url' &&
+            Array.isArray(entry.value)
+          ? entry.value
+          : []
+    for (const link of links) {
+      const blob = linkImageBlob(parseLinkValue(link))
+      if (blob) blobs.push(blob)
+    }
+  }
+  return blobs
 }
