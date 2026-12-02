@@ -9,6 +9,10 @@ import {
   showLinkBlockAsLink,
 } from '@/lib/app/linkBlocks.svelte'
 import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
+import {
+  type ClipboardContent,
+  setClipboardAccess,
+} from '@/lib/editor/clipboardCommands'
 import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
 import { documentId, newSectionId } from '@/lib/models/ids'
@@ -392,13 +396,22 @@ describe('switching between a link and a block', () => {
       if (!found) throw new Error('popup missing')
       return found
     })
-    // Beside the end of the link, on its line, without taking the focus.
+    // Under the link, its end at the link's end, without taking the focus.
     const link = anchor.getBoundingClientRect()
     const box = popup.getBoundingClientRect()
-    expect(box.left).toBeGreaterThanOrEqual(link.right)
-    expect(box.top).toBeLessThan(link.bottom)
-    expect(box.bottom).toBeGreaterThan(link.top)
+    expect(box.top).toBeGreaterThanOrEqual(link.bottom)
+    expect(box.right).toBeCloseTo(link.right, 0)
     expect(document.activeElement).toBe(focused)
+    // FR-LINK-047: Copy link first, set apart from the choices.
+    const parts = [...popup.children].map(
+      (part) => part.getAttribute('aria-label') ?? part.className,
+    )
+    expect(parts).toEqual([
+      'Copy link',
+      'rich-text-link-popup-status',
+      'rich-text-link-popup-divider',
+      'Show link as',
+    ])
     expect(
       popup
         .querySelector('button[aria-label="Show as link"]')
@@ -427,6 +440,86 @@ describe('switching between a link and a block', () => {
     await waitFor(() => expect(linkOf(1)?.preview?.title).toBe('Example article'))
     expect(document.body.querySelector('.rich-text-link-popup')).toBeNull()
     expect(requests).toHaveLength(1)
+  })
+
+  // FR-LINK-047: the popup copies the link's address as text and as a link.
+  it('copies the link from the popup', async () => {
+    const copied: ClipboardContent[] = []
+    setClipboardAccess({
+      canWrite: () => true,
+      write: async (content) => {
+        copied.push(content)
+      },
+    })
+    try {
+      const container = setup([
+        text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+      ])
+      const anchor = await waitFor(() => {
+        const found = flowEditor(container).querySelector('a')
+        if (!found?.firstChild) throw new Error('link missing')
+        return found
+      })
+      await userEvent.hover(anchor)
+      const copy = await waitFor(() => {
+        const found = document.body.querySelector<HTMLButtonElement>(
+          '.rich-text-link-popup button[aria-label="Copy link"]',
+        )
+        if (!found) throw new Error('popup missing')
+        return found
+      })
+      await userEvent.hover(copy)
+      await userEvent.click(copy)
+      await waitFor(() => expect(copied).toHaveLength(1))
+      const { plain, html } = copied[0]?.wire() ?? { plain: '', html: '' }
+      expect(plain).toBe(HREF)
+      expect(html).toContain(`href="${HREF}"`)
+      await waitFor(() =>
+        expect(
+          document.body.querySelector('.rich-text-link-popup [role="status"]')
+            ?.textContent,
+        ).toBe('Copied'),
+      )
+    } finally {
+      setClipboardAccess(null)
+    }
+  })
+
+  // FR-LINK-048: nothing shows while a selection is being made.
+  it('shows no popup while a mouse button or Shift is held', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    const anchor = await waitFor(() => {
+      const found = flowEditor(container).querySelector('a')
+      if (!found?.firstChild) throw new Error('link missing')
+      return found
+    })
+    for (const held of [{ buttons: 1 }, { shiftKey: true }]) {
+      anchor.dispatchEvent(
+        new PointerEvent('pointerover', {
+          pointerType: 'mouse',
+          bubbles: true,
+          ...held,
+        }),
+      )
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      expect(document.body.querySelector('.rich-text-link-popup')).toBeNull()
+    }
+    // With nothing held, it shows.
+    anchor.dispatchEvent(
+      new PointerEvent('pointerover', { pointerType: 'mouse', bubbles: true }),
+    )
+    await waitFor(() =>
+      expect(document.body.querySelector('.rich-text-link-popup')).not.toBeNull(),
+    )
+    // Pressing a button puts it away.
+    anchor.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true, buttons: 1 }),
+    )
+    await waitFor(() =>
+      expect(document.body.querySelector('.rich-text-link-popup')).toBeNull(),
+    )
   })
 
   // FR-LINK-020, FR-LINK-023, FR-LINK-030

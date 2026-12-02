@@ -173,11 +173,20 @@ the linked site (DR-0047).
   shall be read as side.
 - **FR-LINK-046** While a writer's mouse is over a link of the page's text
   that the link editor could turn into a block (`FR-LINK-021`), a popup
-  beside the end of the link shall offer the choices of `FR-LINK-042`, with
-  link reported as in use; a card choice shall do what it does in the link
-  editor. The popup shall stay while the mouse moves onto it, close when the
-  mouse has left both, on Escape, on typing, and on scrolling, and shall not
+  under the link, its end aligned with the end of the link, shall offer the
+  choices of `FR-LINK-042`, with link reported as in use; a card choice
+  shall do what it does in the link editor. The popup shall stay while the
+  mouse moves onto it, close when the mouse has left both, on Escape, on
+  typing, on scrolling, and when a mouse button is pressed, and shall not
   take the focus.
+- **FR-LINK-047** The popup of `FR-LINK-046` shall offer, before the choices
+  and set apart from them, a **Copy link** button that puts the link's
+  address on the clipboard as plain text and as a link, also where the
+  browser refuses the page the clipboard (`FR-SECTION-088`), and shows
+  whether the copy was made.
+- **FR-LINK-048** The popup of `FR-LINK-046` shall not appear while a mouse
+  button is held down or Shift is held, as the formatting toolbar does not
+  while a selection is being made.
 
 ### Editing as a block
 
@@ -243,15 +252,19 @@ the linked site (DR-0047).
   stored; `web/src/lib/models/link.test.ts` and
   `web/src/lib/editor/pageClipboard.test.ts` keep `stacked` and read any
   other layout as side.
-- `FR-LINK-040`–`FR-LINK-042`, `FR-LINK-021`, `FR-LINK-046` —
+- `FR-LINK-040`–`FR-LINK-042`, `FR-LINK-021`, `FR-LINK-046`–`FR-LINK-048` —
   `web/src/lib/components/page/LinkBlock.browser.test.ts` chooses the stacked
   layout on a card in a page, sees it stored and shown, and undoes it; from
   a link in the text, the link editor reports link as the choice in use and
   **Image on top** makes a stacked block that keeps its layout when its
   preview is stored; a mouse over a link shows the popup beside its end
   without taking the focus, Escape puts it away, and its **Image on top**
-  makes a stacked block (`FR-LINK-046`); showing a card as a link leaves no
-  Svelte warning behind.
+  makes a stacked block (`FR-LINK-046`); the popup sits under the link with
+  its end at the link's end, and its **Copy link** comes first, set apart,
+  and copies the address as text and as a link (`FR-LINK-047`); a mouse
+  over the link with a button or Shift held shows no popup, and a press
+  puts it away (`FR-LINK-048`); showing a card as a link leaves no Svelte
+  warning behind.
 - `FR-LINK-010` — `web/src/lib/components/editor/RichTextEditor.test.ts`
   clicks a text link that carries a link card's class and expects the editor
   to open it in a new tab without an opener, not the browser to follow the

@@ -295,9 +295,81 @@ export async function writeSystemClipboard(
   await navigator.clipboard.write([new ClipboardItem(text)])
 }
 
+/**
+ * FR-SECTION-088: the browser has said this page may not write the
+ * clipboard (an embedding app, or the member, refused it). Such a browser
+ * still copies on its own and lets the page fill its `copy` event, so the
+ * shortcuts are left to it.
+ */
+let writeDenied = false
+
+/** Learn, and keep learning, whether writing the clipboard is refused. */
+function checkWritePermission(): void {
+  const permissions = globalThis.navigator?.permissions
+  if (typeof permissions?.query !== 'function') return
+  permissions
+    .query({ name: 'clipboard-write' as PermissionName })
+    .then((status) => {
+      writeDenied = status.state === 'denied'
+      status.onchange = () => {
+        writeDenied = status.state === 'denied'
+      }
+    })
+    .catch(() => {
+      // A browser that does not name this permission lets the write decide.
+    })
+}
+
+/** Content a button copies through the browser's own copy (`copyContent`). */
+let buttonCopy: ClipboardContent | null = null
+
+/**
+ * Copy `content` through a copy the browser makes now, inside the click
+ * that asked for it, for a browser that refuses the page the clipboard.
+ */
+function copyThroughBrowser(content: ClipboardContent): boolean {
+  let filled = false
+  const fill = (event: ClipboardEvent): void => {
+    if (!event.clipboardData) return
+    content.writeTo(event.clipboardData)
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    filled = true
+  }
+  buttonCopy = content
+  window.addEventListener('copy', fill, { capture: true })
+  try {
+    // The one way left to write the clipboard here; it must run within the
+    // click, before anything is awaited.
+    return document.execCommand('copy') && filled
+  } catch {
+    return false
+  } finally {
+    window.removeEventListener('copy', fill, { capture: true })
+    buttonCopy = null
+  }
+}
+
+/**
+ * FR-LINK-047, FR-SECTION-088: copy `content` for a button: through the
+ * clipboard API where the page may write the clipboard, else through a copy
+ * the browser makes for the click. Resolves to whether it was copied.
+ */
+export async function copyContent(content: ClipboardContent): Promise<boolean> {
+  if (!access.canWrite()) return copyThroughBrowser(content)
+  try {
+    await access.write(content)
+    return true
+  } catch {
+    checkWritePermission()
+    return copyThroughBrowser(content)
+  }
+}
+
 const systemClipboard: ClipboardAccess = {
   canWrite() {
     return (
+      !writeDenied &&
       typeof ClipboardItem !== 'undefined' &&
       typeof navigator.clipboard?.write === 'function'
     )
@@ -378,6 +450,7 @@ function isField(target: EventTarget | null): boolean {
 }
 
 function install(): () => void {
+  checkWritePermission()
   // Whether this browser has delivered a paste event. One that has would
   // have delivered it before it announces its own paste.
   let pasteDelivered = false
@@ -418,6 +491,9 @@ function install(): () => void {
       // member is told, not only the console.
       console.warn('Could not write to the clipboard', error)
       showWarning(COPY_FAILED_WARNING)
+      // FR-SECTION-088: a refusal may be for good; the next shortcut is
+      // left to the browser if it is.
+      checkWritePermission()
     })
   }
 
@@ -446,6 +522,8 @@ function install(): () => void {
   // Copy and cut from the browser's menus, and the shortcuts where the
   // clipboard cannot be written directly.
   function handleCopyOrCut(event: ClipboardEvent): void {
+    // A button's copy fills this event itself (`copyContent`).
+    if (buttonCopy) return
     const target = elementOf(event.target)
     const content = target ? copy(target, event.type === 'cut') : null
     if (!content) return

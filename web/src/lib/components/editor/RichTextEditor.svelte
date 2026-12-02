@@ -101,6 +101,7 @@
   import {
     type ClipboardData,
     ClipboardContent,
+    copyContent,
     type PasteRequest,
     registerClipboardOwner,
   } from '@/lib/editor/clipboardCommands'
@@ -176,6 +177,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   } from '@/lib/models/sectionCommands'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import LinkLayoutChoice from '@/lib/components/page/LinkLayoutChoice.svelte'
   import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
 
@@ -3081,6 +3083,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     keepLinkPopup()
     linkPopup = null
     linkPopupAnchor = null
+    linkPopupCopied = null
   }
 
   /** The pointer left the link or the popup; it may be on its way between. */
@@ -3092,17 +3095,23 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   /** FR-LINK-046: a mouse over a link of the page's text shows the popup. */
   function enterLink(event: PointerEvent): void {
     if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return
+    // Like the formatting toolbar, nothing shows while a selection is being
+    // made: a button held down, or Shift.
+    if (event.buttons !== 0 || event.shiftKey || bubblePointerDown || bubbleShiftDown) {
+      return
+    }
     const anchor = event.target.closest('a')
     if (!(anchor instanceof HTMLAnchorElement) || !editorElement?.contains(anchor)) return
     if (!previewableLinkAt(anchor)) return
     keepLinkPopup()
-    // Beside the end of the link, on its last line.
+    // Below the link's last line, its end edge at the link's end (the
+    // popup's own CSS moves it back by its width).
     const lines = anchor.getClientRects()
     const end = lines[lines.length - 1] ?? anchor.getBoundingClientRect()
     linkPopupAnchor = anchor
     linkPopup = {
-      left: Math.max(8, Math.min(end.right + 4, window.innerWidth - 112)),
-      top: end.top + end.height / 2,
+      left: Math.max(144, Math.min(end.right, window.innerWidth - 8)),
+      top: end.bottom + 8,
     }
   }
 
@@ -3112,6 +3121,32 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const next = event.relatedTarget
     if (next instanceof globalThis.Node && linkPopupAnchor.contains(next)) return
     leaveLinkPopup()
+  }
+
+  /** FR-LINK-047: what the popup's last copy did, shown for a moment. */
+  let linkPopupCopied = $state<'copied' | 'failed' | null>(null)
+  let linkPopupCopiedTimer: ReturnType<typeof setTimeout> | null = null
+
+  /** FR-LINK-047: copy the popup's link: its address as text and as a link. */
+  async function copyPopupLink(): Promise<void> {
+    const href = linkPopupAnchor ? linkHref(linkPopupAnchor.getAttribute('href')) : null
+    if (!href) return
+    const link = document.createElement('a')
+    link.href = href
+    link.textContent = href
+    const content = new ClipboardContent()
+    content.setData('text/plain', href)
+    content.setData('text/html', link.outerHTML)
+    const copied = await copyContent(content)
+    if (linkPopupCopiedTimer) clearTimeout(linkPopupCopiedTimer)
+    linkPopupCopied = null
+    requestAnimationFrame(() => {
+      linkPopupCopied = copied ? 'copied' : 'failed'
+    })
+    linkPopupCopiedTimer = setTimeout(() => {
+      linkPopupCopied = null
+      linkPopupCopiedTimer = null
+    }, 1600)
   }
 
   /** FR-LINK-046: a card choice of the popup makes a block of its link. */
@@ -5830,6 +5865,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     // scrolling, and Escape put it away.
     editorElement.addEventListener('pointerover', enterLink)
     editorElement.addEventListener('pointerout', leaveLink)
+    editorElement.addEventListener('pointerdown', hideLinkPopup)
     editorElement.addEventListener('keydown', hideLinkPopup)
     window.addEventListener('scroll', hideLinkPopup, true)
     editorElement.addEventListener('planrs-edit-reference', editReference)
@@ -5894,6 +5930,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       editorElement?.removeEventListener('click', openLink)
       editorElement?.removeEventListener('pointerover', enterLink)
       editorElement?.removeEventListener('pointerout', leaveLink)
+      editorElement?.removeEventListener('pointerdown', hideLinkPopup)
       editorElement?.removeEventListener('keydown', hideLinkPopup)
       window.removeEventListener('scroll', hideLinkPopup, true)
       hideLinkPopup()
@@ -6148,8 +6185,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 />
 
 {#if linkPopup}
-  <!-- FR-LINK-046: the ways the link can be shown, beside its end. It keeps
-       the editor's focus and selection, and stays while the pointer is on it. -->
+  <!-- FR-LINK-046, FR-LINK-047: copying the link, then the ways it can be
+       shown, under its end. It keeps the editor's focus and selection, and
+       stays while the pointer is on it. -->
   <div
     class="rich-text-link-popup"
     style:left={`${linkPopup.left}px`}
@@ -6160,6 +6198,26 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onpointerenter={keepLinkPopup}
     onpointerleave={leaveLinkPopup}
   >
+    <button
+      type="button"
+      class="rich-text-link-popup-copy"
+      aria-label="Copy link"
+      title="Copy link"
+      data-copied={linkPopupCopied === 'copied' ? '' : undefined}
+      data-failed={linkPopupCopied === 'failed' ? '' : undefined}
+      onclick={copyPopupLink}
+    >
+      <Icon name={linkPopupCopied === 'copied' ? 'check' : 'copy'} size={16} />
+    </button>
+    <!-- The copy's outcome, seen and announced alike. -->
+    <span class="rich-text-link-popup-status" role="status"
+      >{linkPopupCopied === 'copied'
+        ? 'Copied'
+        : linkPopupCopied === 'failed'
+          ? 'Copy failed'
+          : ''}</span
+    >
+    <span class="rich-text-link-popup-divider" aria-hidden="true"></span>
     <LinkLayoutChoice
       current="link"
       label="Show link as"

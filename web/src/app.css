@@ -3336,17 +3336,81 @@ button.property-link-toggle[aria-pressed="true"] {
   outline-offset: 1px;
 }
 
-/* FR-LINK-046: the popup beside a link of the page's text the mouse is
-   over, centred on the link's last line. */
+/* FR-LINK-046, FR-LINK-047: the popup under a link of the page's text the
+   mouse is over, its end edge at the end of the link's last line (`left` is
+   that end): copy, a rule, then the ways the link can be shown. */
 .rich-text-link-popup {
   position: fixed;
   z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 2px;
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--page);
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
-  translate: 0 -50%;
+  translate: -100% 0;
+}
+
+.rich-text-link-popup-copy {
+  display: inline-grid;
+  place-items: center;
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .rich-text-link-popup-copy:hover {
+    background: var(--hover);
+    color: var(--text);
+  }
+}
+
+.rich-text-link-popup-copy:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.rich-text-link-popup-copy[data-copied] {
+  color: var(--accent);
+}
+
+.rich-text-link-popup-copy[data-failed] {
+  color: var(--warn);
+}
+
+/* The outcome of a copy, read out and shown under the popup; empty and
+   invisible otherwise, kept in the page so it is announced. */
+.rich-text-link-popup-status {
+  position: absolute;
+  inset-block-start: calc(100% + 4px);
+  inset-inline-end: 0;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--text);
+  color: var(--page);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rich-text-link-popup-status:not(:empty) {
+  opacity: 1;
+}
+
+.rich-text-link-popup-divider {
+  align-self: stretch;
+  inline-size: 1px;
+  margin-inline: 2px;
+  background: var(--border);
 }
 
 /* FR-LINK-042: how a link is shown (link, image beside text, image on top),
