@@ -23,7 +23,8 @@ filtering image files), `models/image.ts` (the block value), `client.ts`
 the page shows, by blob, which a copy takes), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
 (paste and drop of image files, the place fixed when they arrive, and
-`pasteAfter` for a paste outside the page text),
+`pasteAfter` for a paste outside the page text), `imageBlocks.svelte.ts`
+(storing a size and alignment, DR-0049),
 `richTextSelection.ts` (`dropFiles`, a drop beside the text; `pasteAfter`),
 `PageSections.svelte` (block rendering, insertion, the upload status, the
 file-drop guard, selecting and focusing an image block, its keys, and the
@@ -37,8 +38,9 @@ kind), `pageClipboard.ts` (image blocks on the clipboard,
 `pageSectionFocus.ts` (arrow keys onto an image), `types.ts` and
 `pageModel.ts` (the block type), and `.image-section`, `.image-block`,
 `.image-block-focus`, `.image-block-placeholder`, `.image-block-status`,
-`.image-block-badge`, `.image-block-progress`, and `.image-block-retry` in
-`app.css`.
+`.image-block-badge`, `.image-block-progress`, `.image-block-retry`,
+`.image-block-resize`, `.image-block-layout-toggle`, `.image-block-layout`,
+and `.align-glyph` in `app.css`.
 
 Related specs: [`session.spec.md`](../../app/session.spec.md) (`FR-SESSION`,
 unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
@@ -46,7 +48,7 @@ unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 [`PageSections.spec.md`](PageSections.spec.md) (`FR-SECTION`, block
 placement, removal, undo, clipboard),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`),
-DR-0042, DR-0045, and DR-0046.
+DR-0042, DR-0045, DR-0046, and DR-0049.
 
 ## Context
 
@@ -165,12 +167,14 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 
 ### Showing
 
-- **FR-IMAGE-010** An image block shall show its image at its natural size,
-  scaled down to the page width with its aspect ratio kept, and shall reserve
-  the image's natural width and height before the image loads. The block
-  shall be only as wide as the image is shown, never stretched to the page
-  width: its frame, focus border (`FR-IMAGE-028`), selected state, and the
-  caret after it (`FR-SECTION-050`) follow the image's box.
+- **FR-IMAGE-010** An image block shall show its image at the width a writer
+  gave it (`FR-IMAGE-043`), or else at its natural size, scaled down to the
+  page width with its aspect ratio kept, and shall reserve the image's box
+  from its natural width and height before the image loads. The block shall
+  be only as wide as the image is shown, never stretched to the page width:
+  its frame, focus border (`FR-IMAGE-028`), selected state, and the carets
+  before and after it (`FR-SECTION-050`, `FR-SECTION-089`) follow the
+  image's box.
 - **FR-IMAGE-011** An image block's image shall have a text alternative: the
   uploaded file's name without its extension, or `Image` when the file had no
   name.
@@ -271,8 +275,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   position after the block (`FR-SECTION-010`, shown as in
   `FR-SECTION-050`), ArrowDown to the start of the next block, or to the
   position after the block when it is the page's last block
-  (`FR-SECTION-029`), and ArrowLeft and ArrowUp to the end of the block
-  above, keeping focus on the image when there is none. Enter shall add an
+  (`FR-SECTION-029`), ArrowLeft to the position before the block
+  (`FR-SECTION-089`), and ArrowUp to the end of the block above, keeping
+  focus on the image when there is none. (ArrowLeft formerly moved to the
+  end of the block above too; `FR-SECTION-089` supersedes that.) Home and
+  End shall move to the positions before and after the block
+  (`FR-SECTION-091`). Enter shall add an
   empty text block below it, as at the position after a block
   (`FR-SECTION-029`). Backspace and Delete shall remove the block
   (`FR-SECTION-010`). From the position after the
@@ -293,11 +301,61 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   without uploading anything (`FR-IMAGE-021`, `FR-IMAGE-022`), even when the
   clipboard also carries image files.
 
+### Size and alignment
+
+An image block may hold a display width and an alignment chosen by a writer
+(DR-0049). Without them it is shown at its natural size (`FR-IMAGE-010`) at
+the left of the page column.
+
+- **FR-IMAGE-043** While an image block of a page the member can write has
+  focus, or the pointer is over it on a device with hover, the block shall
+  show a resize handle at the bottom corner of the image away from its
+  alignment: the right corner for an image aligned left or centred, the left
+  corner for one aligned right. Dragging the handle shall resize the image
+  with its aspect ratio kept, following the pointer (for a centred image both
+  sides move), no narrower than 48 pixels and no wider than the page column.
+- **FR-IMAGE-044** A resize shall be stored once, when the drag or the width
+  slider (`FR-IMAGE-047`) is let go, as the block's display width, and the
+  undo shortcut shall restore the width it had before as one step. Every
+  reader of the page sees that width; a page column narrower than it still
+  scales the image down (`FR-IMAGE-010`).
+- **FR-IMAGE-045** While an image block of a page the member can write has
+  focus, after a click on it or from the keyboard, or the pointer is over
+  it, the block shall show a **Layout** button over the image's top-right
+  corner beside **Download**, drawing the alignment in force. Activating it
+  shall expand a layout panel under the buttons, drawn as the canvas
+  property editor is, with the image's alignment and width, starting at the
+  side the image is aligned to; the panel covers nothing until it is asked
+  for. The panel shall close when the button is activated again, on Escape
+  (focus goes back to the button when it was in the panel), on a press
+  outside the image block, and when focus leaves the image block. Readers
+  shall see neither the button, the panel, nor the resize handle.
+- **FR-IMAGE-046** When a writer chooses **Align left**, **Align centre**, or
+  **Align right** in the layout panel, the system shall place the image at
+  that side or in the middle of the page column, store the choice in the
+  block as one undo step, and show it to every reader. The choice in force
+  shall be shown pressed.
+- **FR-IMAGE-047** The layout panel shall offer the width as a slider from
+  10 percent of the page column (or the smallest width, 48 pixels, when
+  that is more) to 100 percent, which a single click on its track or the
+  arrow keys can set, and which resizes the image as `FR-IMAGE-043` and
+  `FR-IMAGE-044` specify.
+- **FR-IMAGE-049** While an image block holds a display width, the layout
+  panel shall offer **Original size**, which removes the stored width as one
+  undo step, so the image is shown at its natural size again
+  (`FR-IMAGE-010`), and keeps the panel open.
+- **FR-IMAGE-048** Copying, pasting, and duplicating an image block shall
+  keep its display width and alignment. A pasted width that is not a whole
+  number of pixels from 48 to 100000, or an alignment other than left,
+  centre, or right, shall be dropped, as clipboard content is untrusted
+  (`FR-SECTION-063`).
+
 ## Out of scope
 
 - Offline display of images that were uploaded already: only images queued
   on the device show offline (`FR-IMAGE-031`).
-- Resizing, cropping, captions, editing the text alternative, and alignment.
+- Cropping, captions, editing the text alternative, text wrapping around an
+  image, and a height that does not follow the aspect ratio.
 - Views of an image block (`FR-SECTION-077`).
 - Removing a page as a referrer when its image block is removed: referrers
   are only added (DR-0042).
@@ -376,9 +434,33 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - `FR-IMAGE-021` — `web/src/lib/editor/pageClipboard.test.ts` keeps valid
   image blocks and drops invalid ones.
 - `FR-IMAGE-029` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
-  focuses an image between two paragraphs and presses each arrow key,
-  Backspace, and Delete; ArrowDown on an image that is the last block; and
-  ArrowLeft back from the position after the block.
+  focuses an image between two paragraphs and presses each arrow key, Home,
+  End, Backspace, and Delete (ArrowLeft stops before the block, a second
+  ArrowLeft reaches the end of the text above); ArrowDown on an image that
+  is the last block; and ArrowLeft back from the position after the block.
+- `FR-IMAGE-043`–`FR-IMAGE-047`, `FR-IMAGE-049` —
+  `web/src/lib/components/page/ImageBlock.browser.test.ts` (`image size and
+  alignment`) clicks an image and finds the **Layout** button with the panel
+  closed, opens the panel from it, chooses **Align centre** and **Align
+  right** and finds the block centred and then at the column's right with
+  the choice pressed and stored, closes the panel with Escape (focus on the
+  button) and by clicking the text below, and undoes each choice as one
+  step; drags the handle 100px with a real pointer and finds the width
+  stored once (one write for the drag) with the aspect ratio kept, stops at
+  48 pixels, and undoes back; steps the width slider with PageDown and finds
+  the width stored and the slider's text, then **Original size** removes it
+  with focus kept on the image and the panel open.
+  `web/src/lib/components/page/ImageBlock.test.ts` renders no handle, button,
+  or panel for a reader, and for a writer the stored width and the handle on
+  the side away from a right alignment. `web/src/lib/app/imageBlocks.test.ts`
+  rounds, removes, and checks widths and alignments (`imageWithLayout`).
+  Running-app check (Chromium, 1280px, light and dark): centre and right
+  alignment, a drag of the handle on a right-aligned and a centred image
+  (both sides move), undo, the slider from the keyboard, and Original size.
+- `FR-IMAGE-048` — `web/src/lib/models/image.test.ts` keeps a valid display
+  width and alignment of a pasted block and drops invalid ones;
+  `web/src/lib/editor/pageClipboard.test.ts` copies and pastes an image
+  block and finds its width and alignment kept, and invalid ones dropped.
 - `FR-IMAGE-028` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   focuses an image block by click and by arrow key and reads its indicator
   outline; running-app check of the border in light, dark, and forced colors.

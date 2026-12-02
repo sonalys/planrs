@@ -343,6 +343,29 @@ export async function addSectionAfter(
   void focusTextSection(id)
 }
 
+/**
+ * FR-SECTION-096: Enter with the caret before a block starts an empty text
+ * block above it, and the caret goes there.
+ */
+export async function addSectionBefore(
+  beforeKey: PageSectionKey,
+  value = '',
+): Promise<void> {
+  if (!requirePageWrite()) return
+  const index = pageSectionIndex(beforeKey)
+  // The block may be gone already (another writer removed it).
+  if (index < 0) return
+  const id = newSectionId()
+  const saved = await insertPageSection(index, {
+    id,
+    type: 'text',
+    value,
+  })
+  if (!saved) return
+  await tick()
+  void focusTextSection(id)
+}
+
 async function persistSection(id: string, html: string): Promise<void> {
   // Live pages keep authored text in the page's Yjs fragments. Writing the
   // whole block value here would turn each pause or blur into a

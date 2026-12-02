@@ -2642,8 +2642,10 @@ tr.property-editing td {
 
 /* The caret position after a block: Backspace there removes the block. It
    stands just past the block's content, as tall as the block, and blinks like
-   a text caret while it has focus. */
-.block-end-caret {
+   a text caret while it has focus. The caret before a block (FR-SECTION-089)
+   is the same bar on the other side, where Delete removes the block. */
+.block-end-caret,
+.block-start-caret {
   position: absolute;
   top: 0;
   bottom: 0;
@@ -2656,8 +2658,15 @@ tr.property-editing td {
   cursor: text;
 }
 
+.block-start-caret {
+  right: calc(100% + 3px);
+  left: auto;
+}
+
 .block-end-caret:focus,
-.block-end-caret:hover {
+.block-end-caret:hover,
+.block-start-caret:focus,
+.block-start-caret:hover {
   background: var(--text);
   outline: none;
 }
@@ -2666,7 +2675,9 @@ tr.property-editing td {
    as a border in the system text color instead, as wide as before. */
 @media (forced-colors: active) {
   .block-end-caret:focus,
-  .block-end-caret:hover {
+  .block-end-caret:hover,
+  .block-start-caret:focus,
+  .block-start-caret:hover {
     width: 0;
     border-inline-start: 2px solid CanvasText;
   }
@@ -2679,7 +2690,8 @@ tr.property-editing td {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .block-end-caret:focus {
+  .block-end-caret:focus,
+  .block-start-caret:focus {
     animation: block-end-caret-blink 1.06s steps(1) infinite;
   }
 }
@@ -2824,8 +2836,9 @@ tr.property-editing td {
   padding: 4px 0;
 }
 
-/* FR-SECTION-050: the caret after an image is as tall as the image. */
-.image-section > .block-end-caret {
+/* FR-SECTION-050, FR-SECTION-089: the carets beside an image are as tall as
+   the image. */
+.image-section > :is(.block-end-caret, .block-start-caret) {
   top: 4px;
   bottom: 4px;
 }
@@ -3038,6 +3051,299 @@ img.image-block-focus:focus {
   background: color-mix(in srgb, Highlight 60%, transparent);
   forced-color-adjust: none;
   pointer-events: none;
+}
+
+/* FR-IMAGE-046: an image block sits at the left (the default), in the middle,
+   or at the right of the page column; the carets beside it follow. */
+.image-section.page-block[data-align="center"] {
+  margin-inline: auto;
+}
+
+.image-section.page-block[data-align="right"] {
+  margin-inline-start: auto;
+}
+
+/* FR-IMAGE-043: the resize handle, a knob on the image's bottom corner away
+   from its alignment. Shown like Download (FR-IMAGE-041): on hover and while
+   focus is in the block, and while a resize is under way. The figure's 4px
+   padding puts the image's corner 4px above the figure's bottom. */
+.image-block-resize {
+  position: absolute;
+  inset-block-end: calc(4px - 8px);
+  inset-inline-end: -8px;
+  z-index: 2;
+  box-sizing: border-box;
+  inline-size: 16px;
+  block-size: 16px;
+  border: 2px solid var(--page);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent), var(--shadow);
+  cursor: nwse-resize;
+  opacity: 0;
+  pointer-events: none;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image-block-resize[data-side="start"] {
+  inset-inline-start: -8px;
+  inset-inline-end: auto;
+  cursor: nesw-resize;
+}
+
+.image-block:hover .image-block-resize,
+.image-block:focus-within .image-block-resize,
+.image-block[data-resizing] .image-block-resize {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .image-block[data-selected] .image-block-resize {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+/* A finger needs a larger target; the knob stays centred on the corner. */
+@media (pointer: coarse) {
+  .image-block-resize {
+    inset-block-end: calc(4px - 12px);
+    inset-inline-end: -12px;
+    inline-size: 24px;
+    block-size: 24px;
+  }
+
+  .image-block-resize[data-side="start"] {
+    inset-inline-start: -12px;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-resize {
+    forced-color-adjust: none;
+    border-color: Canvas;
+    background: Highlight;
+    box-shadow: 0 0 0 1px CanvasText;
+  }
+}
+
+/* The image follows the handle without easing while it is dragged. */
+.image-block[data-resizing] {
+  cursor: nwse-resize;
+}
+
+/* FR-IMAGE-045: the Layout button, over the image's top-right corner next
+   to Download, drawn and shown as Download is (FR-IMAGE-041): on hover and
+   while focus is in the block. It draws the alignment in force. The top-left
+   corner is the upload badge's (FR-IMAGE-038). */
+.image-block-layout-toggle {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: calc(6px + 28px + 6px);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--text);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--page);
+  color: var(--text);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.image-block:hover .image-block-layout-toggle,
+.image-block:focus-within .image-block-layout-toggle,
+.image-block[data-layout-open] .image-block-layout-toggle {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+@media (hover: none) {
+  .image-block[data-selected] .image-block-layout-toggle {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.image-block-layout-toggle:hover,
+.image-block-layout-toggle[aria-expanded="true"] {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.image-block-layout-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 1px var(--page),
+    0 0 0 6px var(--page);
+}
+
+@media (forced-colors: active) {
+  .image-block-layout-toggle {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+}
+
+/* FR-IMAGE-045: the layout panel the button opens, laid out as the canvas
+   property editor (FR-CANVAS), one named row per property, under the
+   buttons. It covers nothing until it is asked for. It starts at the side
+   the image is aligned to, so beside a narrow image it grows into the blank
+   space of the column, not out of it. */
+.image-block-layout {
+  position: absolute;
+  inset-block-start: calc(10px + 28px + 6px);
+  inset-inline-start: 6px;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  inline-size: max-content;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--text);
+  font-size: 13px;
+}
+
+.image-block[data-align="right"] .image-block-layout {
+  inset-inline-start: auto;
+  inset-inline-end: 6px;
+}
+
+.image-block-layout[hidden] {
+  display: none;
+}
+
+.image-block-layout-field {
+  display: grid;
+  grid-template-columns: 52px auto;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 28px;
+}
+
+.image-block-layout-name {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.image-block-layout-choices {
+  display: flex;
+  gap: 4px;
+}
+
+.image-block-choice,
+.image-block-layout-reset {
+  display: grid;
+  place-items: center;
+  min-inline-size: 32px;
+  min-block-size: 26px;
+  margin: 0;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: var(--hover);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.image-block-layout-reset {
+  justify-self: start;
+  padding-inline: 10px;
+  font-size: 12px;
+}
+
+/* The pressed choice: a tint and an accent ring, so it does not rest on the
+   tint's contrast alone. */
+.image-block-choice[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+@media (hover: hover) {
+  .image-block-choice:hover,
+  .image-block-layout-reset:hover {
+    background: var(--accent-soft);
+  }
+}
+
+.image-block-choice:focus-visible,
+.image-block-layout-reset:focus-visible,
+.image-block-width:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.image-block-width {
+  inline-size: 140px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+@media (pointer: coarse) {
+  .image-block-choice,
+  .image-block-layout-reset {
+    min-inline-size: 40px;
+    min-block-size: 36px;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-layout {
+    border-color: CanvasText;
+  }
+
+  .image-block-choice,
+  .image-block-layout-reset {
+    border-color: ButtonText;
+  }
+
+  .image-block-choice[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}
+
+/* Three bars of text pushed to one side or the middle, as the canvas draws
+   its text alignment choices (FR-CANVAS-083): images (FR-IMAGE-046) and page
+   text (FR-EDITOR-045). Drawn in the button's text color, also in forced
+   colors. */
+.align-glyph {
+  display: block;
+  inline-size: 14px;
+  block-size: 10px;
+  background:
+    linear-gradient(currentColor, currentColor) 0 0 / 100% 2px no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 4px / 60% 2px
+      no-repeat,
+    linear-gradient(currentColor, currentColor) var(--at, 0) 8px / 80% 2px
+      no-repeat;
+  forced-color-adjust: none;
+}
+
+.align-glyph[data-align="center"] {
+  --at: 50%;
+}
+
+.align-glyph[data-align="right"] {
+  --at: 100%;
 }
 
 /* FR-LINK-010, FR-LINK-016, FR-LINK-017, FR-PROP-066: a link's preview card.
@@ -4192,8 +4498,56 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
 }
 
 .rich-text-color-control,
+.rich-text-align-control,
 .rich-text-link-control {
   position: relative;
+}
+
+/* FR-EDITOR-045: the alignment choices under their button, drawn as the
+   canvas draws its text alignment choices. The pressed one is ringed as
+   well as tinted, so it does not rest on the tint's contrast alone. */
+.rich-text-aligns {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 50%;
+  z-index: 2;
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  transform: translateX(-50%);
+}
+
+.rich-text-toolbar .rich-text-aligns button {
+  width: 32px;
+  border: 1px solid transparent;
+  background: var(--hover);
+}
+
+.rich-text-toolbar .rich-text-aligns button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.rich-text-toolbar .rich-text-aligns button:focus-visible,
+.rich-text-toolbar .rich-text-align-control > button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+@media (forced-colors: active) {
+  .rich-text-aligns {
+    border-color: CanvasText;
+  }
+
+  .rich-text-toolbar .rich-text-aligns button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
 }
 
 .rich-text-link-panel {

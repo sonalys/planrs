@@ -345,6 +345,31 @@ describe('copied image blocks', () => {
     ).toBeNull()
   })
 
+  // FR-IMAGE-048: a copied image keeps its width and alignment.
+  it('keeps the display width and alignment of a copied image', async () => {
+    const blocks = parsePageClipboard(
+      serializePageClipboard([
+        {
+          type: 'image',
+          image: { blob, width: 800, height: 400, alt: 'Plan', displayWidth: 320, align: 'center' },
+        },
+        {
+          type: 'image',
+          image: { blob, displayWidth: 3.5, align: 'justify' } as never,
+        },
+      ]),
+    )
+    const sections = await pageSectionsFromClipboard(blocks ?? [], {
+      newSectionId,
+      createChecklist: async () => null,
+      cloneTable: async (table) => table,
+    })
+    expect(sections.map((section) => section.image)).toEqual([
+      { blob, width: 800, height: 400, alt: 'Plan', displayWidth: 320, align: 'center' },
+      { blob },
+    ])
+  })
+
   // FR-IMAGE-021: a pasted image shows the same blob, uploaded once.
   it('pastes an image as a new block naming the same blob', async () => {
     const blocks = parsePageClipboard(

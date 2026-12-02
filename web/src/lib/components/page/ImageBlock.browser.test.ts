@@ -37,6 +37,8 @@ import PageStructureHarness from '@/test/PageStructureHarness.svelte'
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000d1')
 
 let blocks: PageSectionEntry[] = []
+/** How many times the page document changed the block list. */
+let blockWrites = 0
 let uploads: Array<{ url: URL; body: unknown }> = []
 /** Blobs read through `fetch` (FR-IMAGE-025, FR-IMAGE-036), not uploads. */
 let reads: string[] = []
@@ -129,6 +131,7 @@ function setup(
     lists: {},
     onBlocks: (next: PageSectionEntry[]) => {
       blocks = next
+      blockWrites += 1
     },
     editorCommands: SECTION_COMMANDS,
     onTextSectionCommand: applyTextSectionCommand,
@@ -699,6 +702,194 @@ describe('image block width', () => {
   })
 })
 
+// FR-IMAGE-043–FR-IMAGE-047: a writer resizes and aligns an image block from
+// its handle and its layout panel; each change is one step of the page
+// editor's history.
+describe('image size and alignment', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000d8')
+
+  function sized(width: number, height: number): PageSectionEntry {
+    return {
+      id: newSectionId(),
+      type: 'image',
+      image: { blob, alt: 'Plan', width, height },
+    }
+  }
+
+  /** The image block's value as the page document holds it now. */
+  function stored(): PageSectionEntry['image'] {
+    return blocks.find((block) => block.type === 'image')?.image
+  }
+
+  function panel(container: HTMLElement): HTMLElement {
+    const found = container.querySelector<HTMLElement>('.image-block-layout')
+    if (!found) throw new Error('layout panel missing')
+    return found
+  }
+
+  function toggle(container: HTMLElement): HTMLElement {
+    const found = container.querySelector<HTMLElement>('.image-block-layout-toggle')
+    if (!found) throw new Error('Layout button missing')
+    return found
+  }
+
+  function open(container: HTMLElement): boolean {
+    return !panel(container).hidden && getComputedStyle(panel(container)).display !== 'none'
+  }
+
+  function choice(container: HTMLElement, label: string): HTMLElement {
+    const found = panel(container).querySelector<HTMLElement>(
+      `[aria-label="${label}"]`,
+    )
+    if (!found) throw new Error(`${label} missing`)
+    return found
+  }
+
+  /** A real pointer drag from the middle of `element` by `dx` pixels. */
+  async function dragBy(element: HTMLElement, dx: number): Promise<void> {
+    const box = element.getBoundingClientRect()
+    const root = document.documentElement
+    const at = (x: number) => ({
+      target: root,
+      coords: { x, y: box.top + box.height / 2 },
+    })
+    const start = box.left + box.width / 2
+    await userEvent.pointer([{ ...at(start), keys: '[MouseLeft>]' }])
+    for (let step = 1; step <= 5; step += 1) {
+      await userEvent.pointer([at(start + (dx * step) / 5)])
+    }
+    await userEvent.pointer([{ ...at(start + dx), keys: '[/MouseLeft]' }])
+  }
+
+  // FR-IMAGE-045, FR-IMAGE-046
+  it('opens the layout panel from its button and aligns the image', async () => {
+    served = { width: 200, height: 100 }
+    const container = setup([text('<p>Before</p>'), sized(200, 100), text('<p>After</p>')])
+    const target = await imageFocus(container)
+    expect(open(container)).toBe(false)
+
+    await userEvent.click(target)
+    // A click on the image opens nothing over the text around it.
+    expect(open(container)).toBe(false)
+    expect(getComputedStyle(toggle(container)).opacity).toBe('1')
+    expect(toggle(container).getAttribute('aria-label')).toBe('Layout of Plan')
+    await userEvent.click(toggle(container))
+    expect(open(container)).toBe(true)
+    expect(toggle(container).getAttribute('aria-expanded')).toBe('true')
+    expect(choice(container, 'Align left').getAttribute('aria-pressed')).toBe('true')
+
+    await userEvent.click(choice(container, 'Align centre'))
+    await waitFor(() => expect(stored()?.align).toBe('center'))
+    const section = target.closest<HTMLElement>('.image-section')
+    const frame = section?.parentElement
+    if (!section || !frame) throw new Error('image block missing')
+    await waitFor(() => {
+      const image = section.getBoundingClientRect()
+      const column = frame.getBoundingClientRect()
+      expect(Math.abs(image.left - column.left - (column.right - image.right))).toBeLessThanOrEqual(1)
+    })
+    expect(choice(container, 'Align centre').getAttribute('aria-pressed')).toBe('true')
+    // The panel stays while focus is on its own controls.
+    expect(open(container)).toBe(true)
+
+    await userEvent.click(choice(container, 'Align right'))
+    await waitFor(() => expect(stored()?.align).toBe('right'))
+    await waitFor(() =>
+      expect(
+        Math.abs(
+          section.getBoundingClientRect().right - frame.getBoundingClientRect().right,
+        ),
+      ).toBeLessThanOrEqual(1),
+    )
+
+    // Left removes the alignment. Escape closes the panel and leaves focus
+    // on its button; the panel also closes when focus leaves the block.
+    await userEvent.click(choice(container, 'Align left'))
+    await waitFor(() => expect(stored()?.align).toBeUndefined())
+    await userEvent.keyboard('{Escape}')
+    expect(document.activeElement).toBe(toggle(container))
+    expect(open(container)).toBe(false)
+    await userEvent.click(toggle(container))
+    expect(open(container)).toBe(true)
+    // A press outside the block closes it.
+    await userEvent.click(await paragraph(container, 'Before'))
+    expect(open(container)).toBe(false)
+
+    // Each choice is one undo step of the page editor (the app also takes
+    // the shortcut outside the text; this harness only in it).
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(stored()?.align).toBe('right'))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(stored()?.align).toBe('center'))
+  })
+
+  // FR-IMAGE-043, FR-IMAGE-044
+  it('resizes from the handle with the aspect ratio kept, stored once on release', async () => {
+    served = { width: 300, height: 150 }
+    const container = setup([text('<p>Before</p>'), sized(300, 150), text('<p>After</p>')])
+    const target = await imageFocus(container)
+    await userEvent.click(target)
+    const handle = container.querySelector<HTMLElement>('.image-block-resize')
+    if (!handle) throw new Error('resize handle missing')
+    expect(handle.dataset.side).toBe('end')
+    expect(getComputedStyle(handle).opacity).toBe('1')
+    // A press on the handle that does not move resizes nothing.
+    const pressedAt = blockWrites
+    await dragBy(handle, 0)
+    expect(blockWrites).toBe(pressedAt)
+    expect(stored()?.displayWidth).toBeUndefined()
+
+    const writesBefore = blockWrites
+    await dragBy(handle, -100)
+    await waitFor(() => expect(stored()?.displayWidth).toBe(200))
+    // One write for the whole drag.
+    expect(blockWrites - writesBefore).toBe(1)
+    const box = (await imageFocus(container)).getBoundingClientRect()
+    expect(box.width).toBeCloseTo(200, 0)
+    expect(box.height).toBeCloseTo(100, 0)
+
+    // The handle stops at the smallest width.
+    await userEvent.click(await imageFocus(container))
+    await dragBy(handle, -170)
+    await waitFor(() => expect(stored()?.displayWidth).toBe(48))
+
+    await userEvent.click(await paragraph(container, 'After'))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(stored()?.displayWidth).toBe(200))
+  })
+
+  // FR-IMAGE-047, FR-IMAGE-049
+  it('sets the width from the slider and goes back to the original size', async () => {
+    served = { width: 300, height: 150 }
+    const container = setup([text('<p>Before</p>'), sized(300, 150)])
+    const target = await imageFocus(container)
+    await userEvent.click(target)
+    await userEvent.click(toggle(container))
+    const slider = panel(container).querySelector<HTMLInputElement>(
+      'input[type="range"]',
+    )
+    if (!slider) throw new Error('width slider missing')
+    expect(slider.labels?.[0]?.textContent?.trim()).toBe('Width')
+    expect(panel(container).querySelector('.image-block-layout-reset')).toBeNull()
+
+    slider.focus()
+    const percent = Number(slider.value)
+    await userEvent.keyboard('{PageDown}')
+    await waitFor(() => expect(stored()?.displayWidth).toBeDefined())
+    expect(Number(slider.value)).toBeLessThan(percent)
+    expect(slider.getAttribute('aria-valuetext')).toBe(`${slider.value}% of the page width`)
+
+    const reset = panel(container).querySelector<HTMLElement>('.image-block-layout-reset')
+    if (!reset) throw new Error('Original size missing')
+    await userEvent.click(reset)
+    await waitFor(() => expect(stored()?.displayWidth).toBeUndefined())
+    // Focus stays in the block, so the panel stays.
+    expect(document.activeElement).toBe(await imageFocus(container))
+    expect(open(container)).toBe(true)
+    expect((await imageFocus(container)).getBoundingClientRect().width).toBeCloseTo(300, 0)
+  })
+})
+
 describe('downloading a shown image', () => {
   const blob = documentId('0190a000-0000-7000-8000-0000000000d7')
 
@@ -1218,9 +1409,23 @@ describe('image blocks selected and focused', () => {
     await userEvent.keyboard('{ArrowUp}')
     await waitFor(() => expect(caretIn('Before')).toBe(true))
     expect(window.getSelection()?.anchorOffset).toBe('Before'.length)
+    // FR-SECTION-089: Left is the caret position before the block; Left
+    // again is the end of the block above.
+    const caretBefore = section?.querySelector<HTMLElement>('.block-start-caret')
     await userEvent.click(target)
     await userEvent.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(caretBefore)
+    await userEvent.keyboard('{ArrowLeft}')
     await waitFor(() => expect(caretIn('Before')).toBe(true))
+    expect(window.getSelection()?.anchorOffset).toBe('Before'.length)
+    // FR-SECTION-091: Home and End on the image go before and after it.
+    await userEvent.click(target)
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(caret)
+    await userEvent.keyboard('{Home}')
+    expect(document.activeElement).toBe(caretBefore)
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(caret)
     // No arrow adds a block.
     expect(blocks).toEqual([])
 

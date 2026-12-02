@@ -262,7 +262,12 @@ export const FlowSectionNode = Node.create<SectionChromeOptions>({
           ...current.attrs,
           level,
         })
-        transaction.setNodeMarkup(position + 1, undefined, { level })
+        // The heading keeps its other attributes, such as its alignment
+        // (FR-EDITOR-046).
+        transaction.setNodeMarkup(position + 1, undefined, {
+          ...current.firstChild.attrs,
+          level,
+        })
         editor.view.dispatch(transaction)
       }
 

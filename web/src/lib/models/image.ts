@@ -1,8 +1,10 @@
 import { tryDocumentId } from './ids'
-import type { ImageBlockConfig } from './types'
+import type { ImageAlign, ImageBlockConfig } from './types'
 
 /** The largest natural width or height an image block records, in pixels. */
 const MAX_IMAGE_DIMENSION = 100_000
+/** FR-IMAGE-043: the narrowest a writer can make an image, in pixels. */
+export const MIN_IMAGE_DISPLAY_WIDTH = 48
 /** The longest text alternative an image block keeps, in characters. */
 const IMAGE_ALT_LIMIT = 500
 
@@ -11,6 +13,24 @@ export function imageDimension(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined
   const rounded = Math.round(value)
   return rounded >= 1 && rounded <= MAX_IMAGE_DIMENSION ? rounded : undefined
+}
+
+/**
+ * FR-IMAGE-048: a display width worth keeping: a whole number of pixels from
+ * 48 to 100000 (DR-0049).
+ */
+export function imageDisplayWidth(value: unknown): number | undefined {
+  return typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= MIN_IMAGE_DISPLAY_WIDTH &&
+    value <= MAX_IMAGE_DIMENSION
+    ? value
+    : undefined
+}
+
+/** FR-IMAGE-048: an alignment worth keeping; left is the absence of one. */
+export function imageAlign(value: unknown): ImageAlign | undefined {
+  return value === 'center' || value === 'right' ? value : undefined
 }
 
 /**
@@ -48,9 +68,13 @@ export function parseImageConfig(value: unknown): ImageBlockConfig | null {
   const width = imageDimension(record.width)
   const height = imageDimension(record.height)
   const alt = typeof record.alt === 'string' ? boundedAlt(record.alt) : ''
+  const displayWidth = imageDisplayWidth(record.displayWidth)
+  const align = imageAlign(record.align)
   return {
     blob,
     ...(width !== undefined && height !== undefined ? { width, height } : {}),
     ...(alt !== '' ? { alt } : {}),
+    ...(displayWidth !== undefined ? { displayWidth } : {}),
+    ...(align !== undefined ? { align } : {}),
   }
 }

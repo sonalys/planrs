@@ -35,6 +35,7 @@
     type PlaceCaretDetail,
     type RichTextSelectionHandle,
   } from '@/lib/editor/richTextSelection'
+  import { isRichTextEmpty } from '@/lib/editor/richText'
   import { shownImage } from '@/lib/editor/shownImages'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
   import type { Draft } from '@/lib/forms/draft.svelte'
@@ -43,6 +44,7 @@
   import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
+  import { focusSectionTarget } from '@/lib/navigation/focusNavigation'
   import {
     lineSelectionPoint,
     resolveSelectionPoint,
@@ -64,6 +66,10 @@
   } from '@/lib/app/linkBlocks.svelte'
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
   import type { LinkCardLayout } from '@/lib/models/link'
+  import type {
+    ImageBlockEditorSource,
+    ImageLayout,
+  } from '@/lib/app/imageBlocks.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
@@ -199,6 +205,12 @@
       replaced: string | null,
       editor: LinkBlockEditorSource,
     ) => void
+    /** FR-IMAGE-044, FR-IMAGE-046: store an image block's new layout. */
+    setImageLayout?: (
+      id: SectionId,
+      layout: ImageLayout,
+      editor: ImageBlockEditorSource,
+    ) => unknown
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
     remoteSelections: ChecklistProps['remoteSelections']
@@ -249,6 +261,8 @@
       sectionId: string,
     ) => 'keep' | undefined
     addSectionAfter: (afterKey: string, value?: string) => Promise<void>
+    /** FR-SECTION-096: an empty text block above `beforeKey`. */
+    addSectionBefore?: (beforeKey: string) => Promise<void>
     applyTextSectionCommand: (
       sectionId: string,
       commandId: SectionCommandId,
@@ -409,6 +423,7 @@
     showLinkBlockAsLink,
     setLinkBlockLayout,
     linkBlockAdded,
+    setImageLayout,
     checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
@@ -452,6 +467,7 @@
     checklistEntryEditorPanel,
     addChecklistItemAfter,
     addSectionAfter,
+    addSectionBefore,
     applyTextSectionCommand,
     beginChecklistDrag,
     beginTableColumnDrag,
@@ -721,7 +737,7 @@
     if (isTouchPointer(event)) return
     // FR-SECTION-083: the press put the caret after a block; a caret placed
     // here would take it back into the page text.
-    if (pressedAfterBlock) return
+    if (pressedBesideBlock) return
     bridgeCrossedWidget = false
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
@@ -1448,9 +1464,10 @@
 
   /**
    * Whether the gesture in progress pressed beside an opaque block and put
-   * the caret after it (FR-SECTION-083): nothing else answers that press.
+   * the caret after it (FR-SECTION-083) or before it (FR-SECTION-090):
+   * nothing else answers that press.
    */
-  let pressedAfterBlock = false
+  let pressedBesideBlock = false
 
   /**
    * FR-SECTION-070: a press beside the content places the caret on the line
@@ -1488,7 +1505,7 @@
     const repeated = event.detail >= 2
     if (repeated && target.contains(bridge)) event.preventDefault()
     if (!pageCanWrite) return
-    if (placeCaretAfterBlockBeside(event, target, pageEditor)) return
+    if (placeCaretBesideBlock(event, target, pageEditor)) return
     let stops: HTMLElement[]
     if (target.contains(bridge)) {
       // Above the first block and below the last is not beside any line.
@@ -1551,10 +1568,10 @@
    * image narrower than the page. Left to the browser, a press in that frame
    * put the browser's text caret inside the block, where no editor has it.
    * Beside a checklist entry the caret goes on the entry's line instead
-   * (FR-SECTION-070), and left of a block the press stays the browser's
-   * (FR-SECTION-073).
+   * (FR-SECTION-070). FR-SECTION-090: a press left of the block puts the
+   * caret before it in the same way.
    */
-  function placeCaretAfterBlockBeside(
+  function placeCaretBesideBlock(
     event: MouseEvent,
     target: HTMLElement,
     pageEditor: HTMLElement,
@@ -1570,8 +1587,9 @@
       const box = block?.getBoundingClientRect()
       if (!block || !box || box.height <= 0) continue
       if (y < box.top || y > box.bottom) continue
+      const side = x > box.right ? 'end' : x < box.left ? 'start' : null
       // Over the block the press is the block's own (FR-SECTION-021).
-      if (x <= box.right || !target.contains(block)) return false
+      if (!side || !target.contains(block)) return false
       const besideEntry = [...block.querySelectorAll('.check-row')].some(
         (row) => {
           const rowBox = row.getBoundingClientRect()
@@ -1585,21 +1603,23 @@
       )
       if (besideEntry) return false
       const caret = block.querySelector<HTMLElement>(
-        `[data-block-end="${CSS.escape(id)}"]`,
+        `[data-block-${side}="${CSS.escape(id)}"]`,
       )
       if (!caret) return false
       // The browser would put its own caret where the press landed.
       event.preventDefault()
-      pressedAfterBlock = true
+      pressedBesideBlock = true
       deactivatePageSelectionBridge(true)
       caret.focus({ preventScroll: true })
-      // The caret is the bar after the block, not a text caret anywhere.
+      // The caret is the bar beside the block, not a text caret anywhere.
       window.getSelection()?.removeAllRanges()
       // FR-SECTION-071: a drag from here selects from the position after the
-      // block, between it and the next one, to the pointer.
+      // block (or before it, FR-SECTION-090), between it and its neighbor,
+      // to the pointer.
+      const index = Array.prototype.indexOf.call(pageEditor.childNodes, frame)
       bridgeStart = {
         node: pageEditor,
-        offset: Array.prototype.indexOf.call(pageEditor.childNodes, frame) + 1,
+        offset: side === 'end' ? index + 1 : index,
         editor: pageEditor,
       }
       pressedBesideContent = { x, y, moved: false }
@@ -1727,7 +1747,7 @@
     keyboardSelectionColumn = null
     dragBesideContent = null
     pressedBesideContent = null
-    pressedAfterBlock = false
+    pressedBesideBlock = false
     pressedImage = null
     gesturePointerType = event.pointerType
     gesturePress = { x: event.clientX, y: event.clientY }
@@ -1813,19 +1833,22 @@
     const crosses =
       target.node === pageEditor ||
       targetElement?.closest('.rich-text-content') !== start.editor
-    if (pressedAfterBlock) {
+    if (pressedBesideBlock) {
       // FR-SECTION-071: a drag from after a block (FR-SECTION-083) selects
       // now; the bar after the block lets go of focus, so a key pressed next
       // no longer removes the block. The range starts between two blocks,
       // where no editor holds a caret: the editable ancestor holds it.
       const active = document.activeElement
-      if (active instanceof HTMLElement && active.matches('[data-block-end]')) {
+      if (
+        active instanceof HTMLElement &&
+        active.matches('[data-block-end], [data-block-start]')
+      ) {
         active.blur()
       }
     }
     // A range inside one editor is that editor's own; one that leaves it
     // needs the editable ancestor, as when the pointer crosses over content.
-    if (crosses || selectionBridgeActive || pressedAfterBlock || image) {
+    if (crosses || selectionBridgeActive || pressedBesideBlock || image) {
       openPageSelectionBridge(target.node)
       if (edge) openFramesFor(edge, start, pageEditor)
     }
@@ -2052,10 +2075,15 @@
     const text =
       event?.clipboardData?.getData('text/plain') ?? data.getData('text/plain')
     if (!blocks && (files.length === 0 || text.trim() !== '')) return false
-    const block = inPage
+    let block = inPage
       ? (at.closest<HTMLElement>('[data-page-section]')?.dataset.pageSection ??
         null)
       : null
+    // Before a block (FR-SECTION-089) is right after the block above it.
+    if (block !== null && at.matches('[data-block-start]')) {
+      const index = pageSections.findIndex((section) => section.id === block)
+      block = pageSections[index - 1]?.id ?? block
+    }
     return handle.pasteAfter(data, files, block)
   }
 
@@ -2183,7 +2211,20 @@
     if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       event.preventDefault()
       event.stopPropagation()
-      focusAdjacentPageSection(sectionId, -1)
+      // Left is the caret position before the block (FR-SECTION-089); up is
+      // the block above.
+      if (event.key === 'ArrowUp' || !focusBlockStart(sectionId)) {
+        focusAdjacentPageSection(sectionId, -1)
+      }
+      return
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      // FR-SECTION-091: as for a selected character, the caret goes to the
+      // side the key names; the page does not scroll.
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.key === 'Home') focusBlockStart(sectionId)
+      else focusBlockEndOf(sectionId)
       return
     }
     if (!pageCanWrite) return
@@ -2740,6 +2781,151 @@
     else focusAdjacentPageSection(sectionId, -1)
   }
 
+  /** Whether a block is an opaque widget, with carets before and after it. */
+  function isOpaqueSection(section: PageSectionEntry | undefined): boolean {
+    return (
+      section !== undefined &&
+      section.type !== 'text' &&
+      section.type !== 'heading'
+    )
+  }
+
+  function blockCaret(
+    side: 'start' | 'end',
+    sectionId: string,
+  ): HTMLElement | null {
+    return document.querySelector<HTMLElement>(
+      `[data-block-${side}="${CSS.escape(sectionId)}"]`,
+    )
+  }
+
+  /** FR-SECTION-089: put the caret before a block; false without one. */
+  function focusBlockStart(sectionId: string): boolean {
+    const caret = blockCaret('start', sectionId)
+    if (!caret) return false
+    caret.focus({ preventScroll: true })
+    return true
+  }
+
+  /** FR-SECTION-010: put the caret after a block; false without one. */
+  function focusBlockEndOf(sectionId: string): boolean {
+    const caret = blockCaret('end', sectionId)
+    if (!caret) return false
+    caret.focus({ preventScroll: true })
+    return true
+  }
+
+  /**
+   * FR-SECTION-092: step from the caret before a block into its first field,
+   * or onto the caret after it when it has none.
+   */
+  function focusBlockFirstControl(sectionId: string): void {
+    const first = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus)`,
+    )
+    if (first) focusSectionTarget(first, 1)
+    else focusBlockEndOf(sectionId)
+  }
+
+  /** Whether the text block `sectionId` shows no text, image, or rule. */
+  function textSectionEmpty(sectionId: string): boolean {
+    const body = document.querySelector<HTMLElement>(
+      `[data-page-section="${CSS.escape(sectionId)}"] .rich-text-section`,
+    )
+    return body !== null && isRichTextEmpty(body.innerHTML)
+  }
+
+  /**
+   * FR-SECTION-095: Backspace before a block acts on what is above it, as
+   * Backspace at the start of a line does.
+   */
+  function backspaceBeforeBlock(sectionId: string): void {
+    const index = pageSections.findIndex((section) => section.id === sectionId)
+    const previous = index > 0 ? pageSections[index - 1] : undefined
+    if (!previous) return
+    if (isOpaqueSection(previous)) {
+      focusBlockEndOf(previous.id)
+    } else if (previous.type === 'text' && textSectionEmpty(previous.id)) {
+      // The caret stays before this block, which moves up into the gap.
+      removeEmptyTextSection(previous.id)
+    } else {
+      focusAdjacentPageSection(sectionId, -1)
+    }
+  }
+
+  /**
+   * FR-SECTION-094: Delete before a block removes it; the caret stays where
+   * it was, at the start of what followed it, or else at the end of what was
+   * above it.
+   */
+  function deleteAfterBlockStart(sectionId: string): void {
+    const index = pageSections.findIndex((section) => section.id === sectionId)
+    const next = pageSections[index + 1]
+    const previous = index > 0 ? pageSections[index - 1] : undefined
+    // Land in a neighboring block first: this one is about to disappear.
+    const landedAfter =
+      (isOpaqueSection(next) && focusBlockStart(next?.id ?? '')) ||
+      focusAdjacentPageSection(sectionId, 1)
+    if (!landedAfter) {
+      const landedBefore =
+        isOpaqueSection(previous) && focusBlockEndOf(previous?.id ?? '')
+      if (!landedBefore) focusAdjacentPageSection(sectionId, -1)
+    }
+    onRemoveBlockEnd(sectionId)
+  }
+
+  /** The keys of the caret before a block (FR-SECTION-091–FR-SECTION-096). */
+  function blockStartKeydown(event: KeyboardEvent, sectionId: string): void {
+    if (event.altKey || event.ctrlKey || event.metaKey) return
+    const handled = (): void => {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    switch (event.key) {
+      case 'Home':
+        handled()
+        return
+      case 'End':
+        handled()
+        focusBlockEndOf(sectionId)
+        return
+      case 'ArrowRight':
+      case 'ArrowDown':
+        handled()
+        focusBlockFirstControl(sectionId)
+        return
+      case 'ArrowLeft':
+      case 'ArrowUp': {
+        handled()
+        const index = pageSections.findIndex((entry) => entry.id === sectionId)
+        const previous = index > 0 ? pageSections[index - 1] : undefined
+        if (!previous) return
+        if (
+          event.key === 'ArrowLeft' &&
+          isOpaqueSection(previous) &&
+          focusBlockEndOf(previous.id)
+        ) {
+          return
+        }
+        focusAdjacentPageSection(sectionId, -1)
+        return
+      }
+      case 'Enter':
+        if (event.shiftKey) return
+        handled()
+        void addSectionBefore?.(sectionId)
+        return
+      case 'Backspace':
+        handled()
+        backspaceBeforeBlock(sectionId)
+        return
+      case 'Delete':
+        handled()
+        deleteAfterBlockStart(sectionId)
+        return
+    }
+  }
+
   /**
    * FR-IMAGE-003: whether a drag is over the page's blocks, or over the page
    * body below the last one, where image files may be dropped.
@@ -3013,6 +3199,7 @@
         {@render viewSourceControl(section)}
       {/if}
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
   {:else if section.type === 'view'}
@@ -3107,6 +3294,7 @@
         {@render viewSourceControl(section)}
       {/if}
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
   {:else if section.type === 'canvas'}
@@ -3133,12 +3321,15 @@
         {@render canvasBlock?.(section)}
       </div>
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
   {:else if section.type === 'image'}
     <!-- FR-IMAGE-010, FR-IMAGE-013: shown to every reader of the page. -->
+    <!-- FR-IMAGE-046: the block sits where its image is aligned. -->
     <section
       class="block image-section page-block"
+      data-align={section.image?.align ?? undefined}
       class:dragging={pageSectionDragKeys.includes(section.id)}
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
@@ -3173,9 +3364,17 @@
         onkeydown={(event) => imageBlockKeydown(event, section.id)}
       >
         <!-- Never lazy-load what may be the largest image shown first. -->
-        <ImageBlock image={section.image} eager={index < 3} />
+        <ImageBlock
+          image={section.image}
+          eager={index < 3}
+          canWrite={pageCanWrite && !pageReorderMode}
+          onlayout={setImageLayout
+            ? (layout) => setImageLayout(section.id, layout, linkBlockEditor)
+            : undefined}
+        />
       </div>
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
   {:else if section.type === 'link'}
@@ -3219,6 +3418,7 @@
         />
       </div>
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
   {:else}
@@ -3275,6 +3475,7 @@
         />
       </div>
       {@render pageSectionArrangeChrome(section.id)}
+      {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
   {/if}
@@ -3290,6 +3491,13 @@
       aria-label="Place caret after block"
       onkeydown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey) return
+        if (event.key === 'Home' || event.key === 'End') {
+          // FR-SECTION-091: as at the end of a line of text; never a scroll.
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.key === 'Home') focusBlockStart(sectionId)
+          return
+        }
         if (event.key === 'Enter' && !event.shiftKey) {
           // FR-SECTION-029: Enter after a block starts a new line below it.
           event.preventDefault()
@@ -3320,6 +3528,22 @@
         }
         onRemoveBlockEnd(sectionId)
       }}
+    ></button>
+  {/if}
+{/snippet}
+
+{#snippet blockStartCaret(sectionId: PageSectionKey)}
+  {#if pageCanWrite}
+    <!-- FR-SECTION-089: the caret position before a block. It is a caret,
+         not a text caret anywhere, so no DOM selection stays behind it. -->
+    <button
+      type="button"
+      class="block-start-caret"
+      tabindex="-1"
+      data-block-start={sectionId}
+      aria-label="Place caret before block"
+      onfocus={() => window.getSelection()?.removeAllRanges()}
+      onkeydown={(event) => blockStartKeydown(event, sectionId)}
     ></button>
   {/if}
 {/snippet}

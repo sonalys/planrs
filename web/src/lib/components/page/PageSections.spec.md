@@ -164,12 +164,14 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   left of the label, at its end from the right.
 - **FR-SECTION-073** The system shall leave to the browser, and shall not
   place a caret under `FR-SECTION-070` for, a press on the page's scrollbar,
-  a press above the first block or below the last, a press left of a block
-  with no line of text at its height, and a press with a finger or a pen. A
-  press right of such a block places the caret after it
-  (`FR-SECTION-083`).
+  a press above the first block or below the last, and a press with a finger
+  or a pen. A press right of a block with no line of text at its height
+  places the caret after it (`FR-SECTION-083`), and a press left of it places
+  the caret before it (`FR-SECTION-090`). (Its former clause, that a press
+  left of such a block is left to the browser, is superseded by
+  `FR-SECTION-090`.)
 - **FR-SECTION-083** When a writer presses the mouse to the right of an opaque
-  block (a checklist, table, view, canvas, or image), in the blank space
+  block (a checklist, table, view, canvas, image, or link), in the blank space
   beside its content at the block's height, whether inside the block's frame
   (an image narrower than the page) or in the page margin, the system shall
   place the caret after that block, shown as in `FR-SECTION-050`, so that
@@ -224,6 +226,61 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   image block the bar shall stand just right of the image and be as tall as
   the image, also when the image is narrower than the page, and it shall be
   drawn in the page's text color so it is as visible as a text caret.
+
+#### The caret before a block
+
+Every opaque block has two caret positions beside it, as a character in a
+line of text has: before it and after it (`FR-SECTION-010`). The keys move
+between them as they move a text caret.
+
+- **FR-SECTION-089** While the caret is before a block, the system shall show
+  it as the caret after a block is shown (`FR-SECTION-050`), on the other
+  side: a bar as tall as the block just left of the block's content, never on
+  top of it, blinking unless reduced motion is requested, drawn in the page's
+  text color, and, for an image block, as tall as the image and just left of
+  it wherever the image is aligned (`FR-IMAGE-046`). It shall not be a Tab
+  stop (`FR-SECTION-025`).
+- **FR-SECTION-090** When a writer presses the mouse to the left of an opaque
+  block (a checklist, table, view, canvas, image, or link), in the blank space
+  beside its content at the block's height, whether inside the block's frame
+  (an image that is centred or aligned right) or in the page margin, the
+  system shall place the caret before that block. Where a line of text is at
+  the press's height, such as a checklist entry, `FR-SECTION-070` applies
+  instead and the caret goes to the start of that line. A drag from such a
+  press shall select from the position before the block to the pointer, as
+  `FR-SECTION-071` specifies for a press after a block. A press with a finger
+  or a pen is left to the browser.
+- **FR-SECTION-091** When a writer presses Home while the caret is after a
+  block or while an image block has focus, the system shall place the caret
+  before that block; when a writer presses End while the caret is before a
+  block or while an image block has focus, the system shall place the caret
+  after that block. Home before a block and End after it shall leave the
+  caret where it is, and none of these keys shall scroll the page.
+- **FR-SECTION-092** While the caret is before a block, ArrowRight and
+  ArrowDown shall move it into the block's first field (an image block takes
+  focus, `FR-IMAGE-028`), or after the block when it has no field of its own;
+  ArrowUp shall move it to the end of the block above (the last field of an
+  opaque block), and ArrowLeft likewise, except that after an opaque block
+  above it shall move the caret after that block. Before the page's first
+  block, ArrowLeft and ArrowUp shall leave the caret where it is.
+- **FR-SECTION-093** When a writer presses ArrowRight or Delete with the
+  caret at the end of a text or heading block that is followed by an opaque
+  block, the system shall move the caret to the position before that block,
+  where the next Delete removes it (`FR-SECTION-094`).
+- **FR-SECTION-094** When a writer presses Delete while the caret is before a
+  block, the system shall remove that block and leave the caret at the start
+  of the block that followed it, or at the end of the block above when none
+  did; the next undo shall restore the removed block.
+- **FR-SECTION-095** When a writer presses Backspace while the caret is
+  before a block, the system shall act on what is above it, as Backspace does
+  at the start of a line: remove an empty text block above and keep the caret
+  before the block; move the caret after an opaque block above, where the
+  next Backspace removes that block (`FR-SECTION-010`); move it to the end of
+  a non-empty text or heading block above without removing anything; and do
+  nothing before the page's first block.
+- **FR-SECTION-096** When a writer presses Enter while the caret is before a
+  block, the system shall add an empty text block above that block and place
+  the caret in the new block.
 
 ### Undo and redo
 
@@ -418,6 +475,12 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - Splitting a text block at the caret for a paste under `FR-SECTION-059`: the
   pasted blocks land after the block that holds the caret, as a pasted
   checklist does (`FR-CHECK-007`).
+- A paste while the caret is before a block (`FR-SECTION-089`) lands right
+  after the block above, which is the same place; before the page's first
+  block it lands after that block, as with the block focused
+  (`FR-IMAGE-027`).
+- Typing a character while the caret is before or after a block: it changes
+  nothing.
 
 ## Acceptance criteria
 
@@ -511,10 +574,8 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   blank space above the first block and asserts a typed key changes none of
   the page's text. Verified in Firefox 161 against the running app: a press
   on the page's scrollbar arrives on the box that scrolls the page, is left
-  to the browser, keeps the standing selection, and scrolls; in Chromium and
-  Firefox a press in the margin left of the middle of a table is not taken:
-  the browser handles it as it did before, and no caret is placed in the
-  text above or below the table.
+  to the browser, keeps the standing selection, and scrolls. A press in the
+  margin left of a block is covered under `FR-SECTION-090`.
 - `FR-SECTION-083`, `FR-SECTION-050` (image) —
   `PageSections.selection.browser.test.ts` presses with a real mouse right
   of a table, a view, a canvas, an image, and a checklist with no entries
@@ -524,13 +585,40 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   there asks to remove that block (`onRemoveBlockEnd`, the app's
   `removeBlockAtEnd`, whose undo `FR-SECTION-028` covers). A press right of
   a checklist entry puts the caret at the end of the entry
-  (`FR-SECTION-070`), and a press left of a tall table is still left to the
-  browser. For the narrow image it asserts the bar starts within 6px right
+  (`FR-SECTION-070`). For the narrow image it asserts the bar starts within 6px right
   of the image and spans the image's height, and draws it in the page's
   text color in the light and dark schemes and as a `CanvasText` border
-  under forced colors (`placeCaretAfterBlockBeside` in
+  under forced colors (`placeCaretBesideBlock` in
   `PageSections.svelte`, `.block-end-caret` in `app.css`). Running-app
   check: the undo shortcut after that Backspace restores the block.
+- `FR-SECTION-089`–`FR-SECTION-096` — `PageSections.selection.browser.test.ts`
+  (`PageSections caret before a block`) presses with a real mouse in the
+  frame left of a centred image and asserts the caret before it has focus
+  with no DOM selection, its bar stands within 6px left of the image and
+  spans its height, and it is no Tab stop (`FR-SECTION-089`,
+  `FR-SECTION-090`); End and Home move between the carets after and before
+  the block, a second End or Home stays, and the page does not scroll
+  (`FR-SECTION-091`); ArrowRight focuses the image, ArrowLeft returns before
+  it and then to the end of the text above (`FR-SECTION-092`); ArrowRight at
+  the end of that text comes back before the image (`FR-SECTION-093`);
+  Enter asks for a text block above it (`FR-SECTION-096`). Backspace there
+  removes an empty text block above and keeps the caret; Backspace and
+  ArrowLeft after a canvas above move after it, and before the first block
+  ArrowLeft, ArrowUp, and Backspace keep still (`FR-SECTION-095`,
+  `FR-SECTION-092`). Delete at the end of the text above steps before the
+  image, the next Delete removes it, and the caret goes on at the start of
+  the text below (`FR-SECTION-093`, `FR-SECTION-094`). The same file presses
+  in the left margin beside a table, a canvas, an image, and an empty
+  checklist and asserts the browser takes no press, the caret before each
+  block has focus, and Delete asks to remove it; a press left of a checklist
+  entry puts the caret in that entry (`FR-SECTION-090`, `FR-SECTION-070`).
+  `ImageBlock.browser.test.ts` presses ArrowLeft, Home, and End on a focused
+  image (`FR-SECTION-091`). Running-app check (Chromium, 1280px): a press
+  left of a centred image, End, Home, ArrowRight, ArrowLeft, Enter (a line
+  above, caret in it), Delete and its undo (`placeCaretBesideBlock`,
+  `blockStartKeydown` in `PageSections.svelte`, `focusBlockStartAfter` in
+  `RichTextEditor.svelte`, `addSectionBefore` in `pageSections.svelte.ts`,
+  `.block-start-caret` in `app.css`).
 - `FR-SECTION-071` — `PageSections.selection.browser.test.ts` drags down the
   left margin from beside a paragraph to beside the second checklist entry
   and asserts the selection holds the paragraph and the first entry and
