@@ -3,7 +3,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
   import { richTextToPlainText } from '@/lib/editor/richText'
-  import { pathSegments } from '@/lib/models/canvas'
+  import { canvasPaint, pathSegments } from '@/lib/models/canvas'
   import type { DocumentId } from '@/lib/models/ids'
   import type { PageSectionEntry } from '@/lib/models/types'
   import {
@@ -159,9 +159,6 @@
 
   /** A length in canvas units, scaled to fit the miniature. */
   const at = (value: number) => `calc(${value} * var(--unit))`
-
-  const paint = (color: string) =>
-    color === '' || color === 'transparent' ? 'transparent' : color
 </script>
 
 <span class="view-block-caption">
@@ -263,7 +260,7 @@
                     style:top={at(segment.y - frame.y)}
                     style:width={at(segment.length)}
                     style:transform={`rotate(${segment.angle}deg)`}
-                    style:background={paint(shape.stroke)}
+                    style:background={canvasPaint(shape.stroke, 'stroke')}
                   ></span>
                 {/each}
               </span>
@@ -281,11 +278,11 @@
                 style:height={at(shape.height)}
                 style:background={shape.shape === 'text'
                   ? undefined
-                  : paint(shape.fill)}
+                  : canvasPaint(shape.fill, 'fill')}
                 style:border-color={shape.shape === 'text' ||
                 shape.shape === 'diamond'
                   ? undefined
-                  : paint(shape.stroke)}
+                  : canvasPaint(shape.stroke, 'stroke')}
               ></span>
             {/if}
           {/each}

@@ -8071,9 +8071,79 @@ th {
   }
 }
 
-/* Canvas block (FR-CANVAS). The sheet follows the colour scheme; in the dark
-   one the objects are drawn through a filter, so a colour stored once reads
-   well on either sheet (FR-CANVAS-072). */
+/* Canvas inks (FR-CANVAS-143, FR-CANVAS-144, DR-0044). An object stores an
+   ink's name; each ink has a stroke and a background colour for each scheme,
+   and nothing is filtered. In either scheme every stroke contrasts at least
+   3:1 with the sheet (#ffffff, #121212) and the Ink stroke at least 4.5:1 with
+   every background (FR-CANVAS-147, checked by `canvasInks.test.ts`). The light
+   variants follow Open Color; the dark backgrounds are a 40% mix of the hue
+   with the dark sheet. `CANVAS_INKS` in `canvas.ts` names the same inks. */
+:root {
+  --ink-ink-stroke: #1e1e1e;
+  --ink-ink-fill: #f1f3f5;
+  --ink-grey-stroke: #495057;
+  --ink-grey-fill: #dee2e6;
+  --ink-red-stroke: #e03131;
+  --ink-red-fill: #ffc9c9;
+  --ink-pink-stroke: #c2255c;
+  --ink-pink-fill: #fcc2d7;
+  --ink-purple-stroke: #9c36b5;
+  --ink-purple-fill: #eebefa;
+  --ink-violet-stroke: #6741d9;
+  --ink-violet-fill: #d0bfff;
+  --ink-indigo-stroke: #3b5bdb;
+  --ink-indigo-fill: #bac8ff;
+  --ink-blue-stroke: #1971c2;
+  --ink-blue-fill: #a5d8ff;
+  --ink-cyan-stroke: #0c8599;
+  --ink-cyan-fill: #99e9f2;
+  --ink-teal-stroke: #099268;
+  --ink-teal-fill: #96f2d7;
+  --ink-green-stroke: #2f9e44;
+  --ink-green-fill: #b2f2bb;
+  --ink-lime-stroke: #5c940d;
+  --ink-lime-fill: #d8f5a2;
+  --ink-yellow-stroke: #d26900;
+  --ink-yellow-fill: #ffec99;
+  --ink-orange-stroke: #e8590c;
+  --ink-orange-fill: #ffd8a8;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink-ink-stroke: #e3e3e8;
+    --ink-ink-fill: #2e2e35;
+    --ink-grey-stroke: #adb5bd;
+    --ink-grey-fill: #404447;
+    --ink-red-stroke: #ff8787;
+    --ink-red-fill: #641e1e;
+    --ink-pink-stroke: #f783ac;
+    --ink-pink-fill: #581a30;
+    --ink-purple-stroke: #da77f2;
+    --ink-purple-fill: #492053;
+    --ink-violet-stroke: #9775fa;
+    --ink-violet-fill: #342562;
+    --ink-indigo-stroke: #748ffc;
+    --ink-indigo-fill: #222f62;
+    --ink-blue-stroke: #4dabf7;
+    --ink-blue-fill: #153858;
+    --ink-cyan-stroke: #3bc9db;
+    --ink-cyan-fill: #104048;
+    --ink-teal-stroke: #38d9a9;
+    --ink-teal-fill: #0e4534;
+    --ink-green-stroke: #69db7c;
+    --ink-green-fill: #1e4a26;
+    --ink-lime-stroke: #a9e34b;
+    --ink-lime-fill: #304610;
+    --ink-yellow-stroke: #ffd43b;
+    --ink-yellow-fill: #6b430b;
+    --ink-orange-stroke: #ffa94d;
+    --ink-orange-fill: #682e10;
+  }
+}
+
+/* Canvas block (FR-CANVAS). The sheet and the controls follow the colour
+   scheme; objects are drawn in their inks (FR-CANVAS-143). */
 .canvas-slot {
   height: var(--canvas-height, 420px);
 }
@@ -8090,7 +8160,6 @@ th {
   --canvas-grid-line: rgba(0, 0, 0, 0.045);
   --canvas-chip: #f1f3f5;
   --canvas-accent-ink: #030064;
-  --canvas-object-filter: none;
   position: relative;
   height: 100%;
   border: 1px solid var(--border);
@@ -8166,15 +8235,6 @@ th {
   align-items: center;
   justify-content: center;
   pointer-events: none;
-}
-
-/* Only what is drawn in a stored colour goes through the filter; the link
-   badge and the selection marks keep the accent colour. */
-.canvas-shape,
-.canvas-line,
-.canvas-object-text,
-.canvas-text-editor {
-  filter: var(--canvas-object-filter);
 }
 
 .canvas-object.canvas-arrow {
@@ -8285,8 +8345,7 @@ th {
 }
 
 /* FR-CANVAS-130: a linked value drawn as its type shows it anywhere in the
-   app. It keeps the app's own colours instead of the object's stroke, so it
-   reads on either sheet without the dark filter. */
+   app. It keeps the sheet's own ink instead of the object's stroke. */
 .canvas-object-value {
   position: relative;
   display: flex;
@@ -8599,7 +8658,7 @@ th {
 }
 
 .canvas-toolbar button,
-.canvas-panel button:not(.color-picker-swatch),
+.canvas-panel button:not(.canvas-swatch),
 .canvas-zoom button,
 .canvas-root .canvas-expand {
   min-width: 0;
@@ -8814,13 +8873,14 @@ th {
 
 .canvas-field {
   display: grid;
+  flex-shrink: 0;
   grid-template-columns: 76px 1fr;
   align-items: center;
   gap: 8px;
   min-height: 28px;
 }
 
-/* A colour needs the full width: its name sits above it. */
+/* A set of ink swatches needs the full width: its name sits above it. */
 .canvas-field.wide {
   grid-template-columns: 1fr;
   gap: 4px;
@@ -8837,26 +8897,6 @@ th {
   margin: 0;
   color: var(--canvas-muted);
   font-size: 11px;
-}
-
-/* Swatches stand for colours as the sheet draws them. The colour area and
-   hue slider are where a colour is picked, so they show it as stored, as the
-   browser's own colour dialog did. */
-.canvas-panel .color-field-swatch,
-.canvas-panel .color-picker-swatch,
-.canvas-panel .color-picker-custom,
-.canvas-panel .color-picker-preview {
-  filter: var(--canvas-object-filter);
-}
-
-.canvas-panel .color-picker {
-  color: var(--canvas-ink);
-}
-
-.canvas-panel .color-picker input.color-picker-hex {
-  height: 24px;
-  padding: 0 6px;
-  font-size: 12px;
 }
 
 .canvas-choice span {
@@ -8948,26 +8988,45 @@ th {
   gap: 4px;
 }
 
+/* FR-CANVAS-146: an ink drawn as the sheet draws it; none shows the
+   checkerboard of `.color-swatch`. */
 .canvas-root .canvas-swatch {
   width: 22px;
   height: 22px;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
   padding: 0;
-  border: 1px solid rgba(0, 0, 0, 0.14);
-  border-radius: 5px;
+  border: 1px solid var(--canvas-line);
+  border-radius: 50%;
+  cursor: pointer;
 }
 
-.canvas-root .canvas-swatch.transparent {
-  background:
-    linear-gradient(45deg, #d9d9d9 25%, transparent 25% 75%, #d9d9d9 75%) 0 0 /
-      8px 8px,
-    linear-gradient(45deg, #d9d9d9 25%, #fff 25% 75%, #d9d9d9 75%) 4px 4px / 8px
-      8px;
-}
-
-.canvas-root .canvas-swatch.active {
+.canvas-root .canvas-swatch[aria-pressed="true"] {
   box-shadow:
-    0 0 0 1px #fff,
-    0 0 0 3px var(--canvas-accent);
+    0 0 0 2px var(--canvas-island),
+    0 0 0 4px var(--canvas-accent);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .canvas-root .canvas-swatch {
+    width: 30px;
+    height: 30px;
+  }
+}
+
+/* The colour is what a swatch says, so forced colours keep it; the current
+   choice is outlined, since forced colours drop the ring's box-shadow. */
+@media (forced-colors: active) {
+  .canvas-root .canvas-swatch {
+    forced-color-adjust: none;
+    border-color: CanvasText;
+  }
+
+  .canvas-root .canvas-swatch[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 .canvas-width {
@@ -9104,8 +9163,6 @@ th {
     --canvas-accent-ink: #e0dfff;
     --canvas-grid-line: rgba(255, 255, 255, 0.05);
     --canvas-chip: #2e2e36;
-    /* What Excalidraw does: light strokes on the dark sheet, hues kept. */
-    --canvas-object-filter: invert(93%) hue-rotate(180deg);
   }
 
   .canvas-toolbar,
@@ -9266,12 +9323,6 @@ th {
 .color-field:has(.color-field-popup:popover-open) .color-field-trigger {
   background: var(--hover);
   color: var(--text);
-}
-
-/* The canvas panel takes every button's minimum height away; this one keeps
-   a target of 24px. */
-.canvas-panel button.color-field-trigger {
-  min-height: 24px;
 }
 
 .color-field-trigger:focus-visible {
@@ -9823,13 +9874,4 @@ th {
 .view-canvas-mini-line {
   height: 1px;
   transform-origin: 0 50%;
-}
-
-/* Stored colours are drawn as the canvas draws them: through its filter on
-   the dark sheet (FR-CANVAS-072), so dark strokes stay visible. */
-@media (prefers-color-scheme: dark) {
-  .view-canvas-mini-shape:not([data-shape='text']),
-  .view-canvas-mini-line {
-    filter: invert(93%) hue-rotate(180deg);
-  }
 }

@@ -1,6 +1,6 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Scope: how the client recognises an empty workspace, who may fill it with the
 demo content, what they and everyone else see, and which documents and access
@@ -91,8 +91,8 @@ access relations it installs.
   (`rectangle`, `ellipse`, `diamond`, `text`), one object whose `text` is a
   reference to another seeded page's `title` property, one dashed,
   straight-cornered box, two arrows that each join two of its shapes (one of
-  them bent through a dot), and every `fill` and `stroke` stored as the colour
-  property type.
+  them bent through a dot), and every `fill` and `stroke` stored as the name of
+  a canvas ink (`FR-CANVAS-144`).
 
 ### Checklists and views
 
@@ -176,7 +176,7 @@ access relations it installs.
   kinds the five shapes cover, the one `text` reference to a page `title`, the
   dashed, straight-cornered box, the two arrows whose `start` and `end`
   reference shapes of the same canvas (exactly one with a non-empty, even-length
-  `points` list), and the `color` type of every `fill` and `stroke`.
+  `points` list), and an ink name in every `fill` and `stroke`.
 - `FR-SEED-009`–`FR-SEED-011`, `FR-SEED-013` —
   `web/src/lib/components/page/EmptyWorkspace.test.ts` renders the empty state
   for an administrator and for a member, and the busy and failed states.

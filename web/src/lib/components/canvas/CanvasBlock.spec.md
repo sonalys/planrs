@@ -1,6 +1,6 @@
 # Canvas Block Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -34,7 +34,9 @@ for arrows and looks,
 [DR-0034](../../../../../docs/design/0034-canvas-arrow-anchors-and-elbows.md)
 for connection points and right-angled arrows, and
 [DR-0031](../../../../../docs/design/0031-canvas-list-entries.md) for how the
-list of a canvas is merged; they build on
+list of a canvas is merged, and
+[DR-0044](../../../../../docs/design/0044-canvas-named-inks.md) for the
+named inks; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
 [DR-0023](../../../../../docs/design/0023-part-ownership.md).
 
@@ -87,6 +89,12 @@ style panel for the selection, and zoom controls in a corner.
   the page and its `source` is the canvas block (DR-0023).
 - **Canvas coordinates** — the coordinate space objects are placed in,
   independent of how the canvas is scrolled or zoomed.
+- **Sheet** — the surface objects are drawn on: light in the light colour
+  scheme and dark in the dark one.
+- **Ink** — one of the named colours of the canvas palette. Each ink has a
+  stroke colour and a background colour for the light scheme and another pair
+  for the dark one; an object stores the ink's name, never a colour. The ink
+  named Ink is near-black on the light sheet and near-white on the dark one.
 
 ## Functional requirements
 
@@ -194,16 +202,13 @@ style panel for the selection, and zoom controls in a corner.
 
 ### Looks
 
-- **FR-CANVAS-080** The system shall store an object's stroke and background
-  as values of the colour property type, and the colour controls shall offer
-  preset colours, a custom colour picker, a typed hex value, and, for the
-  background, transparent.
-- **FR-CANVAS-142** The style panel shall show the stroke and the background
-  each as a circle of the colour with a colour picker button that opens the
-  same colour popup as the page properties table (`FR-PROP-059`–
-  `FR-PROP-062`); the circle, the preset swatches, and the preview shall be
-  drawn as the sheet draws objects, and the colour area and hue slider shall
-  show colours as stored.
+- **FR-CANVAS-080** Withdrawn (2026-12-02): storing the stroke and background
+  as colour values chosen with a colour picker gave colours that read on one
+  sheet only. Superseded by `FR-CANVAS-144` and `FR-CANVAS-146`. The ID is
+  retired and is not reused.
+- **FR-CANVAS-142** Withdrawn (2026-12-02): the stroke and background circles
+  that opened the colour popup. Superseded by `FR-CANVAS-146`. The ID is
+  retired and is not reused.
 - **FR-CANVAS-081** When a writer chooses a border, the system shall draw the
   outline of the object, or the line of the arrow, solid, dashed, or dotted.
 - **FR-CANVAS-082** When a writer chooses corners, the system shall draw a
@@ -217,10 +222,27 @@ style panel for the selection, and zoom controls in a corner.
   system shall keep the point at the centre of the view at the centre,
   throughout the expand and return animations; while a writer drags the
   bottom edge of the canvas, the top of the view shall stay in place instead.
-- **FR-CANVAS-072** The canvas sheet and its controls shall follow the colour
-  scheme; in the dark scheme the system shall draw objects, and the colour
-  choices that stand for them, so that a dark stored colour reads light and a
-  hue is kept, without changing the stored colour.
+- **FR-CANVAS-072** Withdrawn (2026-12-02): drawing objects through a filter
+  on the dark sheet changed every colour a writer chose. Superseded by
+  `FR-CANVAS-143`. The ID is retired and is not reused.
+- **FR-CANVAS-143** The sheet and the canvas controls shall follow the colour
+  scheme, and the system shall draw each object's stroke, text, and
+  background in the colours its inks have in the scheme in use, without
+  filtering them.
+- **FR-CANVAS-144** The system shall store an object's stroke and its
+  background each as the name of an ink — Ink, Grey, Red, Pink, Purple,
+  Violet, Indigo, Blue, Cyan, Teal, Green, Lime, Yellow, or Orange — and a
+  background may instead be none.
+- **FR-CANVAS-145** A new object shall start with the Ink stroke and no
+  background, and the system shall draw a stored stroke that names no ink as
+  Ink and a stored background that names no ink as none.
+- **FR-CANVAS-146** The style panel shall offer the stroke and the background
+  each as a set of swatches, one for every ink and, for the background, one
+  for none, each named, drawn in the colour it gives in the scheme in use,
+  and marked when it is the current choice; it shall offer no other colour.
+- **FR-CANVAS-147** In either scheme, the stroke colour of every ink shall
+  contrast at least 3:1 with the sheet, and the Ink stroke at least 4.5:1
+  with the background colour of every ink.
 - **FR-CANVAS-073** The system shall draw a faint grid behind the objects that
   scrolls and zooms with the canvas.
 
@@ -472,15 +494,28 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-030`, `FR-CANVAS-032`, `FR-CANVAS-037` — running app: drawing a
   shape creates a document under the page that survives a reload; deleting it
   and undoing restores it; undo reverts a move, a style, and a link.
-- `FR-CANVAS-080`–`FR-CANVAS-083`, `FR-CANVAS-142` — `canvas.test.ts` reads
-  and stores the values; `CanvasBlock.test.ts` sets them from the editor,
-  picking a background through the colour field's popup, keeps focus in that
-  popup when it is pressed, and asserts how the object is drawn; `ColorPicker.test.ts` and `ColorField.browser.test.ts`
-  cover the colour control; the running app shows the stroke and background
-  circles in the style panel.
-- `FR-CANVAS-072`, `FR-CANVAS-073`, `FR-CANVAS-071` — running app: the sheet
-  is dark with light strokes in the dark scheme, the grid follows a pan and a
-  zoom, and expanding animates from and back to the block.
+- `FR-CANVAS-081`–`FR-CANVAS-083` — `canvas.test.ts` reads and stores the
+  values; `CanvasBlock.test.ts` sets them from the editor and asserts how the
+  object is drawn.
+- `FR-CANVAS-143`, `FR-CANVAS-073`, `FR-CANVAS-071` — `CanvasBlock.test.ts`
+  draws a shape's stroke, text, and background, and an arrow, in their inks'
+  colour variables; `canvas.test.ts` (`canvasPaint`) names the variables;
+  `canvasInks.test.ts` finds both variants of every ink in `app.css`;
+  `ViewBlockPreview.test.ts` draws a miniature in its ink; running
+  app: in the dark scheme the sheet is dark, a red shape is drawn in the dark
+  red variants with no filter, the grid follows a pan and a zoom, and
+  expanding animates from and back to the block.
+- `FR-CANVAS-144`, `FR-CANVAS-145` — `canvas.test.ts` lists the inks, reads
+  and stores ink names as text, draws anything else as the defaults, and
+  starts a new object with Ink and no background; `CanvasBlock.test.ts`
+  creates an object with them; `demoWorkspace.test.ts` (`FR-SEED-008`) seeds
+  ink names.
+- `FR-CANVAS-146` — `CanvasBlock.test.ts` offers every ink for the stroke and
+  every ink and none for the background, marks the current ones, applies a
+  choice to the next object and to the selection, and offers no hex field or
+  colour picker; running app: the style panel in both schemes.
+- `FR-CANVAS-147` — `canvasInks.test.ts` reads both variants of every ink
+  from `app.css` and measures them against the sheets and each other.
 - `FR-CANVAS-090`–`FR-CANVAS-092`, `FR-CANVAS-096` — `canvas.test.ts` covers the path, the
   outline points, hit testing, and stored dots; `CanvasBlock.test.ts` draws an
   arrow with the tool and adds and removes a dot.

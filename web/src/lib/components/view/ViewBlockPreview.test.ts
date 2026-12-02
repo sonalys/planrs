@@ -180,8 +180,8 @@ describe('ViewBlockPreview', () => {
   // FR-SECTION-078
   it('draws a canvas’s objects small', async () => {
     const shape = {
-      fill: 'transparent',
-      stroke: '#1e1e1e',
+      fill: 'transparent' as const,
+      stroke: 'ink' as const,
       text: '',
       path: null,
     }
@@ -237,6 +237,13 @@ describe('ViewBlockPreview', () => {
         node.getAttribute('data-shape'),
       ),
     ).toEqual(['rectangle', 'ellipse', 'arrow'])
+    // FR-CANVAS-143: drawn in the variant of the ink for the scheme in use.
+    expect(
+      container.querySelector('[data-shape="rectangle"]')?.getAttribute('style'),
+    ).toContain('var(--ink-ink-stroke)')
+    expect(
+      container.querySelector('.view-canvas-mini-line')?.getAttribute('style'),
+    ).toContain('var(--ink-ink-stroke)')
     expect(container.querySelector('.view-block-caption')).toHaveTextContent(
       'Canvas 3 objects',
     )

@@ -7,6 +7,7 @@ import {
   planDemoWorkspace,
   withDemoFolders,
 } from './demoWorkspace'
+import { CANVAS_INKS } from './canvas'
 import { createDocumentAccessControl, documentMeta } from './documentAccess'
 import { userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
 import {
@@ -375,6 +376,7 @@ describe('planDemoWorkspace', () => {
     expect(canvas.canvas.objects).toHaveLength(7)
 
     const byId = new Map(documents.map((entry) => [entry.operation.id, entry]))
+    const inks: string[] = CANVAS_INKS.map((ink) => ink.name)
     const shapes = new Set<string>()
     const shapeIds = new Set<string>()
     const referencedTexts: unknown[] = []
@@ -388,8 +390,11 @@ describe('planDemoWorkspace', () => {
       expect(raw.title).toBe('')
       const properties = raw as StoredProperties
       expect(properties.stroke_width?.type).toBe('integer')
-      for (const key of ['fill', 'stroke']) {
-        if (properties[key]) expect(properties[key]?.type).toBe('color')
+      // FR-CANVAS-144: every stroke and background is an ink's name.
+      expect(properties.stroke).toEqual({ type: 'string', value: 'ink' })
+      if (properties.fill) {
+        expect(properties.fill.type).toBe('string')
+        expect([...inks, 'transparent']).toContain(properties.fill.value)
       }
       if (properties.shape?.value === 'arrow') {
         arrows.push(properties)
