@@ -4,6 +4,7 @@
  * The handle only serializes and deletes the part of a DOM range that falls
  * inside its own editor, which keeps references and mentions exact.
  */
+import type { ClipboardData } from '@/lib/editor/clipboardCommands'
 import type { PageRangeSection } from '@/lib/editor/virtualSections'
 
 export interface SelectionLineRect {
@@ -110,4 +111,16 @@ export interface RichTextSelectionHandle {
    * editor cannot take them.
    */
   dropFiles?: (files: File[], y: number) => boolean
+  /**
+   * Page editor only: a paste while the caret is not in the page text, added
+   * right after the block `after`, or after the page's last block when it
+   * is null. Blocks copied in planrs paste as those blocks (FR-IMAGE-026);
+   * otherwise `files`, images, are uploaded and added (FR-IMAGE-027). False
+   * when this editor cannot take the paste.
+   */
+  pasteAfter?: (
+    data: ClipboardData,
+    files: File[],
+    after: string | null,
+  ) => boolean
 }

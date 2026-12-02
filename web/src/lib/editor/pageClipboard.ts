@@ -254,6 +254,24 @@ export function pageClipboardText(
     .join('\n\n')
 }
 
+function escapeAttribute(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+}
+
+/**
+ * FR-IMAGE-025: the HTML of one copied image block for other applications,
+ * as a browser copies an image: the image at its address, with its text
+ * alternative.
+ */
+export function imageClipboardHtml(image: ImageBlockConfig, src: string): string {
+  const alt = image.alt?.trim() ? image.alt : 'Image'
+  return `<img src="${escapeAttribute(src)}" alt="${escapeAttribute(alt)}">`
+}
+
 /** How a pasted block becomes a block of the page it lands on. */
 export interface PageBlockPasteTools {
   newSectionId: () => SectionId

@@ -9,21 +9,27 @@ image files, and by dropping image files; uploading the image, also while
 offline; showing it; and how image blocks behave as blocks (removal, undo,
 copy and paste).
 
-Implemented by: `ImageBlock.svelte` (rendering), `imageUpload.svelte.ts`
+Implemented by: `ImageBlock.svelte` (rendering, the focus target, the
+selected state, and retries), `imageUpload.svelte.ts`
 (upload state, validation, and references), `imageFiles.ts` (picking and
 filtering image files), `models/image.ts` (the block value), `client.ts`
-(`uploadBlob`, `addBlobReference`, `blobUrl`), `sectionCommands.ts` and
+(`uploadBlob`, `addBlobReference`, `blobUrl`, `readBlob`), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
-(paste and drop of image files, and the place fixed when they arrive),
-`richTextSelection.ts` (`dropFiles`, a drop beside the text),
-`PageSections.svelte` (block rendering, insertion, the upload status, and the
-file-drop guard), `PageBody.svelte`,
+(paste and drop of image files, the place fixed when they arrive, and
+`pasteAfter` for a paste outside the page text),
+`richTextSelection.ts` (`dropFiles`, a drop beside the text; `pasteAfter`),
+`PageSections.svelte` (block rendering, insertion, the upload status, the
+file-drop guard, selecting and focusing an image block, its keys, and the
+page's paste outside its text), `PageBody.svelte`,
 `pageSections.svelte.ts` (references for pasted blocks), `duplicate.ts`
 (references for a duplicated page), `virtualSections.ts` (the `image` widget
-kind), `pageClipboard.ts` (image blocks on the clipboard),
+kind), `pageClipboard.ts` (image blocks on the clipboard,
+`imageClipboardHtml`), `clipboardCommands.ts` (`ClipboardContent.setImage`,
+`writeSystemClipboard`, `pngImage`: the `image/png` part),
 `viewSource.svelte.ts` and `viewPreviews.ts` (no image view sources, labels),
-`pageSectionFocus.ts` (arrow keys past an image), `types.ts` and
-`pageModel.ts` (the block type), and `.image-block` in `app.css`.
+`pageSectionFocus.ts` (arrow keys onto an image), `types.ts` and
+`pageModel.ts` (the block type), and `.image-section`, `.image-block`, and
+`.image-block-focus` in `app.css`.
 
 Related specs: [`session.spec.md`](../../app/session.spec.md) (`FR-SESSION`,
 unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
@@ -31,7 +37,7 @@ unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 [`PageSections.spec.md`](PageSections.spec.md) (`FR-SECTION`, block
 placement, removal, undo, clipboard),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`),
-DR-0042, and DR-0043.
+DR-0042, DR-0043, and DR-0044.
 
 ## Context
 
@@ -76,8 +82,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   focused), the page shall upload them and insert their image blocks right
   after that block, or at the end of the page when no block is selected or
   focused, so an image can be pasted without first placing a caret or
-  choosing a command. A paste into a text field, such as the title, a
-  property value, or a table cell being edited, shall be left to that field.
+  choosing a command. Copied planrs blocks (`FR-IMAGE-026`) pasted while a
+  block has focus shall likewise go right after that block. A paste into a
+  text field, such as the title, a property value, or a table cell being
+  edited, shall be left to that field.
 - **FR-IMAGE-003** When image files are dropped onto the body of a page the
   member can write, the page shall upload each image and insert one image
   block per image, in drop order: at the drop point when they are dropped on
@@ -197,8 +205,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   `FR-SECTION-050`), ArrowDown to the start of the next block, or to the
   position after the block when it is the page's last block
   (`FR-SECTION-029`), and ArrowLeft and ArrowUp to the end of the block
-  above, keeping focus on the image when there is none. Backspace and Delete
-  shall remove the block (`FR-SECTION-010`). From the position after the
+  above, keeping focus on the image when there is none. Enter shall add an
+  empty text block below it, as at the position after a block
+  (`FR-SECTION-029`). Backspace and Delete shall remove the block
+  (`FR-SECTION-010`). From the position after the
   block, ArrowLeft and ArrowUp shall give the image focus again
   (`FR-SECTION-028`). No arrow key shall add a block.
 - **FR-IMAGE-025** When a copy or cut selects exactly one image block and

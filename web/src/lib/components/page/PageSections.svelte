@@ -10,17 +10,21 @@
     PAGE_CUT_EVENT,
     type PageCoversDetail,
   } from '@/lib/editor/checklistClipboard'
+  import { blobUrl, readBlob } from '@/lib/api/client'
   import {
+    imageClipboardHtml,
     PAGE_CLIPBOARD_MIME,
     PAGE_COPY_EVENT,
     pageClipboardHasStructure,
     pageClipboardText,
+    parsePageClipboard,
     serializePageClipboard,
     type PageClipboardBlock,
     type PageCopyDetail,
   } from '@/lib/editor/pageClipboard'
   import {
     type CopyRequest,
+    type PasteRequest,
     registerClipboardOwner,
   } from '@/lib/editor/clipboardCommands'
   import {
@@ -1367,12 +1371,19 @@
       // FR-SECTION-057: keep the block boundaries of the selection, so a
       // paste rebuilds the same blocks. Read them before a cut removes them.
       const copied = pageSelectionBlocks(selection.getRangeAt(0))
+      const [first] = copied.blocks
+      const image =
+        copied.blocks.length === 1 && first?.type === 'image' ? first.image : null
       const plain = selection.toString()
       data.setData(
         'text/plain',
-        plain.trim() === ''
-          ? pageClipboardText(copied.blocks, copied.rendered)
-          : plain,
+        // FR-IMAGE-025: text next to an image makes other applications paste
+        // the text instead of the image.
+        image
+          ? ''
+          : plain.trim() === ''
+            ? pageClipboardText(copied.blocks, copied.rendered)
+            : plain,
       )
       if (pageClipboardHasStructure(copied.blocks)) {
         data.setData(
@@ -1380,7 +1391,16 @@
           serializePageClipboard(copied.blocks),
         )
       }
-      if (!cut) {
+      if (image) {
+        // FR-IMAGE-025: one image block goes as the image too, for other
+        // applications, as a browser copies an image.
+        const blob = image.blob
+        data.setData(
+          'text/html',
+          imageClipboardHtml(image, new URL(blobUrl(blob), location.href).href),
+        )
+        data.setImage(() => readBlob(blob))
+      } else if (!cut) {
         // The page document can't serialize the contents of its widget atoms.
         // Use the rendered selection, leaving out editor controls and node IDs.
         const contents = document.createElement('div')
@@ -1423,13 +1443,167 @@
     return taken
   }
 
-  // The page is asked first about any copy or cut on it.
+  /** Whether a focused element takes a paste of text itself. */
+  function takesTextPaste(element: Element): boolean {
+    if (element instanceof HTMLElement && element.isContentEditable) return true
+    if (element instanceof HTMLTextAreaElement) return true
+    return (
+      element instanceof HTMLInputElement &&
+      !['button', 'checkbox', 'color', 'file', 'hidden', 'image', 'radio', 'range', 'reset', 'submit'].includes(element.type)
+    )
+  }
+
+  /**
+   * A paste while the caret is not in the page text: nothing has focus, or
+   * a block of the page such as an image or a table does. Image files are
+   * added right after that block, or at the end of the page (FR-IMAGE-027);
+   * blocks copied in planrs pasted while a block has focus go there too
+   * (FR-IMAGE-026). The page text and text fields take their own pastes.
+   */
+  function pasteOutsidePageText({ data, event }: PasteRequest): boolean {
+    const bridge = selectionBridgeElement
+    const handle = pageEditorHandle()
+    if (!pageCanWrite || !bridge || !handle?.pasteAfter) return false
+    const active = document.activeElement
+    const at = active && active !== document.body ? active : document.body
+    if (takesTextPaste(at)) return false
+    // A paste elsewhere in the app, such as the sidebar, is not the page's.
+    const inPage = bridge.contains(at)
+    if (!inPage && !at.contains(bridge)) return false
+    const blocks = inPage
+      ? parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
+      : null
+    const files = blocks ? [] : transferImageFiles(event?.clipboardData ?? null)
+    const text =
+      event?.clipboardData?.getData('text/plain') ?? data.getData('text/plain')
+    if (!blocks && (files.length === 0 || text.trim() !== '')) return false
+    const block = inPage
+      ? (at.closest<HTMLElement>('[data-page-section]')?.dataset.pageSection ??
+        null)
+      : null
+    return handle.pasteAfter(data, files, block)
+  }
+
+  // The page is asked first about any copy, cut, or paste on it.
   $effect(() =>
     registerClipboardOwner(document.documentElement, {
       order: 'outer',
       copy: copyPageSelection,
+      paste: pasteOutsidePageText,
     }),
   )
+
+  /**
+   * FR-IMAGE-024: select the whole opaque block `sectionId`, as a selection
+   * from just before it to just after it, which copy and cut take as a
+   * block the selection wholly covers.
+   */
+  function selectWholeBlock(sectionId: string, focus: HTMLElement): void {
+    const frame = widgetFrame(sectionId)
+    const selection = window.getSelection()
+    const parent = frame?.parentNode
+    if (!frame || !parent || !selection) return
+    const index = Array.prototype.indexOf.call(parent.childNodes, frame)
+    const current = selection.rangeCount === 1 ? selection.getRangeAt(0) : null
+    if (
+      current?.startContainer !== parent ||
+      current.startOffset !== index ||
+      current.endContainer !== parent ||
+      current.endOffset !== index + 1
+    ) {
+      const range = document.createRange()
+      range.setStart(parent, index)
+      range.setEnd(parent, index + 1)
+      selection.removeAllRanges()
+      selection.addRange(range)
+    }
+    // A selection placed in the page text takes focus there; the block keeps
+    // it (FR-IMAGE-028).
+    if (document.activeElement !== focus) focus.focus({ preventScroll: true })
+  }
+
+  /**
+   * FR-IMAGE-024: Backspace or Delete on a selected block removes it as a
+   * cut does, so the undo shortcut brings it back (FR-SECTION-058).
+   */
+  function removeWholeBlock(sectionId: string): void {
+    const frame = widgetFrame(sectionId)
+    const handle = frame
+      ? [...flowSelectionHandles.values()].find((entry) =>
+          entry.dom.contains(frame),
+        )
+      : undefined
+    if (!frame || !handle?.cutPageRange) return
+    const range = document.createRange()
+    range.setStartBefore(frame)
+    range.setEndAfter(frame)
+    // Land in a neighboring block first: this one is about to disappear.
+    if (!focusAdjacentPageSection(sectionId, 1)) {
+      focusAdjacentPageSection(sectionId, -1)
+    }
+    const undo = handle.cutPageRange(range)
+    if (undo) registerPageCutUndo(undo)
+  }
+
+  /**
+   * FR-IMAGE-024, FR-IMAGE-028: a press on an image focuses and selects its
+   * block. The browser would start a selection of its own instead.
+   */
+  function pressImageBlock(event: MouseEvent, sectionId: string): void {
+    if (event.button !== 0) return
+    if (event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return
+    const image =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>('.image-block-focus')
+        : null
+    if (!image) return
+    event.preventDefault()
+    selectWholeBlock(sectionId, image)
+  }
+
+  /** The keys of a focused image block, as after a block (FR-SECTION-026). */
+  function imageBlockKeydown(event: KeyboardEvent, sectionId: string): void {
+    if (
+      !(event.target instanceof Element) ||
+      !event.target.matches('.image-block-focus') ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return
+    }
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      event.preventDefault()
+      event.stopPropagation()
+      // Right is the caret position after the block; down is the next
+      // block, or that position after the page's last block.
+      if (event.key === 'ArrowRight' || !focusAdjacentPageSection(sectionId, 1)) {
+        document
+          .querySelector<HTMLElement>(`[data-block-end="${CSS.escape(sectionId)}"]`)
+          ?.focus()
+      }
+      return
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      event.stopPropagation()
+      focusAdjacentPageSection(sectionId, -1)
+      return
+    }
+    if (!pageCanWrite) return
+    if (event.key === 'Enter' && !event.shiftKey) {
+      // FR-SECTION-029: Enter on a block starts a new line below it.
+      event.preventDefault()
+      event.stopPropagation()
+      void addSectionAfter(sectionId)
+      return
+    }
+    if (event.key === 'Backspace' || event.key === 'Delete') {
+      event.preventDefault()
+      event.stopPropagation()
+      removeWholeBlock(sectionId)
+    }
+  }
 
   function widgetFrame(id: string): HTMLElement | null {
     return (
@@ -1925,10 +2099,11 @@
   /** Step from the caret target after a block into the block's last field. */
   function focusBlockLastControl(sectionId: string): void {
     const fields = document.querySelectorAll<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface)`,
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus)`,
     )
     const last = fields[fields.length - 1]
-    // A block with no field of its own (an image) is stepped over.
+    // A block with no field of its own is stepped over; an image block
+    // takes focus itself (FR-IMAGE-028).
     if (last) last.focus()
     else focusAdjacentPageSection(sectionId, -1)
   }
@@ -2346,10 +2521,23 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
+      <!-- svelte-ignore a11y_no_static_element_interactions -->
+      <!-- The press and the keys belong to the image inside, which takes
+           focus (FR-IMAGE-024, FR-IMAGE-028); this only passes them on. -->
       <div
         class="page-block-content"
         data-focus-key={section.id}
         inert={pageReorderMode}
+        onmousedown={(event) => pressImageBlock(event, section.id)}
+        onfocusin={(event) => {
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.matches('.image-block-focus')
+          ) {
+            selectWholeBlock(section.id, event.target)
+          }
+        }}
+        onkeydown={(event) => imageBlockKeydown(event, section.id)}
       >
         <!-- Never lazy-load what may be the largest image shown first. -->
         <ImageBlock image={section.image} eager={index < 3} />

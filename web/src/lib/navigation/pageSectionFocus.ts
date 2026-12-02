@@ -30,6 +30,7 @@ export function focusAdjacentPageSection(
   // Only an inline text/heading section is a ProseMirror section node. An
   // opaque section (checklist, table, view) lives inside the same root but
   // owns its own editable widgets, so focus goes to its first or last control.
+  // An image block takes focus itself (FR-IMAGE-028).
   const flowEditor = wrapper.classList.contains('flow-section')
     ? wrapper.closest<HTMLElement>('[data-flow-editor]')
     : null
@@ -47,14 +48,14 @@ export function focusAdjacentPageSection(
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
   const candidates = [
     ...content.querySelectorAll<HTMLElement>(
-      '.rich-text-content, .heading-input, .table-cell, .canvas-surface',
+      '.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus',
     ),
   ]
   const target =
     direction < 0 ? candidates[candidates.length - 1] : candidates[0]
   if (!target) {
-    // A block with no field of its own (an image): the caret stops after it,
-    // where Backspace removes it and the next arrow key moves on.
+    // A block with no field of its own: the caret stops after it, where
+    // Backspace removes it and the next arrow key moves on.
     const end = wrapper.querySelector<HTMLElement>(
       `[data-block-end="${CSS.escape(next.id)}"]`,
     )

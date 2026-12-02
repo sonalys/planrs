@@ -15,20 +15,25 @@ export function copiedContent(data: DataTransfer): ClipboardContent {
  */
 export function useTestClipboard(): {
   written: () => ClipboardContent | null
+  /** How the image that went with the last write is read (FR-IMAGE-025). */
+  writtenImage: () => (() => Promise<Blob>) | null
   restore: () => void
 } {
   let content: ClipboardContent | null = null
+  let image: (() => Promise<Blob>) | null = null
   setClipboardAccess({
     canWrite: () => true,
     write: (next) => {
       // Through the two formats that reach a real clipboard.
       const { plain, html } = next.wire()
       content = ClipboardContent.fromWire(plain, html)
+      image = next.image
       return Promise.resolve()
     },
   })
   return {
     written: () => content,
+    writtenImage: () => image,
     restore: () => setClipboardAccess(null),
   }
 }

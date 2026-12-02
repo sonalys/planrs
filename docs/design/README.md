@@ -61,6 +61,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0043](0043-column-type-change.md) | A column type change converts, empties, or unlinks the column's values; only row documents made for the table are rewritten, by the client, one document at a time; an unlinked column carries `unlinked: true` and its cells are linked by hand | `FR-TABLE` |
 | [DR-0044](0044-canvas-named-inks.md) | Canvas colours are fourteen named inks, each with a stroke and a background colour for the light and the dark scheme, defined as CSS variables; objects store the ink's name; no filter and no colour picker (supersedes DR-0030's dark-sheet filter and colour-typed `fill` and `stroke`) | `FR-CANVAS`, `FR-SEED` |
 | [DR-0043](0043-offline-image-uploads.md) | Images inserted offline get a blob document id chosen on the device; their bytes and metadata wait in an IndexedDB `blobs` store (database version 4) with queued references, show from the device, drain after the document outbox, count as unsent changes, and replay idempotently on the server | `FR-IMAGE`, `FR-BLOB`, `FR-SESSION`, `FR-SYNC` |
+| [DR-0044](0044-image-copies-carry-png.md) | A copy of exactly one image block also writes `image/png` (converted when needed) next to the planrs HTML, with no plain text; paste prefers the planrs blocks over image files | `FR-IMAGE` |
 
 ## Conventions
 

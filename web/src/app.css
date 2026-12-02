@@ -2800,10 +2800,23 @@ tr.property-editing td {
   color: var(--muted);
 }
 
-/* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept. */
+/* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept.
+   The block is only as wide as the image is shown, so its highlight, focus
+   border, and the caret after it follow the image's box. */
+.image-section.page-block {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
 .image-block {
   margin: 0;
   padding: 4px 0;
+}
+
+/* FR-SECTION-050: the caret after an image is as tall as the image. */
+.image-section > .block-end-caret {
+  top: 4px;
+  bottom: 4px;
 }
 
 .image-block img {
@@ -2813,13 +2826,37 @@ tr.property-editing td {
   border-radius: 4px;
 }
 
-/* FR-IMAGE-012 */
+/* FR-IMAGE-012: with a known size, the message takes the image's box. */
 .image-block-unavailable {
+  box-sizing: border-box;
+  max-inline-size: 100%;
   margin: 0;
   padding: 12px;
   border: 1px dashed var(--border-strong);
   border-radius: 4px;
   color: var(--muted);
+}
+
+.image-block-unavailable.sized {
+  display: grid;
+  place-items: center;
+  text-align: center;
+}
+
+/* FR-IMAGE-024, FR-IMAGE-028: a focused or selected image block shows a
+   border around the image. It shows on a click too, so it is not limited to
+   :focus-visible; it doubles as the selected state. */
+.image-block-focus:focus,
+.image-block[data-selected] .image-block-focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+@media (forced-colors: active) {
+  .image-block-focus:focus,
+  .image-block[data-selected] .image-block-focus {
+    outline-color: Highlight;
+  }
 }
 
 /* FR-IMAGE-008: images are uploading. */

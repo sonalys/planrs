@@ -151,6 +151,13 @@ export function blobUrl(id: string): string {
   return `/api/blobs/${encodeURIComponent(id)}`
 }
 
+/** A blob's bytes, as the member may read them (FR-BLOB-010, FR-IMAGE-025). */
+export async function readBlob(id: string): Promise<Blob> {
+  const response = await send(blobUrl(id), { credentials: 'include' })
+  if (!response.ok) throw await failure(response)
+  return response.blob()
+}
+
 /**
  * Upload a file as a blob for the document `document`, which the member must
  * be able to write; the document's readers can then read it (FR-BLOB). The

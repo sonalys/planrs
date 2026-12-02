@@ -2029,6 +2029,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       dropFiles(files, y) {
         return dropFilesBeside(view, files, y)
       },
+      pasteAfter(data, files, after) {
+        if (!flowMode || !view.editable) return false
+        let section = after
+        if (section === null) {
+          view.state.doc.forEach((node) => {
+            const id = String(node.attrs.id ?? '')
+            if (id) section = id
+          })
+        }
+        if (!section) return false
+        // FR-IMAGE-026: blocks copied in planrs paste as those blocks.
+        const blocks = parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
+        if (blocks) return pasteBlocksAt(blocks, section, null)
+        return files.length > 0 && pasteFilesAt(files, { section, at: null })
+      },
     }
   }
 
@@ -2850,6 +2865,36 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           where.at,
         )
       },
+    )
+    return true
+  }
+
+  /**
+   * FR-SECTION-059: hand copied blocks to the page, to add at the block
+   * `sectionId` (FR-SECTION-075). `fixedCaret` is as for
+   * `insertPageSections`; null adds them right after that block. False when
+   * this editor cannot add them there.
+   */
+  function pasteBlocksAt(
+    pageBlocks: PageClipboardBlock[],
+    sectionId: string | null,
+    fixedCaret?: number | null,
+  ): boolean {
+    if (!onpastepage || !sectionId) return false
+    const section = currentFlowSections().find(
+      (entry) => entry.id === sectionId,
+    )
+    if (!section) return false
+    commandUndo = null
+    // FR-SECTION-063: the clipboard is not trusted.
+    onpastepage(
+      sanitizePageBlocks(pageBlocks, flowContentExtensions()),
+      {
+        sectionId,
+        empty: section.type !== 'widget' && flowSectionValueEmpty(section),
+      },
+      (sections, blocks, replaceEmpty) =>
+        insertPageSections(sectionId, sections, blocks, replaceEmpty, fixedCaret),
     )
     return true
   }
@@ -4417,9 +4462,35 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               ? ClipboardContent.fromDataTransfer(event.clipboardData)
               : null)
           if (!data) return false
+          const checklistEntries = parseChecklistClipboard(
+            data.getData(CHECKLIST_CLIPBOARD_MIME),
+          )
+          // FR-SECTION-059: a copied run of blocks is rebuilt as blocks.
+          // Entries copied inside a checklist are one such block: pasted
+          // into the text of a page document they make a checklist, placed
+          // and recorded like any other pasted block (FR-SECTION-075).
+          const pageBlocks: PageClipboardBlock[] | null =
+            flowMode && onpastepage && view.editable
+              ? (parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME)) ??
+                (checklistEntries && recordsPageStructure()
+                  ? [{ type: 'checklist', entries: checklistEntries }]
+                  : null))
+              : null
+          if (
+            pageBlocks &&
+            pasteBlocksAt(
+              pageBlocks,
+              sectionIdAt(view.state.doc, view.state.selection.to),
+            )
+          ) {
+            event.preventDefault()
+            return true
+          }
           // FR-IMAGE-002: image files without plain text are images to add.
           // A copy that also has text (spreadsheet cells come with a picture
-          // of themselves) pastes its text.
+          // of themselves) pastes its text. Blocks copied in planrs come with
+          // a picture of an image block, and are pasted above as the blocks
+          // they are, naming the same images (FR-IMAGE-026).
           // Only an editor that adds blocks to the page's history takes them;
           // otherwise the paste goes on as any other.
           const pastedFiles =
@@ -4437,46 +4508,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           ) {
             event.preventDefault()
             return true
-          }
-          const checklistEntries = parseChecklistClipboard(
-            data.getData(CHECKLIST_CLIPBOARD_MIME),
-          )
-          // FR-SECTION-059: a copied run of blocks is rebuilt as blocks.
-          // Entries copied inside a checklist are one such block: pasted
-          // into the text of a page document they make a checklist, placed
-          // and recorded like any other pasted block (FR-SECTION-075).
-          const pageBlocks: PageClipboardBlock[] | null =
-            flowMode && onpastepage && view.editable
-              ? (parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME)) ??
-                (checklistEntries && recordsPageStructure()
-                  ? [{ type: 'checklist', entries: checklistEntries }]
-                  : null))
-              : null
-          if (pageBlocks && onpastepage) {
-            const sectionId = sectionIdAt(
-              view.state.doc,
-              view.state.selection.to,
-            )
-            const section = currentFlowSections().find(
-              (entry) => entry.id === sectionId,
-            )
-            if (sectionId && section) {
-              event.preventDefault()
-              commandUndo = null
-              // FR-SECTION-063: the clipboard is not trusted.
-              onpastepage(
-                sanitizePageBlocks(pageBlocks, flowContentExtensions()),
-                {
-                  sectionId,
-                  empty:
-                    section.type !== 'widget' &&
-                    flowSectionValueEmpty(section),
-                },
-                (sections, blocks, replaceEmpty) =>
-                  insertPageSections(sectionId, sections, blocks, replaceEmpty),
-              )
-              return true
-            }
           }
           if (checklistEntries && onpastechecklist) {
             event.preventDefault()
