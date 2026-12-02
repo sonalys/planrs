@@ -21,10 +21,13 @@ import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHo
 type FlowSectionKind = 'text' | 'heading' | 'widget'
 
 /** Opaque page section kinds rendered as atom nodes in the page document. */
-type WidgetSectionKind = 'checklist' | 'table' | 'view' | 'canvas'
+type WidgetSectionKind = 'checklist' | 'table' | 'view' | 'canvas' | 'image'
 
 function widgetKind(kind: unknown): WidgetSectionKind {
-  return kind === 'table' || kind === 'view' || kind === 'canvas'
+  return kind === 'table' ||
+    kind === 'view' ||
+    kind === 'canvas' ||
+    kind === 'image'
     ? kind
     : 'checklist'
 }

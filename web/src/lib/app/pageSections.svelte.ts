@@ -45,6 +45,7 @@ import { forgetCanvasState } from './canvas.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
 import { cellSetupState } from './cellSetup.svelte'
 import { createChecklistSourceDocument } from './checklistPaste'
+import { shareImagesWith } from './imageUpload.svelte'
 import { checklistReorderState } from './checklistReorder.svelte'
 import { workspace } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
@@ -555,6 +556,8 @@ export function pastePageBlocks(
     }
     if (pasted.replaced && anchor) forgetSectionState(anchor)
     touchSelectedDocument()
+    // FR-IMAGE-022: the page's readers may read the pasted images too.
+    if (pageId) void shareImagesWith(sections, pageId)
   })().catch((error) => {
     noticesState.editorError = errorText(error)
   })

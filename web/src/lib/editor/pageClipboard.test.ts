@@ -271,3 +271,83 @@ describe('pasting page blocks', () => {
     ])
   })
 })
+
+describe('copied image blocks', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000b1')
+
+  // FR-IMAGE-021
+  it('keeps an image block that names its blob, with a sane size and text', () => {
+    const pasted = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          { type: 'text', html: '<p>Before</p>' },
+          {
+            type: 'image',
+            image: { blob, width: 640.4, height: 480, alt: `Plan\u0007 ${'x'.repeat(600)}` },
+          },
+          { type: 'image', image: { blob, width: -3, height: 'tall' } },
+        ],
+      }),
+    )
+    expect(pasted?.[0]).toEqual({ type: 'text', html: '<p>Before</p>' })
+    const image = pasted?.[1]
+    expect(image?.type === 'image' && image.image.blob).toBe(blob)
+    expect(image?.type === 'image' && image.image.width).toBe(640)
+    expect(image?.type === 'image' && image.image.height).toBe(480)
+    const alt = image?.type === 'image' ? (image.image.alt ?? '') : ''
+    expect(alt.startsWith('Plan')).toBe(true)
+    expect(alt).not.toContain('\u0007')
+    expect(Array.from(alt).length).toBeLessThanOrEqual(500)
+    // A size that is not a pair of pixel counts is left out.
+    expect(pasted?.[2]).toEqual({ type: 'image', image: { blob } })
+  })
+
+  // FR-IMAGE-021, FR-SECTION-063
+  it('drops an image block whose blob id is not a UUID, and only that block', () => {
+    const pasted = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          { type: 'image', image: { blob: '../../etc/passwd' } },
+          { type: 'image', image: { blob } },
+          { type: 'image', image: null },
+          { type: 'text', html: '<p>After</p>' },
+        ],
+      }),
+    )
+    expect(pasted).toEqual([
+      { type: 'image', image: { blob } },
+      { type: 'text', html: '<p>After</p>' },
+    ])
+    expect(
+      parsePageClipboard(
+        JSON.stringify({
+          version: 1,
+          blocks: [{ type: 'image', image: { blob: 'nope' } }],
+        }),
+      ),
+    ).toBeNull()
+  })
+
+  // FR-IMAGE-021: a pasted image shows the same blob, uploaded once.
+  it('pastes an image as a new block naming the same blob', async () => {
+    const blocks = parsePageClipboard(
+      serializePageClipboard([
+        { type: 'image', image: { blob, width: 10, height: 20, alt: 'Plan' } },
+      ]),
+    )
+    const sections = await pageSectionsFromClipboard(blocks ?? [], {
+      newSectionId,
+      createChecklist: async () => null,
+      cloneTable: async (table) => table,
+    })
+    expect(sections).toEqual([
+      {
+        id: expect.any(String),
+        type: 'image',
+        image: { blob, width: 10, height: 20, alt: 'Plan' },
+      },
+    ])
+  })
+})

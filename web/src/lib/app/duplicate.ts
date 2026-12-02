@@ -18,6 +18,7 @@ import { canCreateFolderKey } from './access.svelte'
 import { authState } from './auth.svelte'
 import { workspace } from './connection.svelte'
 import { documentsState } from './documents.svelte'
+import { shareImagesWith } from './imageUpload.svelte'
 import { noticesState, showNotice } from './notices.svelte'
 import { sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
@@ -91,6 +92,8 @@ async function duplicatePage(
     ...documentsState.pageTitles,
     [plan.rootId]: copyTitle || '📄 Untitled',
   }
+  // FR-IMAGE-023: the copy's readers may read the images its blocks show.
+  void shareImagesWith(sourceSnapshot.blocks ?? [], plan.rootId)
 }
 
 export async function duplicatePages(ids: DocumentId[]): Promise<void> {

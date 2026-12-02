@@ -82,6 +82,7 @@
     sanitizeChecklistEntries,
     sanitizePageBlocks,
   } from '@/lib/editor/clipboardHtml'
+  import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
   import {
     PAGE_CLIPBOARD_MIME,
     pageClipboardHasStructure,
@@ -1490,6 +1491,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       entries: ChecklistClipboardEntry[],
       sectionId?: string,
     ) => void
+    /**
+     * Page editor only (FR-IMAGE-002, FR-IMAGE-003): a paste without plain
+     * text, or a drop onto the text, carried image files. `target` and
+     * `insert` are as for `onpastepage`; a drop first puts the caret at the
+     * drop point.
+     */
+    onpastefiles?: (
+      files: File[],
+      target: { sectionId: string; empty: boolean },
+      insert: (
+        sections: FlowSectionInput[],
+        blocks: readonly object[],
+        replaceEmpty: boolean,
+      ) => { replaced: boolean } | null,
+    ) => void
     /** Exposes range serialization for a parent that owns several editors. */
     onselectionhandle?: (handle: RichTextSelectionHandle | null) => void
   }
@@ -1535,6 +1551,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onblur,
     onpastepage,
     onpastechecklist,
+    onpastefiles,
     onselectionhandle,
   }: Props = $props()
 
@@ -2730,6 +2747,30 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }, ySyncPluginKey)
     page.manager.stopCapturing()
     return { replaced }
+  }
+
+  /**
+   * Hand image files to the page, to add as blocks at the caret's section
+   * once they uploaded. False when there is no section to place them at.
+   */
+  function pasteFilesAtCaret(view: EditorView, files: File[]): boolean {
+    if (!onpastefiles) return false
+    const sectionId = sectionIdAt(view.state.doc, view.state.selection.to)
+    const section = currentFlowSections().find(
+      (entry) => entry.id === sectionId,
+    )
+    if (!sectionId || !section) return false
+    commandUndo = null
+    onpastefiles(
+      files,
+      {
+        sectionId,
+        empty: section.type !== 'widget' && flowSectionValueEmpty(section),
+      },
+      (sections, blocks, replaceEmpty) =>
+        insertPageSections(sectionId, sections, blocks, replaceEmpty),
+    )
+    return true
   }
 
   /** The id of a block as the page's block list stores it. */
@@ -4232,6 +4273,25 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             return true
           },
         },
+        handleDrop: (view, event, _slice, moved) => {
+          if (moved || !carriesFiles(event.dataTransfer)) return false
+          // FR-IMAGE-004: files never land as text, and the browser never
+          // opens them; only image files dropped on the page text are kept.
+          const files = transferImageFiles(event.dataTransfer)
+          if (files.length === 0 || !flowMode || !view.editable) return true
+          const point = view.posAtCoords({
+            left: event.clientX,
+            top: event.clientY,
+          })
+          if (!point) return true
+          // FR-IMAGE-003: the images go where they were dropped.
+          const selection = TextSelection.near(
+            view.state.doc.resolve(point.pos),
+          )
+          view.dispatch(view.state.tr.setSelection(selection))
+          pasteFilesAtCaret(view, files)
+          return true
+        },
         handlePaste: (view, event, slice) => {
           // A paste command hands over what it read; a paste the editor took
           // from the browser itself has it on the event.
@@ -4241,6 +4301,25 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               ? ClipboardContent.fromDataTransfer(event.clipboardData)
               : null)
           if (!data) return false
+          // FR-IMAGE-002: image files without plain text are images to add.
+          // A copy that also has text (spreadsheet cells come with a picture
+          // of themselves) pastes its text.
+          const pastedFiles =
+            flowMode && onpastefiles && view.editable
+              ? transferImageFiles(event.clipboardData)
+              : []
+          const pastedText =
+            event.clipboardData?.getData('text/plain') ??
+            data.getData('text/plain') ??
+            ''
+          if (
+            pastedFiles.length > 0 &&
+            pastedText.trim() === '' &&
+            pasteFilesAtCaret(view, pastedFiles)
+          ) {
+            event.preventDefault()
+            return true
+          }
           const checklistEntries = parseChecklistClipboard(
             data.getData(CHECKLIST_CLIPBOARD_MIME),
           )

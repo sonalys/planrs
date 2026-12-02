@@ -338,6 +338,8 @@ export function blockKindLabel(block: PageSectionEntry): string {
       return 'Canvas'
     case 'view':
       return 'View'
+    case 'image':
+      return 'Image'
     default:
       return 'Text'
   }

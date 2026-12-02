@@ -2800,6 +2800,99 @@ tr.property-editing td {
   color: var(--muted);
 }
 
+/* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept. */
+.image-block {
+  margin: 0;
+  padding: 4px 0;
+}
+
+.image-block img {
+  display: block;
+  max-inline-size: 100%;
+  block-size: auto;
+  border-radius: 4px;
+}
+
+/* FR-IMAGE-012 */
+.image-block-unavailable {
+  margin: 0;
+  padding: 12px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  color: var(--muted);
+}
+
+/* FR-IMAGE-008: images are uploading. */
+.image-upload-status {
+  position: fixed;
+  inset-block-end: 16px;
+  inset-inline-end: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* An indeterminate <progress> drawn as a small spinner. */
+progress.image-upload-spinner:indeterminate {
+  --spinner-color: var(--accent);
+  --track-color: var(--border);
+  --thickness: 2px;
+  --spinner-duration: 1s;
+  inline-size: 14px;
+  block-size: 14px;
+  border: 0;
+  border-radius: 50%;
+  appearance: none;
+  background: conic-gradient(var(--spinner-color) 0 120deg, transparent 0)
+    var(--track-color);
+  mask-image: radial-gradient(
+    farthest-side,
+    transparent calc(100% - var(--thickness)),
+    black calc(100% - var(--thickness))
+  );
+  animation: image-upload-spin var(--spinner-duration) linear infinite;
+}
+
+progress.image-upload-spinner:indeterminate::-webkit-progress-bar,
+progress.image-upload-spinner:indeterminate::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.image-upload-spinner:indeterminate::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+@media (forced-colors: active) {
+  progress.image-upload-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* Slower, not stopped: the upload is still running. */
+  progress.image-upload-spinner:indeterminate {
+    --spinner-duration: 6s;
+  }
+}
+
+@keyframes image-upload-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
 .view-source-draft:hover,
 .view-source-draft:focus-visible {
   background: var(--hover);

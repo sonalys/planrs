@@ -61,6 +61,10 @@
     handleChecklistReorderKeydown,
     indentChecklistItem,
   } from '@/lib/app/checklistReorder.svelte'
+  import {
+    imageUploadState,
+    pasteImageFiles,
+  } from '@/lib/app/imageUpload.svelte'
   import { membersState } from '@/lib/app/members.svelte'
   import {
     collaborationFor,
@@ -232,6 +236,8 @@
   {checklistItemCanWrite}
   checklistPasteEntries={pasteChecklistEntries}
   {pastePageBlocks}
+  {pasteImageFiles}
+  imageUploads={imageUploadState.uploading}
   checklistIndent={(item, direction, sectionId) =>
     void indentChecklistItem(item, direction, sectionId)}
   checklistPasteSection={pasteChecklistSection}

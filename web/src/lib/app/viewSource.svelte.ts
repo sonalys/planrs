@@ -88,6 +88,9 @@ export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
   if (block.type === 'view') {
     return { status: 'error', message: 'A view cannot show another view.' }
   }
+  if (block.type === 'image') {
+    return { status: 'error', message: 'A view cannot show an image.' }
+  }
   return {
     status: 'ready',
     block,
@@ -164,13 +167,16 @@ export function chooseViewSourceBlock(blockId: string): void {
   editor.error = ''
 }
 
-/** FR-SECTION-078: the blocks of the chosen page a view can show, in order. */
+/**
+ * FR-SECTION-078: the blocks of the chosen page a view can show, in order.
+ * Never a view, nor an image (FR-IMAGE-014).
+ */
 export function viewSourceCandidates(
   editor: ViewSourceEditorState,
 ): PageSectionEntry[] {
   if (!editor.docId) return []
   return (sourceOf(editor.docId)?.blocks ?? []).filter(
-    (block) => block.type !== 'view',
+    (block) => block.type !== 'view' && block.type !== 'image',
   )
 }
 
@@ -233,6 +239,10 @@ export async function saveViewSource(): Promise<void> {
   }
   if (target.type === 'view') {
     editor.error = 'A view cannot show another view.'
+    return
+  }
+  if (target.type === 'image') {
+    editor.error = 'A view cannot show an image.'
     return
   }
   editor.loading = true

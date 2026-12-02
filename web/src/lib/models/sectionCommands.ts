@@ -34,6 +34,13 @@ export const SECTION_COMMANDS = [
     icon: '◇',
     aliases: 'canvas whiteboard board draw diagram shapes',
   },
+  {
+    command: 'image',
+    type: 'image',
+    label: 'Image',
+    icon: '▣',
+    aliases: 'image picture photo img upload',
+  },
 ] as const
 
 export type SectionCommand = (typeof SECTION_COMMANDS)[number]

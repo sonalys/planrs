@@ -9,13 +9,18 @@ image files, and by dropping image files; uploading the image; showing it;
 and how image blocks behave as blocks (removal, undo, copy and paste).
 
 Implemented by: `ImageBlock.svelte` (rendering), `imageUpload.svelte.ts`
-(upload state and validation), `client.ts` (`uploadBlob`, `blobUrl`),
-`sectionCommands.ts` and `sectionCommands.svelte.ts` (the **Image** command),
-`RichTextEditor.svelte` (paste and drop of image files),
-`PageSections.svelte` (block rendering and insertion), `virtualSections.ts`
-(the `image` widget kind), `pageClipboard.ts` (image blocks on the
-clipboard), `types.ts` and `pageModel.ts` (the block type), and `.image-block`
-in `app.css`.
+(upload state, validation, and references), `imageFiles.ts` (picking and
+filtering image files), `models/image.ts` (the block value), `client.ts`
+(`uploadBlob`, `addBlobReference`, `blobUrl`), `sectionCommands.ts` and
+`sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
+(paste and drop of image files), `PageSections.svelte` (block rendering,
+insertion, the upload status, and the file-drop guard), `PageBody.svelte`,
+`pageSections.svelte.ts` (references for pasted blocks), `duplicate.ts`
+(references for a duplicated page), `virtualSections.ts` (the `image` widget
+kind), `pageClipboard.ts` (image blocks on the clipboard),
+`viewSource.svelte.ts` and `viewPreviews.ts` (no image view sources, labels),
+`pageSectionFocus.ts` (arrow keys past an image), `types.ts` and
+`pageModel.ts` (the block type), and `.image-block` in `app.css`.
 
 Related specs: [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 (`FR-BLOB`, the upload and download endpoints),
@@ -141,8 +146,9 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - `FR-IMAGE-022`, `FR-IMAGE-023` — `web/src/lib/app/imageUpload.test.ts`
   (or the paste and duplication tests) add references for pasted and
   duplicated image blocks and warn once on failure.
-- `FR-IMAGE-001`–`FR-IMAGE-004`, `FR-IMAGE-009`, `FR-IMAGE-014`,
-  `FR-IMAGE-020` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
+- `FR-IMAGE-014` — `web/src/lib/app/viewSource.test.ts` leaves image blocks
+  out of the view source candidates and refuses them as a view target.
+- `FR-IMAGE-001`–`FR-IMAGE-004`, `FR-IMAGE-009`, `FR-IMAGE-020` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   inserts image blocks by slash command, paste, and drop with a stubbed
   upload, ignores other files, and removes and restores a block with undo.
 - Running-app check: pasting a screenshot and dropping an image file into a
