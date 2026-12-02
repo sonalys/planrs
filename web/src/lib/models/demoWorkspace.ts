@@ -452,7 +452,7 @@ export function planDemoWorkspace(
     icon: '📊',
     blocks: [
       text(
-        '<p>Each row is a page and each cell independently links the property it shows. The cells below pull Status and Due from different documents, so one table can combine properties from several pages. Click a cell to edit the linked value, or use the link action to relink it.</p>',
+        '<p>Each row is a page and each cell independently links the property it shows. The cells below pull Status and Due from different documents, so one table can combine properties from several pages. Click a cell to edit the linked value. A cell of a reference column, such as Title, can also be relinked to another page with its link action.</p>',
       ),
       heading(2, 'Tracked releases'),
       tableBlock({

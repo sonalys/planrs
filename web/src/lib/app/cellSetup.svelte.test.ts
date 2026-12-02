@@ -6,8 +6,10 @@ import { tableCellKey } from '@/lib/table/tableCells'
 /*
  * Requirements: only a cell of a reference column is linked by hand to
  * another page or property (FR-TABLE-065), linking it keeps the column a
- * reference column (FR-TABLE-066), and opening an unlinked cell of any other
- * column links it to the row page's own property instead (FR-TABLE-067).
+ * reference column (FR-TABLE-066), opening an unlinked cell of any other
+ * column links it to the row page's own property instead (FR-TABLE-067) or
+ * says why it cannot (FR-TABLE-069), and a title cell outside a reference
+ * column shows the title as text (FR-TABLE-068).
  */
 
 const table = vi.hoisted(() => ({
@@ -46,7 +48,9 @@ function useTable(config: TableSectionConfig): void {
 
 const { cellSetupState, linkTableCellProperty, openTableCellSetup } =
   await import('./cellSetup.svelte')
-const { handleTableCellKeydown } = await import('./tableCells.svelte')
+const { handleTableCellKeydown, tableCellDisplayValueFrom, tableCellsState } =
+  await import('./tableCells.svelte')
+const { documentsState } = await import('./documents.svelte')
 const { accessState } = await import('./access.svelte')
 const { noticesState } = await import('./notices.svelte')
 
@@ -70,6 +74,7 @@ describe('linking table cells', () => {
   beforeEach(() => {
     accessState.pageCanWrite = true
     cellSetupState.tableCellSetup = null
+    tableCellsState.tableCellEdit = null
     noticesState.editorNotice = ''
     table.saved = []
   })
@@ -104,6 +109,9 @@ describe('linking table cells', () => {
     if (!setup) throw new Error('the reference column did not open its setup')
     setup.docId = other
     setup.path = 'status'
+    // The linked page has a text property: linking used to give the column
+    // that type.
+    setup.fields = [{ path: 'status', label: 'Status', type: 'string' }]
 
     await linkTableCellProperty()
 
@@ -113,6 +121,8 @@ describe('linking table cells', () => {
       $ref: other,
       path: 'status',
     })
+    expect(cellSetupState.tableCellSetup).toBeNull()
+    expect(tableCellsState.tableCellEdit).toBeNull()
   })
 
   // FR-TABLE-065
@@ -147,9 +157,70 @@ describe('linking table cells', () => {
       $ref: row,
       path: 'Status',
     })
+    await vi.waitFor(() =>
+      expect(tableCellsState.tableCellEdit).toEqual({
+        sectionId: 'table-block',
+        rowRef: row,
+        columnId: status.id,
+      }),
+    )
   })
 
   // FR-TABLE-067
+  it('links a renamed column to the property its other rows read', async () => {
+    const linked = newDocumentId()
+    const row = newDocumentId()
+    const renamed = column('State', 'string')
+    useTable({
+      columns: [renamed],
+      rows: [{ $ref: linked }, { $ref: row }],
+      cells: {
+        [tableCellKey(linked, renamed.id)]: { $ref: linked, path: 'Status' },
+      },
+    })
+
+    pressEnter(row, renamed)
+
+    await vi.waitFor(() => expect(table.saved).toHaveLength(1))
+    expect(table.saved[0]?.cells[tableCellKey(row, renamed.id)]).toEqual({
+      $ref: row,
+      path: 'Status',
+    })
+  })
+
+  // FR-TABLE-068
+  it('shows the page title as text in a title cell outside a reference column', () => {
+    const row = newDocumentId()
+    const name = column('Name', 'string')
+    useTable({
+      columns: [name],
+      rows: [{ $ref: row }],
+      cells: { [tableCellKey(row, name.id)]: { $ref: row, path: 'title' } },
+    })
+    documentsState.documentMetadata = {
+      [row]: { id: row, properties: { title: 'Listed title' } },
+    } as unknown as typeof documentsState.documentMetadata
+
+    // Before the table has loaded the page, the document list knows its title.
+    expect(tableCellDisplayValueFrom(table.state.tableConfig, row, name)).toEqual(
+      { type: 'string', value: 'Listed title' },
+    )
+    table.state.tableDocValues = { [row]: { title: 'Loaded title' } }
+    expect(tableCellDisplayValueFrom(table.state.tableConfig, row, name)).toEqual(
+      { type: 'string', value: 'Loaded title' },
+    )
+    // FR-TABLE-064: a reference column keeps the page reference.
+    expect(
+      tableCellDisplayValueFrom(table.state.tableConfig, row, {
+        ...name,
+        type: 'reference',
+      }),
+    ).toEqual({ type: 'reference', value: { $ref: row } })
+    table.state.tableDocValues = {}
+    documentsState.documentMetadata = {}
+  })
+
+  // FR-TABLE-069
   it('says why a column without a property of its own cannot take a value', async () => {
     const row = newDocumentId()
     const source = column('source', 'string')

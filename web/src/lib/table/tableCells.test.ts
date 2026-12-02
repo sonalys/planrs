@@ -214,7 +214,7 @@ describe('table cell access', () => {
     }
   })
 
-  // FR-TABLE-063
+  // FR-TABLE-068
   it('shows a title cell as text outside a reference column', () => {
     const { column, source } = linkedTable()
     const titleReference = { type: 'reference', value: { $ref: source } }
@@ -243,7 +243,7 @@ describe('table cell access', () => {
     ).toBe(true)
   })
 
-  // FR-TABLE-063, FR-TABLE-064
+  // FR-TABLE-064, FR-TABLE-068
   it('keeps the stored value of every other cell', () => {
     const { column, source } = linkedTable()
     const titleReference = { type: 'reference', value: { $ref: source } }

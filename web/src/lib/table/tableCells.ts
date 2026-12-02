@@ -426,7 +426,7 @@ export function tableCellReferenceDisplay(
 /**
  * The value a cell shows. A title cell is read as a reference to its page,
  * which a reference column shows as a link; any other column shows the page
- * title as text (FR-TABLE-063). Other cells show their value unchanged.
+ * title as text (FR-TABLE-068). Other cells show their value unchanged.
  */
 export function tableCellDisplayValue(
   cell: TableCellConfig | null,
@@ -496,6 +496,23 @@ export function tableColumnPathHolder(
         }),
     ) ?? null
   )
+}
+
+/**
+ * The row-page property a column's cells read, for linking another of its
+ * cells to its own row page (FR-TABLE-067). A renamed column keeps the
+ * property it was created with, so the path the column's other rows already
+ * use wins over the one its current name would give.
+ */
+export function tableColumnBindingPath(
+  config: TableSectionConfig,
+  column: TableColumnConfig,
+): string | null {
+  for (const row of config.rows) {
+    const cell = config.cells[tableCellKey(row.$ref, column.id)]
+    if (cell && cell.$ref === row.$ref && cell.path !== '') return cell.path
+  }
+  return tableColumnPropertyPath(column)
 }
 
 /**

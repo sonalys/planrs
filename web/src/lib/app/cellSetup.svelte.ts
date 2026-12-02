@@ -251,7 +251,6 @@ export async function linkTableCellProperty(): Promise<void> {
   const setup = cellSetupState.tableCellSetup
   if (!setup) return
   const documentOnly = setup.path === ''
-  const referenceLink = documentOnly || setup.path === 'title'
   if (setup.docId === '') {
     setup.error = 'Choose a page.'
     return
@@ -286,12 +285,12 @@ export async function linkTableCellProperty(): Promise<void> {
     setup.error = 'Could not link the cell.'
     return
   }
-  const rowRef = setup.rowRef
-  const columnId = setup.columnId
   cellSetupState.tableCellSetup = null
-  tableCellsState.tableCellEdit = referenceLink
-    ? null
-    : { sectionId: tableDataState.tableSection?.id ?? '', rowRef, columnId }
+  // The cell now shows the linked value as a reference to its page. It is not
+  // opened for editing here: the column stays a reference column, and until
+  // the linked page's values arrive an editor would offer a page picker for
+  // whatever the property holds.
+  tableCellsState.tableCellEdit = null
 }
 
 export async function clearTableCellProperty(): Promise<void> {

@@ -8,6 +8,7 @@ import {
 } from '@/lib/editor/checklistClipboard'
 import {
   type ColumnId,
+  type DocumentId,
   isDocumentId,
   isLocalRowId,
   type LocalRowId,
@@ -48,9 +49,9 @@ import {
   tableCellValueForColumn,
   tableCellValueFromHtml,
   tableCellValueUnchanged,
+  tableColumnBindingPath,
   tableColumnIsReference,
   tableDocValuesAfterSave,
-  tableRowBinding,
   tableRowStoredTitle,
 } from '@/lib/table/tableCells'
 import {
@@ -64,7 +65,7 @@ import {
   tableDocumentReadable,
 } from './access.svelte'
 import { cellSetupState, openTableCellSetup } from './cellSetup.svelte'
-import { documentsState, pageTitle } from './documents.svelte'
+import { documentSummary, documentsState, pageTitle } from './documents.svelte'
 import { noticesState, showError, showWarning } from './notices.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
@@ -153,9 +154,16 @@ function tableCellValue(
   return tableCellValueFrom(tableDataState.tableConfig, rowRef, column)
 }
 
+function tableCellShownValue(
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): unknown {
+  return tableCellDisplayValueFrom(tableDataState.tableConfig, rowRef, column)
+}
+
 /**
  * What a table or table view cell shows: its value, with a title cell outside
- * a reference column shown as the title text (FR-TABLE-063).
+ * a reference column shown as the title text (FR-TABLE-068).
  */
 export function tableCellDisplayValueFrom(
   config: TableSectionConfig,
@@ -167,8 +175,18 @@ export function tableCellDisplayValueFrom(
     cell,
     column,
     tableCellValueFrom(config, rowRef, column),
-    cell ? tableRowStoredTitle(tableDataState.tableDocValues[cell.$ref]) : '',
+    cell ? tableCellTitleText(cell.$ref) : '',
   )
+}
+
+/**
+ * The stored title of the page a cell reads. Until the table has loaded that
+ * page's values, the workspace's document list already knows its title.
+ */
+function tableCellTitleText(id: DocumentId): string {
+  const values = tableDataState.tableDocValues[id]
+  if (values) return tableRowStoredTitle(values)
+  return tableRowStoredTitle(documentSummary(id)?.properties)
 }
 
 export function tableCellEditorValue(
@@ -250,16 +268,22 @@ async function bindTableCellToRow(
   rowRef: TableRowKey,
   column: TableColumnConfig,
 ): Promise<TableCellConfig | null> {
-  const key = tableCellKey(rowRef, column.id)
-  const cell = isDocumentId(rowRef)
-    ? tableRowBinding(rowRef, [column]).cells[key]
-    : undefined
-  if (!cell) {
+  const path = isDocumentId(rowRef)
+    ? tableColumnBindingPath(tableDataState.tableConfig, column)
+    : null
+  if (!isDocumentId(rowRef) || !path) {
     showWarning(
       `A column named "${column.name}" cannot store values. Rename the column to use it.`,
     )
     return null
   }
+  // The table is only changed for a cell the writer can then edit.
+  if (!canWriteReference(rowRef)) {
+    showWarning('You do not have write access to that document.')
+    return null
+  }
+  const key = tableCellKey(rowRef, column.id)
+  const cell: TableCellConfig = { $ref: rowRef, path }
   const saved = await saveTableConfig({
     ...tableDataState.tableConfig,
     cells: { ...tableDataState.tableConfig.cells, [key]: cell },
@@ -632,7 +656,8 @@ function tableCellCopyText(
   column: TableColumnConfig,
 ): string {
   if (tableCellRedacted(tableDataState.tableConfig, rowRef, column)) return ''
-  return tableCellClipboardText(tableCellValue(rowRef, column), {
+  // Copied as shown: a title cell outside a reference column is text.
+  return tableCellClipboardText(tableCellShownValue(rowRef, column), {
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
   })
@@ -643,7 +668,7 @@ function tableCellCopyHtml(
   column: TableColumnConfig,
 ): string {
   if (tableCellRedacted(tableDataState.tableConfig, rowRef, column)) return ''
-  return tableCellClipboardHtml(tableCellValue(rowRef, column), {
+  return tableCellClipboardHtml(tableCellShownValue(rowRef, column), {
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
   })
@@ -789,8 +814,14 @@ export function tableCellSaveTarget(
   column: TableColumnConfig,
 ): TableCellConfig | null {
   const cell = tableCellConfig(rowRef, column)
-  if (!cell) {
+  if (!cell && tableColumnIsReference(column)) {
     openTableCellSetup(rowRef, column)
+    return null
+  }
+  if (!cell) {
+    // The cell lost its link while it was being edited, for example through
+    // another member's change; say so rather than drop the edit unseen.
+    showWarning('This cell is no longer linked. Open it again to edit it.')
     return null
   }
   if (!tableCellCanWrite(rowRef, column)) {

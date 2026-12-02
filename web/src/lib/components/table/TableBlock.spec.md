@@ -1,6 +1,6 @@
 # Table Block Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -39,7 +39,11 @@ them by dragging the row handle in the gutter, or on touch by holding the row.
 Cells of a reference column can show a linked page as a reference link, and
 URL cells show a URL; every other cell shows its value as its column type does.
 Only a reference column's cells can be linked by hand to another page or
-property; any other column keeps its values on the row's own page. Those anchors
+property; any other column keeps its values on the row's own page. Linking a
+cell used to give its column the linked property's type, so an older table
+can have a cell of another type that reads another page: it keeps reading and
+saving that page's property, and changing its column to `reference` makes it
+linkable again. Those anchors
 must not replace the row as the browser's native drag source, otherwise the
 preview and the drop feedback follow the link instead of the row. Cell text
 stays a normal text surface: a mouse press that starts there must select text
@@ -234,13 +238,13 @@ reader can arrange a table they cannot edit.
   its own or at another table's row document shall keep pointing at it.
 - **FR-TABLE-062** Withdrawn (2026-12-01): a cell that points at a page of its
   own no longer renders as a reference to that page whatever its column type;
-  `FR-TABLE-063` and `FR-TABLE-064` replace it.
-- **FR-TABLE-063** A cell of a column whose type is not `reference` shall show
-  its value as the column's type shows it, without a link to the page the
-  value is read from; a title cell shows the title as text.
-- **FR-TABLE-064** A cell of a `reference` column that is read from a page of
-  its own shall render as a reference to that page; one read from a row
-  document shall render its value as a reference value renders.
+  `FR-TABLE-063`, `FR-TABLE-064`, and `FR-TABLE-068` replace it.
+- **FR-TABLE-063** A cell of a column whose type is not `reference` shall not
+  render as a link to the page its value is read from.
+- **FR-TABLE-068** A title cell of a column whose type is not `reference`
+  shall show the page title as text.
+- **FR-TABLE-064** A cell of a `reference` column whose value is read from a
+  page of its own shall render as a reference to that page.
 
 ### Linking a cell
 
@@ -252,9 +256,12 @@ reader can arrange a table they cannot edit.
   `reference`.
 - **FR-TABLE-067** When a writer opens a cell of a column whose type is not
   `reference` and the cell is not yet linked to a property, the system shall
-  link it to the row page's property for that column, as for a new column
-  (`FR-TABLE-020`), and open its editor; when the column has no such property
-  the system shall say so and leave the cell unchanged.
+  link it to the row page's property that the column's other cells read, or
+  that its name gives as for a new column (`FR-TABLE-020`), and shall then
+  handle the cell as any linked cell.
+- **FR-TABLE-069** When a writer opens such a cell and the column has no
+  row-page property to link it to, the system shall say why and leave the
+  table unchanged.
 
 ### Column header and menu
 
@@ -427,8 +434,9 @@ reader can arrange a table they cannot edit.
 - `FR-TABLE-031` — verified in the running app: tabbing through a local table
   visits the column header, `Add column`, each cell, the row's remove button,
   and `Add row`, and never a grip.
-- `FR-TABLE-032` — verified in the running app: Tab from a cell's text field
-  focuses `Change linked property`, and Tab again focuses the next cell.
+- `FR-TABLE-032` — verified in the running app: Tab from the text field of a
+  reference column's cell focuses `Change linked property`, and Tab again
+  focuses the next cell; a string cell's editor has no such control.
 - `FR-TABLE-026` — `TableBlock.browser.test.ts` renders eight columns in a
   narrow block and asserts the column widths and the sideways scroll; the live
   app shows seven columns with a 44px tools column and a reachable
@@ -549,26 +557,37 @@ reader can arrange a table they cannot edit.
   table, leaves shared a page of its own, a row document made for another
   table, and one placed under another page, and plans nothing when a row of
   the page cannot be read.
-- `FR-TABLE-063` — `tableCells.test.ts` gives no page link to a field of a
-  string, URL, integer, boolean, date, or list column read from a page of its
-  own, and shows a title cell outside a reference column as its title text
-  (`tableCellDisplayValue`), empty for an untitled page;
-  `staleReferenceRedaction.test.ts` renders such a field in a string column as
-  plain text with no link. `PageTableCell.svelte` and
-  `PageViewTableCell.svelte` render `tableCellDisplayValueFrom`.
+- `FR-TABLE-063` — `tableCells.test.ts` gives no page link to a field or a
+  title of a string, URL, integer, boolean, date, or list column read from a
+  page of its own; `staleReferenceRedaction.test.ts` renders such a field in a
+  string column as plain text with no link. `PageTableCell.svelte` and
+  `PageViewTableCell.svelte` render `tableCellDisplayValueFrom`, and copying a
+  cell copies that shown value. The live app shows the demo table's Status,
+  Due, and Tags cells, read from pages of their own, without links.
+- `FR-TABLE-068` — `tableCells.test.ts` shows a title cell outside a reference
+  column as its title text (`tableCellDisplayValue`), empty for an untitled
+  page; `cellSetup.svelte.test.ts` takes that title from the document list
+  until the table has loaded the page, then from the page. The live app turns
+  the demo table's Title column into a string column and its cells show plain
+  titles.
 - `FR-TABLE-064` — `tableCells.test.ts` collects the documents made for a
   table and leaves pages of their own out, and `tableCellReferenceDisplay`
   renders a reference column's field from a page of its own as a reference to
-  that page; `staleReferenceRedaction.test.ts` shows that link once the page is
-  confirmed readable.
+  that page; `cellSetup.svelte.test.ts` keeps a reference column's title cell
+  a page reference; `staleReferenceRedaction.test.ts` shows the link once the
+  page is confirmed readable.
 - `FR-TABLE-065` — `tableCells.test.ts` treats only `reference` as a linkable
   column type; `cellSetup.svelte.test.ts` opens the link panel for a reference
   column only and refuses a link once the column is no longer a reference
   column. `PageTableCell.svelte` shows `Change linked property` only in a
-  reference column.
+  reference column; the live app finds it in the Title (reference) cell's
+  editor and not in the Status (string) cell's.
 - `FR-TABLE-066` — `cellSetup.svelte.test.ts` links a reference column's cell
-  to another page's property and the saved table keeps the column unchanged.
+  to a text property of another page and the saved table keeps the column a
+  reference column.
 - `FR-TABLE-067` — `cellSetup.svelte.test.ts` presses Enter on an unlinked
-  string cell and the saved table links it to the row page's `Status`
-  property without opening the link panel, and a column named `source` shows
-  a warning and saves nothing.
+  string cell: the saved table links it to the row page's `Status` property
+  without opening the link panel and the cell editor opens; a renamed column
+  links to the property its other rows read.
+- `FR-TABLE-069` — `cellSetup.svelte.test.ts` presses Enter on an unlinked
+  cell of a column named `source`: a warning says why and nothing is saved.
