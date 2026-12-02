@@ -110,14 +110,19 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   change while the pointer moves at one height there, and shall follow the
   content when the page scrolls under a pointer held still.
 - **FR-SECTION-084** While a pointer drags a selection, a block with no text of
-  its own (an image or a canvas) shall be in the selection exactly when the
-  vertical span from where the selection started to the pointer covers the
-  whole block; until then the selection shall end at the block's edge facing
-  where it started. Only the pointer's height counts: its horizontal
-  position across the page content, also in the blank space beside a block
-  narrower than the page, makes no difference. Checklists and tables keep
-  selecting their entries and rows up to the pointer's height
-  (`FR-SECTION-004`, `FR-CHECK`).
+  its own (an image or a canvas) shall count as one unit, as a single
+  character does: the selection's end shall be before the block while the
+  pointer is above the block's top, or at the block's height left of the
+  middle of the block's own box (in the left margin or over its left half);
+  and after the block while the pointer is below the block's bottom, or at
+  its height right of that middle (over its right half, in the blank space
+  right of a block narrower than the page, or in the right margin). The block
+  is thus in the selection only when the range from the start to that end
+  covers it wholly, never in part. Text lines keep ending the selection at
+  the pointer's horizontal position, at a line's start from its left and at
+  its end from its right (`FR-SECTION-069`, `FR-SECTION-070`), and
+  checklists and tables keep selecting their entries and rows up to the
+  pointer (`FR-SECTION-004`, `FR-CHECK`).
 - **FR-SECTION-085** A double-click in the blank space beside the page
   content shall select only what is at the press's height: the word at the
   start or end of the line of text there (where `FR-SECTION-070` places the
@@ -136,6 +141,13 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   does at the near edge of that gap, with every block between the start and
   the gap wholly selected and nothing of the block past it, and the
   selection stays highlighted.
+- **FR-SECTION-087** While a pointer drags a selection above the top of the
+  page's first block, at any height up to the top of the page content, the
+  selection shall end at the start of the first block, so that the first
+  block, whether text, a checklist, a table, an image, or a canvas, can be
+  selected wholly; while the pointer is below the last block's bottom, the
+  selection shall end at the end of the last block. A drag that starts in
+  the first block shall select from there like a drag in any other block.
 - **FR-SECTION-069** While a pointer that is dragging a selection is over a
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
@@ -527,9 +539,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   starts right after the table and reaches into the paragraph.
 - `FR-SECTION-084` — `PageSections.selection.browser.test.ts` drags with a
   real pointer from a paragraph above an image, and from one below it, to
-  heights inside the image and past it, over the image and in the blank
-  space beside it, and asserts the image is in the selection only once the
-  pointer has passed its far edge; the same with a real canvas.
+  heights above, inside, and past the image, at each height left of the
+  image, over its left and right halves, in the blank space right of it, and
+  in the right margin, and asserts the image is in the selection exactly
+  when the end is past it by the rule (before it from the left, after it from
+  the right); the same with a real canvas.
 - `FR-SECTION-085` — `PageSections.selection.browser.test.ts` double-clicks
   with a real pointer in the left and right margins beside a paragraph,
   beside an image, and beside empty space on a page whose first block is an
@@ -541,6 +555,12 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   in the margin), records the selection after every `selectionchange` and
   animation frame, and asserts it never collapses, never shows no highlight,
   and never loses its anchor on the way.
+- `FR-SECTION-087` — `PageSections.selection.browser.test.ts` drags with a
+  real pointer upwards from the second block, and from the right margin,
+  to above the first block (also into the space between the title and the
+  first block), with a first block of text, of an image, and of a canvas,
+  and asserts the first block is wholly selected; and drags downwards past
+  the last block and asserts it is wholly selected.
 - `FR-SECTION-074` — `PageSections.selection.browser.test.ts` presses the
   page editor's own box just above a checklist and asserts that the press is
   not left to the browser, that the selection is outside the checklist while
