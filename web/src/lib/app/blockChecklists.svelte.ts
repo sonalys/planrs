@@ -1,5 +1,10 @@
 import { untrack } from 'svelte'
-import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
+import { readPageState } from '@/lib/api/documentSockets'
+import {
+  openReplica,
+  type Replica,
+  type ReplicaWrite,
+} from '@/lib/api/replicas'
 import { DocumentSocket } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
@@ -291,6 +296,8 @@ async function readBlockChecklistItemValues(
 function stopBlockChecklist(key: string): void {
   blockChecklistSourceSockets.get(key)?.close()
   blockChecklistSourceSockets.delete(key)
+  blockChecklistReplicas.get(key)?.release()
+  blockChecklistReplicas.delete(key)
   const sockets = blockChecklistItemSockets.get(key)
   if (sockets) {
     for (const socket of sockets.values()) socket.close()
@@ -308,6 +315,7 @@ function stopBlockChecklist(key: string): void {
 function stopAllBlockChecklists(): void {
   for (const key of new Set([
     ...blockChecklistSourceSockets.keys(),
+    ...blockChecklistReplicas.keys(),
     ...blockChecklistItemSockets.keys(),
     ...Object.keys(blockChecklistsState.blockChecklists),
   ])) {
@@ -490,32 +498,98 @@ export async function updateBlockChecklistArray(
   sectionId: string,
   change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
 ): Promise<boolean> {
+  return (await writeBlockChecklist(sectionId, change)) !== null
+}
+
+/**
+ * DR-0050: change a checklist block's list through the device's replica of
+ * it. The change applies to the replica at once and the block shows it in
+ * the same frame; the server's answer comes later. A final refusal rolls the
+ * list back to the server's (`FR-SYNC-037`), and the block follows. Null when
+ * nothing was written.
+ */
+export async function writeBlockChecklist(
+  sectionId: string,
+  change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
+  options: {
+    requires?: DocumentId[]
+    /** Runs in the same step that shows the change, before any render. */
+    applied?: (next: ReferenceAnnotation[]) => void
+  } = {},
+): Promise<ReplicaWrite | null> {
   const state = blockChecklistForSection(sectionId)
-  if (!state) return false
-  const next = change(state.annotations)
+  if (!state) return null
+  const key = blockChecklistKey(state.sourceId, state.section)
   try {
     if (!(await checklistListReady(state.sourceId))) {
       noticesState.editorError = 'This checklist could not be created'
-      return false
+      return null
     }
-    await withDocumentSocket(
-      state.sourceId,
-      (document, socket) => {
-        const update = document.setSection(state.section, JSON.stringify(next))
-        if (update.length > 0) socket.sendUpdate(update)
-      },
-      state.section,
-    )
-    applyBlockChecklistAnnotations(
-      blockChecklistKey(state.sourceId, state.section),
-      state.sourceId,
-      next,
-    )
-    return true
+    const replica = blockChecklistReplica(key, state.sourceId)
+    // Set by the change below; a closure assignment TypeScript cannot see.
+    let next = null as ReferenceAnnotation[] | null
+    const written = await replica.write((document) => {
+      // The replica holds the server's list and this device's unanswered
+      // changes to it, so a change made a moment ago is part of `current`.
+      const raw: unknown = JSON.parse(document.getSection(state.section) || 'null')
+      const current = Array.isArray(raw) ? raw.filter(isReferenceAnnotation) : []
+      next = change(current)
+      return document.setSection(state.section, JSON.stringify(next))
+    }, { requires: options.requires })
+    if (next) {
+      applyBlockChecklistAnnotations(key, state.sourceId, next)
+      options.applied?.(next)
+    }
+    return written
   } catch (error) {
     noticesState.editorError = errorText(error)
-    return false
+    return null
   }
+}
+
+/**
+ * FR-CHECK-056: what the device just wrote to a new entry, so its row has a
+ * label in the frame it is added instead of a placeholder while the entry's
+ * own subscription reads it back.
+ */
+export function seedBlockChecklistEntry(
+  sectionId: string,
+  entryId: DocumentId,
+  values: Record<string, unknown>,
+): void {
+  const state = blockChecklistForSection(sectionId)
+  if (!state) return
+  const { values: known } = blockChecklistMaps(
+    blockChecklistKey(state.sourceId, state.section),
+  )
+  if (!known.has(entryId)) known.set(entryId, values)
+}
+
+/** The device's replica of a block's list, open while the block is shown. */
+function blockChecklistReplica(key: string, sourceId: DocumentId): Replica {
+  let replica = blockChecklistReplicas.get(key)
+  if (!replica) {
+    replica = openReplica(sourceId)
+    blockChecklistReplicas.set(key, replica)
+  }
+  return replica
+}
+
+const blockChecklistReplicas = new Map<string, Replica>()
+
+/** Open a block's replica once its list exists, if the block is still shown. */
+async function openBlockChecklistReplica(
+  key: string,
+  sourceId: DocumentId,
+): Promise<void> {
+  if (blockChecklistReplicas.has(key)) return
+  if (!(await checklistListReady(sourceId))) return
+  if (blockChecklistReplicas.has(key)) return
+  const shown = pageSectionsState.pageSections.some((section) => {
+    const source = blockChecklistSource(section)
+    return source !== null && blockChecklistKey(source.sourceId, source.section) === key
+  })
+  if (shown) blockChecklistReplica(key, sourceId)
 }
 
 const blockChecklistLoads = new Set<string>()
@@ -548,6 +622,12 @@ export function syncBlockChecklists() {
     if (!source) continue
     const key = blockChecklistKey(source.sourceId, source.section)
     wanted.add(key)
+    // DR-0050: a checklist block's list is written through a replica; open
+    // it with the block so the first entry does not wait for it. A view is
+    // read-only and needs none.
+    if (section.type === 'checklist') {
+      void openBlockChecklistReplica(key, source.sourceId)
+    }
     const state = blockChecklistsState.blockChecklists[key]
     if (state) {
       connectBlockChecklistSource(key, state.sourceId, state.section)
@@ -556,9 +636,12 @@ export function syncBlockChecklists() {
     }
     void loadBlockChecklist(section.id, source.sourceId, source.section)
   }
-  const stale = Object.keys(blockChecklistsState.blockChecklists).filter(
-    (key) => !wanted.has(key),
-  )
+  const stale = [
+    ...new Set([
+      ...Object.keys(blockChecklistsState.blockChecklists),
+      ...blockChecklistReplicas.keys(),
+    ]),
+  ].filter((key) => !wanted.has(key))
   for (const key of stale) stopBlockChecklist(key)
 }
 
