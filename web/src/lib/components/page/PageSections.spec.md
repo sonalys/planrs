@@ -134,8 +134,9 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   beside its content at the block's height, whether inside the block's frame
   (an image narrower than the page) or in the page margin, the system shall
   place the caret after that block, shown as in `FR-SECTION-050`, so that
-  Backspace or Delete removes the block (`FR-SECTION-010`). A press with a
-  finger or a pen is left to the browser.
+  Backspace or Delete removes the block (`FR-SECTION-010`). The browser's own
+  text caret shall never be shown inside an opaque block's frame. A press
+  with a finger or a pen is left to the browser.
 - **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`
   or `FR-SECTION-072`, the system shall select from that caret to the
   pointer, over the content and beside it alike, and shall scroll the page
@@ -177,7 +178,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   shall add an empty text block below it.
 - **FR-SECTION-050** While the caret is after a block, the system shall show it
   as a blinking bar as tall as the block and beside the block's content, never
-  on top of it; with reduced motion requested the bar shall not blink.
+  on top of it; with reduced motion requested the bar shall not blink. For an
+  image block the bar shall stand just right of the image and be as tall as
+  the image, also when the image is narrower than the page, and it shall be
+  drawn in the page's text color so it is as visible as a text caret.
 
 ### Undo and redo
 
@@ -464,12 +468,16 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   Firefox a press in the margin left of the middle of a table is not taken:
   the browser handles it as it did before, and no caret is placed in the
   text above or below the table.
-- `FR-SECTION-083` — `PageSections.selection.browser.test.ts` presses right
-  of a table, a checklist, a view, a canvas, and an image (inside the frame
-  of an image narrower than the page, and in the page margin), asserts the
-  caret is after that block, that Backspace removes it, and that undo
-  restores it, and that a press left of the table is still left to the
-  browser.
+- `FR-SECTION-083`, `FR-SECTION-050` (image) —
+  `PageSections.selection.browser.test.ts` presses right of a table, a
+  checklist, a view, a canvas, and an image (inside the frame of an image
+  narrower than the page, and in the page margin), asserts the caret is
+  after that block with no collapsed DOM selection left inside the block's
+  frame, that Backspace removes it, and that undo restores it, and that a
+  press left of the table is still left to the browser; for the narrow
+  image it asserts the bar's box starts just right of the image and spans
+  the image's height. Running-app check of the bar's visibility in light and
+  dark themes.
 - `FR-SECTION-071` — `PageSections.selection.browser.test.ts` drags down the
   left margin from beside a paragraph to beside the second checklist entry
   and asserts the selection holds the paragraph and the first entry and
