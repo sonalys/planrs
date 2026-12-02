@@ -1,0 +1,1028 @@
+//! An LRU write-back cache of decoded documents (DR-0050).
+//!
+//! Reads and updates of a cached document are served from memory
+//! (`NFR-RELIABILITY-007`). An update still reaches the store's durable log
+//! before it is acknowledged (`NFR-RELIABILITY-001`), together with the
+//! listing projection and activity (`NFR-RELIABILITY-012`). What the cache
+//! writes back later is the full snapshot and the modification time: every
+//! flush interval (`NFR-RELIABILITY-010`), when an entry is evicted
+//! (`NFR-RELIABILITY-008`, `NFR-RELIABILITY-009`), and on shutdown
+//! (`NFR-RELIABILITY-011`).
+//!
+//! Each document has a slot with an async lock, so the operations on one
+//! document run one at a time and in the order of the log. The LRU index is a
+//! short synchronous critical section that never spans an await.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::Duration,
+};
+
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value};
+use tracing::Instrument;
+
+use crate::{
+    crdt::{CrdtDocument, crdt_properties},
+    ports::repository::{
+        DocumentId, DocumentSectionChange, DocumentUpdate, LoadedDocument, RepositoryError,
+        RepositoryResult, UserId,
+    },
+};
+
+/// How many documents the cache holds by default.
+pub const DEFAULT_CAPACITY: usize = 256;
+/// How often dirty documents are written back by default.
+pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+
+/// A document as the store holds it: its snapshot with the log after it
+/// applied.
+pub(crate) struct StoredDocument {
+    pub(crate) document: CrdtDocument,
+    /// When the row was created. A row with another `created_at` under the
+    /// same id is another document (`NFR-RELIABILITY-013`).
+    pub(crate) created_at: DateTime<Utc>,
+    /// The newest event `document` holds.
+    pub(crate) last_event_id: i64,
+    /// Whether the stored snapshot already holds `last_event_id`.
+    pub(crate) snapshot_current: bool,
+    /// When the newest event the snapshot lacks was made, if it lacks any.
+    pub(crate) newest_update_at: Option<DateTime<Utc>>,
+}
+
+/// One update for the store's log.
+pub(crate) struct Append<'a> {
+    pub(crate) id: DocumentId,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) actor_id: UserId,
+    pub(crate) update: &'a [u8],
+    /// The newest event the cached state holds. The store refuses the append
+    /// when the log has a newer one.
+    pub(crate) after_event_id: i64,
+    /// The listing projection of the CRDT properties, if they project.
+    pub(crate) properties: Option<&'a Map<String, Value>>,
+}
+
+/// What the store did with an [`Append`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Appended {
+    Stored {
+        event_id: i64,
+        created_at: DateTime<Utc>,
+    },
+    /// No document with that id and `created_at` exists.
+    Missing,
+    Trashed,
+    /// The log holds an event newer than `after_event_id`: something other
+    /// than this cache wrote to it.
+    Stale,
+}
+
+/// The state to store as a document's snapshot.
+pub(crate) struct WriteBack<'a> {
+    pub(crate) id: DocumentId,
+    pub(crate) created_at: DateTime<Utc>,
+    pub(crate) state: &'a [u8],
+    /// The newest event `state` holds.
+    pub(crate) event_id: i64,
+    /// The newest update the row's modification time may lack.
+    pub(crate) newest_update_at: Option<DateTime<Utc>>,
+}
+
+/// The storage a [`DocumentCache`] reads and writes through.
+#[async_trait::async_trait]
+pub(crate) trait DocumentStore: Send + Sync + 'static {
+    async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>>;
+    /// Appends one update to the log, durably, with the listing projection
+    /// and the actor's activity.
+    async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended>;
+    /// Stores a snapshot and moves the modification time forward. Returns
+    /// `false`, storing nothing, when the document no longer exists.
+    async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<bool>;
+}
+
+/// What a flush did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Flushed {
+    pub written: usize,
+    pub failed: usize,
+}
+
+/// What writing back one entry did.
+enum WrittenBack {
+    /// Nothing to write.
+    Clean,
+    Written,
+    /// The document no longer exists; its entry was dropped.
+    Gone,
+}
+
+struct Entry {
+    document: CrdtDocument,
+    created_at: DateTime<Utc>,
+    last_event_id: i64,
+    /// The stored snapshot lacks events `document` holds.
+    dirty: bool,
+    newest_update_at: Option<DateTime<Utc>>,
+}
+
+impl From<StoredDocument> for Entry {
+    fn from(stored: StoredDocument) -> Self {
+        Self {
+            document: stored.document,
+            created_at: stored.created_at,
+            last_event_id: stored.last_event_id,
+            dirty: !stored.snapshot_current,
+            newest_update_at: stored.newest_update_at,
+        }
+    }
+}
+
+/// One document's place in the cache. `None` until loaded, and again after
+/// a failure or eviction, so the next use reloads it from the store.
+#[derive(Default)]
+struct Slot {
+    entry: tokio::sync::Mutex<Option<Entry>>,
+}
+
+struct Indexed {
+    slot: Arc<Slot>,
+    /// The `clock` value of its last use; its key in `Index::order`.
+    used: u64,
+}
+
+#[derive(Default)]
+struct Index {
+    slots: HashMap<DocumentId, Indexed>,
+    /// Least recently used first.
+    order: BTreeMap<u64, DocumentId>,
+    clock: u64,
+}
+
+impl Index {
+    fn remove(&mut self, id: DocumentId) -> Option<Arc<Slot>> {
+        let indexed = self.slots.remove(&id)?;
+        self.order.remove(&indexed.used);
+        Some(indexed.slot)
+    }
+
+    /// Whether `slot` is the indexed slot of `id` and nothing but the index
+    /// and the caller's one reference hold it. Under the index lock nobody
+    /// can take another reference, so the answer stays true until released.
+    fn only_caller_holds(&self, id: DocumentId, slot: &Arc<Slot>) -> bool {
+        Arc::strong_count(slot) == 2
+            && self
+                .slots
+                .get(&id)
+                .is_some_and(|indexed| Arc::ptr_eq(&indexed.slot, slot))
+    }
+}
+
+struct Inner<S> {
+    store: S,
+    capacity: usize,
+    index: Mutex<Index>,
+}
+
+/// The cache. Cloning it shares it.
+pub(crate) struct DocumentCache<S> {
+    inner: Arc<Inner<S>>,
+}
+
+impl<S> Clone for DocumentCache<S> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+/// The CRDT effects of one applied update.
+struct Applied {
+    delta: Vec<u8>,
+    section_changes: Vec<DocumentSectionChange>,
+    properties: Option<Map<String, Value>>,
+}
+
+fn apply(document: &mut CrdtDocument, update: &[u8]) -> RepositoryResult<Applied> {
+    let delta = document
+        .apply_update_and_encode_delta(update)
+        .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?;
+    let section_changes = document
+        .take_section_changes()
+        .into_iter()
+        .map(|section| {
+            Ok(DocumentSectionChange {
+                value: document
+                    .get_section(&section)
+                    // The section was just written by this update.
+                    .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?,
+                section,
+            })
+        })
+        .collect::<RepositoryResult<Vec<_>>>()?;
+    let properties = document
+        .get_properties()
+        .ok()
+        .and_then(|properties| crdt_properties(&Value::Object(properties)));
+    Ok(Applied {
+        delta,
+        section_changes,
+        properties,
+    })
+}
+
+impl<S: DocumentStore> DocumentCache<S> {
+    /// A cache of at most `capacity` documents not in use; at least one.
+    pub(crate) fn new(store: S, capacity: usize) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store,
+                capacity: capacity.max(1),
+                index: Mutex::new(Index::default()),
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    fn store(&self) -> &S {
+        &self.inner.store
+    }
+
+    /// How many documents the cache holds, loaded or not.
+    pub(crate) fn len(&self) -> usize {
+        self.index().slots.len()
+    }
+
+    /// The index stays consistent through a panic: every change to it is a
+    /// few map operations that cannot fail halfway.
+    fn index(&self) -> MutexGuard<'_, Index> {
+        self.inner
+            .index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The slot of `id`, made the most recently used.
+    fn touch(&self, id: DocumentId) -> Arc<Slot> {
+        let mut index = self.index();
+        index.clock += 1;
+        let now = index.clock;
+        let Index { slots, order, .. } = &mut *index;
+        let slot = match slots.get_mut(&id) {
+            Some(indexed) => {
+                order.remove(&indexed.used);
+                indexed.used = now;
+                indexed.slot.clone()
+            }
+            None => {
+                let slot = Arc::new(Slot::default());
+                slots.insert(
+                    id,
+                    Indexed {
+                        slot: slot.clone(),
+                        used: now,
+                    },
+                );
+                slot
+            }
+        };
+        order.insert(now, id);
+        slot
+    }
+
+    /// Ends a use of `id`'s slot: drops a slot left empty that nobody else
+    /// is using, then evicts down to the capacity.
+    async fn finish(&self, id: DocumentId, slot: Arc<Slot>) {
+        self.remove_if_empty(id, &slot);
+        drop(slot);
+        self.evict(id).await;
+    }
+
+    /// Loads `id` into its slot unless it is there already.
+    async fn fill<'a>(
+        &self,
+        entry: &'a mut Option<Entry>,
+        id: DocumentId,
+    ) -> RepositoryResult<Option<&'a mut Entry>> {
+        if entry.is_none() {
+            *entry = self.inner.store.load(id).await?.map(Entry::from);
+        }
+        Ok(entry.as_mut())
+    }
+
+    /// A copy of the document's current state and the newest event it holds.
+    pub(crate) async fn load(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
+        let slot = self.touch(id);
+        let result = async {
+            let mut guard = slot.entry.lock().await;
+            let Some(entry) = self.fill(&mut guard, id).await? else {
+                return Ok(None);
+            };
+            // The caller may change its copy; the cached state must not move
+            // with it.
+            let document = CrdtDocument::restore(&entry.document.encode_state(), &[])
+                .map_err(RepositoryError::corrupt("Cached document is invalid"))?;
+            Ok(Some(LoadedDocument {
+                document,
+                last_event_id: entry.last_event_id,
+            }))
+        }
+        .await;
+        self.finish(id, slot).await;
+        result
+    }
+
+    /// Applies `update` and appends it to the store's log. On any failure
+    /// after the update was applied in memory the cached state is dropped,
+    /// so memory never holds an update the log lacks.
+    pub(crate) async fn append_update(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        update: &[u8],
+    ) -> RepositoryResult<Option<DocumentUpdate>> {
+        let slot = self.touch(id);
+        let result = async {
+            let mut guard = slot.entry.lock().await;
+            let mut reloaded = false;
+            loop {
+                let refusal = match self.append_once(&mut guard, id, actor_id, update).await {
+                    Ok(Ok(event)) => return Ok(event),
+                    Ok(Err(refusal)) => refusal,
+                    Err(error) => {
+                        *guard = None;
+                        return Err(error);
+                    }
+                };
+                *guard = None;
+                match refusal {
+                    Appended::Missing => return Ok(None),
+                    Appended::Trashed => return Err(RepositoryError::DocumentTrashed),
+                    // Written to by something else; start over from the log.
+                    Appended::Stale if !reloaded => reloaded = true,
+                    Appended::Stale | Appended::Stored { .. } => {
+                        return Err(RepositoryError::storage(
+                            "The document changed outside this server",
+                        )(format!("document {id} is ahead of its cached state")));
+                    }
+                }
+            }
+        }
+        .await;
+        self.finish(id, slot).await;
+        result
+    }
+
+    /// One attempt of `append_update`. `Ok(Err(_))` is the store's refusal.
+    async fn append_once(
+        &self,
+        guard: &mut Option<Entry>,
+        id: DocumentId,
+        actor_id: UserId,
+        update: &[u8],
+    ) -> RepositoryResult<Result<Option<DocumentUpdate>, Appended>> {
+        let Some(entry) = self.fill(guard, id).await? else {
+            return Ok(Ok(None));
+        };
+        let applied = apply(&mut entry.document, update)?;
+        let appended = self
+            .inner
+            .store
+            .append(Append {
+                id,
+                created_at: entry.created_at,
+                actor_id,
+                update: &applied.delta,
+                after_event_id: entry.last_event_id,
+                properties: applied.properties.as_ref(),
+            })
+            .await?;
+        let Appended::Stored {
+            event_id,
+            created_at,
+        } = appended
+        else {
+            return Ok(Err(appended));
+        };
+        entry.last_event_id = event_id;
+        entry.dirty = true;
+        entry.newest_update_at = Some(created_at);
+        Ok(Ok(Some(DocumentUpdate {
+            id: event_id,
+            actor_id,
+            created_at,
+            update: applied.delta,
+            section_changes: applied.section_changes,
+        })))
+    }
+
+    /// Writes back the entry in `guard` if it is dirty. A document that no
+    /// longer exists is dropped.
+    async fn write_back(
+        &self,
+        guard: &mut Option<Entry>,
+        id: DocumentId,
+    ) -> RepositoryResult<WrittenBack> {
+        let Some(entry) = guard.as_mut().filter(|entry| entry.dirty) else {
+            return Ok(WrittenBack::Clean);
+        };
+        let state = entry.document.encode_state();
+        let exists = self
+            .inner
+            .store
+            .write_back(WriteBack {
+                id,
+                created_at: entry.created_at,
+                state: &state,
+                event_id: entry.last_event_id,
+                newest_update_at: entry.newest_update_at,
+            })
+            .await?;
+        if exists {
+            entry.dirty = false;
+            entry.newest_update_at = None;
+            Ok(WrittenBack::Written)
+        } else {
+            *guard = None;
+            Ok(WrittenBack::Gone)
+        }
+    }
+
+    /// Drops `id`'s slot if it is empty and only the caller holds it.
+    fn remove_if_empty(&self, id: DocumentId, slot: &Arc<Slot>) {
+        let mut index = self.index();
+        if index.only_caller_holds(id, slot)
+            && slot.entry.try_lock().is_ok_and(|entry| entry.is_none())
+        {
+            index.remove(id);
+        }
+    }
+
+    /// Evicts the least recently used documents nobody is using, other than
+    /// `keep`, until at most the capacity remain. A dirty one is written
+    /// back first; one whose write-back fails stays (`NFR-RELIABILITY-009`).
+    async fn evict(&self, keep: DocumentId) {
+        let mut passed = HashSet::from([keep]);
+        loop {
+            let victim = {
+                let index = self.index();
+                if index.slots.len() <= self.inner.capacity {
+                    return;
+                }
+                index.order.values().find_map(|id| {
+                    let indexed = index.slots.get(id)?;
+                    (!passed.contains(id) && Arc::strong_count(&indexed.slot) == 1)
+                        .then(|| (*id, indexed.slot.clone(), indexed.used))
+                })
+            };
+            let Some((id, slot, used)) = victim else {
+                return;
+            };
+            passed.insert(id);
+            // Taken by a request since it was picked: it is in use.
+            let Ok(mut guard) = slot.entry.try_lock() else {
+                continue;
+            };
+            if let Err(error) = self.write_back(&mut guard, id).await {
+                tracing::warn!(
+                    error = &error as &dyn std::error::Error,
+                    %id,
+                    "Failed to write back an evicted document; keeping it"
+                );
+                continue;
+            }
+            {
+                let mut index = self.index();
+                // A request that touched it meanwhile keeps it.
+                if index.only_caller_holds(id, &slot)
+                    && index
+                        .slots
+                        .get(&id)
+                        .is_some_and(|indexed| indexed.used == used)
+                {
+                    *guard = None;
+                    index.remove(id);
+                }
+            }
+        }
+    }
+
+    /// Writes back every dirty document, one at a time, waiting for each to
+    /// be free. A failure is logged and leaves the document dirty for the
+    /// next flush.
+    pub(crate) async fn flush(&self) -> Flushed {
+        let ids: Vec<DocumentId> = self.index().slots.keys().copied().collect();
+        let mut flushed = Flushed::default();
+        for id in ids {
+            let Some(slot) = self.index().slots.get(&id).map(|indexed| indexed.slot.clone()) else {
+                continue;
+            };
+            let mut guard = slot.entry.lock().await;
+            let written = self.write_back(&mut guard, id).await;
+            drop(guard);
+            match written {
+                Ok(WrittenBack::Written) => flushed.written += 1,
+                Ok(WrittenBack::Clean) => {}
+                Ok(WrittenBack::Gone) => self.remove_if_empty(id, &slot),
+                Err(error) => {
+                    flushed.failed += 1;
+                    tracing::warn!(
+                        error = &error as &dyn std::error::Error,
+                        %id,
+                        "Failed to write back a document; retrying at the next flush"
+                    );
+                }
+            }
+        }
+        flushed
+    }
+
+    /// Forgets purged documents without writing them back
+    /// (`NFR-RELIABILITY-013`). A request still using one finds it gone in
+    /// the store; the store's `created_at` check keeps a stale copy off a
+    /// new document that reuses the id.
+    pub(crate) fn discard(&self, ids: impl IntoIterator<Item = DocumentId>) {
+        let mut index = self.index();
+        for id in ids {
+            if let Some(slot) = index.remove(id)
+                && let Ok(mut entry) = slot.entry.try_lock()
+            {
+                *entry = None;
+            }
+        }
+    }
+
+    /// Flushes every `interval`, starting one interval from now, until the
+    /// runtime stops (`NFR-RELIABILITY-010`).
+    pub(crate) fn spawn_flush(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
+        let cache = self.clone();
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticks.tick().await;
+                let flushed = cache
+                    .flush()
+                    .instrument(tracing::debug_span!("document_cache.flush"))
+                    .await;
+                if flushed.failed > 0 {
+                    tracing::warn!(
+                        written = flushed.written,
+                        failed = flushed.failed,
+                        "Some documents could not be written back"
+                    );
+                }
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::BTreeMap,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use serde_json::json;
+
+    use super::*;
+
+    struct Row {
+        created_at: DateTime<Utc>,
+        snapshot: Vec<u8>,
+        snapshot_event_id: i64,
+        trashed: bool,
+        updated_at: DateTime<Utc>,
+        properties: Option<Map<String, Value>>,
+    }
+
+    #[derive(Default)]
+    struct Tables {
+        rows: HashMap<DocumentId, Row>,
+        /// `(document, event id, update)` in event order.
+        log: Vec<(DocumentId, i64, Vec<u8>)>,
+        next_event: i64,
+        loads: usize,
+        write_backs: Vec<DocumentId>,
+    }
+
+    /// The store's rules over plain maps: the log is durable at once, a
+    /// snapshot only when written back.
+    #[derive(Default)]
+    struct FakeStore {
+        tables: Mutex<Tables>,
+        fail_write_backs: AtomicBool,
+    }
+
+    impl FakeStore {
+        fn tables(&self) -> MutexGuard<'_, Tables> {
+            self.tables.lock().unwrap()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl DocumentStore for FakeStore {
+        async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
+            let mut tables = self.tables();
+            tables.loads += 1;
+            let Some(row) = tables.rows.get(&id) else {
+                return Ok(None);
+            };
+            let tail: Vec<(i64, Vec<u8>)> = tables
+                .log
+                .iter()
+                .filter(|(document, event, _)| *document == id && *event > row.snapshot_event_id)
+                .map(|(_, event, update)| (*event, update.clone()))
+                .collect();
+            let updates: Vec<Vec<u8>> = tail.iter().map(|(_, update)| update.clone()).collect();
+            Ok(Some(StoredDocument {
+                document: CrdtDocument::restore(&row.snapshot, &updates).unwrap(),
+                created_at: row.created_at,
+                last_event_id: tail.last().map_or(row.snapshot_event_id, |(event, _)| *event),
+                snapshot_current: tail.is_empty(),
+                newest_update_at: None,
+            }))
+        }
+
+        async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended> {
+            let mut tables = self.tables();
+            let tables = &mut *tables;
+            let Some(row) = tables
+                .rows
+                .get_mut(&append.id)
+                .filter(|row| row.created_at == append.created_at)
+            else {
+                return Ok(Appended::Missing);
+            };
+            if row.trashed {
+                return Ok(Appended::Trashed);
+            }
+            if tables
+                .log
+                .iter()
+                .any(|(document, event, _)| *document == append.id && *event > append.after_event_id)
+            {
+                return Ok(Appended::Stale);
+            }
+            tables.next_event += 1;
+            let event_id = tables.next_event;
+            tables.log.push((append.id, event_id, append.update.to_vec()));
+            row.properties = append.properties.cloned();
+            Ok(Appended::Stored {
+                event_id,
+                created_at: Utc::now(),
+            })
+        }
+
+        async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<bool> {
+            if self.fail_write_backs.load(Ordering::Relaxed) {
+                return Err(RepositoryError::storage("Failed to write back")(
+                    "lock timeout".to_string(),
+                ));
+            }
+            let mut tables = self.tables();
+            tables.write_backs.push(write.id);
+            let Some(row) = tables
+                .rows
+                .get_mut(&write.id)
+                .filter(|row| row.created_at == write.created_at)
+            else {
+                return Ok(false);
+            };
+            if write.event_id >= row.snapshot_event_id {
+                row.snapshot = write.state.to_vec();
+                row.snapshot_event_id = write.event_id;
+            }
+            if let Some(at) = write.newest_update_at {
+                row.updated_at = row.updated_at.max(at);
+            }
+            Ok(true)
+        }
+    }
+
+    fn cache(capacity: usize) -> DocumentCache<FakeStore> {
+        DocumentCache::new(FakeStore::default(), capacity)
+    }
+
+    /// A stored page with no properties, created at `created_at`.
+    fn row(created_at: DateTime<Utc>) -> Row {
+        let mut page = CrdtDocument::new();
+        page.define_shape("page".into(), BTreeMap::new()).unwrap();
+        Row {
+            created_at,
+            snapshot: page.encode_state(),
+            snapshot_event_id: 0,
+            trashed: false,
+            updated_at: created_at,
+            properties: None,
+        }
+    }
+
+    fn create(cache: &DocumentCache<FakeStore>) -> DocumentId {
+        let id = DocumentId::new();
+        cache.store().tables().rows.insert(id, row(Utc::now()));
+        id
+    }
+
+    /// Hard-deletes a document and its log, as a purge does.
+    fn purge(cache: &DocumentCache<FakeStore>, id: DocumentId) {
+        let mut tables = cache.store().tables();
+        tables.rows.remove(&id);
+        tables.log.retain(|(document, _, _)| *document != id);
+    }
+
+    /// An update that sets one property on top of `state`.
+    fn edit(state: &CrdtDocument, name: &str, value: &Value) -> Vec<u8> {
+        let mut document = CrdtDocument::restore(&state.encode_state(), &[]).unwrap();
+        let before = state.state_vector();
+        document.set_property(name, value).unwrap();
+        document.encode_state_since(&before)
+    }
+
+    async fn set(cache: &DocumentCache<FakeStore>, id: DocumentId, name: &str, value: Value) -> i64 {
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        cache
+            .append_update(id, UserId::new(), &edit(&loaded.document, name, &value))
+            .await
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    async fn property(cache: &DocumentCache<FakeStore>, id: DocumentId, name: &str) -> Option<Value> {
+        cache
+            .load(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .document
+            .get_properties()
+            .unwrap()
+            .get(name)
+            .cloned()
+    }
+
+    fn loads(cache: &DocumentCache<FakeStore>) -> usize {
+        cache.store().tables().loads
+    }
+
+    fn write_backs(cache: &DocumentCache<FakeStore>) -> Vec<DocumentId> {
+        cache.store().tables().write_backs.clone()
+    }
+
+    // NFR-RELIABILITY-007
+    #[tokio::test]
+    async fn reads_and_writes_of_a_cached_document_do_not_load_it_again() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("One")).await;
+        set(&cache, id, "title", json!("Two")).await;
+        assert_eq!(property(&cache, id, "title").await, Some(json!("Two")));
+        assert_eq!(loads(&cache), 1);
+    }
+
+    // NFR-RELIABILITY-001, NFR-RELIABILITY-012
+    #[tokio::test]
+    async fn an_update_is_in_the_log_with_its_projection_before_it_returns() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let event = set(&cache, id, "title", json!("Logged")).await;
+        let tables = cache.store().tables();
+        assert!(tables.log.iter().any(|(document, logged, _)| *document == id && *logged == event));
+        assert_eq!(
+            tables.rows[&id].properties.as_ref().and_then(|properties| properties.get("title")),
+            Some(&json!("Logged"))
+        );
+        // Nothing was written back yet: the snapshot is the empty one.
+        assert_eq!(tables.rows[&id].snapshot_event_id, 0);
+        assert!(tables.write_backs.is_empty());
+    }
+
+    // NFR-RELIABILITY-001: what the log holds is the document, also when the
+    // cache is gone before any write-back, as after a crash.
+    #[tokio::test]
+    async fn a_new_cache_rebuilds_unflushed_updates_from_the_log() {
+        let first = cache(4);
+        let id = create(&first);
+        set(&first, id, "title", json!("Unflushed")).await;
+        let restarted = DocumentCache::new(
+            FakeStore {
+                tables: Mutex::new(std::mem::take(&mut *first.store().tables())),
+                fail_write_backs: AtomicBool::new(false),
+            },
+            4,
+        );
+        assert_eq!(
+            property(&restarted, id, "title").await,
+            Some(json!("Unflushed"))
+        );
+    }
+
+    // NFR-RELIABILITY-008, NFR-RELIABILITY-009
+    #[tokio::test]
+    async fn the_least_recently_used_document_is_written_back_and_let_go() {
+        let cache = cache(2);
+        let first = create(&cache);
+        let second = create(&cache);
+        let third = create(&cache);
+        set(&cache, first, "title", json!("First")).await;
+        set(&cache, second, "title", json!("Second")).await;
+        // Using the first makes the second the least recently used.
+        property(&cache, first, "title").await;
+        set(&cache, third, "title", json!("Third")).await;
+
+        assert_eq!(cache.len(), 2);
+        assert_eq!(write_backs(&cache), vec![second]);
+        let stored = cache.store().tables().rows[&second].snapshot_event_id;
+        assert!(stored > 0, "the evicted document's snapshot was stored");
+        let before = loads(&cache);
+        assert_eq!(property(&cache, second, "title").await, Some(json!("Second")));
+        assert_eq!(loads(&cache), before + 1, "the evicted document is loaded again");
+    }
+
+    // NFR-RELIABILITY-008: a document a request is using stays.
+    #[tokio::test]
+    async fn a_document_in_use_is_not_evicted() {
+        let cache = cache(1);
+        let busy = create(&cache);
+        let other = create(&cache);
+        set(&cache, busy, "title", json!("Busy")).await;
+        // A request in the middle of using `busy`.
+        let in_use = cache.touch(busy);
+        let guard = in_use.entry.lock().await;
+        set(&cache, other, "title", json!("Other")).await;
+        assert_eq!(cache.len(), 2, "over capacity while the document is in use");
+        assert!(write_backs(&cache).is_empty());
+        drop(guard);
+        cache.finish(busy, in_use).await;
+        assert_eq!(cache.len(), 1);
+        assert_eq!(write_backs(&cache), vec![other]);
+    }
+
+    // NFR-RELIABILITY-009
+    #[tokio::test]
+    async fn a_document_whose_write_back_fails_stays_until_a_later_flush() {
+        let cache = cache(1);
+        let kept = create(&cache);
+        let other = create(&cache);
+        set(&cache, kept, "title", json!("Kept")).await;
+        cache.store().fail_write_backs.store(true, Ordering::Relaxed);
+        property(&cache, other, "title").await;
+        assert_eq!(cache.len(), 2, "the dirty document was not let go");
+
+        assert_eq!(cache.flush().await, Flushed { written: 0, failed: 1 });
+        cache.store().fail_write_backs.store(false, Ordering::Relaxed);
+        assert_eq!(cache.flush().await, Flushed { written: 1, failed: 0 });
+        assert!(cache.store().tables().rows[&kept].snapshot_event_id > 0);
+    }
+
+    // NFR-RELIABILITY-010, NFR-RELIABILITY-011
+    #[tokio::test]
+    async fn a_flush_writes_back_each_changed_document_once() {
+        let cache = cache(4);
+        let first = create(&cache);
+        let second = create(&cache);
+        let unchanged = create(&cache);
+        let event = set(&cache, first, "title", json!("First")).await;
+        set(&cache, second, "title", json!("Second")).await;
+        property(&cache, unchanged, "title").await;
+
+        assert_eq!(cache.flush().await, Flushed { written: 2, failed: 0 });
+        assert_eq!(cache.flush().await, Flushed::default());
+        let tables = cache.store().tables();
+        assert_eq!(tables.rows[&first].snapshot_event_id, event);
+        let snapshot = CrdtDocument::restore(&tables.rows[&first].snapshot, &[]).unwrap();
+        assert_eq!(
+            snapshot.get_properties().unwrap().get("title"),
+            Some(&json!("First"))
+        );
+    }
+
+    // NFR-RELIABILITY-010
+    #[tokio::test]
+    async fn the_flush_task_writes_back_every_interval() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let task = cache.spawn_flush(Duration::from_millis(100));
+        set(&cache, id, "title", json!("Timed")).await;
+        assert!(write_backs(&cache).is_empty(), "nothing before the interval");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while write_backs(&cache).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "the flush task never ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(write_backs(&cache), vec![id]);
+        set(&cache, id, "title", json!("Again")).await;
+        while write_backs(&cache).len() < 2 {
+            assert!(std::time::Instant::now() < deadline, "the flush task stopped");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        task.abort();
+    }
+
+    // NFR-RELIABILITY-002: a refused update leaves no trace in memory.
+    #[tokio::test]
+    async fn a_refused_update_leaves_the_cached_state_as_stored() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Stored")).await;
+        let error = cache
+            .append_update(id, UserId::new(), b"not an update")
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RepositoryError::InvalidUpdate(_)), "{error:?}");
+        assert_eq!(property(&cache, id, "title").await, Some(json!("Stored")));
+    }
+
+    #[tokio::test]
+    async fn an_update_to_a_trashed_document_is_refused_and_not_kept() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        cache.store().tables().rows.get_mut(&id).unwrap().trashed = true;
+        let error = cache
+            .append_update(id, UserId::new(), &edit(&loaded.document, "title", &json!("Late")))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RepositoryError::DocumentTrashed), "{error:?}");
+        assert_eq!(property(&cache, id, "title").await, None);
+    }
+
+    // The log is ahead of the cache: something else wrote to it. The cache
+    // reloads and applies the update on top of what the log holds.
+    #[tokio::test]
+    async fn a_stale_copy_is_reloaded_before_the_update_is_stored() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        {
+            let foreign = edit(&loaded.document, "status", &json!("foreign"));
+            let mut tables = cache.store().tables();
+            tables.next_event += 1;
+            let event = tables.next_event;
+            tables.log.push((id, event, foreign));
+        }
+        set(&cache, id, "title", json!("Ours")).await;
+        let properties = cache.load(id).await.unwrap().unwrap().document.get_properties().unwrap();
+        assert_eq!(properties.get("status"), Some(&json!("foreign")));
+        assert_eq!(properties.get("title"), Some(&json!("Ours")));
+    }
+
+    // NFR-RELIABILITY-013
+    #[tokio::test]
+    async fn a_purged_document_is_forgotten_and_not_written_over_its_successor() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Purged")).await;
+        purge(&cache, id);
+        cache.discard([id]);
+        assert_eq!(cache.len(), 0);
+
+        // A new document takes the id.
+        cache
+            .store()
+            .tables()
+            .rows
+            .insert(id, row(Utc::now() + chrono::Duration::seconds(1)));
+        assert_eq!(cache.flush().await, Flushed::default());
+        assert!(write_backs(&cache).is_empty());
+        assert_eq!(property(&cache, id, "title").await, None);
+    }
+
+    // NFR-RELIABILITY-013: a copy that missed the purge cannot write to the
+    // document that took the id.
+    #[tokio::test]
+    async fn a_copy_of_a_purged_document_cannot_reach_a_new_one() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Old")).await;
+        // Purged and recreated behind the cache's back.
+        purge(&cache, id);
+        cache
+            .store()
+            .tables()
+            .rows
+            .insert(id, row(Utc::now() + chrono::Duration::seconds(1)));
+        assert_eq!(cache.flush().await, Flushed::default());
+        assert_eq!(cache.len(), 0, "the copy of the old document was dropped");
+        assert_eq!(cache.store().tables().rows[&id].snapshot_event_id, 0);
+        assert_eq!(property(&cache, id, "title").await, None);
+    }
+
+    #[tokio::test]
+    async fn a_missing_document_takes_no_place_in_the_cache() {
+        let cache = cache(4);
+        assert!(cache.load(DocumentId::new()).await.unwrap().is_none());
+        assert!(
+            cache
+                .append_update(DocumentId::new(), UserId::new(), &[])
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(cache.len(), 0);
+    }
+}

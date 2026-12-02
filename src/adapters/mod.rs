@@ -1,3 +1,4 @@
+pub mod document_cache;
 pub mod filesystem_blobs;
 pub mod http_link_preview;
 #[cfg(test)]

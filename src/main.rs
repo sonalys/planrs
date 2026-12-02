@@ -1,5 +1,6 @@
 use planrs::{
     adapters::{
+        document_cache,
         filesystem_blobs::FilesystemBlobStore,
         http_link_preview::HttpLinkPreviewFetcher,
         postgres::{PoolConfig, PostgresRepository},
@@ -89,8 +90,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         max_connections: max_connections(env::var("PLANRS_DB_MAX_CONNECTIONS").ok().as_deref())?,
         ..PoolConfig::default()
     };
-    let postgres = Arc::new(PostgresRepository::connect_with(&database_url, pool_config).await?);
+    // Invalid cache settings stop startup like any other (FR-API-006).
+    let cache_capacity = positive_setting(
+        "PLANRS_DOCUMENT_CACHE_CAPACITY",
+        env::var("PLANRS_DOCUMENT_CACHE_CAPACITY").ok().as_deref(),
+        document_cache::DEFAULT_CAPACITY,
+    )?;
+    let flush_interval = Duration::from_secs(positive_setting(
+        "PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS",
+        env::var("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS").ok().as_deref(),
+        document_cache::DEFAULT_FLUSH_INTERVAL.as_secs(),
+    )?);
+    let postgres = Arc::new(
+        PostgresRepository::connect_with(&database_url, pool_config)
+            .await?
+            .with_document_cache_capacity(cache_capacity),
+    );
     postgres.migrate().await?;
+    info!(
+        capacity = cache_capacity,
+        flush_interval_secs = flush_interval.as_secs(),
+        "Caching hot documents"
+    );
+    // NFR-RELIABILITY-010
+    postgres.spawn_document_write_back(flush_interval);
+    let cached_documents = postgres.clone();
     let user_repository: Arc<dyn UserRepository> = postgres.clone();
     let document_repository: Arc<dyn DocumentRepository> = postgres.clone();
     let session_repository: Arc<dyn SessionRepository> = postgres.clone();
@@ -198,11 +222,40 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(&address).await?;
     info!("Listening on {}", listener.local_addr()?);
 
-    axum::serve(listener, router)
+    let served = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
-        .await?;
+        .await;
+    // NFR-RELIABILITY-011: also when serving failed. Every update is in the
+    // log already; this stores the snapshots, so the next start replays
+    // nothing.
+    let flushed = cached_documents.flush_documents().await;
+    if flushed.failed > 0 {
+        error!(
+            written = flushed.written,
+            failed = flushed.failed,
+            "Some documents could not be written back on shutdown; the next start replays their log"
+        );
+    } else {
+        info!(written = flushed.written, "Wrote back cached documents");
+    }
+    served?;
     info!("Shutdown successful");
     Ok(())
+}
+
+/// A positive integer setting, or `default` when the variable is unset or
+/// blank. Any other value stops startup instead of running with a guess.
+fn positive_setting<T>(name: &str, value: Option<&str>, default: T) -> Result<T, String>
+where
+    T: std::str::FromStr + PartialOrd + Default,
+{
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(default),
+        Some(value) => match value.parse::<T>() {
+            Ok(parsed) if parsed > T::default() => Ok(parsed),
+            _ => Err(format!("{name} must be a positive integer, got {value:?}")),
+        },
+    }
 }
 
 /// The pool size from `PLANRS_DB_MAX_CONNECTIONS`, or the default when the
@@ -286,6 +339,25 @@ mod tests {
         assert!(max_connections(Some("0")).is_err());
         assert!(max_connections(Some("-1")).is_err());
         assert!(max_connections(Some("many")).is_err());
+    }
+
+    // FR-API-005, FR-API-006
+    #[test]
+    fn document_cache_settings_come_from_the_environment_or_the_default() {
+        let capacity =
+            |value| positive_setting("PLANRS_DOCUMENT_CACHE_CAPACITY", value, 256_usize);
+        assert_eq!(capacity(None), Ok(256));
+        assert_eq!(capacity(Some(" ")), Ok(256));
+        assert_eq!(capacity(Some("1000")), Ok(1000));
+        let interval =
+            |value| positive_setting("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS", value, 5_u64);
+        assert_eq!(interval(None), Ok(5));
+        assert_eq!(interval(Some(" 30 ")), Ok(30));
+        for invalid in ["0", "-1", "1.5", "5s", "many"] {
+            let error = interval(Some(invalid)).unwrap_err();
+            assert!(error.contains("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS"), "{error}");
+            assert!(capacity(Some(invalid)).is_err(), "{invalid}");
+        }
     }
 
     // FR-UNFURL-040

@@ -1,6 +1,8 @@
 # DR-0006: Snapshot plus append-only update log, with bounded retention
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-01); when snapshots are written is superseded by
+DR-0050 (2026-12-02), which writes them back from an in-memory LRU cache of hot
+documents instead of every 32 updates and on load.
 
 ## Context
 
