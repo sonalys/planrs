@@ -3,6 +3,7 @@ import { noticesState } from '@/lib/app/notices.svelte'
 import {
   COPY_FAILED_WARNING,
   ClipboardContent,
+  copyContent,
   packClipboardHtml,
   pngImage,
   registerClipboardOwner,
@@ -192,6 +193,140 @@ describe('a copy that could not be written', () => {
       release()
       owner.remove()
     }
+  })
+})
+
+// FR-SECTION-088: a browser that refuses the page the clipboard still
+// copies on its own, and the page fills that copy.
+describe('a browser that refuses to let the page write the clipboard', () => {
+  afterEach(() => {
+    setClipboardAccess(null)
+    window.getSelection()?.removeAllRanges()
+    vi.unstubAllGlobals()
+  })
+
+  it('leaves the copy shortcut to the browser and fills its copy', async () => {
+    const write = vi.fn(async () => {})
+    const query = vi.fn(async () => ({ state: 'denied', onchange: null }))
+    vi.stubGlobal('ClipboardItem', class {})
+    vi.stubGlobal('navigator', {
+      clipboard: { write, writeText: write },
+      permissions: { query },
+    })
+    setClipboardAccess(null)
+    const owner = document.createElement('div')
+    owner.textContent = 'https://example.com/a'
+    document.body.append(owner)
+    const release = registerClipboardOwner(owner, {
+      order: 'outer',
+      copy: ({ data }) => {
+        data.setData('text/plain', 'https://example.com/a')
+        data.setData(PAGE, '{"version":1}')
+        return true
+      },
+    })
+    try {
+      await vi.waitFor(() =>
+        expect(query).toHaveBeenCalledWith({ name: 'clipboard-write' }),
+      )
+      // The permission's answer is read before the member copies.
+      await Promise.resolve()
+      window.getSelection()?.selectAllChildren(owner)
+      const key = new KeyboardEvent('keydown', {
+        key: 'c',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      owner.dispatchEvent(key)
+      expect(key.defaultPrevented).toBe(false)
+      expect(write).not.toHaveBeenCalled()
+
+      // The browser copies on its own and lets the page fill it.
+      const carried: Record<string, string> = {}
+      const copy = new Event('copy', { bubbles: true, cancelable: true })
+      Object.defineProperty(copy, 'clipboardData', {
+        value: {
+          types: [],
+          getData: (type: string) => carried[type] ?? '',
+          setData: (type: string, value: string) => {
+            carried[type] = value
+          },
+          clearData: () => {},
+        },
+      })
+      owner.dispatchEvent(copy)
+      expect(copy.defaultPrevented).toBe(true)
+      expect(carried['text/plain']).toBe('https://example.com/a')
+      expect(unpackClipboardHtml(carried['text/html'] ?? '').custom).toEqual({
+        [PAGE]: '{"version":1}',
+      })
+    } finally {
+      release()
+      owner.remove()
+    }
+  })
+})
+
+// FR-LINK-047, FR-SECTION-088: a button copies through the browser's own
+// copy when the page may not write the clipboard, or its write is refused.
+describe('copying from a button', () => {
+  afterEach(() => {
+    setClipboardAccess(null)
+    vi.restoreAllMocks()
+    // The browser's own copy, stubbed on the document, goes back to jsdom's.
+    Reflect.deleteProperty(document, 'execCommand')
+  })
+
+  /** The browser's copy: a `copy` event the page fills, made at once. */
+  function browserCopy(): Record<string, string> {
+    const carried: Record<string, string> = {}
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: vi.fn((command: string) => {
+        if (command !== 'copy') return false
+        const copy = new Event('copy', { bubbles: true, cancelable: true })
+        Object.defineProperty(copy, 'clipboardData', {
+          value: {
+            types: [],
+            getData: (type: string) => carried[type] ?? '',
+            setData: (type: string, value: string) => {
+              carried[type] = value
+            },
+            clearData: () => {},
+          },
+        })
+        document.body.dispatchEvent(copy)
+        return copy.defaultPrevented
+      }),
+    })
+    return carried
+  }
+
+  function linkContent(): ClipboardContent {
+    const content = new ClipboardContent()
+    content.setData('text/plain', 'https://example.com/a')
+    content.setData('text/html', '<a href="https://example.com/a">https://example.com/a</a>')
+    return content
+  }
+
+  it('copies through the browser where the page may not write', async () => {
+    const carried = browserCopy()
+    const write = vi.fn(async () => {})
+    setClipboardAccess({ canWrite: () => false, write })
+    await expect(copyContent(linkContent())).resolves.toBe(true)
+    expect(write).not.toHaveBeenCalled()
+    expect(carried['text/plain']).toBe('https://example.com/a')
+  })
+
+  it('copies through the browser when the write is refused', async () => {
+    const carried = browserCopy()
+    setClipboardAccess({
+      canWrite: () => true,
+      write: () => Promise.reject(new DOMException('denied', 'NotAllowedError')),
+    })
+    await expect(copyContent(linkContent())).resolves.toBe(true)
+    expect(carried['text/plain']).toBe('https://example.com/a')
   })
 })
 

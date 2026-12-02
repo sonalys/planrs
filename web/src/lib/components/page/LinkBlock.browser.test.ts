@@ -5,9 +5,14 @@ import { accessState } from '@/lib/app/access.svelte'
 import {
   linkBlockAdded,
   requestLinkBlockPreview,
+  setLinkBlockLayout,
   showLinkBlockAsLink,
 } from '@/lib/app/linkBlocks.svelte'
 import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
+import {
+  type ClipboardContent,
+  setClipboardAccess,
+} from '@/lib/editor/clipboardCommands'
 import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
 import { documentId, newSectionId } from '@/lib/models/ids'
@@ -20,8 +25,10 @@ import PageStructureHarness from '@/test/PageStructureHarness.svelte'
  * FR-LINK-003, FR-LINK-005); pasted anywhere else it stays a link
  * (FR-LINK-002); Show preview turns a link in the text into a block between
  * the text around it (FR-LINK-021) and Show as link turns a block back into
- * a link (FR-LINK-020); each change and the stored preview are one undoable
- * step (FR-LINK-023), like any other block's (FR-LINK-030). The preview
+ * a link (FR-LINK-020); a writer chooses the card layout from the card and
+ * from the link editor (FR-LINK-040, FR-LINK-042); each
+ * change and the stored preview are one undoable step (FR-LINK-023), like any
+ * other block's (FR-LINK-030). The preview
  * endpoint is stubbed at `fetch`; everything above it is the app's own code.
  */
 
@@ -87,6 +94,7 @@ function setup(sections: PageSectionEntry[]): HTMLElement {
     linkPreviewPending,
     onRequestLinkBlockPreview: requestLinkBlockPreview,
     onShowLinkBlockAsLink: showLinkBlockAsLink,
+    onSetLinkBlockLayout: setLinkBlockLayout,
     onLinkBlockAdded: linkBlockAdded,
   })
   return container
@@ -274,45 +282,60 @@ describe('pasting a link', () => {
   })
 })
 
+/** Open the link editor of the first link in the page's text. */
+async function openLinkEditor(container: HTMLElement): Promise<void> {
+  const anchor = await waitFor(() => {
+    const found = flowEditor(container).querySelector('a')
+    if (!found?.firstChild) throw new Error('link missing')
+    return found
+  })
+  await userEvent.click(anchor)
+  const range = document.createRange()
+  range.selectNodeContents(anchor)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  document.dispatchEvent(new Event('selectionchange'))
+  const linkButton = await waitFor(() => {
+    const found = document.body.querySelector<HTMLButtonElement>(
+      ':scope > .rich-text-toolbar button[aria-label="Link"]',
+    )
+    if (!found) throw new Error('toolbar missing')
+    return found
+  })
+  await userEvent.click(linkButton)
+}
+
+/** A choice of FR-LINK-042 in the open link editor. */
+function linkEditorChoice(label: string): Promise<HTMLButtonElement> {
+  return waitFor(() => {
+    const found = document.body.querySelector<HTMLButtonElement>(
+      `.rich-text-link-panel [role="group"] button[aria-label="${label}"]`,
+    )
+    if (!found) throw new Error(`${label} missing`)
+    return found
+  })
+}
+
 describe('switching between a link and a block', () => {
-  // FR-LINK-021, FR-LINK-023
+  // FR-LINK-021, FR-LINK-023, FR-LINK-042
   it('turns a link in the text into a block between the text around it', async () => {
     const container = setup([
       text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
     ])
-    const anchor = await waitFor(() => {
-      const found = flowEditor(container).querySelector('a')
-      if (!found?.firstChild) throw new Error('link missing')
-      return found
-    })
-    await userEvent.click(anchor)
-    const range = document.createRange()
-    range.selectNodeContents(anchor)
-    const selection = window.getSelection()
-    selection?.removeAllRanges()
-    selection?.addRange(range)
-    document.dispatchEvent(new Event('selectionchange'))
-    const linkButton = await waitFor(() => {
-      const found = document.body.querySelector<HTMLButtonElement>(
-        ':scope > .rich-text-toolbar button[aria-label="Link"]',
-      )
-      if (!found) throw new Error('toolbar missing')
-      return found
-    })
-    await userEvent.click(linkButton)
-    const show = await waitFor(() => {
-      const found = [
-        ...document.body.querySelectorAll<HTMLButtonElement>(
-          '.rich-text-link-panel button',
-        ),
-      ].find((button) => button.textContent?.trim() === 'Show preview')
-      if (!found) throw new Error('Show preview missing')
-      return found
-    })
+    await openLinkEditor(container)
+    const show = await linkEditorChoice('Image beside text')
+    // FR-LINK-042: the link editor reports link as the choice in use.
+    expect(
+      document.body
+        .querySelector('.rich-text-link-panel button[aria-label="Show as link"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
     await userEvent.click(show)
 
     await waitFor(() => expect(types()).toEqual(['text', 'link', 'text']))
     expect(linkOf(1)?.href).toBe(HREF)
+    expect(linkOf(1)?.layout).toBeUndefined()
     await waitFor(() => expect(paragraphs(container)).toEqual(['See', 'for more']))
     await waitFor(() => expect(linkOf(1)?.preview?.title).toBe('Example article'))
     expect(requests).toHaveLength(1)
@@ -329,6 +352,176 @@ describe('switching between a link and a block', () => {
     ).toBe(HREF)
   })
 
+  // FR-LINK-021, FR-LINK-041, FR-LINK-042: from the text, straight to the
+  // stacked layout, which the stored preview keeps.
+  it('turns a link in the text into a stacked block', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    await openLinkEditor(container)
+    await userEvent.click(await linkEditorChoice('Image on top'))
+
+    await waitFor(() => expect(types()).toEqual(['text', 'link', 'text']))
+    await waitFor(() => expect(linkOf(1)?.preview?.title).toBe('Example article'))
+    expect(linkOf(1)).toEqual({
+      href: HREF,
+      layout: 'stacked',
+      preview: expect.objectContaining({ title: 'Example article' }),
+    })
+    await waitFor(() =>
+      expect(
+        container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+      ).toBe('stacked'),
+    )
+    expect(requests).toHaveLength(1)
+  })
+
+  // FR-LINK-046, FR-LINK-042: a mouse over a link shows the choices beside
+  // its end; one makes a block in that layout.
+  it('offers the choices in a popup beside a link the mouse is over', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    const anchor = await waitFor(() => {
+      const found = flowEditor(container).querySelector('a')
+      if (!found?.firstChild) throw new Error('link missing')
+      return found
+    })
+    const focused = document.activeElement
+    await userEvent.hover(anchor)
+    const popup = await waitFor(() => {
+      const found = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-link-popup',
+      )
+      if (!found) throw new Error('popup missing')
+      return found
+    })
+    // Under the link, its end at the link's end, without taking the focus.
+    const link = anchor.getBoundingClientRect()
+    const box = popup.getBoundingClientRect()
+    expect(box.top).toBeGreaterThanOrEqual(link.bottom)
+    expect(box.right).toBeCloseTo(link.right, 0)
+    expect(document.activeElement).toBe(focused)
+    // FR-LINK-047: Copy link first, set apart from the choices.
+    const parts = [...popup.children].map(
+      (part) => part.getAttribute('aria-label') ?? part.className,
+    )
+    expect(parts).toEqual([
+      'Copy link',
+      'link-copy-status',
+      'link-actions-divider',
+      'Show link as',
+    ])
+    expect(
+      popup
+        .querySelector('button[aria-label="Show as link"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
+    // Escape puts it away; the mouse brings it back.
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(document.body.querySelector('.rich-text-link-popup')).toBeNull(),
+    )
+    await userEvent.unhover(anchor)
+    await userEvent.hover(anchor)
+    const stacked = await waitFor(() => {
+      const found = document.body.querySelector<HTMLButtonElement>(
+        '.rich-text-link-popup button[aria-label="Image on top"]',
+      )
+      if (!found) throw new Error('popup missing')
+      return found
+    })
+    // The mouse moves from the link onto the popup, which stays.
+    await userEvent.hover(stacked)
+    await userEvent.click(stacked)
+
+    await waitFor(() => expect(types()).toEqual(['text', 'link', 'text']))
+    expect(linkOf(1)?.layout).toBe('stacked')
+    await waitFor(() => expect(linkOf(1)?.preview?.title).toBe('Example article'))
+    expect(document.body.querySelector('.rich-text-link-popup')).toBeNull()
+    expect(requests).toHaveLength(1)
+  })
+
+  // FR-LINK-047: the popup copies the link's address as text and as a link.
+  it('copies the link from the popup', async () => {
+    const copied: ClipboardContent[] = []
+    setClipboardAccess({
+      canWrite: () => true,
+      write: async (content) => {
+        copied.push(content)
+      },
+    })
+    try {
+      const container = setup([
+        text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+      ])
+      const anchor = await waitFor(() => {
+        const found = flowEditor(container).querySelector('a')
+        if (!found?.firstChild) throw new Error('link missing')
+        return found
+      })
+      await userEvent.hover(anchor)
+      const copy = await waitFor(() => {
+        const found = document.body.querySelector<HTMLButtonElement>(
+          '.rich-text-link-popup button[aria-label="Copy link"]',
+        )
+        if (!found) throw new Error('popup missing')
+        return found
+      })
+      await userEvent.hover(copy)
+      await userEvent.click(copy)
+      await waitFor(() => expect(copied).toHaveLength(1))
+      const { plain, html } = copied[0]?.wire() ?? { plain: '', html: '' }
+      expect(plain).toBe(HREF)
+      expect(html).toContain(`href="${HREF}"`)
+      await waitFor(() =>
+        expect(
+          document.body.querySelector('.rich-text-link-popup [role="status"]')
+            ?.textContent,
+        ).toBe('Copied'),
+      )
+    } finally {
+      setClipboardAccess(null)
+    }
+  })
+
+  // FR-LINK-048: nothing shows while a selection is being made.
+  it('shows no popup while a mouse button or Shift is held', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    const anchor = await waitFor(() => {
+      const found = flowEditor(container).querySelector('a')
+      if (!found?.firstChild) throw new Error('link missing')
+      return found
+    })
+    for (const held of [{ buttons: 1 }, { shiftKey: true }]) {
+      anchor.dispatchEvent(
+        new PointerEvent('pointerover', {
+          pointerType: 'mouse',
+          bubbles: true,
+          ...held,
+        }),
+      )
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+      expect(document.body.querySelector('.rich-text-link-popup')).toBeNull()
+    }
+    // With nothing held, it shows.
+    anchor.dispatchEvent(
+      new PointerEvent('pointerover', { pointerType: 'mouse', bubbles: true }),
+    )
+    await waitFor(() =>
+      expect(document.body.querySelector('.rich-text-link-popup')).not.toBeNull(),
+    )
+    // Pressing a button puts it away.
+    anchor.dispatchEvent(
+      new PointerEvent('pointerdown', { pointerType: 'mouse', bubbles: true, buttons: 1 }),
+    )
+    await waitFor(() =>
+      expect(document.body.querySelector('.rich-text-link-popup')).toBeNull(),
+    )
+  })
+
   // FR-LINK-020, FR-LINK-023, FR-LINK-030
   it('turns a block into a link in the text, and back with undo', async () => {
     const preview = { title: 'Example article', site: 'Example' }
@@ -337,25 +530,31 @@ describe('switching between a link and a block', () => {
       type: 'link',
       link: { href: HREF, preview },
     }
+    const warn = vi.spyOn(console, 'warn')
     const container = setup([text('<p>Before</p>'), block, text('<p>After</p>')])
     const button = await waitFor(() => {
       const found = container.querySelector<HTMLButtonElement>(
-        '.link-section-actions button',
+        '.link-card .link-card-actions button[aria-label="Show as link"]',
       )
       if (!found) throw new Error('actions missing')
       return found
     })
-    expect(button.getAttribute('aria-label')).toBe(
-      'Show as link: Example article',
+    expect(button.closest('[role="group"]')?.getAttribute('aria-label')).toBe(
+      'Show Example article as',
     )
     // A block with a preview is not asked for one again.
-    expect(container.querySelector('.link-section-actions button + button')).toBeNull()
+    expect(
+      container.querySelector('.link-card-actions button[aria-label^="Load preview"]'),
+    ).toBeNull()
     await userEvent.click(button)
 
     await waitFor(() => expect(types()).toEqual(['text', 'text', 'text']))
     await waitFor(() =>
       expect(paragraphs(container)).toEqual(['Before', HREF, 'After']),
     )
+    // The card goes without Svelte reading what it left behind.
+    expect(warn.mock.calls.flat().join(' ')).not.toMatch(/derived_inert/)
+    warn.mockRestore()
     expect(
       flowEditor(container).querySelector(`p a[href="${HREF}"]`)?.textContent,
     ).toBe(HREF)
@@ -370,5 +569,86 @@ describe('switching between a link and a block', () => {
       ),
     )
     expect(requests).toHaveLength(0)
+  })
+})
+
+describe('choosing the card layout', () => {
+  // FR-LINK-040, FR-LINK-043, FR-LINK-023: the layout is stored in the block, as one
+  // step of the page editor's history.
+  it('stores the chosen layout in the block, and undo takes it back', async () => {
+    const preview = {
+      title: 'Example article',
+      site: 'Example',
+      image: { blob: documentId('0190a000-0000-7000-8000-0000000000e2') },
+    }
+    const block: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'link',
+      link: { href: HREF, preview },
+    }
+    const container = setup([text('<p>Before</p>'), block])
+    const stacked = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>(
+        '.link-card-actions button[aria-label="Image on top"]',
+      )
+      if (!found) throw new Error('layout control missing')
+      return found
+    })
+    expect(stacked.getAttribute('aria-pressed')).toBe('false')
+    await userEvent.click(stacked)
+
+    await waitFor(() =>
+      expect(linkOf(1)).toEqual({ href: HREF, preview, layout: 'stacked' }),
+    )
+    await waitFor(() =>
+      expect(
+        container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+      ).toBe('stacked'),
+    )
+    expect(
+      container
+        .querySelector('.link-card-actions button[aria-label="Image on top"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
+
+    await undo(container, 'Before')
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF, preview }))
+    await waitFor(() =>
+      expect(
+        container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+      ).toBe('side'),
+    )
+    expect(requests).toHaveLength(0)
+  })
+
+  // FR-LINK-040: Enter on the layout in use, or at the caret after the
+  // block, leaves the layout as it is.
+  it('leaves the layout alone when Enter is pressed', async () => {
+    const block: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'link',
+      link: { href: HREF, preview: { title: 'Example article' }, layout: 'stacked' },
+    }
+    const container = setup([text('<p>Before</p>'), block])
+    const pressed = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>(
+        '.link-card-actions button[aria-label="Image on top"]',
+      )
+      if (!found) throw new Error('layout control missing')
+      return found
+    })
+    pressed.focus()
+    await userEvent.keyboard('{Enter}')
+    const end = container.querySelector<HTMLElement>(
+      `[data-block-end="${block.id}"]`,
+    )
+    if (!end) throw new Error('caret after the block missing')
+    end.focus()
+    await userEvent.keyboard('{Enter}')
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(linkOf(1)).toEqual(block.link)
+    expect(
+      container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+    ).toBe('stacked')
   })
 })

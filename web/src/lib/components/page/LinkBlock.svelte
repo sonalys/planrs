@@ -1,10 +1,22 @@
 <script lang="ts">
-  import { linkHost, parseLinkValue } from '@/lib/models/link'
+  import {
+    linkBlockLayout,
+    linkHost,
+    parseLinkValue,
+    type LinkCardLayout,
+    type LinkShownAs,
+  } from '@/lib/models/link'
   import type { LinkBlockConfig } from '@/lib/models/types'
+  import {
+    PAGE_CLIPBOARD_MIME,
+    serializePageClipboard,
+  } from '@/lib/editor/pageClipboard'
+  import CopyLinkButton from './CopyLinkButton.svelte'
+  import LinkLayoutChoice from './LinkLayoutChoice.svelte'
   import LinkPreviewCard from './LinkPreviewCard.svelte'
 
   interface Props {
-    /** The block's link and stored preview (DR-0047). */
+    /** The block's link, stored preview, and card layout (DR-0047, DR-0048). */
     link: LinkBlockConfig | null | undefined
     /** The writer who asked is waiting for the preview (FR-LINK-005). */
     loading?: boolean
@@ -16,6 +28,8 @@
     onShowAsLink?: () => void
     /** FR-LINK-022: ask again for the preview of a block without one. */
     onLoadPreview?: () => void
+    /** FR-LINK-040: store the card's layout. */
+    onLayoutChange?: (layout: LinkCardLayout) => void
   }
 
   let {
@@ -25,37 +39,91 @@
     online = true,
     onShowAsLink,
     onLoadPreview,
+    onLayoutChange,
   }: Props = $props()
 
   // The block's value comes from the page, which any writer can change: only
-  // an `http` or `https` link with a valid preview is shown (DR-0047).
+  // an `http` or `https` link with a valid preview is shown (DR-0047), and
+  // any layout but stacked is side (FR-LINK-045).
   const value = $derived(parseLinkValue(link))
-  // The same buttons stand beside every link block of a page; their names say
+  const layout = $derived(linkBlockLayout(link))
+  // The same controls stand on every link block of a page; their names say
   // which link they change.
   const name = $derived(value ? (value.preview?.title ?? linkHost(value.href)) : '')
+
+  // FR-LINK-042: the ways this block can be shown. Every card has a layout
+  // to choose; one without an image keeps it until it has one (FR-LINK-044).
+  const choices = $derived<LinkShownAs[]>([
+    ...(onShowAsLink ? (['link'] as const) : []),
+    ...(onLayoutChange ? (['side', 'stacked'] as const) : []),
+  ])
+  const canLoadPreview = $derived(
+    Boolean(onLoadPreview && value && !value.preview && !loading && online),
+  )
+  // FR-LINK-049: copying is for everyone who sees the card; changing it
+  // only for a writer (FR-LINK-014).
+  const canChange = $derived(
+    canWrite && (choices.length > 0 || canLoadPreview),
+  )
+  // FR-LINK-049, FR-LINK-031: the block as the app copies it, so a paste in
+  // the app makes the same card without asking for its preview again.
+  const copiedBlock = $derived<Record<string, string>>(
+    value
+      ? {
+          [PAGE_CLIPBOARD_MIME]: serializePageClipboard([
+            {
+              type: 'link',
+              link: {
+                href: value.href,
+                ...(value.preview ? { preview: value.preview } : {}),
+                ...(layout === 'stacked' ? { layout } : {}),
+              },
+            },
+          ]),
+        }
+      : {},
+  )
+
+  function choose(choice: LinkShownAs): void {
+    // FR-LINK-020: the link choice is Show as link.
+    if (choice === 'link') onShowAsLink?.()
+    else onLayoutChange?.(choice)
+  }
 </script>
+
+<!-- FR-LINK-024, FR-LINK-026: the actions are inside the card. -->
+{#snippet actions()}
+  {#if value}
+    <CopyLinkButton href={value.href} formats={copiedBlock} />
+  {/if}
+  {#if canChange}
+    <span class="link-actions-divider" aria-hidden="true"></span>
+  {/if}
+  {#if canWrite && choices.length > 0}
+    <LinkLayoutChoice
+      current={layout}
+      {choices}
+      label={`Show ${name} as`}
+      onchoose={choose}
+    />
+  {/if}
+  {#if canWrite && canLoadPreview}
+    <button
+      type="button"
+      aria-label={`Load preview: ${name}`}
+      onclick={onLoadPreview}>Load preview</button
+    >
+  {/if}
+{/snippet}
 
 <div class="link-section">
   {#if value}
-    <LinkPreviewCard link={value} {loading} />
-    {#if canWrite && (onShowAsLink || onLoadPreview)}
-      <div class="link-section-actions">
-        {#if onShowAsLink}
-          <button
-            type="button"
-            aria-label={`Show as link: ${name}`}
-            onclick={onShowAsLink}>Show as link</button
-          >
-        {/if}
-        {#if onLoadPreview && !value.preview && !loading && online}
-          <button
-            type="button"
-            aria-label={`Load preview: ${name}`}
-            onclick={onLoadPreview}>Load preview</button
-          >
-        {/if}
-      </div>
-    {/if}
+    <LinkPreviewCard
+      link={value}
+      {loading}
+      {layout}
+      {actions}
+    />
   {:else}
     <p class="link-section-unavailable">Link unavailable</p>
   {/if}

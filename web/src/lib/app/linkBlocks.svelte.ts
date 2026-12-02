@@ -1,5 +1,10 @@
 import { type SectionId, trySectionId } from '@/lib/models/ids'
-import { type LinkPreview, linkHref } from '@/lib/models/link'
+import {
+  type LinkCardLayout,
+  type LinkPreview,
+  linkBlockLayout,
+  linkHref,
+} from '@/lib/models/link'
 import type { LinkBlockConfig, PageSectionEntry } from '@/lib/models/types'
 import { accessState, requirePageWrite } from './access.svelte'
 import { touchSelectedDocument } from './documents.svelte'
@@ -15,7 +20,8 @@ import { routingState } from './routing.svelte'
 
 /**
  * Link blocks in a page (FR-LINK, DR-0047): asking for a block's preview and
- * storing it, and turning a block back into a link in the text.
+ * storing it, choosing its card layout (DR-0048), and turning a block back
+ * into a link in the text.
  */
 
 /**
@@ -44,6 +50,20 @@ function blockHref(id: SectionId): string | null {
 
 function linkBlock(id: SectionId, link: LinkBlockConfig): PageSectionEntry {
   return { id, type: 'link', link }
+}
+
+/**
+ * `link` with card layout `layout`; the default side layout is stored by
+ * leaving `layout` out (DR-0048).
+ */
+function withLayout(
+  link: LinkBlockConfig,
+  layout: LinkCardLayout,
+): LinkBlockConfig {
+  const next: LinkBlockConfig = { ...link }
+  if (layout === 'stacked') next.layout = 'stacked'
+  else delete next.layout
+  return next
 }
 
 /**
@@ -97,14 +117,43 @@ export async function requestLinkBlockPreview(
   if (block?.type !== 'link' || !block.link || blockHref(id) !== href) {
     return false
   }
+  // FR-LINK-041: the block keeps its layout.
   const stored = await writeLinkBlock(
     id,
     block.link,
-    { href, preview },
+    withLayout({ href, preview }, linkBlockLayout(block.link)),
     editor,
   )
   if (stored) touchSelectedDocument()
   return stored
+}
+
+/**
+ * FR-LINK-040, FR-LINK-043: store card layout `layout` in link block `id`, so
+ * every reader sees it, as one undoable step (FR-LINK-023). Resolves to
+ * whether the block changed.
+ */
+export async function setLinkBlockLayout(
+  id: SectionId,
+  layout: LinkCardLayout,
+  editor: LinkBlockEditorSource,
+): Promise<boolean> {
+  if (!requirePageWrite()) return false
+  const block = findPageSection(id)
+  if (block?.type !== 'link' || !block.link || !blockHref(id)) return false
+  if (linkBlockLayout(block.link) === layout) return false
+  const stored = await writeLinkBlock(
+    id,
+    block.link,
+    withLayout(block.link, layout),
+    editor,
+  )
+  if (!stored) {
+    noticesState.editorError = 'The page could not change how this link is shown.'
+    return false
+  }
+  touchSelectedDocument()
+  return true
 }
 
 /**

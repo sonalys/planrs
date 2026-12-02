@@ -151,7 +151,12 @@
   } from '@/lib/models/users'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
 import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
-  import { linkHref, loneLink } from '@/lib/models/link'
+  import {
+    type LinkCardLayout,
+    type LinkShownAs,
+    linkHref,
+    loneLink,
+  } from '@/lib/models/link'
   import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
@@ -171,6 +176,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   } from '@/lib/models/sectionCommands'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
+  import CopyLinkButton from '@/lib/components/page/CopyLinkButton.svelte'
+  import LinkLayoutChoice from '@/lib/components/page/LinkLayoutChoice.svelte'
   import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
@@ -2861,6 +2868,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     from: number,
     to: number,
     href: string,
+    layout: LinkCardLayout = 'side',
   ): { id: string; replaced: string | null } | null {
     const place = linkBlockPlace(from, to)
     const page = pageStructureHistory()
@@ -2925,7 +2933,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         .findIndex((entry) => pageBlockId(entry) === sectionId)
       let index = held < 0 ? list.length : keep ? held + 1 : held
       if (!keep && held >= 0) removePageBlock(list, held)
-      insertPageBlock(list, index, { id: blockId, type: 'link', link: { href } })
+      // DR-0048: the side layout is stored by leaving `layout` out.
+      insertPageBlock(list, index, {
+        id: blockId,
+        type: 'link',
+        link: layout === 'stacked' ? { href, layout } : { href },
+      })
       index += 1
       if (tailSection) {
         insertPageBlock(list, index, {
@@ -3029,7 +3042,109 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   /**
-   * FR-LINK-021: the link the caret is in, when **Show preview** can make a
+   * FR-LINK-046: the popup beside the link of the page's text the mouse is
+   * over, with where it goes on screen. `linkPopupAnchor` is the link's
+   * element, read again when a choice is made.
+   */
+  let linkPopup = $state<{ left: number; top: number; href: string } | null>(
+    null,
+  )
+  let linkPopupAnchor: HTMLAnchorElement | null = null
+  let linkPopupTimer: ReturnType<typeof setTimeout> | null = null
+
+  /**
+   * FR-LINK-046: the link of the page's text whose element is `anchor`, when
+   * a block can be made of it, as for the link editor (FR-LINK-021).
+   */
+  function previewableLinkAt(
+    anchor: HTMLAnchorElement,
+  ): { from: number; to: number; href: string } | null {
+    if (!onlinkblockadded || !editor || readOnly || !editor.view.editable) return null
+    const { state } = editor
+    const linkType = state.schema.marks.link
+    if (!linkType || !anchor.isConnected) return null
+    let position: number
+    try {
+      position = editor.view.posAtDOM(anchor, 0)
+    } catch {
+      return null
+    }
+    const range = getMarkRange(state.doc.resolve(position), linkType)
+    const href = linkHref(anchor.getAttribute('href'))
+    if (!range || !href || !linkBlockPlace(range.from, range.to)) return null
+    return { from: range.from, to: range.to, href }
+  }
+
+  function keepLinkPopup(): void {
+    if (linkPopupTimer) clearTimeout(linkPopupTimer)
+    linkPopupTimer = null
+  }
+
+  function hideLinkPopup(): void {
+    keepLinkPopup()
+    linkPopup = null
+    linkPopupAnchor = null
+  }
+
+  /** The pointer left the link or the popup; it may be on its way between. */
+  function leaveLinkPopup(): void {
+    keepLinkPopup()
+    linkPopupTimer = setTimeout(hideLinkPopup, 250)
+  }
+
+  /** FR-LINK-046: a mouse over a link of the page's text shows the popup. */
+  function enterLink(event: PointerEvent): void {
+    if (event.pointerType !== 'mouse' || !(event.target instanceof Element)) return
+    // Like the formatting toolbar, nothing shows while a selection is being
+    // made: a button held down, or Shift.
+    if (event.buttons !== 0 || event.shiftKey || bubblePointerDown || bubbleShiftDown) {
+      return
+    }
+    const anchor = event.target.closest('a')
+    if (!(anchor instanceof HTMLAnchorElement) || !editorElement?.contains(anchor)) return
+    const link = previewableLinkAt(anchor)
+    if (!link) return
+    keepLinkPopup()
+    // Below the link's last line, its end edge at the link's end (the
+    // popup's own CSS moves it back by its width).
+    const lines = anchor.getClientRects()
+    const end = lines[lines.length - 1] ?? anchor.getBoundingClientRect()
+    linkPopupAnchor = anchor
+    linkPopup = {
+      left: Math.max(144, Math.min(end.right, window.innerWidth - 8)),
+      top: end.bottom + 8,
+      href: link.href,
+    }
+  }
+
+  function leaveLink(event: PointerEvent): void {
+    if (!linkPopupAnchor || !(event.target instanceof Element)) return
+    if (event.target.closest('a') !== linkPopupAnchor) return
+    const next = event.relatedTarget
+    if (next instanceof globalThis.Node && linkPopupAnchor.contains(next)) return
+    leaveLinkPopup()
+  }
+
+  /** FR-LINK-046: a card choice of the popup makes a block of its link. */
+  function chooseFromLinkPopup(choice: LinkShownAs): void {
+    const anchor = linkPopupAnchor
+    hideLinkPopup()
+    if (choice === 'link' || !anchor) return
+    showLinkPreview(choice, previewableLinkAt(anchor))
+  }
+
+  /** Move the popup to the page's body, above everything it could sit in. */
+  function portal(node: HTMLElement): { destroy: () => void } {
+    document.body.appendChild(node)
+    return {
+      destroy() {
+        node.remove()
+      },
+    }
+  }
+
+  /**
+   * FR-LINK-021: the link the caret is in, when the link editor can make a
    * block of it: an `http` or `https` link in a paragraph of the page's text.
    */
   function linkToPreview(): { from: number; to: number; href: string } | null {
@@ -3044,11 +3159,17 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return { from: range.from, to: range.to, href }
   }
 
-  /** FR-LINK-021: the link editor's **Show preview**. */
-  function showLinkPreview(): void {
-    const link = linkToPreview()
+  /**
+   * FR-LINK-021, FR-LINK-042: a card choice of the link editor, or of the
+   * popup beside a link (FR-LINK-046), makes a block of the link in that
+   * layout.
+   */
+  function showLinkPreview(
+    layout: LinkCardLayout,
+    link: { from: number; to: number; href: string } | null = linkToPreview(),
+  ): void {
     if (!link || !onlinkblockadded) return
-    const placed = placeLinkBlock(link.from, link.to, link.href)
+    const placed = placeLinkBlock(link.from, link.to, link.href, layout)
     if (!placed) return
     commandUndo = null
     linkOpen = false
@@ -5716,6 +5837,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     )
     window.addEventListener('blur', handleBubbleWindowBlur)
     editorElement.addEventListener('click', openLink)
+    // FR-LINK-046: the layout popup beside a link the mouse is over; typing,
+    // scrolling, and Escape put it away.
+    editorElement.addEventListener('pointerover', enterLink)
+    editorElement.addEventListener('pointerout', leaveLink)
+    editorElement.addEventListener('pointerdown', hideLinkPopup)
+    editorElement.addEventListener('keydown', hideLinkPopup)
+    window.addEventListener('scroll', hideLinkPopup, true)
     editorElement.addEventListener('planrs-edit-reference', editReference)
     editorElement.addEventListener('planrs-select-all', selectAllContent)
     editorElement.addEventListener(PLACE_CARET_EVENT, placeCaret)
@@ -5776,6 +5904,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       )
       window.removeEventListener('blur', handleBubbleWindowBlur)
       editorElement?.removeEventListener('click', openLink)
+      editorElement?.removeEventListener('pointerover', enterLink)
+      editorElement?.removeEventListener('pointerout', leaveLink)
+      editorElement?.removeEventListener('pointerdown', hideLinkPopup)
+      editorElement?.removeEventListener('keydown', hideLinkPopup)
+      window.removeEventListener('scroll', hideLinkPopup, true)
+      hideLinkPopup()
       editorElement?.removeEventListener('planrs-edit-reference', editReference)
       editorElement?.removeEventListener('planrs-select-all', selectAllContent)
       editorElement?.removeEventListener(PLACE_CARET_EVENT, placeCaret)
@@ -6020,6 +6154,36 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   })
 </script>
 
+<svelte:document
+  onkeydown={(event) => {
+    if (event.key === 'Escape' && linkPopup) hideLinkPopup()
+  }}
+/>
+
+{#if linkPopup}
+  <!-- FR-LINK-046, FR-LINK-047: copying the link, then the ways it can be
+       shown, under its end. It keeps the editor's focus and selection, and
+       stays while the pointer is on it. -->
+  <div
+    class="rich-text-link-popup"
+    style:left={`${linkPopup.left}px`}
+    style:top={`${linkPopup.top}px`}
+    use:portal
+    role="presentation"
+    onmousedown={(event) => event.preventDefault()}
+    onpointerenter={keepLinkPopup}
+    onpointerleave={leaveLinkPopup}
+  >
+    <CopyLinkButton href={linkPopup.href} />
+    <span class="link-actions-divider" aria-hidden="true"></span>
+    <LinkLayoutChoice
+      current="link"
+      label="Show link as"
+      onchoose={chooseFromLinkPopup}
+    />
+  </div>
+{/if}
+
 <div
   class="rich-text-section"
   class:compact
@@ -6132,6 +6296,20 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               }}
             />
           </label>
+          {#if linkToPreview()}
+            <!-- FR-LINK-021, FR-LINK-042: the link is shown as a link; a
+                 card choice makes a block of it with its preview. -->
+            <div class="rich-text-link-row">
+              <span aria-hidden="true">Show</span>
+              <LinkLayoutChoice
+                current="link"
+                label="Show link as"
+                onchoose={(choice) => {
+                  if (choice !== 'link') showLinkPreview(choice)
+                }}
+              />
+            </div>
+          {/if}
           <div class="rich-text-link-actions">
             <button type="submit" title="Apply link" aria-label="Apply link">
               Apply
@@ -6144,12 +6322,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                 onclick={removeLink}
               >
                 Remove
-              </button>
-            {/if}
-            {#if linkToPreview()}
-              <!-- FR-LINK-021: the link becomes a block with its preview. -->
-              <button type="button" onclick={showLinkPreview}>
-                Show preview
               </button>
             {/if}
           </div>

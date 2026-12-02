@@ -69,6 +69,7 @@
   import {
     linkBlockAdded,
     requestLinkBlockPreview,
+    setLinkBlockLayout,
     showLinkBlockAsLink,
   } from '@/lib/app/linkBlocks.svelte'
   import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
@@ -249,6 +250,7 @@
   networkOnline={connectionState.networkOnline}
   {requestLinkBlockPreview}
   {showLinkBlockAsLink}
+  {setLinkBlockLayout}
   {linkBlockAdded}
   checklistIndent={(item, direction, sectionId) =>
     void indentChecklistItem(item, direction, sectionId)}

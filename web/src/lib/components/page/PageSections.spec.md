@@ -343,6 +343,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   events to the page, the system shall give the copy and cut keyboard
   shortcuts, and a paste into page text or a checklist entry, the same result
   as when the events are delivered.
+- **FR-SECTION-088** When the browser refuses the page permission to write
+  the clipboard (an app that embeds the page, or the member, has denied
+  it), the copy and cut keyboard shortcuts shall copy and cut through the
+  browser's own copy and cut, with the same plain text and the app's own
+  formats on the clipboard as when the page may write it.
 - **FR-SECTION-067** When the browser does not deliver a paste event, the
   system shall paste into page text or a checklist entry without asking the
   browser for access to the clipboard, whether the paste was started with the
@@ -775,6 +780,13 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   `ChecklistBlock.clipboard.browser.test.ts` paste checklist entries and
   assert the labels the app receives are the sanitized ones
   (`handlePaste` in `RichTextEditor.svelte`).
+- `FR-SECTION-088` — `clipboardCommands.test.ts` answers the clipboard
+  permission as denied and asserts the copy shortcut is left to the browser
+  (no write, nothing prevented) and the browser's copy event is filled with
+  the plain text and the app's formats; a button's copy goes through the
+  browser's copy both where the page may not write and when a write is
+  refused. Running-app check: in the OpenCode desktop browser, which denies
+  the permission, the copy shortcut on a link in page text copies it.
 - `FR-SECTION-064` — `clipboardCommands.test.ts` asserts the app's own
   formats survive being packed into and unpacked from the HTML, that other
   formats and damaged payloads are ignored, and that nothing in the HTML

@@ -62,6 +62,9 @@
     onShowLinkBlockAsLink?: ComponentProps<
       typeof PageSectionsHarness
     >['onShowLinkBlockAsLink']
+    onSetLinkBlockLayout?: ComponentProps<
+      typeof PageSectionsHarness
+    >['onSetLinkBlockLayout']
     onLinkBlockAdded?: ComponentProps<
       typeof PageSectionsHarness
     >['onLinkBlockAdded']
@@ -80,6 +83,7 @@
     linkPreviewPending,
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
+    onSetLinkBlockLayout,
     onLinkBlockAdded,
   }: Props = $props()
 
@@ -245,5 +249,6 @@
   {linkPreviewPending}
   {onRequestLinkBlockPreview}
   {onShowLinkBlockAsLink}
+  {onSetLinkBlockLayout}
   {onLinkBlockAdded}
 />

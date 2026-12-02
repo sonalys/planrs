@@ -5,7 +5,7 @@ import {
 } from '@/lib/editor/checklistClipboard'
 import { inertHtml } from '@/lib/editor/richText'
 import { parseImageConfig } from '@/lib/models/image'
-import { parseLinkValue } from '@/lib/models/link'
+import { linkBlockLayout, parseLinkValue } from '@/lib/models/link'
 import {
   tryColumnId,
   tryDocumentId,
@@ -203,9 +203,13 @@ function parseBlock(
 function linkBlockConfig(value: unknown): LinkBlockConfig | null {
   const link = parseLinkValue(value)
   if (!link) return null
-  return link.preview
+  const config: LinkBlockConfig = link.preview
     ? { href: link.href, preview: link.preview }
     : { href: link.href }
+  // FR-LINK-041, FR-LINK-045: the layout comes along; anything but
+  // stacked is side.
+  if (linkBlockLayout(value) === 'stacked') config.layout = 'stacked'
+  return config
 }
 
 /**

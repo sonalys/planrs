@@ -9,7 +9,9 @@ import type { PageHistoryEntry } from './pageHistory'
  * document and stored only into a block that still holds the same link
  * (FR-LINK-003); failures, offline, and a left page store nothing and show
  * no error (FR-LINK-004); a writer can ask again (FR-LINK-022); each stored
- * preview and each switch is one undoable step (FR-LINK-023).
+ * preview and each switch is one undoable step (FR-LINK-023); a writer can
+ * choose the card layout (FR-LINK-040), which a stored preview keeps
+ * (FR-LINK-041).
  */
 
 const PAGE = newDocumentId()
@@ -74,6 +76,7 @@ vi.mock('./linkPreviews.svelte', () => ({
 const {
   linkBlockAdded,
   requestLinkBlockPreview,
+  setLinkBlockLayout,
   showLinkBlockAsLink,
 } = await import('./linkBlocks.svelte')
 const { noticesState } = await import('./notices.svelte')
@@ -204,6 +207,92 @@ describe('asking for a link block preview', () => {
     expect(fake.requests).toEqual([{ href: HREF, document: PAGE, key: block }])
     await answer(preview)
     expect(writes).toHaveLength(1)
+  })
+})
+
+describe('choosing a link block layout', () => {
+  const blob = newDocumentId()
+  const withImage: LinkPreview = { title: 'Example', image: { blob } }
+
+  beforeEach(() => {
+    fake.sections = [
+      { id: block, type: 'link', link: { href: HREF, preview: withImage } },
+    ]
+  })
+
+  // FR-LINK-040, FR-LINK-023
+  it('stores the layout through the page editor, side by leaving it out', async () => {
+    const { editor, writes } = editorFake()
+    await expect(setLinkBlockLayout(block, 'stacked', () => editor)).resolves.toBe(
+      true,
+    )
+    expect(writes).toEqual([
+      {
+        id: block,
+        block: {
+          id: block,
+          type: 'link',
+          link: { href: HREF, preview: withImage, layout: 'stacked' },
+        },
+      },
+    ])
+    fake.sections = writes.map((write) => write.block)
+    await expect(setLinkBlockLayout(block, 'side', () => editor)).resolves.toBe(
+      true,
+    )
+    expect(writes[1]?.block.link).toEqual({ href: HREF, preview: withImage })
+    // The editor's history holds each step.
+    expect(fake.history).toEqual([])
+  })
+
+  // FR-LINK-040: choosing the layout in use writes nothing.
+  it('writes nothing when the block already has that layout', async () => {
+    const { editor, writes } = editorFake()
+    await expect(setLinkBlockLayout(block, 'side', () => editor)).resolves.toBe(
+      false,
+    )
+    expect(writes).toEqual([])
+  })
+
+  // FR-LINK-040, FR-LINK-023: without the page editor, the page's own
+  // history takes the step.
+  it('is one step of the page history without an editor', async () => {
+    await expect(setLinkBlockLayout(block, 'stacked', () => null)).resolves.toBe(
+      true,
+    )
+    expect(fake.sections[0]?.link?.layout).toBe('stacked')
+    expect(fake.history).toHaveLength(1)
+    await fake.history[0]?.undo()
+    expect(fake.sections[0]?.link).toEqual({ href: HREF, preview: withImage })
+    await fake.history[0]?.redo()
+    expect(fake.sections[0]?.link?.layout).toBe('stacked')
+  })
+
+  // FR-LINK-014, FR-LINK-040
+  it('changes nothing for a reader', async () => {
+    fake.canWrite = false
+    const { editor, writes } = editorFake()
+    await expect(setLinkBlockLayout(block, 'stacked', () => editor)).resolves.toBe(
+      false,
+    )
+    expect(writes).toEqual([])
+    expect(fake.warnings).toEqual(['read-only'])
+  })
+
+  // FR-LINK-041
+  it('keeps the layout when the preview is stored', async () => {
+    fake.sections = [
+      { id: block, type: 'link', link: { href: HREF, layout: 'stacked' } },
+    ]
+    const { editor, writes } = editorFake()
+    const stored = requestLinkBlockPreview(block, () => editor)
+    await answer(withImage)
+    await expect(stored).resolves.toBe(true)
+    expect(writes[0]?.block.link).toEqual({
+      href: HREF,
+      preview: withImage,
+      layout: 'stacked',
+    })
   })
 })
 

@@ -396,6 +396,38 @@ describe('copied link blocks', () => {
     ])
   })
 
+  // FR-LINK-041, FR-LINK-045: the stacked layout comes along; any other
+  // reads as side, which is stored by leaving the layout out (DR-0048).
+  it('keeps a stacked layout and reads any other as side', () => {
+    const pasted = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'link',
+            link: { href: 'https://example.com/a', preview, layout: 'stacked' },
+          },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/b', layout: 'side' },
+          },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/c', layout: { evil: true } },
+          },
+        ],
+      }),
+    )
+    expect(pasted).toEqual([
+      {
+        type: 'link',
+        link: { href: 'https://example.com/a', preview, layout: 'stacked' },
+      },
+      { type: 'link', link: { href: 'https://example.com/b' } },
+      { type: 'link', link: { href: 'https://example.com/c' } },
+    ])
+  })
+
   // FR-LINK-031, FR-SECTION-063
   it('drops a link that is not http or https, and an invalid preview', () => {
     const pasted = parsePageClipboard(

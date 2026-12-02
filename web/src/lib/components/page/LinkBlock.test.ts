@@ -1,5 +1,13 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
+import {
+  type ClipboardContent,
+  setClipboardAccess,
+} from '@/lib/editor/clipboardCommands'
+import {
+  PAGE_CLIPBOARD_MIME,
+  parsePageClipboard,
+} from '@/lib/editor/pageClipboard'
 import { documentId } from '@/lib/models/ids'
 import LinkBlock from './LinkBlock.svelte'
 
@@ -9,7 +17,9 @@ import LinkBlock from './LinkBlock.svelte'
  * (FR-LINK-011); an image that fails is left out (FR-LINK-012); only the
  * thumbnail blob is loaded (FR-LINK-013); readers see the card only
  * (FR-LINK-014); a writer can show it as a link (FR-LINK-020) and ask again
- * for a missing preview while online (FR-LINK-022).
+ * for a missing preview while online (FR-LINK-022) from actions inside the
+ * card (FR-LINK-024, FR-LINK-026), and choose among link and the card's
+ * layouts (FR-LINK-016, FR-LINK-017, FR-LINK-040, FR-LINK-042–FR-LINK-045).
  */
 
 const blob = documentId('0190a000-0000-7000-8000-0000000000c1')
@@ -75,14 +85,57 @@ describe('LinkBlock', () => {
   })
 
   // FR-LINK-014
-  it('offers no actions to a reader', () => {
+  it('offers a reader nothing but Copy link', () => {
     render(LinkBlock, {
       link: { href: 'https://example.com/a' },
       canWrite: false,
       onShowAsLink: vi.fn(),
       onLoadPreview: vi.fn(),
+      onLayoutChange: vi.fn(),
     })
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(
+      screen.getAllByRole('button').map((button) => button.ariaLabel),
+    ).toEqual(['Copy link'])
+  })
+
+  // FR-LINK-049, FR-LINK-031: Copy link comes first, set apart, and copies
+  // the block with its preview and layout as well as its address.
+  it('copies the block with its preview and layout from Copy link', async () => {
+    const copied: ClipboardContent[] = []
+    setClipboardAccess({
+      canWrite: () => true,
+      write: async (content) => {
+        copied.push(content)
+      },
+    })
+    try {
+      const link = { href: 'https://example.com/a', preview, layout: 'stacked' as const }
+      const { container } = render(LinkBlock, {
+        link,
+        canWrite: true,
+        onShowAsLink: vi.fn(),
+        onLayoutChange: vi.fn(),
+      })
+      const parts = [...(container.querySelector('.link-card-actions')?.children ?? [])]
+      expect(parts.map((part) => part.ariaLabel ?? part.className)).toEqual([
+        'Copy link',
+        'link-copy-status',
+        'link-actions-divider',
+        'Show Example article as',
+      ])
+      await fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+      await vi.waitFor(() => expect(copied).toHaveLength(1))
+      const content = copied[0]
+      if (!content) throw new Error('nothing copied')
+      expect(content.getData('text/plain')).toBe('https://example.com/a')
+      expect(content.getData('text/html')).toContain('href="https://example.com/a"')
+      expect(parsePageClipboard(content.getData(PAGE_CLIPBOARD_MIME))).toEqual([
+        { type: 'link', link },
+      ])
+      await vi.waitFor(() => expect(screen.getByRole('status').textContent).toBe('Copied'))
+    } finally {
+      setClipboardAccess(null)
+    }
   })
 
   // FR-LINK-020, FR-LINK-022
@@ -96,14 +149,121 @@ describe('LinkBlock', () => {
       onShowAsLink,
       onLoadPreview,
     })
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Show as link: example.com' }),
-    )
+    const choices = screen.getByRole('group', { name: 'Show example.com as' })
+    const asLink = screen.getByRole('button', { name: 'Show as link' })
+    expect(choices.contains(asLink)).toBe(true)
+    await fireEvent.click(asLink)
     expect(onShowAsLink).toHaveBeenCalledOnce()
     await fireEvent.click(
       screen.getByRole('button', { name: 'Load preview: example.com' }),
     )
     expect(onLoadPreview).toHaveBeenCalledOnce()
+  })
+
+  // FR-LINK-024, FR-LINK-026: the actions are inside the card, after its
+  // text.
+  it('puts the actions inside the card', () => {
+    const { container } = render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview },
+      canWrite: true,
+      onShowAsLink: vi.fn(),
+      onLayoutChange: vi.fn(),
+    })
+    const actions = container.querySelector('article.link-card > footer')
+    expect(actions).toHaveClass('link-card-actions')
+    expect(actions?.contains(screen.getByRole('button', { name: /^Show as link/ }))).toBe(
+      true,
+    )
+    expect(actions?.contains(screen.getByRole('button', { name: 'Image on top' }))).toBe(
+      true,
+    )
+  })
+
+  // FR-LINK-016, FR-LINK-017, FR-LINK-043, FR-LINK-045
+  it('shows the stored layout, side unless it says stacked', () => {
+    const side = render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview },
+    })
+    expect(side.container.querySelector('article')?.dataset.layout).toBe('side')
+    side.unmount()
+    const stacked = render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview, layout: 'stacked' },
+    })
+    expect(stacked.container.querySelector('article')?.dataset.layout).toBe(
+      'stacked',
+    )
+    stacked.unmount()
+    const unknown = render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview, layout: 'grid' as never },
+    })
+    expect(unknown.container.querySelector('article')?.dataset.layout).toBe('side')
+  })
+
+  // FR-LINK-040, FR-LINK-042
+  it('offers the three choices and reports the layout in use', async () => {
+    const onLayoutChange = vi.fn()
+    const onShowAsLink = vi.fn()
+    render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview },
+      canWrite: true,
+      onShowAsLink,
+      onLayoutChange,
+    })
+    const group = screen.getByRole('group', { name: 'Show Example article as' })
+    const buttons = [...group.querySelectorAll('button')]
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Show as link',
+      'Image beside text',
+      'Image on top',
+    ])
+    expect(buttons.map((button) => button.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'true',
+      'false',
+    ])
+    // The layout in use is not chosen again.
+    await fireEvent.click(screen.getByRole('button', { name: 'Image beside text' }))
+    expect(onLayoutChange).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Image on top' }))
+    expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('stacked')
+    // The link choice is Show as link (FR-LINK-020).
+    await fireEvent.click(screen.getByRole('button', { name: 'Show as link' }))
+    expect(onShowAsLink).toHaveBeenCalledOnce()
+    expect(onLayoutChange).toHaveBeenCalledOnce()
+  })
+
+  // FR-LINK-014, FR-LINK-042: a reader has no layout to choose.
+  it('offers no layout to a reader', () => {
+    render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview },
+      canWrite: false,
+      onLayoutChange: vi.fn(),
+    })
+    expect(screen.queryByRole('group')).toBeNull()
+  })
+
+  // FR-LINK-044: a card without an image, or without a preview, has a
+  // layout to choose too, kept for when it has an image.
+  it('offers the layout on a card without an image', async () => {
+    const onLayoutChange = vi.fn()
+    const withoutImage = { title: preview.title, site: preview.site }
+    const textOnly = render(LinkBlock, {
+      link: { href: 'https://example.com/a', preview: withoutImage, layout: 'stacked' },
+      canWrite: true,
+      onLayoutChange,
+    })
+    expect(
+      screen.getByRole('button', { name: 'Image on top' }).getAttribute('aria-pressed'),
+    ).toBe('true')
+    await fireEvent.click(screen.getByRole('button', { name: 'Image beside text' }))
+    expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('side')
+    textOnly.unmount()
+    render(LinkBlock, {
+      link: { href: 'https://example.com/a' },
+      canWrite: true,
+      onLayoutChange,
+    })
+    expect(screen.getByRole('group', { name: 'Show example.com as' })).toBeTruthy()
   })
 
   // FR-LINK-022, FR-LINK-005
