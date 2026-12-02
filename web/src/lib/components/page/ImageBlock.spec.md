@@ -181,6 +181,18 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   alternative available to assistive technology, so the page does not shift
   when the image appears.
 
+- **FR-IMAGE-041** While an image block shows its image, a **Download** button
+  shall float over the image's top-right corner when the pointer is over the
+  block, when the block or the button has keyboard focus, and, on a device
+  without hover, while the block is selected or focused. Activating it shall
+  save the image as a file named after its text alternative with the
+  extension of its media type, from the bytes the block shows, without
+  downloading it again; it works for readers and for an image queued on the
+  device. The button shall be a native link or button named
+  `Download <text alternative>`, at least 24 by 24 pixels, and visible in
+  forced colors mode; it shall not show while the block shows any other
+  state.
+
 #### Image states
 
 - **FR-IMAGE-036** While an image's bytes are downloading, the block shall
@@ -315,11 +327,24 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   asserts an image narrower than the page gives a block, focus outline, and
   after-block caret no wider than the image, and an image wider than the
   page is scaled down with its aspect ratio kept.
+- `FR-IMAGE-041` — `web/src/lib/components/page/ImageBlock.test.ts` renders
+  the download link only in the shown state, with the object URL of the
+  shown bytes, the file name from the alt text and media type, and its
+  accessible name; `web/src/lib/components/page/ImageBlock.browser.test.ts`
+  shows it on hover and on keyboard focus and hides it otherwise; running-app
+  check of the look in light, dark, and forced colors.
 - `FR-IMAGE-036`–`FR-IMAGE-040` — `web/src/lib/components/page/ImageBlock.test.ts`
   renders each state from a stubbed download (progress, `409` pending,
   offline, `404` redacted, server error with **Retry**, queued on the device
-  with its label) and the box it takes; a running-app check covers the look
-  of each state in light and dark themes.
+  with its label) and the box it takes; with fake timers it asks a redacted
+  image again after 5 s and 10 s and shows it once the server answers, asks
+  again when the browser is back online, asks once when the app and the
+  browser both come back online, and never asks for a value that is not a
+  blob id; **Retry** leaves focus on the image's box; a queued copy the
+  device drops is asked of the server again; "near the screen" is measured
+  in the ancestor that scrolls, else the viewport; and several blocks follow
+  the selection through one document listener. A running-app check covers
+  the look of each state in light and dark themes.
 - `FR-IMAGE-010`–`FR-IMAGE-012` — `web/src/lib/components/page/ImageBlock.test.ts`
   renders the image with its size and text alternative and the unavailable
   message.
