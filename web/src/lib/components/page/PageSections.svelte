@@ -57,7 +57,7 @@
   import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
   import TableBlock from '@/lib/components/table/TableBlock.svelte'
   import ViewTextContent from '@/lib/components/view/ViewTextContent.svelte'
-  import { carriesFiles } from '@/lib/editor/imageFiles'
+  import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
   import ChecklistBlock from './ChecklistBlock.svelte'
   import ImageBlock from './ImageBlock.svelte'
 
@@ -454,6 +454,8 @@
     viewCanvasBlock,
     updateRichTextReferences,
   }: Props = $props()
+  // Ids of this page's own elements, unique however many are on screen.
+  const uid = $props.id()
 
   let selectionBridgeElement = $state<HTMLDivElement | null>(null)
   let selectionBridgeActive = $state(false)
@@ -1932,22 +1934,65 @@
   }
 
   /**
-   * FR-IMAGE-004: a file dragged over the page outside its text may not be
+   * FR-IMAGE-003: whether a drag is over the page's blocks, or over the page
+   * body below the last one, where image files may be dropped.
+   */
+  function overPageBody(event: DragEvent): boolean {
+    const bridge = selectionBridgeElement
+    if (!pageCanWrite || !bridge) return false
+    if (event.target instanceof Node && bridge.contains(event.target)) {
+      return true
+    }
+    const box = bridge.getBoundingClientRect()
+    return (
+      box.width > 0 &&
+      event.clientY >= box.bottom &&
+      event.clientX >= box.left &&
+      event.clientX <= box.right
+    )
+  }
+
+  /** The page editor, which adds dropped images to the page. */
+  function pageEditorHandle(): RichTextSelectionHandle | null {
+    return (
+      [...flowSelectionHandles.values()].find(
+        (handle) => handle.dropFiles && handle.dom.closest('[data-page-root]'),
+      ) ?? null
+    )
+  }
+
+  /**
+   * FR-IMAGE-004: a file dragged over the app outside the page may not be
    * dropped there, so the browser never leaves the app to open it. The page
-   * editor takes image files dropped onto its text itself.
+   * editor takes image files dropped onto its text itself; the page takes
+   * them over its blocks and below them (FR-IMAGE-003).
    */
   function guardFileDragOver(event: DragEvent): void {
     if (event.defaultPrevented || !carriesFiles(event.dataTransfer)) return
     event.preventDefault()
     const target = event.target instanceof Element ? event.target : null
     const editable = target?.closest('[contenteditable="true"]')
-    if (event.dataTransfer && !editable?.closest('[data-flow-editor]')) {
-      event.dataTransfer.dropEffect = 'none'
+    const accepted =
+      editable?.closest('[data-flow-editor]') ||
+      (overPageBody(event) && pageEditorHandle() !== null)
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = accepted ? 'copy' : 'none'
     }
   }
 
+  /**
+   * FR-IMAGE-003: image files dropped onto a block (whose frame keeps the
+   * drop from the page editor) go right after that block, and dropped below
+   * the last block they go at the end. A drop the page editor took on its
+   * text is already handled.
+   */
   function guardFileDrop(event: DragEvent): void {
-    if (carriesFiles(event.dataTransfer)) event.preventDefault()
+    if (event.defaultPrevented || !carriesFiles(event.dataTransfer)) return
+    event.preventDefault()
+    if (!overPageBody(event)) return
+    const files = transferImageFiles(event.dataTransfer)
+    if (files.length === 0) return
+    pageEditorHandle()?.dropFiles?.(files, event.clientY)
   }
 
   /**
@@ -2306,7 +2351,8 @@
         data-focus-key={section.id}
         inert={pageReorderMode}
       >
-        <ImageBlock image={section.image} />
+        <!-- Never lazy-load what may be the largest image shown first. -->
+        <ImageBlock image={section.image} eager={index < 3} />
       </div>
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
@@ -2795,9 +2841,11 @@
   <!-- FR-IMAGE-008: a progress element, not a live region, for this
        interim state. -->
   <div class="image-upload-status">
-    <progress class="image-upload-spinner" aria-label="Uploading images"
+    <progress
+      class="image-upload-spinner"
+      aria-labelledby={`${uid}-image-uploads`}
     ></progress>
-    <span>
+    <span id={`${uid}-image-uploads`}>
       {imageUploads === 1 ? 'Uploading image…' : `Uploading ${imageUploads} images…`}
     </span>
   </div>

@@ -103,4 +103,11 @@ export interface RichTextSelectionHandle {
   copyPageRange?: (range: Range) => PageRangeSection[] | null
   /** Focus this editor at the selection it already holds. */
   focusSelection?: () => void
+  /**
+   * Page editor only (FR-IMAGE-003): image files dropped on the page beside
+   * its text, onto a block or below the last one, at the height `y`. They
+   * are added after the last block that starts above `y`. False when this
+   * editor cannot take them.
+   */
+  dropFiles?: (files: File[], y: number) => boolean
 }

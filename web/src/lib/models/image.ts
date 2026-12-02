@@ -13,8 +13,13 @@ export function imageDimension(value: unknown): number | undefined {
   return rounded >= 1 && rounded <= MAX_IMAGE_DIMENSION ? rounded : undefined
 }
 
+/**
+ * A text alternative without control characters and without invisible
+ * format characters, such as bidirectional overrides that would make it
+ * read differently from what it says.
+ */
 function boundedAlt(alt: string): string {
-  return Array.from(alt.replace(/\p{Cc}/gu, ' '))
+  return Array.from(alt.replace(/\p{Cc}/gu, ' ').replace(/\p{Cf}/gu, ''))
     .slice(0, IMAGE_ALT_LIMIT)
     .join('')
     .trim()

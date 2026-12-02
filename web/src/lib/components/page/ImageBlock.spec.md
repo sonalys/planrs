@@ -13,8 +13,10 @@ Implemented by: `ImageBlock.svelte` (rendering), `imageUpload.svelte.ts`
 filtering image files), `models/image.ts` (the block value), `client.ts`
 (`uploadBlob`, `addBlobReference`, `blobUrl`), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
-(paste and drop of image files), `PageSections.svelte` (block rendering,
-insertion, the upload status, and the file-drop guard), `PageBody.svelte`,
+(paste and drop of image files, and the place fixed when they arrive),
+`richTextSelection.ts` (`dropFiles`, a drop beside the text),
+`PageSections.svelte` (block rendering, insertion, the upload status, and the
+file-drop guard), `PageBody.svelte`,
 `pageSections.svelte.ts` (references for pasted blocks), `duplicate.ts`
 (references for a duplicated page), `virtualSections.ts` (the `image` widget
 kind), `pageClipboard.ts` (image blocks on the clipboard),
@@ -150,8 +152,9 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - `FR-IMAGE-021` — `web/src/lib/editor/pageClipboard.test.ts` keeps valid
   image blocks and drops invalid ones.
 - `FR-IMAGE-022`, `FR-IMAGE-023` — `web/src/lib/app/imageUpload.test.ts`
-  (or the paste and duplication tests) add references for pasted and
-  duplicated image blocks and warn once on failure.
+  adds each valid blob reference once; `web/src/lib/app/imageReferences.test.ts`
+  runs the paste and duplication code, which add references for pasted and
+  duplicated image blocks and warn once on failure, after the success notice.
 - `FR-IMAGE-014` — `web/src/lib/app/viewSource.test.ts` leaves image blocks
   out of the view source candidates and refuses them as a view target.
 - `FR-IMAGE-001`–`FR-IMAGE-004`, `FR-IMAGE-009`, `FR-IMAGE-020` — `web/src/lib/components/page/ImageBlock.browser.test.ts`

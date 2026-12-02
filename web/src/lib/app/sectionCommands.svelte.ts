@@ -14,7 +14,7 @@ import { requirePageWrite } from './access.svelte'
 import { beginChecklistDraft } from './checklistEntries.svelte'
 import { checklistPasteState, newChecklistBlock } from './checklistPaste'
 import { documentsState, touchSelectedDocument } from './documents.svelte'
-import { pasteImageFiles, uploadImageBlocks } from './imageUpload.svelte'
+import { pasteImageFiles } from './imageUpload.svelte'
 import {
   addSectionAfter,
   findPageSection,
@@ -25,7 +25,6 @@ import {
   pageSectionsState,
   removeSection,
 } from './pageSections.svelte'
-import { routingState } from './routing.svelte'
 import { openViewSourceEditor, viewSourceState } from './viewSource.svelte'
 
 class SectionCommandsState {
@@ -160,22 +159,13 @@ function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
 /**
  * FR-IMAGE-001: open the file picker now, while the key press or click that
  * chose the command lets the page open it, and add the chosen images after
- * `afterKey` once they uploaded. This path has no page editor to place them.
+ * `afterKey` once they uploaded, all in one step to undo. This path has no
+ * page editor to place them; an image not added is named in an error.
  */
 function pickImagesAfter(afterKey: PageSectionKey): void {
   if (!requirePageWrite()) return
   pickImageFiles((files) => {
-    const page = routingState.selectedId
-    if (!page) return
-    void (async () => {
-      const blocks = await uploadImageBlocks(files, page)
-      if (routingState.selectedId !== page) return
-      let index = pageSectionIndex(afterKey)
-      for (const block of blocks) {
-        index = index >= 0 ? index + 1 : pageSectionsState.pageSections.length
-        if (!(await insertPageSection(index, block))) return
-      }
-    })()
+    pasteImageFiles(afterKey, files, false, null)
   })
 }
 

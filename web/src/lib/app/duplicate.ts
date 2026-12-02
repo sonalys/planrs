@@ -18,7 +18,7 @@ import { canCreateFolderKey } from './access.svelte'
 import { authState } from './auth.svelte'
 import { workspace } from './connection.svelte'
 import { documentsState } from './documents.svelte'
-import { shareImagesWith } from './imageUpload.svelte'
+import { IMAGE_SHARE_WARNING, shareImagesWith } from './imageUpload.svelte'
 import { noticesState, showNotice } from './notices.svelte'
 import { sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
@@ -29,10 +29,14 @@ import {
   workspaceIndexState,
 } from './workspaceIndex.svelte'
 
+/**
+ * Duplicate one page. Resolves to whether the copy's readers can read every
+ * image it shows (FR-IMAGE-023).
+ */
 async function duplicatePage(
   id: DocumentId,
   propertiesOverride?: Record<string, unknown>,
-): Promise<void> {
+): Promise<boolean> {
   const source = documentsState.documents.find((document) => document.id === id)
   if (!source) throw new Error('The source page is not loaded')
   const sourceFolder =
@@ -93,7 +97,18 @@ async function duplicatePage(
     [plan.rootId]: copyTitle || '📄 Untitled',
   }
   // FR-IMAGE-023: the copy's readers may read the images its blocks show.
-  void shareImagesWith(sourceSnapshot.blocks ?? [], plan.rootId)
+  // The blocks come from a stored page: only valid blob ids are sent.
+  return shareImagesWith(sourceSnapshot.blocks ?? [], plan.rootId)
+}
+
+/**
+ * The notice for a finished duplication: `done`, followed by the warning
+ * that some images may not be visible when a reference could not be added
+ * (FR-IMAGE-023), so neither replaces the other.
+ */
+function showDuplicated(done: string, imagesShared: boolean): void {
+  if (imagesShared) showNotice(done)
+  else showNotice(`${done} ${IMAGE_SHARE_WARNING}`, 'warning')
 }
 
 export async function duplicatePages(ids: DocumentId[]): Promise<void> {
@@ -103,9 +118,10 @@ export async function duplicatePages(ids: DocumentId[]): Promise<void> {
   noticesState.editorError = ''
   try {
     let copied = 0
+    let imagesShared = true
     for (const id of unique) {
       try {
-        await duplicatePage(id)
+        if (!(await duplicatePage(id))) imagesShared = false
         copied += 1
       } catch (error) {
         noticesState.editorError = errorText(error)
@@ -115,7 +131,10 @@ export async function duplicatePages(ids: DocumentId[]): Promise<void> {
     sidebarSelectionState.selectionAnchorId = null
     await resolvePageTree(true)
     if (copied > 0) {
-      showNotice(`Duplicated ${copied} page${copied === 1 ? '' : 's'}.`)
+      showDuplicated(
+        `Duplicated ${copied} page${copied === 1 ? '' : 's'}.`,
+        imagesShared,
+      )
     }
   } finally {
     sidebarActionsState.bulkBusy = false
@@ -127,7 +146,7 @@ async function cloneFolderSubtree(
   parentArray: IndexNode[],
   parentFilter: Record<string, string>,
   name: string,
-): Promise<void> {
+): Promise<boolean> {
   const key = nextFolderKey(parentFilter)
   const children: IndexNode[] = []
   const node: IndexNode = {
@@ -137,12 +156,24 @@ async function cloneFolderSubtree(
     children,
   }
   parentArray.push(node)
+  let imagesShared = true
   for (const page of source.pages) {
-    await duplicatePage(page.id, copyFolderFilter(source.filter, node.filter))
+    const shared = await duplicatePage(
+      page.id,
+      copyFolderFilter(source.filter, node.filter),
+    )
+    if (!shared) imagesShared = false
   }
   for (const child of source.children) {
-    await cloneFolderSubtree(child, children, node.filter, child.name)
+    const shared = await cloneFolderSubtree(
+      child,
+      children,
+      node.filter,
+      child.name,
+    )
+    if (!shared) imagesShared = false
   }
+  return imagesShared
 }
 
 export async function duplicateFolders(folderIds: string[]): Promise<void> {
@@ -153,6 +184,7 @@ export async function duplicateFolders(folderIds: string[]): Promise<void> {
   try {
     const tree = cloneTree(workspaceIndexState.indexTree)
     let copied = 0
+    let imagesShared = true
     for (const id of ids) {
       const source = findFolderById(workspaceIndexState.pageTree, id)
       if (!source) continue
@@ -169,19 +201,23 @@ export async function duplicateFolders(folderIds: string[]): Promise<void> {
       } else {
         parentArray = tree.nodes
       }
-      await cloneFolderSubtree(
+      const shared = await cloneFolderSubtree(
         source,
         parentArray,
         parentNode?.filter ?? {},
         `${source.name} copy`,
       )
+      if (!shared) imagesShared = false
       copied += 1
     }
     if (copied === 0) return
     sidebarSelectionState.selectedFolderIds = []
     sidebarSelectionState.folderSelectionAnchorId = null
     await saveTree(tree)
-    showNotice(`Duplicated ${copied} folder${copied === 1 ? '' : 's'}.`)
+    showDuplicated(
+      `Duplicated ${copied} folder${copied === 1 ? '' : 's'}.`,
+      imagesShared,
+    )
   } catch (error) {
     noticesState.editorError = errorText(error)
   } finally {

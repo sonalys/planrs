@@ -1,7 +1,8 @@
-import { render, waitFor } from '@testing-library/svelte'
+import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { imageUploadState, pasteImageFiles } from '@/lib/app/imageUpload.svelte'
+import { noticesState } from '@/lib/app/notices.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
 import { applyTextSectionCommand } from '@/lib/app/sectionCommands.svelte'
 import {
@@ -92,14 +93,18 @@ async function png(name: string, width = 3, height = 2): Promise<File> {
   return new File([blob], name, { type: 'image/png' })
 }
 
-function transfer(files: File[], text?: string): DataTransfer {
+function transfer(files: File[], text?: string, html?: string): DataTransfer {
   const data = new DataTransfer()
   for (const file of files) data.items.add(file)
   if (text !== undefined) data.setData('text/plain', text)
+  if (html !== undefined) data.setData('text/html', html)
   return data
 }
 
-function setup(sections: PageSectionEntry[]): HTMLElement {
+function setup(
+  sections: PageSectionEntry[],
+  onPasteImageFiles: typeof pasteImageFiles = pasteImageFiles,
+): HTMLElement {
   const { container } = render(PageStructureHarness, {
     sections,
     lists: {},
@@ -108,10 +113,32 @@ function setup(sections: PageSectionEntry[]): HTMLElement {
     },
     editorCommands: SECTION_COMMANDS,
     onTextSectionCommand: applyTextSectionCommand,
-    onPasteImageFiles: pasteImageFiles,
+    onPasteImageFiles,
     imageUploads: () => imageUploadState.uploading,
   })
   return container
+}
+
+/** Hold every upload until `release` is called. */
+function holdUploads(): { release: () => void; restore: () => void } {
+  const next = answer
+  const held: Array<() => void> = []
+  answer = (url) =>
+    new Promise<void>((resolve) => held.push(resolve)).then(() => next(url))
+  return {
+    release: () => {
+      for (const resolve of held.splice(0)) resolve()
+    },
+    restore: () => {
+      answer = next
+    },
+  }
+}
+
+/** The middle of an element, as a point to drop at. */
+function middle(element: Element): { x: number; y: number } {
+  const box = element.getBoundingClientRect()
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 }
 }
 
 function text(value: string): PageSectionEntry {
@@ -293,6 +320,194 @@ describe('adding image blocks', () => {
     expect(uploads).toHaveLength(1)
   })
 
+  // FR-IMAGE-002: Chrome's "Copy image" puts the image with an <img> tag
+  // as HTML and no plain text: the image is uploaded.
+  it('uploads a copied image that comes with HTML but no text', async () => {
+    const container = setup([text('<p>Before</p>')])
+    await caretAtEnd(await paragraph(container, 'Before'))
+    const event = paste(
+      flowEditor(container),
+      transfer(
+        [await png('image.png')],
+        undefined,
+        '<meta charset="utf-8"><img src="https://example.com/a.png">',
+      ),
+    )
+    expect(event.defaultPrevented).toBe(true)
+    await waitFor(() => expect(kinds()).toEqual(['text Before', 'image image']))
+    expect(uploads).toHaveLength(1)
+  })
+
+  // FR-IMAGE-002: spreadsheet cells come as text, HTML, and a picture.
+  it('pastes the text of a spreadsheet copy that also has HTML and a picture', async () => {
+    const container = setup([text('<p>Before</p>')])
+    await caretAtEnd(await paragraph(container, 'Before'))
+    paste(
+      flowEditor(container),
+      transfer(
+        [await png('cells.png')],
+        ' cells',
+        '<table><tr><td>cells</td></tr></table>',
+      ),
+    )
+    await waitFor(() =>
+      expect(flowEditor(container).textContent).toContain('cells'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(uploads).toHaveLength(0)
+    expect(blocks.some((block) => block.type === 'image')).toBe(false)
+  })
+
+  // FR-IMAGE-003: the place is fixed when the files arrive; typing
+  // elsewhere while they upload does not move them.
+  it('adds pasted and dropped images where they arrived, though the caret moved', async () => {
+    const hold = holdUploads()
+    try {
+      const container = setup([
+        text('<p>Before</p>'),
+        text('<p>Middle</p>'),
+        text('<p>After</p>'),
+      ])
+      await caretAtEnd(await paragraph(container, 'Before'))
+      paste(flowEditor(container), transfer([await png('pasted.png')]))
+      const after = await paragraph(container, 'After')
+      drag('drop', after, transfer([await png('dropped.png')]), {
+        x: after.getBoundingClientRect().left + 1,
+        y: middle(after).y,
+      })
+      await waitFor(() => expect(uploads).toHaveLength(2))
+      // While they upload, the writer types in other blocks.
+      await caretAtEnd(await paragraph(container, 'Middle'))
+      await userEvent.keyboard(' typed')
+      await caretAtEnd(await paragraph(container, 'After'))
+      await userEvent.keyboard(' too')
+      await paragraph(container, 'After too')
+      hold.release()
+      // The block list keeps the blocks' first text; the typing is in the
+      // page text, checked below.
+      await waitFor(() =>
+        expect(kinds()).toEqual([
+          'text Before',
+          'image pasted',
+          'text Middle',
+          'image dropped',
+          'text After',
+        ]),
+      )
+      const order = [...flowEditor(container).children].map((node) =>
+        node.querySelector('.image-block')
+          ? 'image'
+          : (node.querySelector('p')?.textContent ?? '').trim(),
+      )
+      expect(order).toEqual([
+        'Before',
+        'image',
+        'Middle typed',
+        'image',
+        'After too',
+      ])
+    } finally {
+      hold.restore()
+    }
+  })
+
+  // FR-IMAGE-003: a block's frame keeps the drop from the text; the page
+  // adds the images right after that block, and at the end below it.
+  it('adds images dropped onto a block right after it, and below the last block at the end', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-0000000000d3')
+    const container = setup([image(blob, 'Plan')])
+    const section = await waitFor(() => {
+      const found = container.querySelector('.image-section')
+      if (!found) throw new Error('image block missing')
+      return found
+    })
+    const files = transfer([await png('second.png')])
+    // A constructed DataTransfer keeps no drop effect, so only the drop's
+    // outcome is checked here.
+    expect(drag('dragover', section, files, middle(section)).defaultPrevented)
+      .toBe(true)
+    const dropped = drag('drop', section, files, middle(section))
+    expect(dropped.defaultPrevented).toBe(true)
+    await waitFor(() => expect(kinds()).toEqual(['image Plan', 'image second']))
+
+    // Below the page's blocks, outside them. The point is measured right
+    // before the drop: an image that cannot load changes the page's height.
+    const third = transfer([await png('third.png')])
+    const page = container.querySelector('.page-selection-bridge')
+    if (!page) throw new Error('page missing')
+    const box = page.getBoundingClientRect()
+    drag('drop', document.body, third, {
+      x: box.left + box.width / 2,
+      y: box.bottom + 20,
+    })
+    await waitFor(() =>
+      expect(kinds()).toEqual(['image Plan', 'image second', 'image third']),
+    )
+  })
+
+  // FR-IMAGE-003
+  it('adds an image dropped onto a block between text blocks after that block', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-0000000000d4')
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    await paragraph(container, 'After')
+    const section = container.querySelector('.image-section')
+    if (!section) throw new Error('image block missing')
+    drag('drop', section, transfer([await png('dropped.png')]), middle(section))
+    await waitFor(() =>
+      expect(kinds()).toEqual([
+        'text Before',
+        'image Plan',
+        'image dropped',
+        'text After',
+      ]),
+    )
+  })
+
+  // FR-IMAGE-009: on another page by the time they uploaded, nothing is
+  // added and one error names the images.
+  it('names the images it did not add when the page was left', async () => {
+    const hold = holdUploads()
+    try {
+      noticesState.editorNotice = ''
+      const container = setup([text('<p>Before</p>')])
+      await caretAtEnd(await paragraph(container, 'Before'))
+      paste(flowEditor(container), transfer([await png('late.png')]))
+      await waitFor(() => expect(uploads).toHaveLength(1))
+      routingState.selectedId = newDocumentId()
+      hold.release()
+      await waitFor(() =>
+        expect(noticesState.editorNotice).toContain(
+          '“late.png” was not added: you left the page',
+        ),
+      )
+      expect(noticesState.noticeTone).toBe('error')
+      expect(blocks.some((block) => block.type === 'image')).toBe(false)
+    } finally {
+      hold.restore()
+    }
+  })
+
+  // FR-IMAGE-009: an editor that is gone adds nothing itself; the page
+  // then adds the images without it.
+  it('hands the images back when the page editor is gone', async () => {
+    let insert: Parameters<typeof pasteImageFiles>[3] = null
+    const container = setup([text('<p>Before</p>')], (_id, _files, _empty, add) => {
+      insert = add
+    })
+    await caretAtEnd(await paragraph(container, 'Before'))
+    paste(flowEditor(container), transfer([await png('late.png')]))
+    await waitFor(() => expect(insert).not.toBeNull())
+    cleanup()
+    const add = insert as Parameters<typeof pasteImageFiles>[3]
+    expect(
+      add?.([image(newDocumentId(), 'late')], false) ?? null,
+    ).toBeNull()
+  })
+
   // FR-IMAGE-008, FR-IMAGE-009
   it('shows the upload and adds the block only once the image uploaded', async () => {
     let release: () => void = () => {}
@@ -307,14 +522,17 @@ describe('adding image blocks', () => {
       paste(flowEditor(container), transfer([await png('slow.png')]))
       const status = await waitFor(() => {
         const progress = container.querySelector(
-          'progress[aria-label="Uploading images"]',
+          '.image-upload-status progress',
         )
         if (!progress) throw new Error('no upload status')
         return progress
       })
-      expect(status.closest('.image-upload-status')?.textContent).toContain(
-        'Uploading image',
+      // The visible text names the progress element (FR-IMAGE-008).
+      const label = document.getElementById(
+        status.getAttribute('aria-labelledby') ?? '',
       )
+      expect(status.hasAttribute('aria-label')).toBe(false)
+      expect(label?.textContent).toContain('Uploading image')
       expect(blocks.some((block) => block.type === 'image')).toBe(false)
       release()
       await waitFor(() =>
@@ -322,7 +540,7 @@ describe('adding image blocks', () => {
       )
       await waitFor(() =>
         expect(
-          container.querySelector('progress[aria-label="Uploading images"]'),
+          container.querySelector('.image-upload-status progress'),
         ).toBeNull(),
       )
     } finally {

@@ -104,20 +104,45 @@ interface UploadedBlob {
   sha256: string | null
 }
 
+/** The request got no answer: no connection, or the server is unreachable. */
+export class NetworkError extends Error {
+  constructor(cause: unknown) {
+    super('No connection to the server', { cause })
+    this.name = 'NetworkError'
+  }
+}
+
+/** The server accepted the request but answered with something unexpected. */
+export class UnexpectedResponseError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnexpectedResponseError'
+  }
+}
+
 async function failure(response: Response): Promise<ApiError> {
-  const text = await response.text()
+  const text = await response.text().catch(() => '')
   return new ApiError(response.status, text || response.statusText)
+}
+
+/** `fetch`, with a request that got no answer as a `NetworkError`. */
+async function send(input: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init)
+  } catch (error) {
+    throw new NetworkError(error)
+  }
 }
 
 const BLOB_NAME_LIMIT = 255
 
 /**
- * A file name the server records as it is (FR-BLOB-006): no control
- * characters and at most 255 characters, so a long or odd name does not
- * refuse the whole upload.
+ * A file name the server records as it is (FR-BLOB-006): no control or
+ * format characters (such as bidirectional overrides) and at most 255
+ * characters, so a long or odd name does not refuse the whole upload.
  */
 function blobName(name: string): string {
-  const clean = name.replace(/\p{Cc}/gu, '').trim()
+  const clean = name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
   return Array.from(clean).slice(0, BLOB_NAME_LIMIT).join('').trim()
 }
 
@@ -139,16 +164,21 @@ export async function uploadBlob(
   const query = new URLSearchParams({ document: options.document })
   const name = blobName(file.name ?? '')
   if (name !== '') query.set('name', name)
-  const response = await fetch(`/api/blobs?${query}`, {
+  const response = await send(`/api/blobs?${query}`, {
     method: 'POST',
     credentials: 'include',
     headers: { 'Content-Type': file.type || 'application/octet-stream' },
     body: file,
   })
   if (!response.ok) throw await failure(response)
-  const value = (await response.json()) as Record<string, unknown> | null
+  let value: Record<string, unknown> | null
+  try {
+    value = (await response.json()) as Record<string, unknown> | null
+  } catch {
+    throw new UnexpectedResponseError('The server did not answer with the blob')
+  }
   const id = tryDocumentId(value?.id)
-  if (!id) throw new ApiError(response.status, 'The server did not name the blob')
+  if (!id) throw new UnexpectedResponseError('The server did not name the blob')
   return {
     id,
     name: typeof value?.name === 'string' ? value.name : null,
@@ -169,7 +199,7 @@ export async function addBlobReference(
   blob: DocumentId,
   document: DocumentId,
 ): Promise<void> {
-  const response = await fetch(
+  const response = await send(
     `${blobUrl(blob)}/references/${encodeURIComponent(document)}`,
     { method: 'PUT', credentials: 'include' },
   )

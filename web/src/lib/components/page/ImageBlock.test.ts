@@ -46,6 +46,28 @@ describe('ImageBlock', () => {
   })
 
   // FR-IMAGE-012
+  it('tries the image again when the browser is back online', async () => {
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Floor plan' },
+    })
+    await fireEvent.error(screen.getByRole('img', { name: 'Floor plan' }))
+    expect(container.querySelector('img')).toBeNull()
+    await fireEvent(window, new Event('online'))
+    const image = screen.getByRole('img', { name: 'Floor plan' })
+    expect(image.getAttribute('src')).toBe(`/api/blobs/${blob}`)
+    expect(screen.queryByText('Image unavailable')).toBeNull()
+  })
+
+  // Never lazy-load what may be the largest image shown first: a block near
+  // the top of the page loads its image at once.
+  it('loads the image of a block near the top at once', () => {
+    render(ImageBlock, { image: { blob, alt: 'Cover' }, eager: true })
+    const image = screen.getByRole('img', { name: 'Cover' })
+    expect(image.hasAttribute('loading')).toBe(false)
+    expect(image.getAttribute('decoding')).toBe('async')
+  })
+
+  // FR-IMAGE-012
   it('does not request a blob id that is not one', () => {
     const { container } = render(ImageBlock, {
       image: { blob: '../users' as typeof blob },
