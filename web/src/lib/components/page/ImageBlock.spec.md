@@ -142,6 +142,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - **FR-IMAGE-024** Clicking an image block shall select the whole block and
   show it as selected, so that copy, cut, Backspace, and Delete apply to it as
   to any wholly selected block (`FR-SECTION-057`, `FR-SECTION-058`).
+- **FR-IMAGE-028** An image block shall take focus when it is clicked or
+  reached with the arrow keys (`FR-SECTION-009`), and while it has focus or
+  is selected (`FR-IMAGE-024`) it shall show an indicator border around the
+  image, with at least 3:1 contrast against the page and visible in forced
+  colors mode. The border shall go away when the block loses both focus and
+  selection.
 - **FR-IMAGE-025** When a copy or cut selects exactly one image block and
   nothing else, and the browser lets the page write images to the
   clipboard, the clipboard shall carry the image as `image/png` (converted
@@ -173,6 +179,9 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   message.
 - `FR-IMAGE-021` — `web/src/lib/editor/pageClipboard.test.ts` keeps valid
   image blocks and drops invalid ones.
+- `FR-IMAGE-028` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
+  focuses an image block by click and by arrow key and reads its indicator
+  outline; running-app check of the border in light, dark, and forced colors.
 - `FR-IMAGE-027` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   pastes image files with nothing focused, with an image block selected, and
   on a page whose only block is an image, and leaves a paste into the title
