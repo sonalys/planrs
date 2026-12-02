@@ -1,6 +1,6 @@
 # Blob Storage Specification
 
-Status: proposed (2026-12-02)
+Status: implemented (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../docs/specs/README.md).
 
