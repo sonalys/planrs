@@ -5,9 +5,14 @@ import {
   defaultTablePropertyValue,
   INTERNAL_PROPERTY_KEYS,
   propertyLabel,
+  tableColumnType,
 } from '@/lib/models/properties'
 import type { TableCellConfig, TableColumnConfig } from '@/lib/models/types'
-import { tableCellKey, tableColumnIsReference } from '@/lib/table/tableCells'
+import {
+  tableCellKey,
+  tableColumnIsReference,
+  tableColumnLinksByHand,
+} from '@/lib/table/tableCells'
 import type { TableCellSetupState } from '@/lib/table/tableEditors'
 import {
   canReadReference,
@@ -69,8 +74,9 @@ export function openTableCellSetup(
 ): void {
   if (!requirePageWrite()) return
   if (!tableDataState.tableSection) return
-  // FR-TABLE-065: only a reference column's cells are linked by hand.
-  if (!tableColumnIsReference(column)) return
+  // FR-TABLE-065, FR-TABLE-075: only a reference column's and an unlinked
+  // column's cells are linked by hand.
+  if (!tableColumnLinksByHand(column)) return
   if (
     cellSetupState.tableCellSetup?.rowRef === rowRef &&
     cellSetupState.tableCellSetup.columnId === column.id
@@ -194,7 +200,14 @@ export function openTableCellNewProperty(): void {
     index += 1
   }
   setup.newPropertyName = name
-  setup.newPropertyType = 'string'
+  // FR-TABLE-075: an unlinked column's new property takes the column's type.
+  // A reference column's cell can read a property of any type.
+  const column = tableDataState.tableConfig.columns.find(
+    (entry) => entry.id === setup.columnId,
+  )
+  setup.newPropertyType = column?.unlinked
+    ? tableColumnType(column.type)
+    : 'string'
   setup.newPropertyOpen = true
   setup.error = ''
 }
@@ -263,8 +276,15 @@ export async function linkTableCellProperty(): Promise<void> {
     (entry) => entry.id === setup.columnId,
   )
   // FR-TABLE-065: the column may have changed type while the panel was open.
-  if (!column || !tableColumnIsReference(column)) {
-    setup.error = 'Only a cell of a reference column can be linked.'
+  if (!column || !tableColumnLinksByHand(column)) {
+    setup.error =
+      'Only a cell of a reference column or an unlinked column can be linked.'
+    return
+  }
+  // FR-TABLE-083: only a reference column's cell can hold a page itself; any
+  // other column's cell reads one of the page's properties.
+  if (documentOnly && !tableColumnIsReference(column)) {
+    setup.error = 'Choose a property.'
     return
   }
   const key = tableCellKey(setup.rowRef, setup.columnId)

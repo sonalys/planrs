@@ -16,6 +16,11 @@
     pageOptions: ComponentProps<typeof SearchPicker>['options']
     fieldOptions: ComponentProps<typeof FieldDropdown>['options']
     linked: boolean
+    /**
+     * The cell reads a property, never the page itself: an unlinked column
+     * that is not a reference column (FR-TABLE-083).
+     */
+    propertyRequired?: boolean
     unpublished: boolean
     onclose: () => void
     onChooseDoc: (id: DocumentId) => void
@@ -33,6 +38,7 @@
     pageOptions,
     fieldOptions,
     linked,
+    propertyRequired = false,
     unpublished,
     onclose,
     onChooseDoc,
@@ -142,7 +148,7 @@
     </div>
   {/if}
   {#if editor.error}
-    <p class="error small">{editor.error}</p>
+    <p class="error small" role="alert">{editor.error}</p>
   {/if}
   <div class="checklist-page-actions">
     <button type="button" class="secondary small" onclick={onclose}>
@@ -154,7 +160,7 @@
       disabled={editor.loading || editor.docId === ''}
       onclick={onLink}
     >
-      {editor.path === '' ? 'Link reference' : 'Link property'}
+      {editor.path === '' && !propertyRequired ? 'Link reference' : 'Link property'}
     </button>
   </div>
 </PopupForm>

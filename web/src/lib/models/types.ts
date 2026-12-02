@@ -177,6 +177,11 @@ export interface TableColumnConfig {
   id: ColumnId
   name: string
   type: string
+  /**
+   * DR-0043, FR-TABLE-074: the column's rows were unlinked when its type
+   * changed, so each of its cells is linked by hand.
+   */
+  unlinked?: true
 }
 
 export interface TableRowConfig {

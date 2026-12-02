@@ -58,6 +58,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0040](0040-session-end-on-the-device.md) | An ended session is refused (`401`, WebSocket `4401`) instead of served as the public user; the device keeps unsent changes for its owner's next sign-in and never sends them as another account; signing out needs a connection, clears the device's workspace data, and stops automatic single sign-on until the next sign-in | `FR-SESSION`, `FR-AUTH`, `FR-SYNC`, `FR-REL`, `FR-OIDC` |
 | [DR-0041](0041-per-worktree-cargo-targets.md) | Each linked worktree builds into a Cargo target directory of its own, with sccache sharing dependencies by content | — |
 | [DR-0042](0042-blob-storage.md) | File bytes live in a blob store port keyed by SHA-256 (filesystem today; immutable, stored once, written then renamed); each upload's metadata and path are a read-only `blob` document readable through a ReBAC `referrer` relation by the readers of every document that references it; raw-body upload up to 50 MiB; revalidated downloads with sandboxing headers; hourly removal of unreferenced blob documents and unnamed bytes | `FR-BLOB`, `FR-IMAGE`, `FR-DOC`, `FR-TRASH`, `FR-ACCESS` |
+| [DR-0043](0043-column-type-change.md) | A column type change converts, empties, or unlinks the column's values; only row documents made for the table are rewritten, by the client, one document at a time; an unlinked column carries `unlinked: true` and its cells are linked by hand | `FR-TABLE` |
 
 ## Conventions
 

@@ -26,10 +26,17 @@ import {
   tableCellDisplayEmpty,
   tableCellDisplayValue,
   tableCellIsColumnBinding,
+  tableCellNeedsLink,
   tableCellValueForColumn,
+  tableColumnConvertedValue,
   tableColumnIsReference,
+  tableColumnLinksByHand,
   tableColumnNameConflict,
   tableColumnPathHolder,
+  tableColumnTypeChangeChoices,
+  tableColumnTypeChangeChosen,
+  tableColumnTypeChangePlan,
+  tableColumnTypeConvertible,
   tableRowStoredTitle,
   tabAdjacentTableCell,
 } from './tableCells'
@@ -1035,5 +1042,456 @@ describe('tableCellIsColumnBinding', () => {
         { ...column, name: 'Name' },
       ),
     ).toBe(false)
+  })
+})
+
+/*
+ * Changing a column type (FR-TABLE-070 to FR-TABLE-081, DR-0043): convert,
+ * start empty, or unlink. Only row documents made for the table are written,
+ * never a title, never a page of its own or another page a cell reads.
+ */
+function typeChangeTable() {
+  const column: TableColumnConfig = {
+    id: newColumnId(),
+    name: 'Estimate',
+    type: 'string',
+  }
+  const owned = newDocumentId()
+  const ownedEmpty = newDocumentId()
+  const ownedUnlinked = newDocumentId()
+  const page = newDocumentId()
+  const handLinked = newDocumentId()
+  const elsewhere = newDocumentId()
+  const local = newLocalRowId()
+  const config: TableSectionConfig = {
+    columns: [column],
+    rows: [
+      { $ref: owned },
+      { $ref: ownedEmpty },
+      { $ref: ownedUnlinked },
+      { $ref: page },
+      { $ref: handLinked },
+      { $ref: local },
+    ],
+    cells: {
+      [tableCellKey(owned, column.id)]: { $ref: owned, path: 'Estimate' },
+      [tableCellKey(ownedEmpty, column.id)]: {
+        $ref: ownedEmpty,
+        path: 'Estimate',
+      },
+      [tableCellKey(page, column.id)]: { $ref: page, path: 'Estimate' },
+      [tableCellKey(handLinked, column.id)]: {
+        $ref: elsewhere,
+        path: 'Estimate',
+      },
+    },
+  }
+  const ownedRows = new Set<string>([
+    owned,
+    ownedEmpty,
+    ownedUnlinked,
+    handLinked,
+  ])
+  const ownsRow = (id: string) => ownedRows.has(id)
+  return {
+    column,
+    config,
+    ownsRow,
+    owned,
+    ownedEmpty,
+    ownedUnlinked,
+    page,
+    handLinked,
+    elsewhere,
+  }
+}
+
+describe('tableColumnTypeConvertible', () => {
+  // FR-TABLE-072
+  it('converts between single values that can be written as text', () => {
+    for (const [from, to] of [
+      ['string', 'integer'],
+      ['integer', 'string'],
+      ['float', 'integer'],
+      ['string', 'boolean'],
+      ['string', 'date'],
+      ['url', 'string'],
+      ['string', 'color'],
+      ['coordinates', 'string'],
+    ]) {
+      expect(tableColumnTypeConvertible(from ?? '', to ?? '')).toBe(true)
+    }
+  })
+
+  // FR-TABLE-072
+  it('never converts lists, dictionaries, references, or users to another type', () => {
+    for (const [from, to] of [
+      ['list', 'string'],
+      ['string', 'list'],
+      ['dict', 'list'],
+      ['string', 'dict'],
+      ['reference', 'string'],
+      ['string', 'reference'],
+      ['user', 'string'],
+      ['reference', 'user'],
+      ['integer', 'user'],
+    ]) {
+      expect(tableColumnTypeConvertible(from ?? '', to ?? '')).toBe(false)
+    }
+  })
+})
+
+describe('tableColumnConvertedValue', () => {
+  // FR-TABLE-071
+  it('rewrites a value that reads as the new type as that type', () => {
+    expect(
+      tableColumnConvertedValue({ type: 'string', value: '12' }, 'integer'),
+    ).toEqual({ type: 'integer', value: 12 })
+    expect(tableColumnConvertedValue('3.5', 'float')).toEqual({
+      type: 'float',
+      value: 3.5,
+    })
+    expect(
+      tableColumnConvertedValue({ type: 'integer', value: 7 }, 'string'),
+    ).toEqual({ type: 'string', value: '7' })
+    expect(
+      tableColumnConvertedValue({ type: 'string', value: 'yes' }, 'boolean'),
+    ).toEqual({ type: 'boolean', value: true })
+  })
+
+  // FR-TABLE-071
+  it('stores the empty value of the new type where the value does not read as it', () => {
+    expect(
+      tableColumnConvertedValue({ type: 'string', value: 'abc' }, 'integer'),
+    ).toEqual({ type: 'integer', value: 0 })
+    expect(
+      tableColumnConvertedValue({ type: 'string', value: 'soon' }, 'date'),
+    ).toEqual({ type: 'date', value: '' })
+    expect(
+      tableColumnConvertedValue({ type: 'string', value: 'maybe' }, 'boolean'),
+    ).toEqual({ type: 'boolean', value: false })
+    // A value of a type that never converts, held by a column of another.
+    expect(
+      tableColumnConvertedValue(
+        { type: 'list', item_type: 'string', value: ['a'] },
+        'string',
+      ),
+    ).toEqual({ type: 'string', value: '' })
+    expect(
+      tableColumnConvertedValue(
+        { type: 'reference', value: { $ref: newDocumentId() } },
+        'string',
+      ),
+    ).toEqual({ type: 'string', value: '' })
+  })
+})
+
+describe('tableColumnTypeChangeChoices', () => {
+  // FR-TABLE-070
+  it('asks nothing when the type stays or the column is new', () => {
+    const { column, config, ownsRow } = typeChangeTable()
+    expect(tableColumnTypeChangeChoices(config, column, ownsRow)).toEqual([])
+    expect(
+      tableColumnTypeChangeChoices(
+        config,
+        { ...column, id: newColumnId(), type: 'integer' },
+        ownsRow,
+      ),
+    ).toEqual([])
+  })
+
+  // FR-TABLE-070
+  it('offers converting, starting empty, and unlinking, in that order', () => {
+    const { column, config, ownsRow } = typeChangeTable()
+    const choices = tableColumnTypeChangeChoices(
+      config,
+      { ...column, type: 'integer' },
+      ownsRow,
+    )
+    expect(choices).toEqual([
+      { value: 'convert', unavailable: '' },
+      { value: 'empty', unavailable: '' },
+      { value: 'unlink', unavailable: '' },
+    ])
+    expect(tableColumnTypeChangeChosen(choices, null)).toBe('convert')
+    expect(tableColumnTypeChangeChosen(choices, 'unlink')).toBe('unlink')
+  })
+
+  // FR-TABLE-072, FR-TABLE-080
+  it('says why converting is unavailable between types that never convert', () => {
+    const { column, config, ownsRow } = typeChangeTable()
+    const choices = tableColumnTypeChangeChoices(
+      config,
+      { ...column, type: 'list' },
+      ownsRow,
+    )
+    expect(choices[0]).toEqual({
+      value: 'convert',
+      unavailable: 'string values cannot become list values.',
+    })
+    // A pick that is not available gives way to the first one that is.
+    expect(tableColumnTypeChangeChosen(choices, 'convert')).toBe('empty')
+  })
+
+  // FR-TABLE-080
+  it('says why a choice has nothing to act on', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Estimate',
+      type: 'string',
+    }
+    const page = newDocumentId()
+    // Only a page of its own, linked: nothing of the table's to rewrite.
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: page }],
+      cells: { [tableCellKey(page, column.id)]: { $ref: page, path: 'Estimate' } },
+    }
+    expect(
+      tableColumnTypeChangeChoices(
+        config,
+        { ...column, type: 'integer' },
+        () => false,
+      ),
+    ).toEqual([
+      {
+        value: 'convert',
+        unavailable: 'No row of this table holds a value for this column.',
+      },
+      {
+        value: 'empty',
+        unavailable: 'No row of this table can hold a value for this column.',
+      },
+      { value: 'unlink', unavailable: '' },
+    ])
+    // Nothing linked and nothing to rewrite: nothing to ask.
+    expect(
+      tableColumnTypeChangeChoices(
+        { ...config, cells: {} },
+        { ...column, type: 'integer' },
+        () => false,
+      ),
+    ).toEqual([])
+  })
+
+  // FR-TABLE-079, FR-TABLE-080
+  it('does not offer rewriting a column that shows row titles', () => {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Name',
+      type: 'reference',
+    }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: row }],
+      cells: { [tableCellKey(row, column.id)]: { $ref: row, path: 'title' } },
+    }
+    const choices = tableColumnTypeChangeChoices(
+      config,
+      { ...column, type: 'string' },
+      () => true,
+    )
+    expect(choices.map((choice) => choice.unavailable === '')).toEqual([
+      false,
+      false,
+      true,
+    ])
+  })
+})
+
+describe('tableColumnTypeChangePlan', () => {
+  // FR-TABLE-071, FR-TABLE-079
+  it('converts only the values the table’s own row documents hold', () => {
+    const { column, config, ownsRow, owned, ownedEmpty } = typeChangeTable()
+    const next = { ...column, type: 'integer' }
+    const plan = tableColumnTypeChangePlan(config, next, 'convert', ownsRow)
+
+    expect(plan.config.columns).toEqual([next])
+    expect(plan.config.cells).toEqual(config.cells)
+    expect(plan.rewrites).toEqual([
+      { id: owned, path: 'Estimate' },
+      { id: ownedEmpty, path: 'Estimate' },
+    ])
+  })
+
+  // FR-TABLE-073, FR-TABLE-079
+  it('starts every row document of the table empty and links its cell', () => {
+    const {
+      column,
+      config,
+      ownsRow,
+      owned,
+      ownedEmpty,
+      ownedUnlinked,
+      page,
+      handLinked,
+      elsewhere,
+    } = typeChangeTable()
+    const next = { ...column, type: 'integer' }
+    const plan = tableColumnTypeChangePlan(config, next, 'empty', ownsRow)
+
+    expect(plan.rewrites).toEqual([
+      { id: owned, path: 'Estimate' },
+      { id: ownedEmpty, path: 'Estimate' },
+      { id: ownedUnlinked, path: 'Estimate' },
+    ])
+    expect(plan.config.cells[tableCellKey(ownedUnlinked, column.id)]).toEqual({
+      $ref: ownedUnlinked,
+      path: 'Estimate',
+    })
+    // A page of its own and a cell reading another page stay as they were.
+    expect(plan.config.cells[tableCellKey(page, column.id)]).toEqual({
+      $ref: page,
+      path: 'Estimate',
+    })
+    expect(plan.config.cells[tableCellKey(handLinked, column.id)]).toEqual({
+      $ref: elsewhere,
+      path: 'Estimate',
+    })
+  })
+
+  // FR-TABLE-073, FR-TABLE-079
+  it('leaves the link of a row not confirmed yet until its document is', () => {
+    const { column, config, ownsRow, owned, ownedUnlinked } = typeChangeTable()
+    const plan = tableColumnTypeChangePlan(
+      config,
+      { ...column, type: 'integer' },
+      'empty',
+      ownsRow,
+      (id) => id !== ownedUnlinked,
+    )
+    expect(plan.rewrites.map((rewrite) => rewrite.id)).toContain(ownedUnlinked)
+    expect(plan.linkAfterRewrite).toEqual([
+      { id: ownedUnlinked, path: 'Estimate' },
+    ])
+    expect(
+      plan.config.cells[tableCellKey(ownedUnlinked, column.id)],
+    ).toBeUndefined()
+    expect(plan.config.cells[tableCellKey(owned, column.id)]).toEqual({
+      $ref: owned,
+      path: 'Estimate',
+    })
+  })
+
+  // FR-TABLE-078
+  it('makes an unlinked column an ordinary one again when it starts empty', () => {
+    const { column, config, ownsRow } = typeChangeTable()
+    const unlinked: TableColumnConfig = { ...column, unlinked: true }
+    const plan = tableColumnTypeChangePlan(
+      { ...config, columns: [unlinked] },
+      { ...unlinked, type: 'integer' },
+      'empty',
+      ownsRow,
+    )
+    expect(plan.config.columns).toEqual([{ ...column, type: 'integer' }])
+    // Converting keeps the column unlinked.
+    expect(
+      tableColumnTypeChangePlan(
+        { ...config, columns: [unlinked] },
+        { ...unlinked, type: 'integer' },
+        'convert',
+        ownsRow,
+      ).config.columns,
+    ).toEqual([{ ...unlinked, type: 'integer' }])
+  })
+
+  // FR-TABLE-074
+  it('unlinks every cell of the column and rewrites nothing', () => {
+    const { column, config, ownsRow, owned } = typeChangeTable()
+    const other: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Owner',
+      type: 'string',
+    }
+    const kept = {
+      [tableCellKey(owned, other.id)]: { $ref: owned, path: 'Owner' },
+    }
+    const plan = tableColumnTypeChangePlan(
+      {
+        ...config,
+        columns: [column, other],
+        cells: { ...config.cells, ...kept },
+      },
+      { ...column, type: 'integer' },
+      'unlink',
+      ownsRow,
+    )
+    expect(plan.rewrites).toEqual([])
+    expect(plan.config.cells).toEqual(kept)
+    expect(plan.config.columns).toEqual([
+      { ...column, type: 'integer', unlinked: true },
+      other,
+    ])
+  })
+})
+
+describe('tableColumnLinksByHand', () => {
+  // FR-TABLE-065, FR-TABLE-075
+  it('links a reference column and an unlinked column by hand only', () => {
+    expect(tableColumnLinksByHand({ type: 'reference' })).toBe(true)
+    expect(tableColumnLinksByHand({ type: 'integer', unlinked: true })).toBe(
+      true,
+    )
+    expect(tableColumnLinksByHand({ type: 'integer' })).toBe(false)
+  })
+})
+
+describe('tableRowBinding of an unlinked column', () => {
+  // FR-TABLE-077
+  it('leaves a new row’s cell of an unlinked column unlinked', () => {
+    const row = newDocumentId()
+    const status: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'string',
+    }
+    const estimate: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Estimate',
+      type: 'integer',
+      unlinked: true,
+    }
+    const binding = tableRowBinding(row, [status, estimate])
+    expect(binding.properties).toEqual({
+      Status: { type: 'string', value: '' },
+    })
+    expect(Object.keys(binding.cells)).toEqual([tableCellKey(row, status.id)])
+  })
+})
+
+describe('tableCellNeedsLink', () => {
+  // FR-TABLE-082
+  it('marks a cell that must be linked by hand and is not yet', () => {
+    const row = newDocumentId()
+    const local = newLocalRowId()
+    const owner: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Owner',
+      type: 'reference',
+    }
+    const estimate: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Estimate',
+      type: 'integer',
+      unlinked: true,
+    }
+    const status: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'string',
+    }
+    const config: TableSectionConfig = {
+      columns: [owner, estimate, status],
+      rows: [{ $ref: row }, { $ref: local }],
+      cells: {
+        [tableCellKey(row, estimate.id)]: { $ref: row, path: 'Effort' },
+      },
+    }
+    expect(tableCellNeedsLink(config, row, owner)).toBe(true)
+    expect(tableCellNeedsLink(config, local, estimate)).toBe(true)
+    // Linked, or linked to the row page on its own when opened.
+    expect(tableCellNeedsLink(config, row, estimate)).toBe(false)
+    expect(tableCellNeedsLink(config, row, status)).toBe(false)
   })
 })

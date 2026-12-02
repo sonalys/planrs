@@ -4,8 +4,9 @@ import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import { tableCellKey } from '@/lib/table/tableCells'
 
 /*
- * Requirements: only a cell of a reference column is linked by hand to
- * another page or property (FR-TABLE-065), linking it keeps the column a
+ * Requirements: only a cell of a reference column, or of an unlinked column
+ * (FR-TABLE-075), is linked by hand to another page or property
+ * (FR-TABLE-065), linking it keeps the column a
  * reference column (FR-TABLE-066), opening an unlinked cell of any other
  * column links it to the row page's own property instead (FR-TABLE-067) or
  * says why it cannot (FR-TABLE-069), and a title cell outside a reference
@@ -46,8 +47,12 @@ function useTable(config: TableSectionConfig): void {
   table.state.tableSection = { id: 'table-block', type: 'table', table: config }
 }
 
-const { cellSetupState, linkTableCellProperty, openTableCellSetup } =
-  await import('./cellSetup.svelte')
+const {
+  cellSetupState,
+  linkTableCellProperty,
+  openTableCellNewProperty,
+  openTableCellSetup,
+} = await import('./cellSetup.svelte')
 const { handleTableCellKeydown, tableCellDisplayValueFrom, tableCellsState } =
   await import('./tableCells.svelte')
 const { documentsState } = await import('./documents.svelte')
@@ -218,6 +223,76 @@ describe('linking table cells', () => {
     ).toEqual({ type: 'reference', value: { $ref: row } })
     table.state.tableDocValues = {}
     documentsState.documentMetadata = {}
+  })
+
+  // FR-TABLE-075
+  it('opens the link panel for an unlinked cell of an unlinked column', async () => {
+    const row = newDocumentId()
+    const estimate: TableColumnConfig = {
+      ...column('Estimate', 'integer'),
+      unlinked: true,
+    }
+    tableWith(row, [estimate])
+
+    pressEnter(row, estimate)
+
+    await vi.waitFor(() =>
+      expect(cellSetupState.tableCellSetup).toMatchObject({
+        rowRef: row,
+        columnId: estimate.id,
+        // The row's own page comes first.
+        docId: row,
+      }),
+    )
+    // Nothing is linked behind the writer's back (FR-TABLE-067 does not apply).
+    expect(table.saved).toEqual([])
+    expect(tableCellsState.tableCellEdit).toBeNull()
+
+    // A new property takes the column's type.
+    openTableCellNewProperty()
+    expect(cellSetupState.tableCellSetup?.newPropertyType).toBe('integer')
+
+    const setup = cellSetupState.tableCellSetup
+    if (!setup) throw new Error('the link panel closed')
+    setup.newPropertyOpen = false
+    setup.path = 'Effort'
+    await linkTableCellProperty()
+
+    expect(table.saved).toHaveLength(1)
+    expect(table.saved[0]?.columns).toEqual([estimate])
+    expect(table.saved[0]?.cells[tableCellKey(row, estimate.id)]).toEqual({
+      $ref: row,
+      path: 'Effort',
+    })
+  })
+
+  // FR-TABLE-083
+  it('asks for a property before linking an unlinked column’s cell to a page', async () => {
+    const row = newDocumentId()
+    const estimate: TableColumnConfig = {
+      ...column('Estimate', 'integer'),
+      unlinked: true,
+    }
+    tableWith(row, [estimate])
+    openTableCellSetup(row, estimate)
+    const setup = cellSetupState.tableCellSetup
+    if (!setup) throw new Error('the link panel did not open')
+    setup.path = ''
+
+    await linkTableCellProperty()
+
+    expect(table.saved).toEqual([])
+    expect(setup.error).toBe('Choose a property.')
+
+    // A reference column's cell can still hold the page itself.
+    const owner = column('Owner', 'reference')
+    tableWith(row, [owner])
+    openTableCellSetup(row, owner)
+    await linkTableCellProperty()
+    expect(table.saved[0]?.cells[tableCellKey(row, owner.id)]).toEqual({
+      $ref: row,
+      path: '',
+    })
   })
 
   // FR-TABLE-069

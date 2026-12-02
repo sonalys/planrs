@@ -7,7 +7,8 @@ Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 Scope: dragging and reordering rows in a local table block, focusing a cell
 and editing it inline, the editor surface that gives a narrow cell room to be
 edited, column widths remembered on the device, the column header and its
-menu of column actions, and preserving reference targets in table cells and
+menu of column actions, changing a column's type and what happens to the
+values already in it, and preserving reference targets in table cells and
 linked table views.
 
 Implemented by: `TableBlock.svelte`, `LocalTableView.svelte`,
@@ -27,6 +28,9 @@ cell wrapper for linked table views. `PropertyValueDisplay.svelte` supplies the
 cell links that participate in the drag; `tableCells.ts` handles typed cell
 paste.
 `deepClone.ts` decides which row documents a duplicated page copies.
+`tableColumns.svelte.ts` (`saveTableColumn`) applies a column type change,
+planned by `tableColumnTypeChangePlan` in `tableCells.ts`
+([DR-0043](../../../../../docs/design/0043-column-type-change.md)).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-COLLAB`) and
@@ -38,7 +42,8 @@ A local table renders `page_blocks` rows as table rows. A writer reorders
 them by dragging the row handle in the gutter, or on touch by holding the row.
 Cells of a reference column can show a linked page as a reference link, and
 URL cells show a URL; every other cell shows its value as its column type does.
-Only a reference column's cells can be linked by hand to another page or
+Only a reference column's cells, and the cells of a column whose rows were
+unlinked when its type changed, can be linked by hand to another page or
 property; any other column keeps its values on the row's own page. Linking a
 cell used to give its column the linked property's type, so an older table
 can have a cell of another type that reads another page: it keeps reading and
@@ -75,6 +80,10 @@ reader can arrange a table they cannot edit.
   first filled in, as opposed to a page of its own that a row points at. It
   belongs to that table alone
   ([DR-0023](../../../../../docs/design/0023-part-ownership.md)).
+- **Unlinked column** — a column whose rows were unlinked when its type was
+  changed (`FR-TABLE-074`). Its cells are not linked to the row's own page
+  automatically; each one is linked by hand
+  ([DR-0043](../../../../../docs/design/0043-column-type-change.md)).
 
 ## Functional requirements
 
@@ -150,7 +159,9 @@ reader can arrange a table they cannot edit.
 - **FR-TABLE-019** When a writer activates a boolean cell with Enter or Space,
   the system shall toggle its value without opening an editor.
 - **FR-TABLE-028** When a cell holds no value, including an unset reference,
-  user, or text value, the system shall show the same empty placeholder.
+  user, or text value, the system shall show the same empty placeholder. A
+  writer's cell that must be linked before it takes a value is marked instead
+  (`FR-TABLE-082`).
 - **FR-TABLE-029** When a writer edits a cell that is the column's own link to
   the row page, the system shall offer the editor of the column's current type,
   starting from the stored value read as that type, so a value entered before
@@ -249,19 +260,89 @@ reader can arrange a table they cannot edit.
 ### Linking a cell
 
 - **FR-TABLE-065** While a writer edits a cell of a column whose type is not
-  `reference`, the system shall not offer `Change linked property` or any other
-  way to link that cell to another page or property.
+  `reference` and that is not an unlinked column, the system shall not offer
+  `Change linked property` or any other way to link that cell to another page
+  or property. An unlinked column follows `FR-TABLE-075` and `FR-TABLE-076`.
 - **FR-TABLE-066** When a writer links a cell of a `reference` column to a
   page or one of its properties, the system shall keep the column's type as
   `reference`.
 - **FR-TABLE-067** When a writer opens a cell of a column whose type is not
-  `reference` and the cell is not yet linked to a property, the system shall
+  `reference` and that is not an unlinked column, and the cell is not yet
+  linked to a property, the system shall
   link it to the row page's property that the column's other cells read, or
   that its name gives as for a new column (`FR-TABLE-020`), and shall then
   handle the cell as any linked cell.
 - **FR-TABLE-069** When a writer opens such a cell and the column has no
   row-page property to link it to, the system shall say why and leave the
   table unchanged.
+
+### Changing a column type
+
+Product owner's decisions (2026-12-02): a type change offers exactly three
+choices; values that cannot be converted become empty rather than being kept;
+only row documents made for the table are rewritten; after unlinking, a cell
+is linked by hand before it takes a value; and a cell waiting to be linked
+shows it outside edit mode.
+
+- **FR-TABLE-070** When a writer changes the type of an existing column in the
+  column dialog and at least one of the choices below has something to act on,
+  the system shall ask what to do with the column's existing values, offering
+  `Convert values`, `Start empty`, and `Unlink rows`, with the first available
+  of them, in that order, chosen; it shall apply the choice when the column is
+  saved. A new column and an unchanged type ask nothing.
+- **FR-TABLE-071** When a writer saves a type change with `Convert values`, the
+  system shall rewrite the value that each row document made for the table
+  holds for the column as a value of the new type, and shall store the new
+  type's empty value where the stored value cannot be read as the new type.
+- **FR-TABLE-072** The system shall not offer `Convert values` when values of
+  the column's old type can never be read as the new type: a list or a
+  dictionary to or from any other type, and a reference or a user to or from
+  any other type.
+- **FR-TABLE-073** When a writer saves a type change with `Start empty`, the
+  system shall store the new type's empty value in the column's property of
+  every row document made for the table whose cell is not linked to another
+  page, adding the property where it is missing, and shall link that row's
+  cell to it.
+- **FR-TABLE-074** When a writer saves a type change with `Unlink rows`, the
+  system shall remove the link of every cell of the column, make it an
+  unlinked column, and leave every document's values as they are.
+- **FR-TABLE-075** When a writer opens a cell of an unlinked column that is not
+  linked, the system shall open the link panel, offering the row's own page
+  first and a new property of the column's type, so the cell is linked before
+  it takes a value, whatever the column type.
+- **FR-TABLE-076** While a writer edits a linked cell of an unlinked column,
+  the system shall offer `Change linked property`, as for a reference column
+  (`FR-TABLE-032`).
+- **FR-TABLE-077** When a writer adds a row to a table, the system shall not
+  link the new row's cell of an unlinked column.
+- **FR-TABLE-078** When a writer saves `Start empty` on an unlinked column, the
+  system shall make it a column like any other again, so later rows are linked
+  to their own page (`FR-TABLE-020`, `FR-TABLE-067`).
+- **FR-TABLE-079** Converting or starting empty shall not write to a page of
+  its own that a row points at, to another page a cell is linked to, or to a
+  row's title; those cells keep reading their value as the new type
+  (`FR-TABLE-029`, `FR-TABLE-030`).
+- **FR-TABLE-080** When a choice has nothing to act on (no row document of the
+  table holds or can hold the column's property, or no cell of the column is
+  linked), the system shall show it unavailable with the reason beside it.
+- **FR-TABLE-081** When a row document cannot be rewritten, because the writer
+  cannot write or read it or the write fails, the system shall leave it as it
+  is, save the rest, and tell the writer how many rows were not rewritten. A
+  document that turns out not to be made for the table is left alone and not
+  counted (`FR-TABLE-079`).
+- **FR-TABLE-082** While a page is writable, a cell that must be linked by hand
+  before it takes a value and is not linked (a cell of a reference column or
+  of an unlinked column) shall show, without being edited, that it is not
+  linked, in text and with a link icon, distinct from the empty placeholder.
+  A reader sees the empty placeholder (`FR-TABLE-028`).
+- **FR-TABLE-083** When a writer links a cell of an unlinked column that is not
+  a reference column to a page without choosing one of its properties, the
+  system shall leave the cell unlinked and ask for a property.
+- **FR-TABLE-084** When a column's type changes again, the change is undone,
+  or the column is removed while the row documents of a type change are still
+  being rewritten, the system shall stop that rewrite, so the table as it is
+  now decides the values; a change that could not be saved shall not stop
+  it.
 
 ### Column header and menu
 
@@ -337,8 +418,11 @@ reader can arrange a table they cannot edit.
 - The column type list, which belongs to `FR-PROP`.
 - The rules that decide whether a value is valid for a type and the wording of
   the reason, which belong to `FR-PROP`; this spec only covers how a cell
-  reacts. Rewriting every stored value of a column when its type changes;
-  values are converted cell by cell as they are edited (`FR-TABLE-029`). Cell value rendering and linked view behavior beyond
+  reacts. Rewriting the values of pages of their own, or of other pages a cell
+  is linked to, when a column type changes; those values are read as the new
+  type cell by cell as they are edited (`FR-TABLE-029`, `FR-TABLE-079`).
+  Undoing a type change; the values it rewrote are not restored. Cell value
+  rendering and linked view behavior beyond
   reference-valued cells and which cells link to a page (`FR-TABLE-063`,
   `FR-TABLE-064`).
 
@@ -591,3 +675,63 @@ reader can arrange a table they cannot edit.
   links to the property its other rows read.
 - `FR-TABLE-069` — `cellSetup.svelte.test.ts` presses Enter on an unlinked
   cell of a column named `source`: a warning says why and nothing is saved.
+- `FR-TABLE-070` — `tableCells.test.ts` covers when the choices are asked
+  for, their order, and the first available one being chosen
+  (`tableColumnTypeChangeChoices`, `tableColumnTypeChangeChosen`);
+  `tableColumns.svelte.test.ts` asks only once the type of an existing column
+  changes; `TableColumnEditorPanel.browser.test.ts` renders the
+  `Existing values` group with its three radios and reports the pick. The
+  running app is checked as listed under `FR-TABLE-071`, `FR-TABLE-073`, and
+  `FR-TABLE-074`.
+- `FR-TABLE-071` — `tableCells.test.ts` covers the converted and emptied
+  values (`tableColumnConvertedValue`) and which rows are rewritten;
+  `tableColumns.svelte.test.ts` saves a text column holding `12` and `abc` as
+  integer and finds `12` and `0` stored. The running app does the same with
+  a table on a page.
+- `FR-TABLE-072` — `tableCells.test.ts` covers the type pairs that convert and
+  those that never do (`tableColumnTypeConvertible`) and the reason shown.
+- `FR-TABLE-073` — `tableCells.test.ts` links every row document of the table
+  and leaves other cells, and leaves a row not confirmed yet to be linked after
+  its rewrite; `tableColumns.svelte.test.ts` stores the empty value in a row
+  that had the property and in one that did not, and links a row not read yet
+  only once its document turns out to be the table's.
+- `FR-TABLE-074` — `tableCells.test.ts` drops every link of the column and
+  keeps the others; `tableColumns.svelte.test.ts` finds the column unlinked,
+  no document written, and the flag kept when the column is renamed later;
+  `pageClipboard.test.ts` keeps the flag through copy and paste.
+- `FR-TABLE-075` — `cellSetup.svelte.test.ts` presses Enter on a cell of an
+  unlinked integer column: the link panel opens on the row's page, nothing is
+  linked for the writer, a new property is offered as an integer, and linking
+  keeps the column unlinked.
+- `FR-TABLE-076` — `tableCells.test.ts` covers which columns are linked by
+  hand (`tableColumnLinksByHand`), which `PageTableCell.svelte` uses for
+  `Change linked property`; the running app shows the control in an unlinked
+  column's linked cell.
+- `FR-TABLE-077` — `tableCells.test.ts` leaves a new row's cell of an unlinked
+  column unlinked (`tableRowBinding`).
+- `FR-TABLE-078` — `tableCells.test.ts` drops the flag on `Start empty` and
+  keeps it on `Convert values`.
+- `FR-TABLE-079` — `tableCells.test.ts` leaves pages of their own, cells
+  reading another page, and title columns out of the rewrite;
+  `tableColumns.svelte.test.ts` writes nothing to a document whose own
+  `source` no longer names the table.
+- `FR-TABLE-080` — `tableCells.test.ts` covers each reason;
+  `TableColumnEditorPanel.browser.test.ts` renders an unavailable choice as a
+  disabled radio described by its reason.
+- `FR-TABLE-081` — `tableColumns.svelte.test.ts` fails one write and finds the
+  other rows rewritten and a warning counting only that row, not a document
+  that is not the table's, and tries a row whose document had not been read
+  yet.
+- `FR-TABLE-082` — `tableCells.test.ts` covers which cells must be linked first
+  (`tableCellNeedsLink`), which `PageTableCell.svelte` marks `Not linked` with
+  the link icon for a writer; the running app shows the mark on an unlinked
+  column's cells and keeps `—` on the empty cells of other columns.
+- `FR-TABLE-083` — `cellSetup.svelte.test.ts` refuses to link an unlinked
+  integer column's cell to the page alone and still links a reference
+  column's cell to it; `TableCellSetupPanel.svelte` labels the action
+  `Link property` for such a cell.
+- `FR-TABLE-084` — `tableColumns.svelte.test.ts` holds a row document back
+  while a second type change is saved, while the change is undone, while the
+  column is removed, and while a second change fails to save, and finds only
+  the later change written, nothing written, nothing written, and the first
+  change written.

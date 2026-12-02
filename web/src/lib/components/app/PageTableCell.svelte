@@ -23,8 +23,9 @@
     tableCellKey,
     tableCellReferenceDisplay,
     tableCellSelectionText,
+    tableCellNeedsLink,
     tableCellValueForColumn,
-    tableColumnIsReference,
+    tableColumnLinksByHand,
   } from '@/lib/table/tableCells'
   import { accessState, referenceDisplayAccess } from '@/lib/app/access.svelte'
   import { openTableCellSetup } from '@/lib/app/cellSetup.svelte'
@@ -108,7 +109,9 @@
     tableCellsState.tableCellEdit.columnId === column.id}
   {@const cellBinding = linkedTableCellConfig(config, row.$ref, column)}
   {@const cellBoundWritable = accessState.pageCanWrite && cellBinding !== null}
-  {@const hasLinkAction = cellBoundWritable && tableColumnIsReference(column)}
+  {@const hasLinkAction = cellBoundWritable && tableColumnLinksByHand(column)}
+  {@const cellNeedsLink =
+    accessState.pageCanWrite && tableCellNeedsLink(config, row.$ref, column)}
   {@const cellTypeMismatch =
     cellBinding !== null &&
     !cellRedacted &&
@@ -127,9 +130,12 @@
     class:remote-selection-tint={cellReferenceColor !== null}
     class:has-link-action={hasLinkAction}
     class:type-mismatch={cellTypeMismatch}
+    class:needs-link={cellNeedsLink}
     title={cellTypeMismatch
       ? `This value is not a valid ${tableColumnType(column.type)}. Edit the cell to replace it.`
-      : undefined}
+      : cellNeedsLink
+        ? 'Link this cell before it takes a value.'
+        : undefined}
     data-table-cell={cellSelectionKey}
     data-table-row-ref={row.$ref}
     data-table-column-id={column.id}
@@ -157,7 +163,13 @@
         mode={cellSelectionText === null ? 'chip' : 'both'}
       />
     {/if}
-    {#if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
+    {#if cellNeedsLink && !editing}
+      <!-- FR-TABLE-082: not an empty value, a cell to link first. -->
+      <span class="table-cell-unlinked">
+        <Icon name="clip" size={12} />
+        Not linked
+      </span>
+    {:else if tableCellDisplayEmpty(cellDisplayValue) && !cellRedacted}
       <span class="muted">—</span>
     {:else}
       <PropertyValueDisplay
