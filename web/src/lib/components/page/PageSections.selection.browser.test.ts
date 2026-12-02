@@ -1,6 +1,6 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cdp, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import {
@@ -8,7 +8,12 @@ import {
   serializeChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
 import type { ChecklistItemState } from '@/lib/models/checklist'
-import { documentId, newColumnId, trySectionId } from '@/lib/models/ids'
+import {
+  documentId,
+  newColumnId,
+  type SectionId,
+  trySectionId,
+} from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
@@ -1175,5 +1180,259 @@ describe('PageSections drag selection beside the content', () => {
     } finally {
       bar.remove()
     }
+  })
+})
+
+describe('PageSections caret after a block from a press beside it', () => {
+  const tableBlock = '0190a000-0000-7000-8000-000000000a01'
+  const viewBlock = '0190a000-0000-7000-8000-000000000a02'
+  const canvasBlock = '0190a000-0000-7000-8000-000000000a03'
+  const imageBlock = '0190a000-0000-7000-8000-000000000a04'
+  const emptyChecklist = '0190a000-0000-7000-8000-000000000a05'
+  const tailText = '0190a000-0000-7000-8000-000000000a06'
+
+  const blocks: PageSectionEntry[] = [
+    section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+    section(checklist, { type: 'checklist' }),
+    section(tableBlock, {
+      type: 'table',
+      table: {
+        columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+        rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000a11') }],
+        cells: {},
+      },
+    }),
+    section(viewBlock, {
+      type: 'view',
+      view: {
+        $ref: documentId('0190a000-0000-7000-8000-000000000a12'),
+        block: trySectionId(textA) as SectionId,
+      },
+    }),
+    section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
+    // Narrower than the page: the block hugs the image (FR-IMAGE-010).
+    // Nothing serves the blob, so its message stands in the image's box.
+    section(imageBlock, {
+      type: 'image',
+      image: {
+        blob: documentId('0190a000-0000-7000-8000-000000000a13'),
+        alt: 'Plan',
+        width: 200,
+        height: 100,
+      },
+    }),
+    section(emptyChecklist, { type: 'checklist' }),
+    section(tailText, {
+      type: 'text',
+      value: '<p>tail text after the blocks</p>',
+    }),
+  ]
+
+  async function setupBlocks() {
+    const onRemoveBlockEnd = vi.fn()
+    const { container } = render(PageSectionsHarness, {
+      sections: blocks,
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      checklistSupported: true,
+      onRemoveBlockEnd,
+    })
+    // Margins beside the text column, as the app's page has.
+    container.style.padding = '40px 30px'
+    const { labels } = await flowAndLabels(container)
+    /** The image's box; the element showing it changes once it settles. */
+    const picture = (): DOMRect => {
+      const found = container.querySelector<HTMLElement>(
+        '.image-section .image-block-focus',
+      )
+      if (!found) throw new Error('image missing')
+      return found.getBoundingClientRect()
+    }
+    await waitFor(() => expect(picture().height).toBeGreaterThan(0))
+    const block = (id: string): HTMLElement => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-page-section="${id}"]`,
+      )
+      if (!found) throw new Error(`block ${id} missing`)
+      return found
+    }
+    const caretOf = (id: string): HTMLElement => {
+      const found = block(id).querySelector<HTMLElement>(
+        `[data-block-end="${id}"]`,
+      )
+      if (!found) throw new Error(`caret after ${id} missing`)
+      return found
+    }
+    /** A real mouse press at a point of the viewport. */
+    const press = async (x: number, y: number): Promise<void> => {
+      const box = container.getBoundingClientRect()
+      await userEvent.pointer([
+        {
+          target: container,
+          coords: { x: x - box.left, y: y - box.top },
+          keys: '[MouseLeft]',
+        },
+      ])
+    }
+    return { container, labels, picture, block, caretOf, press, onRemoveBlockEnd }
+  }
+
+  /** The caret is after the block, and no text caret is left inside it. */
+  async function expectCaretAfter(
+    block: HTMLElement,
+    caret: HTMLElement,
+  ): Promise<void> {
+    await waitFor(() => expect(document.activeElement).toBe(caret))
+    const frame = block.closest('[data-section-widget-frame]')
+    expect(frame).not.toBeNull()
+    const selection = window.getSelection()
+    expect(frame?.contains(selection?.anchorNode ?? null)).toBe(false)
+    expect(frame?.contains(selection?.focusNode ?? null)).toBe(false)
+  }
+
+  // FR-SECTION-083, FR-SECTION-010
+  it('puts the caret after a table, a view, a canvas, an image, or an empty checklist from a press in the right margin', async () => {
+    const { container, block, caretOf, press, onRemoveBlockEnd } =
+      await setupBlocks()
+    const right = container.getBoundingClientRect().right - 10
+    const ids = [tableBlock, viewBlock, canvasBlock, imageBlock, emptyChecklist]
+    for (const id of ids) {
+      const element = block(id)
+      const box = element.getBoundingClientRect()
+      expect(box.height, id).toBeGreaterThan(0)
+      expect(box.right, id).toBeLessThan(right)
+
+      await press(right, box.top + box.height / 2)
+
+      await expectCaretAfter(element, caretOf(id))
+      // FR-SECTION-010: Backspace there removes the block.
+      await userEvent.keyboard('{Backspace}')
+      expect(onRemoveBlockEnd).toHaveBeenLastCalledWith(id)
+    }
+    expect(onRemoveBlockEnd).toHaveBeenCalledTimes(ids.length)
+  })
+
+  // FR-SECTION-083, FR-SECTION-050
+  it('puts the caret just right of a narrow image from a press beside it in its frame', async () => {
+    const { block, caretOf, picture, press, onRemoveBlockEnd } =
+      await setupBlocks()
+    const element = block(imageBlock)
+    const frame = element.closest<HTMLElement>('[data-section-widget-frame]')
+    const image = picture()
+    const x = image.right + 30
+    const y = image.top + image.height / 2
+    // The blank space beside the image is the block's frame, not the margin.
+    const hit = document.elementFromPoint(x, y)
+    expect(frame?.contains(hit)).toBe(true)
+    expect(element.contains(hit)).toBe(false)
+
+    await press(x, y)
+
+    const caret = caretOf(imageBlock)
+    await expectCaretAfter(element, caret)
+    // FR-SECTION-050: a bar just right of the image, as tall as the image.
+    await waitFor(() => {
+      const shown = picture()
+      const bar = caret.getBoundingClientRect()
+      expect(bar.left).toBeGreaterThanOrEqual(shown.right)
+      expect(bar.left).toBeLessThanOrEqual(shown.right + 6)
+      expect(Math.abs(bar.top - shown.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(bar.bottom - shown.bottom)).toBeLessThanOrEqual(1)
+      expect(bar.width).toBeGreaterThan(0)
+    })
+    // FR-SECTION-010: Delete there removes the block as Backspace does.
+    await userEvent.keyboard('{Delete}')
+    expect(onRemoveBlockEnd).toHaveBeenCalledWith(imageBlock)
+  })
+
+  // FR-SECTION-050
+  it('draws the caret after an image in the page text color in light, dark, and forced colors', async () => {
+    const { container, caretOf, picture, press } = await setupBlocks()
+    const image = picture()
+    await press(image.right + 30, image.top + image.height / 2)
+    const caret = caretOf(imageBlock)
+    await waitFor(() => expect(document.activeElement).toBe(caret))
+    const swatch = document.createElement('span')
+    container.append(swatch)
+    const colorOf = (value: string): string => {
+      swatch.style.color = value
+      return getComputedStyle(swatch).color
+    }
+    // The provider's session type is only declared for its own test context.
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const emulate = (features: Array<{ name: string; value: string }>) =>
+      session.send('Emulation.setEmulatedMedia', { features })
+    try {
+      const light = colorOf('var(--text)')
+      expect(getComputedStyle(caret).backgroundColor).toBe(light)
+
+      await emulate([{ name: 'prefers-color-scheme', value: 'dark' }])
+      await waitFor(() => expect(colorOf('var(--text)')).not.toBe(light))
+      expect(getComputedStyle(caret).backgroundColor).toBe(
+        colorOf('var(--text)'),
+      )
+
+      // Forced colors repaint backgrounds: the bar is a border in the
+      // system text color, still 2px wide.
+      await emulate([{ name: 'forced-colors', value: 'active' }])
+      await waitFor(() =>
+        expect(matchMedia('(forced-colors: active)').matches).toBe(true),
+      )
+      const style = getComputedStyle(caret)
+      expect(style.borderLeftStyle).toBe('solid')
+      expect(style.borderLeftWidth).toBe('2px')
+      expect(style.borderLeftColor).toBe(colorOf('CanvasText'))
+      expect(caret.getBoundingClientRect().width).toBeCloseTo(2, 0)
+    } finally {
+      await emulate([])
+      swatch.remove()
+    }
+  })
+
+  // FR-SECTION-083, FR-SECTION-070
+  it('puts the caret at the end of a checklist entry from a press right of it', async () => {
+    const { container, labels, caretOf, press } = await setupBlocks()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const row = first.closest<HTMLElement>('.check-row')?.getBoundingClientRect()
+    if (!row) throw new Error('row missing')
+
+    await press(container.getBoundingClientRect().right - 10, row.top + row.height / 2)
+
+    // A line of text at the press's height keeps the caret on that line.
+    await waitFor(() => expect(document.activeElement).toBe(first))
+    expect(document.activeElement).not.toBe(caretOf(checklist))
+    await userEvent.keyboard('Z')
+    await waitFor(() =>
+      expect(first.textContent).toBe('first checklist labelZ'),
+    )
+  })
+
+  // FR-SECTION-073, FR-SECTION-083
+  it('leaves a press left of a table to the browser', async () => {
+    const { container, block, caretOf, press } = await setupBlocks()
+    // As tall as a table of several rows: no line of text is near the
+    // middle of it.
+    block(tableBlock).style.minBlockSize = '240px'
+    const box = block(tableBlock).getBoundingClientRect()
+    let prevented: boolean | null = null
+    const watch = (event: MouseEvent): void => {
+      prevented = event.defaultPrevented
+    }
+    window.addEventListener('mousedown', watch)
+    try {
+      await press(
+        container.getBoundingClientRect().left + 12,
+        box.top + box.height / 2,
+      )
+    } finally {
+      window.removeEventListener('mousedown', watch)
+    }
+    expect(prevented).toBe(false)
+    expect(document.activeElement).not.toBe(caretOf(tableBlock))
   })
 })

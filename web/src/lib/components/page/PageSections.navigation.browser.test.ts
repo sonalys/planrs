@@ -1,5 +1,5 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import type { ChecklistItemState } from '@/lib/models/checklist'
@@ -277,5 +277,104 @@ describe('PageSections arrow navigation', () => {
       sectionId: headingB,
       checklistTarget: null,
     })
+  })
+})
+
+describe('PageSections caret after a canvas or an image', () => {
+  const textBefore = '0190a000-0000-7000-8000-000000000c01'
+  const canvas = '0190a000-0000-7000-8000-000000000c02'
+  const afterCanvas = '0190a000-0000-7000-8000-000000000c03'
+  const image = '0190a000-0000-7000-8000-000000000c04'
+  const afterImage = '0190a000-0000-7000-8000-000000000c05'
+
+  /** A text block after a canvas and one after an image. */
+  function setup(after: { canvas: string; image: string }) {
+    const onRemoveEmptyTextSection = vi.fn()
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textBefore, { type: 'text', value: '<p>before the blocks</p>' }),
+        section(canvas, { type: 'canvas', canvas: { objects: [] } }),
+        section(afterCanvas, { type: 'text', value: after.canvas }),
+        section(image, {
+          type: 'image',
+          image: {
+            blob: documentId('0190a000-0000-7000-8000-000000000c11'),
+            alt: 'Plan',
+            width: 200,
+            height: 100,
+          },
+        }),
+        section(afterImage, { type: 'text', value: after.image }),
+      ],
+      newSectionAfterKey: null,
+      onRemoveEmptyTextSection,
+    })
+    return { container, onRemoveEmptyTextSection }
+  }
+
+  async function paragraphOf(
+    container: HTMLElement,
+    id: string,
+  ): Promise<HTMLElement> {
+    return waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-flow-editor] [data-page-section="${id}"] p`,
+      )
+      if (!found) throw new Error(`paragraph of ${id} missing`)
+      return found
+    })
+  }
+
+  function caretAfter(id: string): HTMLElement {
+    const found = document.querySelector<HTMLElement>(
+      `[data-block-end="${id}"]`,
+    )
+    if (!found) throw new Error(`caret after ${id} missing`)
+    return found
+  }
+
+  // FR-SECTION-026
+  it('steps from the start of the text after a canvas or an image to the caret after it', async () => {
+    const { container } = setup({
+      canvas: '<p>after the canvas</p>',
+      image: '<p>after the image</p>',
+    })
+    for (const [block, text, words] of [
+      [canvas, afterCanvas, 'after the canvas'],
+      [image, afterImage, 'after the image'],
+    ] as const) {
+      const line = await paragraphOf(container, text)
+      for (const key of ['{ArrowLeft}', '{Backspace}']) {
+        await userEvent.click(line)
+        await userEvent.keyboard('{Home}')
+        await userEvent.keyboard(key)
+        await waitFor(() =>
+          expect(document.activeElement, `${key} after ${block}`).toBe(
+            caretAfter(block),
+          ),
+        )
+        // The key moved the caret and changed no text.
+        expect(line.textContent).toBe(words)
+      }
+    }
+  })
+
+  // FR-SECTION-027
+  it('removes an empty text block after a canvas or an image and puts the caret after the block', async () => {
+    const { container, onRemoveEmptyTextSection } = setup({
+      canvas: '',
+      image: '',
+    })
+    for (const [block, text] of [
+      [canvas, afterCanvas],
+      [image, afterImage],
+    ] as const) {
+      await userEvent.click(await paragraphOf(container, text))
+      await userEvent.keyboard('{Backspace}')
+      await waitFor(() =>
+        expect(onRemoveEmptyTextSection).toHaveBeenLastCalledWith(text),
+      )
+      expect(document.activeElement).toBe(caretAfter(block))
+    }
   })
 })

@@ -2662,6 +2662,16 @@ tr.property-editing td {
   outline: none;
 }
 
+/* FR-SECTION-050: forced colors repaint the background, so the bar is drawn
+   as a border in the system text color instead, as wide as before. */
+@media (forced-colors: active) {
+  .block-end-caret:focus,
+  .block-end-caret:hover {
+    width: 0;
+    border-inline-start: 2px solid CanvasText;
+  }
+}
+
 @keyframes block-end-caret-blink {
   50% {
     opacity: 0;

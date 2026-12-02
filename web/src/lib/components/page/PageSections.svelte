@@ -665,6 +665,9 @@
     // selection alone. A tap still arrives here as the mousedown the browser
     // sends once the finger lifts without scrolling.
     if (isTouchPointer(event)) return
+    // FR-SECTION-083: the press put the caret after a block; a caret placed
+    // here would take it back into the page text.
+    if (pressedAfterBlock) return
     bridgeCrossedWidget = false
     const target = eventElement(event)
     const sourceEditor = target?.closest('.rich-text-content')
@@ -1067,6 +1070,12 @@
   let gesturePointerType = ''
 
   /**
+   * Whether the gesture in progress pressed beside an opaque block and put
+   * the caret after it (FR-SECTION-083): nothing else answers that press.
+   */
+  let pressedAfterBlock = false
+
+  /**
    * FR-SECTION-070: a press beside the content places the caret on the line
    * at the pointer's height, as a drag there ends on it (FR-SECTION-061).
    *
@@ -1087,13 +1096,14 @@
     if (!bridge || !(target instanceof HTMLElement)) return
     const pageEditor = bridge.querySelector<HTMLElement>('[data-flow-editor]')
     if (!pageEditor) return
+    // The box that scrolls the page is pressed only on its scrollbar.
+    if (target.contains(bridge) && scrollsItsContent(target)) return
+    if (placeCaretAfterBlockBeside(event, target, pageEditor)) return
     let stops: HTMLElement[]
     if (target.contains(bridge)) {
       // Above the first block and below the last is not beside any line.
       const box = bridge.getBoundingClientRect()
       if (event.clientY < box.top || event.clientY > box.bottom) return
-      // The box that scrolls the page is pressed only on its scrollbar.
-      if (scrollsItsContent(target)) return
       stops = selectionStops(pageEditor)
     } else {
       // The bare box of a checklist row: the caret goes to that row's entry.
@@ -1137,6 +1147,65 @@
         ? { node: selection.anchorNode, offset: selection.anchorOffset, editor }
         : { node: point.node, offset: point.offset, editor }
     pressedBesideContent = { x: event.clientX, y: event.clientY, moved: false }
+  }
+
+  /**
+   * FR-SECTION-083: a press right of an opaque block, at its height, puts
+   * the caret after that block, where Backspace removes it (FR-SECTION-010).
+   *
+   * The press is in the blank space beside the block when it lands on a box
+   * that holds the block: the page margin, or the block's own frame beside an
+   * image narrower than the page. Left to the browser, a press in that frame
+   * put the browser's text caret inside the block, where no editor has it.
+   * Beside a checklist entry the caret goes on the entry's line instead
+   * (FR-SECTION-070), and left of a block the press stays the browser's
+   * (FR-SECTION-073).
+   */
+  function placeCaretAfterBlockBeside(
+    event: MouseEvent,
+    target: HTMLElement,
+    pageEditor: HTMLElement,
+  ): boolean {
+    const { clientX: x, clientY: y } = event
+    for (const frame of pageEditor.querySelectorAll<HTMLElement>(
+      ':scope > [data-section-widget-frame]',
+    )) {
+      const id = frame.dataset.sectionWidgetFrame ?? ''
+      const block = frame.querySelector<HTMLElement>(
+        `[data-page-section="${CSS.escape(id)}"]`,
+      )
+      const box = block?.getBoundingClientRect()
+      if (!block || !box || box.height <= 0) continue
+      if (y < box.top || y > box.bottom) continue
+      // Over the block the press is the block's own (FR-SECTION-021).
+      if (x <= box.right || !target.contains(block)) return false
+      const besideEntry = [...block.querySelectorAll('.check-row')].some(
+        (row) => {
+          const rowBox = row.getBoundingClientRect()
+          return (
+            y >= rowBox.top &&
+            y <= rowBox.bottom &&
+            row.querySelector<HTMLElement>('.rich-text-content')
+              ?.isContentEditable === true
+          )
+        },
+      )
+      if (besideEntry) return false
+      const caret = block.querySelector<HTMLElement>(
+        `[data-block-end="${CSS.escape(id)}"]`,
+      )
+      if (!caret) return false
+      // The browser would put its own caret where the press landed.
+      event.preventDefault()
+      pressedAfterBlock = true
+      deactivatePageSelectionBridge(true)
+      bridgeStart = null
+      caret.focus({ preventScroll: true })
+      // The caret is the bar after the block, not a text caret anywhere.
+      window.getSelection()?.removeAllRanges()
+      return true
+    }
+    return false
   }
 
   function scrollsItsContent(element: HTMLElement): boolean {
@@ -1223,6 +1292,7 @@
     keyboardSelectionColumn = null
     dragBesideContent = null
     pressedBesideContent = null
+    pressedAfterBlock = false
     gesturePointerType = event.pointerType
     const target = event.target
     if (

@@ -471,15 +471,21 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   the browser handles it as it did before, and no caret is placed in the
   text above or below the table.
 - `FR-SECTION-083`, `FR-SECTION-050` (image) —
-  `PageSections.selection.browser.test.ts` presses right of a table, a
-  checklist, a view, a canvas, and an image (inside the frame of an image
-  narrower than the page, and in the page margin), asserts the caret is
-  after that block with no collapsed DOM selection left inside the block's
-  frame, that Backspace removes it, and that undo restores it, and that a
-  press left of the table is still left to the browser; for the narrow
-  image it asserts the bar's box starts just right of the image and spans
-  the image's height. Running-app check of the bar's visibility in light and
-  dark themes.
+  `PageSections.selection.browser.test.ts` presses with a real mouse right
+  of a table, a view, a canvas, an image, and a checklist with no entries
+  in the page margin, and right of an image narrower than the page inside
+  its frame; it asserts the caret after that block has focus with no DOM
+  selection left inside the block's frame, and that Backspace or Delete
+  there asks to remove that block (`onRemoveBlockEnd`, the app's
+  `removeBlockAtEnd`, whose undo `FR-SECTION-028` covers). A press right of
+  a checklist entry puts the caret at the end of the entry
+  (`FR-SECTION-070`), and a press left of a tall table is still left to the
+  browser. For the narrow image it asserts the bar starts within 6px right
+  of the image and spans the image's height, and draws it in the page's
+  text color in the light and dark schemes and as a `CanvasText` border
+  under forced colors (`placeCaretAfterBlockBeside` in
+  `PageSections.svelte`, `.block-end-caret` in `app.css`). Running-app
+  check: the undo shortcut after that Backspace restores the block.
 - `FR-SECTION-071` — `PageSections.selection.browser.test.ts` drags down the
   left margin from beside a paragraph to beside the second checklist entry
   and asserts the selection holds the paragraph and the first entry and
