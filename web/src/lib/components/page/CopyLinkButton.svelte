@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
-  import { ClipboardContent, copyContent } from '@/lib/editor/clipboardCommands'
+  import { copyContent } from '@/lib/editor/clipboardCommands'
+  import { linkCopyContent } from './linkCopy'
 
   interface Props {
     /** The link's address: the plain text, and the target of the HTML link. */
@@ -23,16 +24,7 @@
    * page the clipboard copies it itself (FR-SECTION-088).
    */
   async function copy(): Promise<void> {
-    const link = document.createElement('a')
-    link.href = href
-    link.textContent = href
-    const content = new ClipboardContent()
-    content.setData('text/plain', href)
-    content.setData('text/html', link.outerHTML)
-    for (const [type, value] of Object.entries(formats)) {
-      content.setData(type, value)
-    }
-    const copied = await copyContent(content)
+    const copied = await copyContent(linkCopyContent(href, formats))
     if (timer) clearTimeout(timer)
     outcome = null
     requestAnimationFrame(() => {

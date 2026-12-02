@@ -3578,29 +3578,63 @@ button.property-link-toggle[aria-pressed="true"] {
   pointer-events: auto;
 }
 
-/* FR-LINK-026: where nothing can hover, the actions always show, after the
-   card's text at the end of the line, so they cover none of it. They stay
-   positioned, so they still paint above the title link's hit area. In the
-   side layout the image reaches down beside them. */
+/* FR-LINK-026: where nothing can hover, only More shows, after the card's
+   text at the end of the line, so it covers none of it; the other actions
+   are in the action sheet it opens (FR-LINK-052). It stays positioned, so
+   it still paints above the title link's hit area. In the side layout the
+   image reaches down beside it. */
+.link-card-more {
+  display: none;
+}
+
 @media (hover: none) {
   .link-card-actions {
     position: relative;
     inset: auto;
     grid-column: 1;
     justify-self: end;
-    margin-block-start: 6px;
+    margin-block-start: 4px;
+    padding: 0;
+    border: 0;
+    background: transparent;
     opacity: 1;
     box-shadow: none;
   }
 
-  .link-card-actions button {
+  .link-card-actions > :not(.link-card-more) {
+    display: none;
+  }
+
+  .link-card-actions > .link-card-more {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 44px;
+    min-block-size: 44px;
+    margin: -6px -8px -8px 0;
+    padding: 0;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--muted);
     pointer-events: auto;
+  }
+
+  .link-card-more:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
   @container (min-width: 20rem) {
     .link-card:not([data-layout="stacked"]):has(> .link-card-actions) > img {
       grid-row: 1 / span 4;
     }
+  }
+
+  /* FR-LINK-050, FR-LINK-051: holding a card, or a link a writer can turn
+     into one, opens the action sheet, not the browser's own link callout. */
+  .link-card,
+  [data-flow-editor] .ProseMirror[contenteditable="true"] p a {
+    -webkit-touch-callout: none;
   }
 }
 
@@ -3734,6 +3768,164 @@ button.property-link-toggle[aria-pressed="true"] {
   inline-size: 1px;
   margin-inline: 2px;
   background: var(--border);
+}
+
+/* FR-LINK-052: a link's action sheet, along the bottom of the screen, with
+   rows a thumb can hit; the page behind neither scrolls nor responds. */
+.link-sheet:modal {
+  inset-block: auto 0;
+  inset-inline: 0;
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 32rem;
+  max-block-size: min(80dvh, 100% - 16px);
+  margin: 0 auto;
+  padding: 6px 8px max(8px, env(safe-area-inset-bottom, 0px));
+  border: 1px solid var(--border);
+  border-block-end: 0;
+  border-radius: 14px 14px 0 0;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: 0 -8px 28px rgb(0 0 0 / 0.25);
+  overscroll-behavior: contain;
+}
+
+.link-sheet::backdrop {
+  background: rgb(0 0 0 / 0.4);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .link-sheet:modal {
+    transition: translate 200ms ease-out;
+  }
+
+  @starting-style {
+    .link-sheet:modal {
+      translate: 0 100%;
+    }
+  }
+}
+
+.link-sheet-header {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  padding: 6px 4px 8px 8px;
+  border-block-end: 1px solid var(--border);
+}
+
+.link-sheet-heading {
+  flex: 1;
+  min-inline-size: 0;
+}
+
+.link-sheet .link-sheet-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.link-sheet .link-sheet-href {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.link-sheet-close {
+  display: grid;
+  flex: none;
+  place-items: center;
+  min-inline-size: 44px;
+  min-block-size: 44px;
+  margin: -6px -4px 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.link-sheet-rows {
+  display: flex;
+  flex-direction: column;
+  padding-block: 6px;
+}
+
+.link-sheet-rows + .link-sheet-rows {
+  border-block-start: 1px solid var(--border);
+}
+
+.link-sheet .link-sheet-section {
+  margin: 4px 12px 2px;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.link-sheet-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-block-size: 48px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 1rem;
+  text-align: start;
+}
+
+.link-sheet-row > :first-child {
+  flex: none;
+  color: var(--muted);
+}
+
+.link-sheet-row:active {
+  background: var(--hover);
+}
+
+@media (hover: hover) {
+  .link-sheet-row:hover,
+  .link-sheet-close:hover {
+    background: var(--hover);
+  }
+}
+
+.link-sheet-row:focus-visible,
+.link-sheet-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.link-sheet-row[aria-pressed="true"] {
+  font-weight: 600;
+}
+
+.link-sheet-row > .link-sheet-current {
+  margin-inline-start: auto;
+  color: var(--accent);
+}
+
+.link-sheet-status {
+  margin-inline-start: auto;
+  color: var(--accent);
+  font-size: 0.875rem;
+}
+
+/* Shown with opacity, so the live region stays in the page and is read. */
+.link-sheet-status:empty {
+  opacity: 0;
 }
 
 /* FR-LINK-042: how a link is shown (link, image beside text, image on top),

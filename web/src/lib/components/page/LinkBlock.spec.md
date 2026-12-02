@@ -18,6 +18,9 @@ values), `models/link.ts` (the link value, its validation, and
 switching between link and block), `client.ts` (`requestLinkPreview`),
 `icons.ts` (the layout icons),
 `LinkLayoutChoice.svelte` (the three choices of `FR-LINK-042`),
+`LinkActionSheet.svelte` and `longPress.ts` (the action sheet and press and
+hold, `FR-LINK-050`–`FR-LINK-055`), `CopyLinkButton.svelte` and
+`linkCopy.ts` (copying a link),
 `RichTextEditor.svelte` (paste, the card choices of the link editor, and
 the block changes made as steps of its history),
 `richTextSelection.ts` (the editor's `writePageBlock` and `showBlockAsLink`),
@@ -144,9 +147,11 @@ the linked site (DR-0047).
 - **FR-LINK-025** On a device that can hover, the actions shall show only
   while the pointer is over the card or focus is within it; while hidden,
   they shall not respond to the pointer.
-- **FR-LINK-026** On a device that cannot hover, the actions shall show at
-  all times, inside the card after its text at the end of the line, and
-  shall cover none of the card's text.
+- **FR-LINK-026** On a device that cannot hover, a link block's card shall
+  show, in place of its actions, one **More** button inside the card after
+  its text at the end of the line, at least 44 by 44 pixels and covering
+  none of the card's text, that opens the card's action sheet
+  (`FR-LINK-052`).
 - **FR-LINK-027** Using an action shall not open the link.
 
 ### Card layout
@@ -195,6 +200,35 @@ the linked site (DR-0047).
   with its preview and layout for a paste in the app, which then asks for no
   preview; it shall work where the browser refuses the page the clipboard
   (`FR-SECTION-088`), and show whether the copy was made.
+
+### Touch
+
+- **FR-LINK-050** On a touch screen, when a member presses and holds a link
+  block's card, outside its buttons, for half a second without moving, the
+  system shall open the card's action sheet (`FR-LINK-052`); the card's link
+  shall not open, and the browser shall show neither its own menu nor a
+  text selection.
+- **FR-LINK-051** On a touch screen, when a writer presses and holds a link
+  of the page's text that the link editor could turn into a block
+  (`FR-LINK-021`) for half a second without moving, the system shall open
+  that link's action sheet, likewise without opening the link or showing
+  the browser's menu or a text selection.
+- **FR-LINK-052** The action sheet shall be a panel along the bottom of the
+  screen, named by the link's title (its host when it has no preview), that
+  blocks the page while open and lists, as labeled rows at least 44 pixels
+  tall: **Open link**; **Copy link**, which copies as `FR-LINK-049` does
+  for a card and as `FR-LINK-047` does for a link in the text; for a
+  writer, the choices of `FR-LINK-042` with the one in use marked; and
+  **Load preview** where `FR-LINK-022` offers it.
+- **FR-LINK-053** Choosing a row of the action sheet shall do what the same
+  action does on the card or in the link popup, and then close the sheet;
+  after **Copy link** the sheet shall first show whether the copy was made.
+- **FR-LINK-054** The action sheet shall close with its **Close** button, a
+  tap outside it, Escape, and the back gesture, and focus shall return to
+  where it was before the sheet opened.
+- **FR-LINK-055** A press that moves, scrolls the page, or ends before half
+  a second shall not open the action sheet, and shall do what it does
+  without this feature: a quick tap on a link opens it (`FR-LINK-010`).
 
 ### Editing as a block
 
@@ -252,9 +286,24 @@ the linked site (DR-0047).
   the side layout the image is at the start edge and as tall as the card,
   and on top in a narrow card; in the stacked layout it is across the top at
   1.91:1; a card without an image is the same in both. Its browser is a
-  touch device: the actions always show after the card's text at the end of
-  the line, covering none of it, each is what the pointer reaches, and using
-  them follows no link.
+  touch device: only More shows, at least 44 by 44 pixels, after the card's
+  text at the end of the line, covering none of it and reached by the
+  finger, and using it follows no link.
+- `FR-LINK-050`, `FR-LINK-052`–`FR-LINK-055` —
+  `web/src/lib/components/page/LinkPreviewCard.browser.test.ts` holds a
+  card's link with a touch pointer: the sheet opens along the bottom of the
+  screen, named by the title, with rows at least 44 pixels tall and the
+  layout in use marked; the browser's menu and the release's click are
+  called off; a choice reaches the block and closes the sheet; a tap and a
+  moving finger open nothing and still reach the link; a reader gets Open
+  link and Copy link, which shows "Copied" and closes the sheet, and Close
+  closes it.
+- `FR-LINK-051`, `FR-LINK-055` —
+  `web/src/lib/components/page/LinkBlock.browser.test.ts` holds a link of
+  the page's text: its sheet opens, named by its host, with Link marked, the
+  link does not open, and **Image on top** makes a stacked block; a quick
+  tap opens the link. The page tests reach a card's choices through More
+  and its sheet, as a touch device does.
 - `FR-PROP-066` — `web/src/lib/components/page/PropertyValueDisplay.test.ts`
   shows a `url` value's card in the side layout without actions.
 - `FR-LINK-040`, `FR-LINK-041`, `FR-LINK-043`, `FR-LINK-045` —
@@ -305,4 +354,7 @@ the linked site (DR-0047).
   `FR-LINK-025`), the actions sit in the card's bottom corner at the end of
   the line and appear only while the card is hovered or focused; while
   hidden, the pointer at their place reaches the card's link. Another
-  member's open page shows the same layout.
+  member's open page shows the same layout. On a phone (`FR-LINK-050`,
+  `FR-LINK-051`), holding a card or a link of the text opens the sheet
+  without the browser's own link menu, and the sheet slides up from the
+  bottom.

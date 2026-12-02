@@ -11,9 +11,12 @@
     PAGE_CLIPBOARD_MIME,
     serializePageClipboard,
   } from '@/lib/editor/pageClipboard'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import CopyLinkButton from './CopyLinkButton.svelte'
+  import LinkActionSheet from './LinkActionSheet.svelte'
   import LinkLayoutChoice from './LinkLayoutChoice.svelte'
   import LinkPreviewCard from './LinkPreviewCard.svelte'
+  import { watchLongPress } from './longPress'
 
   interface Props {
     /** The block's link, stored preview, and card layout (DR-0047, DR-0048). */
@@ -89,10 +92,40 @@
     if (choice === 'link') onShowAsLink?.()
     else onLayoutChange?.(choice)
   }
+
+  // FR-LINK-050, FR-LINK-026: the action sheet, opened by holding the card
+  // or with More where nothing can hover.
+  let sheetOpen = $state(false)
+
+  /** FR-LINK-050: a finger held on the card, outside its buttons. */
+  function holdCard(node: HTMLElement): { destroy: () => void } {
+    const stop = watchLongPress(node, {
+      accept: (target) =>
+        value && target.closest('article.link-card') && !target.closest('button')
+          ? true
+          : null,
+      onLongPress: () => {
+        sheetOpen = true
+      },
+    })
+    return { destroy: stop }
+  }
 </script>
 
-<!-- FR-LINK-024, FR-LINK-026: the actions are inside the card. -->
+<!-- FR-LINK-024, FR-LINK-026: the actions are inside the card. Where
+     nothing can hover only More shows, and the others are in the sheet. -->
 {#snippet actions()}
+  {#if value}
+    <button
+      type="button"
+      class="link-card-more"
+      aria-label={`More actions: ${name}`}
+      aria-haspopup="dialog"
+      onclick={() => (sheetOpen = true)}
+    >
+      <Icon name="more" size={20} />
+    </button>
+  {/if}
   {#if value}
     <CopyLinkButton href={value.href} formats={copiedBlock} />
   {/if}
@@ -116,7 +149,7 @@
   {/if}
 {/snippet}
 
-<div class="link-section">
+<div class="link-section" use:holdCard>
   {#if value}
     <LinkPreviewCard
       link={value}
@@ -128,3 +161,17 @@
     <p class="link-section-unavailable">Link unavailable</p>
   {/if}
 </div>
+
+{#if sheetOpen && value}
+  <LinkActionSheet
+    title={name}
+    href={value.href}
+    current={layout}
+    choices={canWrite ? choices : []}
+    canLoadPreview={canWrite && canLoadPreview}
+    copyFormats={copiedBlock}
+    onchoose={choose}
+    onloadpreview={onLoadPreview}
+    onclose={() => (sheetOpen = false)}
+  />
+{/if}

@@ -18,6 +18,7 @@ import { routingState } from '@/lib/app/routing.svelte'
 import { documentId, newSectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
+import { LONG_PRESS_MS } from './longPress'
 
 /*
  * Requirements: a lone link pasted into an empty paragraph of a page becomes
@@ -150,6 +151,64 @@ function linkOf(index: number): PageSectionEntry['link'] {
 async function caretAtEnd(element: HTMLElement): Promise<void> {
   await userEvent.click(element)
   await userEvent.keyboard('{End}')
+}
+
+/**
+ * The action sheet of the page's link card, opened with More: this
+ * browser is a touch device, where More stands for the card's actions
+ * (FR-LINK-026).
+ */
+async function cardSheet(container: HTMLElement): Promise<HTMLDialogElement> {
+  const more = await waitFor(() => {
+    const found = container.querySelector<HTMLButtonElement>('.link-card-more')
+    if (!found) throw new Error('More missing')
+    return found
+  })
+  await userEvent.click(more)
+  return openSheet()
+}
+
+function openSheet(): Promise<HTMLDialogElement> {
+  return waitFor(() => {
+    const found = document.querySelector<HTMLDialogElement>('dialog.link-sheet')
+    if (!found?.open) throw new Error('sheet not open')
+    return found
+  })
+}
+
+/** The sheet's row labeled `label`. */
+function sheetRow(sheet: HTMLElement, label: string): HTMLButtonElement {
+  const found = [...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row')].find(
+    (row) => row.querySelector('span')?.textContent === label,
+  )
+  if (!found) throw new Error(`${label} missing`)
+  return found
+}
+
+/** A finger on `element`: down now, and up (with its click) when released. */
+function touch(element: Element) {
+  const box = element.getBoundingClientRect()
+  const init = {
+    pointerType: 'touch',
+    pointerId: 7,
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+    clientX: box.left + box.width / 2,
+    clientY: box.top + box.height / 2,
+  }
+  element.dispatchEvent(new PointerEvent('pointerdown', { ...init, buttons: 1 }))
+  return {
+    /** Lift the finger; whether the click it makes was let through. */
+    release(): boolean {
+      element.dispatchEvent(new PointerEvent('pointerup', init))
+      return element.dispatchEvent(new MouseEvent('click', init))
+    },
+  }
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
 async function undo(container: HTMLElement, at: string): Promise<void> {
@@ -522,6 +581,60 @@ describe('switching between a link and a block', () => {
     )
   })
 
+  // FR-LINK-051, FR-LINK-052, FR-LINK-053: holding a link of the text opens
+  // its action sheet, without opening the link; a card choice makes a block.
+  it('opens the action sheet of a held link and makes a block from it', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    const anchor = await waitFor(() => {
+      const found = flowEditor(container).querySelector('a')
+      if (!found?.firstChild) throw new Error('link missing')
+      return found
+    })
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      const finger = touch(anchor)
+      await pause(LONG_PRESS_MS + 100)
+      const sheet = await openSheet()
+      expect(finger.release()).toBe(false)
+      expect(open).not.toHaveBeenCalled()
+      // Named by the link's host: a link in the text has no preview.
+      expect(sheet.querySelector('h1')?.textContent).toBe('example.com')
+      expect(sheetRow(sheet, 'Link').getAttribute('aria-pressed')).toBe('true')
+      await userEvent.click(sheetRow(sheet, 'Image on top'))
+
+      await waitFor(() => expect(types()).toEqual(['text', 'link', 'text']))
+      expect(linkOf(1)?.layout).toBe('stacked')
+      await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    } finally {
+      open.mockRestore()
+    }
+  })
+
+  // FR-LINK-055: a quick tap on a link of the text still opens it.
+  it('opens a tapped link', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    const anchor = await waitFor(() => {
+      const found = flowEditor(container).querySelector('a')
+      if (!found?.firstChild) throw new Error('link missing')
+      return found
+    })
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      const finger = touch(anchor)
+      await pause(100)
+      finger.release()
+      expect(open).toHaveBeenCalledOnce()
+      expect(open.mock.calls[0]?.[0]).toBe(HREF)
+      expect(document.querySelector('dialog.link-sheet')).toBeNull()
+    } finally {
+      open.mockRestore()
+    }
+  })
+
   // FR-LINK-020, FR-LINK-023, FR-LINK-030
   it('turns a block into a link in the text, and back with undo', async () => {
     const preview = { title: 'Example article', site: 'Example' }
@@ -532,21 +645,11 @@ describe('switching between a link and a block', () => {
     }
     const warn = vi.spyOn(console, 'warn')
     const container = setup([text('<p>Before</p>'), block, text('<p>After</p>')])
-    const button = await waitFor(() => {
-      const found = container.querySelector<HTMLButtonElement>(
-        '.link-card .link-card-actions button[aria-label="Show as link"]',
-      )
-      if (!found) throw new Error('actions missing')
-      return found
-    })
-    expect(button.closest('[role="group"]')?.getAttribute('aria-label')).toBe(
-      'Show Example article as',
-    )
+    const sheet = await cardSheet(container)
+    expect(sheet.querySelector('h1')?.textContent).toBe('Example article')
     // A block with a preview is not asked for one again.
-    expect(
-      container.querySelector('.link-card-actions button[aria-label^="Load preview"]'),
-    ).toBeNull()
-    await userEvent.click(button)
+    expect(() => sheetRow(sheet, 'Load preview')).toThrow()
+    await userEvent.click(sheetRow(sheet, 'Link'))
 
     await waitFor(() => expect(types()).toEqual(['text', 'text', 'text']))
     await waitFor(() =>
@@ -587,15 +690,9 @@ describe('choosing the card layout', () => {
       link: { href: HREF, preview },
     }
     const container = setup([text('<p>Before</p>'), block])
-    const stacked = await waitFor(() => {
-      const found = container.querySelector<HTMLButtonElement>(
-        '.link-card-actions button[aria-label="Image on top"]',
-      )
-      if (!found) throw new Error('layout control missing')
-      return found
-    })
-    expect(stacked.getAttribute('aria-pressed')).toBe('false')
-    await userEvent.click(stacked)
+    let sheet = await cardSheet(container)
+    expect(sheetRow(sheet, 'Image on top').getAttribute('aria-pressed')).toBe('false')
+    await userEvent.click(sheetRow(sheet, 'Image on top'))
 
     await waitFor(() =>
       expect(linkOf(1)).toEqual({ href: HREF, preview, layout: 'stacked' }),
@@ -605,11 +702,14 @@ describe('choosing the card layout', () => {
         container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
       ).toBe('stacked'),
     )
-    expect(
-      container
-        .querySelector('.link-card-actions button[aria-label="Image on top"]')
-        ?.getAttribute('aria-pressed'),
-    ).toBe('true')
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    sheet = await cardSheet(container)
+    expect(sheetRow(sheet, 'Image on top').getAttribute('aria-pressed')).toBe('true')
+    await userEvent.click(
+      [...sheet.querySelectorAll('button')].find((b) => b.ariaLabel === 'Close') ??
+        sheet,
+    )
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
 
     await undo(container, 'Before')
     await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF, preview }))
@@ -630,15 +730,10 @@ describe('choosing the card layout', () => {
       link: { href: HREF, preview: { title: 'Example article' }, layout: 'stacked' },
     }
     const container = setup([text('<p>Before</p>'), block])
-    const pressed = await waitFor(() => {
-      const found = container.querySelector<HTMLButtonElement>(
-        '.link-card-actions button[aria-label="Image on top"]',
-      )
-      if (!found) throw new Error('layout control missing')
-      return found
-    })
-    pressed.focus()
+    const sheet = await cardSheet(container)
+    sheetRow(sheet, 'Image on top').focus()
     await userEvent.keyboard('{Enter}')
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
     const end = container.querySelector<HTMLElement>(
       `[data-block-end="${block.id}"]`,
     )
