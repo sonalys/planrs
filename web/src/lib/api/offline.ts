@@ -977,6 +977,27 @@ export function readDocumentMutations(): DocumentMutation[] {
   return readJsonArray<DocumentMutation>(DOCUMENT_MUTATIONS_KEY)
 }
 
+/** The local-storage key of the queued creations, which every tab shares. */
+export const DOCUMENT_MUTATIONS_STORAGE_KEY = jsonStorageKey(
+  DOCUMENT_MUTATIONS_KEY,
+)
+
+/**
+ * FR-SYNC-011: whether any creation still waits to be replayed, by any tab
+ * of this device. Read from the shared queue rather than this tab's view of
+ * it, and cheap while the queue is empty, as every local edit asks.
+ */
+export function hasQueuedCreations(): boolean {
+  let raw: string | null
+  try {
+    raw = localStorage.getItem(DOCUMENT_MUTATIONS_STORAGE_KEY)
+  } catch {
+    return false
+  }
+  if (raw === null || raw === '[]') return false
+  return readDocumentMutations().length > 0
+}
+
 export function removeDocumentMutation(id: string): void {
   cacheJson(
     DOCUMENT_MUTATIONS_KEY,

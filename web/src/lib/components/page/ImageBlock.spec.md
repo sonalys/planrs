@@ -291,7 +291,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   keeps them through an ended session;
   `web/src/lib/components/page/ImageBlock.offline.browser.test.ts` inserts an image
   offline, reloads, sees it from the device, and sees it uploaded with the
-  same id when the connection returns.
+  same id when the connection returns, the upload started by replaying the
+  document queue; `web/src/lib/api/workspaceSocket.test.ts` sees the
+  pending blob document's creation, then the page change held for it
+  (`FR-SYNC-011`), then the upload.
 - `FR-IMAGE-005`–`FR-IMAGE-008` — `web/src/lib/app/imageUpload.test.ts`
   checks the size limit, the request to `/api/blobs` with the page as parent,
   failures, and the uploading status.

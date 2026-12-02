@@ -209,6 +209,8 @@ describe('an image added offline', () => {
     expect(requests).toEqual([])
 
     // The connection returns: the document first, then the upload into it.
+    // Replaying the document queue starts the upload itself, once the
+    // content held for the document has gone (FR-SYNC-011).
     connectionState.networkOnline = true
     let release: () => void = () => {}
     holdUpload = new Promise((resolve) => {
@@ -220,9 +222,8 @@ describe('an image added offline', () => {
     })
     await client.flushDocumentMutations()
     await waitFor(() => expect(label(reloaded)).toBe('Uploading…'))
-    release()
-    await client.flushBlobQueue()
     expect(requests).toEqual([`graphql ${blob}`, `POST /api/blobs`])
+    release()
     const upload = uploads[0]
     expect(upload?.url.searchParams.get('id')).toBe(blob)
     expect(upload?.url.searchParams.get('document')).toBe(PAGE)

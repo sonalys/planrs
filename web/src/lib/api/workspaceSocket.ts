@@ -16,6 +16,7 @@ import { graphqlRequest } from './graphql'
 import {
   cacheDocumentInitial,
   cacheJson,
+  hasQueuedCreations,
   isNetworkError,
   isUnsyncedDocument,
   queueDocumentMutation,
@@ -33,6 +34,7 @@ import {
 import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
 import {
   documentSynced,
+  replayPendingContent,
   subscribeAccess as subscribeAccessTransport,
 } from './socket'
 import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
@@ -1279,6 +1281,11 @@ export class WorkspaceClient implements WorkspaceSocket {
   private readonly local = new LocalWorkspaceSocket()
   private flushing = false
   private documentFlush: Promise<boolean> | null = null
+  /**
+   * Documents the server took while other creations were still queued: what
+   * was written to them is sent once none is (FR-SYNC-011).
+   */
+  private readonly syncedAwaitingContent: DocumentId[] = []
 
   constructor(private readonly options: WorkspaceClientOptions) {}
 
@@ -1431,11 +1438,25 @@ export class WorkspaceClient implements WorkspaceSocket {
     if (!this.canReplay()) return Promise.resolve(false)
     this.documentFlush = this.replayDocumentMutations().finally(() => {
       this.documentFlush = null
-      // FR-IMAGE-032: queued images follow the documents made before them.
-      // Not awaited: an upload may be large, and nothing else waits on it.
-      void this.flushBlobQueue()
+      // FR-SYNC-011: content was held while any creation was queued; with
+      // none left it goes now. A flush cut short keeps holding it.
+      const content = hasQueuedCreations()
+        ? Promise.resolve()
+        : this.releaseHeldContent()
+      // FR-IMAGE-032: queued images follow the documents made before them,
+      // and the content held for them. Not awaited: an upload may be large,
+      // and nothing else waits on it.
+      void content.then(() => this.flushBlobQueue())
     })
     return this.documentFlush
+  }
+
+  /** FR-SYNC-011: send the content held while creations were queued. */
+  private releaseHeldContent(): Promise<void> {
+    for (const id of this.syncedAwaitingContent.splice(0)) {
+      this.options.onDocumentSynced?.(id)
+    }
+    return replayPendingContent()
   }
 
   /**
@@ -1474,7 +1495,7 @@ export class WorkspaceClient implements WorkspaceSocket {
    * them is on the server.
    */
   flushBlobQueue(): Promise<void> {
-    if (!this.canReplay() || readDocumentMutations().length > 0) {
+    if (!this.canReplay() || hasQueuedCreations()) {
       return Promise.resolve()
     }
     return drainBlobQueue({
@@ -1537,7 +1558,8 @@ export class WorkspaceClient implements WorkspaceSocket {
         for (const entry of group) {
           removeDocumentMutation(entry.id)
           documentSynced(entry.id)
-          this.options.onDocumentSynced?.(entry.id)
+          // Its content waits for the rest of the queue (FR-SYNC-011).
+          this.syncedAwaitingContent.push(entry.id)
         }
         applied = true
       }

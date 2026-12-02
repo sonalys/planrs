@@ -3,6 +3,7 @@ import { documentId } from '@/lib/models/ids'
 import {
   DocumentSocket,
   documentSynced,
+  replayPendingContent,
   setReplayEnabled,
   subscribeConnectionStatus,
 } from './socket'
@@ -10,6 +11,7 @@ import { referenceSection, type PageReference } from '@/lib/models/references'
 import {
   cacheDocumentInitial,
   cacheLocalUpdate,
+  DOCUMENT_MUTATIONS_STORAGE_KEY,
   newUpdateKey,
   queueDocumentMutation,
   removeDocumentMutation,
@@ -600,6 +602,88 @@ describe('document sockets', () => {
     documentSynced(local)
 
     expect(await subscribedIds()).toEqual([known, local])
+  })
+
+  /** A synced document with a pending edit, subscribed and given its state. */
+  async function subscribedWithPending(
+    id: ReturnType<typeof documentId>,
+    statuses: string[] = [],
+  ) {
+    const rename = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(id, newUpdateKey(), rename.update)
+    const socket = open(
+      new DocumentSocket(id, { kind: 'stream' }, {
+        canWrite: () => true,
+        onStatus: (status) => statuses.push(status),
+      }),
+    )
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: id,
+      scope: 'stream',
+      last_event_id: 0,
+    })
+    transport.receiveBinary(binaryFrame(id, rename.initial))
+    await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
+    return { socket, transport, rename }
+  }
+
+  // FR-SYNC-011
+  it("holds every document's content while any creation is queued, and sends it after", async () => {
+    const page = documentId('0190a000-0000-7000-8000-000000000230')
+    const created = documentId('0190a000-0000-7000-8000-000000000231')
+    queueDocumentMutation({ kind: 'create', id: created, properties: {} })
+    try {
+      const statuses: string[] = []
+      const { socket, transport, rename } = await subscribedWithPending(
+        page,
+        statuses,
+      )
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      // Neither the edit made offline nor one made now: the page may name
+      // the document the server does not have yet.
+      socket.sendUpdate(rename.update)
+      await vi.waitFor(async () =>
+        expect(await readPendingUpdates(page)).toHaveLength(2),
+      )
+      expect(transport.binaryFrames()).toHaveLength(0)
+      // Held is not offline.
+      expect(statuses).not.toContain('offline')
+
+      removeDocumentMutation(created)
+      await replayPendingContent()
+
+      expect(transport.binaryFrames()).toHaveLength(2)
+      for (const frame of transport.binaryFrames()) {
+        expect([...frame.subarray(0, 16)]).toEqual([...documentIdBytes(page)])
+        expect([...frame.subarray(16)]).toEqual([...rename.update])
+      }
+    } finally {
+      removeDocumentMutation(created)
+    }
+  })
+
+  // FR-SYNC-011: another tab replayed the queue.
+  it('sends the held content when another tab empties the creation queue', async () => {
+    const page = documentId('0190a000-0000-7000-8000-000000000232')
+    const created = documentId('0190a000-0000-7000-8000-000000000233')
+    queueDocumentMutation({ kind: 'create', id: created, properties: {} })
+    try {
+      const { transport } = await subscribedWithPending(page)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(transport.binaryFrames()).toHaveLength(0)
+
+      removeDocumentMutation(created)
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: DOCUMENT_MUTATIONS_STORAGE_KEY }),
+      )
+
+      await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(1))
+    } finally {
+      removeDocumentMutation(created)
+    }
   })
 
   it('replays a pending offline update when write access is still present', async () => {
