@@ -699,6 +699,113 @@ describe('image block width', () => {
   })
 })
 
+describe('downloading a shown image', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000d7')
+
+  function shown(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return style.opacity === '1' && style.pointerEvents !== 'none'
+  }
+
+  function hidden(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return style.opacity === '0' && style.pointerEvents === 'none'
+  }
+
+  /**
+   * Whether the app called off the save when `link` was activated, or null
+   * when no click reached it. The test itself calls the save off first, so
+   * no file is written; the app's own calls are counted apart.
+   */
+  async function activate(
+    link: HTMLAnchorElement,
+    how: () => Promise<void>,
+  ): Promise<boolean | null> {
+    let prevented: boolean | null = null
+    const watch = (event: MouseEvent): void => {
+      if (!(event.target instanceof Node) || !link.contains(event.target)) return
+      prevented = false
+      Event.prototype.preventDefault.call(event)
+      event.preventDefault = () => {
+        prevented = true
+      }
+    }
+    window.addEventListener('click', watch, { capture: true })
+    try {
+      await how()
+    } finally {
+      window.removeEventListener('click', watch, { capture: true })
+    }
+    return prevented
+  }
+
+  // FR-IMAGE-041
+  it('shows Download over the image on hover and keyboard focus, and saves the bytes shown', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    const target = await imageFocus(container)
+    const link = await waitFor(() => {
+      const found = container.querySelector<HTMLAnchorElement>('.image-block-download')
+      if (!found) throw new Error('download link missing')
+      return found
+    })
+    expect(link.getAttribute('aria-label')).toBe('Download Plan')
+    expect(link.href.startsWith('blob:')).toBe(true)
+    expect(link.getAttribute('download')).toBe('Plan.png')
+
+    // Hidden while the pointer is elsewhere and nothing in the block has focus.
+    await userEvent.hover(await paragraph(container, 'After'))
+    await waitFor(() => expect(hidden(link)).toBe(true))
+
+    // Over the image's top-right corner, at least 24 by 24 pixels.
+    const picture = target.getBoundingClientRect()
+    const corner = link.getBoundingClientRect()
+    expect(corner.width).toBeGreaterThanOrEqual(24)
+    expect(corner.height).toBeGreaterThanOrEqual(24)
+    expect(corner.right).toBeLessThanOrEqual(picture.right)
+    expect(corner.right).toBeGreaterThan(picture.right - 16)
+    expect(corner.top).toBeGreaterThanOrEqual(picture.top)
+    expect(corner.top).toBeLessThan(picture.top + 16)
+
+    // A real pointer over the image shows it; leaving hides it again.
+    await userEvent.hover(target)
+    await waitFor(() => expect(shown(link)).toBe(true))
+    await userEvent.hover(await paragraph(container, 'Before'))
+    await waitFor(() => expect(hidden(link)).toBe(true))
+
+    // Keyboard: the arrow keys reach the image (FR-IMAGE-028), which shows
+    // it, and Tab goes on to it.
+    await caretAtEnd(await paragraph(container, 'Before'))
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toBe(target))
+    await waitFor(() => expect(shown(link)).toBe(true))
+    await userEvent.keyboard('{Tab}')
+    expect(document.activeElement).toBe(link)
+    expect(shown(link)).toBe(true)
+    expect(getComputedStyle(link).outlineStyle).toBe('solid')
+
+    // Enter saves it: nothing calls it off, nothing is downloaded again, and
+    // the key is the link's, not the image's (FR-SECTION-029 adds no block).
+    const read = reads.length
+    expect(await activate(link, () => userEvent.keyboard('{Enter}'))).toBe(false)
+    expect(document.activeElement).toBe(link)
+
+    // So does a press with the pointer, which neither drags nor reselects
+    // the block.
+    await userEvent.hover(target)
+    await waitFor(() => expect(shown(link)).toBe(true))
+    expect(await activate(link, () => userEvent.click(link))).toBe(false)
+    expect(target.closest('.image-section')?.classList.contains('dragging')).toBe(false)
+
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(reads.slice(read)).toEqual([])
+    expect(blocks).toEqual([])
+  })
+})
+
 describe('image blocks selected and focused', () => {
   const blob = documentId('0190a000-0000-7000-8000-0000000000d2')
 

@@ -592,6 +592,90 @@ describe('an image queued on this device', () => {
   })
 })
 
+describe('downloading the image shown', () => {
+  function image(type: string): Response {
+    return new Response(new Uint8Array([1, 2, 3]), {
+      headers: { 'Content-Type': type, 'Content-Length': '3' },
+    })
+  }
+
+  function link(): HTMLAnchorElement | null {
+    return screen.queryByRole('link', { name: /^Download / }) as HTMLAnchorElement | null
+  }
+
+  // FR-IMAGE-041: a link to the bytes the block shows, named after the image.
+  it('offers the shown bytes as a file named after the text alternative', async () => {
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Floor plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    const download = screen.getByRole('link', { name: 'Download Floor plan' })
+    expect(download.getAttribute('href')).toBe('blob:test/1')
+    expect(download.getAttribute('download')).toBe('Floor plan.png')
+    expect(download.getAttribute('draggable')).toBe('false')
+    // Saving it asks nothing more of the server.
+    expect(downloads()).toEqual([`/api/blobs/${blob}`])
+  })
+
+  // FR-IMAGE-041: the extension follows the media type of the bytes.
+  it.each([
+    ['image/jpeg', 'Plan', 'Plan.jpg'],
+    ['image/gif', 'Plan', 'Plan.gif'],
+    ['image/webp', 'Plan', 'Plan.webp'],
+    ['image/avif', 'Plan', 'Plan.avif'],
+    ['image/svg+xml', 'Plan', 'Plan.svg'],
+    ['application/octet-stream', 'Plan', 'Plan'],
+    ['image/png', 'Plan.PNG', 'Plan.PNG'],
+    ['image/jpeg', 'Plan.jpeg', 'Plan.jpeg'],
+    ['image/png', '', 'Image.png'],
+  ])('saves %s with the text alternative "%s" as %s', async (type, alt, name) => {
+    fetchMock.mockImplementation(async () => image(type))
+    const { container } = render(ImageBlock, { image: { blob, alt }, eager: true })
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    expect(link()?.getAttribute('download')).toBe(name)
+  })
+
+  // FR-IMAGE-041: no link while the block shows any other state.
+  it('offers no download while the image is not shown', async () => {
+    let answer: (response: Response) => void = () => {}
+    fetchMock.mockImplementationOnce(
+      () => new Promise<Response>((resolve) => (answer = resolve)),
+    )
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('loading'))
+    expect(link()).toBeNull()
+    answer(bytes(404))
+    await until(() => expect(stateOf(container)).toBe('redacted'))
+    expect(link()).toBeNull()
+
+    fetchMock.mockImplementation(async () => bytes(500))
+    await fireEvent(window, new Event('online'))
+    await until(() => expect(stateOf(container)).toBe('failed'))
+    expect(link()).toBeNull()
+  })
+
+  // FR-IMAGE-041: an image queued on the device downloads from it.
+  it('offers an image queued on the device from its copy there', async () => {
+    await queueBlobUpload(
+      new File([new Uint8Array([1, 2, 3])], 'Plan.png', { type: 'image/png' }),
+      { blob, page: PAGE, owner: null, create: async () => {} },
+    )
+    connectionState.networkOnline = false
+    const { container } = render(ImageBlock, {
+      image: { blob, alt: 'Plan' },
+      eager: true,
+    })
+    await until(() => expect(stateOf(container)).toBe('shown'))
+    expect(link()?.getAttribute('href')).toBe('blob:test/1')
+    expect(link()?.getAttribute('download')).toBe('Plan.png')
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
 describe('the selection', () => {
   // FR-IMAGE-024, FR-IMAGE-028: one listener follows the selection for every
   // image block on the page.

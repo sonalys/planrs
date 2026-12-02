@@ -38,6 +38,7 @@
   } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
   import { connectionState } from '@/lib/app/connection.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import { rememberShownImage } from '@/lib/editor/shownImages'
   import { imageDimension } from '@/lib/models/image'
   import { isDocumentId } from '@/lib/models/ids'
@@ -56,6 +57,32 @@
 
   let { image, eager = false }: Props = $props()
 
+  /** FR-IMAGE-041: the file extension of each image media type. */
+  const EXTENSIONS: Record<string, string> = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/gif': 'gif',
+    'image/webp': 'webp',
+    'image/avif': 'avif',
+    'image/svg+xml': 'svg',
+  }
+
+  /**
+   * FR-IMAGE-041: the name a downloaded image is saved under: its text
+   * alternative and the extension of the bytes' media type, or the text
+   * alternative alone for a type without one. A name that already ends with
+   * the extension keeps it once.
+   */
+  function downloadName(name: string, type: string): string {
+    const extension = EXTENSIONS[type.split(';')[0]?.trim().toLowerCase() ?? '']
+    if (!extension) return name
+    const lower = name.toLowerCase()
+    const endings = extension === 'jpg' ? ['.jpg', '.jpeg'] : [`.${extension}`]
+    return endings.some((ending) => lower.endsWith(ending))
+      ? name
+      : `${name}.${extension}`
+  }
+
   /** FR-IMAGE-040: the wording of a reference the member cannot read. */
   const REDACTED_IMAGE_REASON =
     'This image was removed, or you do not have access to it.'
@@ -71,7 +98,7 @@
   type View =
     | { state: 'idle' }
     | { state: 'loading'; loaded: number; total: number | null }
-    | { state: 'shown'; url: string }
+    | { state: 'shown'; url: string; type: string }
     | { state: 'uploading' }
     | { state: 'offline' }
     | { state: 'redacted' }
@@ -192,7 +219,7 @@
     objectUrl = url
     // FR-IMAGE-025: a copy takes these bytes, not a new download.
     if (shownBlob) forgetShown = rememberShownImage(shownBlob, data)
-    view = { state: 'shown', url }
+    view = { state: 'shown', url, type: data.type }
     retryDelay = FIRST_RETRY_MS
     if (!hadFocus) return
     await tick()
@@ -473,6 +500,23 @@
         {queued === 'uploading' ? 'Uploading…' : 'Waiting to upload'}
       </span>
     {/if}
+    <!-- FR-IMAGE-041: saves the bytes the block shows (its object URL), with
+         no new request. Shown on hover and focus; it is the block's one Tab
+         stop, reached with Tab from the focused image. Not draggable, so a
+         press on it never drags the block. Its click is its own: the page
+         editor around the block calls off a click while a selection stands
+         (the end of a text drag), and the block is selected while it has
+         focus (FR-IMAGE-024). -->
+    <a
+      class="image-block-download"
+      href={url}
+      download={downloadName(alt, view.type)}
+      draggable="false"
+      aria-label={`Download ${alt}`}
+      onclickcapture={(event) => event.stopPropagation()}
+    >
+      <Icon name="download" />
+    </a>
   {:else}
     <!-- FR-IMAGE-012: never a broken image. The image's box, named by its
          text alternative, says why the image is not shown yet. -->
