@@ -2819,6 +2819,7 @@ tr.property-editing td {
 }
 
 .image-block {
+  position: relative;
   margin: 0;
   padding: 4px 0;
 }
@@ -2836,21 +2837,72 @@ tr.property-editing td {
   border-radius: 4px;
 }
 
-/* FR-IMAGE-012: with a known size, the message takes the image's box. */
-.image-block-unavailable {
+/* FR-IMAGE-012: until the image is shown, the block takes its box: the
+   natural size when known (set on the element), else a default box. The
+   loading states draw the skeleton surface; the others a dashed frame. */
+.image-block-placeholder {
+  display: block;
   box-sizing: border-box;
+  inline-size: 320px;
   max-inline-size: 100%;
-  margin: 0;
-  padding: 12px;
+  aspect-ratio: 4 / 3;
   border: 1px dashed var(--border-strong);
   border-radius: 4px;
-  color: var(--muted);
 }
 
-.image-block-unavailable.sized {
+.image-block-placeholder.skeleton {
+  border-color: transparent;
+}
+
+/* What the box says, laid over it; presses go through to the box, which
+   takes focus and selection (FR-IMAGE-024), except on the Retry button. */
+.image-block-status {
+  position: absolute;
+  inset: 4px 0;
   display: grid;
-  place-items: center;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 8px;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
   text-align: center;
+  pointer-events: none;
+}
+
+.image-block-redacted {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* FR-IMAGE-036: how much has arrived, as the platform draws it. */
+progress.image-block-progress {
+  inline-size: min(160px, 80%);
+  accent-color: var(--accent);
+}
+
+/* FR-IMAGE-040 */
+.image-block-retry {
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  pointer-events: auto;
+}
+
+/* FR-IMAGE-038: a queued image's upload, in a corner of the image. */
+.image-block-badge {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: none;
 }
 
 /* FR-IMAGE-024, FR-IMAGE-028: a focused or selected image block shows a

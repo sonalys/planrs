@@ -1,7 +1,16 @@
 <script lang="ts">
+  import { tick, untrack } from 'svelte'
+  import {
+    type QueuedImageStatus,
+    queuedImageStatus,
+    readQueuedImage,
+    watchBlobQueue,
+  } from '@/lib/api/blobQueue'
   import { blobUrl } from '@/lib/api/client'
+  import { connectionState } from '@/lib/app/connection.svelte'
   import { imageDimension } from '@/lib/models/image'
   import { isDocumentId } from '@/lib/models/ids'
+  import { REDACTED_REFERENCE } from '@/lib/models/references'
   import type { ImageBlockConfig } from '@/lib/models/types'
 
   interface Props {
@@ -9,17 +18,38 @@
     /**
      * Load the image at once, for a block near the top of the page, where it
      * may be the largest thing shown first. Other images load when they come
-     * near the screen.
+     * near the screen (FR-IMAGE-036).
      */
     eager?: boolean
   }
 
   let { image, eager = false }: Props = $props()
 
+  /** FR-IMAGE-040: the wording of a reference the member cannot read. */
+  const REDACTED_IMAGE_REASON =
+    'This image was removed, or you do not have access to it.'
+
+  /** The first wait before trying again, doubled up to the last. */
+  const FIRST_RETRY_MS = 5_000
+  const LAST_RETRY_MS = 5 * 60_000
+
+  /**
+   * What the block shows (FR-IMAGE-036–FR-IMAGE-040): nothing asked yet,
+   * the bytes arriving, the image, or why it is not shown.
+   */
+  type View =
+    | { state: 'idle' }
+    | { state: 'loading'; loaded: number; total: number | null }
+    | { state: 'shown'; url: string }
+    | { state: 'uploading' }
+    | { state: 'offline' }
+    | { state: 'redacted' }
+    | { state: 'failed' }
+
+  const uid = $props.id()
   const blob = $derived(image && isDocumentId(image.blob) ? image.blob : null)
-  const src = $derived(blob ? blobUrl(blob) : null)
-  // FR-IMAGE-010: the natural size reserves the image's space before it
-  // loads; CSS scales it down to the page width.
+  // FR-IMAGE-010, FR-IMAGE-012: the natural size reserves the image's box
+  // before it is shown; CSS scales it down to the page width.
   const width = $derived(imageDimension(image?.width))
   const height = $derived(imageDimension(image?.height))
   const sized = $derived(width !== undefined && height !== undefined)
@@ -29,27 +59,292 @@
       ? image.alt
       : 'Image',
   )
-  let failed = $state<string | null>(null)
+
+  let view = $state<View>({ state: 'idle' })
+  /** FR-IMAGE-038: an image queued on this device, waiting or uploading. */
+  let queued = $state<QueuedImageStatus | null>(null)
+  /** The download started; it never goes back to waiting for the screen. */
+  let started = $state(false)
   let figure = $state<HTMLElement | null>(null)
   let selected = $state(false)
 
-  // FR-IMAGE-012: an image that could not be loaded is tried again once the
-  // browser is back online, and at growing intervals while it is shown, so
-  // an image uploaded later from another device appears.
-  function retry(): void {
-    if (failed !== null) failed = null
+  const message = $derived.by(() => {
+    switch (view.state) {
+      case 'loading':
+        return 'Loading image…'
+      case 'uploading':
+        return 'This image is still being uploaded.'
+      case 'offline':
+        return 'This image is not available offline.'
+      case 'redacted':
+        return REDACTED_IMAGE_REASON
+      case 'failed':
+        return 'This image could not be loaded.'
+      default:
+        return ''
+    }
+  })
+
+  let shownBlob: string | null = null
+  let objectUrl: string | null = null
+  let controller: AbortController | null = null
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryDelay = FIRST_RETRY_MS
+  /** Bumped by every load and stop; an older load's answer is ignored. */
+  let loadToken = 0
+
+  function offline(): boolean {
+    return (
+      !connectionState.networkOnline ||
+      (typeof navigator !== 'undefined' && navigator.onLine === false)
+    )
   }
 
-  const FIRST_RETRY_MS = 5_000
-  const LAST_RETRY_MS = 5 * 60_000
-  let retryDelay = FIRST_RETRY_MS
+  /** Abandon the load under way and the retry waiting. */
+  function stop(): void {
+    loadToken += 1
+    controller?.abort()
+    controller = null
+    if (retryTimer !== null) clearTimeout(retryTimer)
+    retryTimer = null
+  }
+
+  function revoke(): void {
+    if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
+    objectUrl = null
+  }
+
+  /** FR-IMAGE-037, FR-IMAGE-040: try again at growing intervals. */
+  function retryLater(atLeast = 0): void {
+    if (retryTimer !== null) clearTimeout(retryTimer)
+    const delay = Math.max(atLeast, retryDelay)
+    retryDelay = Math.min(retryDelay * 2, LAST_RETRY_MS)
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      void load()
+    }, delay)
+  }
+
+  function failed(): void {
+    view = { state: 'failed' }
+    retryLater()
+  }
+
+  /** No answer: offline (FR-IMAGE-039), or a dropped connection (FR-IMAGE-040). */
+  function unreachable(): void {
+    if (offline()) view = { state: 'offline' }
+    else failed()
+  }
+
+  function focusTarget(): HTMLElement | null {
+    return figure?.querySelector<HTMLElement>('.image-block-focus') ?? null
+  }
+
+  /** Show the bytes through an object URL, keeping focus on the block. */
+  async function show(data: Blob): Promise<void> {
+    let url: string
+    try {
+      url = URL.createObjectURL(data)
+    } catch {
+      failed()
+      return
+    }
+    const hadFocus = focusTarget() === document.activeElement
+    revoke()
+    objectUrl = url
+    view = { state: 'shown', url }
+    retryDelay = FIRST_RETRY_MS
+    if (!hadFocus) return
+    await tick()
+    focusTarget()?.focus({ preventScroll: true })
+  }
+
+  /** FR-BLOB-024: how long the server asks to wait, in milliseconds. */
+  function retryAfter(response: Response): number {
+    const seconds = Number(response.headers.get('Retry-After'))
+    return Number.isFinite(seconds) && seconds > 0 ? seconds * 1_000 : 0
+  }
+
+  function contentLength(response: Response): number | null {
+    const length = Number(response.headers.get('Content-Length'))
+    return Number.isFinite(length) && length > 0 ? length : null
+  }
+
+  /** Read the body, saying how much has arrived (FR-IMAGE-036). */
+  async function readBody(
+    response: Response,
+    progress: (loaded: number) => void,
+  ): Promise<Blob> {
+    const type = response.headers.get('Content-Type') ?? ''
+    const reader = response.body?.getReader()
+    if (!reader) return response.blob()
+    const chunks: Uint8Array<ArrayBuffer>[] = []
+    let loaded = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      chunks.push(value)
+      loaded += value.byteLength
+      progress(loaded)
+    }
+    return new Blob(chunks, { type })
+  }
+
+  async function load(): Promise<void> {
+    stop()
+    const token = loadToken
+    const id = blob
+    if (!id) {
+      view = { state: 'redacted' }
+      return
+    }
+    // FR-IMAGE-031, FR-IMAGE-038: an image queued here shows from the device.
+    const local = await readQueuedImage(id).catch(() => null)
+    if (token !== loadToken) return
+    if (local) {
+      queued = queuedImageStatus(id)
+      await show(local)
+      return
+    }
+    queued = null
+    if (offline()) {
+      view = { state: 'offline' }
+      return
+    }
+    const abort = new AbortController()
+    controller = abort
+    view = { state: 'loading', loaded: 0, total: null }
+    let response: Response
+    try {
+      response = await fetch(blobUrl(id), {
+        credentials: 'include',
+        signal: abort.signal,
+      })
+    } catch {
+      if (token === loadToken) unreachable()
+      return
+    }
+    if (token !== loadToken) return
+    if (response.status === 409) {
+      // FR-IMAGE-037: still being uploaded from another device.
+      view = { state: 'uploading' }
+      retryLater(retryAfter(response))
+      return
+    }
+    if (response.status === 404) {
+      // FR-IMAGE-040: removed, or not readable; it looks the same.
+      view = { state: 'redacted' }
+      return
+    }
+    if (!response.ok) {
+      failed()
+      return
+    }
+    const total = contentLength(response)
+    view = { state: 'loading', loaded: 0, total }
+    let data: Blob
+    try {
+      data = await readBody(response, (loaded) => {
+        if (token === loadToken) view = { state: 'loading', loaded, total }
+      })
+    } catch {
+      if (token === loadToken) unreachable()
+      return
+    }
+    if (token !== loadToken) return
+    await show(data)
+  }
+
+  /** The image the bytes made cannot be drawn. */
+  function undrawable(url: string): void {
+    if (view.state === 'shown' && view.url === url) failed()
+  }
+
+  /** The **Retry** button, and the connection coming back. */
+  function retryNow(): void {
+    retryDelay = FIRST_RETRY_MS
+    void load()
+  }
+
+  // FR-IMAGE-039, FR-IMAGE-040: back online, try what could not be loaded.
+  function reconnect(): void {
+    if (
+      started &&
+      (view.state === 'offline' ||
+        view.state === 'failed' ||
+        view.state === 'uploading')
+    ) {
+      retryNow()
+    }
+  }
+
   $effect(() => {
-    if (failed === null) return
-    const timer = setTimeout(() => {
-      retryDelay = Math.min(retryDelay * 2, LAST_RETRY_MS)
-      retry()
-    }, retryDelay)
-    return () => clearTimeout(timer)
+    if (connectionState.networkOnline) untrack(reconnect)
+  })
+
+  /** The box that scrolls the block, where "near the screen" is measured. */
+  function scrollRoot(element: Element): Element | null {
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      const { overflowY } = getComputedStyle(node)
+      if (overflowY === 'auto' || overflowY === 'scroll') return node
+    }
+    return null
+  }
+
+  // FR-IMAGE-036: the first blocks load at once; the others when they come
+  // within a screen of being shown.
+  $effect(() => {
+    if (eager || started || !figure) return
+    if (typeof IntersectionObserver !== 'function') {
+      started = true
+      return
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return
+        observer.disconnect()
+        started = true
+      },
+      { root: scrollRoot(figure), rootMargin: '100% 0px' },
+    )
+    observer.observe(figure)
+    return () => observer.disconnect()
+  })
+
+  /** Once true it stays: a block moved down does not start over. */
+  const active = $derived(eager || started)
+
+  $effect(() => {
+    const id = blob
+    if (!active) return
+    untrack(() => {
+      started = true
+      if (id !== shownBlob) {
+        // Another image: its own box, from nothing.
+        shownBlob = id
+        revoke()
+        queued = null
+        view = { state: 'idle' }
+        retryDelay = FIRST_RETRY_MS
+      }
+      void load()
+    })
+    return stop
+  })
+
+  // Never leave an object URL behind.
+  $effect(() => revoke)
+
+  // FR-IMAGE-038: the label follows the queued image's upload, and goes once
+  // the server has it.
+  $effect(() => {
+    const id = blob
+    if (!id) return
+    return watchBlobQueue((changed, event) => {
+      if (changed !== id) return
+      if (event === 'sent' || event === 'dropped') queued = null
+      else if (queued !== null) queued = event
+    })
   })
 
   // FR-IMAGE-024, FR-IMAGE-028: a selection that holds the whole block shows
@@ -65,7 +360,7 @@
   }
 </script>
 
-<svelte:window ononline={retry} />
+<svelte:window ononline={reconnect} />
 <svelte:document onselectionchange={trackSelection} />
 
 <!-- The blob and the text alternative stay readable when the image is not. -->
@@ -74,35 +369,83 @@
   bind:this={figure}
   data-blob={blob ?? undefined}
   data-alt={alt}
+  data-state={view.state}
   data-selected={selected ? '' : undefined}
 >
   <!-- FR-IMAGE-028: the image takes focus when it is clicked or reached
        with the arrow keys; it is not a Tab stop of its own. -->
-  {#if src && failed !== src}
+  {#if view.state === 'shown'}
+    {@const url = view.url}
     <img
       class="image-block-focus"
-      {src}
+      src={url}
       {alt}
       width={sized ? width : undefined}
       height={sized ? height : undefined}
-      loading={eager ? undefined : 'lazy'}
       decoding="async"
       draggable="false"
       tabindex="-1"
-      onload={() => (retryDelay = FIRST_RETRY_MS)}
-      onerror={() => (failed = src)}
+      onerror={() => undrawable(url)}
     />
+    {#if queued}
+      <!-- FR-IMAGE-038 -->
+      <span class="image-block-badge" data-queued={queued}>
+        {queued === 'uploading' ? 'Uploading…' : 'Waiting to upload'}
+      </span>
+    {/if}
   {:else}
-    <!-- FR-IMAGE-012: no broken image when the bytes cannot be read; with a
-         known size the message takes the image's box. -->
-    <p
-      class="image-block-unavailable image-block-focus"
+    <!-- FR-IMAGE-012: never a broken image. The image's box, named by its
+         text alternative, says why the image is not shown yet. -->
+    <div
+      class="image-block-placeholder image-block-focus"
       class:sized
+      class:skeleton={view.state === 'idle' || view.state === 'loading'}
       style:inline-size={sized ? `${width}px` : undefined}
       style:aspect-ratio={sized ? `${width} / ${height}` : undefined}
+      role="img"
+      aria-label={alt}
+      aria-describedby={message ? `${uid}-state` : undefined}
       tabindex="-1"
-    >
-      Image unavailable
-    </p>
+    ></div>
+    <div class="image-block-status" data-state={view.state}>
+      {#if view.state === 'loading' && view.total !== null}
+        <!-- FR-IMAGE-036: how much has arrived. -->
+        <progress
+          class="image-block-progress"
+          max={view.total}
+          value={view.loaded}
+          aria-label={`Downloading ${alt}`}
+        ></progress>
+      {:else if view.state === 'loading' || view.state === 'uploading'}
+        <progress
+          class="image-upload-spinner"
+          aria-label={view.state === 'loading'
+            ? `Downloading ${alt}`
+            : `${alt} is being uploaded`}
+        ></progress>
+      {/if}
+      {#if view.state === 'redacted'}
+        <strong class="image-block-redacted" aria-hidden="true">
+          {REDACTED_REFERENCE}
+        </strong>
+      {/if}
+      {#if message}
+        <!-- Read as the description of the image's box. -->
+        <span class="image-block-message" id={`${uid}-state`} aria-hidden="true">
+          {message}
+        </span>
+      {/if}
+      {#if view.state === 'failed'}
+        <!-- FR-IMAGE-040 -->
+        <button
+          type="button"
+          class="secondary small image-block-retry"
+          aria-label={`Retry ${alt}`}
+          onclick={retryNow}
+        >
+          Retry
+        </button>
+      {/if}
+    </div>
   {/if}
 </figure>

@@ -8,6 +8,7 @@ import type {
   RoleSummary,
   UserSummary,
 } from '@/lib/models/types'
+import { readQueuedBlobUpload } from './offline'
 
 export class ApiError extends Error {
   readonly status: number
@@ -151,8 +152,16 @@ export function blobUrl(id: string): string {
   return `/api/blobs/${encodeURIComponent(id)}`
 }
 
-/** A blob's bytes, as the member may read them (FR-BLOB-010, FR-IMAGE-025). */
+/**
+ * A blob's bytes, as the member may read them (FR-BLOB-010, FR-IMAGE-025).
+ * An image queued on this device is read from its copy there, which is the
+ * only one while it waits to upload (FR-IMAGE-031).
+ */
 export async function readBlob(id: string): Promise<Blob> {
+  const queued = await readQueuedBlobUpload(id).catch(() => null)
+  if (queued?.bytes) {
+    return new Blob([queued.bytes], { type: queued.media_type })
+  }
   const response = await send(blobUrl(id), { credentials: 'include' })
   if (!response.ok) throw await failure(response)
   return response.blob()

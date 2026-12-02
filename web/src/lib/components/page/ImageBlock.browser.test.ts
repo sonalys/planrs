@@ -37,8 +37,12 @@ const PAGE = documentId('0190a000-0000-7000-8000-0000000000d1')
 
 let blocks: PageSectionEntry[] = []
 let uploads: Array<{ url: URL; body: unknown }> = []
-/** Blobs read through `fetch` (FR-IMAGE-025), not uploads. */
+/** Blobs read through `fetch` (FR-IMAGE-025, FR-IMAGE-036), not uploads. */
 let reads: string[] = []
+/** The natural size of the image every blob download answers with. */
+let served = { width: 120, height: 80 }
+/** Hold every blob download until it is released, when set. */
+let holdDownloads: Promise<void> | null = null
 let answer: (url: URL) => Promise<Response> = async (url) =>
   new Response(
     JSON.stringify({
@@ -58,6 +62,8 @@ beforeEach(() => {
   blocks = []
   uploads = []
   reads = []
+  served = { width: 120, height: 80 }
+  holdDownloads = null
   picked = []
   vi.stubGlobal(
     'fetch',
@@ -68,7 +74,8 @@ beforeEach(() => {
       }
       if ((init?.method ?? 'GET') === 'GET') {
         reads.push(url.pathname)
-        return new Response(await png('stored.png'), {
+        if (holdDownloads) await holdDownloads
+        return new Response(await png('stored.png', served.width, served.height), {
           headers: { 'Content-Type': 'image/png' },
         })
       }
@@ -595,22 +602,25 @@ describe('image blocks as blocks', () => {
 })
 
 /**
- * The element of the image block that takes focus. Nothing serves the blob
- * here, so it settles on the unavailable message (FR-IMAGE-012), which takes
- * focus as the image would.
+ * The element of the image block that takes focus, once the block settled
+ * in `state`: the image once shown, else the image's box (FR-IMAGE-012),
+ * which takes focus as the image would.
  */
-async function imageFocus(container: HTMLElement): Promise<HTMLElement> {
+async function imageFocus(
+  container: HTMLElement,
+  state = 'shown',
+): Promise<HTMLElement> {
   return waitFor(() => {
     const found = container.querySelector<HTMLElement>(
-      '.image-section .image-block-unavailable.image-block-focus',
+      `.image-section .image-block[data-state="${state}"] .image-block-focus`,
     )
     if (!found) throw new Error('image block missing')
     return found
   })
 }
 
-// FR-IMAGE-010, FR-IMAGE-012: nothing serves the blobs here, so each block
-// shows the unavailable message in the image's box, laid out as the image.
+// FR-IMAGE-010, FR-IMAGE-012: the image, and its box before it is shown, are
+// laid out at the image's natural size.
 describe('image block width', () => {
   const blob = documentId('0190a000-0000-7000-8000-0000000000d6')
 
@@ -624,6 +634,7 @@ describe('image block width', () => {
 
   // FR-IMAGE-010, FR-IMAGE-028, FR-SECTION-050
   it('makes the block, its border, and the caret after it no wider than the image', async () => {
+    served = { width: 200, height: 100 }
     const container = setup([text('<p>Before</p>'), sized(200, 100)])
     const target = await imageFocus(container)
     const section = target.closest<HTMLElement>('.image-section')
@@ -647,6 +658,7 @@ describe('image block width', () => {
 
   // FR-IMAGE-010
   it('scales an image wider than the page down with its aspect ratio', async () => {
+    served = { width: 4000, height: 2000 }
     const container = setup([sized(4000, 2000)])
     const target = await imageFocus(container)
     const page = flowEditor(container).getBoundingClientRect()
@@ -654,6 +666,35 @@ describe('image block width', () => {
     expect(box.width).toBeLessThanOrEqual(page.width + 1)
     expect(box.width).toBeGreaterThan(100)
     expect(box.width / box.height).toBeCloseTo(2, 1)
+  })
+
+  // FR-IMAGE-012, FR-IMAGE-036: while the bytes arrive, the block already
+  // takes the image's box, so nothing moves when the image appears.
+  it('takes the image box before the image is shown', async () => {
+    let release: () => void = () => {}
+    holdDownloads = new Promise((resolve) => {
+      release = resolve
+    })
+    served = { width: 200, height: 100 }
+    const container = setup([text('<p>Before</p>'), sized(200, 100), text('<p>After</p>')])
+    const placeholder = await imageFocus(container, 'loading')
+    const box = placeholder.getBoundingClientRect()
+    expect(box.width).toBeCloseTo(200, 0)
+    expect(box.height).toBeCloseTo(100, 0)
+    expect(placeholder.getAttribute('role')).toBe('img')
+    expect(placeholder.getAttribute('aria-label')).toBe('Plan')
+    const section = placeholder.closest<HTMLElement>('.image-section')
+    expect(section?.getBoundingClientRect().right).toBeLessThanOrEqual(box.right + 1)
+    const after = (await paragraph(container, 'After')).getBoundingClientRect().top
+
+    release()
+    const image = await imageFocus(container)
+    expect(image.tagName).toBe('IMG')
+    expect(image.getBoundingClientRect().height).toBeCloseTo(100, 0)
+    expect((await paragraph(container, 'After')).getBoundingClientRect().top).toBeCloseTo(
+      after,
+      0,
+    )
   })
 })
 
@@ -780,6 +821,8 @@ describe('image blocks selected and focused', () => {
         text('<p>After</p>'),
       ])
       await userEvent.click(await imageFocus(container))
+      // The block downloaded its image; the copy reads it once more.
+      const downloaded = reads.length
       await userEvent.keyboard('{Control>}c{/Control}')
 
       const written = clipboard.written()
@@ -795,7 +838,7 @@ describe('image blocks selected and focused', () => {
       expect(read).not.toBeNull()
       const bytes = await read?.()
       expect(bytes?.type).toBe('image/png')
-      expect(reads).toEqual([`/api/blobs/${blob}`])
+      expect(reads.slice(downloaded)).toEqual([`/api/blobs/${blob}`])
       // A copy changes nothing: the page document told of no change.
       expect(blocks).toEqual([])
       expect(container.querySelector('.image-section')).not.toBeNull()

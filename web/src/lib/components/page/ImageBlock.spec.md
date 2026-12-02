@@ -9,8 +9,8 @@ image files, and by dropping image files; uploading the image, also while
 offline; showing it; and how image blocks behave as blocks (removal, undo,
 copy and paste).
 
-Implemented by: `ImageBlock.svelte` (rendering, the focus target, the
-selected state, and retries), `imageUpload.svelte.ts`
+Implemented by: `ImageBlock.svelte` (downloading, the image states, the
+focus target, the selected state, and retries), `imageUpload.svelte.ts`
 (upload state, validation, references, the offline path, and the notice
 for refused queued images), `blobQueue.ts` (keeping, showing, and sending
 queued uploads and references), `offline.ts` (the `blobs` store),
@@ -19,7 +19,8 @@ through the document queue; `flushBlobQueue` sends the queue after it),
 `connection.svelte.ts` (queued records among the unsent changes, the device
 owner), `imageFiles.ts` (picking and
 filtering image files), `models/image.ts` (the block value), `client.ts`
-(`uploadBlob`, `addBlobReference`, `blobUrl`, `readBlob`), `sectionCommands.ts` and
+(`uploadBlob`, `addBlobReference`, `blobUrl`, `readBlob`, which reads a
+queued image from the device), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
 (paste and drop of image files, the place fixed when they arrive, and
 `pasteAfter` for a paste outside the page text),
@@ -34,8 +35,10 @@ kind), `pageClipboard.ts` (image blocks on the clipboard,
 `writeSystemClipboard`, `pngImage`: the `image/png` part),
 `viewSource.svelte.ts` and `viewPreviews.ts` (no image view sources, labels),
 `pageSectionFocus.ts` (arrow keys onto an image), `types.ts` and
-`pageModel.ts` (the block type), and `.image-section`, `.image-block`, and
-`.image-block-focus` in `app.css`.
+`pageModel.ts` (the block type), and `.image-section`, `.image-block`,
+`.image-block-focus`, `.image-block-placeholder`, `.image-block-status`,
+`.image-block-badge`, `.image-block-progress`, and `.image-block-retry` in
+`app.css`.
 
 Related specs: [`session.spec.md`](../../app/session.spec.md) (`FR-SESSION`,
 unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
@@ -275,7 +278,8 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   upload gets no answer, refuses one the device cannot keep, and queues
   references; `web/src/lib/api/offline.test.ts` opens the
   new store and keeps older databases; `session.svelte.test.ts` counts and
-  keeps them through an ended session; a browser test inserts an image
+  keeps them through an ended session;
+  `web/src/lib/components/page/ImageBlock.offline.browser.test.ts` inserts an image
   offline, reloads, sees it from the device, and sees it uploaded with the
   same id when the connection returns.
 - `FR-IMAGE-005`–`FR-IMAGE-008` — `web/src/lib/app/imageUpload.test.ts`
