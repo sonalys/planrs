@@ -249,11 +249,20 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   show it as selected, so that copy, cut, Backspace, and Delete apply to it as
   to any wholly selected block (`FR-SECTION-057`, `FR-SECTION-058`).
 - **FR-IMAGE-028** An image block shall take focus when it is clicked or
-  reached with the arrow keys (`FR-SECTION-009`), and while it has focus or
-  is selected (`FR-IMAGE-024`) it shall show an indicator border around the
-  image, with at least 3:1 contrast against the page and visible in forced
-  colors mode. The border shall go away when the block loses both focus and
-  selection.
+  reached with the arrow keys (`FR-SECTION-009`), and while it has focus it
+  shall show an indicator border around the image, with at least 3:1
+  contrast against the page and visible in forced colors mode. The border
+  shall go away when the block loses focus; being inside a larger selection
+  does not show it (`FR-IMAGE-042`).
+- **FR-IMAGE-042** While a selection covers an image block wholly together
+  with other content (`FR-SECTION-084`), the block shall show one selection
+  tint over its whole box, in the same color as selected text, in every
+  state (shown, loading, uploading, offline, redacted, failed), and shall
+  show it for exactly the image blocks the selection covers; the browser's
+  own selection painting of the image shall not show in addition. The text
+  of a block's placeholder (such as the redacted or uploading message) and
+  of its controls shall never be highlighted as selected text. In forced
+  colors mode the tint shall use the `Highlight` system color.
 - **FR-IMAGE-029** While an image block has focus, the arrow keys shall move
   as they do out of a checklist's or table's fields: ArrowRight to the
   position after the block (`FR-SECTION-010`, shown as in
@@ -327,6 +336,13 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   asserts an image narrower than the page gives a block, focus outline, and
   after-block caret no wider than the image, and an image wider than the
   page is scaled down with its aspect ratio kept.
+- `FR-IMAGE-042` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
+  selects from a paragraph above across a shown image, a loading or
+  redacted placeholder, and a paragraph below, and asserts each covered
+  block shows the tint and no indicator border, an uncovered image shows
+  neither, the placeholder text is not in the painted selection
+  (`user-select`), and a focused image shows the border; running-app check
+  in light, dark, and forced colors.
 - `FR-IMAGE-041` — `web/src/lib/components/page/ImageBlock.test.ts` renders
   the download link only in the shown state, with the object URL of the
   shown bytes, the file name from the alt text and media type, and its
