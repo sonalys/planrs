@@ -2725,7 +2725,6 @@
       tabindex="-1"
       data-block-end={sectionId}
       aria-label="Place caret after block"
-      title="Press Backspace to delete this block"
       onkeydown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey) return
         if (event.key === 'Enter' && !event.shiftKey) {
