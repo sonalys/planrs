@@ -15,11 +15,11 @@
     loading?: boolean
     /**
      * Where the image goes (DR-0048): beside the text (FR-LINK-016), the
-     * default and the only layout of a `url` value (FR-LINK-019), or on top
+     * default and the only layout of a `url` value (FR-PROP-066), or on top
      * (FR-LINK-017).
      */
     layout?: LinkCardLayout
-    /** FR-LINK-024: a writer's actions, shown in the card's top corner. */
+    /** FR-LINK-024–FR-LINK-026: a writer's actions. */
     actions?: Snippet
   }
 
@@ -48,7 +48,7 @@
 
 <!-- FR-LINK-010: one card, the title is the link and its hit area covers the
      whole card; the image is decorative because the title says the same.
-     The actions come last and sit above that hit area (FR-LINK-024). -->
+     The actions come last and sit above that hit area (FR-LINK-027). -->
 <article
   class="link-card"
   data-layout={layout}

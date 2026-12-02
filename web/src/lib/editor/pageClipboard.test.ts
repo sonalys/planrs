@@ -396,8 +396,8 @@ describe('copied link blocks', () => {
     ])
   })
 
-  // FR-LINK-041: the stacked layout comes along; any other reads as side,
-  // which is stored by leaving the layout out (DR-0048).
+  // FR-LINK-041, FR-LINK-045: the stacked layout comes along; any other
+  // reads as side, which is stored by leaving the layout out (DR-0048).
   it('keeps a stacked layout and reads any other as side', () => {
     const pasted = parsePageClipboard(
       JSON.stringify({

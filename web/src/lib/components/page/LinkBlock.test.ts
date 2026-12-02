@@ -10,8 +10,8 @@ import LinkBlock from './LinkBlock.svelte'
  * thumbnail blob is loaded (FR-LINK-013); readers see the card only
  * (FR-LINK-014); a writer can show it as a link (FR-LINK-020) and ask again
  * for a missing preview while online (FR-LINK-022) from actions inside the
- * card (FR-LINK-024), and choose the card's layout (FR-LINK-016,
- * FR-LINK-017, FR-LINK-040, FR-LINK-041).
+ * card (FR-LINK-024, FR-LINK-026), and choose among link and the card's
+ * layouts (FR-LINK-016, FR-LINK-017, FR-LINK-040, FR-LINK-042–FR-LINK-045).
  */
 
 const blob = documentId('0190a000-0000-7000-8000-0000000000c1')
@@ -98,9 +98,10 @@ describe('LinkBlock', () => {
       onShowAsLink,
       onLoadPreview,
     })
-    await fireEvent.click(
-      screen.getByRole('button', { name: 'Show as link: example.com' }),
-    )
+    const choices = screen.getByRole('group', { name: 'Show example.com as' })
+    const asLink = screen.getByRole('button', { name: 'Show as link' })
+    expect(choices.contains(asLink)).toBe(true)
+    await fireEvent.click(asLink)
     expect(onShowAsLink).toHaveBeenCalledOnce()
     await fireEvent.click(
       screen.getByRole('button', { name: 'Load preview: example.com' }),
@@ -108,7 +109,8 @@ describe('LinkBlock', () => {
     expect(onLoadPreview).toHaveBeenCalledOnce()
   })
 
-  // FR-LINK-024: the actions are inside the card, after its text.
+  // FR-LINK-024, FR-LINK-026: the actions are inside the card, after its
+  // text.
   it('puts the actions inside the card', () => {
     const { container } = render(LinkBlock, {
       link: { href: 'https://example.com/a', preview },
@@ -126,7 +128,7 @@ describe('LinkBlock', () => {
     )
   })
 
-  // FR-LINK-016, FR-LINK-017, FR-LINK-041
+  // FR-LINK-016, FR-LINK-017, FR-LINK-043, FR-LINK-045
   it('shows the stored layout, side unless it says stacked', () => {
     const side = render(LinkBlock, {
       link: { href: 'https://example.com/a', preview },
@@ -146,28 +148,40 @@ describe('LinkBlock', () => {
     expect(unknown.container.querySelector('article')?.dataset.layout).toBe('side')
   })
 
-  // FR-LINK-040
-  it('lets a writer choose the layout and reports the one in use', async () => {
+  // FR-LINK-040, FR-LINK-042
+  it('offers the three choices and reports the layout in use', async () => {
     const onLayoutChange = vi.fn()
+    const onShowAsLink = vi.fn()
     render(LinkBlock, {
       link: { href: 'https://example.com/a', preview },
       canWrite: true,
+      onShowAsLink,
       onLayoutChange,
     })
-    const group = screen.getByRole('group', { name: 'Layout: Example article' })
-    const side = screen.getByRole('button', { name: 'Image beside text' })
-    const stacked = screen.getByRole('button', { name: 'Image on top' })
-    expect(group.contains(side) && group.contains(stacked)).toBe(true)
-    expect(side.getAttribute('aria-pressed')).toBe('true')
-    expect(stacked.getAttribute('aria-pressed')).toBe('false')
+    const group = screen.getByRole('group', { name: 'Show Example article as' })
+    const buttons = [...group.querySelectorAll('button')]
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'Show as link',
+      'Image beside text',
+      'Image on top',
+    ])
+    expect(buttons.map((button) => button.getAttribute('aria-pressed'))).toEqual([
+      'false',
+      'true',
+      'false',
+    ])
     // The layout in use is not chosen again.
-    await fireEvent.click(side)
+    await fireEvent.click(screen.getByRole('button', { name: 'Image beside text' }))
     expect(onLayoutChange).not.toHaveBeenCalled()
-    await fireEvent.click(stacked)
+    await fireEvent.click(screen.getByRole('button', { name: 'Image on top' }))
     expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('stacked')
+    // The link choice is Show as link (FR-LINK-020).
+    await fireEvent.click(screen.getByRole('button', { name: 'Show as link' }))
+    expect(onShowAsLink).toHaveBeenCalledOnce()
+    expect(onLayoutChange).toHaveBeenCalledOnce()
   })
 
-  // FR-LINK-014, FR-LINK-040: a reader has no layout to choose.
+  // FR-LINK-014, FR-LINK-042: a reader has no layout to choose.
   it('offers no layout to a reader', () => {
     render(LinkBlock, {
       link: { href: 'https://example.com/a', preview },
@@ -177,8 +191,8 @@ describe('LinkBlock', () => {
     expect(screen.queryByRole('group')).toBeNull()
   })
 
-  // FR-LINK-018, FR-LINK-040: a card without an image, or without a preview,
-  // has a layout to choose too, kept for when it has an image.
+  // FR-LINK-044: a card without an image, or without a preview, has a
+  // layout to choose too, kept for when it has an image.
   it('offers the layout on a card without an image', async () => {
     const onLayoutChange = vi.fn()
     const withoutImage = { title: preview.title, site: preview.site }
@@ -198,7 +212,7 @@ describe('LinkBlock', () => {
       canWrite: true,
       onLayoutChange,
     })
-    expect(screen.getByRole('group', { name: 'Layout: example.com' })).toBeTruthy()
+    expect(screen.getByRole('group', { name: 'Show example.com as' })).toBeTruthy()
   })
 
   // FR-LINK-022, FR-LINK-005

@@ -17,8 +17,9 @@ values), `models/link.ts` (the link value, its validation, and
 `app/linkBlocks.svelte.ts` (writing previews and layouts into the block and
 switching between link and block), `client.ts` (`requestLinkPreview`),
 `icons.ts` (the layout icons),
-`RichTextEditor.svelte` (paste, the **Show preview** action of the link
-editor, and the block changes made as steps of its history),
+`LinkLayoutChoice.svelte` (the three choices of `FR-LINK-042`),
+`RichTextEditor.svelte` (paste, the card choices of the link editor, and
+the block changes made as steps of its history),
 `richTextSelection.ts` (the editor's `writePageBlock` and `showBlockAsLink`),
 `clipboardHtml.ts` (`htmlIsLoneLink`), `PageSections.svelte` (block
 rendering, insertion, and the **Show as link** action), `PageBody.svelte`
@@ -103,55 +104,71 @@ the linked site (DR-0047).
   (`/api/blobs/{id}`).
 - **FR-LINK-014** Link blocks shall show on read-only pages and to readers;
   the ways to change them (`FR-LINK-001`, `FR-LINK-020`–`FR-LINK-022`,
-  `FR-LINK-040`) apply only where the page is writable.
+  `FR-LINK-040`, `FR-LINK-042`) apply only where the page is writable.
 - **FR-LINK-015** The view source picker shall not offer link blocks as a view
   source.
 - **FR-LINK-016** In the side layout, the card shall show its image at the
   start of the line (the left in left-to-right text), as tall as the text
-  beside it, and the title, description, and site after it. When the card is
-  too narrow to hold the text beside the image, the image shall go above the
-  text, as in the stacked layout.
+  beside it, and the title, description, and site after it.
 - **FR-LINK-017** In the stacked layout, the card shall show its image across
   the top of the card in a fixed-ratio area, and the title, description, and
   site below it.
 - **FR-LINK-018** A card without an image (no preview, a preview without
   one, or an image that cannot be loaded, `FR-LINK-012`) shall show its text
   the same way in both layouts.
-- **FR-LINK-019** The card of a `url` value (`FR-PROP-066`) shall use the
-  side layout.
+- **FR-LINK-019** When a card in the side layout is too narrow to hold its
+  text beside its image, the image shall go above the text, as in the
+  stacked layout.
 
 ### Compact and preview
 
 - **FR-LINK-020** A writer shall be able to turn a link block into a compact
-  link with **Show as link**: the block shall be replaced by a paragraph
-  holding the link as linked text (the `href`), and its preview dropped.
+  link with **Show as link** (the link choice of `FR-LINK-042`): the block
+  shall be replaced by a paragraph holding the link as linked text (the
+  `href`), and its preview dropped.
 - **FR-LINK-021** A writer shall be able to turn a link in the text into a
-  link block with **Show preview** in the link editor: the link's text shall
-  leave its paragraph, the text before it and after it shall stay as
-  paragraphs of their own (an empty one is dropped), the link block shall go
-  between them, and its preview shall be asked for (`FR-LINK-003`).
+  link block by choosing a card layout in the link editor (`FR-LINK-042`):
+  the link's text shall leave its paragraph, the text before it and after it
+  shall stay as paragraphs of their own (an empty one is dropped), the link
+  block shall go between them in the chosen layout, and its preview shall be
+  asked for (`FR-LINK-003`).
 - **FR-LINK-022** A writer shall be able to ask again for the preview of a
   link block that has none with **Load preview**, while online.
 - **FR-LINK-023** Each of these changes, and a stored preview, shall be one
   undoable step.
-- **FR-LINK-024** A writer's actions on a link block (**Show as link**,
-  **Load preview**, and the layout control of `FR-LINK-040`) shall be inside
-  the card, in its top corner at the end of the line (the top right in
-  left-to-right text). They shall show while the pointer is over the card or
-  focus is within it, and at all times on a device that cannot hover. Using
-  an action shall not open the link.
+- **FR-LINK-024** On a device that can hover, a writer's actions on a link
+  block (the choices of `FR-LINK-042`, and **Load preview**) shall be inside
+  the card, in its bottom corner at the end of the line (the bottom right in
+  left-to-right text).
+- **FR-LINK-025** On a device that can hover, the actions shall show only
+  while the pointer is over the card or focus is within it; while hidden,
+  they shall not respond to the pointer.
+- **FR-LINK-026** On a device that cannot hover, the actions shall show at
+  all times, inside the card after its text at the end of the line, and
+  shall cover none of the card's text.
+- **FR-LINK-027** Using an action shall not open the link.
 
 ### Card layout
 
-- **FR-LINK-040** A writer shall be able to switch any link block between the
-  side and stacked layouts with a layout control on the card that reports
-  which layout is in use. The choice shall be stored in the block, so every
-  reader sees the same layout, and shall be one undoable step. A card without
-  an image keeps the choice and shows it once it has one (`FR-LINK-018`,
-  `FR-LINK-041`).
+- **FR-LINK-040** A writer shall be able to switch a link block between the
+  side and stacked layouts with the card's choices (`FR-LINK-042`), as one
+  undoable step.
 - **FR-LINK-041** A link block shall keep its layout when its preview is
   stored (`FR-LINK-003`, `FR-LINK-022`) and when it is copied and pasted
-  (`FR-LINK-031`). A stored or pasted layout that is neither side nor stacked
+  (`FR-LINK-031`).
+- **FR-LINK-042** A link block's card and the link editor of a link in the
+  page's text shall offer the same three choices for how the link is shown:
+  as a link in the text, as a card with the image beside the text, and as a
+  card with the image on top. The choice in use shall be reported as such
+  (link in the editor, the block's layout on a card), and each other choice
+  shall switch to it: link through `FR-LINK-020`, a card layout from the
+  text through `FR-LINK-021`, and the other layout on a card through
+  `FR-LINK-040`.
+- **FR-LINK-043** A block's layout shall be stored in the block, so every
+  reader of the page sees the same layout.
+- **FR-LINK-044** A card without an image shall offer the layout choices
+  too, and show the chosen layout once it has an image (`FR-LINK-018`).
+- **FR-LINK-045** A stored or pasted layout that is neither side nor stacked
   shall be read as side.
 
 ### Editing as a block
@@ -192,32 +209,38 @@ the linked site (DR-0047).
   `noopener noreferrer`, shows no link for a stored value that is not `http`
   or `https`, and offers **Show as link** and **Load preview** only to a
   writer (**Load preview** only without a preview, online, and not loading).
-- `FR-LINK-016`, `FR-LINK-017`, `FR-LINK-024`, `FR-LINK-040`, `FR-LINK-041` —
+- `FR-LINK-016`, `FR-LINK-017`, `FR-LINK-024`, `FR-LINK-040`,
+  `FR-LINK-042`–`FR-LINK-045` —
   `web/src/lib/components/page/LinkBlock.test.ts` puts the actions inside the
-  card, shows the stored layout (any other value as side), reports the layout
-  in use and reports only a new choice, and offers the layout control to a
-  writer of every card, with or without an image or a preview, and never to
-  a reader.
-- `FR-LINK-016`–`FR-LINK-018`, `FR-LINK-024` —
+  card, shows the stored layout (any other value as side), offers the three
+  choices with the layout in use reported and only another choice acted on
+  (link as Show as link), and offers them to a writer of every card, with or
+  without an image or a preview, and never to a reader.
+- `FR-LINK-016`–`FR-LINK-019`, `FR-LINK-026`, `FR-LINK-027` —
   `web/src/lib/components/page/LinkPreviewCard.browser.test.ts` answers the
   thumbnail through the browser's network layer and measures the card: in
   the side layout the image is at the start edge and as tall as the card,
   and on top in a narrow card; in the stacked layout it is across the top at
-  1.91:1; a card without an image is the same in both; the actions are in
-  the top corner at the end of the line, each is what the pointer reaches
-  there, and using them follows no link.
-- `FR-LINK-019` — `web/src/lib/components/page/PropertyValueDisplay.test.ts`
+  1.91:1; a card without an image is the same in both. Its browser is a
+  touch device: the actions always show after the card's text at the end of
+  the line, covering none of it, each is what the pointer reaches, and using
+  them follows no link.
+- `FR-PROP-066` — `web/src/lib/components/page/PropertyValueDisplay.test.ts`
   shows a `url` value's card in the side layout without actions.
-- `FR-LINK-040`, `FR-LINK-041` — `web/src/lib/app/linkBlocks.test.ts` stores
+- `FR-LINK-040`, `FR-LINK-041`, `FR-LINK-043`, `FR-LINK-045` —
+  `web/src/lib/app/linkBlocks.test.ts` stores
   the layout through the page editor (side by leaving it out), writes
   nothing for the layout in use or for a reader, records one step of the
   page's history without an editor, and keeps the layout when a preview is
   stored; `web/src/lib/models/link.test.ts` and
   `web/src/lib/editor/pageClipboard.test.ts` keep `stacked` and read any
   other layout as side.
-- `FR-LINK-040` — `web/src/lib/components/page/LinkBlock.browser.test.ts`
-  chooses the stacked layout in a page, sees it stored and shown, and undoes
-  it.
+- `FR-LINK-040`–`FR-LINK-042`, `FR-LINK-021` —
+  `web/src/lib/components/page/LinkBlock.browser.test.ts` chooses the stacked
+  layout on a card in a page, sees it stored and shown, and undoes it; from
+  a link in the text, the link editor reports link as the choice in use and
+  **Image on top** makes a stacked block that keeps its layout when its
+  preview is stored.
 - `FR-LINK-010` — `web/src/lib/components/editor/RichTextEditor.test.ts`
   clicks a text link that carries a link card's class and expects the editor
   to open it in a new tab without an opener, not the browser to follow the
@@ -238,9 +261,11 @@ the linked site (DR-0047).
   with a stubbed endpoint, switches between link and block both ways, and
   undoes each step: the stored preview first, then the block. With nothing
   after it, the caret stops right after a new block (`FR-SECTION-028`).
-- Running-app check: see `link_previews.spec.md`; also, **Show as link** and
-  **Show preview** switch a link back and forth, and a reader of the page sees
-  the card while the server receives no preview request. On a desktop
-  pointer, the actions appear when the card is hovered or focused and hide
-  otherwise; the layout control switches the card between side and stacked,
-  and another member's open page shows the same layout.
+- Running-app check: see `link_previews.spec.md`; also, the three choices
+  switch a link among link, image beside text, and image on top from both
+  the card and the link editor, and a reader of the page sees the card while
+  the server receives no preview request. With a mouse (`FR-LINK-024`,
+  `FR-LINK-025`), the actions sit in the card's bottom corner at the end of
+  the line and appear only while the card is hovered or focused; while
+  hidden, the pointer at their place reaches the card's link. Another
+  member's open page shows the same layout.

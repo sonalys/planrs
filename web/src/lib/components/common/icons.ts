@@ -208,7 +208,7 @@ const iconDefinitions = {
       { type: 'path', d: 'M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1' },
     ],
   },
-  // FR-LINK-040: a card with its image beside the text, and above it.
+  // FR-LINK-042: a card with its image beside the text, and above it.
   'layout-side': {
     viewBox: '0 0 20 20',
     width: 16,

@@ -206,7 +206,8 @@ function linkBlockConfig(value: unknown): LinkBlockConfig | null {
   const config: LinkBlockConfig = link.preview
     ? { href: link.href, preview: link.preview }
     : { href: link.href }
-  // FR-LINK-041: the layout comes along; anything but stacked is side.
+  // FR-LINK-041, FR-LINK-045: the layout comes along; anything but
+  // stacked is side.
   if (linkBlockLayout(value) === 'stacked') config.layout = 'stacked'
   return config
 }

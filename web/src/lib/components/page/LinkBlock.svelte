@@ -1,12 +1,13 @@
 <script lang="ts">
-  import Icon from '@/lib/components/common/Icon.svelte'
   import {
     linkBlockLayout,
     linkHost,
     parseLinkValue,
     type LinkCardLayout,
+    type LinkShownAs,
   } from '@/lib/models/link'
   import type { LinkBlockConfig } from '@/lib/models/types'
+  import LinkLayoutChoice from './LinkLayoutChoice.svelte'
   import LinkPreviewCard from './LinkPreviewCard.svelte'
 
   interface Props {
@@ -38,61 +39,43 @@
 
   // The block's value comes from the page, which any writer can change: only
   // an `http` or `https` link with a valid preview is shown (DR-0047), and
-  // any layout but stacked is side (FR-LINK-041).
+  // any layout but stacked is side (FR-LINK-045).
   const value = $derived(parseLinkValue(link))
   const layout = $derived(linkBlockLayout(link))
-  // The same buttons stand on every link block of a page; their names say
+  // The same controls stand on every link block of a page; their names say
   // which link they change.
   const name = $derived(value ? (value.preview?.title ?? linkHost(value.href)) : '')
 
-  // FR-LINK-040: every card has a layout to choose; one without an image
-  // keeps it until it has one (FR-LINK-018).
-  const canChooseLayout = $derived(Boolean(onLayoutChange && value))
+  // FR-LINK-042: the ways this block can be shown. Every card has a layout
+  // to choose; one without an image keeps it until it has one (FR-LINK-044).
+  const choices = $derived<LinkShownAs[]>([
+    ...(onShowAsLink ? (['link'] as const) : []),
+    ...(onLayoutChange ? (['side', 'stacked'] as const) : []),
+  ])
   const canLoadPreview = $derived(
     Boolean(onLoadPreview && value && !value.preview && !loading && online),
   )
   // FR-LINK-014: a reader gets no actions.
   const hasActions = $derived(
-    canWrite && (Boolean(onShowAsLink) || canLoadPreview || canChooseLayout),
+    canWrite && Boolean(value) && (choices.length > 0 || canLoadPreview),
   )
 
-  const LAYOUTS: ReadonlyArray<{
-    layout: LinkCardLayout
-    icon: 'layout-side' | 'layout-stacked'
-    label: string
-  }> = [
-    { layout: 'side', icon: 'layout-side', label: 'Image beside text' },
-    { layout: 'stacked', icon: 'layout-stacked', label: 'Image on top' },
-  ]
-
-  function choose(next: LinkCardLayout): void {
-    if (next !== layout) onLayoutChange?.(next)
+  function choose(choice: LinkShownAs): void {
+    // FR-LINK-020: the link choice is Show as link.
+    if (choice === 'link') onShowAsLink?.()
+    else onLayoutChange?.(choice)
   }
 </script>
 
-<!-- FR-LINK-024: the actions are inside the card, in its top corner. -->
+<!-- FR-LINK-024, FR-LINK-026: the actions are inside the card. -->
 {#snippet actions()}
-  {#if canChooseLayout}
-    <div class="link-card-layouts" role="group" aria-label={`Layout: ${name}`}>
-      {#each LAYOUTS as option (option.layout)}
-        <button
-          type="button"
-          aria-label={option.label}
-          aria-pressed={layout === option.layout}
-          title={option.label}
-          onclick={() => choose(option.layout)}
-        >
-          <Icon name={option.icon} />
-        </button>
-      {/each}
-    </div>
-  {/if}
-  {#if onShowAsLink}
-    <button
-      type="button"
-      aria-label={`Show as link: ${name}`}
-      onclick={onShowAsLink}>Show as link</button
-    >
+  {#if choices.length > 0}
+    <LinkLayoutChoice
+      current={layout}
+      {choices}
+      label={`Show ${name} as`}
+      onchoose={choose}
+    />
   {/if}
   {#if canLoadPreview}
     <button

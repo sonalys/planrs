@@ -129,9 +129,9 @@ export async function requestLinkBlockPreview(
 }
 
 /**
- * FR-LINK-040: store card layout `layout` in link block `id`, so every reader
- * sees it, as one undoable step (FR-LINK-023). Resolves to whether the block
- * changed.
+ * FR-LINK-040, FR-LINK-043: store card layout `layout` in link block `id`, so
+ * every reader sees it, as one undoable step (FR-LINK-023). Resolves to
+ * whether the block changed.
  */
 export async function setLinkBlockLayout(
   id: SectionId,

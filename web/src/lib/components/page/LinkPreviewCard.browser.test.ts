@@ -7,12 +7,13 @@ import LinkBlock from './LinkBlock.svelte'
 
 /*
  * Requirements: in the side layout the image is at the start of the line,
- * as tall as the text after it, and goes on top when the card is narrow
- * (FR-LINK-016); in the stacked layout it is on top, across the card
- * (FR-LINK-017); a writer's actions are inside the card, in its top corner
- * at the end of the line, and using one never opens the link (FR-LINK-024).
- * The thumbnail blob is answered through the browser's network layer, so
- * the card loads it as it does in the app.
+ * as tall as the text after it (FR-LINK-016), and goes on top when the card
+ * is narrow (FR-LINK-019); in the stacked layout it is on top, across the
+ * card (FR-LINK-017); a card without an image is the same in both
+ * (FR-LINK-018). Where nothing can hover, a writer's actions always show
+ * after the card's text, covering none of it (FR-LINK-026), and using one
+ * never opens the link (FR-LINK-027). The thumbnail blob is answered through
+ * the browser's network layer, so the card loads it as it does in the app.
  */
 
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000f1')
@@ -63,6 +64,21 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+/*
+ * The browser these tests run in is a touch device (`hover: none`), and its
+ * pointer cannot be emulated as one that hovers; FR-LINK-024 and
+ * FR-LINK-025 are checked in the running app (see the spec).
+ */
+function expectTouchDevice(): void {
+  expect(matchMedia('(hover: none)').matches).toBe(true)
+}
+
+/** What the pointer reaches at the middle of `element`. */
+function pointAt(element: Element): Element | null {
+  const box = element.getBoundingClientRect()
+  return document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+}
+
 /** Render a writer's link block in a column `width` pixels wide. */
 async function card(
   link: LinkBlockConfig,
@@ -112,7 +128,7 @@ describe('link card layouts', () => {
     expect(text.top).toBeLessThan(picture.top + 20)
   })
 
-  // FR-LINK-016: too narrow for both, the image goes above the text.
+  // FR-LINK-019: too narrow for both, the image goes above the text.
   it('puts the image on top when the card is narrow', async () => {
     const { article, image, title } = await card(
       { href: 'https://example.com/a', preview },
@@ -181,10 +197,11 @@ describe('link card layouts', () => {
     expect(shapes[1]).toBe(shapes[0])
   })
 
-  // FR-LINK-024
-  it('puts the actions in the top corner, above the card link', async () => {
+  // FR-LINK-026
+  it('always shows the actions after the text where nothing can hover', async () => {
+    expectTouchDevice()
     for (const layout of ['side', 'stacked'] as const) {
-      const { article } = await card(
+      const { article, image } = await card(
         {
           href: 'https://example.com/a',
           preview,
@@ -194,32 +211,28 @@ describe('link card layouts', () => {
       )
       const actions = article.querySelector<HTMLElement>('.link-card-actions')
       if (!actions) throw new Error('actions missing')
+      expect(getComputedStyle(actions).opacity).toBe('1')
       const box = article.getBoundingClientRect()
-      const corner = actions.getBoundingClientRect()
-      expect(corner.right).toBeGreaterThan(box.right - 12)
-      expect(corner.right).toBeLessThanOrEqual(box.right)
-      expect(corner.top).toBeGreaterThanOrEqual(box.top)
-      expect(corner.top).toBeLessThan(box.top + 12)
-      // Nothing can hover here, so the actions always show.
-      if (matchMedia('(hover: none)').matches) {
-        expect(getComputedStyle(actions).opacity).toBe('1')
-      }
-      // Each action is what the pointer reaches, not the card's link.
+      const row = actions.getBoundingClientRect()
+      // After the text, at the end of the line, covering none of it.
+      const text = [...article.querySelectorAll('p')].map((part) =>
+        part.getBoundingClientRect(),
+      )
+      for (const part of text) expect(row.top).toBeGreaterThanOrEqual(part.bottom)
+      expect(row.right).toBeGreaterThan(box.right - 16)
+      expect(row.bottom).toBeLessThanOrEqual(box.bottom)
       for (const button of actions.querySelectorAll('button')) {
-        const target = button.getBoundingClientRect()
-        const reached = document.elementFromPoint(
-          target.left + target.width / 2,
-          target.top + target.height / 2,
-        )
-        expect(button.contains(reached), button.getAttribute('aria-label') ?? '').toBe(
-          true,
-        )
+        expect(button.contains(pointAt(button)), button.ariaLabel ?? '').toBe(true)
       }
-      article.parentElement?.parentElement?.remove()
+      // The side layout's image still reaches the card's bottom edge.
+      if (layout === 'side') {
+        expect(image.getBoundingClientRect().bottom).toBeCloseTo(box.bottom - 1, 0)
+      }
+      article.closest('.link-section')?.parentElement?.remove()
     }
   })
 
-  // FR-LINK-024: using an action does not follow the card's link.
+  // FR-LINK-027: using an action does not follow the card's link.
   it('does not open the link when an action is used', async () => {
     const opened = vi.fn()
     const follow = (event: MouseEvent): void => {
@@ -229,6 +242,7 @@ describe('link card layouts', () => {
     }
     document.addEventListener('click', follow)
     try {
+      expectTouchDevice()
       const { article } = await card({ href: 'https://example.com/a', preview }, 400)
       for (const button of article.querySelectorAll<HTMLButtonElement>(
         '.link-card-actions button',

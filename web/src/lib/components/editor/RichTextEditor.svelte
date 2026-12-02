@@ -151,7 +151,7 @@
   } from '@/lib/models/users'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
 import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
-  import { linkHref, loneLink } from '@/lib/models/link'
+  import { type LinkCardLayout, linkHref, loneLink } from '@/lib/models/link'
   import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
@@ -171,6 +171,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   } from '@/lib/models/sectionCommands'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
+  import LinkLayoutChoice from '@/lib/components/page/LinkLayoutChoice.svelte'
   import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
 
   const BUBBLE_MENU_KEY = 'richTextBubbleMenu'
@@ -2861,6 +2862,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     from: number,
     to: number,
     href: string,
+    layout: LinkCardLayout = 'side',
   ): { id: string; replaced: string | null } | null {
     const place = linkBlockPlace(from, to)
     const page = pageStructureHistory()
@@ -2925,7 +2927,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         .findIndex((entry) => pageBlockId(entry) === sectionId)
       let index = held < 0 ? list.length : keep ? held + 1 : held
       if (!keep && held >= 0) removePageBlock(list, held)
-      insertPageBlock(list, index, { id: blockId, type: 'link', link: { href } })
+      // DR-0048: the side layout is stored by leaving `layout` out.
+      insertPageBlock(list, index, {
+        id: blockId,
+        type: 'link',
+        link: layout === 'stacked' ? { href, layout } : { href },
+      })
       index += 1
       if (tailSection) {
         insertPageBlock(list, index, {
@@ -3029,7 +3036,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   /**
-   * FR-LINK-021: the link the caret is in, when **Show preview** can make a
+   * FR-LINK-021: the link the caret is in, when the link editor can make a
    * block of it: an `http` or `https` link in a paragraph of the page's text.
    */
   function linkToPreview(): { from: number; to: number; href: string } | null {
@@ -3044,11 +3051,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return { from: range.from, to: range.to, href }
   }
 
-  /** FR-LINK-021: the link editor's **Show preview**. */
-  function showLinkPreview(): void {
+  /**
+   * FR-LINK-021, FR-LINK-042: the link editor's card choices make a block of
+   * the link in that layout.
+   */
+  function showLinkPreview(layout: LinkCardLayout): void {
     const link = linkToPreview()
     if (!link || !onlinkblockadded) return
-    const placed = placeLinkBlock(link.from, link.to, link.href)
+    const placed = placeLinkBlock(link.from, link.to, link.href, layout)
     if (!placed) return
     commandUndo = null
     linkOpen = false
@@ -6132,6 +6142,20 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               }}
             />
           </label>
+          {#if linkToPreview()}
+            <!-- FR-LINK-021, FR-LINK-042: the link is shown as a link; a
+                 card choice makes a block of it with its preview. -->
+            <div class="rich-text-link-row">
+              <span aria-hidden="true">Show</span>
+              <LinkLayoutChoice
+                current="link"
+                label="Show link as"
+                onchoose={(choice) => {
+                  if (choice !== 'link') showLinkPreview(choice)
+                }}
+              />
+            </div>
+          {/if}
           <div class="rich-text-link-actions">
             <button type="submit" title="Apply link" aria-label="Apply link">
               Apply
@@ -6144,12 +6168,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                 onclick={removeLink}
               >
                 Remove
-              </button>
-            {/if}
-            {#if linkToPreview()}
-              <!-- FR-LINK-021: the link becomes a block with its preview. -->
-              <button type="button" onclick={showLinkPreview}>
-                Show preview
               </button>
             {/if}
           </div>

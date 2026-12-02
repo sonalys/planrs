@@ -99,7 +99,7 @@ describe('link values', () => {
     ).toBe('preview')
   })
 
-  // FR-LINK-041, DR-0048: only `stacked` is stacked; anything else is side.
+  // FR-LINK-045, DR-0048: only `stacked` is stacked; anything else is side.
   it('reads a link block layout, side unless it says stacked', () => {
     expect(
       linkBlockLayout({ href: 'https://example.com/', layout: 'stacked' }),

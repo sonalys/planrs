@@ -119,8 +119,14 @@ export function parseLinkValue(value: unknown): LinkValue | null {
 export type LinkCardLayout = 'side' | 'stacked'
 
 /**
+ * How a link in a page is shown (FR-LINK-042): as a link in the text, or as
+ * a link block's card in one of its layouts.
+ */
+export type LinkShownAs = 'link' | LinkCardLayout
+
+/**
  * The layout of a stored or pasted link block value: `stacked` when it says
- * so, `side` for anything else (FR-LINK-041).
+ * so, `side` for anything else (FR-LINK-045).
  */
 export function linkBlockLayout(value: unknown): LinkCardLayout {
   return isRecord(value) && value.layout === 'stacked' ? 'stacked' : 'side'
