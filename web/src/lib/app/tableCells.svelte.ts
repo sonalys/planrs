@@ -8,6 +8,7 @@ import {
 } from '@/lib/editor/checklistClipboard'
 import {
   type ColumnId,
+  type DocumentId,
   isDocumentId,
   isLocalRowId,
   type LocalRowId,
@@ -39,13 +40,17 @@ import {
   tableCellClipboardHtml,
   tableCellClipboardText,
   type TableCellDirection,
+  tableCellDisplayValue,
   tableCellEmptyValue,
   tableCellIsColumnBinding,
+  tableCellKey,
   tableCellNextValue,
   tableCellPastedValue,
   tableCellValueForColumn,
   tableCellValueFromHtml,
   tableCellValueUnchanged,
+  tableColumnBindingPath,
+  tableColumnIsReference,
   tableDocValuesAfterSave,
   tableRowStoredTitle,
 } from '@/lib/table/tableCells'
@@ -60,12 +65,12 @@ import {
   tableDocumentReadable,
 } from './access.svelte'
 import { cellSetupState, openTableCellSetup } from './cellSetup.svelte'
-import { documentsState, pageTitle } from './documents.svelte'
+import { documentSummary, documentsState, pageTitle } from './documents.svelte'
 import { noticesState, showError, showWarning } from './notices.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
 import { moveTableColumn, tableColumnsState } from './tableColumns.svelte'
-import { tableDataState } from './tableData.svelte'
+import { saveTableConfig, tableDataState } from './tableData.svelte'
 import {
   isTableRowDraftEmpty,
   materializeTableRow,
@@ -149,12 +154,39 @@ function tableCellValue(
   return tableCellValueFrom(tableDataState.tableConfig, rowRef, column)
 }
 
-export function viewTableCellValue(
+function tableCellShownValue(
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): unknown {
+  return tableCellDisplayValueFrom(tableDataState.tableConfig, rowRef, column)
+}
+
+/**
+ * What a table or table view cell shows: its value, with a title cell outside
+ * a reference column shown as the title text (FR-TABLE-068).
+ */
+export function tableCellDisplayValueFrom(
   config: TableSectionConfig,
   rowRef: TableRowKey,
   column: TableColumnConfig,
 ): unknown {
-  return tableCellValueFrom(config, rowRef, column)
+  const cell = linkedTableCellConfig(config, rowRef, column)
+  return tableCellDisplayValue(
+    cell,
+    column,
+    tableCellValueFrom(config, rowRef, column),
+    cell ? tableCellTitleText(cell.$ref) : '',
+  )
+}
+
+/**
+ * The stored title of the page a cell reads. Until the table has loaded that
+ * page's values, the workspace's document list already knows its title.
+ */
+function tableCellTitleText(id: DocumentId): string {
+  const values = tableDataState.tableDocValues[id]
+  if (values) return tableRowStoredTitle(values)
+  return tableRowStoredTitle(documentSummary(id)?.properties)
 }
 
 export function tableCellEditorValue(
@@ -227,6 +259,38 @@ function tableCellValueEditable(
   return !!cell && cell.path !== '' && tableCellCanWrite(rowRef, column)
 }
 
+/**
+ * Link a cell outside a reference column to the row page's property for its
+ * column, the way a new column is linked (FR-TABLE-067). Returns the linked
+ * cell, or null after telling the writer why it cannot be linked.
+ */
+async function bindTableCellToRow(
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): Promise<TableCellConfig | null> {
+  const path = isDocumentId(rowRef)
+    ? tableColumnBindingPath(tableDataState.tableConfig, column)
+    : null
+  if (!isDocumentId(rowRef) || !path) {
+    showWarning(
+      `A column named "${column.name}" cannot store values. Rename the column to use it.`,
+    )
+    return null
+  }
+  // The table is only changed for a cell the writer can then edit.
+  if (!canWriteReference(rowRef)) {
+    showWarning('You do not have write access to that document.')
+    return null
+  }
+  const key = tableCellKey(rowRef, column.id)
+  const cell: TableCellConfig = { $ref: rowRef, path }
+  const saved = await saveTableConfig({
+    ...tableDataState.tableConfig,
+    cells: { ...tableDataState.tableConfig.cells, [key]: cell },
+  })
+  return saved ? cell : null
+}
+
 async function startTableCellEdit(
   rowRef: TableRowKey,
   column: TableColumnConfig,
@@ -242,11 +306,15 @@ async function startTableCellEdit(
     await tick()
     target = id
   }
-  const cell = tableCellConfig(target, column)
-  if (!cell) {
+  let cell = tableCellConfig(target, column)
+  if (!cell && tableColumnIsReference(column)) {
     openTableCellSetup(target, column)
     return
   }
+  // FR-TABLE-067: only a reference column links a cell by hand; any other
+  // column keeps its value on the row page, as a new column does.
+  cell ??= await bindTableCellToRow(target, column)
+  if (!cell) return
   if (cell.path === '') {
     return
   }
@@ -588,7 +656,8 @@ function tableCellCopyText(
   column: TableColumnConfig,
 ): string {
   if (tableCellRedacted(tableDataState.tableConfig, rowRef, column)) return ''
-  return tableCellClipboardText(tableCellValue(rowRef, column), {
+  // Copied as shown: a title cell outside a reference column is text.
+  return tableCellClipboardText(tableCellShownValue(rowRef, column), {
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
   })
@@ -599,7 +668,7 @@ function tableCellCopyHtml(
   column: TableColumnConfig,
 ): string {
   if (tableCellRedacted(tableDataState.tableConfig, rowRef, column)) return ''
-  return tableCellClipboardHtml(tableCellValue(rowRef, column), {
+  return tableCellClipboardHtml(tableCellShownValue(rowRef, column), {
     documents: pagePropertiesState.propertyDocumentOptions,
     users: pagePropertiesState.propertyUserOptions,
   })
@@ -745,8 +814,14 @@ export function tableCellSaveTarget(
   column: TableColumnConfig,
 ): TableCellConfig | null {
   const cell = tableCellConfig(rowRef, column)
-  if (!cell) {
+  if (!cell && tableColumnIsReference(column)) {
     openTableCellSetup(rowRef, column)
+    return null
+  }
+  if (!cell) {
+    // The cell lost its link while it was being edited, for example through
+    // another member's change; say so rather than drop the edit unseen.
+    showWarning('This cell is no longer linked. Open it again to edit it.')
     return null
   }
   if (!tableCellCanWrite(rowRef, column)) {

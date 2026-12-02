@@ -24,8 +24,10 @@ import {
   tableOwnedPageIds,
   tableRowBinding,
   tableCellDisplayEmpty,
+  tableCellDisplayValue,
   tableCellIsColumnBinding,
   tableCellValueForColumn,
+  tableColumnIsReference,
   tableColumnNameConflict,
   tableColumnPathHolder,
   tableRowStoredTitle,
@@ -43,10 +45,11 @@ import type { TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 
 /*
  * Requirements: each cell independently links the attribute it displays, so
- * one row can surface properties from several documents. A cell linked to a
- * page that exists on its own renders every field as a reference to that page,
- * whatever the column type. Cells linked to pages created just to back a table
- * row keep normal value rendering, so the column type decides how they look.
+ * one row can surface properties from several documents. A reference column's
+ * cell linked to a page that exists on its own renders its field as a
+ * reference to that page; every other column shows its value as its type
+ * does, a title as text, and cells linked to pages created just to back a
+ * table row keep normal value rendering.
  * Adding or first filling a draft row creates its page document, adds one
  * property per column, and links every cell to the matching property.
  * Clicking a reference opens the document, while clicking elsewhere in the
@@ -119,7 +122,7 @@ describe('table cell access', () => {
     ).toBe(true)
   })
 
-  // FR-TABLE-062
+  // FR-TABLE-064
   it('collects documents made for a table and leaves pages of their own', () => {
     const rowPage = newDocumentId()
     const subscribedRowPage = newDocumentId()
@@ -159,6 +162,7 @@ describe('table cell access', () => {
     ).toEqual({ Status: status, Due: next, title: 'Release' })
   })
 
+  // FR-TABLE-064
   it('turns fields from existing pages into page references only', () => {
     const { config, row, column, source } = linkedTable()
 
@@ -185,6 +189,93 @@ describe('table cell access', () => {
 
     config.cells = {}
     expect(tableCellReferenceDisplay(config, row, column, new Set())).toBeNull()
+  })
+
+  // FR-TABLE-063
+  it('never links a field of a column that is not a reference column', () => {
+    const { config, row, column } = linkedTable()
+
+    for (const type of ['string', 'url', 'integer', 'boolean', 'date', 'list']) {
+      const typed = { ...column, type }
+      config.cells[tableCellKey(row, column.id)] = {
+        $ref: newDocumentId(),
+        path: 'owner',
+      }
+      expect(
+        tableCellReferenceDisplay(config, row, typed, new Set()),
+      ).toBeNull()
+      config.cells[tableCellKey(row, column.id)] = {
+        $ref: newDocumentId(),
+        path: 'title',
+      }
+      expect(
+        tableCellReferenceDisplay(config, row, typed, new Set()),
+      ).toBeNull()
+    }
+  })
+
+  // FR-TABLE-068
+  it('shows a title cell as text outside a reference column', () => {
+    const { column, source } = linkedTable()
+    const titleReference = { type: 'reference', value: { $ref: source } }
+    const name = { ...column, name: 'Name', type: 'string' }
+
+    for (const path of ['title', '']) {
+      expect(
+        tableCellDisplayValue(
+          { $ref: source, path },
+          name,
+          titleReference,
+          'Roadmap',
+        ),
+      ).toEqual({ type: 'string', value: 'Roadmap' })
+    }
+    // An untitled page shows the empty placeholder, as any empty text does.
+    expect(
+      tableCellDisplayEmpty(
+        tableCellDisplayValue(
+          { $ref: source, path: 'title' },
+          name,
+          titleReference,
+          '',
+        ),
+      ),
+    ).toBe(true)
+  })
+
+  // FR-TABLE-064, FR-TABLE-068
+  it('keeps the stored value of every other cell', () => {
+    const { column, source } = linkedTable()
+    const titleReference = { type: 'reference', value: { $ref: source } }
+    const status = { type: 'string', value: 'Done' }
+
+    expect(
+      tableCellDisplayValue(
+        { $ref: source, path: 'title' },
+        column,
+        titleReference,
+        'Roadmap',
+      ),
+    ).toBe(titleReference)
+    expect(
+      tableCellDisplayValue(
+        { $ref: source, path: 'status' },
+        { ...column, type: 'string' },
+        status,
+        'Roadmap',
+      ),
+    ).toBe(status)
+    expect(
+      tableCellDisplayValue(null, { ...column, type: 'string' }, undefined, ''),
+    ).toBeUndefined()
+  })
+
+  // FR-TABLE-065
+  it('treats only reference columns as linkable', () => {
+    expect(tableColumnIsReference({ type: 'reference' })).toBe(true)
+    for (const type of ['string', 'url', 'user', 'integer', 'list', '']) {
+      expect(tableColumnIsReference({ type })).toBe(false)
+    }
   })
 
   it('binds a new row page to every column property', () => {

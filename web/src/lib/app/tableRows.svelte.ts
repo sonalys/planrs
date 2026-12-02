@@ -54,8 +54,9 @@ class TableRowsState {
     rowRef: TableRowKey
     after: boolean
   } | null>(null)
-  // Documents made for a table row keep normal value rendering. Every field
-  // pulled from a page of its own renders as a reference to that page.
+  // Documents made for a table row keep normal value rendering. A reference
+  // column's field pulled from a page of its own renders as a reference to
+  // that page (FR-TABLE-064); other columns never link (FR-TABLE-063).
   tableRowPageIds = $derived(
     tableOwnedPageIds(documentsState.documents, tableDataState.tableDocValues),
   )
