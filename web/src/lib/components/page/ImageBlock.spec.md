@@ -253,7 +253,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   shall show an indicator border around the image, with at least 3:1
   contrast against the page and visible in forced colors mode. The border
   shall go away when the block loses focus; being inside a larger selection
-  does not show it (`FR-IMAGE-042`).
+  does not show it (`FR-IMAGE-042`). A block shows one border at a time: on a
+  placeholder (loading, uploading, offline, redacted, failed), the focus
+  border takes the place of the placeholder's own outline instead of being
+  drawn around it.
 - **FR-IMAGE-042** While a selection covers an image block wholly together
   with other content (`FR-SECTION-084`), the block shall show one selection
   tint over its whole box, in the same color as selected text, in every
