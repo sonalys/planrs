@@ -67,7 +67,7 @@
   )
   // FR-LINK-049, FR-LINK-031: the block as the app copies it, so a paste in
   // the app makes the same card without asking for its preview again.
-  const copiedBlock = $derived(
+  const copiedBlock = $derived<Record<string, string>>(
     value
       ? {
           [PAGE_CLIPBOARD_MIME]: serializePageClipboard([
