@@ -207,4 +207,32 @@ describe('dictionary entries', () => {
       { type: 'reference', value: null },
     )
   })
+
+  // FR-PROP-064
+  it('converts text to a link and a link to its href', () => {
+    expect(
+      convertTypedValue({ type: 'string', value: ' https://a.test ' }, 'url'),
+    ).toEqual({ type: 'url', value: { href: 'https://a.test/' } })
+    expect(
+      convertTypedValue({ type: 'string', value: 'not a link' }, 'url'),
+    ).toEqual({ type: 'url', value: null })
+    expect(
+      convertTypedValue(
+        {
+          type: 'url',
+          value: {
+            href: 'https://a.test/',
+            display: 'preview',
+            preview: { title: 'A' },
+          },
+        },
+        'string',
+      ),
+    ).toEqual({ type: 'string', value: 'https://a.test/' })
+    expect(listItemText('url', { href: 'https://a.test/' })).toBe(
+      'https://a.test/',
+    )
+    expect(listItemText('url', null)).toBe('')
+    expect(defaultListItem('url')).toBeNull()
+  })
 })

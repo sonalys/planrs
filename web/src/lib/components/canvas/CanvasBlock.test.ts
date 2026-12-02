@@ -29,7 +29,7 @@ const EVERY_TYPE: Array<{
 }> = [
   {
     type: 'url',
-    value: { type: 'url', value: 'https://example.com/a' },
+    value: { type: 'url', value: { href: 'https://example.com/a' } },
     shows: ['https://example.com/a'],
     control: () => screen.getByRole('textbox', { name: 'Property value' }),
   },

@@ -341,6 +341,8 @@ export function blockKindLabel(block: PageSectionEntry): string {
       return 'View'
     case 'image':
       return 'Image'
+    case 'link':
+      return 'Link'
     default:
       return 'Text'
   }

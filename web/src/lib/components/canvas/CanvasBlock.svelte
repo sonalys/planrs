@@ -2201,6 +2201,7 @@
                     referenceValues={values.referenceValues}
                     referenceAccess={values.referenceAccess}
                     booleanLabel={object.links.text?.property}
+                    compactLinks
                     onOpenDocument={() => undefined}
                   />
                 </div>

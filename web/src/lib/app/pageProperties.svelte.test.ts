@@ -1,0 +1,183 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DocumentSocket } from '@/lib/api/socket'
+import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import type { LinkPreview } from '@/lib/models/link'
+
+/*
+ * Requirements: a page property saved with a `url` value whose `href` is new
+ * is stored without a preview at once; its preview is asked for with the page
+ * as the document and stored only while the property still holds that
+ * `href`, also once the writer has left the page. Saving the same `href`, or
+ * renaming the property, asks for nothing (FR-PROP-068).
+ */
+
+const server = vi.hoisted(() => ({ requestLinkPreview: vi.fn() }))
+
+// Pages other than the open one, as their own connections see them.
+const elsewhere = vi.hoisted(() => ({
+  documents: new Map<string, unknown>(),
+  opened: [] as string[],
+}))
+
+// Only the server's answer is faked; the preview logic is the real one.
+vi.mock('@/lib/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/client')>()),
+  requestLinkPreview: server.requestLinkPreview,
+}))
+
+vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
+  withDocumentSocket: vi.fn(
+    async (
+      id: string,
+      action: (
+        document: WasmCrdtDocument,
+        socket: { sendUpdate: (update: Uint8Array) => void },
+      ) => void,
+    ) => {
+      elsewhere.opened.push(id)
+      const document = elsewhere.documents.get(id) as WasmCrdtDocument
+      action(document, { sendUpdate: vi.fn() })
+    },
+  ),
+}))
+
+const { savePageProperties } = await import('./pageProperties.svelte')
+const { pageDocumentState, refreshSnapshot } = await import(
+  './pageDocument.svelte'
+)
+const { routingState } = await import('./routing.svelte')
+const { accessState } = await import('./access.svelte')
+const { linkPreviewKey, linkPreviewPending } = await import(
+  './linkPreviews.svelte'
+)
+
+const HREF = 'https://example.com/'
+const PREVIEW: LinkPreview = { title: 'Example Domain' }
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((done) => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+/** Open a page holding `properties`; returns its id. */
+function openPage(properties: Record<string, unknown> = {}): DocumentId {
+  const id = newDocumentId()
+  const document = new WasmCrdtDocument()
+  for (const [key, value] of Object.entries(properties)) {
+    document.setProperty(key, JSON.stringify(value))
+  }
+  routingState.selectedId = id
+  pageDocumentState.crdt = document
+  pageDocumentState.socket = { sendUpdate: vi.fn() } as unknown as DocumentSocket
+  refreshSnapshot()
+  return id
+}
+
+function openProperty(key: string): unknown {
+  if (!pageDocumentState.crdt) throw new Error('no page is open')
+  return parseSnapshot(pageDocumentState.crdt).properties[key]
+}
+
+describe('saving a link page property', () => {
+  beforeAll(() => initWasm())
+
+  beforeEach(() => {
+    accessState.pageCanWrite = true
+    server.requestLinkPreview.mockReset()
+    elsewhere.documents.clear()
+    elsewhere.opened = []
+  })
+
+  // FR-PROP-068
+  it('stores a new href at once and its preview when the server answers', async () => {
+    const answer = deferred<LinkPreview | null>()
+    server.requestLinkPreview.mockReturnValue(answer.promise)
+    const page = openPage()
+    const saved = { type: 'url', value: { href: HREF, display: 'preview' } }
+
+    expect(await savePageProperties({ Docs: saved })).toBe(true)
+
+    expect(openProperty('Docs')).toEqual(saved)
+    expect(server.requestLinkPreview).toHaveBeenCalledWith(HREF, {
+      document: page,
+    })
+    expect(linkPreviewPending(linkPreviewKey(page, 'Docs'))).toBe(true)
+
+    answer.resolve(PREVIEW)
+    await vi.waitFor(() =>
+      expect(openProperty('Docs')).toEqual({
+        type: 'url',
+        value: { href: HREF, display: 'preview', preview: PREVIEW },
+      }),
+    )
+    expect(linkPreviewPending(linkPreviewKey(page, 'Docs'))).toBe(false)
+    expect(elsewhere.opened).toEqual([])
+  })
+
+  // FR-PROP-068
+  it('asks for nothing when the href is the same or the property is renamed', async () => {
+    const stored = {
+      type: 'url',
+      value: { href: HREF, display: 'compact', preview: PREVIEW },
+    }
+    openPage({ Docs: stored })
+
+    const shown = { type: 'url', value: { ...stored.value, display: 'preview' } }
+    expect(await savePageProperties({ Docs: shown })).toBe(true)
+    expect(openProperty('Docs')).toEqual(shown)
+
+    const linkOnly = { type: 'url', value: { href: HREF } }
+    openPage({ Docs: linkOnly })
+    expect(await savePageProperties({ Link: linkOnly }, true)).toBe(true)
+    expect(openProperty('Link')).toEqual(linkOnly)
+    expect(openProperty('Docs')).toBeUndefined()
+
+    expect(server.requestLinkPreview).not.toHaveBeenCalled()
+  })
+
+  // FR-PROP-068
+  it('stores no preview once the property holds another href', async () => {
+    const answer = deferred<LinkPreview | null>()
+    server.requestLinkPreview.mockReturnValue(answer.promise)
+    const page = openPage()
+
+    await savePageProperties({ Docs: { type: 'url', value: { href: HREF } } })
+    const other = { type: 'url', value: { href: 'https://other.test/' } }
+    server.requestLinkPreview.mockResolvedValue(null)
+    await savePageProperties({ Docs: other })
+    answer.resolve(PREVIEW)
+
+    await vi.waitFor(() =>
+      expect(linkPreviewPending(linkPreviewKey(page, 'Docs'))).toBe(false),
+    )
+    expect(openProperty('Docs')).toEqual(other)
+  })
+
+  // FR-PROP-068
+  it('stores the preview through the page itself once the writer has left it', async () => {
+    const answer = deferred<LinkPreview | null>()
+    server.requestLinkPreview.mockReturnValue(answer.promise)
+    const page = openPage()
+    const saved = { type: 'url', value: { href: HREF } }
+    await savePageProperties({ Docs: saved })
+    // The page as its own connection reads it from the server.
+    const left = new WasmCrdtDocument()
+    left.setProperty('Docs', JSON.stringify(saved))
+    elsewhere.documents.set(page, left)
+
+    openPage()
+    answer.resolve(PREVIEW)
+
+    await vi.waitFor(() => expect(elsewhere.opened).toEqual([page]))
+    expect(parseSnapshot(left).properties.Docs).toEqual({
+      type: 'url',
+      value: { href: HREF, preview: PREVIEW },
+    })
+    expect(openProperty('Docs')).toBeUndefined()
+  })
+})

@@ -11,11 +11,18 @@
     type ReferenceTargetDetails,
   } from '@/lib/models/referencePicker'
   import {
+    linkDisplay,
+    type LinkDisplay,
+    type LinkValue,
+  } from '@/lib/models/link'
+  import {
+    editedLink,
     parsePropertyValue,
     PROPERTY_TYPE_OPTIONS,
     propertyEntry,
     propertyInputValue,
     type PropertyType,
+    urlPropertyLink,
   } from '@/lib/models/properties'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import { isImeEnter } from '@/lib/utils/keyboard'
@@ -54,6 +61,11 @@
      * editor (FR-PROP-063).
      */
     colorInline?: boolean
+    /**
+     * Offer the **Show preview** toggle beside a `url` value's field, as the
+     * page properties table and the table cell editor do (FR-PROP-067).
+     */
+    linkDisplayToggle?: boolean
     loadReferenceTarget?: (id: string) => Promise<ReferenceTargetDetails>
     onchange: (value: unknown) => void
   }
@@ -70,6 +82,7 @@
     ondone,
     oninvalid,
     colorInline = false,
+    linkDisplayToggle = false,
     loadReferenceTarget,
     onchange,
   }: Props = $props()
@@ -81,6 +94,13 @@
   let enterCommit: { input: TextField; raw: string } | null = null
 
   let entry = $derived(propertyEntry(value))
+  // FR-PROP-064: the link a `url` value holds, or null while it is empty.
+  let link = $derived(entry.type === 'url' ? urlPropertyLink(value) : null)
+  // The display chosen with the toggle before a link is entered.
+  let draftDisplay = $state<LinkDisplay | undefined>(undefined)
+  let shownDisplay = $derived<LinkDisplay>(
+    link ? linkDisplay(link) : (draftDisplay ?? 'compact'),
+  )
 
   function rootText(): string {
     return propertyInputValue(value)
@@ -150,14 +170,10 @@
     }
     if (type === 'coordinates') return { type, value: null }
     if (type === 'boolean') return { type, value: false }
-    if (
-      type === 'date' ||
-      type === 'url' ||
-      type === 'string' ||
-      type === 'color'
-    ) {
+    if (type === 'date' || type === 'string' || type === 'color') {
       return { type, value: '' }
     }
+    // An empty link is `null` (FR-PROP-064), as is an empty number.
     return { type, value: null }
   }
 
@@ -236,9 +252,40 @@
       'value',
       input,
       rootText,
-      (raw) => emit(entry.type, parsePropertyValue(entry.type, raw)),
+      (raw) => emit(entry.type, parsedRoot(raw)),
       viaEnter,
     )
+  }
+
+  /**
+   * The value the top-level field's text saves. A link with the stored `href`
+   * keeps its preview; a new `href` keeps only the display, and its preview
+   * is asked for once it is saved (FR-PROP-068).
+   */
+  function parsedRoot(raw: string): unknown {
+    const next = parsePropertyValue(entry.type, raw)
+    if (entry.type !== 'url') return next
+    const saved = editedLink(
+      link,
+      next as LinkValue | null,
+      link ? link.display : draftDisplay,
+    )
+    if (saved) draftDisplay = undefined
+    return saved
+  }
+
+  /**
+   * FR-PROP-067: switch the stored display between `compact` and `preview`,
+   * keeping the `href` and the preview. Before a link is entered the choice
+   * waits for it.
+   */
+  function toggleLinkDisplay(): void {
+    const next: LinkDisplay = shownDisplay === 'preview' ? 'compact' : 'preview'
+    if (!link) {
+      draftDisplay = next
+      return
+    }
+    emit('url', { ...link, display: next })
   }
 
   function setScalar(raw: string): void {
@@ -446,6 +493,30 @@
           <Icon name="calendar" />
         </span>
       </label>
+    </div>
+  {:else if entry.type === 'url' && linkDisplayToggle}
+    <div class="property-link-editor">
+      <input
+        type="text"
+        value={rootText()}
+        readonly={readOnly}
+        aria-label="Property value"
+        aria-invalid={invalidField === 'value' ? 'true' : undefined}
+        use:preserveTextSelection
+        onblur={(event) => commitRoot(event.currentTarget)}
+        onkeydown={handleTextKeydown}
+      />
+      <!-- FR-PROP-067: a toggle button; its pressed state is the display, so
+           the name stays the same either way. -->
+      <button
+        type="button"
+        class="secondary small property-link-toggle"
+        aria-pressed={shownDisplay === 'preview'}
+        disabled={readOnly}
+        onclick={toggleLinkDisplay}
+      >
+        Show preview
+      </button>
     </div>
   {:else if multiline && entry.type === 'string'}
     <textarea

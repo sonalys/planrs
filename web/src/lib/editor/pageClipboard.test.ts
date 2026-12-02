@@ -366,3 +366,103 @@ describe('copied image blocks', () => {
     ])
   })
 })
+
+describe('copied link blocks', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000c1')
+  const preview = {
+    title: 'Example',
+    description: 'A page',
+    site: 'Example site',
+    image: { blob },
+  }
+
+  // FR-LINK-031
+  it('keeps a link block with its preview and never its display', () => {
+    const pasted = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'link',
+            link: { href: 'https://example.com/a', display: 'preview', preview },
+          },
+          { type: 'link', link: { href: ' https://example.com/b ' } },
+        ],
+      }),
+    )
+    expect(pasted).toEqual([
+      { type: 'link', link: { href: 'https://example.com/a', preview } },
+      { type: 'link', link: { href: 'https://example.com/b' } },
+    ])
+  })
+
+  // FR-LINK-031, FR-SECTION-063
+  it('drops a link that is not http or https, and an invalid preview', () => {
+    const pasted = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          { type: 'link', link: { href: 'javascript:alert(1)' } },
+          { type: 'link', link: { href: 'data:text/html,hi', preview } },
+          { type: 'link', link: null },
+          {
+            type: 'link',
+            link: {
+              href: 'https://example.com/c',
+              preview: { ...preview, image: { blob: '../../etc/passwd' } },
+            },
+          },
+          {
+            type: 'link',
+            link: {
+              href: 'https://example.com/d',
+              preview: { title: 'x'.repeat(301) },
+            },
+          },
+          {
+            type: 'link',
+            link: { href: 'https://example.com/e', preview: { title: 42 } },
+          },
+          { type: 'text', html: '<p>After</p>' },
+        ],
+      }),
+    )
+    expect(pasted).toEqual([
+      { type: 'link', link: { href: 'https://example.com/c' } },
+      { type: 'link', link: { href: 'https://example.com/d' } },
+      { type: 'link', link: { href: 'https://example.com/e' } },
+      { type: 'text', html: '<p>After</p>' },
+    ])
+    expect(
+      parsePageClipboard(
+        JSON.stringify({
+          version: 1,
+          blocks: [{ type: 'link', link: { href: 'file:///etc/passwd' } }],
+        }),
+      ),
+    ).toBeNull()
+  })
+
+  // FR-LINK-031: a pasted link block shows the same card; nothing is asked.
+  it('pastes a link as a new block with the same link and preview', async () => {
+    const blocks = parsePageClipboard(
+      serializePageClipboard([
+        { type: 'link', link: { href: 'https://example.com/a', preview } },
+      ]),
+    )
+    const sections = await pageSectionsFromClipboard(blocks ?? [], {
+      newSectionId,
+      createChecklist: async () => null,
+      cloneTable: async (table) => table,
+    })
+    expect(sections).toEqual([
+      {
+        id: expect.any(String),
+        type: 'link',
+        link: { href: 'https://example.com/a', preview },
+      },
+    ])
+    expect(pageClipboardHasStructure(blocks ?? [])).toBe(true)
+    expect(pageClipboardText(blocks ?? [])).toBe('https://example.com/a')
+  })
+})

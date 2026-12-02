@@ -15,6 +15,7 @@ import { isUnsyncedDocument } from '@/lib/api/offline'
 import { imageFilesOf } from '@/lib/editor/imageFiles'
 import { imageAltFromName, imageDimension } from '@/lib/models/image'
 import { type DocumentId, newSectionId, tryDocumentId } from '@/lib/models/ids'
+import { linkImageBlob } from '@/lib/models/link'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { requirePageWrite } from './access.svelte'
 import { connectionState, workspace } from './connection.svelte'
@@ -387,12 +388,20 @@ async function shareImage(
   }
 }
 
+/** The blob a block shows: an image's, or a link preview's thumbnail. */
+function blockBlob(block: PageSectionEntry): DocumentId | null {
+  if (block.type === 'image') return tryDocumentId(block.image?.blob)
+  if (block.type === 'link') return tryDocumentId(linkImageBlob(block.link))
+  return null
+}
+
 /**
- * FR-IMAGE-022, FR-IMAGE-023: let the readers of `document` read the images
- * of blocks pasted or duplicated into it. Best effort: resolves to false when
- * a reference was refused or could not be kept to send later, and the blocks
- * stay either way. The blocks come from the clipboard or a stored page, so a
- * blob id that is not a UUID is never sent.
+ * FR-IMAGE-022, FR-IMAGE-023, FR-LINK-032: let the readers of `document` read
+ * the images and link thumbnails of blocks pasted or duplicated into it. Best
+ * effort: resolves to false when a reference was refused or could not be
+ * kept to send later, and the blocks stay either way. The blocks come from
+ * the clipboard or a stored page, so a blob id that is not a UUID is never
+ * sent.
  */
 export async function shareImagesWith(
   blocks: readonly PageSectionEntry[],
@@ -400,7 +409,7 @@ export async function shareImagesWith(
 ): Promise<boolean> {
   const blobs = new Set<DocumentId>()
   for (const block of blocks) {
-    const blob = block.type === 'image' ? tryDocumentId(block.image?.blob) : null
+    const blob = blockBlob(block)
     if (blob) blobs.add(blob)
   }
   if (blobs.size === 0) return true

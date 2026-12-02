@@ -1,6 +1,7 @@
 import StarterKit from '@tiptap/starter-kit'
 import { describe, expect, it } from 'vitest'
 import {
+  htmlIsLoneLink,
   sanitizeChecklistEntries,
   sanitizeInlineHtml,
   sanitizePageBlocks,
@@ -104,5 +105,37 @@ describe('clipboard HTML', () => {
       { type: 'checklist', entries: [{ html: '<em>b</em>', text: 'b' }] },
       view,
     ])
+  })
+})
+
+describe('a pasted lone link', () => {
+  const href = 'https://example.com/a'
+
+  // FR-LINK-001
+  it('takes HTML that holds nothing but the one link', () => {
+    expect(htmlIsLoneLink(`<a href="${href}">${href}</a>`, href)).toBe(true)
+    expect(
+      htmlIsLoneLink(
+        `<html><body><!--StartFragment--><a href="${href}">Example</a><!--EndFragment--></body></html>`,
+        href,
+      ),
+    ).toBe(true)
+  })
+
+  // FR-LINK-002
+  it('refuses HTML with more than the link, or another link', () => {
+    expect(htmlIsLoneLink(`<p>See <a href="${href}">${href}</a></p>`, href)).toBe(
+      false,
+    )
+    expect(
+      htmlIsLoneLink(`<a href="${href}">a</a><a href="${href}">b</a>`, href),
+    ).toBe(false)
+    expect(
+      htmlIsLoneLink(`<a href="${href}"><img src="x.png" alt=""></a>`, href),
+    ).toBe(false)
+    expect(
+      htmlIsLoneLink('<a href="https://example.com/b">b</a>', href),
+    ).toBe(false)
+    expect(htmlIsLoneLink('<p>No link</p>', href)).toBe(false)
   })
 })

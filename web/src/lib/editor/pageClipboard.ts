@@ -5,6 +5,7 @@ import {
 } from '@/lib/editor/checklistClipboard'
 import { inertHtml } from '@/lib/editor/richText'
 import { parseImageConfig } from '@/lib/models/image'
+import { parseLinkValue } from '@/lib/models/link'
 import {
   tryColumnId,
   tryDocumentId,
@@ -16,6 +17,7 @@ import {
 import type {
   CanvasSectionConfig,
   ImageBlockConfig,
+  LinkBlockConfig,
   PageSectionEntry,
   TableSectionConfig,
 } from '@/lib/models/types'
@@ -59,6 +61,11 @@ export type PageClipboardBlock =
   | { type: 'canvas'; canvas: CanvasSectionConfig }
   /** An image; a paste shows the same blob again (FR-IMAGE-021). */
   | { type: 'image'; image: ImageBlockConfig }
+  /**
+   * A link and its stored preview; a paste shows the same card without
+   * asking for the preview again (FR-LINK-031).
+   */
+  | { type: 'link'; link: LinkBlockConfig }
 
 interface PageClipboardPayload {
   version: typeof PAGE_CLIPBOARD_VERSION
@@ -183,7 +190,22 @@ function parseBlock(
     const image = parseImageConfig(value.image)
     return image ? { type: 'image', image } : DROPPED
   }
+  if (value.type === 'link') {
+    // FR-LINK-031: a link that is not `http` or `https` is left out, an
+    // invalid preview is dropped from it, and a block never keeps `display`.
+    const link = linkBlockConfig(value.link)
+    return link ? { type: 'link', link } : DROPPED
+  }
   return null
+}
+
+/** A link block's value read from untrusted input, or null (FR-LINK-031). */
+function linkBlockConfig(value: unknown): LinkBlockConfig | null {
+  const link = parseLinkValue(value)
+  if (!link) return null
+  return link.preview
+    ? { href: link.href, preview: link.preview }
+    : { href: link.href }
 }
 
 /**
@@ -248,6 +270,8 @@ export function pageClipboardText(
       if (block.type === 'checklist') {
         return block.entries.map((entry) => entry.text).join('\n')
       }
+      // A link block's text is its link, not the card's words.
+      if (block.type === 'link') return block.link.href
       return rendered(index).trim()
     })
     .filter((text) => text !== '')
@@ -341,6 +365,15 @@ export async function pageSectionsFromClipboard(
         id: tools.newSectionId(),
         type: 'image',
         image: { ...block.image },
+      })
+      continue
+    }
+    if (block.type === 'link') {
+      // FR-LINK-031: the same link and preview; no preview is asked for.
+      sections.push({
+        id: tools.newSectionId(),
+        type: 'link',
+        link: { ...block.link },
       })
       continue
     }

@@ -243,13 +243,155 @@ describe('PropertyValueDisplay references', () => {
     unmount()
 
     render(PropertyValueDisplay, {
-      value: { type: 'url', value: 'https://example.com' },
+      value: { type: 'url', value: { href: 'https://example.com/' } },
       documents: [],
       onOpenDocument: vi.fn(),
     })
     expect(
-      screen.getByRole('link', { name: 'https://example.com' }),
+      screen.getByRole('link', { name: 'https://example.com/' }),
     ).toHaveAttribute('draggable', 'false')
+  })
+})
+
+describe('PropertyValueDisplay links', () => {
+  const preview = { title: 'Example Domain', description: 'An example.' }
+
+  // FR-PROP-065
+  it('shows a compact link by its href, opening a new tab without a referrer or opener', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'url', value: { href: 'https://example.com/' } },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    const link = screen.getByRole('link', { name: 'https://example.com/' })
+    expect(link).toHaveAttribute('href', 'https://example.com/')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    expect(document.querySelector('.link-card')).toBeNull()
+  })
+
+  // FR-PROP-065
+  it('names a compact link by its preview title', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: { href: 'https://example.com/', display: 'compact', preview },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(
+      screen.getByRole('link', { name: 'Example Domain' }),
+    ).toHaveAttribute('href', 'https://example.com/')
+    expect(document.querySelector('.link-card')).toBeNull()
+  })
+
+  // FR-PROP-066
+  it('shows a previewed link as its card', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: { href: 'https://example.com/', display: 'preview', preview },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    const card = screen.getByRole('article')
+    expect(card).toHaveClass('link-card')
+    expect(
+      screen.getByRole('link', { name: 'Example Domain' }),
+    ).toHaveAttribute('href', 'https://example.com/')
+    expect(card).toHaveTextContent('An example.')
+  })
+
+  // FR-PROP-066
+  it('shows a preview display without a preview as a compact link', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: { href: 'https://example.com/', display: 'preview' },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(screen.queryByRole('article')).toBeNull()
+    expect(
+      screen.getByRole('link', { name: 'https://example.com/' }),
+    ).toBeInTheDocument()
+  })
+
+  // FR-PROP-066, FR-PROP-068
+  it('shows the loading card while the preview is asked for', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: { href: 'https://example.com/', display: 'preview' },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+      linkLoading: true,
+    })
+    expect(screen.getByRole('article')).toHaveAttribute('aria-busy', 'true')
+  })
+
+  // FR-PROP-066
+  it('keeps every link compact where cards do not fit', () => {
+    render(PropertyValueDisplay, {
+      value: {
+        type: 'url',
+        value: { href: 'https://example.com/', display: 'preview', preview },
+      },
+      documents: [],
+      onOpenDocument: vi.fn(),
+      compactLinks: true,
+    })
+    expect(screen.queryByRole('article')).toBeNull()
+    expect(
+      screen.getByRole('link', { name: 'Example Domain' }),
+    ).toBeInTheDocument()
+  })
+
+  // FR-PROP-069
+  it('shows list and dictionary links compact', () => {
+    const link = { href: 'https://example.com/', display: 'preview', preview }
+    const { unmount } = render(PropertyValueDisplay, {
+      value: { type: 'list', item_type: 'url', value: [link] },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(screen.queryByRole('article')).toBeNull()
+    expect(
+      screen.getByRole('link', { name: 'Example Domain' }),
+    ).toBeInTheDocument()
+    unmount()
+
+    render(PropertyValueDisplay, {
+      value: { type: 'dict', value: { docs: { type: 'url', value: link } } },
+      documents: [],
+      onOpenDocument: vi.fn(),
+    })
+    expect(screen.queryByRole('article')).toBeNull()
+    expect(
+      screen.getByRole('link', { name: 'Example Domain' }),
+    ).toBeInTheDocument()
+  })
+
+  // FR-PROP-064
+  it('shows a url value that is not a link as empty', () => {
+    for (const value of [
+      null,
+      'https://example.com/',
+      { href: 'javascript:alert(1)' },
+    ]) {
+      const { unmount } = render(PropertyValueDisplay, {
+        value: { type: 'url', value },
+        documents: [],
+        onOpenDocument: vi.fn(),
+      })
+      expect(screen.queryByRole('link')).toBeNull()
+      expect(screen.getByText('—')).toHaveClass('muted')
+      unmount()
+    }
   })
 })
 

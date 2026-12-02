@@ -56,6 +56,7 @@
     insertPageBlock,
     pageBlocksOf,
     removePageBlock,
+    setPageBlock,
   } from '@/lib/collab/pageBlocks'
   import {
     MAX_SELECTION_PARTS,
@@ -80,6 +81,7 @@
     normalizeRichText,
   } from '@/lib/editor/richText'
   import {
+    htmlIsLoneLink,
     sanitizeChecklistEntries,
     sanitizePageBlocks,
   } from '@/lib/editor/clipboardHtml'
@@ -149,6 +151,7 @@
   } from '@/lib/models/users'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
 import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
+  import { linkHref, loneLink } from '@/lib/models/link'
   import {
     type ReferenceDocumentOption,
     type ReferencePickerRow,
@@ -1507,6 +1510,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         replaceEmpty: boolean,
       ) => { replaced: boolean } | null,
     ) => void
+    /**
+     * Page editor only (FR-LINK-001, FR-LINK-021): the editor put link block
+     * `id` in the page, as one step of its history, in place of the text
+     * section `replaced` when it took one away. Without it, links stay links.
+     */
+    onlinkblockadded?: (id: string, replaced: string | null) => void
     /** Exposes range serialization for a parent that owns several editors. */
     onselectionhandle?: (handle: RichTextSelectionHandle | null) => void
   }
@@ -1553,6 +1562,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onpastepage,
     onpastechecklist,
     onpastefiles,
+    onlinkblockadded,
     onselectionhandle,
   }: Props = $props()
 
@@ -2043,6 +2053,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         const blocks = parsePageClipboard(data.getData(PAGE_CLIPBOARD_MIME))
         if (blocks) return pasteBlocksAt(blocks, section, null)
         return files.length > 0 && pasteFilesAt(files, { section, at: null })
+      },
+      writePageBlock(id, block) {
+        return writePageBlockValue(id, block)
+      },
+      showBlockAsLink(id, href) {
+        return replaceBlockWithLink(id, href)
       },
     }
   }
@@ -2771,6 +2787,274 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }, ySyncPluginKey)
     page.manager.stopCapturing()
     return { replaced }
+  }
+
+  /**
+   * FR-LINK-003, FR-LINK-023: replace the value of block `id` in the page's
+   * block list as one step of this editor's history. The page text does not
+   * change.
+   */
+  function writePageBlockValue(id: string, block: object): boolean {
+    const page = pageStructureHistory()
+    if (!page || !editor || readOnly || !editor.view.editable) return false
+    const list = pageBlocksOf(page.doc)
+    const index = list.toArray().findIndex((entry) => pageBlockId(entry) === id)
+    if (index < 0) return false
+    page.manager.stopCapturing()
+    page.doc.transact(() => setPageBlock(list, index, block), ySyncPluginKey)
+    page.manager.stopCapturing()
+    // No ProseMirror transaction tells the page's history of this step.
+    trackHistory(editor)
+    return true
+  }
+
+  /** Whether a paragraph holds nothing but spaces and line breaks. */
+  function blankParagraph(node: ProseMirrorNode): boolean {
+    let blank = true
+    node.descendants((child) => {
+      if (child.isText ? (child.text ?? '').trim() !== '' : child.isLeaf && child.type.name !== 'hardBreak') {
+        blank = false
+      }
+      return blank
+    })
+    return blank
+  }
+
+  /**
+   * Where a link block can take the place of the text between `from` and
+   * `to` (FR-LINK-001, FR-LINK-021): one paragraph of a text section of this
+   * page editor, which records the page's block list in its history.
+   */
+  function linkBlockPlace(
+    from: number,
+    to: number,
+  ): { section: ProseMirrorNode; paragraph: ProseMirrorNode } | null {
+    if (!flowMode || !sectionContext || readOnly || !editor) return null
+    if (!editor.view.editable || !recordsPageStructure()) return null
+    const { doc } = editor.view.state
+    if (from < 0 || to > doc.content.size || from > to) return null
+    const resolved = doc.resolve(from)
+    if (resolved.depth !== 2 || !resolved.sameParent(doc.resolve(to))) return null
+    const section = resolved.node(1)
+    const paragraph = resolved.parent
+    if (
+      section.type.name !== 'flowSection' ||
+      section.attrs.kind !== 'text' ||
+      !section.attrs.id ||
+      paragraph.type.name !== 'paragraph'
+    ) {
+      return null
+    }
+    return { section, paragraph }
+  }
+
+  /**
+   * FR-LINK-001, FR-LINK-021: put a link block for `href` in place of the
+   * text between `from` and `to` (see `linkBlockPlace`), with the spaces
+   * around it, as one step of this editor's history. The paragraph's text
+   * before and after it stays, the part after it in a block of its own; a
+   * part that holds nothing is dropped, and so is the section when nothing of
+   * it is left before the block. Returns the block's id and the section taken
+   * away, or null when the block cannot go there.
+   */
+  function placeLinkBlock(
+    from: number,
+    to: number,
+    href: string,
+  ): { id: string; replaced: string | null } | null {
+    const place = linkBlockPlace(from, to)
+    const page = pageStructureHistory()
+    if (!place || !page || !editor) return null
+    const view = editor.view
+    const { doc, schema } = view.state
+    const { flowSection, sectionWidget } = schema.nodes
+    if (!flowSection || !sectionWidget) return null
+    const { section, paragraph } = place
+    const sectionId = String(section.attrs.id)
+    const resolved = doc.resolve(from)
+    const paragraphStart = resolved.start()
+    const paragraphEnd = resolved.end()
+    const paragraphIndex = resolved.index(1)
+    let start = from
+    let end = to
+    while (start > paragraphStart && /\s/.test(doc.textBetween(start - 1, start))) {
+      start -= 1
+    }
+    while (end < paragraphEnd && /\s/.test(doc.textBetween(end, end + 1))) {
+      end += 1
+    }
+    const before: ProseMirrorNode[] = []
+    const after: ProseMirrorNode[] = []
+    section.forEach((child, _offset, index) => {
+      if (index < paragraphIndex) before.push(child)
+      else if (index > paragraphIndex) after.push(child)
+    })
+    const head = paragraph.cut(0, start - paragraphStart)
+    const tail = paragraph.cut(end - paragraphStart)
+    if (!blankParagraph(head)) before.push(head)
+    if (!blankParagraph(tail)) after.unshift(tail)
+    const blockId = newSectionId()
+    const tailId = after.length > 0 ? newSectionId() : null
+    const keep = before.length > 0
+    const kept = keep ? flowSection.create(section.attrs, before) : null
+    const widget = sectionWidget.create({ id: blockId, kind: 'link' })
+    const nodes = [
+      ...(kept ? [kept] : []),
+      widget,
+      ...(tailId ? [flowSection.create({ ...section.attrs, id: tailId }, after)] : []),
+    ]
+    const sectionFrom = resolved.before(1)
+    // Everything from here to the second call is one step to undo.
+    page.manager.stopCapturing()
+    const transaction = view.state.tr
+      .setMeta(flowStructureUpdate, true)
+      .replaceWith(sectionFrom, resolved.after(1), nodes)
+    // The caret goes on after the block.
+    const afterBlock = sectionFrom + (kept?.nodeSize ?? 0) + widget.nodeSize
+    transaction.setSelection(
+      Selection.near(transaction.doc.resolve(afterBlock), 1),
+    )
+    view.dispatch(transaction.scrollIntoView())
+    const tailSection = tailId
+      ? serializeFlowSections(view.state.doc).find((entry) => entry.id === tailId)
+      : undefined
+    page.doc.transact(() => {
+      const list = pageBlocksOf(page.doc)
+      const held = list
+        .toArray()
+        .findIndex((entry) => pageBlockId(entry) === sectionId)
+      let index = held < 0 ? list.length : keep ? held + 1 : held
+      if (!keep && held >= 0) removePageBlock(list, held)
+      insertPageBlock(list, index, { id: blockId, type: 'link', link: { href } })
+      index += 1
+      if (tailSection) {
+        insertPageBlock(list, index, {
+          id: tailSection.id,
+          type: 'text',
+          value: tailSection.value,
+        })
+      }
+    }, ySyncPluginKey)
+    page.manager.stopCapturing()
+    // With no text of its own after it, the caret stops right after the
+    // block (FR-SECTION-028), where Enter starts a new line below it.
+    if (!tailSection) focusBlockEndOnceShown(blockId)
+    return { id: blockId, replaced: keep ? null : sectionId }
+  }
+
+  /** Focus the caret target after block `id` once its widget is shown. */
+  function focusBlockEndOnceShown(id: string, frames = 10): void {
+    requestAnimationFrame(() => {
+      const caret = editor?.view.dom.querySelector<HTMLElement>(
+        `[data-block-end="${CSS.escape(id)}"]`,
+      )
+      if (caret) caret.focus()
+      else if (frames > 1) focusBlockEndOnceShown(id, frames - 1)
+    })
+  }
+
+  /**
+   * FR-LINK-020: put a text section holding `href` as linked text in place of
+   * link block `id`, as one step of this editor's history.
+   */
+  function replaceBlockWithLink(id: string, href: string): boolean {
+    const page = pageStructureHistory()
+    if (!page || !editor || readOnly || !editor.view.editable) return false
+    const view = editor.view
+    const { schema } = view.state
+    const { flowSection, paragraph } = schema.nodes
+    const linkType = schema.marks.link
+    const range = sectionRange(view.state.doc, id)
+    if (!range?.atom || !flowSection || !paragraph || !linkType) return false
+    const list = pageBlocksOf(page.doc)
+    if (!list.toArray().some((entry) => pageBlockId(entry) === id)) return false
+    const sectionId = newSectionId()
+    const section = flowSection.create(
+      { id: sectionId, kind: 'text', level: null },
+      paragraph.create(
+        null,
+        schema.text(href, [
+          linkType.create({
+            href,
+            target: '_blank',
+            rel: 'noopener noreferrer nofollow',
+          }),
+        ]),
+      ),
+    )
+    // Everything from here to the second call is one step to undo.
+    page.manager.stopCapturing()
+    const transaction = view.state.tr
+      .setMeta(flowStructureUpdate, true)
+      .replaceWith(range.from, range.to, section)
+    // The caret goes to the end of the link.
+    transaction.setSelection(
+      TextSelection.create(transaction.doc, range.from + section.nodeSize - 2),
+    )
+    view.dispatch(transaction.scrollIntoView())
+    const value =
+      serializeFlowSections(view.state.doc).find((entry) => entry.id === sectionId)
+        ?.value ?? ''
+    page.doc.transact(() => {
+      const held = list.toArray().findIndex((entry) => pageBlockId(entry) === id)
+      if (held >= 0) removePageBlock(list, held)
+      insertPageBlock(list, held >= 0 ? held : list.length, {
+        id: sectionId,
+        type: 'text',
+        value,
+      })
+    }, ySyncPluginKey)
+    page.manager.stopCapturing()
+    view.focus()
+    return true
+  }
+
+  /**
+   * FR-LINK-001: a paste of a lone link with the caret in an empty paragraph
+   * of the page's text makes a link block in that paragraph's place.
+   */
+  function pasteLinkBlock(view: EditorView, data: ClipboardData): boolean {
+    if (!onlinkblockadded) return false
+    const href = loneLink(data.getData('text/plain') ?? '')
+    if (!href) return false
+    const html = data.getData('text/html')
+    if (html && !htmlIsLoneLink(html, href)) return false
+    const { selection } = view.state
+    if (!selection.empty || selection.$from.parent.content.size !== 0) return false
+    const placed = placeLinkBlock(selection.from, selection.to, href)
+    if (!placed) return false
+    commandUndo = null
+    onlinkblockadded(placed.id, placed.replaced)
+    return true
+  }
+
+  /**
+   * FR-LINK-021: the link the caret is in, when **Show preview** can make a
+   * block of it: an `http` or `https` link in a paragraph of the page's text.
+   */
+  function linkToPreview(): { from: number; to: number; href: string } | null {
+    revision
+    if (!onlinkblockadded || !editor?.isActive('link')) return null
+    const { state } = editor
+    const linkType = state.schema.marks.link
+    if (!linkType) return null
+    const range = getMarkRange(state.doc.resolve(state.selection.from), linkType)
+    const href = linkHref(editor.getAttributes('link').href)
+    if (!range || !href || !linkBlockPlace(range.from, range.to)) return null
+    return { from: range.from, to: range.to, href }
+  }
+
+  /** FR-LINK-021: the link editor's **Show preview**. */
+  function showLinkPreview(): void {
+    const link = linkToPreview()
+    if (!link || !onlinkblockadded) return
+    const placed = placeLinkBlock(link.from, link.to, link.href)
+    if (!placed) return
+    commandUndo = null
+    linkOpen = false
+    editor?.commands.focus()
+    revision += 1
+    onlinkblockadded(placed.id, placed.replaced)
   }
 
   /**
@@ -4540,6 +4824,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             event.preventDefault()
             return true
           }
+          // FR-LINK-001: a lone link in an empty paragraph of the page's text
+          // becomes a link block; anywhere else it stays a link (FR-LINK-002).
+          if (pasteLinkBlock(view, data)) {
+            event.preventDefault()
+            return true
+          }
           const text = data.getData('text/plain') ?? ''
           // Rich HTML already parses into references and user tags through the
           // node schemas, so leave it to ProseMirror.
@@ -5123,6 +5413,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const openLink = (event: MouseEvent) => {
       const target = event.target
       if (!(target instanceof Element) || !editor || !ownsDOMPosition(target, editor.view.dom)) return
+      // FR-LINK-010: a link card's own link opens in a new tab, without an
+      // opener or a referrer, as the browser follows it.
+      if (target.closest('.link-card')) return
       // A click that ends a text-selection drag is not a navigation request.
       const currentSelection = window.getSelection()
       if (
@@ -5854,6 +6147,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
                 onclick={removeLink}
               >
                 Remove
+              </button>
+            {/if}
+            {#if linkToPreview()}
+              <!-- FR-LINK-021: the link becomes a block with its preview. -->
+              <button type="button" onclick={showLinkPreview}>
+                Show preview
               </button>
             {/if}
           </div>

@@ -474,19 +474,39 @@ one-field-per-line editors; see the open questions.
   `PropertyValueEditor.test.ts` expects text fields for a list of colours.
 - `FR-PROP-064` — `link.test.ts` validates link values and previews;
   `properties.test.ts` parses a URL into `{ href }`, an empty URL into `null`,
-  and reads list items; `compoundValues.test.ts` converts to and from `url`.
+  edits a link as its `href` and any other shape as empty, and reads list
+  items; `compoundValues.test.ts` converts to and from `url`;
+  `tableCells.test.ts` pastes text as a link, reads an HTML link only for a
+  `url` column, and shows a value that is not a link as empty;
+  `PropertyValueDisplay.test.ts` shows such a value as the empty marker;
+  `PropertyValueEditor.test.ts` saves an emptied link as `null`;
+  `demoWorkspace.test.ts` seeds every `url` value as a link with an absolute
+  `href`.
 - `FR-PROP-065`, `FR-PROP-066`, `FR-PROP-069` — `PropertyValueDisplay.test.ts`
   renders a compact link with and without a title, a preview card, a preview
-  display without a preview, and compact list items.
+  display without a preview, the loading card, compact links where cards do
+  not fit, and compact list and dictionary items. How a card fits a property
+  row and a narrow table cell is checked in the running app.
 - `FR-PROP-067` — `PropertyValueEditor.test.ts` presses **Show preview** and
-  expects the same `href` and preview with the other display, and
-  `aria-pressed` to follow it.
+  expects the same `href` and preview with the other display, `aria-pressed`
+  to follow it, the toggle only where it is asked for and disabled for a
+  reader, and a display chosen before a link is entered.
 - `FR-PROP-068` — `linkPreviews.test.ts` stores an answered preview only while
-  the `href` is unchanged and keeps the value on failures;
+  the value is still a link with that `href`, keeps the value without a
+  preview when the server has none, offline, or the write fails, and keeps
+  the loading state until the preview is stored; `properties.test.ts` and
+  `PropertyValueEditor.test.ts` keep the stored preview for the same `href`;
   `pageProperties.svelte.test.ts` and `tableCells.svelte.test.ts` ask for a
-  preview after saving a new `href` and not after saving the same one.
-- `FR-PROP-070` — `tableCells.test.ts` copies a link's text and HTML and pastes
-  a copied link with its preview; `linkPreviews.test.ts` adds the reference.
+  preview after saving a new `href` and store it, ask for nothing after
+  saving the same `href`, and store nothing once the value holds another
+  `href`; `pageProperties.svelte.test.ts` also asks for nothing after a
+  rename and stores the preview after the writer has left the page.
+- `FR-PROP-070` — `tableCells.test.ts` and `properties.test.ts` copy a link's
+  `href` as text and a link named by its title as HTML, and paste a copied
+  link with its display and preview; `tableCells.svelte.test.ts` pastes a
+  copied link into a cell, adds the row's page as a referrer of its image,
+  and asks for no new preview; `linkPreviews.test.ts` adds each reference once
+  and reports one that fails.
 
 ## Open questions
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   applyPropertyPatch,
   defaultTablePropertyValue,
+  editedLink,
   isColorValue,
   newPropertyProblem,
   normalizeColor,
@@ -10,6 +11,7 @@ import {
   propertyInputValue,
   propertyValueHtml,
   renamePropertyKey,
+  urlPropertyLink,
 } from './properties'
 import {
   defaultListItem,
@@ -82,11 +84,12 @@ describe('propertyValueHtml', () => {
     ).toBe('<span data-user-id="user-1" class="user-mention">@alice</span>')
   })
 
+  // FR-PROP-070
   it('renders URLs as links and escapes plain strings', () => {
     expect(
       propertyValueHtml({
         type: 'url',
-        value: 'https://example.com/?a=1&b=2',
+        value: { href: 'https://example.com/?a=1&b=2' },
       }),
     ).toBe(
       '<a href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer">https://example.com/?a=1&amp;b=2</a>',
@@ -94,10 +97,31 @@ describe('propertyValueHtml', () => {
     expect(propertyValueHtml('<unsafe>')).toBe('&lt;unsafe&gt;')
   })
 
-  it('keeps unsafe URL schemes as text', () => {
+  // FR-PROP-065, FR-PROP-070
+  it('names a copied link by its preview title', () => {
     expect(
-      propertyValueHtml({ type: 'url', value: 'javascript:alert(1)' }),
-    ).toBe('javascript:alert(1)')
+      propertyValueHtml({
+        type: 'url',
+        value: {
+          href: 'https://example.com/',
+          display: 'preview',
+          preview: { title: 'Example <home>' },
+        },
+      }),
+    ).toBe(
+      '<a href="https://example.com/" target="_blank" rel="noopener noreferrer">Example &lt;home&gt;</a>',
+    )
+  })
+
+  // FR-PROP-064
+  it('copies nothing for a url value that is not a link', () => {
+    expect(
+      propertyValueHtml({ type: 'url', value: { href: 'javascript:alert(1)' } }),
+    ).toBe('')
+    expect(
+      propertyValueHtml({ type: 'url', value: 'https://example.com/' }),
+    ).toBe('')
+    expect(propertyValueHtml({ type: 'url', value: null })).toBe('')
   })
 
   it('keeps dates in their stored ISO format', () => {
@@ -237,6 +261,57 @@ describe('parsePropertyValue validation', () => {
     expect(() => parsePropertyValue('url', 'ftp://example.com')).toThrow(
       'URL must start with http:// or https://',
     )
+  })
+
+  // FR-PROP-064
+  it('reads a URL as a link and an empty URL as null', () => {
+    expect(parsePropertyValue('url', ' https://example.com ')).toEqual({
+      href: 'https://example.com/',
+    })
+    expect(parsePropertyValue('url', '   ')).toBeNull()
+    expect(defaultTablePropertyValue('url')).toEqual({
+      type: 'url',
+      value: null,
+    })
+  })
+
+  // FR-PROP-064
+  it('edits a link as its href and any other url shape as empty', () => {
+    const link = {
+      href: 'https://example.com/',
+      display: 'preview',
+      preview: { title: 'Example' },
+    }
+    expect(propertyInputValue({ type: 'url', value: link })).toBe(
+      'https://example.com/',
+    )
+    expect(urlPropertyLink({ type: 'url', value: link })).toEqual(link)
+    for (const value of [null, 'https://example.com/', { href: 'nope' }]) {
+      expect(propertyInputValue({ type: 'url', value })).toBe('')
+      expect(urlPropertyLink({ type: 'url', value })).toBeNull()
+    }
+    expect(urlPropertyLink({ type: 'string', value: link.href })).toBeNull()
+  })
+
+  // FR-PROP-068
+  it('keeps the stored preview for the same href and only the display for a new one', () => {
+    const stored = {
+      href: 'https://example.com/',
+      display: 'preview' as const,
+      preview: { title: 'Example' },
+    }
+    expect(editedLink(stored, { href: 'https://example.com/' })).toBe(stored)
+    expect(editedLink(stored, { href: 'https://other.test/' })).toEqual({
+      href: 'https://other.test/',
+      display: 'preview',
+    })
+    expect(editedLink(null, { href: 'https://other.test/' })).toEqual({
+      href: 'https://other.test/',
+    })
+    expect(editedLink(null, { href: 'https://other.test/' }, 'preview')).toEqual(
+      { href: 'https://other.test/', display: 'preview' },
+    )
+    expect(editedLink(stored, null)).toBeNull()
   })
 
   // FR-PROP-031
@@ -382,6 +457,27 @@ describe('color properties', () => {
     ])
     expect(() => parseListItems('color', ['red'])).toThrow(
       'Enter a colour as #rrggbb',
+    )
+  })
+
+  // FR-PROP-064
+  it('reads list items of links and starts a new one empty', () => {
+    expect(isTextItemType('url')).toBe(true)
+    expect(defaultListItem('url')).toBeNull()
+    expect(
+      parseListItems('url', ['https://a.test', 'http://b.test/x']),
+    ).toEqual([{ href: 'https://a.test/' }, { href: 'http://b.test/x' }])
+    expect(() => parseListItems('url', ['a.test', 'https://c.test'])).toThrow(
+      'Enter a valid URL: a.test',
+    )
+    expect(
+      propertyValueHtml({
+        type: 'list',
+        item_type: 'url',
+        value: [{ href: 'https://a.test/' }, 'https://b.test/'],
+      }),
+    ).toBe(
+      '<ul><li><a href="https://a.test/" target="_blank" rel="noopener noreferrer">https://a.test/</a></li><li></li></ul>',
     )
   })
 })

@@ -28,6 +28,7 @@ import {
   tableCellIsColumnBinding,
   tableCellNeedsLink,
   tableCellValueForColumn,
+  tableCellValueFromHtml,
   tableColumnConvertedValue,
   tableColumnIsReference,
   tableColumnLinksByHand,
@@ -567,8 +568,11 @@ describe('table cell selection text', () => {
       'Roadmap',
     )
     expect(
-      tableCellSelectionText({ type: 'url', value: 'https://example.com' }),
-    ).toBe('https://example.com')
+      tableCellSelectionText({
+        type: 'url',
+        value: { href: 'https://example.com/' },
+      }),
+    ).toBe('https://example.com/')
     expect(tableCellSelectionText({ type: 'integer', value: 12 })).toBe('12')
     expect(tableCellSelectionText({ type: 'boolean', value: true })).toBe('true')
     expect(tableCellSelectionText({ type: 'boolean', value: false })).toBe(
@@ -1493,5 +1497,113 @@ describe('tableCellNeedsLink', () => {
     // Linked, or linked to the row page on its own when opened.
     expect(tableCellNeedsLink(config, row, estimate)).toBe(false)
     expect(tableCellNeedsLink(config, row, status)).toBe(false)
+  })
+})
+
+describe('link values in cells', () => {
+  const image = newDocumentId()
+  const previewed = {
+    type: 'url',
+    value: {
+      href: 'https://example.com/',
+      display: 'preview',
+      preview: { title: 'Example', image: { blob: image } },
+    },
+  }
+
+  // FR-PROP-070
+  it('copies a link as its href in text and as a link in HTML', () => {
+    expect(tableCellClipboardText(previewed)).toBe('https://example.com/')
+    expect(tableCellClipboardHtml(previewed)).toBe(
+      '<a href="https://example.com/" target="_blank" rel="noopener noreferrer">Example</a>',
+    )
+    // The title is shown, not the href, so a selection is a chip.
+    expect(tableCellSelectionText(previewed)).toBeNull()
+  })
+
+  // FR-PROP-070
+  it('pastes a link copied from planrs with its display and preview', () => {
+    const copied = parseTableCellClipboard(serializeTableCellClipboard(previewed))
+    expect(tableCellPastedValue(copied, 'url')).toEqual(previewed)
+    expect(tableCellPastedValue(copied, 'string')).toEqual({
+      type: 'string',
+      value: 'https://example.com/',
+    })
+    // The clipboard is untrusted: a broken preview is dropped, a broken link
+    // is refused.
+    expect(
+      tableCellPastedValue(
+        {
+          type: 'url',
+          value: { href: 'https://example.com/', preview: { title: '' } },
+        },
+        'url',
+      ),
+    ).toEqual({ type: 'url', value: { href: 'https://example.com/' } })
+    expect(
+      tableCellPastedValue(
+        { type: 'url', value: { href: 'javascript:alert(1)' } },
+        'url',
+      ),
+    ).toBeUndefined()
+    expect(tableCellPastedValue({ type: 'url', value: null }, 'url')).toEqual({
+      type: 'url',
+      value: null,
+    })
+  })
+
+  // FR-PROP-064
+  it('pastes text as a link without a preview', () => {
+    expect(tableCellPastedValue(' https://example.com ', 'url')).toEqual({
+      type: 'url',
+      value: { href: 'https://example.com/' },
+    })
+  })
+
+  // FR-PROP-064
+  it('reads a pasted HTML link only for a url column', () => {
+    const html = '<p>See <a href="https://example.com/docs">the docs</a></p>'
+    expect(tableCellValueFromHtml(html, 'url')).toEqual({
+      type: 'url',
+      value: { href: 'https://example.com/docs' },
+    })
+    expect(tableCellValueFromHtml(html, 'string')).toBeUndefined()
+    expect(tableCellValueFromHtml(html)).toBeUndefined()
+    expect(
+      tableCellValueFromHtml('<a href="javascript:alert(1)">x</a>', 'url'),
+    ).toBeUndefined()
+  })
+
+  // FR-PROP-064, FR-TABLE-028
+  it('shows a url value that is not a link as empty', () => {
+    expect(tableCellDisplayEmpty({ type: 'url', value: null })).toBe(true)
+    expect(
+      tableCellDisplayEmpty({ type: 'url', value: 'https://example.com/' }),
+    ).toBe(true)
+    expect(tableCellDisplayEmpty(previewed)).toBe(false)
+    expect(tableCellSelectionText({ type: 'url', value: 'x' })).toBe('')
+  })
+
+  // FR-PROP-064, FR-TABLE-029, FR-TABLE-030
+  it('reads text as a link for a url column and starts text that is not one empty', () => {
+    expect(
+      tableCellValueForColumn(
+        { type: 'string', value: 'https://example.com' },
+        'url',
+      ),
+    ).toEqual({
+      value: { type: 'url', value: { href: 'https://example.com/' } },
+      mismatch: false,
+    })
+    expect(
+      tableCellValueForColumn({ type: 'string', value: 'soon' }, 'url'),
+    ).toEqual({ value: { type: 'url', value: null }, mismatch: true })
+    expect(tableColumnConvertedValue(previewed, 'string')).toEqual({
+      type: 'string',
+      value: 'https://example.com/',
+    })
+    expect(
+      tableColumnConvertedValue({ type: 'integer', value: 3 }, 'url'),
+    ).toEqual({ type: 'url', value: null })
   })
 })

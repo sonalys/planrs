@@ -4,6 +4,7 @@ import { DOMSerializer, type Node as ProseMirrorNode } from '@tiptap/pm/model'
 import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
 import type { PageClipboardBlock } from '@/lib/editor/pageClipboard'
 import { inertHtml } from '@/lib/editor/richText'
+import { linkHref } from '@/lib/models/link'
 
 /**
  * Clipboard content is untrusted: any page can put HTML under this app's
@@ -103,4 +104,23 @@ export function sanitizePageBlocks(
     }
     return block
   })
+}
+
+/** Elements that make pasted HTML more than a link. */
+const LINK_EXTRAS =
+  'img, picture, video, audio, iframe, object, embed, svg, canvas, table, ul, ol, li, input, select, textarea, button, hr'
+
+/**
+ * FR-LINK-001: whether pasted HTML holds nothing but one link to `href`, as
+ * some sources send next to the link as plain text. Read in an inert
+ * document; anything else in it (other text, media, lists) keeps the paste
+ * an ordinary one (FR-LINK-002).
+ */
+export function htmlIsLoneLink(html: string, href: string): boolean {
+  const body = inertHtml(html)
+  const anchors = body.querySelectorAll('a')
+  const anchor = anchors.length === 1 ? anchors[0] : undefined
+  if (!anchor || linkHref(anchor.getAttribute('href')) !== href) return false
+  if (body.querySelector(LINK_EXTRAS)) return false
+  return (body.textContent ?? '').trim() === (anchor.textContent ?? '').trim()
 }

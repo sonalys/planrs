@@ -1,7 +1,7 @@
 import { tableFeatures } from '@tanstack/svelte-table'
 import { tick } from 'svelte'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
-import { errorText } from '@/lib/api/wasm'
+import { errorText, type WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   parseChecklistClipboard,
@@ -14,10 +14,12 @@ import {
   type LocalRowId,
   type TableRowKey,
 } from '@/lib/models/ids'
+import { linkImageBlob } from '@/lib/models/link'
 import {
   defaultTablePropertyValue,
   propertyEntry,
   propertyValueAtPath,
+  urlPropertyLink,
 } from '@/lib/models/properties'
 import { REDACTED_REFERENCE } from '@/lib/models/references'
 import type {
@@ -66,6 +68,12 @@ import {
 } from './access.svelte'
 import { cellSetupState, openTableCellSetup } from './cellSetup.svelte'
 import { documentSummary, documentsState, pageTitle } from './documents.svelte'
+import {
+  linkPreviewKey,
+  newLinkHref,
+  shareLinkImagesWith,
+  storeLinkPreview,
+} from './linkPreviews.svelte'
 import { noticesState, showError, showWarning } from './notices.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
@@ -759,7 +767,9 @@ async function pasteTableCellValue(
         source = tableCellChecklistSource(checklist, targetType)
       }
     }
-    if (source === undefined) source = tableCellValueFromHtml(clipboard.html)
+    if (source === undefined) {
+      source = tableCellValueFromHtml(clipboard.html, targetType)
+    }
     if (source === undefined) {
       const text = clipboard.text.trim()
       if (text !== '') source = text
@@ -777,6 +787,10 @@ async function pasteTableCellValue(
     showError(`That value is not compatible with the ${column.name} column.`)
     return
   }
+  // FR-PROP-070: the readers of the cell's page can see a pasted preview's
+  // image. Adding a reference the page already has changes nothing.
+  const image = linkImageBlob(urlPropertyLink(next))
+  if (image) void shareLinkImagesWith([image], cell.$ref)
   await saveTableCell(rowRef, column, next)
 }
 
@@ -857,18 +871,7 @@ export async function storeTableCell(
       (document, socket) => {
         const update = document.setProperty(cell.path, JSON.stringify(next))
         if (update.length > 0) socket.sendUpdate(update)
-        try {
-          const section = JSON.parse(document.getSection('properties'))
-          if (
-            section &&
-            typeof section === 'object' &&
-            !Array.isArray(section)
-          ) {
-            savedProperties = section as Record<string, unknown>
-          }
-        } catch {
-          savedProperties = null
-        }
+        savedProperties = documentProperties(document)
       },
       'properties',
     )
@@ -883,6 +886,17 @@ export async function storeTableCell(
         cell.path,
         next,
       ),
+    }
+    // FR-PROP-068: a link with a new `href` is saved without a preview at
+    // once; its preview follows when the server answers.
+    const href = newLinkHref(existing, next)
+    if (href) {
+      void storeLinkPreview(
+        href,
+        cell.$ref,
+        linkPreviewKey(cell.$ref, cell.path),
+        (apply) => updateStoredTableCell(cell, apply),
+      )
     }
     if (cell.path === 'title') {
       const title = typeof next === 'string' ? next : ''
@@ -901,5 +915,54 @@ export async function storeTableCell(
     }
   } catch (error) {
     noticesState.editorError = errorText(error)
+  }
+}
+
+/** A document's properties section, or `null` when it cannot be read. */
+function documentProperties(
+  document: WasmCrdtDocument,
+): Record<string, unknown> | null {
+  try {
+    const section = JSON.parse(document.getSection('properties'))
+    return section && typeof section === 'object' && !Array.isArray(section)
+      ? (section as Record<string, unknown>)
+      : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Store `apply(current)` in the property a cell reads, unless it answers
+ * `undefined`, reading the value the row's page holds now rather than the
+ * one the table last saw.
+ */
+async function updateStoredTableCell(
+  cell: TableCellConfig,
+  apply: (current: unknown) => unknown,
+): Promise<void> {
+  let written: unknown
+  let savedProperties: Record<string, unknown> | null = null
+  await withDocumentSocket(
+    cell.$ref,
+    (document, socket) => {
+      const next = apply(documentProperties(document)?.[cell.path])
+      if (next === undefined) return
+      written = next
+      const update = document.setProperty(cell.path, JSON.stringify(next))
+      if (update.length > 0) socket.sendUpdate(update)
+      savedProperties = documentProperties(document)
+    },
+    'properties',
+  )
+  if (written === undefined) return
+  tableDataState.tableDocValues = {
+    ...tableDataState.tableDocValues,
+    [cell.$ref]: tableDocValuesAfterSave(
+      tableDataState.tableDocValues[cell.$ref],
+      savedProperties,
+      cell.path,
+      written,
+    ),
   }
 }

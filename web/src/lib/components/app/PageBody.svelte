@@ -65,6 +65,13 @@
     imageUploadState,
     pasteImageFiles,
   } from '@/lib/app/imageUpload.svelte'
+  import { connectionState } from '@/lib/app/connection.svelte'
+  import {
+    linkBlockAdded,
+    requestLinkBlockPreview,
+    showLinkBlockAsLink,
+  } from '@/lib/app/linkBlocks.svelte'
+  import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
   import { membersState } from '@/lib/app/members.svelte'
   import {
     collaborationFor,
@@ -238,6 +245,11 @@
   {pastePageBlocks}
   {pasteImageFiles}
   imageUploads={imageUploadState.uploading}
+  {linkPreviewPending}
+  networkOnline={connectionState.networkOnline}
+  {requestLinkBlockPreview}
+  {showLinkBlockAsLink}
+  {linkBlockAdded}
   checklistIndent={(item, direction, sectionId) =>
     void indentChecklistItem(item, direction, sectionId)}
   checklistPasteSection={pasteChecklistSection}

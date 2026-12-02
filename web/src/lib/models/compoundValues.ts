@@ -46,16 +46,12 @@ export function listItemText(type: ListItemType, item: unknown): string {
 
 /** The value a new item of `type` starts from. */
 export function defaultListItem(type: ListItemType): unknown {
-  if (
-    type === 'string' ||
-    type === 'url' ||
-    type === 'date' ||
-    type === 'color'
-  ) {
+  if (type === 'string' || type === 'date' || type === 'color') {
     return ''
   }
   if (type === 'boolean') return false
-  if (type === 'reference' || type === 'user') return null
+  // FR-PROP-064: an empty link is `null`.
+  if (type === 'reference' || type === 'user' || type === 'url') return null
   if (type === 'coordinates') return { lat: 0, lng: 0 }
   return 0
 }

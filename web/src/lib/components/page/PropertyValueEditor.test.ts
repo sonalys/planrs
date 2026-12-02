@@ -389,15 +389,130 @@ describe('PropertyValueEditor drafts', () => {
     unmount()
 
     render(PropertyValueEditor, {
-      value: { type: 'url', value: 'https://example.com/' },
+      value: { type: 'url', value: { href: 'https://example.com/' } },
       documents: [],
       onchange,
     })
     const url = screen.getByRole('textbox', { name: 'Property value' })
+    expect(url).toHaveValue('https://example.com/')
     await fireEvent.input(url, { target: { value: 'example.com' } })
     await fireEvent.blur(url)
     expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid URL')
     expect(onchange).not.toHaveBeenCalled()
+  })
+})
+
+describe('PropertyValueEditor links', () => {
+  const stored = {
+    href: 'https://example.com/',
+    display: 'preview',
+    preview: { title: 'Example' },
+  }
+
+  // FR-PROP-067
+  it('switches the display with Show preview, keeping the href and the preview', async () => {
+    const onchange = vi.fn()
+    const { rerender } = render(PropertyValueEditor, {
+      value: { type: 'url', value: stored },
+      documents: [],
+      linkDisplayToggle: true,
+      onchange,
+    })
+    const toggle = screen.getByRole('button', { name: 'Show preview' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+
+    await fireEvent.click(toggle)
+    const compact = { type: 'url', value: { ...stored, display: 'compact' } }
+    expect(onchange).toHaveBeenLastCalledWith(compact)
+
+    await rerender({ value: compact })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await fireEvent.click(toggle)
+    expect(onchange).toHaveBeenLastCalledWith({
+      type: 'url',
+      value: { ...stored, display: 'preview' },
+    })
+  })
+
+  // FR-PROP-067
+  it('offers the toggle only where it is asked for, disabled for a reader', async () => {
+    const { unmount } = render(PropertyValueEditor, {
+      value: { type: 'url', value: stored },
+      documents: [],
+      onchange: vi.fn(),
+    })
+    expect(screen.queryByRole('button', { name: 'Show preview' })).toBeNull()
+    unmount()
+
+    render(PropertyValueEditor, {
+      value: { type: 'url', value: stored },
+      documents: [],
+      readOnly: true,
+      linkDisplayToggle: true,
+      onchange: vi.fn(),
+    })
+    expect(screen.getByRole('button', { name: 'Show preview' })).toBeDisabled()
+  })
+
+  // FR-PROP-067
+  it('keeps the display chosen before a link is entered', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'url', value: null },
+      documents: [],
+      linkDisplayToggle: true,
+      onchange,
+    })
+    const toggle = screen.getByRole('button', { name: 'Show preview' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    await fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(onchange).not.toHaveBeenCalled()
+
+    const field = screen.getByRole('textbox', { name: 'Property value' })
+    await fireEvent.input(field, { target: { value: 'https://a.test' } })
+    await fireEvent.blur(field)
+    expect(onchange).toHaveBeenCalledWith({
+      type: 'url',
+      value: { href: 'https://a.test/', display: 'preview' },
+    })
+  })
+
+  // FR-PROP-068
+  it('keeps the stored preview for the same href and drops it for a new one', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'url', value: stored },
+      documents: [],
+      linkDisplayToggle: true,
+      onchange,
+    })
+    const field = screen.getByRole('textbox', { name: 'Property value' })
+    // The same address written another way is the same link.
+    await fireEvent.input(field, { target: { value: 'https://example.com' } })
+    await fireEvent.blur(field)
+    expect(onchange).toHaveBeenLastCalledWith({ type: 'url', value: stored })
+
+    await fireEvent.input(field, { target: { value: 'https://other.test/' } })
+    await fireEvent.blur(field)
+    expect(onchange).toHaveBeenLastCalledWith({
+      type: 'url',
+      value: { href: 'https://other.test/', display: 'preview' },
+    })
+  })
+
+  // FR-PROP-064
+  it('saves an emptied link as null', async () => {
+    const onchange = vi.fn()
+    render(PropertyValueEditor, {
+      value: { type: 'url', value: stored },
+      documents: [],
+      onchange,
+    })
+    const field = screen.getByRole('textbox', { name: 'Property value' })
+    await fireEvent.input(field, { target: { value: '' } })
+    await fireEvent.blur(field)
+    expect(onchange).toHaveBeenCalledWith({ type: 'url', value: null })
   })
 })
 

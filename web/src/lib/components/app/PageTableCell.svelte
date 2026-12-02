@@ -29,6 +29,10 @@
   } from '@/lib/table/tableCells'
   import { accessState, referenceDisplayAccess } from '@/lib/app/access.svelte'
   import { openTableCellSetup } from '@/lib/app/cellSetup.svelte'
+  import {
+    linkPreviewKey,
+    linkPreviewPending,
+  } from '@/lib/app/linkPreviews.svelte'
   import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
   import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
   import {
@@ -182,6 +186,8 @@
         referenceProperty={cellReference?.path}
         referenceAccess={referenceDisplayAccess}
         booleanLabel={column.name}
+        linkLoading={cellBinding !== null &&
+          linkPreviewPending(linkPreviewKey(cellBinding.$ref, cellBinding.path))}
         onToggleBoolean={tableCellCanWrite(row.$ref, column)
           ? (next) =>
               void saveTableCell(row.$ref, column, {
@@ -235,6 +241,7 @@
           multiline
           commitInPlace
           colorInline
+          linkDisplayToggle
           ondone={() => finishTableCellEdit(true)}
           oninvalid={(field) => {
             tableCellsState.tableCellInvalidDraft = {

@@ -14,13 +14,16 @@ card, shared with property values), `models/link.ts` (the link value and its
 validation), `app/linkPreviews.svelte.ts` (asking for previews),
 `app/linkBlocks.svelte.ts` (writing them into the block and switching between
 link and block), `client.ts` (`requestLinkPreview`),
-`RichTextEditor.svelte` (paste, and the **Show preview** action of the link
-editor), `PageSections.svelte` (block rendering, insertion, and the
-**Show as link** action), `virtualSections.ts` (the `link` widget kind),
-`pageClipboard.ts` (link blocks on the clipboard), `imageUpload.svelte.ts`
-(references for pasted and duplicated blocks), `viewSource.svelte.ts` and
-`viewPreviews.ts` (no link view sources, labels), `types.ts` and
-`pageModel.ts` (the block type), and `.link-card` in `app.css`.
+`RichTextEditor.svelte` (paste, the **Show preview** action of the link
+editor, and the block changes made as steps of its history),
+`richTextSelection.ts` (the editor's `writePageBlock` and `showBlockAsLink`),
+`clipboardHtml.ts` (`htmlIsLoneLink`), `PageSections.svelte` (block
+rendering, insertion, and the **Show as link** action), `PageBody.svelte`
+(wiring), `virtualSections.ts` (the `link` widget kind), `pageClipboard.ts`
+(link blocks on the clipboard), `imageUpload.svelte.ts` (references for
+pasted and duplicated blocks), `viewSource.svelte.ts` and `viewPreviews.ts`
+(no link view sources, labels), `types.ts` and `pageModel.ts` (the block
+type), and `.link-card` and `.link-section` in `app.css`.
 
 Related specs: [`link_previews.spec.md`](../../../../../src/controller/link_previews.spec.md)
 (`FR-UNFURL`, the endpoint that makes previews),
@@ -136,24 +139,34 @@ the linked site (DR-0045).
 
 ## Acceptance criteria
 
-- `FR-LINK-003`, `FR-LINK-004`, `FR-LINK-022` —
-  `web/src/lib/app/linkBlocks.test.ts` stores an answered preview only into
-  a block that still holds the same link, and keeps the block on failures.
-- `FR-LINK-010`–`FR-LINK-013` — `web/src/lib/components/page/LinkBlock.test.ts`
-  renders a card with and without a preview, hides an image that fails, and
-  links with `noopener noreferrer`.
+- `FR-LINK-003`, `FR-LINK-004`, `FR-LINK-014`, `FR-LINK-022`, `FR-LINK-023` —
+  `web/src/lib/app/linkBlocks.test.ts` asks with the page as `document` and
+  the block id as the pending key, stores an answered preview only into a
+  block that still holds the same link, keeps the block on failures and a
+  left page, asks nothing for a reader, and records the stored preview as one
+  undoable step.
+- `FR-LINK-010`–`FR-LINK-014`, `FR-LINK-020`, `FR-LINK-022` —
+  `web/src/lib/components/page/LinkBlock.test.ts` renders a card with and
+  without a preview, hides an image that fails, links with
+  `noopener noreferrer`, shows no link for a stored value that is not `http`
+  or `https`, and offers **Show as link** and **Load preview** only to a
+  writer (**Load preview** only without a preview, online, and not loading).
+- `FR-LINK-001`, `FR-LINK-002` — `web/src/lib/editor/clipboardHtml.test.ts`
+  takes pasted HTML as a lone link only when it holds nothing but that link.
 - `FR-LINK-031` — `web/src/lib/models/link.test.ts` and
   `web/src/lib/editor/pageClipboard.test.ts` keep valid link blocks and drop
   invalid links and preview parts.
 - `FR-LINK-032` — `web/src/lib/app/imageUpload.test.ts` adds each thumbnail's
   reference once.
 - `FR-LINK-015` — `web/src/lib/app/viewSource.test.ts` leaves link blocks out
-  of the view source candidates.
+  of the view source candidates and refuses them as a view target.
 - `FR-LINK-001`, `FR-LINK-002`, `FR-LINK-005`, `FR-LINK-020`, `FR-LINK-021`,
   `FR-LINK-023`, `FR-LINK-030` —
   `web/src/lib/components/page/LinkBlock.browser.test.ts` pastes a lone link
-  into an empty paragraph and into text with a stubbed endpoint, switches
-  between link and block both ways, and undoes each step.
+  into an empty paragraph and into text, a heading, and beside other content
+  with a stubbed endpoint, switches between link and block both ways, and
+  undoes each step: the stored preview first, then the block. With nothing
+  after it, the caret stops right after a new block (`FR-SECTION-028`).
 - Running-app check: see `link_previews.spec.md`; also, **Show as link** and
   **Show preview** switch a link back and forth, and a reader of the page sees
   the card while the server receives no preview request.

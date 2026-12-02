@@ -123,4 +123,16 @@ export interface RichTextSelectionHandle {
     files: File[],
     after: string | null,
   ) => boolean
+  /**
+   * Page editor only (FR-LINK-003, FR-LINK-023): replace the value of block
+   * `id` in the page's block list as one step of this editor's history
+   * (DR-0026). False when this editor cannot, or the block is gone.
+   */
+  writePageBlock?: (id: string, block: object) => boolean
+  /**
+   * Page editor only (FR-LINK-020): put a paragraph holding `href` as linked
+   * text in place of block `id`, as one step of this editor's history. False
+   * when this editor cannot, or the block is gone.
+   */
+  showBlockAsLink?: (id: string, href: string) => boolean
 }

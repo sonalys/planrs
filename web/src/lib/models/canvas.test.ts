@@ -896,7 +896,7 @@ describe('restacking a group', () => {
 /** One stored value of every property type, and how it reads as text. */
 const EVERY_TYPE: Array<[string, unknown, string]> = [
   ['string', { type: 'string', value: 'Plain' }, 'Plain'],
-  ['url', { type: 'url', value: 'https://example.com/a' }, 'https://example.com/a'],
+  ['url', { type: 'url', value: { href: 'https://example.com/a' } }, 'https://example.com/a'],
   ['reference', { type: 'reference', value: { $ref: page } }, ''],
   ['user', { type: 'user', value: { $user: 'u1' } }, ''],
   ['integer', { type: 'integer', value: 42 }, '42'],

@@ -21,6 +21,10 @@
   import { connectionState } from '@/lib/app/connection.svelte'
   import { documentsState, pageTitle } from '@/lib/app/documents.svelte'
   import { layoutState } from '@/lib/app/layout.svelte'
+  import {
+    linkPreviewKey,
+    linkPreviewPending,
+  } from '@/lib/app/linkPreviews.svelte'
   import { membersState } from '@/lib/app/members.svelte'
   import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
   import {
@@ -138,6 +142,8 @@
         {confirmRemovePageProperty}
         {startPropertyEdit}
         {addPageProperty}
+        linkPreviewPending={(name) =>
+          linkPreviewPending(linkPreviewKey(pageId, name))}
       />
     {/if}
 

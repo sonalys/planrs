@@ -25,16 +25,16 @@ export interface LinkPreview {
 }
 
 /** The thumbnail, a blob the document refers to (FR-UNFURL-031). */
-export interface LinkPreviewImage {
+interface LinkPreviewImage {
   blob: DocumentId
 }
 
 /** The longest `href` a link keeps. Longer text is not a link. */
 const LINK_HREF_LIMIT = 8192
 /** The longest texts a preview may hold (FR-UNFURL-022). */
-export const LINK_TITLE_LIMIT = 300
-export const LINK_DESCRIPTION_LIMIT = 1000
-export const LINK_SITE_LIMIT = 100
+const LINK_TITLE_LIMIT = 300
+const LINK_DESCRIPTION_LIMIT = 1000
+const LINK_SITE_LIMIT = 100
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -1,0 +1,374 @@
+import { render, waitFor } from '@testing-library/svelte'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { accessState } from '@/lib/app/access.svelte'
+import {
+  linkBlockAdded,
+  requestLinkBlockPreview,
+  showLinkBlockAsLink,
+} from '@/lib/app/linkBlocks.svelte'
+import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
+import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
+import { routingState } from '@/lib/app/routing.svelte'
+import { documentId, newSectionId } from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
+import PageStructureHarness from '@/test/PageStructureHarness.svelte'
+
+/*
+ * Requirements: a lone link pasted into an empty paragraph of a page becomes
+ * a link block whose preview is asked for and stored (FR-LINK-001,
+ * FR-LINK-003, FR-LINK-005); pasted anywhere else it stays a link
+ * (FR-LINK-002); Show preview turns a link in the text into a block between
+ * the text around it (FR-LINK-021) and Show as link turns a block back into
+ * a link (FR-LINK-020); each change and the stored preview are one undoable
+ * step (FR-LINK-023), like any other block's (FR-LINK-030). The preview
+ * endpoint is stubbed at `fetch`; everything above it is the app's own code.
+ */
+
+const PAGE = documentId('0190a000-0000-7000-8000-0000000000e1')
+const HREF = 'https://example.com/a'
+
+let blocks: PageSectionEntry[] = []
+let requests: Array<{ url: URL; body: unknown }> = []
+let held: Array<() => void> = []
+let holding = false
+const fetchFromNetwork = globalThis.fetch
+
+function answer(): Response {
+  return new Response(
+    JSON.stringify({
+      url: HREF,
+      title: 'Example article',
+      description: 'What the page says.',
+      site: 'Example',
+    }),
+    { status: 200, headers: { 'Content-Type': 'application/json' } },
+  )
+}
+
+/** The page's blocks, as the page document holds them and the app reads them. */
+function showBlocks(next: PageSectionEntry[]): void {
+  blocks = next
+  pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks: next }
+}
+
+beforeEach(() => {
+  routingState.selectedId = PAGE
+  accessState.pageCanWrite = true
+  requests = []
+  held = []
+  holding = false
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input), location.href)
+      if (url.pathname !== '/api/link-previews') {
+        return fetchFromNetwork(input, init)
+      }
+      requests.push({ url, body: JSON.parse(String(init?.body)) })
+      if (holding) await new Promise<void>((resolve) => held.push(resolve))
+      return answer()
+    }),
+  )
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  routingState.selectedId = null
+  showBlocks([])
+})
+
+function setup(sections: PageSectionEntry[]): HTMLElement {
+  showBlocks(sections)
+  const { container } = render(PageStructureHarness, {
+    sections,
+    lists: {},
+    onBlocks: showBlocks,
+    linkPreviewPending,
+    onRequestLinkBlockPreview: requestLinkBlockPreview,
+    onShowLinkBlockAsLink: showLinkBlockAsLink,
+    onLinkBlockAdded: linkBlockAdded,
+  })
+  return container
+}
+
+function text(value: string): PageSectionEntry {
+  return { id: newSectionId(), type: 'text', value }
+}
+
+function flowEditor(container: HTMLElement): HTMLElement {
+  const flow = container.querySelector<HTMLElement>('[data-flow-editor]')
+  if (!flow) throw new Error('page editor missing')
+  return flow
+}
+
+async function paragraph(
+  container: HTMLElement,
+  content: string,
+): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = [
+      ...flowEditor(container).querySelectorAll<HTMLElement>('p'),
+    ].find((element) => element.textContent === content)
+    if (!found) throw new Error(`paragraph ${content} missing`)
+    return found
+  })
+}
+
+function paragraphs(container: HTMLElement): string[] {
+  return [...flowEditor(container).querySelectorAll('p')]
+    .filter((element) => !element.closest('[data-section-widget-frame]'))
+    .map((element) => element.textContent ?? '')
+}
+
+function paste(target: HTMLElement, plain: string, html?: string): ClipboardEvent {
+  const data = new DataTransfer()
+  data.setData('text/plain', plain)
+  if (html !== undefined) data.setData('text/html', html)
+  const event = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: data })
+  target.dispatchEvent(event)
+  return event
+}
+
+function types(): string[] {
+  return blocks.map((block) => block.type)
+}
+
+function linkOf(index: number): PageSectionEntry['link'] {
+  return blocks[index]?.link
+}
+
+async function caretAtEnd(element: HTMLElement): Promise<void> {
+  await userEvent.click(element)
+  await userEvent.keyboard('{End}')
+}
+
+async function undo(container: HTMLElement, at: string): Promise<void> {
+  await caretAtEnd(await paragraph(container, at))
+  await userEvent.keyboard('{Control>}z{/Control}')
+}
+
+describe('pasting a link', () => {
+  // FR-LINK-001, FR-LINK-003, FR-LINK-005, FR-LINK-023, FR-LINK-030
+  it('makes a block of a lone link pasted into an empty paragraph', async () => {
+    const container = setup([text('<p>Before</p>'), text('<p></p>')])
+    await paragraph(container, 'Before')
+    const empty = flowEditor(container).querySelectorAll('p')[1]
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    await userEvent.click(empty)
+    holding = true
+    expect(paste(flowEditor(container), ` ${HREF} `).defaultPrevented).toBe(true)
+
+    // The empty paragraph's block is replaced by the link block.
+    await waitFor(() => expect(types()).toEqual(['text', 'link']))
+    expect(linkOf(1)).toEqual({ href: HREF })
+    const id = blocks[1]?.id ?? ''
+    // The writer who asked sees the block loading.
+    const card = await waitFor(() => {
+      const found = container.querySelector('.link-section article.link-card')
+      if (!found) throw new Error('card missing')
+      return found
+    })
+    await waitFor(() => expect(card.getAttribute('aria-busy')).toBe('true'))
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.url.searchParams.get('document')).toBe(PAGE)
+    expect(requests[0]?.body).toEqual({ url: HREF })
+    // Nothing follows the block: the caret stops right after it.
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute('data-block-end')).toBe(id),
+    )
+
+    for (const release of held.splice(0)) release()
+    await waitFor(() =>
+      expect(linkOf(1)?.preview).toEqual({
+        title: 'Example article',
+        description: 'What the page says.',
+        site: 'Example',
+      }),
+    )
+    const title = await waitFor(() => {
+      const found = container.querySelector<HTMLAnchorElement>(
+        '.link-card .card-link',
+      )
+      if (found?.textContent !== 'Example article') throw new Error('no preview')
+      return found
+    })
+    expect(title.getAttribute('href')).toBe(HREF)
+    expect(title.getAttribute('rel')).toBe('noopener noreferrer')
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull()
+
+    // The stored preview is one step, the block another.
+    await undo(container, 'Before')
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF }))
+    expect(types()).toEqual(['text', 'link'])
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(types()).toEqual(['text', 'text']))
+    await waitFor(() =>
+      expect(container.querySelector('.link-section')).toBeNull(),
+    )
+    expect(paragraphs(container)).toEqual(['Before', ''])
+
+    // FR-SECTION-052: redo brings the block back.
+    await userEvent.keyboard('{Control>}{Shift>}z{/Shift}{/Control}')
+    await waitFor(() => expect(types()).toEqual(['text', 'link']))
+    // Nothing more was asked for.
+    expect(requests).toHaveLength(1)
+  })
+
+  // FR-LINK-001: HTML that is nothing but that link is still a lone link.
+  it('makes a block of a lone link that comes with HTML of just that link', async () => {
+    const container = setup([text('<p>Before</p>'), text('<p></p>')])
+    await paragraph(container, 'Before')
+    const empty = flowEditor(container).querySelectorAll('p')[1]
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    await userEvent.click(empty)
+    paste(flowEditor(container), HREF, `<a href="${HREF}">${HREF}</a>`)
+    await waitFor(() => expect(types()).toEqual(['text', 'link']))
+  })
+
+  // FR-LINK-002
+  it('keeps a link pasted into text, a heading, or beside other content a link', async () => {
+    const heading: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'heading',
+      value: 'Title',
+      level: 2,
+    }
+    const container = setup([text('<p>Before</p>'), heading, text('<p></p>')])
+    await caretAtEnd(await paragraph(container, 'Before'))
+    paste(flowEditor(container), HREF)
+    await waitFor(() => {
+      const link = flowEditor(container).querySelector(`p a[href="${HREF}"]`)
+      expect(link?.textContent).toBe(HREF)
+    })
+
+    const title = await waitFor(() => {
+      const found = flowEditor(container).querySelector<HTMLElement>('h2')
+      if (!found) throw new Error('heading missing')
+      return found
+    })
+    await caretAtEnd(title)
+    paste(flowEditor(container), 'https://example.com/b')
+    await waitFor(() =>
+      expect(title.textContent).toContain('https://example.com/b'),
+    )
+
+    // An empty paragraph, but the copy holds more than the link.
+    const empty = [...flowEditor(container).querySelectorAll('p')].at(-1)
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    await userEvent.click(empty)
+    paste(
+      flowEditor(container),
+      'https://example.com/c',
+      '<p>See <a href="https://example.com/c">https://example.com/c</a></p>',
+    )
+    await waitFor(() =>
+      expect(
+        flowEditor(container).querySelector('a[href="https://example.com/c"]'),
+      ).not.toBeNull(),
+    )
+    expect(types()).toEqual(['text', 'heading', 'text'])
+    expect(container.querySelector('.link-section')).toBeNull()
+    expect(requests).toHaveLength(0)
+  })
+})
+
+describe('switching between a link and a block', () => {
+  // FR-LINK-021, FR-LINK-023
+  it('turns a link in the text into a block between the text around it', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    const anchor = await waitFor(() => {
+      const found = flowEditor(container).querySelector('a')
+      if (!found?.firstChild) throw new Error('link missing')
+      return found
+    })
+    await userEvent.click(anchor)
+    const range = document.createRange()
+    range.selectNodeContents(anchor)
+    const selection = window.getSelection()
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    document.dispatchEvent(new Event('selectionchange'))
+    const linkButton = await waitFor(() => {
+      const found = document.body.querySelector<HTMLButtonElement>(
+        ':scope > .rich-text-toolbar button[aria-label="Link"]',
+      )
+      if (!found) throw new Error('toolbar missing')
+      return found
+    })
+    await userEvent.click(linkButton)
+    const show = await waitFor(() => {
+      const found = [
+        ...document.body.querySelectorAll<HTMLButtonElement>(
+          '.rich-text-link-panel button',
+        ),
+      ].find((button) => button.textContent?.trim() === 'Show preview')
+      if (!found) throw new Error('Show preview missing')
+      return found
+    })
+    await userEvent.click(show)
+
+    await waitFor(() => expect(types()).toEqual(['text', 'link', 'text']))
+    expect(linkOf(1)?.href).toBe(HREF)
+    await waitFor(() => expect(paragraphs(container)).toEqual(['See', 'for more']))
+    await waitFor(() => expect(linkOf(1)?.preview?.title).toBe('Example article'))
+    expect(requests).toHaveLength(1)
+
+    await undo(container, 'See')
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF }))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(types()).toEqual(['text']))
+    await waitFor(() =>
+      expect(paragraphs(container)).toEqual([`See ${HREF} for more`]),
+    )
+    expect(
+      flowEditor(container).querySelector(`a[href="${HREF}"]`)?.textContent,
+    ).toBe(HREF)
+  })
+
+  // FR-LINK-020, FR-LINK-023, FR-LINK-030
+  it('turns a block into a link in the text, and back with undo', async () => {
+    const preview = { title: 'Example article', site: 'Example' }
+    const block: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'link',
+      link: { href: HREF, preview },
+    }
+    const container = setup([text('<p>Before</p>'), block, text('<p>After</p>')])
+    const button = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>(
+        '.link-section-actions button',
+      )
+      if (!found) throw new Error('actions missing')
+      return found
+    })
+    expect(button.getAttribute('aria-label')).toBe(
+      'Show as link: Example article',
+    )
+    // A block with a preview is not asked for one again.
+    expect(container.querySelector('.link-section-actions button + button')).toBeNull()
+    await userEvent.click(button)
+
+    await waitFor(() => expect(types()).toEqual(['text', 'text', 'text']))
+    await waitFor(() =>
+      expect(paragraphs(container)).toEqual(['Before', HREF, 'After']),
+    )
+    expect(
+      flowEditor(container).querySelector(`p a[href="${HREF}"]`)?.textContent,
+    ).toBe(HREF)
+    expect(container.querySelector('.link-section')).toBeNull()
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() => expect(types()).toEqual(['text', 'link', 'text']))
+    expect(blocks[1]).toEqual(block)
+    await waitFor(() =>
+      expect(container.querySelector('.link-card .card-link')?.textContent).toBe(
+        'Example article',
+      ),
+    )
+    expect(requests).toHaveLength(0)
+  })
+})
