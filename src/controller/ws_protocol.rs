@@ -1,6 +1,7 @@
 //! The WebSocket wire format: JSON messages, and binary frames that carry
 //! Yrs updates, chunked when they are large.
 
+use super::error::HandlerError;
 use crate::{
     crdt::{SectionType, SetSection},
     ports::repository::{DocumentId, DocumentSectionChange},
@@ -135,6 +136,14 @@ pub(super) enum WsServerMessage {
         document_id: DocumentId,
         id: i64,
     },
+    /// The answer to a binary update the server did not store
+    /// (FR-COLLAB-018). `retry` is false only when the server will never
+    /// store that update as sent.
+    UpdateRejected {
+        document_id: DocumentId,
+        message: String,
+        retry: bool,
+    },
     Awareness {
         document_id: DocumentId,
         update: String,
@@ -222,6 +231,65 @@ pub(super) async fn send_doc_update(
     Ok(())
 }
 
+/// Why the server did not store a binary update, as the client is told in
+/// `update_rejected` (FR-COLLAB-018).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct UpdateRefusal {
+    pub(super) message: String,
+    /// False only when the server will never store the update as sent.
+    pub(super) retry: bool,
+}
+
+impl UpdateRefusal {
+    /// A refusal of the update itself: sending it again cannot succeed.
+    pub(super) fn of_update(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry: false,
+        }
+    }
+
+    /// A refusal that says nothing about the update: it may be stored when
+    /// sent again.
+    pub(super) fn for_now(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            retry: true,
+        }
+    }
+
+    /// A failed access check or store. An error the caller caused (the
+    /// document is gone or in the trash, the update cannot be applied) is
+    /// final; any other is logged, shown as a generic message, and may be
+    /// retried.
+    pub(super) fn from_error(error: HandlerError) -> Self {
+        let retry = matches!(&error, HandlerError::Repository(error) if !error.is_caller_error());
+        Self {
+            message: error.into_client_message(),
+            retry,
+        }
+    }
+
+    fn over_limit() -> Self {
+        Self::of_update(format!(
+            "Yrs update exceeds the {} MiB transfer limit",
+            MAX_WS_UPDATE_SIZE / (1024 * 1024)
+        ))
+    }
+}
+
+/// True when the client sends no further frame of this update after this
+/// one: an unchunked update, the last chunk of a transfer, or a chunk whose
+/// header announces no later chunk. A refused update is answered on this
+/// frame, so a chunked transfer gets one answer, not one per chunk.
+pub(super) fn ends_update(frame: &[u8]) -> bool {
+    let Some(chunk) = frame.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
+        return true;
+    };
+    ChunkHeader::split(chunk)
+        .is_none_or(|(header, _)| header.index.saturating_add(1) >= header.chunk_count)
+}
+
 #[derive(Default)]
 pub(super) struct UpdateAssembler {
     pending: Option<PendingUpdate>,
@@ -236,7 +304,11 @@ struct PendingUpdate {
 }
 
 impl UpdateAssembler {
-    pub(super) fn push(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    /// Adds a frame's payload. `Ok(None)` while a chunked transfer awaits
+    /// more chunks. An error ends the transfer; it is final only when the
+    /// update is over the size limit, since every other break says nothing
+    /// about the update itself.
+    pub(super) fn push(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, UpdateRefusal> {
         let result = self.push_chunk(frame);
         if result.is_err() {
             self.pending = None;
@@ -244,15 +316,17 @@ impl UpdateAssembler {
         result
     }
 
-    pub(super) fn push_chunk(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, String> {
+    pub(super) fn push_chunk(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, UpdateRefusal> {
         let Some(chunk) = frame.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
             if self.pending.is_some() {
-                return Err("Received an unchunked update during a chunked transfer".to_string());
+                return Err(UpdateRefusal::for_now(
+                    "Received an unchunked update during a chunked transfer",
+                ));
             }
             return Ok(Some(frame.to_vec()));
         };
         let Some((header, payload)) = ChunkHeader::split(chunk) else {
-            return Err("Incomplete Yrs chunk header".to_string());
+            return Err(UpdateRefusal::for_now("Incomplete Yrs chunk header"));
         };
         let ChunkHeader {
             id,
@@ -260,14 +334,18 @@ impl UpdateAssembler {
             chunk_count,
             total_len,
         } = header;
-        let total_len = usize::try_from(total_len).map_err(|error| error.to_string())?;
+        // Checked before the rest of the header, so every chunk of an
+        // oversized transfer, the last one included, reports the limit.
+        let total_len = usize::try_from(total_len)
+            .ok()
+            .filter(|total_len| *total_len <= MAX_WS_UPDATE_SIZE)
+            .ok_or_else(UpdateRefusal::over_limit)?;
         if total_len == 0
-            || total_len > MAX_WS_UPDATE_SIZE
             || chunk_count == 0
             || index >= chunk_count
             || chunk_count as usize != total_len.div_ceil(WS_CHUNK_SIZE)
         {
-            return Err("Invalid Yrs chunk metadata".to_string());
+            return Err(UpdateRefusal::for_now("Invalid Yrs chunk metadata"));
         }
         let expected_len = if index + 1 < chunk_count {
             WS_CHUNK_SIZE
@@ -275,7 +353,7 @@ impl UpdateAssembler {
             total_len - WS_CHUNK_SIZE * (chunk_count as usize - 1)
         };
         if payload.len() != expected_len {
-            return Err("Invalid Yrs chunk size".to_string());
+            return Err(UpdateRefusal::for_now("Invalid Yrs chunk size"));
         }
 
         // The transfer is taken out while this chunk is added and put back
@@ -284,7 +362,9 @@ impl UpdateAssembler {
             pending
         } else {
             if index != 0 {
-                return Err("Yrs transfer did not start with the first chunk".to_string());
+                return Err(UpdateRefusal::for_now(
+                    "Yrs transfer did not start with the first chunk",
+                ));
             }
             // The buffer grows with the chunks that arrive. Reserving the
             // announced length here would let a first chunk claim the whole
@@ -298,12 +378,11 @@ impl UpdateAssembler {
             }
         };
         if pending.id != id || pending.next_chunk != index || pending.chunk_count != chunk_count {
-            return Err("Yrs chunks arrived out of order".to_string());
+            return Err(UpdateRefusal::for_now("Yrs chunks arrived out of order"));
         }
-        pending
-            .bytes
-            .try_reserve(payload.len())
-            .map_err(|error| format!("Cannot allocate Yrs update buffer: {error}"))?;
+        pending.bytes.try_reserve(payload.len()).map_err(|error| {
+            UpdateRefusal::for_now(format!("Cannot allocate Yrs update buffer: {error}"))
+        })?;
         pending.bytes.extend_from_slice(payload);
         pending.next_chunk += 1;
         if pending.next_chunk < pending.chunk_count {
@@ -311,7 +390,9 @@ impl UpdateAssembler {
             return Ok(None);
         }
         if pending.bytes.len() != pending.total_len {
-            return Err("Yrs transfer length did not match its header".to_string());
+            return Err(UpdateRefusal::for_now(
+                "Yrs transfer length did not match its header",
+            ));
         }
         Ok(Some(pending.bytes))
     }
@@ -356,6 +437,22 @@ pub(super) async fn send_error(
         &WsServerMessage::Error {
             document_id,
             message,
+        },
+    )
+    .await
+}
+
+pub(super) async fn send_update_rejected(
+    socket: &mut WebSocket,
+    document_id: DocumentId,
+    UpdateRefusal { message, retry }: UpdateRefusal,
+) -> Result<(), String> {
+    send_ws_message(
+        socket,
+        &WsServerMessage::UpdateRejected {
+            document_id,
+            message,
+            retry,
         },
     )
     .await

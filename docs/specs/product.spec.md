@@ -341,6 +341,14 @@ members or public links.
   was being read, and shall not be sent again an update that state already
   holds. The same holds after the server resends the state to a subscriber
   that fell behind.
+- **FR-COLLAB-018** For every complete document update a connection sends,
+  the server shall answer exactly once, in the order it received the
+  updates: with `update_ack` when it stored the update, or with
+  `update_rejected` when it did not. `update_rejected` shall carry the
+  document, a message, and `retry`, which is false only when the server will
+  never store that update as sent (no write grant, the document is gone or in
+  the trash, the update cannot be applied or is over the size limit), and the
+  server shall keep the connection's subscriptions open (DR-0050).
 
 ## Offline and synchronization
 
@@ -443,6 +451,27 @@ members or public links.
   and shall tell the member to reload the page to keep saving changes on the
   device; when an older tab keeps the storage from being upgraded, the app
   shall tell the member to close or reload that tab.
+- **FR-SYNC-035** The client shall keep every local document update on the
+  device until the server answers it with `update_ack` or with a final
+  `update_rejected`; an update whose answer did not arrive, because the tab
+  closed, the connection dropped, or the session ended, shall be sent again
+  when the document is next subscribed, so the device reaches the outcome the
+  server gives (DR-0050).
+- **FR-SYNC-036** When the server refuses an update with `retry` set, the
+  client shall keep the update, keep showing it, and send it again later.
+- **FR-SYNC-037** When the server finally refuses an update, the client shall
+  discard it and every later update to the same document made on the device,
+  show that document as the server has it together with the device's
+  remaining updates, keep the document's subscriptions open, and tell the
+  user that changes could not be saved.
+- **FR-SYNC-038** When the server finally refuses a queued creation, the
+  client shall also discard, as in `FR-SYNC-037`, every update that names the
+  refused document; when a creation fails because the server could not store
+  it, the client shall keep it queued and try again later.
+- **FR-SYNC-039** A local edit to a document shall show at once in every view
+  of that document in the tab, without waiting for the server, and an update
+  or section value from the server shall not show the document as it was
+  before an edit the server has not answered yet.
 
 ## API and deployment
 
@@ -552,6 +581,7 @@ evidence is concentrated in these suites:
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
 | Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation cases in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (a document queued for creation is served locally; while any creation is queued no document's content is sent and the page is not shown offline, and the held content is sent once the queue is empty, also when another tab empties it); for `FR-SYNC-011`, the replay-order case of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts), which sees the queued creation, then the page update held for it, then the image upload; verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
+| Update answers, durable outcomes, rollback (`FR-COLLAB-018`, `FR-SYNC-035`–`039`) | `binary_updates_get_one_answer_each_in_order` and `update_rejected_says_whether_to_retry` in [`src/controller/tests.rs`](../../src/controller/tests.rs); the "update answers" suite of [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (ack and refusal matched in order, a record kept until a durable answer and sent again after a reconnect, a retryable refusal kept, a final refusal rolling the document back to the server's state and dropping later records, sections served from the replica); [`replicas.test.ts`](../../web/src/lib/api/replicas.test.ts) (writes show at once, outcomes, a refused creation rolling back a write that requires it); the creation cases of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts) (a server error keeps a queued creation) |
 | Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and the row document made for its table, and leaves linked pages, a view of another page's pasted list, and a row document made for another table shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
 | Offline storage upgrades (`FR-SYNC-034`) | the upgrade, `stale`, and `blocked` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) and the reload warning in [`connection.svelte.test.ts`](../../web/src/lib/app/connection.svelte.test.ts) |
