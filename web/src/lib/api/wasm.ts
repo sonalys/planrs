@@ -8,13 +8,21 @@ import init, {
 import type { Snapshot } from '@/lib/models/types'
 
 let ready: Promise<void> | null = null
+let loaded = false
 
 /** Loads the wasm-bindgen module once; safe to call from every consumer. */
 export function initWasm(): Promise<void> {
   if (!ready) {
-    ready = init().then(() => undefined)
+    ready = init().then(() => {
+      loaded = true
+    })
   }
   return ready
+}
+
+/** Whether the module is loaded, so its classes can be used synchronously. */
+export function isWasmLoaded(): boolean {
+  return loaded
 }
 
 export {

@@ -657,6 +657,59 @@ describe('documents made offline', () => {
     expect(online).toBe(false)
   })
 
+  // FR-SYNC-038
+  it('keeps a creation the server failed to store and sends it on a later flush', async () => {
+    let online = false
+    const rejected: string[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onDocumentRejected: (id) => rejected.push(id),
+    })
+    const created = await client.createDocument({ content_type: 'page' })
+    const later = await client.createDocument({ content_type: 'page' })
+    online = true
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      // GraphQL's answer to a server failure, then a failing server.
+      vi.mocked(graphqlRequest)
+        .mockRejectedValueOnce(new ApiError(200, 'Internal server error'))
+        .mockRejectedValueOnce(new ApiError(500, 'Service failed'))
+
+      await client.flushDocumentMutations()
+
+      expect(rejected).toEqual([])
+      // Kept in order, and nothing after it was sent meanwhile.
+      expect(readDocumentMutations().map((entry) => entry.id)).toEqual([
+        created.id,
+        later.id,
+      ])
+      expect(isUnsyncedDocument(created.id)).toBe(true)
+      expect(graphqlRequest).toHaveBeenCalledTimes(1)
+
+      // Tried again by itself after a wait, and refused no more.
+      await vi.advanceTimersByTimeAsync(2_000)
+      await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(2))
+      // Let that flush finish before asking for the next one.
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(readDocumentMutations()).toHaveLength(2)
+      expect(rejected).toEqual([])
+
+      vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => ({
+        createDocument: serverDocument(String(variables?.id)),
+      }))
+      await client.flushDocumentMutations()
+
+      expect(readDocumentMutations()).toEqual([])
+      expect(
+        vi.mocked(graphqlRequest).mock.calls.map(([, variables]) => variables?.id),
+      ).toEqual([created.id, created.id, created.id, later.id])
+    } finally {
+      // The second failure scheduled one more flush; it finds nothing left.
+      await vi.advanceTimersByTimeAsync(4_000)
+      vi.useRealTimers()
+    }
+  })
+
   // FR-SYNC-014
   it('applies a bulk operation offline as one queued batch', async () => {
     await initWasm()

@@ -33,6 +33,7 @@ import {
 } from './offline'
 import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
 import {
+  discardUpdatesRequiring,
   documentSynced,
   replayPendingContent,
   subscribeAccess as subscribeAccessTransport,
@@ -242,6 +243,58 @@ function rememberLocalDocument(
   })
   return summary
 }
+
+/**
+ * DR-0050: make a document on this device with its first content, through
+ * the creation queue (DR-0022), online too. Synchronous: once it returns,
+ * the document is unsynced and every content update is held behind it
+ * (FR-SYNC-011). `state` is the document's state with `update` applied; it
+ * gives the listing the properties the content sets, as the server does.
+ * The caller stores `state` as the device's copy.
+ */
+export function queueLocalCreation(creation: {
+  id: DocumentId
+  properties: Record<string, unknown>
+  update?: Uint8Array
+  state?: Uint8Array
+}): DocumentSummary {
+  const update =
+    creation.update && creation.update.length > 0 ? creation.update : null
+  return rememberLocalDocument({
+    kind: 'create',
+    id: creation.id,
+    // Replayed through the bulk operation, which carries the content.
+    batch: newDocumentId(),
+    ...(update ? { update: toBase64(update) } : {}),
+    properties:
+      update && creation.state
+        ? withContentProperties(creation.properties, creation.state)
+        : creation.properties,
+    requested: creation.properties,
+  })
+}
+
+/** Base64 of a content update, as a queued creation carries it. */
+export function encodeCreationContent(update: Uint8Array): string {
+  return toBase64(update)
+}
+
+/**
+ * FR-SYNC-038: the server failed to store a request, rather than refusing
+ * it: a server error, or GraphQL's generic answer for one.
+ */
+function isServerFailure(error: unknown): boolean {
+  if (error !== null && typeof error === 'object' && 'status' in error) {
+    const status = (error as { status: unknown }).status
+    if (typeof status === 'number' && status >= 500) return true
+  }
+  const message = error instanceof Error ? error.message : String(error)
+  return /\binternal server error\b/i.test(message)
+}
+
+/** FR-SYNC-038: a creation the server failed to store is tried again. */
+const CREATION_RETRY_BASE_MS = 2_000
+const CREATION_RETRY_MAX_MS = 60_000
 
 /**
  * Set or clear a cached document's trash state. `updated_at` moves with it:
@@ -1281,6 +1334,12 @@ export class WorkspaceClient implements WorkspaceSocket {
   private readonly local = new LocalWorkspaceSocket()
   private flushing = false
   private documentFlush: Promise<boolean> | null = null
+  /** A flush was asked for while one ran: its queue may have grown since. */
+  private documentFlushAgain = false
+  /** The last flush stopped on a failure, not on an empty queue. */
+  private documentFlushStopped = false
+  private creationRetryTimer: ReturnType<typeof setTimeout> | null = null
+  private creationRetryDelay = CREATION_RETRY_BASE_MS
   /**
    * Documents the server took while other creations were still queued: what
    * was written to them is sent once none is (FR-SYNC-011).
@@ -1433,11 +1492,23 @@ export class WorkspaceClient implements WorkspaceSocket {
    */
   flushDocumentMutations(): Promise<boolean> {
     // A second caller waits for the flush under way: what it does next (list
-    // the workspace, send content) must come after the creations too.
-    if (this.documentFlush) return this.documentFlush
+    // the workspace, send content) must come after the creations too. What
+    // it queued after that flush read the queue is sent by one more.
+    if (this.documentFlush) {
+      this.documentFlushAgain = true
+      return this.documentFlush
+    }
     if (!this.canReplay()) return Promise.resolve(false)
+    this.documentFlushStopped = false
     this.documentFlush = this.replayDocumentMutations().finally(() => {
       this.documentFlush = null
+      if (this.documentFlushAgain) {
+        this.documentFlushAgain = false
+        if (!this.documentFlushStopped && hasQueuedCreations()) {
+          void this.flushDocumentMutations()
+          return
+        }
+      }
       // FR-SYNC-011: content was held while any creation was queued; with
       // none left it goes now. A flush cut short keeps holding it.
       const content = hasQueuedCreations()
@@ -1511,6 +1582,17 @@ export class WorkspaceClient implements WorkspaceSocket {
     })
   }
 
+  /** FR-SYNC-038: flush the creation queue again after a wait that doubles. */
+  private scheduleCreationRetry(): void {
+    if (this.creationRetryTimer) return
+    const delay = this.creationRetryDelay
+    this.creationRetryDelay = Math.min(delay * 2, CREATION_RETRY_MAX_MS)
+    this.creationRetryTimer = setTimeout(() => {
+      this.creationRetryTimer = null
+      void this.flushDocumentMutations()
+    }, delay)
+  }
+
   /** Resolves true when the server took at least one queued change. */
   private async replayDocumentMutations(): Promise<boolean> {
     let applied = false
@@ -1546,17 +1628,35 @@ export class WorkspaceClient implements WorkspaceSocket {
           }
         } catch (error) {
           if (isNetworkError(error)) {
+            this.documentFlushStopped = true
             this.options.onOffline?.()
             return applied
           }
           // FR-SESSION-011: an ended session refuses every entry. Keep this
           // one and the rest until the member signs in again.
           if (isSessionEndedError(error)) {
+            this.documentFlushStopped = true
             reportSessionEnded()
             return applied
           }
+          // FR-SYNC-038: the server could not store it, which says nothing
+          // about the creation. Kept, with the rest, and tried again later.
+          if (isServerFailure(error)) {
+            this.documentFlushStopped = true
+            this.scheduleCreationRetry()
+            return applied
+          }
+          const message = error instanceof Error ? error.message : String(error)
           for (const entry of group) {
             removeDocumentMutation(entry.id)
+            // FR-SYNC-038: what this device wrote naming the refused
+            // document is refused with it, before any of it can be sent.
+            try {
+              await discardUpdatesRequiring(entry.id, message)
+            } catch {
+              // Offline storage failed: the records stay, and the server
+              // decides on them.
+            }
             this.options.onDocumentRejected?.(entry.id, error)
           }
           continue
@@ -1567,6 +1667,7 @@ export class WorkspaceClient implements WorkspaceSocket {
           // Its content waits for the rest of the queue (FR-SYNC-011).
           this.syncedAwaitingContent.push(entry.id)
         }
+        this.creationRetryDelay = CREATION_RETRY_BASE_MS
         applied = true
       }
       // Trash changes made offline, in order, once every document exists.

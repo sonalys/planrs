@@ -9,9 +9,11 @@ import {
   queuedBlobCount,
   readPropertyPatches,
 } from '@/lib/api/offline'
+import { setCreationFlush } from '@/lib/api/replicas'
 import {
   markTransportOffline,
   markTransportOnline,
+  onUpdatesRefused,
   type SocketStatus,
 } from '@/lib/api/socket'
 import { isSessionEndedError } from '@/lib/api/sessionEnd'
@@ -131,6 +133,14 @@ export const workspace = new WorkspaceClient({
   deviceOwner: () => readDeviceOwner()?.user_id ?? null,
   // FR-IMAGE-032, FR-IMAGE-033
   onBlobsRejected: (rejected) => reportRejectedImages(rejected),
+})
+
+// DR-0050: a document made through a replica is sent at once when online.
+setCreationFlush(() => workspace.flushDocumentMutations())
+
+// FR-SYNC-037: the device rolled a document back to the server's state.
+onUpdatesRefused(({ message }) => {
+  showError(`Some changes could not be saved: ${message}`)
 })
 
 // When an API call has proven the network is down, stop waiting on the

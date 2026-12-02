@@ -134,6 +134,35 @@ let loadedToken = -1
 
 let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
 
+// A rollback's state that arrived while the page was still being installed.
+let pendingReset: { token: number; state: Uint8Array } | null = null
+
+/**
+ * FR-SYNC-037: the device rolled the open page back to the server's state
+ * plus its remaining edits. Both replicas are rebuilt from that state, and
+ * the editor is bound to the new one; merging could not take the discarded
+ * edits out. Edits the editor has not handed over yet were made after the
+ * refused one, so they go with it.
+ */
+function resetPage(
+  state: Uint8Array,
+  token: number,
+  pageSocket: DocumentSocket,
+): void {
+  if (token !== connectToken) return
+  for (const batcher of collabUpdateBatchers.values()) batcher.dispose()
+  collabUpdateBatchers.clear()
+  try {
+    const nextDocument = new WasmCrdtDocument()
+    nextDocument.loadSnapshot(state)
+    pageDocumentState.crdt = nextDocument
+    createCollaboration(state, token, pageSocket)
+    refreshSnapshot()
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+  }
+}
+
 function makeHandlers(token: number) {
   return {
     canWrite: () => token === connectToken && accessState.pageCanWrite,
@@ -179,6 +208,17 @@ function makeHandlers(token: number) {
       } catch (error) {
         noticesState.editorError = errorText(error)
       }
+    },
+    onReset(state: Uint8Array) {
+      if (token !== connectToken) return
+      const pageSocket = pageDocumentState.socket
+      if (loadedToken !== token || !pageDocumentState.crdt || !pageSocket) {
+        // Still opening: the state replaces whatever is being installed.
+        earlyUpdates = earlyUpdates.filter((early) => early.token !== token)
+        pendingReset = { token, state }
+        return
+      }
+      resetPage(state, token, pageSocket)
     },
     onSubscribed() {
       if (token !== connectToken) return
@@ -631,6 +671,11 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     loadedToken = token
     for (const early of earlyUpdates.splice(0)) {
       if (early.token === token) handlers.onUpdate(early.update, null)
+    }
+    if (pendingReset) {
+      const reset = pendingReset
+      pendingReset = null
+      if (reset.token === token) resetPage(reset.state, token, nextSocket)
     }
     refreshSnapshot()
     recordOfflineAccess(id)

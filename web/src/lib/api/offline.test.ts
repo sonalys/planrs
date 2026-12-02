@@ -6,7 +6,9 @@ import {
   cacheLocalUpdate,
   clampOfflineDocumentLimit,
   clearDeviceData,
+  discardPendingFrom,
   effectiveOfflineDocumentIds,
+  findPendingRequiring,
   forgetDocument,
   forgetSyncedDocument,
   isUnsyncedDocument,
@@ -64,6 +66,65 @@ describe('pending document update count', () => {
 
     await removePendingUpdates(id, [key])
     expect(await pendingDocumentUpdateCount()).toBe(before)
+  })
+})
+
+describe('pending updates after a refusal (DR-0050)', () => {
+  // FR-SYNC-038
+  it('stores the documents an update requires with its record', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000230')
+    const entry = documentId('0190a000-0000-7000-8000-000000000231')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const key = newUpdateKey()
+
+    await cacheLocalUpdate(id, key, update, [entry])
+    await cacheLocalUpdate(id, newUpdateKey(), update)
+
+    const [required, plain] = await readPendingUpdates(id)
+    expect(required).toMatchObject({ key, requires: [entry] })
+    expect(plain && 'requires' in plain).toBe(false)
+  })
+
+  // FR-SYNC-037
+  it('discards a refused update and every later one of the same document', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000232')
+    const other = documentId('0190a000-0000-7000-8000-000000000233')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const keys = [newUpdateKey(), newUpdateKey(), newUpdateKey()]
+    for (const key of keys) await cacheLocalUpdate(id, key, update)
+    const elsewhere = newUpdateKey()
+    await cacheLocalUpdate(other, elsewhere, update)
+
+    expect(await discardPendingFrom(id, keys[1] ?? '')).toEqual(keys.slice(1))
+
+    expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([
+      keys[0],
+    ])
+    expect((await readPendingUpdates(other)).map((entry) => entry.key)).toEqual([
+      elsewhere,
+    ])
+  })
+
+  // FR-SYNC-038
+  it('finds the updates of any document that require a document', async () => {
+    const list = documentId('0190a000-0000-7000-8000-000000000234')
+    const page = documentId('0190a000-0000-7000-8000-000000000235')
+    const entry = documentId('0190a000-0000-7000-8000-000000000236')
+    const unrelated = documentId('0190a000-0000-7000-8000-000000000237')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const first = newUpdateKey()
+    await cacheLocalUpdate(list, first, update, [entry])
+    await cacheLocalUpdate(list, newUpdateKey(), update)
+    const second = newUpdateKey()
+    await cacheLocalUpdate(page, second, update, [unrelated, entry])
+    await cacheLocalUpdate(page, newUpdateKey(), update, [unrelated])
+
+    const requiring = await findPendingRequiring(entry)
+
+    expect(requiring.map((record) => [record.id, record.key])).toEqual([
+      [list, first],
+      [page, second],
+    ])
   })
 })
 

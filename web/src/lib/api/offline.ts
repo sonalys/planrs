@@ -61,6 +61,12 @@ export interface PendingUpdate {
   id: string
   update: Uint8Array
   createdAt: number
+  /**
+   * DR-0050, FR-SYNC-038: documents made on this device that the update
+   * names. When the server finally refuses the creation of one, the update
+   * is discarded with it.
+   */
+  requires?: string[]
 }
 
 export interface PropertyPatch {
@@ -418,6 +424,33 @@ export function cacheDocumentInitial(
   })
 }
 
+/**
+ * FR-SYNC-037: the device's copy rebuilt after a final refusal. In one step,
+ * so no local edit slips in between: remove the update `floor` and every
+ * later one of the document, then replace the stored state with the
+ * server's state plus the updates that remain.
+ */
+export function rebuildDocumentState(
+  id: string,
+  serverState: Uint8Array,
+  floor: string,
+): Promise<{ state: Uint8Array; removed: string[] }> {
+  return withLock(id, async () => {
+    const pending = await readPendingRaw(id)
+    const kept = pending.filter((entry) => entry.key.localeCompare(floor) < 0)
+    const removed = pending
+      .filter((entry) => entry.key.localeCompare(floor) >= 0)
+      .map((entry) => entry.key)
+    await deleteRecords(PENDING, removed)
+    const state = await mergedState(
+      serverState,
+      kept.map((entry) => entry.update),
+    )
+    publishState(id, state)
+    return { state, removed }
+  })
+}
+
 export function cacheDocumentUpdate(
   id: string,
   update: Uint8Array,
@@ -445,6 +478,7 @@ export function cacheLocalUpdate(
   id: string,
   key: string,
   update: Uint8Array,
+  requires?: readonly string[],
 ): Promise<Uint8Array> {
   if (deviceWritesStopped) return Promise.reject(writesStoppedError())
   const write = withLock(id, async () => {
@@ -456,6 +490,7 @@ export function cacheLocalUpdate(
       id,
       update,
       createdAt: Date.now(),
+      ...(requires && requires.length > 0 ? { requires: [...requires] } : {}),
     }
     // The pending record is the durable copy of an unsynced edit, so write it
     // eagerly while the merged snapshot is coalesced.
@@ -495,6 +530,44 @@ export function removePendingUpdates(
   keys: string[],
 ): Promise<void> {
   return withLock(id, () => deleteRecords(PENDING, keys))
+}
+
+/**
+ * FR-SYNC-037: remove the update `key` of a document and every later one of
+ * the same document, since a later edit may build on it. Resolves with the
+ * keys removed, oldest first.
+ */
+export function discardPendingFrom(id: string, key: string): Promise<string[]> {
+  return withLock(id, async () => {
+    const removed = (await readPendingRaw(id))
+      .filter((entry) => entry.key.localeCompare(key) >= 0)
+      .map((entry) => entry.key)
+    await deleteRecords(PENDING, removed)
+    return removed
+  })
+}
+
+/**
+ * FR-SYNC-038: the pending updates, of any document, that name `id` among
+ * the documents they require; oldest first.
+ */
+export function findPendingRequiring(id: string): Promise<PendingUpdate[]> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<PendingUpdate[]>((resolve, reject) => {
+        const transaction = db.transaction(PENDING, 'readonly')
+        const request = transaction.objectStore(PENDING).getAll()
+        request.onsuccess = () => {
+          const updates = (request.result as PendingUpdate[]).filter(
+            (entry) => entry.requires?.includes(id) ?? false,
+          )
+          updates.sort((left, right) => left.key.localeCompare(right.key))
+          resolve(updates)
+        }
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline pending read failed'))
+      }),
+  )
 }
 
 /**
@@ -1079,6 +1152,19 @@ export function hasQueuedCreations(): boolean {
   }
   if (raw === null || raw === '[]') return false
   return readDocumentMutations().length > 0
+}
+
+/**
+ * Give a queued creation its first content after it was queued. False when
+ * it is no longer queued: it was replayed meanwhile.
+ */
+export function setDocumentMutationContent(id: string, update: string): boolean {
+  const queued = readDocumentMutations()
+  const entry = queued.find((candidate) => candidate.id === id)
+  if (!entry) return false
+  entry.update = update
+  cacheJson(DOCUMENT_MUTATIONS_KEY, queued)
+  return true
 }
 
 export function removeDocumentMutation(id: string): void {

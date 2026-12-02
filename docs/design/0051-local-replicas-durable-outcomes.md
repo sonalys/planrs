@@ -76,6 +76,12 @@ outcome later, without the member's help. The behavior is specified in
   it would name items the server never had, and every later edit made next
   to them would wait on the server forever. The member is told what could
   not be saved. The open page rebuilds its editor from the rebuilt state.
+- **A refused subscription is a final answer too.** When the server refuses
+  to subscribe the device to a document because it is gone, in the trash, or
+  not readable, no update to it can be stored, so every record of that
+  document is discarded as finally refused and the member is told
+  (`FR-SYNC-040`). Otherwise those records would wait on the device forever.
+  An ended session is not such a refusal.
 - **An update may name documents it requires.** A pending record may list
   documents made on this device that the update refers to (for example a
   checklist list naming a new entry). The list is stored with the record.
