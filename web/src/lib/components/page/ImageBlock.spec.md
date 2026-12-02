@@ -143,9 +143,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   its pending blob document (`FR-BLOB-018`), in the order queued and after
   the document changes queued before it (`FR-SYNC-011`), and shall delete the
   device's copy only once the server has confirmed the upload. An upload
-  refused because its blob document or page is not on the server yet shall be
-  tried again later; an upload refused for any other reason shall be dropped
-  from the queue with an error naming the image.
+  answered `404` while its blob document or page is still queued on the
+  device shall be tried again later; any other refusal, including a `404`
+  once both are on the server, shall drop the upload from the queue with an
+  error naming the image. After a server error the device shall try again
+  at growing intervals while it stays online. One device sends its queue
+  from one tab at a time.
 - **FR-IMAGE-033** A reference that cannot reach the server (`FR-IMAGE-022`,
   `FR-IMAGE-023`) shall be queued on the device and sent when the connection
   returns, after the uploads queued before it, instead of warning.
@@ -197,7 +200,9 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - **FR-IMAGE-040** When the server answers that the image does not exist or
   cannot be read (`404`, `FR-BLOB-011`), the block shall show it as redacted,
   as the app shows a reference it cannot read, saying that the image was
-  removed or that the member has no access to it. When loading fails for any
+  removed or that the member has no access to it, and shall try again at
+  growing intervals while the page is open: access can arrive just after the
+  block, when a reference is still being added (`FR-IMAGE-022`). When loading fails for any
   other reason while online (a server error or a dropped connection), the
   block shall say that the image could not be loaded, offer a **Retry**
   button, and also try again at growing intervals.

@@ -377,7 +377,9 @@ members or public links.
 - **FR-SYNC-011** When the connection returns, the client shall replay queued
   creations in the order they were made, before queued property patches and
   content updates, and shall then send the content written to each document
-  meanwhile.
+  meanwhile. No content update of any document shall be sent while a queued
+  creation is still waiting to be replayed, so a document change never
+  reaches the server before a document it names.
 - **FR-SYNC-012** When the server refuses a queued creation, the client shall
   remove that document's local copy and tell the user, unless the refusal is
   because the session ended (`FR-SESSION-011`).
