@@ -68,6 +68,20 @@
     onloadpreview?.()
     onclose()
   }
+
+  /**
+   * Move the sheet to the page's body before it opens: held from a card or
+   * a link inside the page's text, it would otherwise take the text's
+   * styles and send its keys to the editor.
+   */
+  function portal(node: HTMLElement): { destroy: () => void } {
+    document.body.appendChild(node)
+    return {
+      destroy() {
+        node.remove()
+      },
+    }
+  }
 </script>
 
 <!-- FR-LINK-052: the link's actions as a panel along the bottom of the
@@ -76,6 +90,7 @@
 <dialog
   class="link-sheet"
   aria-labelledby={`${id}-title`}
+  use:portal
   use:modalDialog={onclose}
 >
   <header class="link-sheet-header">

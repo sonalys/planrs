@@ -3821,7 +3821,7 @@ button.property-link-toggle[aria-pressed="true"] {
   min-inline-size: 0;
 }
 
-.link-sheet-title {
+.link-sheet .link-sheet-title {
   margin: 0;
   font-size: 1rem;
   font-weight: 600;
@@ -3829,7 +3829,7 @@ button.property-link-toggle[aria-pressed="true"] {
   overflow-wrap: anywhere;
 }
 
-.link-sheet-href {
+.link-sheet .link-sheet-href {
   margin: 2px 0 0;
   overflow: hidden;
   color: var(--muted);
@@ -3862,7 +3862,7 @@ button.property-link-toggle[aria-pressed="true"] {
   border-block-start: 1px solid var(--border);
 }
 
-.link-sheet-section {
+.link-sheet .link-sheet-section {
   margin: 4px 12px 2px;
   color: var(--muted);
   font-size: 0.75rem;
