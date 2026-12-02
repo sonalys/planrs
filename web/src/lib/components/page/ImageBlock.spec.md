@@ -66,9 +66,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   or more image files and no plain text, the page shall upload each image and
   insert one image block per image, in clipboard order, placed as pasted
   blocks are (`FR-SECTION-075`).
-- **FR-IMAGE-003** When image files are dropped onto the text of a page the
+- **FR-IMAGE-003** When image files are dropped onto the body of a page the
   member can write, the page shall upload each image and insert one image
-  block per image, in drop order, at the drop point.
+  block per image, in drop order: at the drop point when they are dropped on
+  text, and right after the block when they are dropped on a block such as
+  an image, table, or canvas. The place is decided when the files are dropped;
+  edits made while they upload shall not move them elsewhere.
 - **FR-IMAGE-004** Paste and drop shall ignore files that are not image files,
   and dropping any file onto the page shall never make the browser leave the
   app to open the file.
@@ -86,7 +89,9 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   a status saying that images are uploading, and remove it when the last
   upload ends.
 - **FR-IMAGE-009** An image block shall be inserted only after its upload
-  succeeds, so collaborators never see a block without an image.
+  succeeds, so collaborators never see a block without an image. When the
+  member has left the page by then, the page shall show an error naming the
+  images that were not added.
 
 ### Showing
 
@@ -98,7 +103,8 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   name.
 - **FR-IMAGE-012** When an image block's image cannot be loaded (deleted, no
   access, or offline), the block shall show a message that the image is
-  unavailable instead of a broken image.
+  unavailable instead of a broken image, and shall try again when the
+  browser comes back online.
 - **FR-IMAGE-013** Image blocks shall show on read-only pages and to readers;
   the ways to insert one (`FR-IMAGE-001`–`FR-IMAGE-003`) apply only where the
   page is writable.
