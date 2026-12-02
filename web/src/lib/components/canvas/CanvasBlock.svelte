@@ -278,6 +278,14 @@
         origins: Array<{ id: DocumentId } & Rect>
       }
     | { kind: 'height'; startY: number; origin: number }
+    | {
+        // FR-CANVAS-151: two fingers scroll and zoom the view.
+        kind: 'pinch'
+        ids: [number, number]
+        origin: Viewport
+        mid: Point
+        distance: number
+      }
 
   let surface = $state<HTMLDivElement | null>(null)
   let tool = $state<Tool>('select')
@@ -297,6 +305,8 @@
   let holdStart: Point | null = null
   let animating = false
   let holdTimer: ReturnType<typeof setTimeout> | null = null
+  /** The fingers on the canvas, where each one is in the surface's pixels. */
+  const touches = new Map<number, Point>()
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
   let editing = $state<{ id: DocumentId; value: string } | null>(null)
   let expanded = $state(false)
@@ -797,6 +807,13 @@
     editingValue = null
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
+    if (event.pointerType === 'touch') {
+      touches.set(event.pointerId, screen)
+      if (touches.size >= 2) {
+        if (gesture?.kind !== 'pinch') startPinch()
+        return
+      }
+    }
     if (event.pointerType === 'touch' && canWrite) {
       // A long press is the right click of a touch screen.
       if (holdTimer) clearTimeout(holdTimer)
@@ -993,7 +1010,67 @@
     onpointer?.(null)
   }
 
+  /** The point between two fingers, and how far apart they are. */
+  function between(a: Point, b: Point): { mid: Point; distance: number } {
+    return {
+      mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      distance: Math.hypot(a.x - b.x, a.y - b.y),
+    }
+  }
+
+  // FR-CANVAS-152: a second finger abandons what the first one started and
+  // turns the gesture into scrolling and zooming (FR-CANVAS-151).
+  function startPinch(): void {
+    const [a, b] = [...touches.entries()]
+    if (!a || !b) return
+    if (holdTimer) clearTimeout(holdTimer)
+    holdTimer = null
+    drafts = {}
+    hover = null
+    gesture = {
+      kind: 'pinch',
+      ids: [a[0], b[0]],
+      origin: viewport,
+      ...between(a[1], b[1]),
+    }
+    for (const id of [a[0], b[0]]) {
+      try {
+        surface?.setPointerCapture(id)
+      } catch {
+        // A synthetic pointer cannot be captured; the gesture still runs.
+      }
+    }
+  }
+
+  function pinchTo(active: Extract<Gesture, { kind: 'pinch' }>): void {
+    const a = touches.get(active.ids[0])
+    const b = touches.get(active.ids[1])
+    if (!a || !b) return
+    const now = between(a, b)
+    // Carry the point between the fingers along with them, then zoom
+    // about where they are now.
+    const carried = {
+      ...active.origin,
+      x: active.origin.x + now.mid.x - active.mid.x,
+      y: active.origin.y + now.mid.y - active.mid.y,
+    }
+    moveView(
+      zoomAt(
+        carried,
+        now.mid,
+        (active.origin.zoom * now.distance) / Math.max(1, active.distance),
+      ),
+    )
+  }
+
   function handlePointerMove(event: PointerEvent): void {
+    if (event.pointerType === 'touch' && touches.has(event.pointerId)) {
+      touches.set(event.pointerId, screenPoint(event))
+      if (gesture?.kind === 'pinch') {
+        pinchTo(gesture)
+        return
+      }
+    }
     reportPointer(event)
     if (holdTimer && holdStart) {
       const at = screenPoint(event)
@@ -1009,7 +1086,7 @@
       hover = { at, target: attachAt(at, null) }
       return
     }
-    if (!active || active.kind === 'height') return
+    if (!active || active.kind === 'height' || active.kind === 'pinch') return
     const screen = screenPoint(event)
     const point = toCanvasPoint(viewport, screen)
     if (active.kind === 'arrow' || active.kind === 'end') {
@@ -1130,6 +1207,11 @@
   }
 
   function handlePointerUp(event: PointerEvent): void {
+    touches.delete(event.pointerId)
+    // A third finger lifting leaves the two that scroll and zoom.
+    if (gesture?.kind === 'pinch' && !gesture.ids.includes(event.pointerId)) {
+      return
+    }
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
     const active = gesture
@@ -1138,6 +1220,8 @@
     if (surface?.hasPointerCapture?.(event.pointerId)) {
       surface.releasePointerCapture(event.pointerId)
     }
+    // FR-CANVAS-152: the finger left on the canvas starts nothing.
+    if (active.kind === 'pinch') return
     if (active.kind === 'arrow') {
       if (!active.moved) return
       const to = attachAt(canvasPoint(event), active.from)
@@ -1184,7 +1268,8 @@
     if (active.kind === 'move' || active.kind === 'resize') commitDrafts()
   }
 
-  function handlePointerCancel(): void {
+  function handlePointerCancel(event: PointerEvent): void {
+    touches.delete(event.pointerId)
     if (holdTimer) clearTimeout(holdTimer)
     holdTimer = null
     // The browser took the gesture (a touch scroll): nothing is stored.
@@ -1605,6 +1690,27 @@
 
   // A wheel listener that may cancel the scroll has to be registered as not
   // passive, which an element attribute does not do.
+  // FR-CANVAS-153: two fingers on the canvas are the canvas's, not the
+  // page's: their touches are cancelled so the page neither scrolls nor
+  // zooms. One finger is left alone, to scroll the page over a canvas that
+  // is not in use. Svelte adds touch listeners as passive, so this one is
+  // added by hand.
+  function twoFingers(node: HTMLElement) {
+    const listener = (event: TouchEvent) => {
+      if (event.targetTouches.length >= 2 && event.cancelable) {
+        event.preventDefault()
+      }
+    }
+    node.addEventListener('touchstart', listener, { passive: false })
+    node.addEventListener('touchmove', listener, { passive: false })
+    return {
+      destroy: () => {
+        node.removeEventListener('touchstart', listener)
+        node.removeEventListener('touchmove', listener)
+      },
+    }
+  }
+
   function wheel(node: HTMLElement) {
     const listener = (event: WheelEvent) => {
       // FR-CANVAS-070: a canvas that fills the window zooms with the wheel
@@ -1924,6 +2030,7 @@
       style:--canvas-grid-x={`${viewport.x}px`}
       style:--canvas-grid-y={`${viewport.y}px`}
       use:wheel
+      use:twoFingers
       onpointerdown={handlePointerDown}
       onpointermove={handlePointerMove}
       onpointerup={handlePointerUp}

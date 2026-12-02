@@ -8255,23 +8255,27 @@ th {
   box-shadow: 0 0 0 calc(1px * var(--canvas-inverse, 1)) var(--canvas-accent);
 }
 
+/* FR-CANVAS-154: the dots, faint dots, and ends of the selected arrow, in
+   the accent at full strength, with a ring of the sheet that sets them off
+   from the line under them. */
 .canvas-dot {
-  --dot: calc(9px * var(--canvas-inverse, 1));
+  --dot: calc(11px * var(--canvas-inverse, 1));
   position: absolute;
   width: var(--dot);
   height: var(--dot);
   margin: calc(var(--dot) / -2) 0 0 calc(var(--dot) / -2);
-  border: calc(1.5px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
+  border: calc(2px * var(--canvas-inverse, 1)) solid var(--canvas-accent);
   border-radius: 50%;
   background: var(--canvas-island);
+  box-shadow: 0 0 0 calc(2px * var(--canvas-inverse, 1)) var(--canvas-paper);
   pointer-events: auto;
   cursor: move;
 }
 
 .canvas-dot.ghost {
-  --dot: calc(7px * var(--canvas-inverse, 1));
+  --dot: calc(9px * var(--canvas-inverse, 1));
+  border-width: calc(1.5px * var(--canvas-inverse, 1));
   border-style: dashed;
-  opacity: 0.7;
   cursor: copy;
 }
 
@@ -8285,6 +8289,40 @@ th {
 .canvas-dot.canvas-end {
   background: var(--canvas-accent);
   cursor: crosshair;
+}
+
+/* The one under the pointer grows and fills: it can be pressed. */
+.canvas-dot:hover {
+  border-style: solid;
+  background: var(--canvas-accent);
+  scale: 1.35;
+}
+
+.canvas-dot:active {
+  scale: 1.2;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .canvas-dot {
+    transition:
+      scale 120ms ease-out,
+      background-color 120ms ease-out;
+  }
+}
+
+/* A finger needs more to see and to hit. */
+@media (hover: none), (pointer: coarse) {
+  .canvas-dot {
+    --dot: calc(15px * var(--canvas-inverse, 1));
+  }
+
+  .canvas-dot.ghost {
+    --dot: calc(12px * var(--canvas-inverse, 1));
+  }
+
+  .canvas-dot::after {
+    inset: calc(-10px * var(--canvas-inverse, 1));
+  }
 }
 
 /* FR-CANVAS-099: the connection points a dragged arrow end can catch on. */

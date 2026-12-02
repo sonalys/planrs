@@ -1164,6 +1164,89 @@ describe('CanvasBlock', () => {
     ])
   })
 
+  /** A finger on the canvas: a touch pointer of its own. */
+  const finger = (
+    target: Element,
+    type: string,
+    id: number,
+    x: number,
+    y: number,
+  ) =>
+    fireEvent(
+      target,
+      Object.assign(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX: x,
+          clientY: y,
+          button: 0,
+        }),
+        { pointerType: 'touch', pointerId: id },
+      ),
+    )
+
+  // FR-CANVAS-151, FR-CANVAS-152
+  it('scrolls and zooms with two fingers about the point between them', async () => {
+    const { surface, container, onchange } = setup()
+    const world = () =>
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+    // The first finger lands on a box, which would start a move.
+    await finger(surface, 'pointerdown', 1, 150, 130)
+    await finger(surface, 'pointerdown', 2, 250, 130)
+    // Apart to twice the distance: twice the zoom, and the canvas point that
+    // was between the fingers, (200, 130), is between them still, at
+    // (250, 130): 200 × 2 − 150 = 250.
+    await finger(surface, 'pointermove', 2, 350, 130)
+    expect(world()).toBe('translate(-150px, -130px) scale(2)')
+    // Both down by 50: the view follows.
+    await finger(surface, 'pointermove', 1, 150, 180)
+    await finger(surface, 'pointermove', 2, 350, 180)
+    expect(world()).toBe('translate(-150px, -80px) scale(2)')
+    // Never past 400%.
+    await finger(surface, 'pointermove', 2, 3000, 180)
+    expect(world()).toMatch(/scale\(4\)$/)
+    await finger(surface, 'pointerup', 2, 3000, 180)
+    await finger(surface, 'pointerup', 1, 150, 180)
+    // The box under the first finger stayed where it was.
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-152
+  it('abandons a drawing when a second finger lands, and the finger left starts nothing', async () => {
+    vi.useFakeTimers()
+    try {
+      const { surface, container, oncreate } = setup()
+      const world = () =>
+        container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+      await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+      await finger(surface, 'pointerdown', 1, 400, 200)
+      await finger(surface, 'pointermove', 1, 460, 250)
+      expect(container.querySelector('.canvas-object.pending')).not.toBeNull()
+      await finger(surface, 'pointerdown', 2, 500, 300)
+      expect(container.querySelector('.canvas-object.pending')).toBeNull()
+      await finger(surface, 'pointerup', 2, 500, 300)
+      const after = world()
+      // The finger left behind neither draws nor scrolls, held or moved.
+      await finger(surface, 'pointermove', 1, 480, 300)
+      vi.advanceTimersByTime(600)
+      await tick()
+      await finger(surface, 'pointerup', 1, 480, 300)
+      expect(world()).toBe(after)
+      expect(oncreate).not.toHaveBeenCalled()
+      expect(screen.queryByRole('menu')).toBeNull()
+      // A held finger that is joined by a second one opens no menu either.
+      await fireEvent.click(screen.getByRole('button', { name: 'Selection' }))
+      await finger(surface, 'pointerdown', 3, 150, 130)
+      await finger(surface, 'pointerdown', 4, 250, 130)
+      vi.advanceTimersByTime(600)
+      await tick()
+      expect(screen.queryByRole('menu')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   // FR-CANVAS-036
   it('nudges the selection with the arrow keys and stores it after a pause', async () => {
     vi.useFakeTimers()

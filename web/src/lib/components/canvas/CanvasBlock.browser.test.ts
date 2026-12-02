@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/svelte'
-import { userEvent } from 'vitest/browser'
-import { describe, expect, it, vi } from 'vitest'
+import { cdp, userEvent } from 'vitest/browser'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasObject } from '@/lib/models/canvas'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
@@ -134,5 +134,151 @@ describe('CanvasBlock dots with real input', () => {
       { id: arrow, values: { points: [{ x: 180, y: 200 }] } },
     ])
     expect(screen.queryByRole('menu')).toBeNull()
+  })
+
+  // FR-CANVAS-154
+  it('draws dots that stand out from the sheet and grow under the pointer', async () => {
+    const { container, dot } = await bentArrow()
+    const sheet = getComputedStyle(
+      container.querySelector('.canvas-root') as HTMLElement,
+    ).backgroundColor
+    const faint = container.querySelector<HTMLElement>('[data-canvas-midpoint]')
+    if (!faint) throw new Error('no faint dot')
+    for (const element of [dot(0), faint]) {
+      const style = getComputedStyle(element)
+      expect(style.opacity).toBe('1')
+      expect(
+        contrast(style.borderTopColor, sheet),
+        element.className,
+      ).toBeGreaterThanOrEqual(3)
+    }
+    const accent = getComputedStyle(dot(0)).borderTopColor
+    await userEvent.hover(dot(0))
+    await expect.poll(() => getComputedStyle(dot(0)).scale).toBe('1.35')
+    expect(getComputedStyle(dot(0)).backgroundColor).toBe(accent)
+  })
+})
+
+/** The WCAG contrast of two `rgb()` colours. */
+function contrast(a: string, b: string): number {
+  const luminance = (color: string) => {
+    const [r, g, bl] = (color.match(/[\d.]+/g) ?? []).map(Number)
+    const linear = (channel = 0) => {
+      const value = channel / 255
+      return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+    }
+    return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(bl)
+  }
+  const [high, low] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+  return ((high ?? 0) + 0.05) / ((low ?? 0) + 0.05)
+}
+
+/** Top-level viewport coordinates of a point in this test frame. */
+function framePoint(x: number, y: number): { x: number; y: number } {
+  const frame = window.frameElement?.getBoundingClientRect()
+  const scale =
+    frame && window.innerWidth > 0 ? frame.width / window.innerWidth : 1
+  return {
+    x: (frame?.left ?? 0) + x * scale,
+    y: (frame?.top ?? 0) + y * scale,
+  }
+}
+
+/** Real touches: each finger is a point in this frame, or none to lift all. */
+async function touch(
+  type: 'touchStart' | 'touchMove' | 'touchEnd',
+  fingers: Array<{ x: number; y: number }>,
+): Promise<void> {
+  // The provider's session type is only declared for its own test context.
+  const session = cdp() as unknown as {
+    send: (method: string, params: object) => Promise<unknown>
+  }
+  await session.send('Input.dispatchTouchEvent', {
+    type,
+    touchPoints: fingers.map((finger, id) => ({ ...framePoint(finger.x, finger.y), id })),
+  })
+}
+
+describe('CanvasBlock with real fingers', () => {
+  // A failed case must not leave fingers down for the next one.
+  afterEach(async () => {
+    await touch('touchEnd', []).catch(() => undefined)
+  })
+
+  /** The view's zoom and where it starts, from the drawn transform. */
+  function view(container: HTMLElement) {
+    const world = container.querySelector<HTMLElement>('.canvas-world')
+    const [x, y, zoom] = (world?.style.transform.match(/-?[\d.]+/g) ?? []).map(
+      Number,
+    )
+    return { x: x ?? 0, y: y ?? 0, zoom: zoom ?? 1 }
+  }
+
+  /** Every touch move the page saw, and whether the canvas kept it. */
+  function watchMoves() {
+    const moves: Array<{ fingers: number; kept: boolean }> = []
+    const listener = (event: TouchEvent) =>
+      moves.push({ fingers: event.touches.length, kept: event.defaultPrevented })
+    window.addEventListener('touchmove', listener)
+    return { moves, stop: () => window.removeEventListener('touchmove', listener) }
+  }
+
+  // FR-CANVAS-151, FR-CANVAS-153
+  it('scrolls and zooms with two fingers and keeps them from the page', async () => {
+    const { container, onchange } = await bentArrow()
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    if (!surface) throw new Error('no canvas surface')
+    const box = surface.getBoundingClientRect()
+    const at = (x: number, y: number) => ({ x: box.left + x, y: box.top + y })
+    const before = view(container)
+    const watch = watchMoves()
+    // Two fingers 60 pixels apart, moved down together, then spread to 120.
+    let fingers = [at(100, 200), at(160, 200)]
+    await touch('touchStart', [fingers[0] as { x: number; y: number }])
+    await touch('touchStart', fingers)
+    for (let step = 1; step <= 5; step += 1) {
+      fingers = [at(100, 200 + step * 10), at(160, 200 + step * 10)]
+      await touch('touchMove', fingers)
+    }
+    const panned = view(container)
+    expect(panned.zoom).toBeCloseTo(before.zoom)
+    expect(panned.y - before.y).toBeCloseTo(50, 0)
+    for (let step = 1; step <= 6; step += 1) {
+      fingers = [at(100 - step * 5, 250), at(160 + step * 5, 250)]
+      await touch('touchMove', fingers)
+    }
+    await touch('touchEnd', [])
+    const zoomed = view(container)
+    expect(zoomed.zoom).toBeCloseTo(before.zoom * 2, 1)
+    // The canvas point first between the fingers is between them still.
+    const first = {
+      x: (130 - before.x) / before.zoom,
+      y: (200 - before.y) / before.zoom,
+    }
+    expect(first.x * zoomed.zoom + zoomed.x).toBeCloseTo(130, 0)
+    expect(first.y * zoomed.zoom + zoomed.y).toBeCloseTo(250, 0)
+    watch.stop()
+    const twoFinger = watch.moves.filter((move) => move.fingers === 2)
+    expect(twoFinger.length).toBeGreaterThan(0)
+    expect(twoFinger.every((move) => move.kept)).toBe(true)
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-153
+  it('leaves one finger to the page over a canvas not in use', async () => {
+    const { container } = await bentArrow()
+    const surface = container.querySelector<HTMLElement>('.canvas-surface')
+    if (!surface) throw new Error('no canvas surface')
+    surface.blur()
+    const box = surface.getBoundingClientRect()
+    const watch = watchMoves()
+    await touch('touchStart', [{ x: box.left + 30, y: box.top + 300 }])
+    for (let step = 1; step <= 4; step += 1) {
+      await touch('touchMove', [{ x: box.left + 30, y: box.top + 300 - step * 15 }])
+    }
+    await touch('touchEnd', [])
+    watch.stop()
+    expect(watch.moves.length).toBeGreaterThan(0)
+    expect(watch.moves.some((move) => move.kept)).toBe(false)
   })
 })
