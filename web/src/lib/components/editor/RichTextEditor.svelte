@@ -160,6 +160,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import {
     type LinkCardLayout,
     type LinkShownAs,
+    linkHost,
     linkHref,
     loneLink,
   } from '@/lib/models/link'
@@ -183,6 +184,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
   import CopyLinkButton from '@/lib/components/page/CopyLinkButton.svelte'
+  import LinkActionSheet from '@/lib/components/page/LinkActionSheet.svelte'
+  import { watchLongPress } from '@/lib/components/page/longPress'
   import LinkLayoutChoice from '@/lib/components/page/LinkLayoutChoice.svelte'
   import ReferencePicker from '@/lib/components/page/ReferencePicker.svelte'
 
@@ -3151,6 +3154,31 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     leaveLinkPopup()
   }
 
+  /**
+   * FR-LINK-051: the action sheet of the link of the page's text a finger
+   * held, with that link's element, read again when a choice is made.
+   */
+  let linkSheet = $state<{ anchor: HTMLAnchorElement; href: string } | null>(
+    null,
+  )
+
+  /** FR-LINK-051: a held link the link editor could turn into a block. */
+  function heldLink(target: Element): HTMLAnchorElement | null {
+    const anchor = target.closest('a')
+    if (!(anchor instanceof HTMLAnchorElement) || !editorElement?.contains(anchor)) {
+      return null
+    }
+    // A link block's card has its own sheet (FR-LINK-050).
+    if (anchor.closest('[data-section-widget-frame], .link-card')) return null
+    return previewableLinkAt(anchor) ? anchor : null
+  }
+
+  /** FR-LINK-053: a card choice of the sheet makes a block of its link. */
+  function chooseFromLinkSheet(anchor: HTMLAnchorElement, choice: LinkShownAs): void {
+    if (choice === 'link') return
+    showLinkPreview(choice, previewableLinkAt(anchor))
+  }
+
   /** FR-LINK-046: a card choice of the popup makes a block of its link. */
   function chooseFromLinkPopup(choice: LinkShownAs): void {
     const anchor = linkPopupAnchor
@@ -5911,6 +5939,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     editorElement.addEventListener('pointerover', enterLink)
     editorElement.addEventListener('pointerout', leaveLink)
     editorElement.addEventListener('pointerdown', hideLinkPopup)
+    // FR-LINK-051: a finger held on a link opens its action sheet.
+    const stopLinkHold = watchLongPress(editorElement, {
+      accept: heldLink,
+      onLongPress: (anchor) => {
+        const href = linkHref(anchor.getAttribute('href'))
+        if (href) linkSheet = { anchor, href }
+      },
+    })
     editorElement.addEventListener('keydown', hideLinkPopup)
     window.addEventListener('scroll', hideLinkPopup, true)
     editorElement.addEventListener('planrs-edit-reference', editReference)
@@ -5977,6 +6013,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       editorElement?.removeEventListener('pointerover', enterLink)
       editorElement?.removeEventListener('pointerout', leaveLink)
       editorElement?.removeEventListener('pointerdown', hideLinkPopup)
+      stopLinkHold()
       editorElement?.removeEventListener('keydown', hideLinkPopup)
       window.removeEventListener('scroll', hideLinkPopup, true)
       hideLinkPopup()
@@ -6253,6 +6290,18 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       onchoose={chooseFromLinkPopup}
     />
   </div>
+{/if}
+
+{#if linkSheet}
+  {@const sheet = linkSheet}
+  <LinkActionSheet
+    title={linkHost(sheet.href)}
+    href={sheet.href}
+    current="link"
+    choices={['link', 'side', 'stacked']}
+    onchoose={(choice) => chooseFromLinkSheet(sheet.anchor, choice)}
+    onclose={() => (linkSheet = null)}
+  />
 {/if}
 
 <div

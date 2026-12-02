@@ -93,9 +93,10 @@ describe('LinkBlock', () => {
       onLoadPreview: vi.fn(),
       onLayoutChange: vi.fn(),
     })
+    // More opens the action sheet where nothing can hover (FR-LINK-026).
     expect(
       screen.getAllByRole('button').map((button) => button.ariaLabel),
-    ).toEqual(['Copy link'])
+    ).toEqual(['More actions: example.com', 'Copy link'])
   })
 
   // FR-LINK-049, FR-LINK-031: Copy link comes first, set apart, and copies
@@ -118,6 +119,7 @@ describe('LinkBlock', () => {
       })
       const parts = [...(container.querySelector('.link-card-actions')?.children ?? [])]
       expect(parts.map((part) => part.ariaLabel ?? part.className)).toEqual([
+        'More actions: Example article',
         'Copy link',
         'link-copy-status',
         'link-actions-divider',

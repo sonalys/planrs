@@ -1,10 +1,12 @@
 import { render, waitFor } from '@testing-library/svelte'
+import type { ComponentProps } from 'svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import { setClipboardAccess } from '@/lib/editor/clipboardCommands'
 import { documentId } from '@/lib/models/ids'
 import type { LinkBlockConfig } from '@/lib/models/types'
 import LinkBlock from './LinkBlock.svelte'
+import { LONG_PRESS_MS } from './longPress'
 
 /*
  * Requirements: in the side layout the image is at the start of the line,
@@ -93,6 +95,7 @@ function pointAt(element: Element): Element | null {
 async function card(
   link: LinkBlockConfig,
   width: number,
+  props: Partial<ComponentProps<typeof LinkBlock>> = {},
 ): Promise<{ article: HTMLElement; image: HTMLImageElement; title: HTMLElement }> {
   const column = document.createElement('div')
   column.style.inlineSize = `${width}px`
@@ -104,6 +107,7 @@ async function card(
       canWrite: true,
       onShowAsLink: vi.fn(),
       onLayoutChange: vi.fn(),
+      ...props,
     },
   })
   return waitFor(() => {
@@ -208,7 +212,7 @@ describe('link card layouts', () => {
   })
 
   // FR-LINK-026
-  it('always shows the actions after the text where nothing can hover', async () => {
+  it('shows only More after the text where nothing can hover', async () => {
     expectTouchDevice()
     for (const layout of ['side', 'stacked'] as const) {
       const { article, image } = await card(
@@ -220,20 +224,26 @@ describe('link card layouts', () => {
         400,
       )
       const actions = article.querySelector<HTMLElement>('.link-card-actions')
-      if (!actions) throw new Error('actions missing')
-      expect(getComputedStyle(actions).opacity).toBe('1')
-      const box = article.getBoundingClientRect()
-      const row = actions.getBoundingClientRect()
-      // After the text, at the end of the line, covering none of it.
-      const text = [...article.querySelectorAll('p')].map((part) =>
-        part.getBoundingClientRect(),
+      const more = actions?.querySelector<HTMLButtonElement>('.link-card-more')
+      if (!actions || !more) throw new Error('More missing')
+      // The other actions are in the sheet, not on the card.
+      const shown = [...actions.children].filter(
+        (part) => getComputedStyle(part).display !== 'none',
       )
-      for (const part of text) expect(row.top).toBeGreaterThanOrEqual(part.bottom)
-      expect(row.right).toBeGreaterThan(box.right - 16)
-      expect(row.bottom).toBeLessThanOrEqual(box.bottom)
-      for (const button of actions.querySelectorAll('button')) {
-        expect(button.contains(pointAt(button)), button.ariaLabel ?? '').toBe(true)
+      expect(shown).toEqual([more])
+      const box = article.getBoundingClientRect()
+      const button = more.getBoundingClientRect()
+      // A thumb's size, after the text at the end of the line, covering none
+      // of it, and what the finger reaches there.
+      expect(button.width).toBeGreaterThanOrEqual(44)
+      expect(button.height).toBeGreaterThanOrEqual(44)
+      for (const part of article.querySelectorAll('p')) {
+        expect(button.top).toBeGreaterThanOrEqual(part.getBoundingClientRect().bottom - 8)
+        expect(overlaps(button, part.getBoundingClientRect())).toBe(false)
       }
+      expect(button.right).toBeGreaterThan(box.right - 16)
+      expect(button.bottom).toBeLessThanOrEqual(box.bottom)
+      expect(more.contains(pointAt(more))).toBe(true)
       // The side layout's image still reaches the card's bottom edge.
       if (layout === 'side') {
         expect(image.getBoundingClientRect().bottom).toBeCloseTo(box.bottom - 1, 0)
@@ -242,8 +252,8 @@ describe('link card layouts', () => {
     }
   })
 
-  // FR-LINK-027: using an action does not follow the card's link.
-  it('does not open the link when an action is used', async () => {
+  // FR-LINK-027, FR-LINK-026: More does not follow the card's link.
+  it('does not open the link when More is used', async () => {
     const opened = vi.fn()
     const follow = (event: MouseEvent): void => {
       if (!(event.target instanceof Element) || !event.target.closest('a')) return
@@ -251,19 +261,200 @@ describe('link card layouts', () => {
       opened()
     }
     document.addEventListener('click', follow)
-    // Copy link writes a clipboard of the test's own.
-    setClipboardAccess({ canWrite: () => true, write: async () => {} })
     try {
       expectTouchDevice()
       const { article } = await card({ href: 'https://example.com/a', preview }, 400)
-      for (const button of article.querySelectorAll<HTMLButtonElement>(
-        '.link-card-actions button',
-      )) {
-        await userEvent.click(button)
-      }
+      const more = article.querySelector<HTMLButtonElement>('.link-card-more')
+      if (!more) throw new Error('More missing')
+      await userEvent.click(more)
+      const sheet = await openSheet()
       expect(opened).not.toHaveBeenCalled()
+      await userEvent.click(within(sheet, 'Close'))
+      await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
     } finally {
       document.removeEventListener('click', follow)
+    }
+  })
+})
+
+/** Whether two boxes share any area. */
+function overlaps(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/** The open action sheet. */
+function openSheet(): Promise<HTMLDialogElement> {
+  return waitFor(() => {
+    const found = document.querySelector<HTMLDialogElement>('dialog.link-sheet')
+    if (!found?.open) throw new Error('sheet not open')
+    return found
+  })
+}
+
+/** The sheet's button named `name`, by its label or its text. */
+function within(sheet: HTMLElement, name: string): HTMLButtonElement {
+  const found = [...sheet.querySelectorAll<HTMLButtonElement>('button')].find(
+    (button) =>
+      button.ariaLabel === name ||
+      button.querySelector('span')?.textContent?.trim() === name,
+  )
+  if (!found) throw new Error(`${name} missing`)
+  return found
+}
+
+/** A finger on `element`: down now, and up (with its click) when released. */
+function touch(element: Element, at = { dx: 0, dy: 0 }) {
+  const box = element.getBoundingClientRect()
+  const point = {
+    clientX: box.left + box.width / 2 + at.dx,
+    clientY: box.top + box.height / 2 + at.dy,
+  }
+  const init = {
+    pointerType: 'touch',
+    pointerId: 7,
+    isPrimary: true,
+    bubbles: true,
+    cancelable: true,
+    ...point,
+  }
+  element.dispatchEvent(new PointerEvent('pointerdown', { ...init, buttons: 1 }))
+  return {
+    move(dx: number, dy: number): void {
+      element.dispatchEvent(
+        new PointerEvent('pointermove', {
+          ...init,
+          buttons: 1,
+          clientX: point.clientX + dx,
+          clientY: point.clientY + dy,
+        }),
+      )
+    },
+    /** Lift the finger; whether the click it makes was let through. */
+    release(): boolean {
+      element.dispatchEvent(new PointerEvent('pointerup', init))
+      return element.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, ...point }),
+      )
+    },
+  }
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+describe('holding a link card', () => {
+  afterEach(() => {
+    document.querySelector<HTMLDialogElement>('dialog.link-sheet')?.close()
+  })
+
+  // FR-LINK-050, FR-LINK-052, FR-LINK-053
+  it('opens the action sheet without following the link', async () => {
+    const onLayoutChange = vi.fn()
+    const { title } = await card(
+      { href: 'https://example.com/a', preview },
+      400,
+      { onLayoutChange },
+    )
+    const link = title.querySelector('a')
+    if (!link) throw new Error('link missing')
+    const finger = touch(link)
+    // The browser's own menu is called off.
+    const menu = new MouseEvent('contextmenu', { bubbles: true, cancelable: true })
+    await pause(LONG_PRESS_MS + 100)
+    const sheet = await openSheet()
+    expect(link.dispatchEvent(menu)).toBe(false)
+    expect(finger.release()).toBe(false)
+
+    // Named by the link's title; rows a thumb can hit, with the layout in
+    // use marked.
+    expect(sheet.querySelector('h1')?.textContent).toBe('Example article')
+    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row')]
+    expect(rows.map((row) => row.querySelector('span')?.textContent)).toEqual([
+      'Open link',
+      'Copy link',
+      'Link',
+      'Image beside text',
+      'Image on top',
+    ])
+    for (const row of rows) {
+      expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    }
+    expect(within(sheet, 'Image beside text').getAttribute('aria-pressed')).toBe('true')
+    // Along the bottom of the screen, once it has slid up.
+    await waitFor(() =>
+      expect(sheet.getBoundingClientRect().bottom).toBeCloseTo(window.innerHeight, 0),
+    )
+
+    await userEvent.click(within(sheet, 'Image on top'))
+    expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('stacked')
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+  })
+
+  // FR-LINK-055: a quick tap, or a finger that moves, opens no sheet.
+  it('opens nothing for a tap or a moving finger', async () => {
+    const { title } = await card({ href: 'https://example.com/a', preview }, 400)
+    const link = title.querySelector('a')
+    if (!link) throw new Error('link missing')
+    // Their clicks reach the link as before; the test keeps them from
+    // leaving the page.
+    let reached = 0
+    const leave = (event: Event): void => {
+      reached += 1
+      event.preventDefault()
+    }
+    link.addEventListener('click', leave)
+    try {
+      const tap = touch(link)
+      await pause(100)
+      tap.release()
+      expect(reached).toBe(1)
+      const slide = touch(link)
+      slide.move(0, 30)
+      await pause(LONG_PRESS_MS + 100)
+      slide.release()
+      expect(reached).toBe(2)
+      expect(document.querySelector('dialog.link-sheet')).toBeNull()
+    } finally {
+      link.removeEventListener('click', leave)
+    }
+  })
+
+  // FR-LINK-052, FR-LINK-053, FR-LINK-049: a reader can open and copy, and
+  // nothing more; Copy link says it copied, then the sheet closes.
+  it('offers a reader Open link and Copy link', async () => {
+    const copied: string[] = []
+    setClipboardAccess({
+      canWrite: () => true,
+      write: async (content) => {
+        copied.push(content.getData('text/plain'))
+      },
+    })
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null)
+    try {
+      const { article } = await card(
+        { href: 'https://example.com/a', preview },
+        400,
+        { canWrite: false },
+      )
+      const finger = touch(article)
+      await pause(LONG_PRESS_MS + 100)
+      let sheet = await openSheet()
+      finger.release()
+      const rows = [...sheet.querySelectorAll('.link-sheet-row span:first-of-type')]
+      expect(rows.map((row) => row.textContent)).toEqual(['Open link', 'Copy link'])
+      await userEvent.click(within(sheet, 'Copy link'))
+      await waitFor(() => expect(sheet.querySelector('[role="status"]')?.textContent).toBe('Copied'))
+      expect(copied).toEqual(['https://example.com/a'])
+      await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+
+      touch(article)
+      await pause(LONG_PRESS_MS + 100)
+      sheet = await openSheet()
+      await userEvent.click(within(sheet, 'Open link'))
+      expect(open).toHaveBeenCalledWith('https://example.com/a', '_blank', 'noopener,noreferrer')
+      await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    } finally {
       setClipboardAccess(null)
     }
   })
