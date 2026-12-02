@@ -1,17 +1,24 @@
 import {
+  dropQueuedUpload,
+  hasQueuedUpload,
+  type RejectedBlob,
+} from '@/lib/api/blobQueue'
+import {
   addBlobReference,
   ApiError,
   NetworkError,
   UnexpectedResponseError,
   uploadBlob,
 } from '@/lib/api/client'
+import { isUnsyncedDocument } from '@/lib/api/offline'
 import { imageFilesOf } from '@/lib/editor/imageFiles'
 import { imageAltFromName, imageDimension } from '@/lib/models/image'
 import { type DocumentId, newSectionId, tryDocumentId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { requirePageWrite } from './access.svelte'
+import { connectionState, workspace } from './connection.svelte'
 import { touchSelectedDocument } from './documents.svelte'
-import { showError } from './notices.svelte'
+import { showError, showWarning } from './notices.svelte'
 import {
   findPageSection,
   forgetSectionState,
@@ -50,11 +57,17 @@ type InsertBlocks = (
 interface UploadedImage {
   file: File
   block: PageSectionEntry
+  /** Kept on this device to upload later (FR-IMAGE-030). */
+  queued: boolean
+}
+
+function nameLabel(name: string): string {
+  const trimmed = name.trim()
+  return trimmed === '' ? 'an image' : `“${trimmed}”`
 }
 
 function fileLabel(file: File): string {
-  const name = file.name.trim()
-  return name === '' ? 'an image' : `“${name}”`
+  return nameLabel(file.name)
 }
 
 function sentence(text: string): string {
@@ -62,10 +75,22 @@ function sentence(text: string): string {
 }
 
 /** The images' names as one phrase: “a.png”, “b.png” and “c.png”. */
-function fileLabels(files: readonly File[]): string {
-  const labels = files.map(fileLabel)
+function nameLabels(names: readonly string[]): string {
+  const labels = names.map(nameLabel)
   const last = labels.pop() ?? ''
   return labels.length === 0 ? last : `${labels.join(', ')} and ${last}`
+}
+
+function fileLabels(files: readonly File[]): string {
+  return nameLabels(files.map((file) => file.name))
+}
+
+/** The server cannot be reached: images and references wait on the device. */
+function offline(): boolean {
+  return (
+    !connectionState.networkOnline ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  )
 }
 
 function tooLarge(file: File): string {
@@ -94,6 +119,43 @@ function uploadFailure(file: File, error: unknown): string {
     return `${failed}: the server could not store it (error ${status}).`
   }
   return `${failed}: the server refused it (error ${status}).`
+}
+
+/**
+ * Why an image could not be queued: the server refused its pending blob
+ * document, or the device could not keep it (FR-IMAGE-035).
+ */
+function queueFailure(file: File, error: unknown): string {
+  if (error instanceof ApiError) {
+    return error.status >= 400
+      ? uploadFailure(file, error)
+      : `Could not upload ${fileLabel(file)}: the server refused it.`
+  }
+  return `Could not keep ${fileLabel(file)} on this device to upload later: its storage is full or unavailable.`
+}
+
+/**
+ * The image's blob: uploaded now (FR-IMAGE-005), or, when the server cannot
+ * be reached, kept on this device with its pending blob document made first
+ * (FR-IMAGE-030). A string says why there is none.
+ */
+async function storeImage(
+  file: File,
+  page: DocumentId,
+): Promise<{ blob: DocumentId; queued: boolean } | string> {
+  if (!offline()) {
+    try {
+      return { blob: (await uploadBlob(file, { document: page })).id, queued: false }
+    } catch (error) {
+      // FR-IMAGE-007: only an upload that got no answer is queued.
+      if (!(error instanceof NetworkError)) return uploadFailure(file, error)
+    }
+  }
+  try {
+    return { blob: await workspace.queueBlobUpload(file, page), queued: true }
+  } catch (error) {
+    return queueFailure(file, error)
+  }
 }
 
 /**
@@ -143,24 +205,24 @@ async function uploadImage(
   imageUploadState.uploading += 1
   try {
     // FR-IMAGE-005: the blob is uploaded for the page, so its readers see it.
-    const [blob, size] = await Promise.all([
-      uploadBlob(file, { document: page }),
+    const [stored, size] = await Promise.all([
+      storeImage(file, page),
       naturalSize(file),
     ])
+    if (typeof stored === 'string') return stored
     return {
       file,
+      queued: stored.queued,
       block: {
         id: newSectionId(),
         type: 'image',
         image: {
-          blob: blob.id,
+          blob: stored.blob,
           ...(size ?? {}),
           alt: imageAltFromName(file.name),
         },
       },
     }
-  } catch (error) {
-    return uploadFailure(file, error)
   } finally {
     imageUploadState.uploading -= 1
   }
@@ -254,18 +316,69 @@ export function pasteImageFiles(
         replaceEmpty,
         insert,
       )
-      if (problem) errors.push(problem)
+      const queued = uploaded.filter((image) => image.queued)
+      if (problem) {
+        errors.push(problem)
+        // No block shows them: their bytes are not kept for an upload.
+        await Promise.all(
+          queued.flatMap((image) =>
+            image.block.image ? [dropQueuedUpload(image.block.image.blob)] : [],
+          ),
+        )
+      } else if (queued.length > 0 && !offline()) {
+        // Only the upload failed: send it as soon as the documents allow.
+        void workspace.flushDocumentMutations()
+      }
     }
     if (errors.length > 0) showError(errors.join(' '))
   })()
 }
 
+async function queueReference(
+  blob: DocumentId,
+  document: DocumentId,
+): Promise<boolean> {
+  try {
+    await workspace.queueBlobReference(blob, document)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Add `document` as a referrer of `blob`. FR-IMAGE-033: the reference waits
+ * on the device while the server cannot be reached, when the image's own
+ * upload is still queued here, or when the server does not have `document`
+ * yet; it is then sent after them.
+ */
+async function shareImage(
+  blob: DocumentId,
+  document: DocumentId,
+): Promise<boolean> {
+  if (
+    offline() ||
+    isUnsyncedDocument(document) ||
+    (await hasQueuedUpload(blob))
+  ) {
+    return queueReference(blob, document)
+  }
+  try {
+    await addBlobReference(blob, document)
+    return true
+  } catch (error) {
+    return error instanceof NetworkError
+      ? queueReference(blob, document)
+      : false
+  }
+}
+
 /**
  * FR-IMAGE-022, FR-IMAGE-023: let the readers of `document` read the images
  * of blocks pasted or duplicated into it. Best effort: resolves to false when
- * a reference could not be added, and the blocks stay either way. The blocks
- * come from the clipboard or a stored page, so a blob id that is not a UUID
- * is never sent.
+ * a reference was refused or could not be kept to send later, and the blocks
+ * stay either way. The blocks come from the clipboard or a stored page, so a
+ * blob id that is not a UUID is never sent.
  */
 export async function shareImagesWith(
   blocks: readonly PageSectionEntry[],
@@ -277,8 +390,29 @@ export async function shareImagesWith(
     if (blob) blobs.add(blob)
   }
   if (blobs.size === 0) return true
-  const results = await Promise.allSettled(
-    [...blobs].map((blob) => addBlobReference(blob, document)),
+  const results = await Promise.all(
+    [...blobs].map((blob) => shareImage(blob, document)),
   )
-  return results.every((result) => result.status === 'fulfilled')
+  return results.every(Boolean)
+}
+
+/**
+ * FR-IMAGE-032, FR-IMAGE-022: queued images and references the server
+ * refused were dropped from the queue. One error names the images; a
+ * refused reference adds the warning that some images may not be visible.
+ */
+export function reportRejectedImages(rejected: readonly RejectedBlob[]): void {
+  const names = rejected
+    .filter((record) => record.kind === 'upload')
+    .map((record) => record.name)
+  const references = rejected.some((record) => record.kind === 'reference')
+  if (names.length === 0) {
+    if (references) showWarning(IMAGE_SHARE_WARNING)
+    return
+  }
+  const them = names.length === 1 ? 'it' : 'them'
+  const refused = sentence(
+    `${nameLabels(names)} added offline could not be uploaded: the server refused ${them}.`,
+  )
+  showError(references ? `${refused} ${IMAGE_SHARE_WARNING}` : refused)
 }

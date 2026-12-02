@@ -141,7 +141,7 @@ const BLOB_NAME_LIMIT = 255
  * format characters (such as bidirectional overrides) and at most 255
  * characters, so a long or odd name does not refuse the whole upload.
  */
-function blobName(name: string): string {
+export function blobName(name: string): string {
   const clean = name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
   return Array.from(clean).slice(0, BLOB_NAME_LIMIT).join('').trim()
 }
@@ -162,15 +162,18 @@ export async function readBlob(id: string): Promise<Blob> {
  * Upload a file as a blob for the document `document`, which the member must
  * be able to write; the document's readers can then read it (FR-BLOB). The
  * body is the raw file and its media type the `Content-Type` header, so this
- * does not go through `jsonRequest`.
+ * does not go through `jsonRequest`. `id` names the blob document, for an
+ * image queued on this device: its pending document is filled, and a replay
+ * changes nothing (FR-BLOB-018). `name` replaces the file's own name.
  */
 export async function uploadBlob(
   file: Blob & { name?: string },
-  options: { document: DocumentId },
+  options: { document: DocumentId; id?: DocumentId; name?: string },
 ): Promise<UploadedBlob> {
   const query = new URLSearchParams({ document: options.document })
-  const name = blobName(file.name ?? '')
+  const name = blobName(options.name ?? file.name ?? '')
   if (name !== '') query.set('name', name)
+  if (options.id) query.set('id', options.id)
   const response = await send(`/api/blobs?${query}`, {
     method: 'POST',
     credentials: 'include',

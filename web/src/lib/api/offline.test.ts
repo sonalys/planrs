@@ -454,3 +454,81 @@ describe('pending writes', () => {
     expect(await offline.pendingDocumentUpdateCount()).toBe(before + 1)
   })
 })
+
+describe('database upgrade', () => {
+  /** Open the database as version 3 did, holding one pending edit and core. */
+  function openVersion3(id: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('planrs-offline', 3)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        db.createObjectStore('documents', { keyPath: 'id' })
+        const pending = db.createObjectStore('pending', { keyPath: 'key' })
+        pending.createIndex('document', 'id', { unique: false })
+        db.createObjectStore('workspaceCore', { keyPath: 'id' })
+      }
+      request.onsuccess = () => {
+        const db = request.result
+        const transaction = db.transaction(
+          ['pending', 'workspaceCore'],
+          'readwrite',
+        )
+        transaction.objectStore('pending').put({
+          key: 'k-1',
+          id,
+          update: new Uint8Array([1, 2]),
+          createdAt: 1,
+        })
+        transaction
+          .objectStore('workspaceCore')
+          .put({ id: 'snapshot', snapshot: new Uint8Array([7]), updatedAt: 1 })
+        transaction.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        transaction.onerror = () => reject(transaction.error)
+      }
+      request.onerror = () => reject(request.error)
+    })
+  }
+
+  // DR-0043, FR-IMAGE-030: version 4 adds the queue of images and keeps
+  // everything an older database holds.
+  it('adds the blob queue to a version 3 database and keeps its data', async () => {
+    vi.resetModules()
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase('planrs-offline')
+      request.onsuccess = () => resolve()
+      request.onerror = () => resolve()
+    })
+    const id = documentId('0190a000-0000-7000-8000-000000000f10')
+    const blob = documentId('0190a000-0000-7000-8000-000000000f11')
+    await openVersion3(id)
+
+    const offline = await import('./offline')
+    expect(await offline.pendingDocumentUpdateCount()).toBe(1)
+    expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
+    expect(Array.from((await offline.readWorkspaceCoreSnapshot()) ?? [])).toEqual([7])
+    expect(await offline.queuedBlobCount()).toBe(0)
+
+    await offline.putQueuedBlob({
+      key: offline.newUpdateKey(),
+      kind: 'upload',
+      blob,
+      document: id,
+      name: 'a.png',
+      media_type: 'image/png',
+      size: 2,
+      bytes: new Uint8Array([4, 5]).buffer,
+      owner: null,
+      queuedAt: 1,
+    })
+    expect(await offline.queuedBlobCount()).toBe(1)
+    const record = await offline.readQueuedBlobUpload(blob)
+    expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
+    const databases = await indexedDB.databases()
+    expect(
+      databases.find((database) => database.name === 'planrs-offline')?.version,
+    ).toBe(4)
+  })
+})

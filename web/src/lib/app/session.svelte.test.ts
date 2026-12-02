@@ -5,6 +5,7 @@ import {
   cacheJson,
   clearDeviceData,
   pendingDocumentUpdateCount,
+  queuedBlobCount,
   queuePropertyPatch,
   readJson,
   readPropertyPatches,
@@ -41,6 +42,7 @@ vi.mock('@/lib/api/offline', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/offline')>()),
   clearDeviceData: vi.fn(async () => {}),
   pendingDocumentUpdateCount: vi.fn(async () => 0),
+  queuedBlobCount: vi.fn(async () => 0),
   stopDeviceWrites: vi.fn(),
 }))
 
@@ -98,6 +100,7 @@ beforeEach(async () => {
   unsent(0)
   vi.mocked(clearDeviceData).mockReset().mockResolvedValue()
   vi.mocked(pendingDocumentUpdateCount).mockReset().mockResolvedValue(0)
+  vi.mocked(queuedBlobCount).mockReset().mockResolvedValue(0)
   vi.mocked(stopDeviceWrites).mockReset()
   vi.mocked(reconnectAccess).mockReset()
   authState.session = null
@@ -645,5 +648,48 @@ describe('the connection coming back', () => {
 
     expect(replayAllowed()).toBe(true)
     expect(reconnectAccess).toHaveBeenCalledOnce()
+  })
+})
+
+describe('images queued on the device', () => {
+  beforeEach(() => {
+    dialogsState.confirmDialog = null
+  })
+
+  // FR-IMAGE-034, FR-SESSION-003
+  it('counts them when signing out', async () => {
+    vi.mocked(queuedBlobCount).mockResolvedValue(2)
+    await requestSignOut()
+    expect(dialogsState.confirmDialog?.message).toContain('2 unsent changes')
+  })
+
+  // FR-IMAGE-034, FR-SESSION-010, FR-SESSION-011
+  it('counts and keeps them when the session ends', async () => {
+    vi.mocked(pendingDocumentUpdateCount).mockResolvedValue(1)
+    vi.mocked(queuedBlobCount).mockResolvedValue(2)
+    authState.session = ada
+    await handleSessionEnded()
+    expect(sessionState.unsentCount).toBe(3)
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(replayAllowed()).toBe(false)
+  })
+
+  // FR-IMAGE-034, FR-SESSION-020, FR-SESSION-021: another account neither
+  // sends nor deletes them without the choice, also when they cannot be
+  // counted.
+  it('keep the device data for its owner when another account signs in', async () => {
+    cacheJson('deviceOwner', { user_id: 'u-ada', username: 'ada' })
+    vi.mocked(queuedBlobCount).mockResolvedValue(1)
+    expect(await confirmSignedInAccount(bob)).toBe('blocked')
+    expect(sessionState.otherAccount).toEqual({
+      ownerUsername: 'ada',
+      unsentCount: 1,
+    })
+    expect(clearDeviceData).not.toHaveBeenCalled()
+    expect(replayAllowed()).toBe(false)
+
+    vi.mocked(queuedBlobCount).mockRejectedValue(new Error('IndexedDB is unavailable'))
+    expect(await confirmSignedInAccount(bob)).toBe('blocked')
+    expect(sessionState.otherAccount?.unsentCount).toBeNull()
   })
 })

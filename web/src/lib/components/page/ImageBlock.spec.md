@@ -11,7 +11,13 @@ copy and paste).
 
 Implemented by: `ImageBlock.svelte` (rendering, the focus target, the
 selected state, and retries), `imageUpload.svelte.ts`
-(upload state, validation, and references), `imageFiles.ts` (picking and
+(upload state, validation, references, the offline path, and the notice
+for refused queued images), `blobQueue.ts` (keeping, showing, and sending
+queued uploads and references), `offline.ts` (the `blobs` store),
+`workspaceSocket.ts` (`queueBlobUpload` makes the pending blob document
+through the document queue; `flushBlobQueue` sends the queue after it),
+`connection.svelte.ts` (queued records among the unsent changes, the device
+owner), `imageFiles.ts` (picking and
 filtering image files), `models/image.ts` (the block value), `client.ts`
 (`uploadBlob`, `addBlobReference`, `blobUrl`, `readBlob`), `sectionCommands.ts` and
 `sectionCommands.svelte.ts` (the **Image** command), `RichTextEditor.svelte`
@@ -262,10 +268,12 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 
 ## Acceptance criteria
 
-- `FR-IMAGE-030`–`FR-IMAGE-035` — `web/src/lib/app/blobQueue.test.ts` (or
-  the module that holds the queue) stores, shows, orders, sends, retries,
-  and drops queued uploads and references against a stubbed server, and
-  counts them as unsent changes; `web/src/lib/api/offline.test.ts` opens the
+- `FR-IMAGE-030`–`FR-IMAGE-035` — `web/src/lib/api/blobQueue.test.ts`
+  stores, shows, orders, sends, retries, and drops queued uploads and
+  references against a stubbed server, and counts them as unsent changes;
+  `web/src/lib/app/imageUpload.test.ts` queues an image offline or when its
+  upload gets no answer, refuses one the device cannot keep, and queues
+  references; `web/src/lib/api/offline.test.ts` opens the
   new store and keeps older databases; `session.svelte.test.ts` counts and
   keeps them through an ended session; a browser test inserts an image
   offline, reloads, sees it from the device, and sees it uploaded with the

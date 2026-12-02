@@ -5,6 +5,13 @@ import {
   workspaceCoreFolderRelations,
   workspaceCoreRelations,
 } from './workspaceCore'
+import {
+  drainBlobQueue,
+  pendingBlobProperties,
+  queueBlobReference,
+  queueBlobUpload,
+  type RejectedBlob,
+} from './blobQueue'
 import { graphqlRequest } from './graphql'
 import {
   cacheDocumentInitial,
@@ -1254,6 +1261,13 @@ export interface WorkspaceClientOptions {
   ) => void
   /** The server refused one; the local copy cannot be kept. */
   onDocumentRejected?: (id: DocumentId, error: unknown) => void
+  /**
+   * The device owner's user id, stamped on queued images and references;
+   * one queued by another account is never sent (FR-IMAGE-034).
+   */
+  deviceOwner?: () => string | null
+  /** Queued images and references the server refused and that were dropped. */
+  onBlobsRejected?: (rejected: RejectedBlob[]) => void
 }
 
 /**
@@ -1321,17 +1335,25 @@ export class WorkspaceClient implements WorkspaceSocket {
   }
 
   /**
-   * A document whose parent, or source, exists only on this device cannot be
-   * made on the server yet: it joins the queue behind it.
+   * A document whose parent, source, or referrer (a pending blob document's
+   * page, FR-BLOB-019) exists only on this device cannot be made on the
+   * server yet: it joins the queue behind it.
    */
   private dependsOnUnsynced(
     properties: Record<string, unknown>,
     sourceId?: DocumentId,
   ): boolean {
     const parent = properties.parent
+    const referrers = Array.isArray(properties.referrers)
+      ? properties.referrers
+      : []
     return (
       (typeof parent === 'string' && isUnsyncedDocument(parent)) ||
-      (sourceId !== undefined && isUnsyncedDocument(sourceId))
+      (sourceId !== undefined && isUnsyncedDocument(sourceId)) ||
+      referrers.some(
+        (referrer) =>
+          typeof referrer === 'string' && isUnsyncedDocument(referrer),
+      )
     )
   }
 
@@ -1409,8 +1431,57 @@ export class WorkspaceClient implements WorkspaceSocket {
     if (!this.canReplay()) return Promise.resolve(false)
     this.documentFlush = this.replayDocumentMutations().finally(() => {
       this.documentFlush = null
+      // FR-IMAGE-032: queued images follow the documents made before them.
+      // Not awaited: an upload may be large, and nothing else waits on it.
+      void this.flushBlobQueue()
     })
     return this.documentFlush
+  }
+
+  /**
+   * FR-IMAGE-030, FR-IMAGE-035: keep an image on this device under a new id
+   * and make its pending blob document for `page` (FR-BLOB-019), through the
+   * document queue (DR-0022) so the server has it before the page change
+   * that shows the block. Rejects, keeping nothing, when the device cannot
+   * store the image or the document is refused.
+   */
+  async queueBlobUpload(
+    file: Blob & { name?: string },
+    page: DocumentId,
+  ): Promise<DocumentId> {
+    const blob = newDocumentId()
+    await queueBlobUpload(file, {
+      blob,
+      page,
+      owner: this.options.deviceOwner?.() ?? null,
+      create: () => this.createDocument(pendingBlobProperties(file, page), blob),
+    })
+    return blob
+  }
+
+  /** FR-IMAGE-033: send the reference of `blob` by `document` later. */
+  queueBlobReference(blob: DocumentId, document: DocumentId): Promise<void> {
+    return queueBlobReference({
+      blob,
+      document,
+      owner: this.options.deviceOwner?.() ?? null,
+    })
+  }
+
+  /**
+   * FR-IMAGE-032–FR-IMAGE-034: send the queued images and references once
+   * the owner is confirmed and every document made on this device before
+   * them is on the server.
+   */
+  flushBlobQueue(): Promise<void> {
+    if (!this.canReplay() || readDocumentMutations().length > 0) {
+      return Promise.resolve()
+    }
+    return drainBlobQueue({
+      owner: this.options.deviceOwner?.() ?? null,
+      onOffline: () => this.options.onOffline?.(),
+      onRejected: (rejected) => this.options.onBlobsRejected?.(rejected),
+    })
   }
 
   /** Resolves true when the server took at least one queued change. */

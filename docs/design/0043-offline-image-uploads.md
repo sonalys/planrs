@@ -108,8 +108,10 @@ gone or that they may not see. The behavior is specified in
   documents, filling them on upload, and the `409`.
 - `web/src/lib/api/offline.ts` — the `blobs` store and the unsent-change
   count.
-- The web module that holds and drains the blob queue, and
-  `web/src/lib/app/imageUpload.svelte.ts` — queueing on a failed connection.
+- `web/src/lib/api/blobQueue.ts` — queueing, draining, and the queued
+  images' status; `web/src/lib/api/workspaceSocket.ts` — starting the drain
+  after the document outbox; `web/src/lib/app/imageUpload.svelte.ts` —
+  queueing on a failed connection.
 - `web/src/lib/components/page/ImageBlock.svelte` — downloading, the image
   states, and showing queued images.
 - `src/controller/blobs_tests.rs`, the blob queue's tests,

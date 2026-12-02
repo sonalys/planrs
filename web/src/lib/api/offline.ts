@@ -11,10 +11,12 @@ import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
  * converge with the server instead of being discarded.
  */
 const DB_NAME = 'planrs-offline'
-const DB_VERSION = 3
+const DB_VERSION = 4
 const DOCUMENTS = 'documents'
 const PENDING = 'pending'
 const WORKSPACE_CORE = 'workspaceCore'
+/** DR-0043: image uploads and blob references waiting for the server. */
+const BLOBS = 'blobs'
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const JSON_PREFIX = 'planrs:offline:'
 
@@ -104,6 +106,11 @@ function openDatabase(): Promise<IDBDatabase> {
       }
       if (!db.objectStoreNames.contains(WORKSPACE_CORE)) {
         db.createObjectStore(WORKSPACE_CORE, { keyPath: 'id' })
+      }
+      // Version 4 (DR-0043); older databases keep every other store as is.
+      if (!db.objectStoreNames.contains(BLOBS)) {
+        const store = db.createObjectStore(BLOBS, { keyPath: 'key' })
+        store.createIndex('blob', 'blob', { unique: false })
       }
       if (db.objectStoreNames.contains('localGraphql')) {
         db.deleteObjectStore('localGraphql')
@@ -425,6 +432,99 @@ export function removePendingUpdates(
   keys: string[],
 ): Promise<void> {
   return withLock(id, () => deleteRecords(PENDING, keys))
+}
+
+/**
+ * An image upload, or a blob reference, waiting on this device for the
+ * server (DR-0043, FR-IMAGE-030–FR-IMAGE-034). Both kinds share one store
+ * and are sent in `key` order.
+ */
+export interface QueuedBlobRecord {
+  /** Its place in the queue (`newUpdateKey`). */
+  key: string
+  kind: 'upload' | 'reference'
+  /** The blob document. */
+  blob: DocumentId
+  /** An upload's page, or the document a reference adds as a referrer. */
+  document: DocumentId
+  /** The file's name, empty when it had none. */
+  name: string
+  media_type: string
+  size: number
+  /**
+   * An upload's bytes. Kept as an `ArrayBuffer` rather than a `Blob`: every
+   * IndexedDB implementation clones it, and the image is rebuilt from it.
+   */
+  bytes?: ArrayBuffer
+  /** The device owner's user id when it was queued (FR-IMAGE-034). */
+  owner: string | null
+  queuedAt: number
+}
+
+/** Queue an upload or reference; rejects when the device cannot keep it. */
+export function putQueuedBlob(record: QueuedBlobRecord): Promise<void> {
+  return putRecord(BLOBS, record)
+}
+
+/** The keys of the queued blob records, in queue order. */
+export function readQueuedBlobKeys(): Promise<string[]> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<string[]>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction.objectStore(BLOBS).getAllKeys()
+        request.onsuccess = () =>
+          resolve((request.result as IDBValidKey[]).map(String).sort())
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue read failed'))
+      }),
+  )
+}
+
+export function readQueuedBlob(key: string): Promise<QueuedBlobRecord | null> {
+  return readRecord<QueuedBlobRecord>(BLOBS, key)
+}
+
+/** The queued upload of `blob` on this device, with its bytes, if any. */
+export function readQueuedBlobUpload(
+  blob: string,
+): Promise<QueuedBlobRecord | null> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<QueuedBlobRecord | null>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction
+          .objectStore(BLOBS)
+          .index('blob')
+          .getAll(IDBKeyRange.only(blob))
+        request.onsuccess = () =>
+          resolve(
+            (request.result as QueuedBlobRecord[]).find(
+              (record) => record.kind === 'upload',
+            ) ?? null,
+          )
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue read failed'))
+      }),
+  )
+}
+
+export function removeQueuedBlob(key: string): Promise<void> {
+  return deleteRecords(BLOBS, [key])
+}
+
+/** Queued image uploads and references, unsent changes (FR-IMAGE-034). */
+export function queuedBlobCount(): Promise<number> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<number>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction.objectStore(BLOBS).count()
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue count failed'))
+      }),
+  )
 }
 
 export async function snapshotFromState(state: Uint8Array): Promise<Snapshot> {
