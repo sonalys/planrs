@@ -1,13 +1,15 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SectionEventMessage } from '@/lib/api/socket'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
 import { canvasStoredValue } from '@/lib/models/canvas'
 
 /*
  * Requirements: a change to a canvas object is drawn with its new values from
  * the moment it is made until it is stored, also when an earlier state of the
- * object arrives meanwhile (FR-CANVAS-156); the properties one change sets on
- * one object are stored in one change to its document (FR-CANVAS-157).
+ * object reaches the canvas meanwhile (FR-CANVAS-156); the properties one
+ * change stores in one document are stored in one change to it
+ * (FR-CANVAS-157).
  */
 
 // The server's copy of each object document, the changes sent to it, and a
@@ -16,6 +18,41 @@ const server = vi.hoisted(() => ({
   documents: new Map<string, unknown>(),
   sent: [] as Array<{ id: string; update: Uint8Array }>,
   gate: Promise.resolve() as Promise<void>,
+}))
+
+// The subscriptions that keep the canvas's objects loaded, by document.
+const subscriptions = vi.hoisted(() => {
+  const open = new Map<
+    string,
+    { onSectionEvent?: (event: SectionEventMessage) => void }
+  >()
+  class FakeSocket {
+    constructor(
+      readonly documentId: string,
+      _mode: unknown,
+      readonly handlers: {
+        onSectionEvent?: (event: SectionEventMessage) => void
+      },
+    ) {
+      open.set(documentId, handlers)
+    }
+    connect(): void {}
+    close(): void {
+      open.delete(this.documentId)
+    }
+  }
+  return { open, FakeSocket }
+})
+
+vi.mock('@/lib/api/socket', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/socket')>()),
+  DocumentSocket: subscriptions.FakeSocket,
+}))
+
+// Every object of the canvas is readable.
+vi.mock('@/lib/models/referenceAccess', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/models/referenceAccess')>()),
+  referenceVisibility: () => ({ visible: true, request: false }),
 }))
 
 vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
@@ -43,10 +80,10 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
 }))
 
 const { applyCanvasChanges } = await import('./canvas.svelte')
-const { showDocumentValues, tableDataState } = await import(
-  './tableData.svelte'
-)
+const { syncTableData, tableDataState } = await import('./tableData.svelte')
 const { accessState } = await import('./access.svelte')
+const { pageDocumentState } = await import('./pageDocument.svelte')
+const { routingState } = await import('./routing.svelte')
 
 function deferred() {
   let resolve!: () => void
@@ -64,7 +101,10 @@ function storedValues(x: number, y: number): Record<string, unknown> {
   }
 }
 
-/** A rectangle at (x, y), on the server and as the canvas shows it. */
+/**
+ * A page whose canvas lists one rectangle at (x, y), on the server and as
+ * the canvas's subscription first hears it.
+ */
 function placeObject(x: number, y: number): DocumentId {
   const id = newDocumentId()
   const document = new WasmCrdtDocument()
@@ -72,11 +112,30 @@ function placeObject(x: number, y: number): DocumentId {
     document.setProperty(path, JSON.stringify(value))
   }
   server.documents.set(id, document)
-  tableDataState.tableDocValues = {
-    ...tableDataState.tableDocValues,
-    [id]: storedValues(x, y),
+  routingState.selectedId = newDocumentId()
+  pageDocumentState.snapshot = {
+    ...pageDocumentState.snapshot,
+    blocks: [
+      { id: newSectionId(), type: 'canvas', canvas: { objects: [{ $ref: id }] } },
+    ],
   }
+  syncTableData()
+  hear(id, storedValues(x, y))
   return id
+}
+
+/** The canvas's subscription to `id` hears that it holds `properties`. */
+function hear(id: DocumentId, properties: Record<string, unknown>): void {
+  const handlers = subscriptions.open.get(id)
+  if (!handlers?.onSectionEvent) throw new Error(`no subscription to ${id}`)
+  handlers.onSectionEvent({
+    type: 'section_event',
+    document_id: id,
+    id: 0,
+    section: 'properties',
+    present: true,
+    value: properties,
+  })
 }
 
 function serverValues(id: DocumentId): Record<string, unknown> {
@@ -111,9 +170,11 @@ describe('storing a canvas change', () => {
 
     // The one change, applied to the document as it was, moves it fully.
     expect(server.sent).toHaveLength(1)
+    const [change] = server.sent
+    if (!change) throw new Error('nothing was sent')
     const heard = new WasmCrdtDocument()
     heard.loadSnapshot(before)
-    heard.applyUpdate(server.sent[0]!.update)
+    heard.applyUpdate(change.update)
     const sent = JSON.parse(heard.getSection('properties'))
     expect(sent.x).toEqual(canvasStoredValue('x', 80))
     expect(sent.y).toEqual(canvasStoredValue('y', 130))
@@ -137,17 +198,17 @@ describe('storing a canvas change', () => {
     expect(shown(id)).toEqual(moved)
 
     // The subscription hears the old place, then a state with only x moved.
-    showDocumentValues(id, storedValues(40, 60))
+    hear(id, storedValues(40, 60))
     expect(shown(id)).toEqual(moved)
-    showDocumentValues(id, { ...storedValues(80, 60) })
+    hear(id, storedValues(80, 60))
     expect(shown(id)).toEqual(moved)
 
     store.resolve()
     await saving
     expect(shown(id)).toEqual(moved)
 
-    // Once stored, what the server says is what is drawn.
-    showDocumentValues(id, storedValues(10, 20))
+    // Once stored, what the subscription hears is what is drawn.
+    hear(id, storedValues(10, 20))
     expect(shown(id)).toEqual({
       x: canvasStoredValue('x', 10),
       y: canvasStoredValue('y', 20),
@@ -169,7 +230,7 @@ describe('storing a canvas change', () => {
     expect(shown(id)).toEqual(second)
 
     // The first move is heard back before the second is stored.
-    showDocumentValues(id, storedValues(80, 130))
+    hear(id, storedValues(80, 130))
     expect(shown(id)).toEqual(second)
 
     store.resolve()
