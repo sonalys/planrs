@@ -65,7 +65,9 @@ behavior is specified in
   the link rules, the address rules, the HTML metadata reader (`og:*`,
   `twitter:*`, `<title>`, `<meta name="description">`, touch icons), text
   limits, and image sniffing. It parses HTML with `lol_html`, which streams,
-  stops early, and follows the page's declared charset. The server's
+  stops early, and follows the page's declared charset. Entities are decoded
+  with `html-escape`, because `lol_html` returns attribute and text values
+  as they are written in the page. The server's
   `LinkPreviewFetcher` port has one adapter, built on `reqwest` with a
   resolver that applies the address rules. Like Sable's crate, the scraper
   could later run in the WASM core or a native shell without the server.

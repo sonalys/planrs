@@ -1,0 +1,21 @@
+[package]
+name = "planrs-link-preview"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Link previews without a network (DR-0045): which links and addresses may be
+# fetched, what a page's head says about it, and what an image's bytes are.
+# The server's fetcher feeds it; it also builds for the WASM core.
+[dependencies]
+# Decodes the page's declared charset; lol_html takes its encodings.
+encoding_rs = "0.8.35"
+# lol_html passes text and attribute values through with their entities.
+html-escape = "0.3.1"
+# Streams the page and stops at the end of its head.
+lol_html = "3.0.3"
+url = "2.5.9"
+
+[lints]
+workspace = true

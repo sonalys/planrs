@@ -75,7 +75,8 @@ anything but the public web.
 - **FR-UNFURL-004** When the request carries a `Sec-Fetch-Site` header other
   than `same-origin` or `none`, the server shall answer `403` and fetch
   nothing.
-- **FR-UNFURL-005** When the body is not JSON of that shape, or `url` is not a
+- **FR-UNFURL-005** When the body is not JSON of that shape sent as
+  `application/json`, or `url` is not a
   previewable link, the server shall answer `400` and fetch nothing. The
   link's fragment shall be dropped before it is fetched and in the answered
   `url`.
@@ -114,8 +115,9 @@ anything but the public web.
   and 100 for the site.
 - **FR-UNFURL-023** The image link shall be the first of `og:image:secure_url`,
   `og:image`, `og:image:url`, `twitter:image`, `twitter:image:src`, and the
-  `apple-touch-icon` link, resolved against the page's final URL. Only a
-  previewable link shall be fetched as the image.
+  `apple-touch-icon` link that, resolved against the page's final URL, is a
+  previewable link; a candidate that is not one is skipped. Only a previewable
+  link shall be fetched as the image.
 
 ### The thumbnail
 
@@ -141,8 +143,10 @@ anything but the public web.
 ## Non-functional requirements
 
 - **NFR-UNFURL-001** A preview shall take at most ten seconds, from the first
-  connection to the answer, after which the server answers `422`
-  (`FR-UNFURL-013`). Each connection attempt shall take at most five seconds.
+  connection to the answer. When the time runs out while the page is read,
+  the server answers `422` (`FR-UNFURL-013`); when it runs out while the image
+  is read, the server answers the preview without an image
+  (`FR-UNFURL-030`). Each connection attempt shall take at most five seconds.
 - **NFR-UNFURL-002** At most eight previews shall be fetched at once across the
   server; further requests wait for one to finish, within their own time
   limit.

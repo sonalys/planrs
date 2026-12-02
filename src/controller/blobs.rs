@@ -165,7 +165,7 @@ fn upload_response(status: StatusCode, document: &DocumentSummary) -> Response {
     response
 }
 
-fn plain(status: StatusCode, message: impl Into<String>) -> Response {
+pub(super) fn plain(status: StatusCode, message: impl Into<String>) -> Response {
     (status, message.into()).into_response()
 }
 
@@ -180,11 +180,11 @@ fn too_large() -> Response {
     )
 }
 
-fn internal_error() -> Response {
+pub(super) fn internal_error() -> Response {
     StatusCode::INTERNAL_SERVER_ERROR.into_response()
 }
 
-fn service_error(error: ServiceError) -> Response {
+pub(super) fn service_error(error: ServiceError) -> Response {
     let status = match &error {
         ServiceError::BadRequest(_) => StatusCode::BAD_REQUEST,
         ServiceError::Forbidden => StatusCode::FORBIDDEN,
@@ -313,7 +313,7 @@ fn matches_if_none_match(headers: &HeaderMap, tag: &str) -> bool {
 /// The upload takes any body, so a form on a sibling site (which still sends
 /// the `SameSite=Lax` cookie) could otherwise upload in a member's name
 /// (`FR-BLOB-017`). Clients that send no `Sec-Fetch-Site` are not browsers.
-fn from_another_origin(headers: &HeaderMap) -> bool {
+pub(super) fn from_another_origin(headers: &HeaderMap) -> bool {
     headers
         .get("sec-fetch-site")
         .is_some_and(|site| site != "same-origin" && site != "none")
@@ -345,8 +345,8 @@ fn insert_header(response: &mut Response, name: HeaderName, value: &str) {
 }
 
 /// Whether the principal may make `document` refer to a blob: they must be
-/// able to write it (`FR-BLOB-004`, `FR-BLOB-015`).
-async fn require_writable(
+/// able to write it (`FR-BLOB-004`, `FR-BLOB-015`, `FR-UNFURL-003`).
+pub(super) async fn require_writable(
     state: &AppState,
     principal: &AccessPrincipal,
     document: DocumentId,
@@ -430,6 +430,86 @@ async fn create_blob_document(
         "Created document"
     );
     Ok(document)
+}
+
+/// What a blob document records about stored bytes (`FR-BLOB-007`).
+fn stored_properties(media_type: &str, size: u64, key: &BlobKey, name: Option<&str>) -> Value {
+    let mut stored = json!({
+        "state": BLOB_STORED,
+        "media_type": media_type,
+        "size": size,
+        "sha256": key.as_str(),
+        "path": key.as_str(),
+    });
+    if let (Some(name), Some(stored)) = (name, stored.as_object_mut()) {
+        stored.insert("name".to_string(), json!(name));
+    }
+    stored
+}
+
+/// The properties of a new blob document for stored bytes, with `document`
+/// as its first referrer (`FR-BLOB-004`, `FR-BLOB-007`).
+fn new_blob_properties(stored: &Value, document: DocumentId) -> Value {
+    let mut properties = stored.clone();
+    if let Some(properties) = properties.as_object_mut() {
+        properties.insert("content_type".to_string(), json!(BLOB_CONTENT_TYPE));
+        properties.insert("referrers".to_string(), json!([document]));
+    }
+    properties
+}
+
+/// A blob document [`create_blob`] made.
+pub(super) struct CreatedBlob {
+    pub(super) id: DocumentId,
+    pub(super) size: u64,
+}
+
+/// Why [`create_blob`] left nothing a client can read.
+pub(super) enum CreateBlobError {
+    /// The bytes were not stored (`FR-BLOB-003`, `FR-BLOB-008`).
+    Store(BlobStoreError),
+    /// Access changed while the bytes were stored, or the document could not
+    /// be created (`FR-BLOB-004`, `FR-BLOB-008`).
+    Service(ServiceError),
+}
+
+/// Stores `body` and creates a new blob document for it under a new id, as
+/// an upload for `document` without an `id` does: the principal owns it and
+/// `document` is its first referrer (`FR-BLOB-004`, `FR-BLOB-007`,
+/// `FR-UNFURL-031`). The caller decided access before reading the body; it is
+/// decided again once the bytes are stored, before a document makes them
+/// reachable.
+pub(super) async fn create_blob(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    document: DocumentId,
+    media_type: &str,
+    name: Option<&str>,
+    body: BlobStream,
+    limit: u64,
+) -> Result<CreatedBlob, CreateBlobError> {
+    let PutBlob { key, size, .. } = state
+        .dependencies
+        .blob_store
+        .put(body, limit)
+        .await
+        .map_err(CreateBlobError::Store)?;
+    // Bytes no document names are left to the maintenance job: other uploads
+    // of the same bytes may be using them (`FR-BLOB-030`).
+    require_writable(state, principal, document)
+        .await
+        .map_err(CreateBlobError::Service)?;
+    let properties =
+        new_blob_properties(&stored_properties(media_type, size, &key, name), document);
+    match create_blob_document(state, principal, DocumentId::default(), properties).await {
+        Ok(created) => Ok(CreatedBlob {
+            id: created.id,
+            size,
+        }),
+        // A new id names nothing yet.
+        Err(BlobCreateError::IdTaken) => Err(CreateBlobError::Service(ServiceError::Backend)),
+        Err(BlobCreateError::Service(error)) => Err(CreateBlobError::Service(error)),
+    }
 }
 
 /// `POST /api/blobs?document=…&name=…` with the file as the raw request
@@ -550,24 +630,11 @@ pub(super) async fn upload_blob(
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
-    let mut stored = json!({
-        "state": BLOB_STORED,
-        "media_type": media_type,
-        "size": size,
-        "sha256": key.as_str(),
-        "path": key.as_str(),
-    });
-    if let (Some(name), Some(stored)) = (&name, stored.as_object_mut()) {
-        stored.insert("name".to_string(), json!(name));
-    }
+    let stored = stored_properties(&media_type, size, &key, name.as_deref());
     if let Some(pending) = pending {
         return fill_pending(&state, &principal, &pending, &stored).await;
     }
-    let mut properties = stored.clone();
-    if let Some(properties) = properties.as_object_mut() {
-        properties.insert("content_type".to_string(), json!(BLOB_CONTENT_TYPE));
-        properties.insert("referrers".to_string(), json!([document]));
-    }
+    let properties = new_blob_properties(&stored, document);
     let id = requested.unwrap_or_default();
     match create_blob_document(&state, &principal, id, properties).await {
         Ok(created) => upload_response(StatusCode::CREATED, &created),

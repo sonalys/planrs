@@ -1,6 +1,7 @@
 use planrs::{
     adapters::{
         filesystem_blobs::FilesystemBlobStore,
+        http_link_preview::HttpLinkPreviewFetcher,
         postgres::{PoolConfig, PostgresRepository},
     },
     controller::{
@@ -9,9 +10,12 @@ use planrs::{
         router::{self, Dependencies},
     },
     oidc::{OidcConfig, OidcProvider},
-    ports::repository::{
-        AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
-        OnboardingRepository, SessionRepository, UserRepository,
+    ports::{
+        link_preview::LinkPreviewFetcher,
+        repository::{
+            AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
+            OnboardingRepository, SessionRepository, UserRepository,
+        },
     },
 };
 use std::{
@@ -51,6 +55,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+
+    // An unknown setting stops startup rather than guessing (FR-UNFURL-040).
+    let link_previews: Option<Arc<dyn LinkPreviewFetcher>> =
+        if link_previews_enabled(env::var("PLANRS_LINK_PREVIEWS").ok().as_deref())? {
+            info!("Link previews are enabled");
+            Some(Arc::new(HttpLinkPreviewFetcher::new()?))
+        } else {
+            info!("Link previews are disabled");
+            None
+        };
 
     // A server that could not keep uploads does not start (FR-BLOB-040).
     let blob_store = Arc::new(FilesystemBlobStore::new(blob_dir(
@@ -178,6 +192,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         document_batch_writer,
         oidc,
         blob_store,
+        link_previews,
     });
     let address = env::var("PLANRS_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
     let listener = tokio::net::TcpListener::bind(&address).await?;
@@ -211,6 +226,19 @@ fn blob_dir(value: Option<&OsStr>) -> PathBuf {
     value
         .filter(|value| !value.is_empty())
         .map_or_else(|| PathBuf::from("data/blobs"), PathBuf::from)
+}
+
+/// Whether `PLANRS_LINK_PREVIEWS` turns link previews on: `on`, the default
+/// when the variable is unset or blank, or `off`. Any other value stops
+/// startup (FR-UNFURL-040, FR-API-006).
+fn link_previews_enabled(value: Option<&str>) -> Result<bool, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None | Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(value) => Err(format!(
+            "PLANRS_LINK_PREVIEWS must be on or off, got {value:?}"
+        )),
+    }
 }
 
 /// Waits for Ctrl+C or, in containers, the SIGTERM sent by `docker stop`.
@@ -258,6 +286,19 @@ mod tests {
         assert!(max_connections(Some("0")).is_err());
         assert!(max_connections(Some("-1")).is_err());
         assert!(max_connections(Some("many")).is_err());
+    }
+
+    // FR-UNFURL-040
+    #[test]
+    fn link_previews_are_on_unless_turned_off() {
+        assert_eq!(link_previews_enabled(None), Ok(true));
+        assert_eq!(link_previews_enabled(Some("")), Ok(true));
+        assert_eq!(link_previews_enabled(Some("  ")), Ok(true));
+        assert_eq!(link_previews_enabled(Some("on")), Ok(true));
+        assert_eq!(link_previews_enabled(Some(" off ")), Ok(false));
+        for invalid in ["true", "false", "0", "1", "OFF", "disabled", "of"] {
+            assert!(link_previews_enabled(Some(invalid)).is_err(), "{invalid}");
+        }
     }
 
     // FR-BLOB-040

@@ -9,6 +9,7 @@ use super::invitations::{
     accept_invitation, archive_invitation, create_invitation, get_invitation, list_invitations,
     revoke_invitation,
 };
+use super::link_previews::preview_link;
 use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
 use super::roles::{create_role, delete_role, list_roles, update_role};
 use super::session::{login, logout, recover_session};
@@ -47,6 +48,9 @@ pub struct Dependencies {
     pub oidc: Option<Arc<crate::oidc::OidcProvider>>,
     /// Where uploaded files' bytes are kept (DR-0042).
     pub blob_store: Arc<dyn ports::blob_store::BlobStore>,
+    /// Fetches linked pages for their previews; `None` when
+    /// `PLANRS_LINK_PREVIEWS` turns them off (DR-0045, `FR-UNFURL-040`).
+    pub link_previews: Option<Arc<dyn ports::link_preview::LinkPreviewFetcher>>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
@@ -108,6 +112,7 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/blobs", post(upload_blob))
         .route("/blobs/{id}", get(download_blob))
         .route("/blobs/{id}/references/{document}", put(reference_blob))
+        .route("/link-previews", post(preview_link))
         .route("/graphql", post(execute_graphql))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })
