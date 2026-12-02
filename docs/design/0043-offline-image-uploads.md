@@ -48,8 +48,9 @@ gone or that they may not see. The behavior is specified in
 - **The bytes wait in IndexedDB.** The `planrs-offline` database gains a
   `blobs` store (database version 4; older databases are upgraded in place).
   Each record holds the blob document id, the page, the name, media type,
-  size, the bytes as a `Blob`, the device owner, and its place in the
-  queue. Queued references (`PUT /api/blobs/{id}/references/{document}`)
+  size, the bytes as an `ArrayBuffer` (a `Blob` does not survive every
+  IndexedDB implementation, including the one the tests run on), the device
+  owner, and its place in the queue. Queued references (`PUT /api/blobs/{id}/references/{document}`)
   wait in the same store as records without bytes, so uploads and references
   keep one order. The queue drains after the document outbox, one record at
   a time, and a record is deleted only once the server confirms it.
