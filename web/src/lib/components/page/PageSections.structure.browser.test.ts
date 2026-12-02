@@ -1,5 +1,5 @@
 import { render, waitFor } from '@testing-library/svelte'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
 import {
@@ -30,17 +30,20 @@ import type {
 /*
  * Requirements: a selection of the whole page keeps the page's block
  * structure. Cutting it and pasting it back, or deleting it and undoing,
- * gives the same sequence of text, checklist view, table view, table, and
- * checklist blocks with the same content.
+ * gives the same sequence of text, checklist view, table view, table,
+ * checklist, and image blocks with the same content.
  *
  * The page is the seeded "All features" gallery: headings and paragraphs
- * around a checklist view, a table view, a table the page owns, and a
- * checklist the page owns.
+ * around a checklist view, a table view, a table the page owns, a checklist
+ * the page owns, and an image.
  */
 
 const SOURCE = documentId('0190a000-0000-7000-8000-000000000c01')
 // DR-0037: the list of the source page's checklist block.
 const SOURCE_LIST = documentId('0190a000-0000-7000-8000-000000000c02')
+// The blob the page's image block shows (FR-IMAGE-021).
+const IMAGE_BLOB = documentId('0190a000-0000-7000-8000-000000000c03')
+const IMAGE = { blob: IMAGE_BLOB, width: 480, height: 270, alt: 'Sunset gradient' }
 
 function sectionId(suffix: string): PageSectionEntry['id'] {
   return trySectionId(
@@ -73,6 +76,7 @@ const checklistView = sectionId('05')
 const tableView = sectionId('08')
 const localTable = sectionId('11')
 const localChecklist = sectionId('14')
+const image = sectionId('16')
 // The blocks of the source page the two views show.
 const sourceChecklist = sectionId('a1')
 const sourceTable = sectionId('a2')
@@ -105,6 +109,8 @@ function allFeatures(): PageSectionEntry[] {
     text('12', '<h2>Local checklist</h2>'),
     text('13', '<p>This checklist belongs to the gallery itself.</p>'),
     { id: localChecklist, type: 'checklist' },
+    text('15', '<h2>Image</h2>'),
+    { id: image, type: 'image', image: { ...IMAGE } },
   ]
 }
 
@@ -181,6 +187,11 @@ function structure(container: HTMLElement): string[] {
     }
     const block = node.querySelector('.page-block')
     if (!block) return 'widget: not rendered'
+    if (block.classList.contains('image-section')) {
+      // The blob and text alternative, whether or not the image loaded.
+      const figure = block.querySelector<HTMLElement>('.image-block')
+      return `image: ${figure?.dataset.blob ?? 'none'} "${figure?.dataset.alt ?? ''}"`
+    }
     const view = block.classList.contains('view-block')
     if (block.classList.contains('checklist-block')) {
       const rows = [...block.querySelectorAll('.check-row')].map(
@@ -203,12 +214,13 @@ async function settled(container: HTMLElement): Promise<string[]> {
   return waitFor(
     () => {
       const blocks = structure(container)
-      expect(blocks).toHaveLength(14)
+      expect(blocks).toHaveLength(16)
       expect(blocks.join('\n')).not.toContain('not rendered')
       expect(blocks[4]).toContain('Confirm the checkbox stays read-only')
       expect(blocks[13]).toContain('Check the redacted private reference')
       expect(blocks[7]).toContain('3 rows')
       expect(blocks[10]).toContain('3 rows')
+      expect(blocks[15]).toBe(`image: ${IMAGE_BLOB} "Sunset gradient"`)
       return blocks
     },
     { timeout: 5000 },
@@ -234,6 +246,10 @@ function clipboardEvent(
 }
 
 describe('PageSections whole-page structure', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
   // FR-SECTION-057
   it('copies the whole page with its block boundaries', async () => {
     const container = setup()
@@ -259,7 +275,11 @@ describe('PageSections whole-page structure', () => {
       'text',
       'text',
       'checklist',
+      'text',
+      'image',
     ])
+    // FR-IMAGE-021: the image goes as its block, naming the same blob.
+    expect(blocks?.[15]).toEqual({ type: 'image', image: IMAGE })
     const checklist = blocks?.[13]
     expect(
       checklist?.type === 'checklist'
@@ -278,8 +298,20 @@ describe('PageSections whole-page structure', () => {
     expect(structure(container)).toEqual(before)
   })
 
-  // FR-SECTION-057, FR-SECTION-058, FR-SECTION-059
+  // FR-SECTION-057, FR-SECTION-058, FR-SECTION-059, FR-IMAGE-020, FR-IMAGE-021, FR-IMAGE-022
   it('gives the same structure after select all, cut, and paste', async () => {
+    // Every request to the blob API, to see that nothing is uploaded again.
+    const requests: string[] = []
+    const fromNetwork = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        if (!url.pathname.startsWith('/api/blobs')) return fromNetwork(input, init)
+        requests.push(`${init?.method ?? 'GET'} ${url.pathname}`)
+        return Promise.resolve(new Response(null, { status: 204 }))
+      }),
+    )
     const container = setup()
     const before = await settled(container)
     await selectAll(container)
@@ -292,7 +324,7 @@ describe('PageSections whole-page structure', () => {
       expect(structure(container)).toEqual(['text: p()']),
     )
     expect(parsePageClipboard(copiedContent(data).getData(PAGE_CLIPBOARD_MIME))).toHaveLength(
-      14,
+      16,
     )
 
     flowEditor(container).dispatchEvent(clipboardEvent('paste', data))
@@ -310,9 +342,14 @@ describe('PageSections whole-page structure', () => {
       checklists.map((block) => block.classList.contains('view-block')),
     ).toEqual([true, false])
     expect(container.querySelectorAll('.table-block.view-block')).toHaveLength(1)
+    // FR-IMAGE-021: the pasted image shows the same blob, not an upload. The
+    // harness has no current page and its paste adds no blob references;
+    // those of the app's paste (FR-IMAGE-022) are covered by
+    // `imageReferences.test.ts`.
+    expect(requests.filter((request) => request.startsWith('POST'))).toEqual([])
   })
 
-  // FR-SECTION-058
+  // FR-SECTION-058, FR-IMAGE-020
   it('gives the same structure after select all, cut, and undo', async () => {
     const container = setup()
     const before = await settled(container)
@@ -333,7 +370,7 @@ describe('PageSections whole-page structure', () => {
     })
   })
 
-  // FR-SECTION-058
+  // FR-SECTION-058, FR-IMAGE-020
   it('gives the same structure after select all, Backspace, and undo', async () => {
     const container = setup()
     const before = await settled(container)
@@ -417,7 +454,7 @@ describe('PageSections paste at the caret', () => {
     const before = await settled(container)
     await pasteAt(container, 'This checklist belongs')
 
-    await waitFor(() => expect(structure(container)).toHaveLength(16), {
+    await waitFor(() => expect(structure(container)).toHaveLength(18), {
       timeout: 5000,
     })
     const after = structure(container)
@@ -440,7 +477,7 @@ describe('PageSections paste at the caret', () => {
     const before = await settled(container)
     await pasteAt(container, '')
 
-    await waitFor(() => expect(structure(container)).toHaveLength(15), {
+    await waitFor(() => expect(structure(container)).toHaveLength(17), {
       timeout: 5000,
     })
     const after = structure(container)
@@ -459,7 +496,7 @@ describe('PageSections paste at the caret', () => {
       copied({ type: 'table', table: tableConfig(2) }),
     )
 
-    await waitFor(() => expect(structure(container)).toHaveLength(16), {
+    await waitFor(() => expect(structure(container)).toHaveLength(18), {
       timeout: 5000,
     })
     const after = structure(container)
@@ -484,7 +521,7 @@ describe('PageSections paste at the caret', () => {
       copied({ type: 'view', view: { $ref: SOURCE, block: sourceTable } }),
     )
 
-    await waitFor(() => expect(structure(container)).toHaveLength(16), {
+    await waitFor(() => expect(structure(container)).toHaveLength(18), {
       timeout: 5000,
     })
     const after = structure(container)
@@ -504,7 +541,7 @@ describe('PageSections paste at the caret', () => {
     const before = await settled(container)
     await pasteAt(container, TEXT)
 
-    await waitFor(() => expect(structure(container)).toHaveLength(15), {
+    await waitFor(() => expect(structure(container)).toHaveLength(17), {
       timeout: 5000,
     })
     const after = structure(container)
@@ -659,7 +696,9 @@ describe('PageSections clipboard commands', () => {
       parsePageClipboard(
         clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
       ),
-    ).toHaveLength(14)
+    ).toHaveLength(16)
+    // FR-IMAGE-025: a copy of more than one block carries no image.
+    expect(clipboard.writtenImage()).toBeNull()
 
     // The browser pastes on its own; no paste event comes before it. The
     // paste lands in the page's catcher, not in the text, and the page takes
@@ -751,7 +790,7 @@ describe('PageSections clipboard commands', () => {
     await userEvent.keyboard('{Control>}x{/Control}')
 
     // The checklist is gone with its entries, not left empty.
-    await waitFor(() => expect(structure(container)).toHaveLength(13))
+    await waitFor(() => expect(structure(container)).toHaveLength(15))
     const after = structure(container)
     expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
     expect(after[12]).toMatch(/^text: p\(This/)
@@ -804,7 +843,7 @@ describe('PageSections clipboard commands', () => {
     )
     // The blocks above it are as they were, but for the cut paragraph.
     const after = structure(container)
-    expect(after).toHaveLength(14)
+    expect(after).toHaveLength(16)
     expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
   })
 
@@ -820,7 +859,7 @@ describe('PageSections clipboard commands', () => {
       parsePageClipboard(
         clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
       ),
-    ).toHaveLength(14)
+    ).toHaveLength(16)
     expect(structure(container)).toEqual(before)
   })
 

@@ -129,6 +129,16 @@
     onselection?: (ids: DocumentId[]) => void
     /** Leave the canvas for the block above (-1) or below (1). */
     onexit?: (direction: -1 | 1) => boolean | void
+    /**
+     * FR-CANVAS-155: put the caret after the block (FR-SECTION-010); false
+     * when the viewer has no such position.
+     */
+    onblockend?: () => boolean
+    /**
+     * FR-CANVAS-155: a writer's Enter adds an empty text block below the
+     * canvas. Left out for a viewer who may not write the page.
+     */
+    onenter?: () => void
     linkForm?: Snippet
     /**
      * FR-CANVAS-130: what a linked typed value is shown and edited with:
@@ -175,6 +185,8 @@
     onunlink,
     onpointer,
     onexit,
+    onblockend,
+    onenter,
     linkForm,
     values = { documents: [] },
     onvalue,
@@ -1679,9 +1691,25 @@
     if (event.key.startsWith('Arrow')) {
       if (selected.length === 0 || !canWrite) {
         if (expanded) return
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          if (command || event.altKey) return
+          // FR-CANVAS-155: right is the caret position after the block, left
+          // the end of the block above; with neither the canvas keeps focus.
+          if (event.key === 'ArrowRight') onblockend?.()
+          else onexit?.(-1)
+          handled()
+          return
+        }
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-        // At the edge of the page the key is left to the page.
-        if (onexit?.(event.key === 'ArrowUp' ? -1 : 1) === false) return
+        // Past the page's last block the caret stops after it (FR-CANVAS-155,
+        // FR-SECTION-029). At the edge of the page the key is left to the
+        // page.
+        if (
+          onexit?.(event.key === 'ArrowUp' ? -1 : 1) === false &&
+          (event.key === 'ArrowUp' || onblockend?.() !== true)
+        ) {
+          return
+        }
         handled()
         return
       }
@@ -1719,6 +1747,18 @@
     }
     if (event.key === 'Enter' && single && single.shape !== 'arrow') {
       startEditing(single)
+      handled()
+      return
+    }
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      selected.length === 0 &&
+      !expanded &&
+      onenter
+    ) {
+      // FR-CANVAS-155: Enter on the canvas starts a new line below it.
+      onenter()
       handled()
       return
     }

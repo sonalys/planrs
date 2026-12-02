@@ -1,14 +1,20 @@
-import { render, waitFor } from '@testing-library/svelte'
-import { describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cleanup, render, waitFor } from '@testing-library/svelte'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cdp, userEvent } from 'vitest/browser'
 import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
+import { routingState } from '@/lib/app/routing.svelte'
 import { activeSelectionReport } from '@/lib/collab/textSelectionState'
 import {
   CHECKLIST_CLIPBOARD_MIME,
   serializeChecklistClipboard,
 } from '@/lib/editor/checklistClipboard'
 import type { ChecklistItemState } from '@/lib/models/checklist'
-import { documentId, newColumnId, trySectionId } from '@/lib/models/ids'
+import {
+  documentId,
+  newColumnId,
+  type SectionId,
+  trySectionId,
+} from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 
 /*
@@ -1176,4 +1182,1574 @@ describe('PageSections drag selection beside the content', () => {
       bar.remove()
     }
   })
+})
+
+describe('PageSections caret after a block from a press beside it', () => {
+  const tableBlock = '0190a000-0000-7000-8000-000000000a01'
+  const viewBlock = '0190a000-0000-7000-8000-000000000a02'
+  const canvasBlock = '0190a000-0000-7000-8000-000000000a03'
+  const imageBlock = '0190a000-0000-7000-8000-000000000a04'
+  const emptyChecklist = '0190a000-0000-7000-8000-000000000a05'
+  const tailText = '0190a000-0000-7000-8000-000000000a06'
+
+  const blocks: PageSectionEntry[] = [
+    section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+    section(checklist, { type: 'checklist' }),
+    section(tableBlock, {
+      type: 'table',
+      table: {
+        columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+        rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000a11') }],
+        cells: {},
+      },
+    }),
+    section(viewBlock, {
+      type: 'view',
+      view: {
+        $ref: documentId('0190a000-0000-7000-8000-000000000a12'),
+        block: trySectionId(textA) as SectionId,
+      },
+    }),
+    section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
+    // Narrower than the page: the block hugs the image (FR-IMAGE-010).
+    // Nothing serves the blob, so its message stands in the image's box.
+    section(imageBlock, {
+      type: 'image',
+      image: {
+        blob: documentId('0190a000-0000-7000-8000-000000000a13'),
+        alt: 'Plan',
+        width: 200,
+        height: 100,
+      },
+    }),
+    section(emptyChecklist, { type: 'checklist' }),
+    section(tailText, {
+      type: 'text',
+      value: '<p>tail text after the blocks</p>',
+    }),
+  ]
+
+  async function setupBlocks() {
+    const onRemoveBlockEnd = vi.fn()
+    const { container } = render(PageSectionsHarness, {
+      sections: blocks,
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      checklistSupported: true,
+      onRemoveBlockEnd,
+    })
+    // Margins beside the text column, as the app's page has.
+    container.style.padding = '40px 30px'
+    const { labels } = await flowAndLabels(container)
+    /** The image's box; the element showing it changes once it settles. */
+    const picture = (): DOMRect => {
+      const found = container.querySelector<HTMLElement>(
+        '.image-section .image-block-focus',
+      )
+      if (!found) throw new Error('image missing')
+      return found.getBoundingClientRect()
+    }
+    await waitFor(() => expect(picture().height).toBeGreaterThan(0))
+    const block = (id: string): HTMLElement => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-page-section="${id}"]`,
+      )
+      if (!found) throw new Error(`block ${id} missing`)
+      return found
+    }
+    const caretOf = (id: string): HTMLElement => {
+      const found = block(id).querySelector<HTMLElement>(
+        `[data-block-end="${id}"]`,
+      )
+      if (!found) throw new Error(`caret after ${id} missing`)
+      return found
+    }
+    /** A real mouse press at a point of the viewport. */
+    const press = async (x: number, y: number): Promise<void> => {
+      const box = container.getBoundingClientRect()
+      await userEvent.pointer([
+        {
+          target: container,
+          coords: { x: x - box.left, y: y - box.top },
+          keys: '[MouseLeft]',
+        },
+      ])
+    }
+    return { container, labels, picture, block, caretOf, press, onRemoveBlockEnd }
+  }
+
+  /** The caret is after the block, and no text caret is left inside it. */
+  async function expectCaretAfter(
+    block: HTMLElement,
+    caret: HTMLElement,
+  ): Promise<void> {
+    await waitFor(() => expect(document.activeElement).toBe(caret))
+    const frame = block.closest('[data-section-widget-frame]')
+    expect(frame).not.toBeNull()
+    const selection = window.getSelection()
+    expect(frame?.contains(selection?.anchorNode ?? null)).toBe(false)
+    expect(frame?.contains(selection?.focusNode ?? null)).toBe(false)
+  }
+
+  // FR-SECTION-083, FR-SECTION-010
+  it('puts the caret after a table, a view, a canvas, an image, or an empty checklist from a press in the right margin', async () => {
+    const { container, block, caretOf, press, onRemoveBlockEnd } =
+      await setupBlocks()
+    const right = container.getBoundingClientRect().right - 10
+    const ids = [tableBlock, viewBlock, canvasBlock, imageBlock, emptyChecklist]
+    for (const id of ids) {
+      const element = block(id)
+      const box = element.getBoundingClientRect()
+      expect(box.height, id).toBeGreaterThan(0)
+      expect(box.right, id).toBeLessThan(right)
+
+      await press(right, box.top + box.height / 2)
+
+      await expectCaretAfter(element, caretOf(id))
+      // FR-SECTION-010: Backspace there removes the block.
+      await userEvent.keyboard('{Backspace}')
+      expect(onRemoveBlockEnd).toHaveBeenLastCalledWith(id)
+    }
+    expect(onRemoveBlockEnd).toHaveBeenCalledTimes(ids.length)
+  })
+
+  // FR-SECTION-083, FR-SECTION-050
+  it('puts the caret just right of a narrow image from a press beside it in its frame', async () => {
+    const { block, caretOf, picture, press, onRemoveBlockEnd } =
+      await setupBlocks()
+    const element = block(imageBlock)
+    const frame = element.closest<HTMLElement>('[data-section-widget-frame]')
+    const image = picture()
+    const x = image.right + 30
+    const y = image.top + image.height / 2
+    // The blank space beside the image is the block's frame, not the margin.
+    const hit = document.elementFromPoint(x, y)
+    expect(frame?.contains(hit)).toBe(true)
+    expect(element.contains(hit)).toBe(false)
+
+    await press(x, y)
+
+    const caret = caretOf(imageBlock)
+    await expectCaretAfter(element, caret)
+    // FR-SECTION-050: a bar just right of the image, as tall as the image.
+    await waitFor(() => {
+      const shown = picture()
+      const bar = caret.getBoundingClientRect()
+      expect(bar.left).toBeGreaterThanOrEqual(shown.right)
+      expect(bar.left).toBeLessThanOrEqual(shown.right + 6)
+      expect(Math.abs(bar.top - shown.top)).toBeLessThanOrEqual(1)
+      expect(Math.abs(bar.bottom - shown.bottom)).toBeLessThanOrEqual(1)
+      expect(bar.width).toBeGreaterThan(0)
+    })
+    // FR-SECTION-010: Delete there removes the block as Backspace does.
+    await userEvent.keyboard('{Delete}')
+    expect(onRemoveBlockEnd).toHaveBeenCalledWith(imageBlock)
+  })
+
+  // FR-SECTION-050
+  it('draws the caret after an image in the page text color in light, dark, and forced colors', async () => {
+    const { container, caretOf, picture, press } = await setupBlocks()
+    const image = picture()
+    await press(image.right + 30, image.top + image.height / 2)
+    const caret = caretOf(imageBlock)
+    await waitFor(() => expect(document.activeElement).toBe(caret))
+    const swatch = document.createElement('span')
+    container.append(swatch)
+    const colorOf = (value: string): string => {
+      swatch.style.color = value
+      return getComputedStyle(swatch).color
+    }
+    // The provider's session type is only declared for its own test context.
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    const emulate = (features: Array<{ name: string; value: string }>) =>
+      session.send('Emulation.setEmulatedMedia', { features })
+    try {
+      const light = colorOf('var(--text)')
+      expect(getComputedStyle(caret).backgroundColor).toBe(light)
+
+      await emulate([{ name: 'prefers-color-scheme', value: 'dark' }])
+      await waitFor(() => expect(colorOf('var(--text)')).not.toBe(light))
+      expect(getComputedStyle(caret).backgroundColor).toBe(
+        colorOf('var(--text)'),
+      )
+
+      // Forced colors repaint backgrounds: the bar is a border in the
+      // system text color, still 2px wide.
+      await emulate([{ name: 'forced-colors', value: 'active' }])
+      await waitFor(() =>
+        expect(matchMedia('(forced-colors: active)').matches).toBe(true),
+      )
+      const style = getComputedStyle(caret)
+      expect(style.borderLeftStyle).toBe('solid')
+      expect(style.borderLeftWidth).toBe('2px')
+      expect(style.borderLeftColor).toBe(colorOf('CanvasText'))
+      expect(caret.getBoundingClientRect().width).toBeCloseTo(2, 0)
+    } finally {
+      await emulate([])
+      swatch.remove()
+    }
+  })
+
+  // FR-SECTION-083, FR-SECTION-070
+  it('puts the caret at the end of a checklist entry from a press right of it', async () => {
+    const { container, labels, caretOf, press } = await setupBlocks()
+    const [first] = labels
+    if (!first) throw new Error('label missing')
+    const row = first.closest<HTMLElement>('.check-row')?.getBoundingClientRect()
+    if (!row) throw new Error('row missing')
+
+    await press(container.getBoundingClientRect().right - 10, row.top + row.height / 2)
+
+    // A line of text at the press's height keeps the caret on that line.
+    await waitFor(() => expect(document.activeElement).toBe(first))
+    expect(document.activeElement).not.toBe(caretOf(checklist))
+    await userEvent.keyboard('Z')
+    await waitFor(() =>
+      expect(first.textContent).toBe('first checklist labelZ'),
+    )
+  })
+
+  // FR-SECTION-073, FR-SECTION-083
+  it('leaves a press left of a table to the browser', async () => {
+    const { container, block, caretOf, press } = await setupBlocks()
+    // As tall as a table of several rows: no line of text is near the
+    // middle of it.
+    block(tableBlock).style.minBlockSize = '240px'
+    const box = block(tableBlock).getBoundingClientRect()
+    let prevented: boolean | null = null
+    const watch = (event: MouseEvent): void => {
+      prevented = event.defaultPrevented
+    }
+    window.addEventListener('mousedown', watch)
+    try {
+      await press(
+        container.getBoundingClientRect().left + 12,
+        box.top + box.height / 2,
+      )
+    } finally {
+      window.removeEventListener('mousedown', watch)
+    }
+    expect(prevented).toBe(false)
+    expect(document.activeElement).not.toBe(caretOf(tableBlock))
+  })
+})
+
+describe('PageSections drag from beside a block', () => {
+  const tableBlock = '0190a000-0000-7000-8000-000000000b01'
+  const below = '0190a000-0000-7000-8000-000000000b02'
+
+  // FR-SECTION-071, FR-SECTION-083
+  it('selects from after a table to the pointer for a drag that starts beside it', async () => {
+    const onRemoveBlockEnd = vi.fn()
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(checklist, { type: 'checklist' }),
+        section(tableBlock, {
+          type: 'table',
+          table: {
+            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000b11') }],
+            cells: {},
+          },
+        }),
+        section(below, { type: 'text', value: '<p>below the table text</p>' }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistSupported: true,
+      onRemoveBlockEnd,
+    })
+    container.style.padding = '40px 30px'
+    const { flow } = await flowAndLabels(container)
+    const table = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-page-section="${tableBlock}"]`,
+      )
+      if (!found) throw new Error('table missing')
+      return found
+    })
+    const frame = table.closest<HTMLElement>('[data-section-widget-frame]')
+    const paragraph = [...container.querySelectorAll<HTMLElement>('p')].find(
+      (entry) => entry.textContent === 'below the table text',
+    )
+    const text = paragraph?.firstChild
+    if (!frame || !paragraph || !text) throw new Error('blocks missing')
+    const word = document.createRange()
+    word.setStart(text, 0)
+    word.setEnd(text, 'below the'.length)
+    const end = word.getBoundingClientRect()
+    const box = container.getBoundingClientRect()
+    const tableBox = table.getBoundingClientRect()
+    const right = box.width - 10
+    const at = (x: number, y: number) => ({
+      target: container,
+      coords: { x, y: y - box.top },
+    })
+
+    await userEvent.pointer([
+      { ...at(right, tableBox.top + tableBox.height / 2), keys: '[MouseLeft>]' },
+      at(right - 10, tableBox.bottom - 4),
+      at(end.right - box.left, end.top + end.height / 2),
+      { keys: '[/MouseLeft]' },
+    ])
+
+    // From the position after the table, between it and the text below, to
+    // the pointer in that text.
+    const after = Array.prototype.indexOf.call(flow.childNodes, frame) + 1
+    await waitFor(() => {
+      const selection = window.getSelection()
+      expect(selection?.anchorNode).toBe(flow)
+      expect(selection?.anchorOffset).toBe(after)
+      expect(paragraph.contains(selection?.focusNode ?? null)).toBe(true)
+    })
+    const selection = window.getSelection()
+    const range = selection?.getRangeAt(0)
+    expect(range?.intersectsNode(frame)).toBe(false)
+    expect(selection?.toString().trim()).toBe('below the')
+    // The selection, not the caret after the table, takes the next key.
+    const caret = table.querySelector(`[data-block-end="${tableBlock}"]`)
+    expect(document.activeElement).not.toBe(caret)
+    expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+  })
+})
+
+describe('PageSections drag selection at the height of a block', () => {
+  const imageBlock = '0190a000-0000-7000-8000-000000000c01'
+  const tableBlock = '0190a000-0000-7000-8000-000000000c02'
+  const tailText = '0190a000-0000-7000-8000-000000000c03'
+  const canvasBlock = '0190a000-0000-7000-8000-000000000c04'
+  const middleText = '0190a000-0000-7000-8000-000000000c05'
+  const fetchFromNetwork = globalThis.fetch
+
+  // The image is shown, as on a page whose blob the server has: every blob
+  // download answers with a picture of the block's size.
+  beforeEach(() => {
+    routingState.selectedId = documentId('0190a000-0000-7000-8000-000000000c21')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        if (!url.pathname.startsWith('/api/blobs')) {
+          return fetchFromNetwork(input, init)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = 200
+        canvas.height = 100
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png'),
+        )
+        return new Response(blob, { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    routingState.selectedId = null
+  })
+
+  async function setupDrag() {
+    cleanup()
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(checklist, { type: 'checklist' }),
+        // Narrower than the page: the block hugs the image (FR-IMAGE-010).
+        section(imageBlock, {
+          type: 'image',
+          image: {
+            blob: documentId('0190a000-0000-7000-8000-000000000c11'),
+            alt: 'Plan',
+            width: 200,
+            height: 100,
+          },
+        }),
+        section(middleText, {
+          type: 'text',
+          value: '<p>middle text between the blocks</p>',
+        }),
+        section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
+        section(tableBlock, {
+          type: 'table',
+          table: {
+            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000c12') }],
+            cells: {},
+          },
+        }),
+        section(tailText, { type: 'text', value: '<p>tail text after the blocks</p>' }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      checklistSupported: true,
+      realCanvas: true,
+    })
+    // Margins beside the text column, as the app's page has.
+    container.style.padding = '40px 30px'
+    await waitFor(
+      () => expect(container.querySelector('[data-flow-editor]')).not.toBeNull(),
+      { timeout: 5000 },
+    )
+    const { flow } = await flowAndLabels(container)
+    await waitFor(() => {
+      expect(container.querySelector('.image-section img')).not.toBeNull()
+      expect(
+        container.querySelector(`[data-page-section="${canvasBlock}"] .canvas-surface`),
+      ).not.toBeNull()
+    })
+    const frameOf = (id: string): HTMLElement => {
+      const found = container
+        .querySelector(`[data-page-section="${id}"]`)
+        ?.closest<HTMLElement>('[data-section-widget-frame]')
+      if (!found) throw new Error(`frame of ${id} missing`)
+      return found
+    }
+    const paragraph = (text: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === text,
+      )
+      if (!found) throw new Error(`paragraph "${text}" missing`)
+      return found
+    }
+    // Every point a drag goes to is in view.
+    expect(container.getBoundingClientRect().bottom).toBeLessThan(
+      window.innerHeight,
+    )
+    /** Where the selection ends relative to a block: before, after, or in it. */
+    const endAt = (frame: HTMLElement): string => {
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0) return 'none'
+      const index = Array.prototype.indexOf.call(flow.childNodes, frame)
+      const end = document.createRange()
+      end.setStart(selection.focusNode as Node, selection.focusOffset)
+      const before = document.createRange()
+      before.setStart(flow, index)
+      const after = document.createRange()
+      after.setStart(flow, index + 1)
+      if (end.compareBoundaryPoints(Range.START_TO_START, before) <= 0) return 'before'
+      if (end.compareBoundaryPoints(Range.START_TO_START, after) >= 0) return 'after'
+      return 'inside'
+    }
+    return { container, flow, frameOf, paragraph, endAt }
+  }
+
+  const root = document.documentElement
+  /** A real pointer at a point of the viewport, over whatever is there. */
+  const at = (x: number, y: number) => ({ target: root, coords: { x, y } })
+  const frames = () =>
+    new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+
+  type Column = 'left margin' | 'left half' | 'right half' | 'beside' | 'right margin'
+
+  /**
+   * Press in the paragraph above a block or the one below it and drag to
+   * heights above the block, inside it, and below it, in that order away
+   * from the start, at one column: in the left margin, over the block's left
+   * or right half, in the blank space right of it, or in the right margin.
+   * Reports where the selection ends at each height, whether it shows text,
+   * and, for the image, whether the image shows as selected.
+   */
+  async function dragOver(id: string, from: 'above' | 'below', column: Column) {
+    const { container, frameOf, paragraph, endAt } = await setupDrag()
+    const frame = frameOf(id)
+    const block = frame.querySelector<HTMLElement>(`[data-page-section="${id}"]`)
+    const figure = frame.querySelector<HTMLElement>('figure')
+    if (!block) throw new Error(`block ${id} missing`)
+    const box = block.getBoundingClientRect()
+    const content = frame.getBoundingClientRect()
+    const page = container.getBoundingClientRect()
+    const x = {
+      'left margin': page.left + 10,
+      'left half': box.left + box.width * 0.25,
+      'right half': box.left + box.width * 0.75,
+      beside: box.right + 60,
+      'right margin': page.right - 10,
+    }[column]
+    if (column === 'beside') {
+      // The block hugs its image; the frame is as wide as the page.
+      expect(content.right - box.right).toBeGreaterThan(80)
+      expect(block.contains(document.elementFromPoint(x, box.top + 10))).toBe(false)
+    }
+    // The paragraph right above the image is the first one.
+    const pressed = paragraph(
+      from === 'below'
+        ? 'tail text after the blocks'
+        : id === imageBlock
+          ? 'alpha beta gamma delta'
+          : 'middle text between the blocks',
+    )
+    const line = pressed.getBoundingClientRect()
+    const heights: Array<[string, number]> = [
+      ['above', content.top - 2],
+      ['upper', box.top + box.height * 0.25],
+      ['lower', box.top + box.height * 0.75],
+      ['below', content.bottom + 2],
+    ]
+    if (from === 'below') heights.reverse()
+    let y = line.top + line.height / 2
+    const report: Record<string, { end: string; text: boolean; selected?: boolean }> = {}
+    await userEvent.pointer([{ ...at(line.left + 30, y), keys: '[MouseLeft>]' }])
+    try {
+      for (const [name, target] of heights) {
+        while (Math.abs(target - y) > 8) {
+          y += Math.sign(target - y) * 8
+          await userEvent.pointer([at(x, y)])
+        }
+        y = target
+        await userEvent.pointer([at(x, y)])
+        await frames()
+        report[name] = {
+          end: endAt(frame),
+          text: (window.getSelection()?.toString() ?? '').trim().length > 0,
+          ...(figure ? { selected: figure.hasAttribute('data-selected') } : {}),
+        }
+      }
+    } finally {
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    }
+    await frames()
+    return report
+  }
+
+  /**
+   * One unit, as a character: before the block above it and left of its
+   * middle, after it below it and right of its middle; in the selection
+   * exactly when that end is past it from the start.
+   */
+  function expected(from: 'above' | 'below', column: Column, image: boolean) {
+    const side = column === 'left margin' || column === 'left half' ? 'before' : 'after'
+    const state = (end: string) => ({
+      end,
+      text: true,
+      ...(image ? { selected: end === (from === 'above' ? 'after' : 'before') } : {}),
+    })
+    return {
+      above: state('before'),
+      upper: state(side),
+      lower: state(side),
+      below: state('after'),
+    }
+  }
+
+  // FR-SECTION-084, FR-SECTION-086
+  it('ends a drag at an image as at one character, before it from the left and after it from the right', async () => {
+    const found: Record<string, unknown> = {}
+    const wanted: Record<string, unknown> = {}
+    for (const from of ['above', 'below'] as const) {
+      for (const column of [
+        'left margin',
+        'left half',
+        'right half',
+        'beside',
+        'right margin',
+      ] as const) {
+        found[`${from}, ${column}`] = await dragOver(imageBlock, from, column)
+        wanted[`${from}, ${column}`] = expected(from, column, true)
+      }
+    }
+    expect(found).toEqual(wanted)
+  }, 120_000)
+
+  // FR-SECTION-084, FR-SECTION-086
+  it('ends a drag at a canvas as at one character, before it from the left and after it from the right', async () => {
+    const found: Record<string, unknown> = {}
+    const wanted: Record<string, unknown> = {}
+    for (const from of ['above', 'below'] as const) {
+      for (const column of ['left margin', 'left half', 'right half', 'right margin'] as const) {
+        found[`${from}, ${column}`] = await dragOver(canvasBlock, from, column)
+        wanted[`${from}, ${column}`] = expected(from, column, false)
+      }
+    }
+    expect(found).toEqual(wanted)
+  }, 120_000)
+
+  // FR-SECTION-084, FR-SECTION-019
+  it('keeps selecting a table up to its row at the pointer, across the page', async () => {
+    const ends: string[] = []
+    for (const side of ['left', 'right'] as const) {
+      const { frameOf, paragraph, endAt } = await setupDrag()
+      const frame = frameOf(tableBlock)
+      const box = frame.getBoundingClientRect()
+      const line = paragraph('middle text between the blocks').getBoundingClientRect()
+      const x = side === 'left' ? box.left + 12 : box.right - 12
+      const y = box.top + box.height / 2
+      let at_y = line.top + line.height / 2
+      await userEvent.pointer([{ ...at(line.left + 30, at_y), keys: '[MouseLeft>]' }])
+      while (y - at_y > 8) {
+        at_y += 8
+        await userEvent.pointer([at(x, at_y)])
+      }
+      await userEvent.pointer([at(x, y)])
+      // The end is in the table, at its row there.
+      await waitFor(() => expect(endAt(frame), side).toBe('inside'))
+      ends.push(endAt(frame))
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    }
+    expect(ends).toEqual(['inside', 'inside'])
+  }, 30_000)
+})
+
+describe('PageSections double-click beside the content', () => {
+  const firstImage = '0190a000-0000-7000-8000-000000000d01'
+  const textB = '0190a000-0000-7000-8000-000000000d02'
+  const secondImage = '0190a000-0000-7000-8000-000000000d03'
+  const tailText = '0190a000-0000-7000-8000-000000000d04'
+  const fetchFromNetwork = globalThis.fetch
+
+  beforeEach(() => {
+    routingState.selectedId = documentId('0190a000-0000-7000-8000-000000000d21')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        if (!url.pathname.startsWith('/api/blobs')) {
+          return fetchFromNetwork(input, init)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = 200
+        canvas.height = 100
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png'),
+        )
+        return new Response(blob, { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    routingState.selectedId = null
+  })
+
+  const image = (blob: string) => ({
+    type: 'image' as const,
+    image: { blob: documentId(blob), alt: 'Plan', width: 200, height: 100 },
+  })
+
+  async function setupPage() {
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(firstImage, image('0190a000-0000-7000-8000-000000000d11')),
+        section(textB, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(secondImage, image('0190a000-0000-7000-8000-000000000d12')),
+        section(tailText, {
+          type: 'text',
+          value: '<p>tail text after the blocks</p>',
+        }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: [],
+      checklistSupported: true,
+    })
+    // As the app's page: margins beside the text column, in the box that
+    // scrolls the page.
+    Object.assign(container.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      blockSize: '300px',
+      overflowY: 'auto',
+    })
+    for (const child of container.children) {
+      Object.assign((child as HTMLElement).style, {
+        inlineSize: 'min(300px, 100%)',
+        marginInline: 'auto',
+        padding: '40px 0',
+        flex: 'none',
+      })
+    }
+    await waitFor(() =>
+      expect(container.querySelectorAll('.image-section img')).toHaveLength(2),
+    )
+    expect(container.scrollHeight).toBeGreaterThan(container.clientHeight)
+    const paragraph = [...container.querySelectorAll<HTMLElement>('p')].find(
+      (entry) => entry.textContent === 'alpha beta gamma delta',
+    )
+    const figures = [...container.querySelectorAll<HTMLElement>('figure')]
+    if (!paragraph || figures.length !== 2) throw new Error('blocks missing')
+    /** A real double-click at a height, `x` from the container's left. */
+    const doubleClick = async (x: number, y: number) => {
+      window.getSelection()?.removeAllRanges()
+      const box = container.getBoundingClientRect()
+      await userEvent.dblClick(container, { position: { x, y: y - box.top } })
+      // The page settles a press a frame later at most.
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      )
+    }
+    const selected = () => (window.getSelection()?.toString() ?? '').trim()
+    const marked = () => figures.map((entry) => entry.hasAttribute('data-selected'))
+    return { container, paragraph, figures, doubleClick, selected, marked }
+  }
+
+  // FR-SECTION-085, FR-SECTION-070
+  it('selects the word at the start or end of the line beside a double-click in the margin', async () => {
+    const { container, paragraph, doubleClick, selected, marked } =
+      await setupPage()
+    const line = paragraph.getBoundingClientRect()
+    const y = line.top + line.height / 2
+
+    await doubleClick(10, y)
+    expect(selected()).toBe('alpha')
+    expect(marked()).toEqual([false, false])
+
+    await doubleClick(container.clientWidth - 10, y)
+    expect(selected()).toBe('delta')
+    expect(marked()).toEqual([false, false])
+  })
+
+  // FR-SECTION-085, FR-SECTION-083, FR-SECTION-073
+  it('selects no block and no text at another height for a double-click beside an image or blank space', async () => {
+    const { container, figures, doubleClick, selected, marked } =
+      await setupPage()
+    const [first, second] = figures.map((entry) => entry.getBoundingClientRect())
+    if (!first || !second) throw new Error('images missing')
+    const right = container.clientWidth - 10
+
+    for (const [name, x, y] of [
+      ['left of the first image', 10, first.top + first.height / 2],
+      ['left of the second image', 10, second.top + second.height / 2],
+      ['above the first image', 10, container.getBoundingClientRect().top + 12],
+    ] as const) {
+      await doubleClick(x, y)
+      expect(selected(), name).toBe('')
+      expect(marked(), name).toEqual([false, false])
+    }
+
+    // Right of an image: the caret after it, nothing selected.
+    await doubleClick(right, second.top + second.height / 2)
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute('data-block-end')).toBe(
+        secondImage,
+      ),
+    )
+    expect(selected()).toBe('')
+    expect(marked()).toEqual([false, false])
+
+    // Below the last block, once the page is scrolled to its end.
+    container.scrollTop = container.scrollHeight
+    await doubleClick(10, container.getBoundingClientRect().bottom - 12)
+    expect(selected()).toBe('')
+    expect(marked()).toEqual([false, false])
+  })
+})
+
+describe('PageSections drag from the margin without blinking', () => {
+  const tableBlock = '0190a000-0000-7000-8000-000000000e01'
+  const middleText = '0190a000-0000-7000-8000-000000000e02'
+  const tailText = '0190a000-0000-7000-8000-000000000e03'
+
+  // FR-SECTION-086, FR-SECTION-061, FR-SECTION-071
+  it('moves the end of a drag from the margin in place, never collapsing or re-anchoring it', async () => {
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(checklist, { type: 'checklist' }),
+        section(middleText, {
+          type: 'text',
+          value: '<p>middle one</p><p>middle two</p>',
+        }),
+        section(tableBlock, {
+          type: 'table',
+          table: {
+            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000e11') }],
+            cells: {},
+          },
+        }),
+        section(tailText, { type: 'text', value: '<p>tail one</p><p>tail two</p>' }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      checklistSupported: true,
+    })
+    await flowAndLabels(container)
+    // As the app's page: a column narrower than the box that scrolls it, so
+    // the margin beside it is that box.
+    Object.assign(container.style, {
+      display: 'flex',
+      flexDirection: 'column',
+      overflowY: 'auto',
+    })
+    for (const child of container.children) {
+      Object.assign((child as HTMLElement).style, {
+        inlineSize: 'min(300px, 100%)',
+        marginInline: 'auto',
+        padding: '40px 0',
+        flex: 'none',
+      })
+    }
+    // The page scrolls, a little, and every line passed is in view.
+    container.style.blockSize = `${container.scrollHeight - 16}px`
+    expect(container.scrollHeight).toBeGreaterThan(container.clientHeight)
+    const paragraph = (text: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === text,
+      )
+      if (!found) throw new Error(`paragraph "${text}" missing`)
+      return found
+    }
+    const box = container.getBoundingClientRect()
+    const x = box.width - 10
+    const middleOf = (element: HTMLElement): number => {
+      const rect = element.getBoundingClientRect()
+      return rect.top + rect.height / 2
+    }
+    const startY = middleOf(paragraph('tail one'))
+    const endY = middleOf(paragraph('alpha beta gamma delta'))
+    // Every state the selection shows, at every change and every frame.
+    const seen: Array<{
+      ranges: number
+      collapsed: boolean
+      anchor: Node | null
+      anchorOffset: number
+      text: string
+    }> = []
+    const record = (): void => {
+      const selection = window.getSelection()
+      seen.push({
+        ranges: selection?.rangeCount ?? 0,
+        collapsed: selection?.isCollapsed ?? true,
+        anchor: selection?.anchorNode ?? null,
+        anchorOffset: selection?.anchorOffset ?? 0,
+        text: selection?.toString() ?? '',
+      })
+    }
+    let frame = 0
+    const everyFrame = (): void => {
+      record()
+      frame = requestAnimationFrame(everyFrame)
+    }
+    await userEvent.pointer([
+      { target: container, coords: { x, y: startY - box.top }, keys: '[MouseLeft>]' },
+    ])
+    // FR-SECTION-070: the press put the caret at the end of its line.
+    const anchor = window.getSelection()?.anchorNode
+    expect(paragraph('tail one').contains(anchor ?? null)).toBe(true)
+    const anchorOffset = window.getSelection()?.anchorOffset
+    document.addEventListener('selectionchange', record)
+    frame = requestAnimationFrame(everyFrame)
+    try {
+      const steps = 24
+      for (let step = 1; step <= steps; step += 1) {
+        const y = startY + ((endY - startY) * step) / steps
+        await userEvent.pointer([{ target: container, coords: { x, y: y - box.top } }])
+      }
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+      await new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      )
+    } finally {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('selectionchange', record)
+    }
+    // From the first step on, the selection is one range from the press's
+    // caret, never collapsed or gone, and it only grows on the way up.
+    const moved = seen.slice(seen.findIndex((state) => !state.collapsed))
+    expect(moved.length).toBeGreaterThan(24)
+    for (const state of moved) {
+      expect(state.ranges).toBe(1)
+      expect(state.collapsed).toBe(false)
+      expect(state.anchor).toBe(anchor)
+      expect(state.anchorOffset).toBe(anchorOffset)
+    }
+    // What it holds, not how the browser spaces it: an end right before a
+    // block and one at the end of the line above it hold the same.
+    const lengths = moved.map((state) => state.text.replace(/\s+/g, '').length)
+    expect(lengths).toEqual([...lengths].sort((left, right) => left - right))
+    // From the end of the top line, right of it: every line below it, past
+    // the checklist and the table.
+    const last = moved.at(-1)?.text ?? ''
+    expect(last).toContain('first checklist label')
+    expect(last).toContain('middle one')
+    expect(last).toContain('middle two')
+    expect(last).not.toContain('alpha')
+  })
+})
+
+describe('PageSections drag selection over the gaps between blocks', () => {
+  const middleText = '0190a000-0000-7000-8000-000000000f02'
+  const tableBlock = '0190a000-0000-7000-8000-000000000f01'
+  const imageBlock = '0190a000-0000-7000-8000-000000000f03'
+  const tailText = '0190a000-0000-7000-8000-000000000f04'
+  const canvasBlock = '0190a000-0000-7000-8000-000000000f05'
+  const fetchFromNetwork = globalThis.fetch
+
+  // The image is shown: every blob download answers with a picture.
+  beforeEach(() => {
+    routingState.selectedId = documentId('0190a000-0000-7000-8000-000000000f21')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        if (!url.pathname.startsWith('/api/blobs')) {
+          return fetchFromNetwork(input, init)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = 200
+        canvas.height = 60
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png'),
+        )
+        return new Response(blob, { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    routingState.selectedId = null
+  })
+
+  /** A block of the page as the gaps see it, top to bottom. */
+  interface Block {
+    name: string
+    element: HTMLElement
+    /** The end of the block (`after`) or its start, as the selection names it. */
+    edge: (after: boolean) => string
+  }
+
+  async function setupGaps() {
+    cleanup()
+    const { container } = render(PageSectionsHarness, {
+      sections: [
+        section(textA, { type: 'text', value: '<p>alpha beta gamma delta</p>' }),
+        section(checklist, { type: 'checklist' }),
+        section(middleText, {
+          type: 'text',
+          value: '<p>middle one</p><p>middle two</p>',
+        }),
+        section(tableBlock, {
+          type: 'table',
+          table: {
+            columns: [{ id: newColumnId(), name: 'Name', type: 'string' as const }],
+            rows: [{ $ref: documentId('0190a000-0000-7000-8000-000000000f11') }],
+            cells: {},
+          },
+        }),
+        section(imageBlock, {
+          type: 'image',
+          image: {
+            blob: documentId('0190a000-0000-7000-8000-000000000f12'),
+            alt: 'Plan',
+            width: 200,
+            height: 60,
+          },
+        }),
+        section(canvasBlock, { type: 'canvas', canvas: { objects: [] } }),
+        section(tailText, { type: 'text', value: '<p>tail one</p><p>tail two</p>' }),
+      ],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: items,
+      checklistItemsFor: (id: string) => (id === checklist ? items : []),
+      checklistSupported: true,
+      realCanvas: true,
+    })
+    // Margins beside the text column, as the app's page has.
+    container.style.padding = '40px 30px'
+    // The first page a run renders loads the editor first.
+    await waitFor(
+      () => expect(container.querySelector('[data-flow-editor]')).not.toBeNull(),
+      { timeout: 5000 },
+    )
+    const { flow } = await flowAndLabels(container)
+    await waitFor(() => {
+      expect(container.querySelector('.image-section img')).not.toBeNull()
+      expect(
+        container.querySelector(`[data-page-section="${canvasBlock}"] .canvas-surface`),
+      ).not.toBeNull()
+    })
+    // Every point a drag goes to is in view.
+    expect(container.getBoundingClientRect().bottom).toBeLessThan(
+      window.innerHeight,
+    )
+    const paragraph = (text: string): HTMLElement => {
+      const found = [...container.querySelectorAll<HTMLElement>('p')].find(
+        (entry) => entry.textContent === text,
+      )
+      if (!found) throw new Error(`paragraph "${text}" missing`)
+      return found
+    }
+    const frame = (id: string): HTMLElement => {
+      const found = container
+        .querySelector(`[data-page-section="${id}"]`)
+        ?.closest<HTMLElement>('[data-section-widget-frame]')
+      if (!found) throw new Error(`frame of ${id} missing`)
+      return found
+    }
+    const text = (name: string): Block => ({
+      name,
+      element: paragraph(name),
+      edge: (after) => `${name}@${after ? name.length : 0}`,
+    })
+    // After a block and before the next one are one place between them.
+    const opaque = (name: string, id: string): Block => ({
+      name,
+      element: frame(id),
+      edge: (after) => {
+        const index = Array.prototype.indexOf.call(flow.childNodes, frame(id))
+        return `between blocks @${after ? index + 1 : index}`
+      },
+    })
+    const blocks = [
+      text('alpha beta gamma delta'),
+      opaque('checklist', checklist),
+      text('middle one'),
+      text('middle two'),
+      opaque('table', tableBlock),
+      opaque('image', imageBlock),
+      opaque('canvas', canvasBlock),
+      text('tail one'),
+      text('tail two'),
+    ]
+    /** Where the selection ends, named as `Block.edge` names an edge. */
+    const end = (): string => {
+      const selection = window.getSelection()
+      const node = selection?.focusNode
+      if (!selection || !node) return 'none'
+      const offset = selection.focusOffset
+      if (node === flow) return `between blocks @${offset}`
+      const block = blocks.find((entry) => entry.element.contains(node))
+      if (!block) return 'elsewhere'
+      if (block.element.matches('[data-section-widget-frame]')) {
+        return `in ${block.name}`
+      }
+      const range = document.createRange()
+      range.setStart(block.element, 0)
+      range.setEnd(node, offset)
+      return `${block.name}@${range.toString().length}`
+    }
+    return { container, flow, blocks, end, paragraph, frame }
+  }
+
+  const root = document.documentElement
+  /** A real pointer at a point of the viewport, over whatever is there. */
+  const at = (x: number, y: number) => ({ target: root, coords: { x, y } })
+
+  /**
+   * Every state the selection is painted in: at each change and frame, with
+   * where it ends and the stop the pointer is at then: `at.next` is the stop
+   * of the next move, which the pointer is at once that move is dispatched.
+   */
+  function recordSelection(
+    end: () => string,
+    at: { stop: string | null; next: string | null },
+  ) {
+    const states: Array<{
+      stop: string | null
+      end: string
+      ranges: number
+      collapsed: boolean
+      shown: boolean
+      anchor: Node | null
+      anchorOffset: number
+    }> = []
+    const record = (): void => {
+      const selection = window.getSelection()
+      const range = selection?.rangeCount ? selection.getRangeAt(0) : null
+      states.push({
+        stop: at.stop,
+        end: end(),
+        ranges: selection?.rangeCount ?? 0,
+        collapsed: selection?.isCollapsed ?? true,
+        // What the browser highlights: its text, and boxes to paint.
+        shown:
+          (selection?.toString() ?? '').trim().length > 0 &&
+          (range?.getClientRects().length ?? 0) > 0,
+        anchor: selection?.anchorNode ?? null,
+        anchorOffset: selection?.anchorOffset ?? 0,
+      })
+    }
+    // The page puts its end back in a frame callback of the move, after the
+    // browser's own drag moved it; a frame of a move is read after the page's
+    // callbacks, once the move is handled, so it is what that frame paints.
+    // A move the page answers on the window, beside the content, goes no
+    // further than the window's capture listeners, the last of which is this
+    // one's; any other reaches the window again, after the page's handlers.
+    let moved = false
+    let bubbled = false
+    const readFrame = (): void => {
+      moved = false
+      record()
+    }
+    const onMoveCapture = (): void => {
+      at.stop = at.next
+      moved = true
+      bubbled = false
+      requestAnimationFrame(() => {
+        if (!bubbled) readFrame()
+      })
+    }
+    const onMove = (): void => {
+      bubbled = true
+      requestAnimationFrame(readFrame)
+    }
+    let frame = 0
+    const everyFrame = (): void => {
+      if (!moved) record()
+      frame = requestAnimationFrame(everyFrame)
+    }
+    document.addEventListener('selectionchange', record)
+    window.addEventListener('pointermove', onMoveCapture, { capture: true })
+    window.addEventListener('pointermove', onMove)
+    frame = requestAnimationFrame(everyFrame)
+    return {
+      states,
+      stop: () => {
+        cancelAnimationFrame(frame)
+        document.removeEventListener('selectionchange', record)
+        window.removeEventListener('pointermove', onMoveCapture, {
+          capture: true,
+        })
+        window.removeEventListener('pointermove', onMove)
+      },
+    }
+  }
+
+  const frames = () =>
+    new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+
+  /**
+   * Press at the start (inside a paragraph, or in the margin beside it),
+   * drag up or down the page in small steps at one column, in the content or
+   * in the margin, and stop just inside every gap between two blocks: one
+   * pixel below the block above and one pixel above the block below. At both
+   * the selection ends at the gap's near edge, on the side it started from.
+   */
+  async function dragOverGaps(
+    start: 'text' | 'margin',
+    direction: 'up' | 'down',
+    column: 'content' | 'margin',
+  ) {
+    const { container, blocks, end, paragraph } = await setupGaps()
+    const box = container.getBoundingClientRect()
+    // A real pointer goes over whatever is there, the formatting toolbar
+    // too: aim at the root, whose box is the viewport's.
+    expect(root.getBoundingClientRect().top).toBe(0)
+    const first = paragraph(direction === 'up' ? 'tail two' : 'alpha beta gamma delta')
+    const line = first.getBoundingClientRect()
+    // Upwards from the right margin, downwards from the left: the press's
+    // caret is at the far end of its line, so every step selects text.
+    const pressX =
+      start === 'text'
+        ? line.left + 30
+        : direction === 'up'
+          ? box.right - 10
+          : box.left + 10
+    const x = column === 'content' ? line.left + 40 : box.right - 10
+    const stops: Array<{ y: number; expected: string; where: string }> = []
+    for (let index = 0; index + 1 < blocks.length; index += 1) {
+      const above = blocks[index]
+      const below = blocks[index + 1]
+      if (!above || !below) continue
+      const top = above.element.getBoundingClientRect().bottom
+      const bottom = below.element.getBoundingClientRect().top
+      // A gap: the edges are more than two pixels apart.
+      expect(bottom - top, `${above.name} | ${below.name}`).toBeGreaterThan(2)
+      const where = `${above.name} | ${below.name}`
+      // Started above: the end of the block above; below: the start of the
+      // block below.
+      const near = direction === 'down' ? above.edge(true) : below.edge(false)
+      stops.push({ y: top + 1, expected: near, where: `${where}: below` })
+      stops.push({ y: bottom - 1, expected: near, where: `${where}: above` })
+    }
+    if (direction === 'up') stops.reverse()
+
+    await userEvent.pointer([
+      { ...at(pressX, line.top + line.height / 2), keys: '[MouseLeft>]' },
+    ])
+    const anchor = window.getSelection()?.anchorNode ?? null
+    const anchorOffset = window.getSelection()?.anchorOffset ?? 0
+    expect(first.contains(anchor)).toBe(true)
+    const pointer: { stop: string | null; next: string | null } = {
+      stop: null,
+      next: null,
+    }
+    const recording = recordSelection(end, pointer)
+    const ends: Record<string, string> = {}
+    const expected: Record<string, string> = {}
+    try {
+      let y = line.top + line.height / 2
+      for (const stop of stops) {
+        // Small steps to the stop, over lines, blocks, and gaps alike.
+        const step = Math.sign(stop.y - y) * 6
+        pointer.next = null
+        while (Math.abs(stop.y - y) > 6) {
+          y += step
+          await userEvent.pointer([at(x, y)])
+        }
+        y = stop.y
+        pointer.next = stop.where
+        await userEvent.pointer([at(x, y)])
+        await frames()
+        ends[stop.where] = end()
+        expected[stop.where] = stop.expected
+      }
+      pointer.next = null
+      await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+      await frames()
+    } finally {
+      recording.stop()
+    }
+    // FR-SECTION-086: a gap counts for nothing. Anywhere in it the selection
+    // ends at its near edge: every block from the start to the gap selected,
+    // nothing of the block past it.
+    expect(ends).toEqual(expected)
+    // And on the way it never collapsed, never showed no highlight, and
+    // never lost its anchor.
+    const moved = recording.states.slice(
+      recording.states.findIndex((state) => !state.collapsed),
+    )
+    expect(moved.length).toBeGreaterThan(stops.length)
+    const broken = moved.filter(
+      (state) =>
+        state.ranges !== 1 ||
+        state.collapsed ||
+        !state.shown ||
+        state.anchor !== anchor ||
+        state.anchorOffset !== anchorOffset,
+    )
+    expect(broken).toEqual([])
+    // No frame painted at a gap showed another end, not even the one the
+    // browser's own drag gives the move before the page puts its end back.
+    for (const stop of stops) {
+      const painted = moved.filter((state) => state.stop === stop.where)
+      expect(painted.length, stop.where).toBeGreaterThan(0)
+      expect(
+        painted.filter((state) => state.end !== stop.expected),
+        stop.where,
+      ).toEqual([])
+    }
+  }
+
+  // FR-SECTION-086
+  it('ends a drag at one height in a gap at the same place moving up as moving down', async () => {
+    for (const from of ['above', 'below'] as const) {
+      for (const column of ['content', 'margin'] as const) {
+        const { container, flow, end, paragraph, frame } = await setupGaps()
+        const box = container.getBoundingClientRect()
+        const between = (element: HTMLElement, after: boolean): string => {
+          const index = Array.prototype.indexOf.call(flow.childNodes, element)
+          return `between blocks @${after ? index + 1 : index}`
+        }
+        const checklistFrame = frame(checklist)
+        const table = frame(tableBlock)
+        const image = frame(imageBlock)
+        const canvas = frame(canvasBlock)
+        // Next to text, a checklist, a table, an image, and a canvas. A
+        // section of text reaches as far as its lines do.
+        const gaps = [
+          {
+            name: 'alpha | checklist',
+            upper: paragraph('alpha beta gamma delta'),
+            lower: checklistFrame,
+            end: 'alpha beta gamma delta@22',
+            start: between(checklistFrame, false),
+          },
+          {
+            name: 'middle one | middle two',
+            upper: paragraph('middle one'),
+            lower: paragraph('middle two'),
+            end: 'middle one@10',
+            start: 'middle two@0',
+          },
+          {
+            name: 'middle two | table',
+            upper: paragraph('middle two'),
+            lower: table,
+            end: 'middle two@10',
+            start: between(table, false),
+          },
+          {
+            name: 'table | image',
+            upper: table,
+            lower: image,
+            end: between(table, true),
+            start: between(image, false),
+          },
+          {
+            name: 'image | canvas',
+            upper: image,
+            lower: canvas,
+            end: between(image, true),
+            start: between(canvas, false),
+          },
+          {
+            name: 'canvas | tail one',
+            upper: canvas,
+            lower: paragraph('tail one'),
+            end: between(canvas, true),
+            start: 'tail one@0',
+          },
+        ]
+        if (from === 'below') gaps.reverse()
+        const pressed = paragraph(
+          from === 'above' ? 'alpha beta gamma delta' : 'tail two',
+        ).getBoundingClientRect()
+        const x = column === 'content' ? pressed.left + 40 : box.right - 10
+        let y = pressed.top + pressed.height / 2
+        const moveTo = async (target: number): Promise<void> => {
+          while (Math.abs(target - y) > 6) {
+            y += Math.sign(target - y) * 6
+            await userEvent.pointer([at(x, y)])
+          }
+          y = target
+          await userEvent.pointer([at(x, y)])
+          await frames()
+        }
+        await userEvent.pointer([
+          { ...at(pressed.left + 30, y), keys: '[MouseLeft>]' },
+        ])
+        const found: Record<string, { there: string; back: string }> = {}
+        const expected: Record<string, { there: string; back: string }> = {}
+        // Away from the start, then past the height and back towards it.
+        const away = from === 'above' ? 24 : -24
+        try {
+          for (const gap of gaps) {
+            const top = gap.upper.getBoundingClientRect().bottom
+            const bottom = gap.lower.getBoundingClientRect().top
+            expect(bottom - top, gap.name).toBeGreaterThan(3)
+            const near = from === 'above' ? gap.end : gap.start
+            for (const [name, height] of [
+              ['near the top', top + 1],
+              ['middle', (top + bottom) / 2],
+              ['near the bottom', bottom - 1],
+            ] as const) {
+              await moveTo(height)
+              const there = end()
+              await moveTo(height + away)
+              await moveTo(height)
+              found[`${gap.name}, ${name}`] = { there, back: end() }
+              expected[`${gap.name}, ${name}`] = { there: near, back: near }
+            }
+          }
+        } finally {
+          await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+        }
+        expect(found, `${from}, ${column}`).toEqual(expected)
+      }
+    }
+  }, 120_000)
+
+  for (const start of ['text', 'margin'] as const) {
+    for (const direction of ['up', 'down'] as const) {
+      // FR-SECTION-086, FR-SECTION-061, FR-SECTION-071, FR-SECTION-084
+      it(`ends a drag from ${start === 'text' ? 'a paragraph' : 'the margin'} ${direction}wards at the nearer edge of the blocks around each gap`, async () => {
+        await dragOverGaps(start, direction, 'content')
+        await dragOverGaps(start, direction, 'margin')
+      }, 60_000)
+    }
+  }
+})
+
+describe('PageSections drag selection of the first and last blocks', () => {
+  const firstBlock = '0190a000-0000-7000-8000-000000001001'
+  const secondText = '0190a000-0000-7000-8000-000000001002'
+  const lastBlock = '0190a000-0000-7000-8000-000000001003'
+  const fetchFromNetwork = globalThis.fetch
+
+  beforeEach(() => {
+    routingState.selectedId = documentId('0190a000-0000-7000-8000-000000001021')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), location.href)
+        if (!url.pathname.startsWith('/api/blobs')) {
+          return fetchFromNetwork(input, init)
+        }
+        const canvas = document.createElement('canvas')
+        canvas.width = 200
+        canvas.height = 80
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob(resolve, 'image/png'),
+        )
+        return new Response(blob, { headers: { 'Content-Type': 'image/png' } })
+      }),
+    )
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    routingState.selectedId = null
+  })
+
+  type Kind = 'text' | 'image' | 'canvas'
+
+  const entry = (id: string, kind: Kind, text: string): PageSectionEntry =>
+    kind === 'text'
+      ? section(id, { type: 'text', value: `<p>${text}</p>` })
+      : kind === 'image'
+        ? section(id, {
+            type: 'image',
+            image: {
+              blob: documentId('0190a000-0000-7000-8000-000000001011'),
+              alt: 'Plan',
+              width: 200,
+              height: 80,
+            },
+          })
+        : section(id, { type: 'canvas', canvas: { objects: [] } })
+
+  /** A page of a block of `kind` between two paragraphs, at the top or end. */
+  async function setupEdge(kind: Kind, at: 'first' | 'last') {
+    cleanup()
+    const id = at === 'first' ? firstBlock : lastBlock
+    const blocks =
+      at === 'first'
+        ? [
+            entry(firstBlock, kind, 'first block words'),
+            entry(secondText, 'text', 'second block words'),
+          ]
+        : [
+            entry(secondText, 'text', 'second block words'),
+            entry(lastBlock, kind, 'last block words'),
+          ]
+    const { container } = render(PageSectionsHarness, {
+      sections: blocks,
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: [],
+      checklistSupported: true,
+      realCanvas: true,
+    })
+    // Margins beside and above the text column, as the app's page has.
+    container.style.padding = '40px 30px'
+    const flow = await waitFor(
+      () => {
+        const found = container.querySelector<HTMLElement>('[data-flow-editor]')
+        if (!found) throw new Error('flow missing')
+        return found
+      },
+      { timeout: 5000 },
+    )
+    const block = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        kind === 'text'
+          ? `[data-section-id="${id}"] p`
+          : `[data-page-section="${id}"]`,
+      )
+      if (!found) throw new Error('block missing')
+      if (kind === 'image' && !found.querySelector('img')) throw new Error('image not shown')
+      if (kind === 'canvas' && !found.querySelector('.canvas-surface')) {
+        throw new Error('canvas missing')
+      }
+      return found
+    })
+    const second = [...container.querySelectorAll<HTMLElement>('p')].find(
+      (paragraph) => paragraph.textContent === 'second block words',
+    )
+    if (!second) throw new Error('second block missing')
+    /** Whether the selection holds the block wholly. */
+    const wholly = (): boolean => {
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0) return false
+      if (kind === 'text') {
+        return (selection.toString() ?? '').includes(
+          at === 'first' ? 'first block words' : 'last block words',
+        )
+      }
+      const range = selection.getRangeAt(0)
+      const frame = block.closest('[data-section-widget-frame]')
+      if (!frame) return false
+      const index = Array.prototype.indexOf.call(flow.childNodes, frame)
+      const before = document.createRange()
+      before.setStart(flow, index)
+      const after = document.createRange()
+      after.setStart(flow, index + 1)
+      const covered =
+        range.compareBoundaryPoints(Range.START_TO_START, before) <= 0 &&
+        range.compareBoundaryPoints(Range.START_TO_END, after) >= 0
+      const figure = block.querySelector('figure')
+      return covered && (!figure || figure.hasAttribute('data-selected'))
+    }
+    return { container, block, second, wholly }
+  }
+
+  const root = document.documentElement
+  const at = (x: number, y: number) => ({ target: root, coords: { x, y } })
+  const frames = () =>
+    new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+
+  async function dragTo(
+    from: { x: number; y: number },
+    x: number,
+    target: number,
+  ): Promise<void> {
+    let y = from.y
+    await userEvent.pointer([{ ...at(from.x, y), keys: '[MouseLeft>]' }])
+    while (Math.abs(target - y) > 8) {
+      y += Math.sign(target - y) * 8
+      await userEvent.pointer([at(x, y)])
+    }
+    await userEvent.pointer([at(x, target)])
+    await frames()
+  }
+
+  // FR-SECTION-087
+  it('selects the first block wholly from above it, from the text or the margin', async () => {
+    const found: Record<string, boolean> = {}
+    const wanted: Record<string, boolean> = {}
+    for (const kind of ['text', 'image', 'canvas'] as const) {
+      for (const start of ['text', 'margin'] as const) {
+        // Just above the first block, and up in the space above the content.
+        for (const height of ['just above', 'top of the page'] as const) {
+          const { container, block, second, wholly } = await setupEdge(kind, 'first')
+          const page = container.getBoundingClientRect()
+          const line = second.getBoundingClientRect()
+          const top = block.getBoundingClientRect().top
+          const x = start === 'text' ? line.left + 40 : page.right - 10
+          await dragTo(
+            { x: start === 'text' ? line.left + 30 : page.right - 10, y: line.top + line.height / 2 },
+            x,
+            height === 'just above' ? top - 3 : page.top + 4,
+          )
+          const name = `${kind}, from the ${start}, ${height}`
+          // The image takes its selected state on the selection's change.
+          await frames()
+          found[name] = wholly()
+          wanted[name] = true
+          await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+          await frames()
+          found[`${name}, released`] = wholly()
+          wanted[`${name}, released`] = true
+        }
+      }
+    }
+    expect(found).toEqual(wanted)
+  }, 120_000)
+
+  // FR-SECTION-087
+  it('selects the last block wholly from below it', async () => {
+    const found: Record<string, boolean> = {}
+    const wanted: Record<string, boolean> = {}
+    for (const kind of ['text', 'image', 'canvas'] as const) {
+      for (const start of ['text', 'margin'] as const) {
+        const { container, block, second, wholly } = await setupEdge(kind, 'last')
+        const page = container.getBoundingClientRect()
+        const line = second.getBoundingClientRect()
+        const bottom = block.getBoundingClientRect().bottom
+        await dragTo(
+          { x: start === 'text' ? line.left + 2 : page.left + 10, y: line.top + line.height / 2 },
+          start === 'text' ? line.left + 40 : page.right - 10,
+          Math.min(bottom + 12, page.bottom - 2),
+        )
+        await frames()
+        found[`${kind}, from the ${start}`] = wholly()
+        wanted[`${kind}, from the ${start}`] = true
+        await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+      }
+    }
+    expect(found).toEqual(wanted)
+  }, 120_000)
 })

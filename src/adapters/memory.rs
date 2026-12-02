@@ -1455,6 +1455,38 @@ impl DocumentRepository for InMemoryDocumentRepository {
         Ok(true)
     }
 
+    async fn fill_pending_blob(&self, id: DocumentId, stored: &Value) -> RepositoryResult<bool> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents
+            .get_mut(&id)
+            .filter(|document| is_pending_blob(document))
+        else {
+            return Ok(false);
+        };
+        if let (Some(properties), Some(stored)) =
+            (document.properties.as_object_mut(), stored.as_object())
+        {
+            for (key, value) in stored {
+                properties.insert(key.clone(), value.clone());
+            }
+        }
+        document.updated_at = Utc::now();
+        Ok(true)
+    }
+
+    async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
+        let mut documents = self.documents.lock().await;
+        let stale = documents
+            .iter()
+            .filter(|(_, document)| is_pending_blob(document) && document.created_at < before)
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in &stale {
+            documents.remove(id);
+        }
+        Ok(stale.len() as u64)
+    }
+
     async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
         let mut documents = self.documents.lock().await;
         let unreferenced = documents
@@ -1492,6 +1524,12 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         Ok(unreferenced.len() as u64)
     }
+}
+
+fn is_pending_blob(document: &MemoryDocument) -> bool {
+    is_blob_document(document)
+        && document.properties.get("state").and_then(Value::as_str)
+            == Some(crate::auth::BLOB_PENDING)
 }
 
 fn is_blob_document(document: &MemoryDocument) -> bool {

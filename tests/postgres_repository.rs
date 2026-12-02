@@ -835,6 +835,72 @@ async fn blob_documents_without_a_remaining_referrer_are_purged() {
     .await;
 }
 
+// FR-BLOB-018, FR-BLOB-032
+#[tokio::test]
+async fn pending_blob_documents_are_filled_once_and_expire() {
+    with_database(|database| async move {
+        let actor = UserId::new();
+        let page = database
+            .seed(actor, json!({ "content_type": "page" }))
+            .await;
+        let pending = || json!({ "content_type": "blob", "state": "pending", "referrers": [page] });
+        let first = database.insert(pending()).await;
+        let second = database.insert(pending()).await;
+        let path = "e".repeat(64);
+        let stored = json!({ "state": "stored", "path": path, "sha256": path, "size": 3 });
+
+        let fill = async |id: DocumentId| {
+            database
+                .repository
+                .fill_pending_blob(id, &stored)
+                .await
+                .unwrap()
+        };
+        // Of two uploads into one pending document, one fills it.
+        let (one, other) = tokio::join!(fill(first), fill(first));
+        assert!(one ^ other, "{one} {other}");
+        // A stored blob or a page is no pending blob.
+        assert!(!fill(first).await);
+        assert!(!fill(page).await);
+        let filled = database
+            .repository
+            .get_document_summary(first)
+            .await
+            .unwrap()
+            .unwrap()
+            .properties;
+        assert_eq!(filled["state"], json!("stored"));
+        assert_eq!(filled["path"], json!(path));
+        assert_eq!(filled["referrers"], json!([page]));
+        assert!(
+            database
+                .repository
+                .blob_paths()
+                .await
+                .unwrap()
+                .contains(&path)
+        );
+
+        // Only pending documents older than the cutoff go.
+        let purged = database
+            .repository
+            .purge_pending_blobs(Utc::now() - chrono::Duration::hours(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 0);
+        let purged = database
+            .repository
+            .purge_pending_blobs(Utc::now() + chrono::Duration::seconds(1))
+            .await
+            .unwrap();
+        assert_eq!(purged, 1);
+        assert!(!database.exists(second).await);
+        assert!(database.exists(first).await);
+        assert!(database.exists(page).await);
+    })
+    .await;
+}
+
 /// The test database URL with another database name.
 fn url_for_database(url: &str, database: &str) -> String {
     let (base, query) = match url.split_once('?') {

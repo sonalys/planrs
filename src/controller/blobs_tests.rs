@@ -388,6 +388,7 @@ async fn an_uploaded_file_is_stored_by_digest_and_served_with_its_headers() {
         blob.properties,
         json!({
             "content_type": "blob",
+            "state": "stored",
             "name": "Holiday.png",
             "media_type": "image/png",
             "size": PNG.len(),
@@ -556,6 +557,412 @@ async fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
 
     assert!(workspace.files().is_empty(), "{:?}", workspace.files());
     assert!(workspace.blob_documents().await.is_empty());
+}
+
+// FR-BLOB-018
+#[tokio::test]
+async fn an_upload_under_a_client_chosen_id_replays_safely() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let bob = workspace.member("bob", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let bobs_page = workspace.page(PROJECTS_FOLDER, &bob).await;
+    let id = DocumentId::new();
+    let query = |id: &str| format!("?document={page}&name=Offline.png&id={id}");
+
+    // Created under the id the image block already names.
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &query(&id.to_string()),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let created = json_body(response).await;
+    assert_eq!(created["id"], json!(id));
+    assert_eq!(created["name"], json!("Offline.png"));
+
+    // A replay of the same upload changes nothing and says what is stored.
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &query(&id.to_string()),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await, created);
+    assert_eq!(workspace.blob_documents().await.len(), 1);
+    assert_eq!(workspace.files(), vec![sha256(PNG)]);
+
+    // Someone else's blob, or a document that is not a blob, is refused.
+    let response = workspace
+        .upload_with(
+            Some(&bob),
+            &format!("?document={bobs_page}&id={id}"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &query(&page.to_string()),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // Only a version 7 UUID is an id.
+    for invalid in ["123e4567-e89b-42d3-a456-426614174000", "not-an-id"] {
+        let response = workspace
+            .upload_with(
+                Some(&alice),
+                &query(invalid),
+                Some("image/png"),
+                Body::from(PNG),
+            )
+            .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{invalid}");
+    }
+    assert_eq!(workspace.blob_documents().await.len(), 1);
+}
+
+// FR-BLOB-018, FR-BLOB-019, FR-BLOB-024, FR-BLOB-032
+#[tokio::test]
+async fn a_pending_blob_document_waits_for_its_upload() {
+    use super::documents::create_document_with_id_service;
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let bob = workspace.member("bob", "member").await;
+    let author = alice.principal(Role::Member);
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let bobs_page = workspace.page(RESOURCES_FOLDER, &bob).await;
+    // Alice reads Bob's page but cannot write it.
+    workspace
+        .grant(
+            &SubjectId::user(alice.id),
+            "document",
+            &bobs_page.to_string(),
+            "viewer",
+        )
+        .await;
+    // Bob reads Alice's page through its folder.
+    workspace
+        .grant(
+            &SubjectId::user(bob.id),
+            "folder",
+            PROJECTS_FOLDER,
+            "viewer",
+        )
+        .await;
+    let create = |properties: Value, id: DocumentId| {
+        let state = workspace.state.clone();
+        let author = author.clone();
+        async move { create_document_with_id_service(&state, &author, properties, Some(id)).await }
+    };
+
+    // Only the properties a client may give, and only writable referrers.
+    let refused = |result: Result<DocumentSummary, ServiceError>| match result {
+        Err(error) => error,
+        Ok(document) => panic!("expected a refusal, made {}", document.id),
+    };
+    for (properties, expected) in [
+        (
+            json!({ "content_type": "blob", "referrers": [page], "path": sha256(PNG) }),
+            "400",
+        ),
+        (
+            json!({ "content_type": "blob", "referrers": [page], "state": "stored" }),
+            "400",
+        ),
+        (json!({ "content_type": "blob", "referrers": [] }), "400"),
+        (
+            json!({ "content_type": "blob", "referrers": [page, page] }),
+            "400",
+        ),
+        (
+            json!({ "content_type": "blob", "referrers": [page], "name": "bell\u{7}" }),
+            "400",
+        ),
+        (
+            json!({ "content_type": "blob", "referrers": [page], "media_type": "not a type" }),
+            "400",
+        ),
+        (
+            json!({ "content_type": "blob", "referrers": [bobs_page] }),
+            "403",
+        ),
+        (
+            json!({ "content_type": "blob", "referrers": [DocumentId::new()] }),
+            "404",
+        ),
+    ] {
+        let error = refused(create(properties.clone(), DocumentId::new()).await);
+        let status = match error {
+            ServiceError::BadRequest(_) => "400",
+            ServiceError::Forbidden => "403",
+            ServiceError::NotFound => "404",
+            ServiceError::Backend => "500",
+        };
+        assert_eq!(status, expected, "{properties}");
+    }
+    assert!(workspace.blob_documents().await.is_empty());
+
+    // The server sets the state.
+    let id = DocumentId::new();
+    let pending = create(
+        json!({
+            "content_type": "blob",
+            "referrers": [page],
+            "name": " Offline.png ",
+            "media_type": "Image/PNG",
+        }),
+        id,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        pending.properties,
+        json!({
+            "content_type": "blob",
+            "state": "pending",
+            "referrers": [page],
+            "name": "Offline.png",
+            "media_type": "image/png",
+        })
+    );
+    assert_eq!(
+        workspace
+            .access
+            .get_relation(&SubjectId::user(alice.id), "document", &id.to_string())
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("owner")
+    );
+
+    // Readers learn that the bytes are on their way; others see nothing.
+    for reader in [&alice, &bob] {
+        let response = workspace.download(Some(reader), &id.to_string()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            header(&response, &axum::http::header::RETRY_AFTER),
+            Some("5")
+        );
+        // FR-BLOB-012
+        assert_eq!(header(&response, &X_CONTENT_TYPE_OPTIONS), Some("nosniff"));
+        assert_eq!(
+            header(
+                &response,
+                &axum::http::HeaderName::from_static("cross-origin-resource-policy")
+            ),
+            Some("same-origin")
+        );
+    }
+    assert_eq!(
+        workspace.download(None, &id.to_string()).await.status(),
+        StatusCode::NOT_FOUND
+    );
+    // Nobody else fills it.
+    let response = workspace
+        .upload_with(
+            Some(&bob),
+            &format!("?document={page}&id={id}"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+    // The upload fills it; the media type and name it does not give stay.
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={page}&id={id}"),
+            None,
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let uploaded = json_body(response).await;
+    assert_eq!(uploaded["id"], json!(id));
+    assert_eq!(uploaded["name"], json!("Offline.png"));
+    assert_eq!(uploaded["media_type"], json!("image/png"));
+    assert_eq!(uploaded["sha256"], json!(sha256(PNG)));
+    let stored = workspace.summary(id).await.unwrap();
+    assert_eq!(stored.properties["state"], json!("stored"));
+    assert_eq!(stored.properties["path"], json!(sha256(PNG)));
+    let response = workspace.download(Some(&bob), &id.to_string()).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(body_bytes(response).await, PNG);
+    // A replay changes nothing.
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={page}&id={id}"),
+            None,
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(json_body(response).await, uploaded);
+
+    // A device that was offline sends the new page and its image together.
+    workspace
+        .grant(
+            &SubjectId::user(alice.id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await;
+    let new_page = DocumentId::new();
+    let queued = DocumentId::new();
+    let batch = apply_document_batch_service(
+        &workspace.state,
+        &author,
+        vec![
+            DocumentBatchOperation {
+                id: new_page,
+                source_id: None,
+                properties: json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+                update: None,
+            },
+            DocumentBatchOperation {
+                id: queued,
+                source_id: None,
+                properties: json!({ "content_type": "blob", "referrers": [new_page] }),
+                update: None,
+            },
+        ],
+    )
+    .await
+    .unwrap();
+    assert_eq!(batch.len(), 2);
+    assert_eq!(
+        workspace.summary(queued).await.unwrap().properties["state"],
+        json!("pending")
+    );
+
+    // A pending document whose upload never comes goes after 30 days.
+    let soon = SystemTime::now() + Duration::from_hours(2);
+    assert_eq!(workspace.maintain(soon).await.documents, 0);
+    let later = SystemTime::now() + Duration::from_hours(31 * 24);
+    assert_eq!(workspace.maintain(later).await.documents, 1);
+    assert!(workspace.summary(queued).await.is_none());
+    assert!(workspace.summary(id).await.is_some());
+}
+
+// FR-BLOB-019, FR-BLOB-020, FR-BLOB-021
+#[tokio::test]
+async fn a_document_batch_cannot_forge_or_misuse_a_pending_blob() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let author = alice.principal(Role::Member);
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    workspace
+        .grant(
+            &SubjectId::user(alice.id),
+            "folder",
+            PROJECTS_FOLDER,
+            "editor",
+        )
+        .await;
+    let batch = |operations: Vec<DocumentBatchOperation>| {
+        let state = workspace.state.clone();
+        let author = author.clone();
+        async move { apply_document_batch_service(&state, &author, operations).await }
+    };
+    let blob = |id: DocumentId, referrers: Value| DocumentBatchOperation {
+        id,
+        source_id: None,
+        properties: json!({ "content_type": "blob", "referrers": referrers }),
+        update: None,
+    };
+    let refused = |result: Result<Vec<DocumentSummary>, ServiceError>| match result {
+        Err(ServiceError::BadRequest(_)) => "400",
+        Err(ServiceError::Forbidden) => "403",
+        Err(ServiceError::NotFound) => "404",
+        Err(ServiceError::Backend) => "500",
+        Ok(_) => "created",
+    };
+
+    // Content would replace the server's properties, `state` and `path`
+    // included.
+    let mut forged = crate::crdt::CrdtDocument::new();
+    forged.set_property("state", &json!("stored")).unwrap();
+    forged.set_property("path", &json!(sha256(PNG))).unwrap();
+    let with_content = DocumentBatchOperation {
+        update: Some(forged.encode_state()),
+        ..blob(DocumentId::new(), json!([page]))
+    };
+    assert_eq!(refused(batch(vec![with_content]).await), "400");
+
+    // A blob made earlier in the batch is neither a parent, a referrer, nor
+    // a source to copy.
+    let earlier = DocumentId::new();
+    let under = DocumentBatchOperation {
+        id: DocumentId::new(),
+        source_id: None,
+        properties: json!({ "content_type": "page", "parent": earlier }),
+        update: None,
+    };
+    assert_eq!(
+        refused(batch(vec![blob(earlier, json!([page])), under]).await),
+        "403"
+    );
+    assert_eq!(
+        refused(
+            batch(vec![
+                blob(earlier, json!([page])),
+                blob(DocumentId::new(), json!([earlier])),
+            ])
+            .await
+        ),
+        "403"
+    );
+    let copy = DocumentBatchOperation {
+        id: DocumentId::new(),
+        source_id: Some(earlier),
+        properties: json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+        update: None,
+    };
+    assert_eq!(
+        refused(batch(vec![blob(earlier, json!([page])), copy]).await),
+        "400"
+    );
+    assert!(workspace.blob_documents().await.is_empty());
+
+    // Referrers are stored in their canonical spelling.
+    let canonical = DocumentId::new();
+    let braced = format!("{{{page}}}");
+    batch(vec![blob(canonical, json!([braced]))]).await.unwrap();
+    assert_eq!(
+        workspace.summary(canonical).await.unwrap().properties["referrers"],
+        json!([page.to_string()])
+    );
+
+    // The upload that fills it names a document the blob was made for.
+    let other = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let response = workspace
+        .upload_with(
+            Some(&alice),
+            &format!("?document={other}&id={canonical}"),
+            Some("image/png"),
+            Body::from(PNG),
+        )
+        .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        workspace.summary(canonical).await.unwrap().properties["state"],
+        json!("pending")
+    );
 }
 
 // FR-BLOB-017
@@ -1262,7 +1669,7 @@ async fn only_an_upload_makes_a_blob_document() {
     let response = json_body(workspace.send(request).await).await;
     assert_eq!(
         response["errors"][0]["message"],
-        json!("Blob documents are created by uploading a file"),
+        json!("A pending blob document may only name its referrers, name, and media type"),
         "{response}"
     );
 }

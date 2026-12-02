@@ -66,7 +66,13 @@ impl FilesystemBlobStore {
         // Not a name the store writes, so a sweep never considers it.
         let probe = self.root.join(format!(".write-probe-{}", Uuid::now_v7()));
         fs::write(&probe, b"probe").await?;
-        fs::remove_file(&probe).await
+        // Stored bytes are linked into place (`FR-BLOB-008`), so a
+        // filesystem without hard links would fail every upload.
+        let link = self.root.join(format!(".link-probe-{}", Uuid::now_v7()));
+        let linked = fs::hard_link(&probe, &link).await;
+        let _ = fs::remove_file(&link).await;
+        fs::remove_file(&probe).await?;
+        linked
     }
 
     fn blob_path(&self, key: &BlobKey) -> PathBuf {

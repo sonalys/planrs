@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -109,6 +109,45 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   the left of the text, at its end from the right. The selection shall not
   change while the pointer moves at one height there, and shall follow the
   content when the page scrolls under a pointer held still.
+- **FR-SECTION-084** While a pointer drags a selection, a block with no text of
+  its own (an image or a canvas) shall count as one unit, as a single
+  character does: the selection's end shall be before the block while the
+  pointer is above the block's top, or at the block's height left of the
+  middle of the block's own box (in the left margin or over its left half);
+  and after the block while the pointer is below the block's bottom, or at
+  its height right of that middle (over its right half, in the blank space
+  right of a block narrower than the page, or in the right margin). The block
+  is thus in the selection only when the range from the start to that end
+  covers it wholly, never in part. Text lines keep ending the selection at
+  the pointer's horizontal position, at a line's start from its left and at
+  its end from its right (`FR-SECTION-069`, `FR-SECTION-070`), and
+  checklists and tables keep selecting their entries and rows up to the
+  pointer (`FR-SECTION-004`, `FR-CHECK`).
+- **FR-SECTION-085** A double-click in the blank space beside the page
+  content shall select only what is at the press's height: the word at the
+  start or end of the line of text there (where `FR-SECTION-070` places the
+  caret), nothing more than the caret after the block for an opaque block
+  there (`FR-SECTION-083`), and nothing where neither is. It shall never
+  select or mark as selected a block or text at another height, such as the
+  page's first image block.
+- **FR-SECTION-086** While a pointer drags a selection, upwards or
+  downwards, whether it started in the page text or beside it, the system
+  shall move the selection's end in place on every pointer move: the
+  selection shall never disappear, collapse, or show a different range for a
+  frame in between, so it does not blink. The selection's end shall be
+  decided from the blocks and their heights alone, in either drag
+  direction, and the gaps between blocks count for nothing: a pointer at the
+  height of a gap, in the content or beside it, ends the selection as it
+  does at the near edge of that gap, with every block between the start and
+  the gap wholly selected and nothing of the block past it, and the
+  selection stays highlighted.
+- **FR-SECTION-087** While a pointer drags a selection above the top of the
+  page's first block, at any height up to the top of the page content, the
+  selection shall end at the start of the first block, so that the first
+  block, whether text, a checklist, a table, an image, or a canvas, can be
+  selected wholly; while the pointer is below the last block's bottom, the
+  selection shall end at the end of the last block. A drag that starts in
+  the first block shall select from there like a drag in any other block.
 - **FR-SECTION-069** While a pointer that is dragging a selection is over a
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
@@ -125,13 +164,25 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   left of the label, at its end from the right.
 - **FR-SECTION-073** The system shall leave to the browser, and shall not
   place a caret under `FR-SECTION-070` for, a press on the page's scrollbar,
-  a press above the first block or below the last, a press beside a table or
-  a view with no line of text at its height, and a press with a finger or a
-  pen.
-- **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`
-  or `FR-SECTION-072`, the system shall select from that caret to the
-  pointer, over the content and beside it alike, and shall scroll the page
-  while the pointer is held at or past its top or bottom edge.
+  a press above the first block or below the last, a press left of a block
+  with no line of text at its height, and a press with a finger or a pen. A
+  press right of such a block places the caret after it
+  (`FR-SECTION-083`).
+- **FR-SECTION-083** When a writer presses the mouse to the right of an opaque
+  block (a checklist, table, view, canvas, or image), in the blank space
+  beside its content at the block's height, whether inside the block's frame
+  (an image narrower than the page) or in the page margin, the system shall
+  place the caret after that block, shown as in `FR-SECTION-050`, so that
+  Backspace or Delete removes the block (`FR-SECTION-010`). Where a line of
+  text is at the press's height, such as a checklist entry, `FR-SECTION-070`
+  applies instead and the caret goes to the end of that line. The browser's
+  own text caret shall never be shown inside an opaque block's frame. A press
+  with a finger or a pen is left to the browser.
+- **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`,
+  `FR-SECTION-072`, or `FR-SECTION-083`, the system shall select from that
+  caret (for `FR-SECTION-083`, the position after the block) to the pointer,
+  over the content and beside it alike, and shall scroll the page while the
+  pointer is held at or past its top or bottom edge.
 - **FR-SECTION-074** While a writer holds the mouse down on the blank space
   between two blocks of the page, the system shall keep the selection out of
   the chrome of the block below, and on release the caret shall be in the
@@ -151,12 +202,13 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
   be a Tab stop; Tab from the page text shall move to the next visible control.
 - **FR-SECTION-026** When a writer presses ArrowLeft or Backspace with the
-  caret at the start of a text or heading block that follows a checklist,
-  table, or view block, the system shall move the caret to the position after
-  that block, where FR-SECTION-010 applies.
+  caret at the start of a text or heading block that follows an opaque block
+  (a checklist, table, view, canvas, or image), the system shall move the
+  caret to the position after that block, where FR-SECTION-010 applies.
 - **FR-SECTION-027** When a writer presses Backspace in an empty text block
-  that follows a checklist, table, or view block, the system shall remove the
-  empty block and place the caret after the block above it.
+  that follows an opaque block (a checklist, table, view, canvas, or image),
+  the system shall remove the empty block and place the caret after the block
+  above it.
 - **FR-SECTION-028** While the caret is after a block, ArrowRight or ArrowDown
   shall move it to the start of the next block and ArrowLeft or ArrowUp into
   the block's last field; after FR-SECTION-010 removes the block the caret
@@ -168,7 +220,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   shall add an empty text block below it.
 - **FR-SECTION-050** While the caret is after a block, the system shall show it
   as a blinking bar as tall as the block and beside the block's content, never
-  on top of it; with reduced motion requested the bar shall not blink.
+  on top of it; with reduced motion requested the bar shall not blink. For an
+  image block the bar shall stand just right of the image and be as tall as
+  the image, also when the image is narrower than the page, and it shall be
+  drawn in the page's text color so it is as visible as a text caret.
 
 ### Undo and redo
 
@@ -452,9 +507,25 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   the page's text. Verified in Firefox 161 against the running app: a press
   on the page's scrollbar arrives on the box that scrolls the page, is left
   to the browser, keeps the standing selection, and scrolls; in Chromium and
-  Firefox a press in the margin beside the middle of a table is not taken:
+  Firefox a press in the margin left of the middle of a table is not taken:
   the browser handles it as it did before, and no caret is placed in the
   text above or below the table.
+- `FR-SECTION-083`, `FR-SECTION-050` (image) —
+  `PageSections.selection.browser.test.ts` presses with a real mouse right
+  of a table, a view, a canvas, an image, and a checklist with no entries
+  in the page margin, and right of an image narrower than the page inside
+  its frame; it asserts the caret after that block has focus with no DOM
+  selection left inside the block's frame, and that Backspace or Delete
+  there asks to remove that block (`onRemoveBlockEnd`, the app's
+  `removeBlockAtEnd`, whose undo `FR-SECTION-028` covers). A press right of
+  a checklist entry puts the caret at the end of the entry
+  (`FR-SECTION-070`), and a press left of a tall table is still left to the
+  browser. For the narrow image it asserts the bar starts within 6px right
+  of the image and spans the image's height, and draws it in the page's
+  text color in the light and dark schemes and as a `CanvasText` border
+  under forced colors (`placeCaretAfterBlockBeside` in
+  `PageSections.svelte`, `.block-end-caret` in `app.css`). Running-app
+  check: the undo shortcut after that Backspace restores the block.
 - `FR-SECTION-071` — `PageSections.selection.browser.test.ts` drags down the
   left margin from beside a paragraph to beside the second checklist entry
   and asserts the selection holds the paragraph and the first entry and
@@ -463,6 +534,33 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   running app: a drag up the margin held at the top edge scrolls the page to
   its top with the selection reaching the first heading (Firefox 161), and
   one held at the bottom edge scrolls it to its end (Chromium and Firefox).
+  For an `FR-SECTION-083` press, the same file drags with a real pointer
+  from right of a table into the paragraph below and asserts the selection
+  starts right after the table and reaches into the paragraph.
+- `FR-SECTION-084` — `PageSections.selection.browser.test.ts` drags with a
+  real pointer from a paragraph above an image, and from one below it, to
+  heights above, inside, and past the image, at each height left of the
+  image, over its left and right halves, in the blank space right of it, and
+  in the right margin, and asserts the image is in the selection exactly
+  when the end is past it by the rule (before it from the left, after it from
+  the right); the same with a real canvas.
+- `FR-SECTION-085` — `PageSections.selection.browser.test.ts` double-clicks
+  with a real pointer in the left and right margins beside a paragraph,
+  beside an image, and beside empty space on a page whose first block is an
+  image, and asserts the selection holds only the word at that line (or the
+  caret after the block), and no image block is marked selected.
+- `FR-SECTION-086` — `PageSections.selection.browser.test.ts` drags with a
+  real pointer from the right margin, and from inside a paragraph, upwards
+  across paragraphs, blocks, and the gaps between them (in the content and
+  in the margin), records the selection after every `selectionchange` and
+  animation frame, and asserts it never collapses, never shows no highlight,
+  and never loses its anchor on the way.
+- `FR-SECTION-087` — `PageSections.selection.browser.test.ts` drags with a
+  real pointer upwards from the second block, and from the right margin,
+  to above the first block (also into the space between the title and the
+  first block), with a first block of text, of an image, and of a canvas,
+  and asserts the first block is wholly selected; and drags downwards past
+  the last block and asserts it is wholly selected.
 - `FR-SECTION-074` — `PageSections.selection.browser.test.ts` presses the
   page editor's own box just above a checklist and asserts that the press is
   not left to the browser, that the selection is outside the checklist while
@@ -538,6 +636,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   element is the first table cell (`insertBuiltInBlockAfter` in `sectionCommands.svelte.ts`).
 - `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every
   trailing block caret.
+- `FR-SECTION-026`, `FR-SECTION-027` (canvas and image blocks) —
+  `PageSections.navigation.browser.test.ts` steps from the text after a
+  canvas and after an image to the position after it with ArrowLeft and
+  Backspace.
 - `FR-SECTION-026`, `FR-SECTION-027` — verified in the running app in Chromium
   and Firefox on a page with a table and a checklist between paragraphs:
   ArrowLeft and Backspace at the start of the paragraph below focus the caret

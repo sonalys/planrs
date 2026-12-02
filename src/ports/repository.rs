@@ -378,6 +378,14 @@ pub trait DocumentRepository: Sync + Send {
     /// referrers that no longer exist. Returns how many were deleted
     /// (`FR-BLOB-031`, `FR-BLOB-016`).
     async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
+    /// Merges `stored` into the properties of the pending blob document `id`
+    /// (`state: "pending"`), as one step. Returns `false`, changing nothing,
+    /// when `id` is not a pending blob document (`FR-BLOB-018`).
+    async fn fill_pending_blob(&self, id: DocumentId, stored: &Value) -> RepositoryResult<bool>;
+    /// Hard-deletes, with their access relations, the pending blob documents
+    /// created before `before`, whose bytes never arrived. Returns how many
+    /// were deleted (`FR-BLOB-032`).
+    async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
 }
 
 /// One document of a batch, already authorized and resolved by the caller.

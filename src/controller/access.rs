@@ -12,7 +12,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone)]
 pub(super) struct AccessPrincipal {
@@ -262,6 +262,10 @@ pub(super) async fn document_access_control(
     Ok(document_access_context(state, principal, document).await?.0)
 }
 
+/// How many documents one blob access check loads at most; past it, the
+/// referrers not yet decided grant nothing.
+const MAX_BLOB_ACCESS_LOOKUPS: usize = 256;
+
 /// Access to a blob document, deciding as early as it can: on the blob's
 /// own grants first, then one referrer at a time, so reading an image
 /// usually loads one referrer chain instead of all of them. It decides as
@@ -279,23 +283,49 @@ async fn blob_access(
     if own.document_access(&blob).can_read() {
         return Ok(AccessLevel::Read);
     }
+    // Documents loaded so far, shared by every referrer's chain, and a bound
+    // on how many one check loads: anyone who knows a blob's id can ask, and
+    // a blob may name 64 referrers with 25 ancestors each.
+    let mut loaded: HashMap<DocumentId, Option<DocumentMeta>> = HashMap::new();
+    let mut lookups = 0_usize;
     for referrer in referrers {
         if referrer == blob.id {
             continue;
         }
-        let Some(summary) = state
-            .dependencies
-            .document_repository
-            .get_document_summary(referrer)
-            .await?
-        else {
+        let mut documents = vec![blob.clone()];
+        let mut next = Some(referrer);
+        let mut visited = HashSet::from([blob.id]);
+        // The referrer itself, then up to `MAX_ANCESTORS` parents.
+        while let Some(id) = next.take() {
+            if documents.len() > crate::auth::MAX_ANCESTORS + 1 || !visited.insert(id) {
+                break;
+            }
+            let meta = if let Some(meta) = loaded.get(&id) {
+                meta.clone()
+            } else {
+                if lookups >= MAX_BLOB_ACCESS_LOOKUPS {
+                    return Ok(AccessLevel::None);
+                }
+                lookups += 1;
+                let meta = state
+                    .dependencies
+                    .document_repository
+                    .get_document_summary(id)
+                    .await?
+                    .map(|summary| DocumentMeta::from_properties(summary.id, &summary.properties));
+                loaded.insert(id, meta.clone());
+                meta
+            };
+            let Some(meta) = meta else { break };
+            next = meta
+                .parent
+                .as_deref()
+                .and_then(|parent| DocumentId::parse(parent).ok());
+            documents.push(meta);
+        }
+        if documents.len() == 1 {
             continue;
-        };
-        let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
-        let parent = meta.parent.clone();
-        let mut visited = HashSet::from([blob.id, referrer]);
-        let mut documents = vec![blob.clone(), meta];
-        push_ancestors(state, parent, &mut visited, &mut documents).await?;
+        }
         let control = AccessControl::new(principal.role, relations.clone(), documents);
         if control.document_access(&blob).can_read() {
             return Ok(AccessLevel::Read);

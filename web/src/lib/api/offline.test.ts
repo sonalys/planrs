@@ -454,3 +454,200 @@ describe('pending writes', () => {
     expect(await offline.pendingDocumentUpdateCount()).toBe(before + 1)
   })
 })
+
+/** Delete the offline database, as a fresh device has none. */
+function deleteOfflineDatabase(): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const request = indexedDB.deleteDatabase('planrs-offline')
+    request.onsuccess = () => resolve()
+    request.onerror = () => resolve()
+  })
+}
+
+/** Open the offline database at `version` as another tab would, and keep it open. */
+function openOfflineDatabase(
+  version: number,
+  upgrade: (db: IDBDatabase) => void = () => {},
+): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open('planrs-offline', version)
+    request.onupgradeneeded = () => upgrade(request.result)
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+async function offlineDatabaseVersion(): Promise<number | undefined> {
+  const databases = await indexedDB.databases()
+  return databases.find((database) => database.name === 'planrs-offline')?.version
+}
+
+describe('database upgrade', () => {
+  /** Open the database as version 3 did, holding one pending edit and core. */
+  function openVersion3(id: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('planrs-offline', 3)
+      request.onupgradeneeded = () => {
+        const db = request.result
+        db.createObjectStore('documents', { keyPath: 'id' })
+        const pending = db.createObjectStore('pending', { keyPath: 'key' })
+        pending.createIndex('document', 'id', { unique: false })
+        db.createObjectStore('workspaceCore', { keyPath: 'id' })
+      }
+      request.onsuccess = () => {
+        const db = request.result
+        const transaction = db.transaction(
+          ['pending', 'workspaceCore'],
+          'readwrite',
+        )
+        transaction.objectStore('pending').put({
+          key: 'k-1',
+          id,
+          update: new Uint8Array([1, 2]),
+          createdAt: 1,
+        })
+        transaction
+          .objectStore('workspaceCore')
+          .put({ id: 'snapshot', snapshot: new Uint8Array([7]), updatedAt: 1 })
+        transaction.oncomplete = () => {
+          db.close()
+          resolve()
+        }
+        transaction.onerror = () => reject(transaction.error)
+      }
+      request.onerror = () => reject(request.error)
+    })
+  }
+
+  // DR-0045, FR-IMAGE-030: version 4 adds the queue of images, version 5
+  // its index by kind, and both keep everything an older database holds.
+  it('adds the blob queue to a version 3 database and keeps its data', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const id = documentId('0190a000-0000-7000-8000-000000000f10')
+    const blob = documentId('0190a000-0000-7000-8000-000000000f11')
+    await openVersion3(id)
+
+    const offline = await import('./offline')
+    expect(await offline.pendingDocumentUpdateCount()).toBe(1)
+    expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
+    expect(Array.from((await offline.readWorkspaceCoreSnapshot()) ?? [])).toEqual([7])
+    expect(await offline.queuedBlobCount()).toBe(0)
+
+    await offline.putQueuedBlob({
+      key: offline.newUpdateKey(),
+      kind: 'upload',
+      blob,
+      document: id,
+      name: 'a.png',
+      media_type: 'image/png',
+      size: 2,
+      bytes: new Uint8Array([4, 5]).buffer,
+      owner: null,
+      queuedAt: 1,
+    })
+    expect(await offline.queuedBlobCount()).toBe(1)
+    const record = await offline.readQueuedBlobUpload(blob)
+    expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
+    expect(await offline.readQueuedBlobUploadKey(blob)).toBe(record?.key)
+    expect(await offlineDatabaseVersion()).toBe(5)
+  })
+
+  // DR-0045: version 5 indexes the queued records of a version 4 database by
+  // kind and blob, keeping them, so an upload is found without its bytes.
+  it('indexes the blob queue of a version 4 database and keeps it', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const page = documentId('0190a000-0000-7000-8000-000000000f12')
+    const blob = documentId('0190a000-0000-7000-8000-000000000f13')
+    const old = await openOfflineDatabase(4, (db) => {
+      db.createObjectStore('documents', { keyPath: 'id' })
+      const pending = db.createObjectStore('pending', { keyPath: 'key' })
+      pending.createIndex('document', 'id', { unique: false })
+      db.createObjectStore('workspaceCore', { keyPath: 'id' })
+      const blobs = db.createObjectStore('blobs', { keyPath: 'key' })
+      blobs.createIndex('blob', 'blob', { unique: false })
+    })
+    await new Promise<void>((resolve, reject) => {
+      const transaction = old.transaction('blobs', 'readwrite')
+      const store = transaction.objectStore('blobs')
+      const record = { blob, document: page, owner: null }
+      store.put({ ...record, key: 'k-1', kind: 'reference', name: '', media_type: '', size: 0, queuedAt: 1 })
+      store.put({
+        ...record,
+        key: 'k-2',
+        kind: 'upload',
+        name: 'a.png',
+        media_type: 'image/png',
+        size: 2,
+        bytes: new Uint8Array([4, 5]).buffer,
+        queuedAt: 2,
+      })
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+    })
+    old.close()
+
+    const offline = await import('./offline')
+    expect(await offline.readQueuedBlobKeys()).toEqual(['k-1', 'k-2'])
+    expect(await offline.readQueuedBlobUploadKey(blob)).toBe('k-2')
+    expect(await offline.readQueuedBlobUploadKey(page)).toBeNull()
+    const record = await offline.readQueuedBlobUpload(blob)
+    expect(record?.kind).toBe('upload')
+    expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
+    expect(await offlineDatabaseVersion()).toBe(5)
+  })
+})
+
+describe('another version of the app in another tab', () => {
+  // A newer version upgraded the database: this page cannot open it again,
+  // says so once, and fails its writes rather than lose them unseen.
+  it('reports once that a newer version upgraded the database', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const offline = await import('./offline')
+    const problems: string[] = []
+    offline.onOfflineStorageProblem((problem) => problems.push(problem))
+    expect(await offline.queuedBlobCount()).toBe(0)
+
+    ;(await openOfflineDatabase(6)).close()
+
+    expect(problems).toEqual(['stale'])
+    await expect(offline.queuedBlobCount()).rejects.toThrow(/reload/)
+    await expect(offline.pendingDocumentUpdateCount()).rejects.toThrow(/reload/)
+    expect(problems).toEqual(['stale'])
+  })
+
+  // The database is already newer than this page when it first opens it.
+  it('reports a database newer than this page', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    ;(await openOfflineDatabase(6)).close()
+    const offline = await import('./offline')
+    const problems: string[] = []
+    offline.onOfflineStorageProblem((problem) => problems.push(problem))
+
+    await expect(offline.queuedBlobCount()).rejects.toThrow()
+
+    expect(problems).toEqual(['stale'])
+  })
+
+  // An older tab keeps the database open: the upgrade waits for it, is
+  // reported, and goes on once that tab lets go.
+  it('reports an upgrade an older tab blocks, and goes on once it closes', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const old = await openOfflineDatabase(4)
+    const offline = await import('./offline')
+    const problems: string[] = []
+    offline.onOfflineStorageProblem((problem) => problems.push(problem))
+
+    const count = offline.queuedBlobCount()
+    await vi.waitFor(() => expect(problems).toEqual(['blocked']))
+    old.close()
+
+    expect(await count).toBe(0)
+    expect(await offlineDatabaseVersion()).toBe(5)
+    await deleteOfflineDatabase()
+  })
+})

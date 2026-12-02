@@ -1,14 +1,17 @@
 import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { cdp, userEvent } from 'vitest/browser'
 import { imageUploadState, pasteImageFiles } from '@/lib/app/imageUpload.svelte'
 import { noticesState } from '@/lib/app/notices.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
 import { applyTextSectionCommand } from '@/lib/app/sectionCommands.svelte'
+import { packClipboardHtml } from '@/lib/editor/clipboardCommands'
 import {
   PAGE_CLIPBOARD_MIME,
   parsePageClipboard,
+  serializePageClipboard,
 } from '@/lib/editor/pageClipboard'
+import { shownImage } from '@/lib/editor/shownImages'
 import {
   type DocumentId,
   documentId,
@@ -17,7 +20,7 @@ import {
 } from '@/lib/models/ids'
 import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { copiedContent } from '@/test/clipboard'
+import { copiedContent, useTestClipboard } from '@/test/clipboard'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
 
 /*
@@ -35,6 +38,12 @@ const PAGE = documentId('0190a000-0000-7000-8000-0000000000d1')
 
 let blocks: PageSectionEntry[] = []
 let uploads: Array<{ url: URL; body: unknown }> = []
+/** Blobs read through `fetch` (FR-IMAGE-025, FR-IMAGE-036), not uploads. */
+let reads: string[] = []
+/** The natural size of the image every blob download answers with. */
+let served = { width: 120, height: 80 }
+/** Hold every blob download until it is released, when set. */
+let holdDownloads: Promise<void> | null = null
 let answer: (url: URL) => Promise<Response> = async (url) =>
   new Response(
     JSON.stringify({
@@ -53,13 +62,23 @@ beforeEach(() => {
   routingState.selectedId = PAGE
   blocks = []
   uploads = []
+  reads = []
+  served = { width: 120, height: 80 }
+  holdDownloads = null
   picked = []
   vi.stubGlobal(
     'fetch',
-    vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), location.href)
       if (!url.pathname.startsWith('/api/blobs')) {
         return fetchFromNetwork(input, init)
+      }
+      if ((init?.method ?? 'GET') === 'GET') {
+        reads.push(url.pathname)
+        if (holdDownloads) await holdDownloads
+        return new Response(await png('stored.png', served.width, served.height), {
+          headers: { 'Content-Type': 'image/png' },
+        })
       }
       uploads.push({ url, body: init?.body })
       return answer(url)
@@ -581,6 +600,802 @@ describe('image blocks as blocks', () => {
     // Nothing was uploaded again.
     expect(uploads).toHaveLength(0)
   })
+})
+
+/**
+ * The element of the image block that takes focus, once the block settled
+ * in `state`: the image once shown, else the image's box (FR-IMAGE-012),
+ * which takes focus as the image would.
+ */
+async function imageFocus(
+  container: HTMLElement,
+  state = 'shown',
+): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = container.querySelector<HTMLElement>(
+      `.image-section .image-block[data-state="${state}"] .image-block-focus`,
+    )
+    if (!found) throw new Error('image block missing')
+    return found
+  })
+}
+
+// FR-IMAGE-010, FR-IMAGE-012: the image, and its box before it is shown, are
+// laid out at the image's natural size.
+describe('image block width', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000d6')
+
+  function sized(width: number, height: number): PageSectionEntry {
+    return {
+      id: newSectionId(),
+      type: 'image',
+      image: { blob, alt: 'Plan', width, height },
+    }
+  }
+
+  // FR-IMAGE-010, FR-IMAGE-028, FR-SECTION-050
+  it('makes the block, its border, and the caret after it no wider than the image', async () => {
+    served = { width: 200, height: 100 }
+    const container = setup([text('<p>Before</p>'), sized(200, 100)])
+    const target = await imageFocus(container)
+    const section = target.closest<HTMLElement>('.image-section')
+    if (!section) throw new Error('image block missing')
+    const box = target.getBoundingClientRect()
+    expect(box.width).toBeCloseTo(200, 0)
+    expect(box.height).toBeCloseTo(100, 0)
+    // The block hugs the image: no part of it reaches past the image.
+    expect(section.getBoundingClientRect().right).toBeLessThanOrEqual(box.right + 1)
+    expect(flowEditor(container).getBoundingClientRect().width).toBeGreaterThan(300)
+
+    await userEvent.click(target)
+    expect(document.activeElement).toBe(target)
+    expect(getComputedStyle(target).outlineStyle).toBe('solid')
+    // The caret after the block stands just right of the image.
+    const caret = section.querySelector<HTMLElement>('.block-end-caret')
+    const caretBox = caret?.getBoundingClientRect()
+    expect(caretBox?.left).toBeGreaterThanOrEqual(box.right)
+    expect(caretBox?.left).toBeLessThanOrEqual(box.right + 8)
+  })
+
+  // FR-IMAGE-010
+  it('scales an image wider than the page down with its aspect ratio', async () => {
+    served = { width: 4000, height: 2000 }
+    const container = setup([sized(4000, 2000)])
+    const target = await imageFocus(container)
+    const page = flowEditor(container).getBoundingClientRect()
+    const box = target.getBoundingClientRect()
+    expect(box.width).toBeLessThanOrEqual(page.width + 1)
+    expect(box.width).toBeGreaterThan(100)
+    expect(box.width / box.height).toBeCloseTo(2, 1)
+  })
+
+  // FR-IMAGE-012, FR-IMAGE-036: while the bytes arrive, the block already
+  // takes the image's box, so nothing moves when the image appears.
+  it('takes the image box before the image is shown', async () => {
+    let release: () => void = () => {}
+    holdDownloads = new Promise((resolve) => {
+      release = resolve
+    })
+    served = { width: 200, height: 100 }
+    const container = setup([text('<p>Before</p>'), sized(200, 100), text('<p>After</p>')])
+    const placeholder = await imageFocus(container, 'loading')
+    const box = placeholder.getBoundingClientRect()
+    expect(box.width).toBeCloseTo(200, 0)
+    expect(box.height).toBeCloseTo(100, 0)
+    expect(placeholder.getAttribute('role')).toBe('img')
+    expect(placeholder.getAttribute('aria-label')).toBe('Plan')
+    const section = placeholder.closest<HTMLElement>('.image-section')
+    expect(section?.getBoundingClientRect().right).toBeLessThanOrEqual(box.right + 1)
+    const after = (await paragraph(container, 'After')).getBoundingClientRect().top
+
+    release()
+    const image = await imageFocus(container)
+    expect(image.tagName).toBe('IMG')
+    expect(image.getBoundingClientRect().height).toBeCloseTo(100, 0)
+    expect((await paragraph(container, 'After')).getBoundingClientRect().top).toBeCloseTo(
+      after,
+      0,
+    )
+  })
+})
+
+describe('downloading a shown image', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000d7')
+
+  function shown(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return style.opacity === '1' && style.pointerEvents !== 'none'
+  }
+
+  function hidden(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return style.opacity === '0' && style.pointerEvents === 'none'
+  }
+
+  /**
+   * Whether the app called off the save when `link` was activated, or null
+   * when no click reached it. The test itself calls the save off first, so
+   * no file is written; the app's own calls are counted apart.
+   */
+  async function activate(
+    link: HTMLAnchorElement,
+    how: () => Promise<void>,
+  ): Promise<boolean | null> {
+    let prevented: boolean | null = null
+    const watch = (event: MouseEvent): void => {
+      if (!(event.target instanceof Node) || !link.contains(event.target)) return
+      prevented = false
+      Event.prototype.preventDefault.call(event)
+      event.preventDefault = () => {
+        prevented = true
+      }
+    }
+    window.addEventListener('click', watch, { capture: true })
+    try {
+      await how()
+    } finally {
+      window.removeEventListener('click', watch, { capture: true })
+    }
+    return prevented
+  }
+
+  // FR-IMAGE-041
+  it('shows Download over the image on hover and keyboard focus, and saves the bytes shown', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    const target = await imageFocus(container)
+    const link = await waitFor(() => {
+      const found = container.querySelector<HTMLAnchorElement>('.image-block-download')
+      if (!found) throw new Error('download link missing')
+      return found
+    })
+    expect(link.getAttribute('aria-label')).toBe('Download Plan')
+    expect(link.href.startsWith('blob:')).toBe(true)
+    expect(link.getAttribute('download')).toBe('Plan.png')
+
+    // Hidden while the pointer is elsewhere and nothing in the block has focus.
+    await userEvent.hover(await paragraph(container, 'After'))
+    await waitFor(() => expect(hidden(link)).toBe(true))
+
+    // Over the image's top-right corner, at least 24 by 24 pixels.
+    const picture = target.getBoundingClientRect()
+    const corner = link.getBoundingClientRect()
+    expect(corner.width).toBeGreaterThanOrEqual(24)
+    expect(corner.height).toBeGreaterThanOrEqual(24)
+    expect(corner.right).toBeLessThanOrEqual(picture.right)
+    expect(corner.right).toBeGreaterThan(picture.right - 16)
+    expect(corner.top).toBeGreaterThanOrEqual(picture.top)
+    expect(corner.top).toBeLessThan(picture.top + 16)
+
+    // A real pointer over the image shows it; leaving hides it again.
+    await userEvent.hover(target)
+    await waitFor(() => expect(shown(link)).toBe(true))
+    await userEvent.hover(await paragraph(container, 'Before'))
+    await waitFor(() => expect(hidden(link)).toBe(true))
+
+    // Keyboard: the arrow keys reach the image (FR-IMAGE-028), which shows
+    // it, and Tab goes on to it.
+    await caretAtEnd(await paragraph(container, 'Before'))
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toBe(target))
+    await waitFor(() => expect(shown(link)).toBe(true))
+    await userEvent.keyboard('{Tab}')
+    expect(document.activeElement).toBe(link)
+    expect(shown(link)).toBe(true)
+    expect(getComputedStyle(link).outlineStyle).toBe('solid')
+
+    // Enter saves it: nothing calls it off, nothing is downloaded again, and
+    // the key is the link's, not the image's (FR-SECTION-029 adds no block).
+    const read = reads.length
+    expect(await activate(link, () => userEvent.keyboard('{Enter}'))).toBe(false)
+    expect(document.activeElement).toBe(link)
+
+    // So does a press with the pointer, which neither drags nor reselects
+    // the block.
+    await userEvent.hover(target)
+    await waitFor(() => expect(shown(link)).toBe(true))
+    expect(await activate(link, () => userEvent.click(link))).toBe(false)
+    expect(target.closest('.image-section')?.classList.contains('dragging')).toBe(false)
+
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(reads.slice(read)).toEqual([])
+    expect(blocks).toEqual([])
+  })
+})
+
+describe('image blocks in a selection and in focus', () => {
+  const shownBlob = documentId('0190a000-0000-7000-8000-0000000000d8')
+  const redactedBlob = documentId('0190a000-0000-7000-8000-0000000000d9')
+  const otherBlob = documentId('0190a000-0000-7000-8000-0000000000da')
+
+  /** The server has no `redactedBlob` for this member (FR-IMAGE-040). */
+  function serveRedacted(): void {
+    const serve = globalThis.fetch
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).includes(redactedBlob)
+          ? Promise.resolve(new Response('', { status: 404 }))
+          : serve(input, init),
+      ),
+    )
+  }
+
+  async function blocksPage(): Promise<{
+    container: HTMLElement
+    shown: HTMLElement
+    redacted: HTMLElement
+    other: HTMLElement
+    before: HTMLElement
+    after: HTMLElement
+  }> {
+    serveRedacted()
+    const container = setup([
+      text('<p>Before</p>'),
+      image(shownBlob, 'Plan'),
+      image(redactedBlob, 'Gone'),
+      text('<p>After</p>'),
+      image(otherBlob, 'Other'),
+    ])
+    const shown = await imageFocus(container)
+    const redacted = await imageFocus(container, 'redacted')
+    // Further down, it loads near the screen; once shown, its image stays.
+    const other = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        `.image-block[data-blob="${otherBlob}"][data-state="shown"] .image-block-focus`,
+      )
+      if (!found) throw new Error('other image missing')
+      return found
+    })
+    return {
+      container,
+      shown,
+      redacted,
+      other,
+      before: await paragraph(container, 'Before'),
+      after: await paragraph(container, 'After'),
+    }
+  }
+
+  function figureOf(element: HTMLElement): HTMLElement {
+    const found = element.closest<HTMLElement>('figure.image-block')
+    if (!found) throw new Error('figure missing')
+    return found
+  }
+
+  /** The tint a block shows, or null: the color of its overlay. */
+  function tint(element: HTMLElement): string | null {
+    const overlay = getComputedStyle(figureOf(element), '::after')
+    return overlay.content === 'none' ? null : overlay.backgroundColor
+  }
+
+  /** The color the tint has, resolved by the browser as for the block. */
+  function selectionTint(container: HTMLElement): string {
+    const swatch = document.createElement('div')
+    swatch.style.background = 'color-mix(in srgb, Highlight 60%, transparent)'
+    // Forced colors would paint a plain box in `Canvas`, as they would the tint.
+    swatch.style.forcedColorAdjust = 'none'
+    container.append(swatch)
+    try {
+      return getComputedStyle(swatch).backgroundColor
+    } finally {
+      swatch.remove()
+    }
+  }
+
+  function accent(container: HTMLElement): string {
+    const swatch = document.createElement('span')
+    swatch.style.color = 'var(--accent)'
+    container.append(swatch)
+    try {
+      return getComputedStyle(swatch).color
+    } finally {
+      swatch.remove()
+    }
+  }
+
+  function outlined(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return style.outlineStyle !== 'none' && Number.parseFloat(style.outlineWidth) > 0
+  }
+
+  /** The box of `element` once the page has stopped laying it out. */
+  async function steadyBox(element: HTMLElement): Promise<DOMRect> {
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve))
+    let last = element.getBoundingClientRect()
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      await frame()
+      await frame()
+      const next = element.getBoundingClientRect()
+      if (
+        next.width === last.width &&
+        next.height === last.height &&
+        next.top === last.top &&
+        next.left === last.left
+      ) {
+        return next
+      }
+      last = next
+    }
+    throw new Error('the box never settled')
+  }
+
+  /** Select from the start of `from` to the end of `to`, as script would. */
+  function selectAcross(from: HTMLElement, to: HTMLElement): Selection {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+    const range = document.createRange()
+    range.setStart(from, 0)
+    range.setEnd(to, to.childNodes.length)
+    const selection = window.getSelection()
+    if (!selection) throw new Error('no selection')
+    selection.removeAllRanges()
+    selection.addRange(range)
+    return selection
+  }
+
+  // FR-IMAGE-042, FR-IMAGE-028
+  it('tints each block a larger selection covers, in every state, with no border', async () => {
+    const { container, shown, redacted, other, before, after } = await blocksPage()
+    const expected = selectionTint(container)
+
+    const selection = selectAcross(before, after)
+
+    await waitFor(() => expect(tint(shown)).toBe(expected))
+    expect(tint(redacted)).toBe(expected)
+    expect(figureOf(shown).hasAttribute('data-in-selection')).toBe(true)
+    expect(figureOf(redacted).hasAttribute('data-in-selection')).toBe(true)
+    // Exactly the covered blocks.
+    expect(tint(other)).toBeNull()
+    expect(figureOf(other).hasAttribute('data-in-selection')).toBe(false)
+    // A selection is no focus: no border on either.
+    expect(outlined(shown)).toBe(false)
+    expect(outlined(redacted)).toBe(false)
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
+    // The placeholder's words are not selected text.
+    const message = figureOf(redacted).querySelector<HTMLElement>('.image-block-message')
+    const label = figureOf(redacted).querySelector<HTMLElement>('.image-block-redacted')
+    if (!message || !label) throw new Error('redacted text missing')
+    expect(getComputedStyle(message).userSelect).toBe('none')
+    expect(getComputedStyle(label).userSelect).toBe('none')
+    expect(selection.toString()).not.toContain('This image was removed')
+    // Nor is the image painted as selected by the browser.
+    expect(getComputedStyle(shown, '::selection').backgroundColor).toBe('rgba(0, 0, 0, 0)')
+
+    // A click focuses the image: its border, and the tint goes with the
+    // larger selection.
+    await userEvent.click(shown)
+    await waitFor(() => expect(document.activeElement).toBe(shown))
+    expect(outlined(shown)).toBe(true)
+    await waitFor(() => expect(tint(shown)).toBeNull())
+    expect(tint(redacted)).toBeNull()
+  })
+
+  // FR-IMAGE-042: forced colors keep the tint, in `Highlight`.
+  it('keeps the tint in forced colors', async () => {
+    const { container, shown, before, after } = await blocksPage()
+    // The provider's session type is only declared for its own test context.
+    const session = cdp() as unknown as {
+      send: (method: string, params: object) => Promise<unknown>
+    }
+    try {
+      await session.send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'forced-colors', value: 'active' }],
+      })
+      await waitFor(() =>
+        expect(matchMedia('(forced-colors: active)').matches).toBe(true),
+      )
+      selectAcross(before, after)
+      await waitFor(() => expect(tint(shown)).not.toBeNull())
+      expect(tint(shown)).toBe(selectionTint(container))
+      expect(getComputedStyle(figureOf(shown), '::after').forcedColorAdjust).toBe('none')
+    } finally {
+      await session.send('Emulation.setEmulatedMedia', { features: [] })
+    }
+  })
+
+  // FR-IMAGE-028: one border at a time on a placeholder.
+  it('turns a focused placeholder’s own border into the focus border', async () => {
+    const { container, redacted, after } = await blocksPage()
+    const resting = await steadyBox(redacted)
+    let style = getComputedStyle(redacted)
+    expect(style.borderTopStyle).toBe('dashed')
+    expect(outlined(redacted)).toBe(false)
+
+    await userEvent.click(redacted)
+    await waitFor(() => expect(document.activeElement).toBe(redacted))
+    style = getComputedStyle(redacted)
+    expect(outlined(redacted)).toBe(false)
+    expect(style.borderTopStyle).toBe('solid')
+    expect(style.borderTopWidth).toBe('2px')
+    expect(style.borderTopColor).toBe(accent(container))
+    // In place: nothing moves or grows.
+    const focused = await steadyBox(redacted)
+    expect(focused.width).toBeCloseTo(resting.width, 1)
+    expect(focused.height).toBeCloseTo(resting.height, 1)
+    expect(focused.top).toBeCloseTo(resting.top, 1)
+
+    await userEvent.click(after)
+    await waitFor(() => expect(document.activeElement).not.toBe(redacted))
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
+    expect(outlined(redacted)).toBe(false)
+  })
+
+  // FR-IMAGE-028: a text selection never focuses an image.
+  it('leaves focus off an image a drag selection passes over', async () => {
+    const { shown, redacted, before, after } = await blocksPage()
+    const from = before.getBoundingClientRect()
+    const to = after.getBoundingClientRect()
+    await userEvent.pointer([
+      { target: before, coords: { x: 2, y: from.height / 2 }, keys: '[MouseLeft>]' },
+      { target: shown, coords: { x: 10, y: 10 } },
+      { target: after, coords: { x: to.width / 2, y: to.height / 2 } },
+      { target: after, coords: { x: to.width - 2, y: to.height / 2 } },
+      { keys: '[/MouseLeft]' },
+    ])
+
+    expect(document.activeElement).not.toBe(shown)
+    expect(document.activeElement).not.toBe(redacted)
+    expect(outlined(shown)).toBe(false)
+    expect(outlined(redacted)).toBe(false)
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
+  })
+
+  // FR-IMAGE-025, FR-IMAGE-040: a copy's plain text is the page's text; an
+  // image block adds none, and a placeholder's message is never part of it.
+  it('copies no placeholder text in the plain text of a selection across images', async () => {
+    const clipboard = useTestClipboard()
+    try {
+      serveRedacted()
+      const container = setup([
+        text('<p>Before</p>'),
+        image(shownBlob, 'Plan'),
+        image(redactedBlob, 'Gone'),
+      ])
+      const redacted = await imageFocus(container, 'redacted')
+      const before = await paragraph(container, 'Before')
+      const message = figureOf(redacted).querySelector<HTMLElement>('.image-block-message')
+      const label = figureOf(redacted).querySelector<HTMLElement>('.image-block-redacted')
+      const frame = redacted.closest<HTMLElement>('[data-section-widget-frame]')
+      const messageText = message?.textContent?.trim() ?? ''
+      const labelText = label?.textContent?.trim() ?? ''
+      if (!frame || messageText === '' || labelText === '') {
+        throw new Error('redacted image missing')
+      }
+      // From the text down past the last block, a redacted image: the
+      // selection ends at the end of that block (FR-SECTION-087), and with no
+      // block after it, its frame is open for the page's selection.
+      const from = before.getBoundingClientRect()
+      await userEvent.pointer([
+        { target: before, coords: { x: 2, y: from.height / 2 }, keys: '[MouseLeft>]' },
+        { target: before, coords: { x: 20, y: from.height / 2 } },
+      ])
+      const below = frame.getBoundingClientRect().bottom + 8
+      await userEvent.pointer([
+        { target: document.documentElement, coords: { x: from.left + 20, y: below } },
+        { keys: '[/MouseLeft]' },
+      ])
+      await waitFor(() => expect(frame.getAttribute('contenteditable')).toBe('true'))
+      await userEvent.keyboard('{Control>}c{/Control}')
+
+      const plain = clipboard.written()?.getData('text/plain') ?? ''
+      expect(plain).toContain('Before')
+      expect(plain).not.toContain(messageText)
+      expect(plain).not.toContain(labelText)
+      // Both images go as their blocks.
+      const blocks = parsePageClipboard(
+        clipboard.written()?.getData(PAGE_CLIPBOARD_MIME) ?? '',
+      )
+      expect(blocks?.filter((block) => block.type === 'image')).toHaveLength(2)
+    } finally {
+      clipboard.restore()
+    }
+  })
+
+  // FR-IMAGE-028: an image takes focus on a click (a press released without
+  // a drag), not on the press.
+  it('leaves focus off an image a drag selection starts on', async () => {
+    const { shown, after } = await blocksPage()
+    const to = after.getBoundingClientRect()
+    await userEvent.pointer([
+      { target: shown, coords: { x: 10, y: 10 }, keys: '[MouseLeft>]' },
+      { target: shown, coords: { x: 30, y: 30 } },
+      { target: after, coords: { x: to.width - 2, y: to.height / 2 } },
+      { keys: '[/MouseLeft]' },
+    ])
+
+    expect(document.activeElement).not.toBe(shown)
+    expect(outlined(shown)).toBe(false)
+  })
+
+  // FR-IMAGE-028, FR-IMAGE-042: select all in the text tints the images and
+  // focuses none of them.
+  it('tints and does not focus the images on select all in the page text', async () => {
+    const { container, shown, redacted, other, before } = await blocksPage()
+    await userEvent.click(before)
+    await userEvent.keyboard('{Control>}a{/Control}')
+
+    const expected = selectionTint(container)
+    await waitFor(() => expect(tint(shown)).toBe(expected))
+    expect(tint(redacted)).toBe(expected)
+    expect(tint(other)).toBe(expected)
+    for (const element of [shown, redacted, other]) {
+      expect(document.activeElement).not.toBe(element)
+      expect(outlined(element)).toBe(false)
+    }
+    expect(getComputedStyle(redacted).borderTopStyle).toBe('dashed')
+  })
+})
+
+describe('image blocks selected and focused', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000d2')
+
+  function outlined(element: HTMLElement): boolean {
+    const style = getComputedStyle(element)
+    return style.outlineStyle === 'solid' && Number.parseFloat(style.outlineWidth) > 0
+  }
+
+  // FR-IMAGE-024, FR-IMAGE-028
+  it('focuses and selects the block on a click and shows a border until it loses both', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    const target = await imageFocus(container)
+    await userEvent.click(target)
+
+    expect(document.activeElement).toBe(target)
+    const figure = target.closest('.image-block')
+    if (!figure) throw new Error('figure missing')
+    // The whole block is selected, and nothing else.
+    const selection = window.getSelection()
+    expect(selection?.containsNode(figure)).toBe(true)
+    expect(selection?.toString().trim()).not.toContain('Before')
+    await waitFor(() => expect(figure.hasAttribute('data-selected')).toBe(true))
+    expect(outlined(target)).toBe(true)
+    // A press on the image starts no text selection or drag of its own.
+    expect(target.getAttribute('draggable') ?? 'false').toBe('false')
+
+    await userEvent.click(await paragraph(container, 'After'))
+    await waitFor(() => expect(figure.hasAttribute('data-selected')).toBe(false))
+    expect(document.activeElement).not.toBe(target)
+    expect(outlined(target)).toBe(false)
+  })
+
+  // FR-IMAGE-028
+  it('focuses the block from the text above and below with the arrow keys', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    const target = await imageFocus(container)
+    await caretAtEnd(await paragraph(container, 'Before'))
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(document.activeElement).toBe(target))
+    expect(outlined(target)).toBe(true)
+
+    await userEvent.click(await paragraph(container, 'After'))
+    await userEvent.keyboard('{Home}{ArrowUp}')
+    await waitFor(() => expect(document.activeElement).toBe(target))
+    expect(outlined(target)).toBe(true)
+  })
+
+  // FR-IMAGE-029, FR-SECTION-028
+  it('leaves a focused image block with the arrow keys as after a block', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    const target = await imageFocus(container)
+    const section = target.closest<HTMLElement>('.image-section')
+    const caret = section?.querySelector<HTMLElement>('.block-end-caret')
+    const flow = flowEditor(container)
+    const caretIn = (content: string): boolean => {
+      const selection = window.getSelection()
+      return (
+        document.activeElement === flow &&
+        selection?.anchorNode?.parentElement?.textContent === content
+      )
+    }
+
+    // Right: the caret position after the block; Left from there: the image.
+    await userEvent.click(target)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(document.activeElement).toBe(caret)
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(document.activeElement).toBe(target)
+
+    // Down: the start of the next block. Up: the end of the block above.
+    await userEvent.keyboard('{ArrowDown}')
+    await waitFor(() => expect(caretIn('After')).toBe(true))
+    expect(window.getSelection()?.anchorOffset).toBe(0)
+    await userEvent.click(target)
+    await userEvent.keyboard('{ArrowUp}')
+    await waitFor(() => expect(caretIn('Before')).toBe(true))
+    expect(window.getSelection()?.anchorOffset).toBe('Before'.length)
+    await userEvent.click(target)
+    await userEvent.keyboard('{ArrowLeft}')
+    await waitFor(() => expect(caretIn('Before')).toBe(true))
+    // No arrow adds a block.
+    expect(blocks).toEqual([])
+
+    // Delete removes it, as Backspace does.
+    await userEvent.click(target)
+    await userEvent.keyboard('{Delete}')
+    await waitFor(() => expect(kinds()).toEqual(['text Before', 'text After']))
+  })
+
+  // FR-IMAGE-029
+  it('stops after an image that is the last block on ArrowDown', async () => {
+    const container = setup([text('<p>Before</p>'), image(blob, 'Plan')])
+    const target = await imageFocus(container)
+    await userEvent.click(target)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(
+      target.closest('.image-section')?.querySelector('.block-end-caret'),
+    )
+    expect(blocks).toEqual([])
+  })
+
+  // FR-IMAGE-024, FR-IMAGE-025
+  it('copies a clicked image block as its block and as the image', async () => {
+    const clipboard = useTestClipboard()
+    try {
+      const container = setup([
+        text('<p>Before</p>'),
+        image(blob, 'Plan'),
+        text('<p>After</p>'),
+      ])
+      await userEvent.click(await imageFocus(container))
+      // The block downloaded and shows its image; the copy takes those bytes.
+      await waitFor(() => expect(shownImage(blob)).toBeDefined())
+      const downloaded = reads.length
+      const shown = shownImage(blob)
+      await userEvent.keyboard('{Control>}c{/Control}')
+
+      const written = clipboard.written()
+      expect(parsePageClipboard(written?.getData(PAGE_CLIPBOARD_MIME) ?? '')).toEqual([
+        { type: 'image', image: { blob, alt: 'Plan' } },
+      ])
+      // Other applications get the image, not text in its place.
+      expect(written?.getData('text/plain')).toBe('')
+      expect(written?.getData('text/html')).toContain(
+        `<img src="${new URL(`/api/blobs/${blob}`, location.href).href}" alt="Plan">`,
+      )
+      const read = clipboard.writtenImage()
+      expect(read).not.toBeNull()
+      const bytes = await read?.()
+      expect(bytes?.type).toBe('image/png')
+      // The bytes the block shows, never a new download.
+      expect(bytes).toBe(shown)
+      expect(reads.slice(downloaded)).toEqual([])
+      // A copy changes nothing: the page document told of no change.
+      expect(blocks).toEqual([])
+      expect(container.querySelector('.image-section')).not.toBeNull()
+    } finally {
+      clipboard.restore()
+    }
+  })
+
+  // FR-IMAGE-024, FR-IMAGE-020
+  it('removes a clicked image block with Backspace and brings it back with undo', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    await userEvent.click(await imageFocus(container))
+    await userEvent.keyboard('{Backspace}')
+    await waitFor(() => expect(kinds()).toEqual(['text Before', 'text After']))
+    expect(container.querySelector('.image-block')).toBeNull()
+
+    await userEvent.keyboard('{Control>}z{/Control}')
+    await waitFor(() =>
+      expect(kinds()).toEqual(['text Before', 'image Plan', 'text After']),
+    )
+    expect(blocks[1]?.image?.blob).toBe(blob)
+    expect(uploads).toHaveLength(0)
+  })
+
+  // FR-IMAGE-026
+  it('pastes a planrs copy of an image block as the same blob, though it also has the image', async () => {
+    const container = setup([text('<p>Before</p>'), text('<p>After</p>')])
+    await caretAtEnd(await paragraph(container, 'After'))
+    const html = packClipboardHtml('<img src="https://elsewhere.test/a.png" alt="Plan">', {
+      [PAGE_CLIPBOARD_MIME]: serializePageClipboard([
+        { type: 'image', image: { blob, alt: 'Plan' } },
+      ]),
+    })
+    const event = paste(
+      flowEditor(container),
+      transfer([await png('image.png')], undefined, html),
+    )
+    expect(event.defaultPrevented).toBe(true)
+    await waitFor(() =>
+      expect(kinds()).toEqual(['text Before', 'text After', 'image Plan']),
+    )
+    expect(blocks[2]?.image?.blob).toBe(blob)
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(uploads).toHaveLength(0)
+  })
+})
+
+describe('pasting images without a caret in the page text', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000d5')
+
+  function blurAll(): void {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur()
+  }
+
+  // FR-IMAGE-027
+  it('adds pasted images at the end of the page when nothing has focus', async () => {
+    const container = setup([text('<p>Before</p>'), text('<p>After</p>')])
+    await paragraph(container, 'After')
+    blurAll()
+    const event = paste(document.body, transfer([await png('shot.png')]))
+    expect(event.defaultPrevented).toBe(true)
+    await waitFor(() =>
+      expect(kinds()).toEqual(['text Before', 'text After', 'image shot']),
+    )
+    expect(uploads).toHaveLength(1)
+  })
+
+  // FR-IMAGE-027
+  it('adds pasted images right after a selected image block', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      image(blob, 'Plan'),
+      text('<p>After</p>'),
+    ])
+    await userEvent.click(await imageFocus(container))
+    // Chrome sends the paste to where the selection starts, in the page.
+    const event = paste(flowEditor(container), transfer([await png('shot.png')]))
+    expect(event.defaultPrevented).toBe(true)
+    await waitFor(() =>
+      expect(kinds()).toEqual([
+        'text Before',
+        'image Plan',
+        'image shot',
+        'text After',
+      ]),
+    )
+  })
+
+  // FR-IMAGE-027
+  it('adds pasted images after the only block of a page that has no text', async () => {
+    await imageFocus(setup([image(blob, 'Plan')]))
+    blurAll()
+    paste(document.body, transfer([await png('shot.png')]))
+    await waitFor(() => expect(kinds()).toEqual(['image Plan', 'image shot']))
+  })
+
+  // FR-IMAGE-027
+  it('leaves a paste into a text field such as the title to that field', async () => {
+    const container = setup([text('<p>Before</p>')])
+    await paragraph(container, 'Before')
+    const title = document.createElement('input')
+    title.setAttribute('aria-label', 'Title')
+    document.body.append(title)
+    try {
+      title.focus()
+      const event = paste(title, transfer([await png('shot.png')]))
+      expect(event.defaultPrevented).toBe(false)
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(uploads).toHaveLength(0)
+      expect(blocks.some((block) => block.type === 'image')).toBe(false)
+    } finally {
+      title.remove()
+    }
+  })
+})
+
+describe('image blocks copied as blocks', () => {
+  const blob = documentId('0190a000-0000-7000-8000-0000000000d2')
 
   // FR-IMAGE-021
   it('copies an image block as the block naming the same blob', async () => {

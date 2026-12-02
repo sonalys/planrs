@@ -3,7 +3,10 @@ import {
   cacheJson,
   forgetDocument,
   onDeviceDataClear,
+  onOfflineStorageProblem,
+  type OfflineStorageProblem,
   pendingDocumentUpdateCount,
+  queuedBlobCount,
   readPropertyPatches,
 } from '@/lib/api/offline'
 import {
@@ -20,6 +23,7 @@ import {
   refreshAccessRelations,
 } from './access.svelte'
 import { documentsState } from './documents.svelte'
+import { reportRejectedImages } from './imageUpload.svelte'
 import { showError, showWarning } from './notices.svelte'
 import {
   cleanupExcludedOfflinePages,
@@ -27,7 +31,11 @@ import {
   warmOfflineCache,
 } from './offline.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
-import { confirmAccountAfterReconnect, replayAllowed } from './session.svelte'
+import {
+  confirmAccountAfterReconnect,
+  readDeviceOwner,
+  replayAllowed,
+} from './session.svelte'
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 
 class ConnectionState {
@@ -64,6 +72,20 @@ onDeviceDataClear(() => {
     clearTimeout(connectionState.workspaceCacheTimer)
     connectionState.workspaceCacheTimer = null
   }
+})
+
+/** What the member can do when this page cannot use the device's storage. */
+const OFFLINE_STORAGE_PROBLEMS: Record<OfflineStorageProblem, string> = {
+  stale:
+    'A newer version of planrs was opened in another tab. Reload this page to keep saving changes on this device.',
+  blocked:
+    'Another tab has an older version of planrs open. Close or reload it to keep saving changes on this device.',
+}
+
+// Writes to the device fail, or wait, until the member reloads or closes a
+// tab: say so once instead of losing them unseen.
+onOfflineStorageProblem((problem) => {
+  showWarning(OFFLINE_STORAGE_PROBLEMS[problem])
 })
 
 // Feature code uses this socket; it never branches on connectivity itself.
@@ -105,6 +127,10 @@ export const workspace = new WorkspaceClient({
       `Something created offline could not be saved to the server and was removed: ${errorText(error)}`,
     )
   },
+  // FR-IMAGE-034: queued images and references belong to the device owner.
+  deviceOwner: () => readDeviceOwner()?.user_id ?? null,
+  // FR-IMAGE-032, FR-IMAGE-033
+  onBlobsRejected: (rejected) => reportRejectedImages(rejected),
 })
 
 // When an API call has proven the network is down, stop waiting on the
@@ -138,18 +164,22 @@ export function requireOnline(action: string): boolean {
 /**
  * Count every local operation that still needs to reach the server: CRDT
  * updates, queued page creations and trash changes, queued property patches,
- * and relation mutations (FR-SESSION-003, FR-SESSION-010). Offline storage
- * that cannot be read counts no document updates, unless `strict` asks for
- * the failure instead: deleting the device data needs a count it can trust
+ * relation mutations, and queued image uploads and references
+ * (FR-SESSION-003, FR-SESSION-010, FR-IMAGE-034). Offline storage that
+ * cannot be read counts nothing from it, unless `strict` asks for the
+ * failure instead: deleting the device data needs a count it can trust
  * (FR-SESSION-021).
  */
 export async function countUnsentChanges({
   strict = false,
 }: { strict?: boolean } = {}): Promise<number> {
-  const counted = pendingDocumentUpdateCount()
-  const documentUpdates = await (strict ? counted : counted.catch(() => 0))
+  const counted = Promise.all([
+    pendingDocumentUpdateCount(),
+    queuedBlobCount(),
+  ]).then(([updates, blobs]) => updates + blobs)
+  const stored = await (strict ? counted : counted.catch(() => 0))
   return (
-    documentUpdates +
+    stored +
     workspace.pendingDocuments() +
     workspace.pendingMutations() +
     readPropertyPatches().length

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiError } from '@/lib/api/client'
 import { documentId, newDocumentId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { noticesState } from './notices.svelte'
@@ -9,7 +10,10 @@ import { noticesState } from './notices.svelte'
  * for what failed and why (FR-IMAGE-007), a status while they upload
  * (FR-IMAGE-008), and their blocks only once uploaded, on the page they were
  * added to (FR-IMAGE-009). Pasted and duplicated images are shared with the
- * page they land in (FR-IMAGE-022, FR-IMAGE-023).
+ * page they land in (FR-IMAGE-022, FR-IMAGE-023). Offline, or when an upload
+ * gets no answer, the image is kept on the device and its block added at
+ * once (FR-IMAGE-030, FR-IMAGE-035), and references wait on the device too
+ * (FR-IMAGE-033).
  */
 
 const fake = vi.hoisted(() => ({
@@ -19,6 +23,48 @@ const fake = vi.hoisted(() => ({
   sections: [] as Array<{ id: string }>,
   inserted: [] as Array<{ index: number; sections: unknown[] }>,
   insertSucceeds: true,
+  online: true,
+  /** Blob ids the device kept, in order, and what it was asked to keep. */
+  queued: [] as Array<{ file: File; page: string; blob: string }>,
+  queueFails: null as Error | null,
+  references: [] as Array<{ blob: string; document: string }>,
+  flushes: 0,
+  /** Image blobs the page's block list holds. */
+  pageBlobs: [] as string[],
+  /** Queued uploads forgotten because no block shows them. */
+  dropped: [] as string[],
+}))
+
+// The real queue, except that forgetting an upload is recorded.
+vi.mock('@/lib/api/blobQueue', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/blobQueue')>()),
+  dropQueuedUpload: async (blob: string) => {
+    fake.dropped.push(blob)
+  },
+}))
+
+vi.mock('./connection.svelte', () => ({
+  connectionState: {
+    get networkOnline() {
+      return fake.online
+    },
+  },
+  workspace: {
+    queueBlobUpload: async (file: File, page: string) => {
+      if (fake.queueFails) throw fake.queueFails
+      const blob = `0190a000-0000-7000-8000-${String(fake.queued.length + 1).padStart(12, '0')}`
+      fake.queued.push({ file, page, blob })
+      return blob
+    },
+    queueBlobReference: async (blob: string, document: string) => {
+      if (fake.queueFails) throw fake.queueFails
+      fake.references.push({ blob, document })
+    },
+    flushDocumentMutations: async () => {
+      fake.flushes += 1
+      return false
+    },
+  },
 }))
 
 vi.mock('./access.svelte', () => ({
@@ -32,6 +78,7 @@ vi.mock('./documents.svelte', () => ({
 vi.mock('./pageSections.svelte', () => ({
   findPageSection: () => null,
   forgetSectionState: () => {},
+  pageImageBlobs: () => new Set(fake.pageBlobs),
   pageSectionIndex: (id: string) =>
     fake.sections.findIndex((section) => section.id === id),
   pageSectionsState: {
@@ -52,8 +99,15 @@ vi.mock('./routing.svelte', () => ({
   },
 }))
 
-const { IMAGE_SIZE_LIMIT, imageUploadState, pasteImageFiles, shareImagesWith } =
-  await import('./imageUpload.svelte')
+const {
+  IMAGE_SIZE_LIMIT,
+  imageUploadState,
+  pasteImageFiles,
+  reportRejectedImages,
+  shareImagesWith,
+} = await import('./imageUpload.svelte')
+
+const { QueueStorageError } = await import('@/lib/api/blobQueue')
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000a1')
 
@@ -140,6 +194,13 @@ beforeEach(() => {
   fake.sections = []
   fake.inserted = []
   fake.insertSucceeds = true
+  fake.online = true
+  fake.queued = []
+  fake.queueFails = null
+  fake.references = []
+  fake.flushes = 0
+  fake.pageBlobs = []
+  fake.dropped = []
   imageAnswer = { width: 640, height: 480 }
   noticesState.editorNotice = ''
   noticesState.noticeTone = 'success'
@@ -262,7 +323,6 @@ describe('image upload', () => {
     const kept = newDocumentId()
     fetchMock.mockImplementation(async (url: string) => {
       const name = new URL(url, 'http://localhost').searchParams.get('name')
-      if (name === 'offline.png') throw new TypeError('Failed to fetch')
       if (name === 'refused.png') return new Response('no', { status: 403 })
       if (name === 'large.png') return new Response('', { status: 413 })
       if (name === 'broken.png') return new Response('oops', { status: 500 })
@@ -277,7 +337,6 @@ describe('image upload', () => {
     const insert = vi.fn<Insert>(() => ({ replaced: false }))
     await addImages(
       [
-        png('offline.png'),
         png('kept.png'),
         new File(['text'], 'notes.txt', { type: 'text/plain' }),
         png('refused.png'),
@@ -290,10 +349,11 @@ describe('image upload', () => {
     )
     expect(blobsOf(insert.mock.calls[0]?.[0])).toEqual([kept])
     // The text file is not an image and is never sent.
-    expect(fetchMock).toHaveBeenCalledTimes(7)
+    expect(fetchMock).toHaveBeenCalledTimes(6)
+    // Refusals are not queued: only an upload without an answer is.
+    expect(fake.queued).toEqual([])
     const error = noticesState.editorNotice
     expect(noticesState.noticeTone).toBe('error')
-    expect(error).toContain('Could not upload “offline.png”: no connection')
     expect(error).toContain(
       'Could not upload “refused.png”: you cannot add images to this page.',
     )
@@ -431,6 +491,152 @@ describe('adding uploaded images to the page', () => {
   })
 })
 
+describe('adding images offline', () => {
+  /** Add images while offline and wait until they were kept or refused. */
+  async function addOffline(files: File[], insert: Insert | null): Promise<void> {
+    pasteImageFiles('section', files, false, insert)
+    await vi.waitFor(() => expect(imageUploadState.uploading).toBe(0))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+
+  // FR-IMAGE-030, FR-IMAGE-031: no request; the device keeps the image for
+  // the page, then the block is added at once with the id it chose.
+  it('keeps the image on the device and adds its block at once', async () => {
+    fake.online = false
+    const file = png('Plan.png')
+    const insert = vi.fn<Insert>(() => {
+      // The image was kept, and its pending document made, before the block.
+      expect(fake.queued).toHaveLength(1)
+      return { replaced: false }
+    })
+    await addOffline([file], insert)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fake.queued).toEqual([
+      { file, page: PAGE, blob: expect.any(String) },
+    ])
+    expect(insert.mock.calls[0]?.[0]).toEqual([
+      {
+        id: expect.any(String),
+        type: 'image',
+        image: { blob: fake.queued[0]?.blob, width: 640, height: 480, alt: 'Plan' },
+      },
+    ])
+    expect(noticesState.editorNotice).toBe('')
+    // Nothing can be sent while offline.
+    expect(fake.flushes).toBe(0)
+  })
+
+  // FR-IMAGE-007, FR-IMAGE-030: an upload that got no answer is queued, and
+  // sent as soon as the documents before it are.
+  it('queues an image whose upload got no answer', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    const insert = vi.fn<Insert>(() => ({ replaced: false }))
+    await addImages([png('a.png')], insert)
+    expect(fake.queued.map((entry) => entry.file.name)).toEqual(['a.png'])
+    expect(blobsOf(insert.mock.calls[0]?.[0])).toEqual([fake.queued[0]?.blob])
+    expect(noticesState.editorNotice).toBe('')
+    expect(fake.flushes).toBe(1)
+  })
+
+  // FR-IMAGE-006, FR-IMAGE-030: the size limit applies offline too.
+  it('keeps no image over the size limit', async () => {
+    fake.online = false
+    const insert = vi.fn<Insert>(() => ({ replaced: false }))
+    await addOffline([png('huge.png', IMAGE_SIZE_LIMIT + 1)], insert)
+    expect(fake.queued).toEqual([])
+    expect(insert).not.toHaveBeenCalled()
+    expect(noticesState.editorNotice).toContain('50 MiB')
+  })
+
+  // FR-IMAGE-035
+  it('adds no block when the device cannot keep the image', async () => {
+    fake.online = false
+    fake.queueFails = new QueueStorageError(
+      new DOMException('Quota exceeded', 'QuotaExceededError'),
+    )
+    const insert = vi.fn<Insert>(() => ({ replaced: false }))
+    await addOffline([png('a.png')], insert)
+    expect(insert).not.toHaveBeenCalled()
+    expect(fake.inserted).toEqual([])
+    expect(noticesState.noticeTone).toBe('error')
+    expect(noticesState.editorNotice).toBe(
+      'Could not keep “a.png” on this device to upload later: its storage is full or unavailable.',
+    )
+  })
+
+  // FR-IMAGE-007, FR-IMAGE-035: only the device failing to keep the image is
+  // a storage problem; a pending blob document that was not made is said as
+  // an upload failure.
+  it('does not take a blob document that was not made for full storage', async () => {
+    fake.online = false
+    const insert = vi.fn<Insert>(() => ({ replaced: false }))
+    fake.queueFails = new ApiError(200, 'The parent is not a page')
+    await addOffline([png('a.png')], insert)
+    expect(noticesState.editorNotice).toBe(
+      'Could not upload “a.png”: the server refused it.',
+    )
+    fake.queueFails = new Error('The local document could not be made')
+    await addOffline([png('b.png')], insert)
+    expect(noticesState.editorNotice).toBe('Could not upload “b.png”.')
+    expect(insert).not.toHaveBeenCalled()
+  })
+
+  // FR-IMAGE-030, FR-IMAGE-009: when the block list reports a failure after
+  // taking some of the blocks, an image a block shows keeps its bytes; only
+  // the others are forgotten.
+  it('keeps the bytes of the images the page took after all', async () => {
+    fake.online = false
+    fake.insertSucceeds = false
+    fake.pageBlobs = ['0190a000-0000-7000-8000-000000000001']
+    await addOffline([png('a.png'), png('b.png')], null)
+    expect(fake.queued.map((entry) => entry.blob)).toEqual([
+      '0190a000-0000-7000-8000-000000000001',
+      '0190a000-0000-7000-8000-000000000002',
+    ])
+    expect(fake.dropped).toEqual(['0190a000-0000-7000-8000-000000000002'])
+    expect(noticesState.noticeTone).toBe('error')
+  })
+
+  // FR-IMAGE-007, FR-BLOB-019: the server refused the pending blob document.
+  it('adds no block when the server refuses its blob document', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+    fake.queueFails = new ApiError(403, 'Forbidden')
+    const insert = vi.fn<Insert>(() => ({ replaced: false }))
+    await addImages([png('a.png')], insert)
+    expect(insert).not.toHaveBeenCalled()
+    expect(noticesState.editorNotice).toBe(
+      'Could not upload “a.png”: you cannot add images to this page.',
+    )
+  })
+
+  // FR-IMAGE-032, FR-IMAGE-022: one notice for what the server refused.
+  it('names the queued images the server refused', () => {
+    const record = {
+      key: 'k',
+      blob: newDocumentId(),
+      document: PAGE,
+      media_type: 'image/png',
+      size: 3,
+      owner: null,
+      queuedAt: 0,
+    }
+    reportRejectedImages([
+      { ...record, kind: 'upload', name: 'a.png' },
+      { ...record, kind: 'upload', name: '' },
+    ])
+    expect(noticesState.noticeTone).toBe('error')
+    expect(noticesState.editorNotice).toBe(
+      '“a.png” and an image added offline could not be uploaded: the server refused them.',
+    )
+
+    reportRejectedImages([{ ...record, kind: 'reference', name: '' }])
+    expect(noticesState.noticeTone).toBe('warning')
+    expect(noticesState.editorNotice).toBe(
+      'Some images may not be visible to other readers of this page.',
+    )
+  })
+})
+
 describe('sharing images with a page', () => {
   const blob = newDocumentId()
   const other = newDocumentId()
@@ -472,9 +678,36 @@ describe('sharing images with a page', () => {
   // FR-IMAGE-022, FR-IMAGE-023: the caller warns; nothing is shown here.
   it('resolves to false when a reference could not be added', async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
-    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    fetchMock.mockResolvedValueOnce(new Response('no', { status: 403 }))
     await expect(shareImagesWith(blocks, PAGE)).resolves.toBe(false)
+    expect(fake.references).toEqual([])
     expect(noticesState.editorNotice).toBe('')
+  })
+
+  // FR-IMAGE-033: a reference without an answer waits on the device.
+  it('queues a reference that cannot reach the server instead of failing', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }))
+    fetchMock.mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(shareImagesWith(blocks, PAGE)).resolves.toBe(true)
+    expect(fake.references).toEqual([{ blob: other, document: PAGE }])
+  })
+
+  // FR-IMAGE-033: offline, nothing is sent; every reference is queued.
+  it('queues every reference while offline', async () => {
+    fake.online = false
+    await expect(shareImagesWith(blocks, PAGE)).resolves.toBe(true)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(fake.references).toEqual([
+      { blob, document: PAGE },
+      { blob: other, document: PAGE },
+    ])
+  })
+
+  // FR-IMAGE-022: a reference the device cannot keep is a failed one.
+  it('resolves to false when a reference cannot be queued', async () => {
+    fake.online = false
+    fake.queueFails = new Error('IndexedDB is unavailable')
+    await expect(shareImagesWith(blocks, PAGE)).resolves.toBe(false)
   })
 
   it('asks nothing for blocks without images', async () => {

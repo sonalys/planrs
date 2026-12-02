@@ -1,6 +1,6 @@
 # planrs Product Specification
 
-Status: accepted (2026-12-01)
+Status: accepted (2026-12-02)
 
 Scope: product-wide actors, workspace lifecycle, access model, collaboration,
 offline guarantees, and deployment contract. Detailed feature behavior lives in
@@ -377,7 +377,9 @@ members or public links.
 - **FR-SYNC-011** When the connection returns, the client shall replay queued
   creations in the order they were made, before queued property patches and
   content updates, and shall then send the content written to each document
-  meanwhile.
+  meanwhile. No content update of any document shall be sent while a queued
+  creation is still waiting to be replayed, so a document change never
+  reaches the server before a document it names.
 - **FR-SYNC-012** When the server refuses a queued creation, the client shall
   remove that document's local copy and tell the user, unless the refusal is
   because the session ended (`FR-SESSION-011`).
@@ -435,6 +437,11 @@ members or public links.
   those of its source.
 - **FR-SYNC-033** The offline workspace shall load for a user whose grants
   include a relation the client does not recognise.
+- **FR-SYNC-034** When a newer version of the app opened in another tab has
+  upgraded the device's offline storage, the app shall stop writing to it
+  and shall tell the member to reload the page to keep saving changes on the
+  device; when an older tab keeps the storage from being upgraded, the app
+  shall tell the member to close or reload that tab.
 
 ## API and deployment
 
@@ -507,9 +514,10 @@ evidence is concentrated in these suites:
 | Access model | [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs), [`crates/authz/tests/semantics.rs`](../../crates/authz/tests/semantics.rs) |
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
-| Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation case in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts); verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
+| Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation cases in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (a document queued for creation is served locally; while any creation is queued no document's content is sent and the page is not shown offline, and the held content is sent once the queue is empty, also when another tab empties it); for `FR-SYNC-011`, the replay-order case of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts), which sees the queued creation, then the page update held for it, then the image upload; verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
 | Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and the row document made for its table, and leaves linked pages, a view of another page's pasted list, and a row document made for another table shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
+| Offline storage upgrades (`FR-SYNC-034`) | the upgrade, `stale`, and `blocked` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) and the reload warning in [`connection.svelte.test.ts`](../../web/src/lib/app/connection.svelte.test.ts) |
 | Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` (also `FR-SYNC-033`) in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |

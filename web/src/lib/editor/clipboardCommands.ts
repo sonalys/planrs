@@ -22,6 +22,11 @@
  * event clipboard and the asynchronous one in every browser.
  */
 
+import { showWarning } from '@/lib/app/notices.svelte'
+
+/** Shown when a copy or cut could not write the clipboard at all. */
+export const COPY_FAILED_WARNING = 'Could not copy to the clipboard.'
+
 /** What an owner reads and writes; `DataTransfer` satisfies it too. */
 export interface ClipboardData {
   readonly types: readonly string[]
@@ -87,6 +92,7 @@ export function unpackClipboardHtml(html: string): {
 /** The content of one copy, cut, or paste, by format. */
 export class ClipboardContent implements ClipboardData {
   #values = new Map<string, string>()
+  #image: (() => Promise<Blob>) | null = null
 
   get types(): readonly string[] {
     return [...this.#values.keys()]
@@ -101,8 +107,27 @@ export class ClipboardContent implements ClipboardData {
   }
 
   clearData(type?: string): void {
-    if (type === undefined) this.#values.clear()
-    else this.#values.delete(type)
+    if (type === undefined) {
+      this.#values.clear()
+      this.#image = null
+    } else {
+      this.#values.delete(type)
+    }
+  }
+
+  /**
+   * FR-IMAGE-025: an image that goes on the clipboard as `image/png` next to
+   * the text and HTML, where the clipboard can be written directly. `read`
+   * gives the image's bytes in any format, from bytes the device already has
+   * (never a download: the write must finish while the key press still
+   * counts as the member's); it is called only then.
+   */
+  setImage(read: () => Promise<Blob>): void {
+    this.#image = read
+  }
+
+  get image(): (() => Promise<Blob>) | null {
+    return this.#image
   }
 
   /** The two formats that go on the clipboard. */
@@ -153,11 +178,14 @@ export class ClipboardContent implements ClipboardData {
     return content
   }
 
-  /** Put this content on a clipboard event. */
+  /**
+   * Put this content on a clipboard event. No empty text goes with it: a
+   * lone image block copies as its HTML only (DR-0046).
+   */
   writeTo(data: DataTransfer): void {
     const { plain, html } = this.wire()
     data.clearData()
-    data.setData('text/plain', plain)
+    if (plain !== '' || html === '') data.setData('text/plain', plain)
     if (html !== '') data.setData('text/html', html)
   }
 }
@@ -204,6 +232,69 @@ export interface ClipboardAccess {
 /** Marks the element a paste the browser makes on its own is caught in. */
 export const PASTE_CATCHER_ATTRIBUTE = 'data-planrs-paste-catcher'
 
+/** An image as PNG: a PNG as it is, anything else drawn again as one. */
+export async function pngImage(image: Blob): Promise<Blob> {
+  if (image.type === 'image/png') return image
+  const bitmap = await createImageBitmap(image)
+  try {
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('No 2D canvas to draw the image on')
+    context.drawImage(bitmap, 0, 0)
+    return await canvas.convertToBlob({ type: 'image/png' })
+  } finally {
+    bitmap.close()
+  }
+}
+
+/** Whether this browser lets a page put a PNG on the clipboard. */
+function canWritePng(): boolean {
+  return (
+    typeof ClipboardItem.supports !== 'function' ||
+    ClipboardItem.supports('image/png')
+  )
+}
+
+/**
+ * Write `content` to the system clipboard. The item is made before anything
+ * is awaited, inside the key's user activation; an image is a promise in it,
+ * read and converted while the clipboard waits (FR-IMAGE-025). When the image
+ * cannot be read or converted, the text and HTML are written without it, so
+ * the app's own formats still go.
+ */
+export async function writeSystemClipboard(
+  content: ClipboardContent,
+): Promise<void> {
+  const { plain, html } = content.wire()
+  const read = content.image
+  if (html === '' && !read) {
+    await navigator.clipboard.writeText(plain)
+    return
+  }
+  const text: Record<string, Blob> = {
+    'text/html': new Blob([html], { type: 'text/html' }),
+  }
+  // Text next to an image makes other applications, and this one
+  // (FR-IMAGE-002), paste the text instead of the image.
+  if (plain !== '' || !read) {
+    text['text/plain'] = new Blob([plain], { type: 'text/plain' })
+  }
+  if (read && canWritePng()) {
+    try {
+      await navigator.clipboard.write([
+        new ClipboardItem({
+          ...text,
+          'image/png': read().then(pngImage),
+        }),
+      ])
+      return
+    } catch {
+      // The image could not be read or converted: write the rest.
+    }
+  }
+  await navigator.clipboard.write([new ClipboardItem(text)])
+}
+
 const systemClipboard: ClipboardAccess = {
   canWrite() {
     return (
@@ -211,19 +302,7 @@ const systemClipboard: ClipboardAccess = {
       typeof navigator.clipboard?.write === 'function'
     )
   },
-  async write(content) {
-    const { plain, html } = content.wire()
-    if (html === '') {
-      await navigator.clipboard.writeText(plain)
-      return
-    }
-    await navigator.clipboard.write([
-      new ClipboardItem({
-        'text/plain': new Blob([plain], { type: 'text/plain' }),
-        'text/html': new Blob([html], { type: 'text/html' }),
-      }),
-    ])
-  },
+  write: writeSystemClipboard,
 }
 
 const owners = new Map<Element, ClipboardOwner>()
@@ -335,7 +414,10 @@ function install(): () => void {
 
   function write(content: ClipboardContent): void {
     void access.write(content).catch((error: unknown) => {
+      // FR-IMAGE-025: nothing was copied, not even without the image; the
+      // member is told, not only the console.
       console.warn('Could not write to the clipboard', error)
+      showWarning(COPY_FAILED_WARNING)
     })
   }
 

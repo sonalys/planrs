@@ -11,10 +11,17 @@ import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
  * converge with the server instead of being discarded.
  */
 const DB_NAME = 'planrs-offline'
-const DB_VERSION = 3
+const DB_VERSION = 5
 const DOCUMENTS = 'documents'
 const PENDING = 'pending'
 const WORKSPACE_CORE = 'workspaceCore'
+/** DR-0045: image uploads and blob references waiting for the server. */
+const BLOBS = 'blobs'
+/**
+ * The queued records by `[kind, blob]` (version 5), so whether an image's
+ * upload is queued is answered from the index, without reading its bytes.
+ */
+const BLOBS_BY_KIND = 'kindBlob'
 const PROPERTY_PATCHES_KEY = 'propertyPatches'
 const JSON_PREFIX = 'planrs:offline:'
 
@@ -84,8 +91,48 @@ function writesStoppedError(): Error {
   return new Error('Offline storage is closed: the device data was cleared')
 }
 
+/**
+ * Why this page cannot use the offline database for now: `blocked`, another
+ * tab of an older version holds it open and the upgrade waits for that tab
+ * to close or reload; `stale`, a newer version of the app upgraded it in
+ * another tab, and this page cannot open it again until it reloads.
+ */
+export type OfflineStorageProblem = 'blocked' | 'stale'
+
+const storageProblemListeners = new Set<
+  (problem: OfflineStorageProblem) => void
+>()
+
+/** Set once the database was upgraded past this page's version. */
+let storageStale = false
+
+/** Hear when the offline database cannot be used; the app tells the member. */
+export function onOfflineStorageProblem(
+  listener: (problem: OfflineStorageProblem) => void,
+): void {
+  storageProblemListeners.add(listener)
+}
+
+function reportStorageProblem(problem: OfflineStorageProblem): void {
+  for (const listener of storageProblemListeners) listener(problem)
+}
+
+/** Once: every later read and write fails until the page reloads. */
+function markStorageStale(): void {
+  if (storageStale) return
+  storageStale = true
+  reportStorageProblem('stale')
+}
+
+function staleStorageError(): Error {
+  return new Error(
+    'Offline storage was upgraded by a newer version of the app: reload the page',
+  )
+}
+
 function openDatabase(): Promise<IDBDatabase> {
   if (deviceWritesStopped) return Promise.reject(writesStoppedError())
+  if (storageStale) return Promise.reject(staleStorageError())
   if (database) return database
   const opened = new Promise<IDBDatabase>((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -105,22 +152,45 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(WORKSPACE_CORE)) {
         db.createObjectStore(WORKSPACE_CORE, { keyPath: 'id' })
       }
+      // Version 4 (DR-0045) adds the store and version 5 its `[kind, blob]`
+      // index; older databases keep every other store, and their records,
+      // as they are.
+      const blobs = db.objectStoreNames.contains(BLOBS)
+        ? request.transaction?.objectStore(BLOBS)
+        : db.createObjectStore(BLOBS, { keyPath: 'key' })
+      if (blobs && !blobs.indexNames.contains('blob')) {
+        blobs.createIndex('blob', 'blob', { unique: false })
+      }
+      if (blobs && !blobs.indexNames.contains(BLOBS_BY_KIND)) {
+        blobs.createIndex(BLOBS_BY_KIND, ['kind', 'blob'], { unique: false })
+      }
       if (db.objectStoreNames.contains('localGraphql')) {
         db.deleteObjectStore('localGraphql')
       }
     }
+    // An older tab keeps the database open at its version: the upgrade, and
+    // every read and write of this page, waits until that tab closes or
+    // reloads.
+    request.onblocked = () => reportStorageProblem('blocked')
     request.onsuccess = () => {
       const db = request.result
       // Another tab is deleting or upgrading the database: let it, instead of
       // blocking it with this connection.
-      db.onversionchange = () => {
+      db.onversionchange = (event) => {
         db.close()
         if (database === opened) database = null
+        // An upgrade by a newer version of the app, not the device data being
+        // cleared (`newVersion` null): this page cannot open the database
+        // again, so it must reload rather than lose its writes unseen.
+        if (event.newVersion !== null) markStorageStale()
       }
       resolve(db)
     }
-    request.onerror = () =>
+    request.onerror = () => {
+      // The database is already newer than this page's version.
+      if (request.error?.name === 'VersionError') markStorageStale()
       reject(request.error ?? new Error('Could not open offline storage'))
+    }
   })
   database = opened
   return opened
@@ -425,6 +495,119 @@ export function removePendingUpdates(
   keys: string[],
 ): Promise<void> {
   return withLock(id, () => deleteRecords(PENDING, keys))
+}
+
+/**
+ * An image upload, or a blob reference, waiting on this device for the
+ * server (DR-0045, FR-IMAGE-030–FR-IMAGE-034). Both kinds share one store
+ * and are sent in `key` order.
+ */
+export interface QueuedBlobRecord {
+  /** Its place in the queue (`newUpdateKey`). */
+  key: string
+  kind: 'upload' | 'reference'
+  /** The blob document. */
+  blob: DocumentId
+  /** An upload's page, or the document a reference adds as a referrer. */
+  document: DocumentId
+  /** The file's name, empty when it had none. */
+  name: string
+  media_type: string
+  size: number
+  /**
+   * An upload's bytes. Kept as an `ArrayBuffer` rather than a `Blob`: every
+   * IndexedDB implementation clones it, and the image is rebuilt from it.
+   */
+  bytes?: ArrayBuffer
+  /** The device owner's user id when it was queued (FR-IMAGE-034). */
+  owner: string | null
+  queuedAt: number
+}
+
+/** Queue an upload or reference; rejects when the device cannot keep it. */
+export function putQueuedBlob(record: QueuedBlobRecord): Promise<void> {
+  return putRecord(BLOBS, record)
+}
+
+/** The keys of the queued blob records, in queue order. */
+export function readQueuedBlobKeys(): Promise<string[]> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<string[]>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction.objectStore(BLOBS).getAllKeys()
+        request.onsuccess = () =>
+          resolve((request.result as IDBValidKey[]).map(String).sort())
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue read failed'))
+      }),
+  )
+}
+
+export function readQueuedBlob(key: string): Promise<QueuedBlobRecord | null> {
+  return readRecord<QueuedBlobRecord>(BLOBS, key)
+}
+
+/**
+ * The queued upload of `blob` on this device, with its bytes, if any. Its
+ * references are not read.
+ */
+export function readQueuedBlobUpload(
+  blob: string,
+): Promise<QueuedBlobRecord | null> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<QueuedBlobRecord | null>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction
+          .objectStore(BLOBS)
+          .index(BLOBS_BY_KIND)
+          .get(['upload', blob])
+        request.onsuccess = () =>
+          resolve((request.result as QueuedBlobRecord | undefined) ?? null)
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue read failed'))
+      }),
+  )
+}
+
+/**
+ * The key of `blob`'s queued upload, or null: whether the device holds its
+ * bytes, answered from the index without reading them.
+ */
+export function readQueuedBlobUploadKey(blob: string): Promise<string | null> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<string | null>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction
+          .objectStore(BLOBS)
+          .index(BLOBS_BY_KIND)
+          .getKey(['upload', blob])
+        request.onsuccess = () =>
+          resolve(request.result === undefined ? null : String(request.result))
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue read failed'))
+      }),
+  )
+}
+
+export function removeQueuedBlob(key: string): Promise<void> {
+  return deleteRecords(BLOBS, [key])
+}
+
+/** Queued image uploads and references, unsent changes (FR-IMAGE-034). */
+export function queuedBlobCount(): Promise<number> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<number>((resolve, reject) => {
+        const transaction = db.transaction(BLOBS, 'readonly')
+        const request = transaction.objectStore(BLOBS).count()
+        request.onsuccess = () => resolve(request.result)
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline blob queue count failed'))
+      }),
+  )
 }
 
 export async function snapshotFromState(state: Uint8Array): Promise<Snapshot> {
@@ -875,6 +1058,27 @@ export function queueDocumentMutation(
 
 export function readDocumentMutations(): DocumentMutation[] {
   return readJsonArray<DocumentMutation>(DOCUMENT_MUTATIONS_KEY)
+}
+
+/** The local-storage key of the queued creations, which every tab shares. */
+export const DOCUMENT_MUTATIONS_STORAGE_KEY = jsonStorageKey(
+  DOCUMENT_MUTATIONS_KEY,
+)
+
+/**
+ * FR-SYNC-011: whether any creation still waits to be replayed, by any tab
+ * of this device. Read from the shared queue rather than this tab's view of
+ * it, and cheap while the queue is empty, as every local edit asks.
+ */
+export function hasQueuedCreations(): boolean {
+  let raw: string | null
+  try {
+    raw = localStorage.getItem(DOCUMENT_MUTATIONS_STORAGE_KEY)
+  } catch {
+    return false
+  }
+  if (raw === null || raw === '[]') return false
+  return readDocumentMutations().length > 0
 }
 
 export function removeDocumentMutation(id: string): void {

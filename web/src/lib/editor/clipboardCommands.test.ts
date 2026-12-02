@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { noticesState } from '@/lib/app/notices.svelte'
 import {
+  COPY_FAILED_WARNING,
   ClipboardContent,
   packClipboardHtml,
+  pngImage,
+  registerClipboardOwner,
+  setClipboardAccess,
   unpackClipboardHtml,
+  writeSystemClipboard,
 } from './clipboardCommands'
 
 const PAGE = 'application/x-planrs-page+json'
@@ -119,5 +125,208 @@ describe('ClipboardContent', () => {
   it('reads nothing from an empty clipboard', () => {
     expect(ClipboardContent.fromWire('', '').types).toEqual([])
     expect(ClipboardContent.fromDataTransfer(null).types).toEqual([])
+  })
+
+  // FR-IMAGE-025, DR-0046: a lone image block carries no text on the copy
+  // event either, so other applications paste the image.
+  it('puts no empty text on a clipboard event', () => {
+    const values = new Map<string, string>()
+    const event = {
+      clearData: () => values.clear(),
+      setData: (type: string, value: string) => values.set(type, value),
+    } as unknown as DataTransfer
+    const content = new ClipboardContent()
+    content.setData('text/plain', '')
+    content.setData('text/html', '<img src="https://planrs.test/b" alt="Plan">')
+    content.setData(PAGE, '{"version":1}')
+
+    content.writeTo(event)
+    expect([...values.keys()]).toEqual(['text/html'])
+
+    const text = new ClipboardContent()
+    text.setData('text/plain', 'visible')
+    text.writeTo(event)
+    expect(Object.fromEntries(values)).toEqual({ 'text/plain': 'visible' })
+  })
+})
+
+// FR-IMAGE-025: when nothing could be copied, the page says so.
+describe('a copy that could not be written', () => {
+  afterEach(() => {
+    setClipboardAccess(null)
+    window.getSelection()?.removeAllRanges()
+    vi.restoreAllMocks()
+  })
+
+  it('shows one warning when the copy shortcut cannot write the clipboard', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    setClipboardAccess({
+      canWrite: () => true,
+      write: () => Promise.reject(new Error('denied')),
+    })
+    const owner = document.createElement('div')
+    owner.textContent = 'copied'
+    document.body.append(owner)
+    const release = registerClipboardOwner(owner, {
+      order: 'outer',
+      copy: ({ data }) => {
+        data.setData('text/plain', 'copied')
+        return true
+      },
+    })
+    try {
+      window.getSelection()?.selectAllChildren(owner)
+      const key = new KeyboardEvent('keydown', {
+        key: 'c',
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      })
+      owner.dispatchEvent(key)
+      expect(key.defaultPrevented).toBe(true)
+      await vi.waitFor(() =>
+        expect(noticesState.editorNotice).toBe(COPY_FAILED_WARNING),
+      )
+      expect(noticesState.noticeTone).toBe('warning')
+    } finally {
+      release()
+      owner.remove()
+    }
+  })
+})
+
+// FR-IMAGE-025: the system clipboard, stubbed where jsdom has none. A write
+// waits for every part of its item, as a browser does, and fails when one
+// of them does.
+describe('writing the system clipboard', () => {
+  class TestClipboardItem {
+    static supports: ((type: string) => boolean) | undefined = undefined
+    readonly parts: Record<string, Blob | Promise<Blob>>
+    constructor(parts: Record<string, Blob | Promise<Blob>>) {
+      this.parts = parts
+    }
+    get types(): string[] {
+      return Object.keys(this.parts)
+    }
+  }
+  let written: TestClipboardItem[][] = []
+  let resolved: Array<Record<string, Blob>> = []
+
+  beforeEach(() => {
+    written = []
+    resolved = []
+    TestClipboardItem.supports = undefined
+    vi.stubGlobal('ClipboardItem', TestClipboardItem)
+    vi.stubGlobal('navigator', {
+      clipboard: {
+        writeText: vi.fn(async () => {}),
+        write: vi.fn(async (items: TestClipboardItem[]) => {
+          written.push(items)
+          for (const item of items) {
+            const parts: Record<string, Blob> = {}
+            for (const [type, part] of Object.entries(item.parts)) {
+              parts[type] = await part
+            }
+            resolved.push(parts)
+          }
+        }),
+      },
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  function imageCopy(read: () => Promise<Blob>): ClipboardContent {
+    const content = new ClipboardContent()
+    content.setData('text/plain', '')
+    content.setData('text/html', '<img src="https://planrs.test/api/blobs/b" alt="Plan">')
+    content.setData(PAGE, '{"version":1}')
+    content.setImage(read)
+    return content
+  }
+
+  it('writes the image as PNG with the HTML and no text', async () => {
+    const png = new Blob(['png'], { type: 'image/png' })
+    await writeSystemClipboard(imageCopy(async () => png))
+
+    expect(written).toHaveLength(1)
+    expect(written[0]?.[0]?.types.sort()).toEqual(['image/png', 'text/html'])
+    const parts = resolved[0]
+    expect(parts?.['image/png']).toBe(png)
+    const html = await parts?.['text/html']?.text()
+    expect(unpackClipboardHtml(html ?? '')).toEqual({
+      html: '<img src="https://planrs.test/api/blobs/b" alt="Plan">',
+      custom: { [PAGE]: '{"version":1}' },
+    })
+  })
+
+  it('draws an image of another format again as PNG', async () => {
+    const close = vi.fn()
+    const drawImage = vi.fn()
+    const bitmap = { width: 3, height: 2, close }
+    vi.stubGlobal('createImageBitmap', vi.fn(async () => bitmap))
+    const converted = new Blob(['converted'], { type: 'image/png' })
+    const canvases: Array<{ width: number; height: number }> = []
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(width: number, height: number) {
+          canvases.push({ width, height })
+        }
+        getContext() {
+          return { drawImage }
+        }
+        async convertToBlob(options: { type: string }) {
+          expect(options.type).toBe('image/png')
+          return converted
+        }
+      },
+    )
+    const jpeg = new Blob(['jpeg'], { type: 'image/jpeg' })
+    expect(await pngImage(jpeg)).toBe(converted)
+    expect(createImageBitmap).toHaveBeenCalledWith(jpeg)
+    expect(canvases).toEqual([{ width: 3, height: 2 }])
+    expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0)
+    expect(close).toHaveBeenCalled()
+
+    await writeSystemClipboard(imageCopy(async () => jpeg))
+    expect(resolved[0]?.['image/png']).toBe(converted)
+  })
+
+  it('still writes the text and HTML when the image cannot be read', async () => {
+    await writeSystemClipboard(
+      imageCopy(async () => {
+        throw new Error('offline')
+      }),
+    )
+
+    expect(written).toHaveLength(2)
+    expect(written[1]?.[0]?.types).toEqual(['text/html'])
+    const html = await resolved[0]?.['text/html']?.text()
+    expect(unpackClipboardHtml(html ?? '').custom).toEqual({
+      [PAGE]: '{"version":1}',
+    })
+  })
+
+  it('writes no image where the browser cannot put one on the clipboard', async () => {
+    TestClipboardItem.supports = (type) => type !== 'image/png'
+    const read = vi.fn(async () => new Blob(['png'], { type: 'image/png' }))
+    await writeSystemClipboard(imageCopy(read))
+
+    expect(written).toHaveLength(1)
+    expect(written[0]?.[0]?.types).toEqual(['text/html'])
+    expect(read).not.toHaveBeenCalled()
+  })
+
+  it('writes text and HTML as before when no image was copied', async () => {
+    const content = new ClipboardContent()
+    content.setData('text/plain', 'visible')
+    content.setData('text/html', '<p>visible</p>')
+    await writeSystemClipboard(content)
+
+    expect(written[0]?.[0]?.types.sort()).toEqual(['text/html', 'text/plain'])
+    expect(await resolved[0]?.['text/plain']?.text()).toBe('visible')
   })
 })

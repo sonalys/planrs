@@ -2391,6 +2391,44 @@ impl DocumentRepository for PostgresRepository {
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn fill_pending_blob(&self, id: DocumentId, stored: &Value) -> RepositoryResult<bool> {
+        // One statement: of two uploads into the same pending document, the
+        // second finds it stored and changes nothing.
+        let result = sqlx::query(
+            "UPDATE documents SET properties = properties || $2::jsonb, updated_at = now() \
+             WHERE id = $1 AND properties @> $3::jsonb",
+        )
+        .bind(id.as_uuid())
+        .bind(Json(stored))
+        .bind(Json(serde_json::json!({
+            "content_type": crate::auth::BLOB_CONTENT_TYPE,
+            "state": crate::auth::BLOB_PENDING,
+        })))
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to store a pending blob"))?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
+        // The delete trigger removes the access relations.
+        let result =
+            sqlx::query("DELETE FROM documents WHERE properties @> $2::jsonb AND created_at < $1")
+                .bind(before)
+                .bind(Json(serde_json::json!({
+                    "content_type": crate::auth::BLOB_CONTENT_TYPE,
+                    "state": crate::auth::BLOB_PENDING,
+                })))
+                .execute(&self.pool)
+                .await
+                .map_err(RepositoryError::storage(
+                    "Failed to delete stale pending blob documents",
+                ))?;
+        Ok(result.rows_affected())
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
         // A referrer that is not a UUID names no document. The `CASE` keeps
         // the cast from ever seeing one, and lets the primary key serve the
@@ -2403,6 +2441,17 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to start the blob document purge",
             ))?;
+        // Lock the blob rows first. A reference added meanwhile waits for
+        // this transaction, and the statements below are later statements
+        // with fresh snapshots (read committed), so they see every referrer
+        // committed before the lock, including a page made just before.
+        sqlx::query("SELECT id FROM documents WHERE properties @> $1::jsonb FOR UPDATE")
+            .bind(Json(
+                serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
+            ))
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to lock blob documents"))?;
         let result = sqlx::query(
             "DELETE FROM documents blob \
              WHERE blob.properties @> $2::jsonb \

@@ -8,6 +8,8 @@ import {
   cacheDocumentInitial,
   cacheDocumentUpdate,
   cacheLocalUpdate,
+  DOCUMENT_MUTATIONS_STORAGE_KEY,
+  hasQueuedCreations,
   isUnsyncedDocument,
   newUpdateKey,
   readCachedState,
@@ -300,6 +302,13 @@ interface AckEntry {
 }
 
 /**
+ * What became of a local update handed to the hub: sent; held on this
+ * device while a queued creation waits (FR-SYNC-011); or not sent because
+ * the server cannot take it now.
+ */
+type UpdateSend = 'sent' | 'held' | 'offline'
+
+/**
  * One physical WebSocket per tab. Logical `DocumentSocket`s subscribe to a
  * document with a mode; the hub refcounts identical subscriptions, routes
  * server frames by document, and keeps a small Yjs replica so late joiners get
@@ -356,6 +365,14 @@ class DocumentHub {
         if (!update) return
         void this.applyPeerUpdate(data.documentId, update)
       }
+    }
+    if (typeof window !== 'undefined') {
+      // FR-SYNC-011: another tab replayed the last queued creation; send what
+      // this tab held for it.
+      window.addEventListener('storage', (event) => {
+        if (event.key !== DOCUMENT_MUTATIONS_STORAGE_KEY) return
+        if (!hasQueuedCreations()) void this.replayPendingContent()
+      })
     }
   }
 
@@ -542,13 +559,21 @@ class DocumentHub {
     this.sendJson({ ...message, document_id: documentId })
   }
 
-  sendUpdate(socket: DocumentSocket, documentId: string, update: Uint8Array, key: string): boolean {
-    if (update.length === 0) return false
+  sendUpdate(
+    socket: DocumentSocket,
+    documentId: string,
+    update: Uint8Array,
+    key: string,
+  ): UpdateSend {
+    if (update.length === 0) return 'held'
     // Kept pending locally; replayed once the creation has been.
-    if (isUnsyncedDocument(documentId)) return false
+    if (isUnsyncedDocument(documentId)) return 'offline'
+    // FR-SYNC-011: no content goes before a document it may name. Kept
+    // pending, and replayed once every queued creation has been.
+    if (hasQueuedCreations()) return 'held'
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       this.markOffline()
-      return false
+      return 'offline'
     }
     try {
       this.applyReplica(documentId, update)
@@ -556,11 +581,33 @@ class DocumentHub {
       const list = this.acks.get(documentId) ?? []
       list.push({ socket, key })
       this.acks.set(documentId, list)
-      return true
+      return 'sent'
     } catch {
       this.markOffline()
-      return false
+      return 'offline'
     }
+  }
+
+  /**
+   * FR-SYNC-011: once no creation waits, send what each open document held
+   * meanwhile. One socket per document replays it; a socket not subscribed
+   * yet replays when the server's state arrives.
+   */
+  replayPendingContent(): Promise<void> {
+    if (this.ws?.readyState !== WebSocket.OPEN) return Promise.resolve()
+    const replays: Promise<void>[] = []
+    const documents = new Set<string>()
+    for (const group of this.groups.values()) {
+      if (group.mode.kind === 'sections' || !group.serverSubscribed) continue
+      if (!documents.has(group.documentId)) {
+        documents.add(group.documentId)
+        // Held updates never opened a replay window; one opened by an
+        // earlier replay must not hold back the updates held since.
+        pendingFlushUntil.delete(group.documentId)
+      }
+      for (const socket of group.sockets) replays.push(socket.hubReplayPending())
+    }
+    return Promise.allSettled(replays).then(() => undefined)
   }
 
   /**
@@ -1229,8 +1276,10 @@ export class DocumentSocket {
         return null
       },
     )
-    if (!hub.sendUpdate(this, this.documentId, update, key)) {
-      this.handlers.onStatus?.('offline')
+    const sent = hub.sendUpdate(this, this.documentId, update, key)
+    if (sent !== 'sent') {
+      // Held while a creation waits (FR-SYNC-011) is not offline.
+      if (sent === 'offline') this.handlers.onStatus?.('offline')
       // No server echo will arrive, so fan the update out to the tab's other
       // local subscribers (for example a reference label watching this
       // document) once the merged state is available.
@@ -1609,11 +1658,29 @@ export class DocumentSocket {
     return true
   }
 
+  /**
+   * FR-SYNC-011: send the updates held while a creation was queued, once the
+   * server acknowledged this subscription and its state is installed.
+   */
+  async hubReplayPending(): Promise<void> {
+    if (this.closedByUser || this.mode.kind === 'sections') return
+    if (!this.subscribed || !this.hasInitialState()) return
+    this.sendPending(await readPendingUpdates(this.documentId))
+  }
+
   private sendPending(pending: PendingUpdate[]): void {
     if (pending.length === 0 || !replayEnabled) return
     if (this.handlers.canWrite && !this.handlers.canWrite()) return
-    // Nothing can be sent yet; do not use up the replay window on it.
-    if (hub.isOffline() || isUnsyncedDocument(this.documentId)) return
+    // Nothing can be sent yet; do not use up the replay window on it. While
+    // any creation is queued nothing is (FR-SYNC-011): the flush that
+    // replays it sends this afterwards (`replayPendingContent`).
+    if (
+      hub.isOffline() ||
+      isUnsyncedDocument(this.documentId) ||
+      hasQueuedCreations()
+    ) {
+      return
+    }
     const now = Date.now()
     const until = pendingFlushUntil.get(this.documentId) ?? 0
     if (now < until) return
@@ -1683,6 +1750,11 @@ export function reconnectAccess(): void {
 /** See `DocumentHub.documentSynced`. */
 export function documentSynced(documentId: string): void {
   hub.documentSynced(documentId)
+}
+
+/** See `DocumentHub.replayPendingContent`. */
+export function replayPendingContent(): Promise<void> {
+  return hub.replayPendingContent()
 }
 
 export function markTransportOffline(): void {

@@ -2662,6 +2662,16 @@ tr.property-editing td {
   outline: none;
 }
 
+/* FR-SECTION-050: forced colors repaint the background, so the bar is drawn
+   as a border in the system text color instead, as wide as before. */
+@media (forced-colors: active) {
+  .block-end-caret:focus,
+  .block-end-caret:hover {
+    width: 0;
+    border-inline-start: 2px solid CanvasText;
+  }
+}
+
 @keyframes block-end-caret-blink {
   50% {
     opacity: 0;
@@ -2800,10 +2810,24 @@ tr.property-editing td {
   color: var(--muted);
 }
 
-/* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept. */
+/* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept.
+   The block is only as wide as the image is shown, so its highlight, focus
+   border, and the caret after it follow the image's box. */
+.image-section.page-block {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
 .image-block {
+  position: relative;
   margin: 0;
   padding: 4px 0;
+}
+
+/* FR-SECTION-050: the caret after an image is as tall as the image. */
+.image-section > .block-end-caret {
+  top: 4px;
+  bottom: 4px;
 }
 
 .image-block img {
@@ -2813,13 +2837,207 @@ tr.property-editing td {
   border-radius: 4px;
 }
 
-/* FR-IMAGE-012 */
-.image-block-unavailable {
-  margin: 0;
-  padding: 12px;
+/* FR-IMAGE-012: until the image is shown, the block takes its box: the
+   natural size when known (set on the element), else a default box. The
+   loading states draw the skeleton surface; the others a dashed frame. */
+.image-block-placeholder {
+  display: block;
+  box-sizing: border-box;
+  inline-size: 320px;
+  max-inline-size: 100%;
+  aspect-ratio: 4 / 3;
   border: 1px dashed var(--border-strong);
   border-radius: 4px;
+}
+
+.image-block-placeholder.skeleton {
+  border-color: transparent;
+}
+
+/* What the box says, laid over it; presses go through to the box, which
+   takes focus and selection (FR-IMAGE-024), except on the Retry button. */
+.image-block-status {
+  position: absolute;
+  inset: 4px 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 6px;
+  padding: 8px;
+  overflow: hidden;
   color: var(--muted);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+}
+
+.image-block-redacted {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* FR-IMAGE-036: how much has arrived, as the platform draws it. */
+progress.image-block-progress {
+  inline-size: min(160px, 80%);
+  accent-color: var(--accent);
+}
+
+/* FR-IMAGE-040 */
+.image-block-retry {
+  min-block-size: 24px;
+  min-inline-size: 24px;
+  pointer-events: auto;
+}
+
+/* FR-IMAGE-038: a queued image's upload, in a corner of the image. */
+.image-block-badge {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-start: 6px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* FR-IMAGE-041: Download, over the image's top-right corner. A solid
+   surface with a border in the text color inside a halo in the surface
+   color: the two are about 12:1 apart, so one of them stands out (3:1 or
+   more) from any image behind. Hidden by opacity, not removed, so keyboard
+   focus and assistive technology still reach it; it shows on hover and
+   focus, and stays clear of presses while hidden. */
+.image-block-download {
+  position: absolute;
+  inset-block-start: 10px;
+  inset-inline-end: 6px;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: 28px;
+  min-block-size: 28px;
+  border: 1px solid var(--text);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 0 0 1px var(--page);
+  color: var(--text);
+  opacity: 0;
+  pointer-events: none;
+  /* Above the selection tint (FR-IMAGE-042). */
+  z-index: 1;
+}
+
+.image-block:hover .image-block-download,
+.image-block:focus-within .image-block-download {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Without hover, it shows while the block is selected or focused. */
+@media (hover: none) {
+  .image-block[data-selected] .image-block-download {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+.image-block-download:hover {
+  background: var(--bg);
+  color: var(--accent);
+}
+
+.image-block-download:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  box-shadow:
+    0 0 0 1px var(--page),
+    0 0 0 6px var(--page);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .image-block-download {
+    transition:
+      opacity 120ms ease-out,
+      scale 120ms ease-out;
+  }
+
+  .image-block-download:active {
+    scale: 0.94;
+  }
+}
+
+@media (forced-colors: active) {
+  .image-block-download {
+    border-color: ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+
+  .image-block-download:focus-visible {
+    outline-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-024, FR-IMAGE-028: a focused image block shows a border around
+   the image, and only while it has focus: a click focuses it, so the border
+   is not limited to :focus-visible. A larger selection never shows it
+   (FR-IMAGE-042). */
+img.image-block-focus:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* One border at a time: on a placeholder, focus turns the box's own dashed
+   border into the focus border, at the same place and size (border-box),
+   instead of drawing a second one around it. */
+.image-block-placeholder:focus {
+  border: 2px solid var(--accent);
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  img.image-block-focus:focus {
+    outline-color: Highlight;
+  }
+
+  .image-block-placeholder:focus {
+    border-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-042: the block is not text. The browser paints neither its image
+   (Chromium tints a selected image) nor the words of its placeholder, badge,
+   and controls as selected. `user-select` keeps them out of a selection where
+   the page is not being edited; `::selection` keeps them unpainted while a
+   drag across blocks makes the page editable for a moment, where
+   `user-select` does not apply. The range itself, which copy and cut read
+   (FR-SECTION-057), is unchanged. */
+.image-block {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.image-block::selection,
+.image-block *::selection {
+  background-color: transparent;
+}
+
+/* FR-IMAGE-042: one tint over the whole box of a block a larger selection
+   covers, in every state, in the color the browser selects text with
+   (`Highlight`, the default of `::selection`), see-through so the image
+   stays visible. Forced colors keep it: it is `Highlight` there too. */
+.image-block[data-in-selection]::after {
+  content: '';
+  position: absolute;
+  inset: 4px 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, Highlight 60%, transparent);
+  forced-color-adjust: none;
+  pointer-events: none;
 }
 
 /* FR-IMAGE-008: images are uploading. */

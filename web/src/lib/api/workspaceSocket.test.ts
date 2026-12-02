@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId, folderKey, userId } from '@/lib/models/ids'
+import { indexStateWithFolder } from '@/test/crdtFixtures'
 import {
   enqueueMutation,
   readMutations,
@@ -9,6 +10,7 @@ import {
 
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
 vi.mock('./workspaceCore', () => ({
+  applyWorkspaceCoreUpdate: vi.fn(async () => {}),
   seedWorkspaceCore: vi.fn(async () => {}),
   workspaceCoreDocument: vi.fn(),
   workspaceCoreDocuments: vi.fn(),
@@ -19,7 +21,9 @@ vi.mock('./workspaceCore', () => ({
 import { ApiError } from './client'
 import { graphqlRequest } from './graphql'
 import {
+  cacheLocalUpdate,
   isUnsyncedDocument,
+  newUpdateKey,
   readCachedState,
   readDocumentMutations,
   readTrashMutations,
@@ -27,6 +31,7 @@ import {
   cacheDocumentInitial,
 } from './offline'
 import { setSessionEndedHandler } from './sessionEnd'
+import { DocumentSocket, setReplayEnabled } from './socket'
 import { WorkspaceClient } from './workspaceSocket'
 import { initWasm, WasmCrdtDocument } from './wasm'
 import {
@@ -811,5 +816,156 @@ describe('documents made offline', () => {
 
     expect(refused).toEqual([`delete ${page}`])
     expect(readTrashMutations()).toEqual([])
+  })
+})
+
+/**
+ * A WebSocket that tells the test what it sends: subscriptions, and binary
+ * content updates through `onBinary`.
+ */
+class OrderWebSocket {
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static readonly CLOSING = 2
+  static readonly CLOSED = 3
+  static last: OrderWebSocket | null = null
+  static onBinary: () => void = () => {}
+
+  readyState = OrderWebSocket.CONNECTING
+  binaryType = 'blob'
+  readonly subscribed: string[] = []
+  onopen: ((event: Event) => void) | null = null
+  onmessage: ((event: MessageEvent) => void) | null = null
+  onerror: ((event: Event) => void) | null = null
+  onclose: ((event: CloseEvent) => void) | null = null
+
+  constructor(readonly url: string) {
+    OrderWebSocket.last = this
+    queueMicrotask(() => {
+      if (this.readyState !== OrderWebSocket.CONNECTING) return
+      this.readyState = OrderWebSocket.OPEN
+      this.onopen?.(new Event('open'))
+    })
+  }
+
+  send(data: string | ArrayBuffer): void {
+    if (typeof data !== 'string') {
+      OrderWebSocket.onBinary()
+      return
+    }
+    const message = JSON.parse(data) as { type?: string; document_id?: string }
+    if (message.type === 'subscribe' && message.document_id) {
+      this.subscribed.push(message.document_id)
+    }
+  }
+
+  close(): void {
+    if (this.readyState === OrderWebSocket.CLOSED) return
+    this.readyState = OrderWebSocket.CLOSED
+    this.onclose?.(new CloseEvent('close', { code: 1000 }))
+  }
+
+  receive(data: string | ArrayBuffer): void {
+    this.onmessage?.(new MessageEvent('message', { data }))
+  }
+}
+
+/** A binary frame: the document's 16-byte id, then the update. */
+function frameFor(id: string, update: Uint8Array): ArrayBuffer {
+  const hex = id.replaceAll('-', '')
+  const bytes = new Uint8Array(16 + update.length)
+  for (let index = 0; index < 16; index += 1) {
+    bytes[index] = Number.parseInt(hex.slice(index * 2, index * 2 + 2), 16)
+  }
+  bytes.set(update, 16)
+  return bytes.buffer
+}
+
+describe('replaying after the connection returns', () => {
+  // FR-SYNC-011, FR-IMAGE-032: the page change that shows an image never
+  // reaches the server before the image's pending blob document, and the
+  // image's bytes follow both.
+  it('sends a queued creation, then the content held for it, then the image', async () => {
+    await initWasm()
+    const page = documentId('0190a000-0000-7000-8000-00000000e101')
+    const events: string[] = []
+    let online = false
+    const client = new WorkspaceClient({ isOnline: () => online })
+    // Offline: an image goes into a page the server has.
+    const blob = await client.queueBlobUpload(
+      new File([new Uint8Array([1, 2, 3])], 'Plan.png', { type: 'image/png' }),
+      page,
+    )
+    const edit = await indexStateWithFolder('Projects', 'Programs')
+    await cacheLocalUpdate(page, newUpdateKey(), edit.update)
+
+    vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => {
+      const id = String(variables?.id)
+      events.push(`create ${id}`)
+      return {
+        createDocument: {
+          id,
+          createdAt: '2026-11-30T00:00:00Z',
+          updatedAt: '2026-11-30T00:00:00Z',
+          propertiesJson: '{}',
+        },
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method !== 'POST' || !url.startsWith('/api/blobs')) {
+          return new Response('', { status: 404 })
+        }
+        events.push(`upload ${blob}`)
+        return new Response(
+          JSON.stringify({ id: blob, name: 'Plan.png', media_type: 'image/png', size: 3 }),
+          { status: 201 },
+        )
+      }),
+    )
+    vi.stubGlobal('WebSocket', OrderWebSocket)
+    OrderWebSocket.onBinary = () => events.push(`update ${page}`)
+    setReplayEnabled(true)
+    online = true
+
+    // Back online, the page's socket gets the server's state before the
+    // queued creation is replayed.
+    const socket = new DocumentSocket(page, { kind: 'stream' }, {
+      canWrite: () => true,
+    })
+    socket.connect()
+    try {
+      await vi.waitFor(() =>
+        expect(OrderWebSocket.last?.subscribed).toEqual([page]),
+      )
+      const transport = OrderWebSocket.last
+      transport?.receive(
+        JSON.stringify({
+          type: 'subscribed',
+          document_id: page,
+          scope: 'stream',
+          last_event_id: 0,
+        }),
+      )
+      transport?.receive(frameFor(page, edit.initial))
+      await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(events).toEqual([])
+
+      await client.flushDocumentMutations()
+
+      await vi.waitFor(() =>
+        expect(events).toEqual([
+          `create ${blob}`,
+          `update ${page}`,
+          `upload ${blob}`,
+        ]),
+      )
+    } finally {
+      socket.close()
+      vi.unstubAllGlobals()
+      setReplayEnabled(false)
+    }
   })
 })

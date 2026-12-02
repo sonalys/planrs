@@ -143,6 +143,14 @@ const WORKSPACE_INDEX: &str = "workspace-index";
 /// (`FR-BLOB-020`, DR-0042).
 pub const BLOB_CONTENT_TYPE: &str = "blob";
 
+/// The `state` of a blob document whose bytes have not been uploaded yet
+/// (`FR-BLOB-019`). Only the server sets it.
+pub const BLOB_PENDING: &str = "pending";
+
+/// The `state` of a blob document whose bytes are stored (`FR-BLOB-007`). A
+/// blob document without a `state` counts as stored.
+pub const BLOB_STORED: &str = "stored";
+
 /// How many documents a blob document is read through at most
 /// (`FR-BLOB-022`). Each one is resolved with its ancestors, so this bounds
 /// the work of one access check; referrers past it are ignored.

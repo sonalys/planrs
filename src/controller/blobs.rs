@@ -12,7 +12,7 @@ use super::events::{publish_document_access_change, publish_subject_relations};
 use super::router::AppState;
 use super::session::AuthenticatedUser;
 use crate::{
-    auth::{BLOB_CONTENT_TYPE, MAX_BLOB_REFERRERS, blob_referrers},
+    auth::{BLOB_CONTENT_TYPE, BLOB_PENDING, BLOB_STORED, MAX_BLOB_REFERRERS, blob_referrers},
     ports::{
         blob_store::{BlobKey, BlobStore, BlobStoreError, BlobStream, PutBlob},
         repository::{
@@ -29,7 +29,7 @@ use axum::{
         HeaderMap, HeaderName, HeaderValue, StatusCode,
         header::{
             CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_SECURITY_POLICY,
-            CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, X_CONTENT_TYPE_OPTIONS,
+            CONTENT_TYPE, ETAG, IF_NONE_MATCH, LOCATION, RETRY_AFTER, X_CONTENT_TYPE_OPTIONS,
         },
     },
     response::{IntoResponse, Response},
@@ -66,6 +66,9 @@ const INLINE_MEDIA_TYPES: [&str; 5] = [
 /// its bytes before it creates its document, and a client references a blob
 /// after it was uploaded (`FR-BLOB-030`, `FR-BLOB-031`).
 pub const BLOB_GRACE_PERIOD: Duration = Duration::from_hours(1);
+/// How long a pending blob document waits for its upload before the
+/// maintenance job deletes it (`FR-BLOB-032`).
+pub const PENDING_BLOB_LIFETIME: Duration = Duration::from_hours(30 * 24);
 /// Blob bytes are user content on the app's own origin: never sniffed, never
 /// run, never able to load anything (`FR-BLOB-012`).
 const BLOB_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
@@ -73,11 +76,93 @@ const BLOB_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
 /// unchanged blob costs a `304` (`FR-BLOB-013`).
 const BLOB_CACHE_CONTROL: &str = "private, no-cache";
 
-/// `POST /api/blobs?document=…&name=…` (`FR-BLOB-004`, `FR-BLOB-006`).
+/// `POST /api/blobs?document=…&name=…&id=…` (`FR-BLOB-004`, `FR-BLOB-006`,
+/// `FR-BLOB-018`).
 #[derive(Debug, Default, serde::Deserialize)]
 pub(super) struct UploadQuery {
     document: Option<String>,
     name: Option<String>,
+    /// The blob document's id, chosen by a client while it was offline.
+    id: Option<String>,
+}
+
+/// What an upload's `id` names (`FR-BLOB-018`).
+enum RequestedBlob {
+    /// Nothing yet: the blob document is created under the id.
+    New,
+    /// A pending blob document the member created: the upload stores its
+    /// bytes (`FR-BLOB-019`).
+    Pending(DocumentSummary),
+    /// A blob document the member uploaded before: the upload is a replay.
+    Replayed(DocumentSummary),
+}
+
+/// Whether a blob document waits for its upload (`FR-BLOB-019`). One without
+/// a `state` counts as stored (`FR-BLOB-007`).
+fn is_pending(document: &DocumentSummary) -> bool {
+    document.properties.get("state").and_then(Value::as_str) == Some(BLOB_PENDING)
+}
+
+/// Decides what a client-chosen blob document id names. A replay by the
+/// member who uploaded it is answered with the stored document; an id that
+/// names anyone else's document, or any other document, is refused without
+/// saying more, as for offline document creation (DR-0022, DR-0045).
+async fn requested_blob(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    id: DocumentId,
+) -> Result<RequestedBlob, ServiceError> {
+    let Some(existing) = state
+        .dependencies
+        .document_repository
+        .get_document_summary(id)
+        .await
+        .map_err(service_backend)?
+    else {
+        return Ok(RequestedBlob::New);
+    };
+    let is_blob = existing
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(BLOB_CONTENT_TYPE);
+    let owned = state
+        .dependencies
+        .access_repository
+        .get_relation(&principal.subject_id, "document", &id.to_string())
+        .await
+        .map_err(service_backend)?
+        .as_deref()
+        == Some("owner");
+    if is_blob && owned && is_pending(&existing) {
+        Ok(RequestedBlob::Pending(existing))
+    } else if is_blob && owned {
+        Ok(RequestedBlob::Replayed(existing))
+    } else {
+        Err(ServiceError::Forbidden)
+    }
+}
+
+/// The `201`/`200` answer of an upload: the blob document's metadata.
+fn upload_response(status: StatusCode, document: &DocumentSummary) -> Response {
+    let property = |key: &str| document.properties.get(key).cloned().unwrap_or(Value::Null);
+    let mut response = (
+        status,
+        Json(json!({
+            "id": document.id,
+            "name": property("name"),
+            "media_type": property("media_type"),
+            "size": property("size"),
+            "sha256": property("sha256"),
+        })),
+    )
+        .into_response();
+    insert_header(
+        &mut response,
+        LOCATION,
+        &format!("/api/blobs/{}", document.id),
+    );
+    response
 }
 
 fn plain(status: StatusCode, message: impl Into<String>) -> Response {
@@ -110,7 +195,7 @@ fn service_error(error: ServiceError) -> Response {
 }
 
 /// The trimmed blob name, `None` when there is none (`FR-BLOB-006`).
-fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
+pub(super) fn blob_name(name: Option<&str>) -> Result<Option<String>, &'static str> {
     let Some(name) = name.map(str::trim).filter(|name| !name.is_empty()) else {
         return Ok(None);
     };
@@ -134,19 +219,18 @@ fn is_token(value: &str) -> bool {
 
 /// The `type/subtype` of a media type, lowercased and without parameters;
 /// `None` when it is not a pair of HTTP tokens (`FR-BLOB-002`).
-fn media_type_essence(value: &str) -> Option<String> {
+pub(super) fn media_type_essence(value: &str) -> Option<String> {
     let essence = value.split(';').next().unwrap_or_default().trim();
     let (kind, subtype) = essence.split_once('/')?;
     (is_token(kind) && is_token(subtype)).then(|| essence.to_ascii_lowercase())
 }
 
-/// The media type an upload's `Content-Type` declares.
-fn upload_media_type(headers: &HeaderMap) -> String {
+/// The media type an upload's `Content-Type` declares, when it is usable.
+fn declared_media_type(headers: &HeaderMap) -> Option<String> {
     headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .and_then(media_type_essence)
-        .unwrap_or_else(|| DEFAULT_MEDIA_TYPE.to_string())
 }
 
 /// The body size a request declares, if it declares a readable one.
@@ -235,6 +319,18 @@ fn from_another_origin(headers: &HeaderMap) -> bool {
         .is_some_and(|site| site != "same-origin" && site != "none")
 }
 
+/// What every answer about a blob carries: never sniffed, and only the app
+/// itself embeds it, not a page of a sibling site that the member's cookie
+/// would also reach (`FR-BLOB-012`).
+fn protect_blob_response(response: &mut Response) {
+    insert_header(response, X_CONTENT_TYPE_OPTIONS, "nosniff");
+    insert_header(
+        response,
+        HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
+}
+
 fn insert_header(response: &mut Response, name: HeaderName, value: &str) {
     match HeaderValue::from_str(value) {
         Ok(value) => {
@@ -263,20 +359,34 @@ async fn require_writable(
     }
 }
 
+/// Why a blob document was not stored.
+enum BlobCreateError {
+    /// The id names a document already (`FR-BLOB-018`).
+    IdTaken,
+    Service(ServiceError),
+}
+
+impl From<ServiceError> for BlobCreateError {
+    fn from(error: ServiceError) -> Self {
+        Self::Service(error)
+    }
+}
+
 /// Stores a blob document with its owner relation as one unit, so a failure
 /// leaves neither (`FR-BLOB-008`). Access was checked by the caller; the
 /// reserved content type is allowed here alone (`FR-BLOB-021`).
 async fn create_blob_document(
     state: &AppState,
     principal: &AccessPrincipal,
+    id: DocumentId,
     properties: Value,
-) -> Result<DocumentSummary, ServiceError> {
+) -> Result<DocumentSummary, BlobCreateError> {
     // Every document records an owner, so creation requires a real user.
     let Some(actor_id) = principal.subject_id.user_id() else {
-        return Err(ServiceError::Forbidden);
+        return Err(ServiceError::Forbidden.into());
     };
     let entry = DocumentBatchEntry {
-        id: DocumentId::new(),
+        id,
         source: None,
         properties,
         update: None,
@@ -288,13 +398,14 @@ async fn create_blob_document(
         .apply_document_batch(actor_id, std::slice::from_ref(&entry))
         .await
         .map_err(|error| match error {
-            DocumentBatchError::Storage(error) => service_backend(error),
+            DocumentBatchError::IdTaken(_) => BlobCreateError::IdTaken,
+            DocumentBatchError::Storage(error) => service_backend(error).into(),
             error => {
                 tracing::error!(
                     error = &error as &dyn std::error::Error,
                     "Failed to store a blob document"
                 );
-                ServiceError::Backend
+                ServiceError::Backend.into()
             }
         })?
         .into_iter()
@@ -354,6 +465,40 @@ pub(super) async fn upload_blob(
         Ok(name) => name,
         Err(message) => return plain(StatusCode::BAD_REQUEST, message),
     };
+    // FR-BLOB-018: a client that was offline names the id it already gave
+    // the image block. A replay is answered before any byte is read.
+    let requested = match query.id.as_deref().map(DocumentId::parse) {
+        None => None,
+        Some(Ok(id)) if id.as_uuid().get_version_num() == 7 => Some(id),
+        Some(_) => {
+            return plain(
+                StatusCode::BAD_REQUEST,
+                "The blob id must be a version 7 UUID",
+            );
+        }
+    };
+    let mut pending = None;
+    if let Some(id) = requested {
+        match requested_blob(&state, &principal, id).await {
+            Ok(RequestedBlob::New) => {}
+            Ok(RequestedBlob::Pending(pending_document)) => {
+                // The bytes go to the readers of the documents the blob was
+                // made for: the upload names one of them, and must still be
+                // able to write it (FR-BLOB-018).
+                if !blob_referrers(&pending_document.properties).contains(&document) {
+                    return plain(
+                        StatusCode::BAD_REQUEST,
+                        "Name a document the blob was made for",
+                    );
+                }
+                pending = Some(pending_document);
+            }
+            Ok(RequestedBlob::Replayed(existing)) => {
+                return upload_response(StatusCode::OK, &existing);
+            }
+            Err(error) => return service_error(error),
+        }
+    }
     if declared_length(&headers).is_some_and(|length| length > MAX_BLOB_BYTES) {
         return too_large();
     }
@@ -361,7 +506,17 @@ pub(super) async fn upload_blob(
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
-    let media_type = upload_media_type(&headers);
+    // A pending blob document may know the media type an upload without a
+    // usable `Content-Type` does not say (`FR-BLOB-002`, `FR-BLOB-019`).
+    let media_type = declared_media_type(&headers)
+        .or_else(|| {
+            pending
+                .as_ref()
+                .and_then(|document| document.properties.get("media_type"))
+                .and_then(Value::as_str)
+                .and_then(media_type_essence)
+        })
+        .unwrap_or_else(|| DEFAULT_MEDIA_TYPE.to_string());
 
     let stream: BlobStream = Box::pin(body.into_data_stream().map_err(io::Error::other));
     let PutBlob { key, size, .. } = match state
@@ -395,39 +550,77 @@ pub(super) async fn upload_blob(
     if let Err(error) = require_writable(&state, &principal, document).await {
         return service_error(error);
     }
-    let mut properties = json!({
-        "content_type": BLOB_CONTENT_TYPE,
+    let mut stored = json!({
+        "state": BLOB_STORED,
         "media_type": media_type,
         "size": size,
         "sha256": key.as_str(),
         "path": key.as_str(),
-        "referrers": [document],
     });
-    if let (Some(name), Some(properties)) = (&name, properties.as_object_mut()) {
-        properties.insert("name".to_string(), json!(name));
+    if let (Some(name), Some(stored)) = (&name, stored.as_object_mut()) {
+        stored.insert("name".to_string(), json!(name));
     }
-    let created = match create_blob_document(&state, &principal, properties).await {
-        Ok(created) => created,
-        Err(error) => return service_error(error),
-    };
+    if let Some(pending) = pending {
+        return fill_pending(&state, &principal, &pending, &stored).await;
+    }
+    let mut properties = stored.clone();
+    if let Some(properties) = properties.as_object_mut() {
+        properties.insert("content_type".to_string(), json!(BLOB_CONTENT_TYPE));
+        properties.insert("referrers".to_string(), json!([document]));
+    }
+    let id = requested.unwrap_or_default();
+    match create_blob_document(&state, &principal, id, properties).await {
+        Ok(created) => upload_response(StatusCode::CREATED, &created),
+        // The same upload replayed concurrently: the other request stored
+        // it first (FR-BLOB-018).
+        Err(BlobCreateError::IdTaken) => match requested_blob(&state, &principal, id).await {
+            Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
+            // The member made it pending meanwhile: the bytes are its own.
+            Ok(RequestedBlob::Pending(pending)) => {
+                fill_pending(&state, &principal, &pending, &stored).await
+            }
+            Ok(RequestedBlob::New) => internal_error(),
+            Err(error) => service_error(error),
+        },
+        Err(BlobCreateError::Service(error)) => service_error(error),
+    }
+}
 
-    let mut response = (
-        StatusCode::CREATED,
-        Json(json!({
-            "id": created.id,
-            "name": name,
-            "media_type": media_type,
-            "size": size,
-            "sha256": key.as_str(),
-        })),
-    )
-        .into_response();
-    insert_header(
-        &mut response,
-        LOCATION,
-        &format!("/api/blobs/{}", created.id),
-    );
-    response
+/// Stores an upload's bytes into the member's pending blob document
+/// (`FR-BLOB-018`). Of two uploads into it at once, the second finds it
+/// stored and is answered as a replay.
+async fn fill_pending(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    pending: &DocumentSummary,
+    stored: &Value,
+) -> Response {
+    let documents = &state.dependencies.document_repository;
+    match documents.fill_pending_blob(pending.id, stored).await {
+        Ok(true) => match documents.get_document_summary(pending.id).await {
+            Ok(Some(filled)) => {
+                tracing::info!(
+                    target: "audit",
+                    event = "blob.uploaded",
+                    actor_id = %principal.subject_id,
+                    document_id = %filled.id,
+                    "Uploaded a pending blob"
+                );
+                // Open subscriptions see the stored state.
+                publish_document_access_change(state, filled.id);
+                upload_response(StatusCode::CREATED, &filled)
+            }
+            Ok(None) => not_found(),
+            Err(error) => service_error(service_backend(error)),
+        },
+        Ok(false) => match requested_blob(state, principal, pending.id).await {
+            Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
+            Ok(RequestedBlob::New) => not_found(),
+            Ok(RequestedBlob::Pending(_)) => internal_error(),
+            Err(error) => service_error(error),
+        },
+        Err(error) => service_error(service_backend(error)),
+    }
 }
 
 /// The blob document `id` names, when the principal can read it; `None`
@@ -492,6 +685,14 @@ pub(super) async fn download_blob(
         Ok(None) => return not_found(),
         Err(response) => return *response,
     };
+    // FR-BLOB-024: the bytes are on their way; the reader tries again.
+    if is_pending(&document) {
+        let mut response = plain(StatusCode::CONFLICT, "The file is still being uploaded");
+        insert_header(&mut response, RETRY_AFTER, "5");
+        insert_header(&mut response, CACHE_CONTROL, "no-store");
+        protect_blob_response(&mut response);
+        return response;
+    }
     let property = |key: &str| document.properties.get(key).and_then(Value::as_str);
     // Only the upload writes `path`, but it is parsed before the store sees
     // it all the same (DR-0042).
@@ -505,6 +706,7 @@ pub(super) async fn download_blob(
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         insert_header(&mut response, ETAG, &tag);
         insert_header(&mut response, CACHE_CONTROL, BLOB_CACHE_CONTROL);
+        protect_blob_response(&mut response);
         return response;
     }
 
@@ -532,14 +734,7 @@ pub(super) async fn download_blob(
     insert_header(&mut response, CONTENT_LENGTH, &stored.size.to_string());
     insert_header(&mut response, ETAG, &tag);
     insert_header(&mut response, CACHE_CONTROL, BLOB_CACHE_CONTROL);
-    insert_header(&mut response, X_CONTENT_TYPE_OPTIONS, "nosniff");
-    // Only the app itself embeds a blob, not a page of a sibling site that
-    // the member's cookie would also reach (`FR-BLOB-012`).
-    insert_header(
-        &mut response,
-        HeaderName::from_static("cross-origin-resource-policy"),
-        "same-origin",
-    );
+    protect_blob_response(&mut response);
     insert_header(
         &mut response,
         CONTENT_SECURITY_POLICY,
@@ -652,9 +847,15 @@ pub async fn maintain_blobs(
     let cutoff = now
         .checked_sub(BLOB_GRACE_PERIOD)
         .unwrap_or(SystemTime::UNIX_EPOCH);
+    let stale_pending = now
+        .checked_sub(PENDING_BLOB_LIFETIME)
+        .unwrap_or(SystemTime::UNIX_EPOCH);
     let purged = documents
         .purge_unreferenced_blobs(DateTime::<Utc>::from(cutoff))
-        .await?;
+        .await?
+        + documents
+            .purge_pending_blobs(DateTime::<Utc>::from(stale_pending))
+            .await?;
     // Read before the store is listed: bytes are stored before their
     // document, so anything stored after this read is younger than the
     // cutoff and stays.

@@ -144,6 +144,28 @@ export function pageSectionIndex(id: string): number {
   )
 }
 
+/**
+ * The blobs of the image blocks in the open page's block list, read from the
+ * replica the editor writes rather than the shown sections: a change a later
+ * step reported as failed may have added blocks all the same.
+ */
+export function pageImageBlobs(): Set<string> {
+  const blobs = new Set<string>()
+  const doc = pageDocumentState.collabDoc
+  if (!doc) return blobs
+  for (const encoded of pageBlocksOf(doc).toArray()) {
+    let block: { type?: unknown; image?: { blob?: unknown } | null } | null
+    try {
+      block = JSON.parse(encoded) as typeof block
+    } catch {
+      continue
+    }
+    const blob = block?.image?.blob
+    if (block?.type === 'image' && typeof blob === 'string') blobs.add(blob)
+  }
+  return blobs
+}
+
 export function isPageSectionKey(key: string): boolean {
   return pageSectionsState.pageSections.some((section) => section.id === key)
 }

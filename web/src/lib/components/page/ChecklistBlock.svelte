@@ -991,7 +991,12 @@
       copy: ({ cut, data }) =>
         cut ? cutChecklistSelection(data) : copyChecklistSelection(data),
       // Only a label takes a paste; anywhere else in the list it is dropped.
-      paste: ({ target }) => !target.closest('.rich-text-editor'),
+      // The page editor around the list is no label: a paste on a checkbox
+      // must not reach it (FR-IMAGE-027).
+      paste: ({ target }) => {
+        const editor = target.closest('.rich-text-editor')
+        return !editor || !checklistElement?.contains(editor)
+      },
     })
   })
 
