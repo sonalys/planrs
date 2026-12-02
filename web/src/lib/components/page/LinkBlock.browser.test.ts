@@ -372,6 +372,63 @@ describe('switching between a link and a block', () => {
     expect(requests).toHaveLength(1)
   })
 
+  // FR-LINK-046, FR-LINK-042: a mouse over a link shows the choices beside
+  // its end; one makes a block in that layout.
+  it('offers the choices in a popup beside a link the mouse is over', async () => {
+    const container = setup([
+      text(`<p>See <a href="${HREF}">${HREF}</a> for more</p>`),
+    ])
+    const anchor = await waitFor(() => {
+      const found = flowEditor(container).querySelector('a')
+      if (!found?.firstChild) throw new Error('link missing')
+      return found
+    })
+    const focused = document.activeElement
+    await userEvent.hover(anchor)
+    const popup = await waitFor(() => {
+      const found = document.body.querySelector<HTMLElement>(
+        ':scope > .rich-text-link-popup',
+      )
+      if (!found) throw new Error('popup missing')
+      return found
+    })
+    // Beside the end of the link, on its line, without taking the focus.
+    const link = anchor.getBoundingClientRect()
+    const box = popup.getBoundingClientRect()
+    expect(box.left).toBeGreaterThanOrEqual(link.right)
+    expect(box.top).toBeLessThan(link.bottom)
+    expect(box.bottom).toBeGreaterThan(link.top)
+    expect(document.activeElement).toBe(focused)
+    expect(
+      popup
+        .querySelector('button[aria-label="Show as link"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
+    // Escape puts it away; the mouse brings it back.
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() =>
+      expect(document.body.querySelector('.rich-text-link-popup')).toBeNull(),
+    )
+    await userEvent.unhover(anchor)
+    await userEvent.hover(anchor)
+    const stacked = await waitFor(() => {
+      const found = document.body.querySelector<HTMLButtonElement>(
+        '.rich-text-link-popup button[aria-label="Image on top"]',
+      )
+      if (!found) throw new Error('popup missing')
+      return found
+    })
+    // The mouse moves from the link onto the popup, which stays.
+    await userEvent.hover(stacked)
+    await userEvent.click(stacked)
+
+    await waitFor(() => expect(types()).toEqual(['text', 'link', 'text']))
+    expect(linkOf(1)?.layout).toBe('stacked')
+    await waitFor(() => expect(linkOf(1)?.preview?.title).toBe('Example article'))
+    expect(document.body.querySelector('.rich-text-link-popup')).toBeNull()
+    expect(requests).toHaveLength(1)
+  })
+
   // FR-LINK-020, FR-LINK-023, FR-LINK-030
   it('turns a block into a link in the text, and back with undo', async () => {
     const preview = { title: 'Example article', site: 'Example' }
@@ -380,6 +437,7 @@ describe('switching between a link and a block', () => {
       type: 'link',
       link: { href: HREF, preview },
     }
+    const warn = vi.spyOn(console, 'warn')
     const container = setup([text('<p>Before</p>'), block, text('<p>After</p>')])
     const button = await waitFor(() => {
       const found = container.querySelector<HTMLButtonElement>(
@@ -401,6 +459,9 @@ describe('switching between a link and a block', () => {
     await waitFor(() =>
       expect(paragraphs(container)).toEqual(['Before', HREF, 'After']),
     )
+    // The card goes without Svelte reading what it left behind.
+    expect(warn.mock.calls.flat().join(' ')).not.toMatch(/derived_inert/)
+    warn.mockRestore()
     expect(
       flowEditor(container).querySelector(`p a[href="${HREF}"]`)?.textContent,
     ).toBe(HREF)

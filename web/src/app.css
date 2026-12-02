@@ -3336,6 +3336,19 @@ button.property-link-toggle[aria-pressed="true"] {
   outline-offset: 1px;
 }
 
+/* FR-LINK-046: the popup beside a link of the page's text the mouse is
+   over, centred on the link's last line. */
+.rich-text-link-popup {
+  position: fixed;
+  z-index: 60;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 0.22);
+  translate: 0 -50%;
+}
+
 /* FR-LINK-042: how a link is shown (link, image beside text, image on top),
    one row of icon buttons on a link block's card and in the link editor of
    a link in the text. */
