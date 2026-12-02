@@ -109,6 +109,14 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   the left of the text, at its end from the right. The selection shall not
   change while the pointer moves at one height there, and shall follow the
   content when the page scrolls under a pointer held still.
+- **FR-SECTION-084** While a pointer that is dragging a selection is at the
+  height of an opaque block, anywhere across the page content's width, also
+  in the blank space beside a block narrower than the page such as an image,
+  the system shall decide the selection's end at that block by the pointer's
+  height alone, as it does for blocks as wide as the page: for an image block
+  the selection shall end before the block while the pointer is in its upper
+  half and after it in its lower half, so it covers the block wholly once the
+  pointer passes its middle.
 - **FR-SECTION-069** While a pointer that is dragging a selection is over a
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
@@ -498,6 +506,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   For an `FR-SECTION-083` press, the same file drags with a real pointer
   from right of a table into the paragraph below and asserts the selection
   starts right after the table and reaches into the paragraph.
+- `FR-SECTION-084` — `PageSections.selection.browser.test.ts` drags with a
+  real pointer from a paragraph above a narrow image down into the blank
+  space right of the image, past its middle and before it, and asserts the
+  selection covers the image block, or ends before it, as it does with the
+  pointer over the image; and the same at a table's height.
 - `FR-SECTION-074` — `PageSections.selection.browser.test.ts` presses the
   page editor's own box just above a checklist and asserts that the press is
   not left to the browser, that the selection is outside the checklist while
