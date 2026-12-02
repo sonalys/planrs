@@ -88,7 +88,9 @@ async fn validate_pending_blob(
             .ok_or_else(|| bad("Invalid referrer"))?;
         match pending.get(&referrer) {
             Some(PendingParent::Writable) => continue,
-            Some(PendingParent::ReadOnlyCopy) => return Err(ServiceError::Forbidden),
+            Some(PendingParent::ReadOnlyCopy | PendingParent::Blob) => {
+                return Err(ServiceError::Forbidden);
+            }
             None => {}
         }
         match document_access_by_id(state, principal, referrer).await {
@@ -111,10 +113,18 @@ fn stored_creation_properties(properties: Value) -> Value {
     let mut stored = serde_json::Map::new();
     stored.insert("content_type".to_string(), Value::from(BLOB_CONTENT_TYPE));
     stored.insert("state".to_string(), Value::from(BLOB_PENDING));
-    stored.insert(
-        "referrers".to_string(),
-        properties.get("referrers").cloned().unwrap_or_default(),
-    );
+    // Stored in the one spelling every reader of `referrers` (the purge SQL
+    // among them) understands.
+    let referrers = properties
+        .get("referrers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| DocumentId::parse(id).ok())
+        .map(|id| Value::from(id.to_string()))
+        .collect::<Vec<_>>();
+    stored.insert("referrers".to_string(), Value::Array(referrers));
     if let Some(Ok(Some(name))) = properties
         .get("name")
         .and_then(Value::as_str)
@@ -158,6 +168,9 @@ enum PendingParent {
     Writable,
     /// A copy of a document the principal can only read.
     ReadOnlyCopy,
+    /// A pending blob document: never writable, so never a parent or a
+    /// referrer (`FR-BLOB-019`, `FR-BLOB-020`).
+    Blob,
 }
 
 /// `validate_document_placement` for a document that is made together with
@@ -227,7 +240,7 @@ async fn validate_document_placement_among(
                 // not have. A new document under the copy would be theirs,
                 // inside a page they cannot write, so that stays refused.
                 PendingParent::ReadOnlyCopy if cloning => Ok(()),
-                PendingParent::ReadOnlyCopy => Err(ServiceError::Forbidden),
+                PendingParent::ReadOnlyCopy | PendingParent::Blob => Err(ServiceError::Forbidden),
             };
         }
         match document_access_by_id(state, principal, parent_id).await {
@@ -606,6 +619,9 @@ pub(super) async fn apply_document_batch_service(
                     relations.get(&source_id),
                     stored_properties.get(&source_id),
                 ) {
+                    // A pending blob made earlier in the batch is copied no
+                    // more than a stored one (FR-BLOB-021).
+                    refuse_blob_source(properties)?;
                     (*parent, direct.clone(), properties.clone())
                 } else {
                     let source = state
@@ -656,12 +672,27 @@ pub(super) async fn apply_document_batch_service(
             operation.source_id.is_some(),
         )
         .await?;
+        let is_blob =
+            properties.get("content_type").and_then(Value::as_str) == Some(BLOB_CONTENT_TYPE);
+        // A blob document's properties are the server's: a content update
+        // would replace them with whatever its CRDT says, `state` and `path`
+        // included (FR-BLOB-019, FR-BLOB-020).
+        if is_blob && operation.update.is_some() {
+            return Err(ServiceError::BadRequest(
+                "A blob document has no content to update".to_string(),
+            ));
+        }
         let (parent, direct) = match source {
             None => {
                 // The caller owns what they create. Administrators write a
                 // workspace index through their level alone (FR-ACCESS-005).
                 let direct = vec![(principal.subject_id.clone(), "owner".to_string())];
-                (PendingParent::Writable, direct)
+                let parent = if is_blob {
+                    PendingParent::Blob
+                } else {
+                    PendingParent::Writable
+                };
+                (parent, direct)
             }
             Some((parent, direct, _)) => (parent, direct),
         };

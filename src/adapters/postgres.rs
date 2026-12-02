@@ -2441,6 +2441,17 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to start the blob document purge",
             ))?;
+        // Lock the blob rows first. A reference added meanwhile waits for
+        // this transaction, and the statements below are later statements
+        // with fresh snapshots (read committed), so they see every referrer
+        // committed before the lock, including a page made just before.
+        sqlx::query("SELECT id FROM documents WHERE properties @> $1::jsonb FOR UPDATE")
+            .bind(Json(
+                serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
+            ))
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to lock blob documents"))?;
         let result = sqlx::query(
             "DELETE FROM documents blob \
              WHERE blob.properties @> $2::jsonb \

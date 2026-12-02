@@ -319,6 +319,18 @@ fn from_another_origin(headers: &HeaderMap) -> bool {
         .is_some_and(|site| site != "same-origin" && site != "none")
 }
 
+/// What every answer about a blob carries: never sniffed, and only the app
+/// itself embeds it, not a page of a sibling site that the member's cookie
+/// would also reach (`FR-BLOB-012`).
+fn protect_blob_response(response: &mut Response) {
+    insert_header(response, X_CONTENT_TYPE_OPTIONS, "nosniff");
+    insert_header(
+        response,
+        HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
+}
+
 fn insert_header(response: &mut Response, name: HeaderName, value: &str) {
     match HeaderValue::from_str(value) {
         Ok(value) => {
@@ -469,7 +481,18 @@ pub(super) async fn upload_blob(
     if let Some(id) = requested {
         match requested_blob(&state, &principal, id).await {
             Ok(RequestedBlob::New) => {}
-            Ok(RequestedBlob::Pending(document)) => pending = Some(document),
+            Ok(RequestedBlob::Pending(pending_document)) => {
+                // The bytes go to the readers of the documents the blob was
+                // made for: the upload names one of them, and must still be
+                // able to write it (FR-BLOB-018).
+                if !blob_referrers(&pending_document.properties).contains(&document) {
+                    return plain(
+                        StatusCode::BAD_REQUEST,
+                        "Name a document the blob was made for",
+                    );
+                }
+                pending = Some(pending_document);
+            }
             Ok(RequestedBlob::Replayed(existing)) => {
                 return upload_response(StatusCode::OK, &existing);
             }
@@ -540,7 +563,7 @@ pub(super) async fn upload_blob(
     if let Some(pending) = pending {
         return fill_pending(&state, &principal, &pending, &stored).await;
     }
-    let mut properties = stored;
+    let mut properties = stored.clone();
     if let Some(properties) = properties.as_object_mut() {
         properties.insert("content_type".to_string(), json!(BLOB_CONTENT_TYPE));
         properties.insert("referrers".to_string(), json!([document]));
@@ -552,7 +575,11 @@ pub(super) async fn upload_blob(
         // it first (FR-BLOB-018).
         Err(BlobCreateError::IdTaken) => match requested_blob(&state, &principal, id).await {
             Ok(RequestedBlob::Replayed(existing)) => upload_response(StatusCode::OK, &existing),
-            Ok(RequestedBlob::New | RequestedBlob::Pending(_)) => internal_error(),
+            // The member made it pending meanwhile: the bytes are its own.
+            Ok(RequestedBlob::Pending(pending)) => {
+                fill_pending(&state, &principal, &pending, &stored).await
+            }
+            Ok(RequestedBlob::New) => internal_error(),
             Err(error) => service_error(error),
         },
         Err(BlobCreateError::Service(error)) => service_error(error),
@@ -663,6 +690,7 @@ pub(super) async fn download_blob(
         let mut response = plain(StatusCode::CONFLICT, "The file is still being uploaded");
         insert_header(&mut response, RETRY_AFTER, "5");
         insert_header(&mut response, CACHE_CONTROL, "no-store");
+        protect_blob_response(&mut response);
         return response;
     }
     let property = |key: &str| document.properties.get(key).and_then(Value::as_str);
@@ -678,6 +706,7 @@ pub(super) async fn download_blob(
         let mut response = StatusCode::NOT_MODIFIED.into_response();
         insert_header(&mut response, ETAG, &tag);
         insert_header(&mut response, CACHE_CONTROL, BLOB_CACHE_CONTROL);
+        protect_blob_response(&mut response);
         return response;
     }
 
@@ -705,14 +734,7 @@ pub(super) async fn download_blob(
     insert_header(&mut response, CONTENT_LENGTH, &stored.size.to_string());
     insert_header(&mut response, ETAG, &tag);
     insert_header(&mut response, CACHE_CONTROL, BLOB_CACHE_CONTROL);
-    insert_header(&mut response, X_CONTENT_TYPE_OPTIONS, "nosniff");
-    // Only the app itself embeds a blob, not a page of a sibling site that
-    // the member's cookie would also reach (`FR-BLOB-012`).
-    insert_header(
-        &mut response,
-        HeaderName::from_static("cross-origin-resource-policy"),
-        "same-origin",
-    );
+    protect_blob_response(&mut response);
     insert_header(
         &mut response,
         CONTENT_SECURITY_POLICY,

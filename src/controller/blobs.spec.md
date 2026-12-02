@@ -85,9 +85,10 @@ access rule are built this way is recorded in DR-0042.
 - **FR-BLOB-018** An upload may name its blob document's id with the `id`
   query parameter, a UUIDv7 chosen by the client (DR-0043). When the id names
   no document, the server shall create the blob document under it. When it
-  names a pending blob document the member owns (`FR-BLOB-019`), the server
-  shall store the bytes into that document, answer `201`, and set its `state`
-  to `stored`. When it names a stored blob document the member owns, the
+  names a pending blob document the member owns (`FR-BLOB-019`), and the
+  upload's `document` is one of its referrers, the server shall store the
+  bytes into that document, answer `201`, and set its `state` to `stored`;
+  naming another `document` gets `400`. When it names a stored blob document the member owns, the
   server shall answer `200` with that document's metadata and change
   nothing, so a replayed upload is harmless. When it names any other
   document, the server shall answer `403`; when it is not a UUIDv7, `400`.
@@ -97,10 +98,13 @@ access rule are built this way is recorded in DR-0042.
   DR-0022), under a UUIDv7 id: a pending blob document. Its properties may be
   only `content_type: "blob"`, `referrers` (one to 64 documents, each one the
   member can write), `name` (as in `FR-BLOB-006`), and `media_type` (as in
-  `FR-BLOB-002`). The server shall refuse any other property, a referrer the
-  member cannot write, and an invalid name or media type with `400` (`403`
-  for a referrer the member can only read), make the member its owner, and
-  set its `state` to `pending`; only the server ever sets `state`.
+  `FR-BLOB-002`). The server shall refuse with `400` any other property, an
+  invalid name or media type, and content for it (a CRDT update in a
+  document batch); with `403` a referrer the member can only read, or a blob
+  document made earlier in the same batch; and with `404` a referrer that
+  does not exist or that the member cannot read. It shall store each
+  referrer id in its canonical form, make the member its owner, and set its
+  `state` to `pending`; only the server ever sets `state`.
 - **FR-BLOB-024** When a principal who can read a pending blob document sends
   `GET /api/blobs/{id}`, the server shall answer `409` with
   `Retry-After: 5` and no bytes, so a reader can tell a blob still being
@@ -140,10 +144,10 @@ access rule are built this way is recorded in DR-0042.
   document the principal cannot read, or names a document that is not a blob
   document, the server shall answer `404`: an unreadable blob looks missing,
   as in `FR-DOC-006`.
-- **FR-BLOB-012** Every blob download shall carry
-  `X-Content-Type-Options: nosniff`,
-  `Content-Security-Policy: default-src 'none'; sandbox`, and
-  `Cross-Origin-Resource-Policy: same-origin`. It shall carry
+- **FR-BLOB-012** Every answer to a blob download (`200`, `304`, `409`)
+  shall carry `X-Content-Type-Options: nosniff` and
+  `Cross-Origin-Resource-Policy: same-origin`. A `200` shall also carry
+  `Content-Security-Policy: default-src 'none'; sandbox`, and shall carry
   `Content-Disposition: inline` for `image/png`, `image/jpeg`, `image/gif`,
   `image/webp`, and `image/avif`, and `Content-Disposition: attachment` with
   the blob's name (when it has one) for every other media type.
@@ -222,8 +226,8 @@ access rule are built this way is recorded in DR-0042.
   download out of it, holding at most a bounded buffer of a blob in memory.
 - **NFR-BLOB-002** Request traces shall name the route template, never a blob
   id or name (`NFR-OBS-002`); audit events shall record an upload as a
-  document creation with content type `blob`, and a new reference as
-  `blob.referenced`.
+  document creation with content type `blob`, the bytes of a pending blob
+  document as `blob.uploaded`, and a new reference as `blob.referenced`.
 
 ## Out of scope
 
