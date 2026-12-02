@@ -271,6 +271,42 @@ describe('ChecklistBlock', () => {
     expect(children[2]).not.toHaveClass('checklist-draft')
   })
 
+  // FR-CHECK-027: an entry made from the row joins the list first; the row
+  // then moves on to it and is drawn after it, never above it.
+  it('moves the draft after the entry it just made', async () => {
+    const first = item({ loaded: true, label: 'First task' })
+    const second = item({ loaded: true, label: 'Second task' })
+    const draft = {
+      key: 'draft:next',
+      label: '',
+      creating: false,
+      indent: 0,
+      afterTargetId: first.targetId,
+      sectionId: 'checklist',
+    }
+    const { rerender } = setup({ items: [first], draft })
+    const rows = () =>
+      [...(document.querySelector('.checklist-list')?.children ?? [])]
+        .filter((child) => !child.classList.contains('check-slot'))
+        .map((child) =>
+          child.classList.contains('checklist-draft')
+            ? 'draft'
+            : ((child as HTMLElement).dataset.checklistKey ?? ''),
+        )
+    expect(rows()).toEqual([first.key, 'draft'])
+
+    // The new entry is in the list while the row still follows the first.
+    await rerender({ items: [first, second], draft })
+    expect(rows()).toEqual([first.key, 'draft', second.key])
+
+    // The same row moves on to the new entry.
+    await rerender({
+      items: [first, second],
+      draft: { ...draft, afterTargetId: second.targetId },
+    })
+    expect(rows()).toEqual([first.key, second.key, 'draft'])
+  })
+
   it('places the draft after the anchor subtree', () => {
     const first = item({ loaded: true, label: 'First task' })
     const child = item({ loaded: true, label: 'Child task', indent: 1 })

@@ -527,7 +527,11 @@
 
   function renderSignature(): string {
     const keys = items.map((item) => item.key).join('|')
-    const draftKey = draft && canWriteSource() ? draft.key : ''
+    // FR-CHECK-027: the row follows its anchor. An entry made from the row
+    // joins the list before the row moves on to it, so the anchor is part
+    // of what is drawn; without it the row stayed above the newest entry.
+    const draftKey =
+      draft && canWriteSource() ? `${draft.key}@${draft.afterTargetId ?? ''}` : ''
     return `${keys}|${draftKey}|${reorderable ? 'reorder' : 'view'}`
   }
 

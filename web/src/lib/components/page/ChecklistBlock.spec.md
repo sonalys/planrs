@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -138,6 +138,10 @@ remain references.
 - **FR-CHECK-028** When a writer presses Enter in an existing entry, the system
   shall open a new entry after it, move the caret there, and save any change the
   writer made to the existing entry's label.
+- **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
+  the end of a checklist block, after its last entry and that entry's
+  indented entries, the system shall close the row and add an empty text
+  block right below the checklist with the caret in it.
 - **FR-CHECK-029** When a new-entry row is replaced or removed, the system
   shall ignore that row's later edit and blur reports instead of applying them
   to the row that replaced it.
@@ -370,9 +374,20 @@ remain references.
   leaves the caret in the first entry row; `insertBuiltInBlockAfter` in
   `sectionCommands.svelte.ts` opens it.
 - `FR-CHECK-027` — `ChecklistBlock.test.ts` presses Enter in a draft with text
-  and asserts the row is emptied and still focused; the running app enters five
-  entries without pausing and shows them in entry order after a reload
-  (`queueChecklistEntry` in `checklistEntries.svelte.ts`).
+  and asserts the row is emptied and still focused, and moves the row after
+  the entry it just made once that entry is in the list (the row's anchor is
+  part of what the block draws); `checklistEntries.test.ts` keeps the row
+  for the next entry. The running app enters five entries without pausing
+  and shows them in entry order after a reload, and four fast entries in
+  order with the empty row after the last (`queueChecklistEntry` in
+  `checklistEntries.svelte.ts`, `renderSignature` in `ChecklistBlock.svelte`).
+- `FR-CHECK-055` — `checklistEntries.test.ts` presses Enter in the empty row
+  after a block's last entry (also when that entry has indented entries) and
+  asserts the row closes and a text block is asked for after the checklist,
+  and that a row between entries only closes; the list is the block's own
+  (`handleChecklistDraftEnter`). Running-app check (Chromium): Enter on the
+  empty row after the last entry adds an empty text block below the
+  checklist with the caret in it, and typing lands there.
 - `FR-CHECK-028` — `ChecklistBlock.test.ts` presses Enter in an entry and
   asserts its label keeps focus when the page opens the next entry; the running
   app edits a label, presses Enter, and finds the edit saved and the caret in

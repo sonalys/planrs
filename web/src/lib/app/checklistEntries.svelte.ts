@@ -246,11 +246,17 @@ export function handleChecklistDraftEnter(
     queueChecklistEntry(draft, html, indent)
     return 'clear'
   }
-  const last =
-    checklistItemsState.checklistItems[
-      checklistItemsState.checklistItems.length - 1
-    ]
-  const isLast = !draft?.afterTargetId || draft.afterTargetId === last?.targetId
+  // FR-CHECK-055: the empty row at the end of this checklist (after its last
+  // entry and that entry's indented ones) leaves the list for a new line of
+  // text below it. The list is this block's own, not the page's checklist.
+  const list = checklistListFor(sectionId)
+  const anchor = draft?.afterTargetId
+    ? list.findIndex((annotation) => annotation.$ref === draft.afterTargetId)
+    : -1
+  const isLast =
+    !draft?.afterTargetId ||
+    anchor < 0 ||
+    checklistSubtreeEnd(list, anchor) >= list.length
   checklistEntriesState.checklistDraft = null
   if (isLast) void addSectionAfter(sectionId)
   return undefined
