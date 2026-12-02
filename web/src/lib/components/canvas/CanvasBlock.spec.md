@@ -146,8 +146,9 @@ style panel for the selection, and zoom controls in a corner.
   proportion to the distance between them, between 10% and 400%.
 - **FR-CANVAS-152** When a second finger touches a canvas while a first one
   is pressing, dragging, drawing, or holding on it, the system shall abandon
-  what the first finger started without storing anything; a finger left on
-  the canvas after the other lifts shall start nothing until it lifts too.
+  what the first finger started without storing anything and put back the
+  selection it changed; a finger left on the canvas after the other lifts
+  shall start nothing until it lifts too.
 - **FR-CANVAS-153** While two fingers are on a canvas, the system shall keep
   the page from scrolling or zooming with them; one finger shall still scroll
   the page over a canvas that is not in use.
@@ -563,8 +564,9 @@ style panel for the selection, and zoom controls in a corner.
   pointer; running app: the dots of a selected arrow in both schemes.
 - `FR-CANVAS-151`, `FR-CANVAS-152` — `CanvasBlock.test.ts` pans and zooms with
   two touch pointers about the point between them, within the zoom limits,
-  abandons a one-finger drag and drawing when a second finger lands, and
-  leaves the remaining finger idle; `CanvasBlock.browser.test.ts` pinches
+  abandons a one-finger drag and drawing when a second finger lands, keeps a
+  selection the first finger's press would have changed, and leaves the
+  remaining finger idle; `CanvasBlock.browser.test.ts` pinches
   with two real touches in Chromium.
 - `FR-CANVAS-153` — `CanvasBlock.browser.test.ts` finds the touch moves of two
   fingers cancelled and those of one finger left to the page; running app: a

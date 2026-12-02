@@ -1188,12 +1188,18 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-151, FR-CANVAS-152
   it('scrolls and zooms with two fingers about the point between them', async () => {
-    const { surface, container, onchange } = setup()
+    const { surface, container, onchange, pointer, selectedIds } = setup()
     const world = () =>
       container.querySelector<HTMLElement>('.canvas-world')?.style.transform
-    // The first finger lands on a box, which would start a move.
+    await pointer('pointerdown', 350, 130)
+    await pointer('pointerup', 350, 130)
+    expect(selectedIds()).toEqual([second])
+    // The first finger lands on a box, which would select it and start a
+    // move; the second turns that into scrolling and keeps the selection.
     await finger(surface, 'pointerdown', 1, 150, 130)
+    expect(selectedIds()).toEqual([first])
     await finger(surface, 'pointerdown', 2, 250, 130)
+    expect(selectedIds()).toEqual([second])
     // Apart to twice the distance: twice the zoom, and the canvas point that
     // was between the fingers, (200, 130), is between them still, at
     // (250, 130): 200 × 2 − 150 = 250.

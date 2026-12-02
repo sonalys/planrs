@@ -307,6 +307,8 @@
   let holdTimer: ReturnType<typeof setTimeout> | null = null
   /** The fingers on the canvas, where each one is in the surface's pixels. */
   const touches = new Map<number, Point>()
+  /** What was selected before the first finger touched, to go back to. */
+  let touchSelection: DocumentId[] = []
   let ghosts = $state<Array<{ key: number } & Partial<CanvasValues>>>([])
   let editing = $state<{ id: DocumentId; value: string } | null>(null)
   let expanded = $state(false)
@@ -813,6 +815,7 @@
         if (gesture?.kind !== 'pinch') startPinch()
         return
       }
+      touchSelection = selection
     }
     if (event.pointerType === 'touch' && canWrite) {
       // A long press is the right click of a touch screen.
@@ -1027,6 +1030,8 @@
     holdTimer = null
     drafts = {}
     hover = null
+    // The first finger's press may have selected or cleared: undo that too.
+    selection = touchSelection
     gesture = {
       kind: 'pinch',
       ids: [a[0], b[0]],
