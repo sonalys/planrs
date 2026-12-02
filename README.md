@@ -39,6 +39,12 @@ stack mounts the `blob_data` volume there. The server creates the directory
 at startup and refuses to start when it cannot write to it. An hourly job
 removes files no document uses any more.
 
+When a member pastes a link, the server fetches the linked page once to make
+its preview (title, description, and a thumbnail stored as a blob); readers of
+the page never contact the linked site. The server only fetches `https` links
+on port 443 whose host resolves to public addresses. Set
+`PLANRS_LINK_PREVIEWS=off` to turn this off; links then stay plain.
+
 `PLANRS_DB_MAX_CONNECTIONS` sets the size of the PostgreSQL connection pool
 (10 by default). Startup waits about half a minute for a database that is not
 reachable yet, and stops at once on rejected credentials or an invalid value.

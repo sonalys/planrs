@@ -23,7 +23,9 @@ read-only blob documents), `src/ports/blob_store.rs` (storage port),
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-API`),
 [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
-(`FR-IMAGE`, the first client), DR-0042, and DR-0045 (offline uploads).
+(`FR-IMAGE`, the first client),
+[`link_previews.spec.md`](link_previews.spec.md) (`FR-UNFURL`, link preview
+thumbnails), DR-0042, and DR-0045 (offline uploads).
 
 ## Context
 

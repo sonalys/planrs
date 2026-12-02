@@ -1,0 +1,158 @@
+# Link Block Specification
+
+Status: implemented (2026-12-02)
+
+Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
+
+Scope: links with previews in a page's text: pasting a link, the link block
+that shows a link's preview, asking for the preview, switching a link between
+compact (a link in the text) and preview (a block), and how link blocks behave
+as blocks (removal, undo, copy and paste, duplication).
+
+Implemented by: `LinkBlock.svelte` (the block), `LinkPreviewCard.svelte` (the
+card, shared with property values), `models/link.ts` (the link value and its
+validation), `app/linkPreviews.svelte.ts` (asking for previews and writing
+them into the block), `client.ts` (`requestLinkPreview`),
+`RichTextEditor.svelte` (paste, and the **Show preview** action of the link
+editor), `PageSections.svelte` (block rendering, insertion, and the
+**Show as link** action), `virtualSections.ts` (the `link` widget kind),
+`pageClipboard.ts` (link blocks on the clipboard), `imageUpload.svelte.ts`
+(references for pasted and duplicated blocks), `viewSource.svelte.ts` and
+`viewPreviews.ts` (no link view sources, labels), `types.ts` and
+`pageModel.ts` (the block type), and `.link-card` in `app.css`.
+
+Related specs: [`link_previews.spec.md`](../../../../../src/controller/link_previews.spec.md)
+(`FR-UNFURL`, the endpoint that makes previews),
+[`blobs.spec.md`](../../../../../src/controller/blobs.spec.md) (`FR-BLOB`),
+[`ImageBlock.spec.md`](ImageBlock.spec.md) (`FR-IMAGE`, the block this one
+follows), [`PageSections.spec.md`](PageSections.spec.md) (`FR-SECTION`),
+[`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`,
+links in text), [`properties.spec.md`](../../models/properties.spec.md)
+(`FR-PROP`, links in properties and table cells), and DR-0045.
+
+## Context
+
+A link in a page's text is a Link mark (`FR-EDITOR-018`). A previewed link is
+a page block: an opaque widget whose value is one entry in `page_blocks`
+(DR-0014). The member who adds the link asks the server for its preview once
+and stores it in the block; readers see the stored preview and never contact
+the linked site (DR-0045).
+
+## Actors
+
+- **Writer** — a member who can write the page; pastes links, switches them
+  between compact and preview, and asks for previews.
+- **Reader** — anyone who can read the page; sees link blocks.
+
+## Definitions
+
+- **Link value** — `{ href, preview? }`; `preview` is
+  `{ title, description?, site?, image?: { blob } }` (DR-0045).
+- **Link block** — a page block of type `link` whose value is a link value.
+- **Lone link** — pasted plain text that is, after trimming, exactly one
+  `http` or `https` URL.
+
+## Functional requirements
+
+### Adding links
+
+- **FR-LINK-001** When a writer pastes a lone link, and nothing else, into an
+  empty paragraph of a page's body, the page shall replace that paragraph
+  with a link block for the link and ask for its preview (`FR-LINK-003`).
+- **FR-LINK-002** When a writer pastes a lone link anywhere else (into text,
+  a heading, a checklist entry, or a table or property editor), the link
+  shall be added as it is today (`FR-EDITOR-018`, `FR-PROP`), not as a block.
+- **FR-LINK-003** To ask for a preview, the page shall send the link to
+  `POST /api/link-previews` with the page as `document` (`FR-UNFURL-001`).
+  When the answer arrives and the block still holds the same link, the page
+  shall store the preview in the block, so every reader sees it.
+- **FR-LINK-004** When there is no connection, the server answers anything but
+  `200`, or the page is left before the answer arrives, the block shall keep
+  its link without a preview, and nothing shall be shown as an error.
+- **FR-LINK-005** While the page is waiting for a block's preview, the writer
+  who asked shall see that block in a loading state; other members see the
+  block without a preview until the preview is stored.
+
+### Showing
+
+- **FR-LINK-010** A link block with a preview shall show a card with the
+  image (when there is one) in a fixed-ratio area, the title, the
+  description (when there is one), and the site. The card's title shall be a
+  link to the block's `href` that opens in a new tab without a referrer or
+  an opener, and the whole card shall follow it when clicked.
+- **FR-LINK-011** A link block without a preview shall show the link's host
+  as its title and the full link below it, in the same card shape.
+- **FR-LINK-012** When the card's image cannot be loaded (deleted, no access,
+  or offline), the card shall show without the image, never as a broken
+  image.
+- **FR-LINK-013** Showing a link block shall load nothing from the linked site
+  or the image's original site; the only request is for the thumbnail blob
+  (`/api/blobs/{id}`).
+- **FR-LINK-014** Link blocks shall show on read-only pages and to readers;
+  the ways to change them (`FR-LINK-001`, `FR-LINK-020`–`FR-LINK-022`) apply
+  only where the page is writable.
+- **FR-LINK-015** The view source picker shall not offer link blocks as a view
+  source.
+
+### Compact and preview
+
+- **FR-LINK-020** A writer shall be able to turn a link block into a compact
+  link with **Show as link**: the block shall be replaced by a paragraph
+  holding the link as linked text (the `href`), and its preview dropped.
+- **FR-LINK-021** A writer shall be able to turn a link in the text into a
+  link block with **Show preview** in the link editor: the link's text shall
+  leave its paragraph, the text before it and after it shall stay as
+  paragraphs of their own (an empty one is dropped), the link block shall go
+  between them, and its preview shall be asked for (`FR-LINK-003`).
+- **FR-LINK-022** A writer shall be able to ask again for the preview of a
+  link block that has none with **Load preview**, while online.
+- **FR-LINK-023** Each of these changes, and a stored preview, shall be one
+  undoable step.
+
+### Editing as a block
+
+- **FR-LINK-030** A link block shall be removed, undone, and redone like any
+  other block (`FR-SECTION-010`, `FR-SECTION-011`, `FR-SECTION-051`,
+  `FR-SECTION-052`).
+- **FR-LINK-031** Copying a selection that includes link blocks and pasting it
+  shall paste link blocks with the same links and previews, without asking
+  for them again. Clipboard content is untrusted (`FR-SECTION-063`): a pasted
+  link block whose `href` is not an `http` or `https` URL shall be dropped,
+  and a preview with an invalid part (an image blob id that is not a UUID,
+  texts that are not strings or are longer than `FR-UNFURL-022` allows) shall
+  be dropped from the block.
+- **FR-LINK-032** After pasting link blocks whose preview has an image into a
+  page, and after a page holding them is duplicated, the page shall add
+  itself as a referrer of each image's blob (`FR-BLOB-015`), with the same
+  warning as images when that fails (`FR-IMAGE-022`, `FR-IMAGE-023`).
+
+## Out of scope
+
+- A slash command to insert a link block.
+- Refreshing a stored preview when the linked site changes.
+- Previews of links inside text, headings, and checklist entries.
+- Removing a page as a referrer of a thumbnail when its block is removed.
+
+## Acceptance criteria
+
+- `FR-LINK-003`, `FR-LINK-004`, `FR-LINK-022` —
+  `web/src/lib/app/linkPreviews.test.ts` stores an answered preview only into
+  a block that still holds the same link, and keeps the block on failures.
+- `FR-LINK-010`–`FR-LINK-013` — `web/src/lib/components/page/LinkBlock.test.ts`
+  renders a card with and without a preview, hides an image that fails, and
+  links with `noopener noreferrer`.
+- `FR-LINK-031` — `web/src/lib/models/link.test.ts` and
+  `web/src/lib/editor/pageClipboard.test.ts` keep valid link blocks and drop
+  invalid links and preview parts.
+- `FR-LINK-032` — `web/src/lib/app/imageUpload.test.ts` adds each thumbnail's
+  reference once.
+- `FR-LINK-015` — `web/src/lib/app/viewSource.test.ts` leaves link blocks out
+  of the view source candidates.
+- `FR-LINK-001`, `FR-LINK-002`, `FR-LINK-005`, `FR-LINK-020`, `FR-LINK-021`,
+  `FR-LINK-023`, `FR-LINK-030` —
+  `web/src/lib/components/page/LinkBlock.browser.test.ts` pastes a lone link
+  into an empty paragraph and into text with a stubbed endpoint, switches
+  between link and block both ways, and undoes each step.
+- Running-app check: see `link_previews.spec.md`; also, **Show as link** and
+  **Show preview** switch a link back and forth, and a reader of the page sees
+  the card while the server receives no preview request.

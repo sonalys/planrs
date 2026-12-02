@@ -1,6 +1,6 @@
 # Properties and Typed Values Specification
 
-Status: implemented (2026-12-01)
+Status: implemented (2026-12-02)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -19,12 +19,17 @@ Implemented by: `web/src/lib/models/properties.ts`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
 cell components `PageTableCell.svelte` and `PageViewTableCell.svelte` in
-`web/src/lib/components/app/`.
+`web/src/lib/components/app/`. Link values: `web/src/lib/models/link.ts`,
+`web/src/lib/components/page/LinkPreviewCard.svelte`, and
+`web/src/lib/app/linkPreviews.svelte.ts`.
 
 Related specs: [product.spec.md](../../../../docs/specs/product.spec.md)
 (`FR-DOC`), [TableBlock.spec.md](../components/table/TableBlock.spec.md)
-(`FR-TABLE`), and [DR-0002](../../../../docs/design/0002-crdt-document-model.md)
-for how typed properties persist in the CRDT document model.
+(`FR-TABLE`), [LinkBlock.spec.md](../components/page/LinkBlock.spec.md)
+(`FR-LINK`), [link_previews.spec.md](../../../../src/controller/link_previews.spec.md)
+(`FR-UNFURL`), [DR-0002](../../../../docs/design/0002-crdt-document-model.md)
+for how typed properties persist in the CRDT document model, and
+[DR-0045](../../../../docs/design/0045-link-previews.md) for link previews.
 
 ## Context
 
@@ -206,7 +211,8 @@ one-field-per-line editors; see the open questions.
   date that exists on the calendar, on every surface that edits a date.
 - **FR-PROP-030** A URL value that cannot be read as an `http` or `https`
   address shall be rejected with the application's own message on every
-  surface that edits a URL.
+  surface that edits a URL. The address is the link's `href`
+  (`FR-PROP-064`).
 - **FR-PROP-031** An integer value outside the range that can be stored
   exactly shall be rejected instead of being saved as a different number.
 
@@ -280,6 +286,43 @@ one-field-per-line editors; see the open questions.
   canvas value editor, which are already raised panels, the system shall show
   the whole colour picker in that editor without a circle and popup; a table
   cell editor shall start with focus in its hex field.
+
+### Link values
+
+- **FR-PROP-064** A `url` value shall be stored as
+  `{ "type": "url", "value": <link> }`, where the link is
+  `{ "href", "display"?, "preview"? }` (DR-0045): `href` is an absolute `http`
+  or `https` URL, `display` is `compact` (the default) or `preview`, and
+  `preview` is `{ "title", "description"?, "site"?, "image"?: { "blob" } }`.
+  An empty `url` value shall be `null`. A list or dictionary item of type
+  `url` shall hold the same link object. A stored value of any other shape
+  shall display and edit as an empty value.
+- **FR-PROP-065** A compact link shall display as a link whose text is the
+  preview's title when there is one and the `href` otherwise, opening the
+  `href` in a new tab without a referrer or an opener.
+- **FR-PROP-066** A link whose display is `preview` and that has a preview
+  shall display, in the page properties table and in table cells, as the same
+  card as a link block (`FR-LINK-010`–`FR-LINK-013`); without a preview it
+  shall display as a compact link.
+- **FR-PROP-067** When a writer edits a `url` value in the page properties
+  table or a table cell editor, the editor shall offer a **Show preview**
+  toggle that reports whether it is on and switches the stored `display`
+  between `compact` and `preview` without changing the `href` or the preview.
+- **FR-PROP-068** When a writer saves a `url` value of a page property or a
+  table cell whose `href` is new, the system shall store it without a preview
+  at once, then ask for its preview with the document holding the value as
+  `document` (`FR-UNFURL-001`), and store the answered preview only while the
+  stored value still has that `href`. Without a connection, or when the server
+  answers anything but `200`, the value shall stay without a preview and no
+  error shall be shown. Saving an unchanged `href` shall keep the stored
+  preview.
+- **FR-PROP-069** List and dictionary items of type `url` shall not ask for
+  previews and shall display as compact links.
+- **FR-PROP-070** Copying a `url` value shall copy its `href` as text and a
+  link to it as HTML; pasting a `url` value copied from planrs into a table
+  cell shall keep its display and preview. When the pasted preview has an
+  image and the cell's document is another document, that document shall be
+  added as a referrer of the image's blob (`FR-BLOB-015`).
 
 ## Out of scope
 
@@ -429,6 +472,21 @@ one-field-per-line editors; see the open questions.
   colour cell a wider editor.
 - `FR-PROP-055` — `properties.test.ts` parses colour list items;
   `PropertyValueEditor.test.ts` expects text fields for a list of colours.
+- `FR-PROP-064` — `link.test.ts` validates link values and previews;
+  `properties.test.ts` parses a URL into `{ href }`, an empty URL into `null`,
+  and reads list items; `compoundValues.test.ts` converts to and from `url`.
+- `FR-PROP-065`, `FR-PROP-066`, `FR-PROP-069` — `PropertyValueDisplay.test.ts`
+  renders a compact link with and without a title, a preview card, a preview
+  display without a preview, and compact list items.
+- `FR-PROP-067` — `PropertyValueEditor.test.ts` presses **Show preview** and
+  expects the same `href` and preview with the other display, and
+  `aria-pressed` to follow it.
+- `FR-PROP-068` — `linkPreviews.test.ts` stores an answered preview only while
+  the `href` is unchanged and keeps the value on failures;
+  `pageProperties.svelte.test.ts` and `tableCells.svelte.test.ts` ask for a
+  preview after saving a new `href` and not after saving the same one.
+- `FR-PROP-070` — `tableCells.test.ts` copies a link's text and HTML and pastes
+  a copied link with its preview; `linkPreviews.test.ts` adds the reference.
 
 ## Open questions
 
