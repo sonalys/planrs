@@ -441,4 +441,76 @@ describe('TableBlock layout', () => {
     expect(getComputedStyle(wrap).overflowX).toBe('auto')
     host.remove()
   })
+
+  // FR-TABLE-085, FR-TABLE-086
+  it('spans the page column and hangs the row grip in the margin past it', async () => {
+    // A page column 600px wide with the page's own right margin beside it.
+    const margin = 40
+    const host = document.createElement('div')
+    host.style.width = `${600 + margin}px`
+    host.style.paddingRight = `${margin}px`
+    document.body.append(host)
+    const noop = () => {}
+    render(
+      TableBlockHarness,
+      {
+        config: wideConfig(2),
+        pageCanWrite: true,
+        dragEnabled: true,
+        withTools: true,
+        columnDrag: null,
+        columnDrop: null,
+        rowDrag: null,
+        rowDrop: null,
+        onColumnDragStart: noop,
+        onColumnDragEnd: noop,
+        onColumnDragOver: noop,
+        onColumnDrop: noop,
+        onRowDragStart: noop,
+        onRowDragEnd: noop,
+        onRowDragOver: noop,
+        onRowDrop: noop,
+        onAddRow: noop,
+      },
+      { baseElement: host },
+    )
+
+    const table = await waitFor(() => {
+      const element = host.querySelector<HTMLElement>('.data-table')
+      if (!element) throw new Error('table missing')
+      return element
+    })
+    // The grip the page renders in the row tools cell.
+    const tools = host.querySelector<HTMLElement>('td.table-tools-cell')
+    if (!tools) throw new Error('row tools missing')
+    const grip = document.createElement('button')
+    grip.className = 'table-row-drag table-row-drag-outside'
+    tools.append(grip)
+
+    const column = host.getBoundingClientRect()
+    const columnRight = column.right - margin
+    const box = table.getBoundingClientRect()
+    expect(box.left).toBeCloseTo(column.left, 0)
+    expect(box.right).toBeCloseTo(columnRight, 0)
+
+    // The checked-in suite runs as a touch device, which drags rows by
+    // holding them and shows no grip; a desktop run (a throwaway config, see
+    // docs/agents/frontend-browser-testing.md) measures the grip.
+    const handle = grip.getBoundingClientRect()
+    if (matchMedia('(hover: none), (pointer: coarse)').matches) {
+      expect(handle.width).toBe(0)
+    } else {
+      expect(handle.width).toBeGreaterThan(0)
+      expect(handle.left).toBeGreaterThanOrEqual(box.right - 1)
+      expect(handle.right).toBeLessThanOrEqual(column.right + 1)
+    }
+
+    const addRow = host.querySelector<HTMLElement>('.table-add-row')
+    expect(addRow?.getBoundingClientRect().width).toBeCloseTo(box.width, 0)
+
+    // Columns that fit leave nothing to scroll sideways.
+    const wrap = host.querySelector<HTMLElement>('.data-table-wrap')
+    expect(wrap && wrap.scrollWidth <= wrap.clientWidth).toBe(true)
+    host.remove()
+  })
 })

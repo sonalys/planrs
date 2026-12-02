@@ -4826,10 +4826,15 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   color: var(--text);
 }
 
+/* FR-TABLE-085, FR-TABLE-086: the table spans the page column, lined up with
+   the text around it, and the row grips hang in a gutter past its right edge,
+   in the page margin. The wrapper itself reaches into that margin: it has to
+   scroll sideways (FR-TABLE-026), and a scroll box clips whatever leaves it,
+   so the gutter is part of the box rather than outside it. */
 .data-table-wrap {
   --row-handle-gutter: 26px;
-  width: 100%;
-  margin: 6px 0;
+  width: calc(100% + var(--row-handle-gutter));
+  margin: 6px calc(-1 * var(--row-handle-gutter)) 6px 0;
   padding-right: var(--row-handle-gutter);
   overflow-x: auto;
 }
@@ -5610,19 +5615,13 @@ div.table-column-button:hover {
   cursor: pointer;
 }
 
-/* Sits under the table, clear of the row handle gutter on its right. */
+/* Sits under the table, as wide as it (FR-TABLE-085); the row handle gutter
+   is out in the page margin. */
 .table-add-row {
-  width: calc(100% - var(--row-handle-gutter, 26px));
+  width: 100%;
   margin-top: -4px;
   border: 1px dashed var(--border);
   border-radius: 5px;
-}
-
-@media (hover: none),
-(pointer: coarse) {
-  .table-add-row {
-    width: calc(100% - 36px);
-  }
 }
 
 .table-ghost-add:hover {
