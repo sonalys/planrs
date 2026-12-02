@@ -92,8 +92,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   after that block, or at the end of the page when no block is selected or
   focused, so an image can be pasted without first placing a caret or
   choosing a command. Copied planrs blocks (`FR-IMAGE-026`) pasted while a
-  block has focus shall likewise go right after that block. A paste into a
-  text field, such as the title, a property value, or a table cell being
+  block has focus shall likewise go right after that block; a focused
+  checklist checkbox counts as its checklist block having focus, while copied
+  checklist entries stay the checklist's to paste (`FR-CHECK`). A paste into
+  a text field, such as the title, a property value, or a table cell being
   edited, shall be left to that field.
 - **FR-IMAGE-003** When image files are dropped onto the body of a page the
   member can write, the page shall upload each image and insert one image
@@ -257,8 +259,11 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   clipboard, the clipboard shall carry the image as `image/png` (converted
   when it is stored in another format) together with the planrs
   representation of the block (`FR-IMAGE-021`), so other applications paste
-  the image. When the image cannot be read or converted, the copy shall
-  still carry the planrs representation.
+  the image. The image shall come from bytes the device already has (the
+  image the block shows, or the queued copy, `FR-IMAGE-031`), never from a
+  new download, and shall be left out when the block shows no image. When
+  the image cannot be converted, the copy shall still carry the planrs
+  representation; when nothing could be copied, the page shall say so.
 - **FR-IMAGE-026** When a paste into a page carries the planrs representation
   of blocks, the page shall paste those blocks, naming the same blobs
   without uploading anything (`FR-IMAGE-021`, `FR-IMAGE-022`), even when the

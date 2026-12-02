@@ -139,10 +139,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   applies instead and the caret goes to the end of that line. The browser's
   own text caret shall never be shown inside an opaque block's frame. A press
   with a finger or a pen is left to the browser.
-- **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`
-  or `FR-SECTION-072`, the system shall select from that caret to the
-  pointer, over the content and beside it alike, and shall scroll the page
-  while the pointer is held at or past its top or bottom edge.
+- **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`,
+  `FR-SECTION-072`, or `FR-SECTION-083`, the system shall select from that
+  caret (for `FR-SECTION-083`, the position after the block) to the pointer,
+  over the content and beside it alike, and shall scroll the page while the
+  pointer is held at or past its top or bottom edge.
 - **FR-SECTION-074** While a writer holds the mouse down on the blank space
   between two blocks of the page, the system shall keep the selection out of
   the chrome of the block below, and on release the caret shall be in the
