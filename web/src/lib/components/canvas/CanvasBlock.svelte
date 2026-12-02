@@ -9,7 +9,6 @@
 <script lang="ts">
   import { onDestroy, type Snippet, tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import ColorField from '@/lib/forms/ColorField.svelte'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
   import type { ComponentProps } from 'svelte'
@@ -29,21 +28,22 @@
     type ArrowEnd,
     type ArrowRoute,
     boundsOf,
+    canvasPaint,
     canvasPlainText,
     CANVAS_ANCHOR_REACH,
     CANVAS_ANCHORS,
     CANVAS_CHOICES,
     CANVAS_DEFAULTS,
-    CANVAS_FILL_COLORS,
     CANVAS_HANDLES,
+    CANVAS_INKS,
     CANVAS_MAX_HEIGHT,
     CANVAS_MIN_HEIGHT,
     CANVAS_PROPERTY_LABELS,
-    CANVAS_STROKE_COLORS,
     CANVAS_STROKE_WIDTHS,
     type CanvasAnchor,
     type CanvasChange,
     type CanvasHandle,
+    type CanvasInk,
     type CanvasLayerMove,
     type CanvasLink,
     type CanvasObject,
@@ -217,6 +217,13 @@
   ] as const
   const ALIGN = { left: 'flex-start', center: 'center', right: 'flex-end' }
   const VALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }
+  // FR-CANVAS-146: the stroke offers every ink; the background also none.
+  const STROKE_CHOICES: ReadonlyArray<{ name: CanvasInk; label: string }> =
+    CANVAS_INKS
+  const FILL_CHOICES: ReadonlyArray<{
+    name: CanvasInk | 'transparent'
+    label: string
+  }> = [{ name: 'transparent', label: 'None' }, ...CANVAS_INKS]
   const GRID = 20
   const DRAG_THRESHOLD = 3
   // Screen pixels a stretch needs before it offers a dot to pull out.
@@ -1523,8 +1530,8 @@
 
   // The shortcuts belong to the surface, so a control hands the focus back.
   function refocus(event: MouseEvent): void {
-    // A colour field keeps focus in its popup; taking it back to the surface
-    // would close the popup (FR-CANVAS-142).
+    // A colour field, as in the value editor, keeps focus in its popup;
+    // taking it back to the surface would close the popup (FR-PROP-062).
     if (
       (event.target as HTMLElement | null)?.closest(
         'summary, input, .color-field',
@@ -1701,6 +1708,8 @@
 
 {#snippet shapeArt(values: CanvasValues)}
   {@const box = { x: 0, y: 0, width: values.width, height: values.height }}
+  {@const ink = canvasPaint(values.stroke, 'stroke')}
+  {@const fill = canvasPaint(values.fill, 'fill')}
   {#if values.shape === 'diamond' && values.stroke_style === 'solid'}
     {@const paths = diamondClipPaths(
       values.width,
@@ -1710,13 +1719,13 @@
     {#if paths.fill}
       <span
         class="canvas-shape"
-        style:background={values.fill}
+        style:background={fill}
         style:clip-path={paths.fill}
       ></span>
     {/if}
     <span
       class="canvas-shape"
-      style:background={values.stroke}
+      style:background={ink}
       style:clip-path={paths.stroke}
     ></span>
   {:else if values.shape === 'diamond'}
@@ -1724,12 +1733,12 @@
     {@const corners = diamondCorners(box, values.stroke_width / 2)}
     <span
       class="canvas-shape"
-      style:background={values.fill}
+      style:background={fill}
       style:clip-path={diamondClipPaths(values.width, values.height, 0).fill}
     ></span>
     {@render strokes(
       pathSegments([...corners, corners[0] as Point]),
-      values.stroke,
+      ink,
       values.stroke_width,
       values.stroke_style,
     )}
@@ -1738,10 +1747,35 @@
       class="canvas-shape"
       class:ellipse={values.shape === 'ellipse'}
       class:sharp={values.corner === 'sharp'}
-      style:background={values.fill}
-      style:border={`${values.stroke_width}px ${values.stroke_style} ${values.stroke}`}
+      style:background={fill}
+      style:border={`${values.stroke_width}px ${values.stroke_style} ${ink}`}
     ></span>
   {/if}
+{/snippet}
+
+<!-- FR-CANVAS-146: every ink as a swatch, and no background for a fill. -->
+{#snippet inks(part: 'stroke' | 'fill')}
+  {@const field = part === 'stroke' ? 'Stroke' : 'Background'}
+  <div class="canvas-swatches" role="group" aria-label={field}>
+    {#each part === 'fill' ? FILL_CHOICES : STROKE_CHOICES as choice (choice.name)}
+      {@const current = panelStyle[part] === choice.name}
+      <button
+        type="button"
+        class="canvas-swatch color-swatch"
+        aria-pressed={current}
+        aria-label={`${field} ${choice.label.toLowerCase()}`}
+        title={choice.label}
+        data-ink={choice.name}
+        style:--swatch={canvasPaint(choice.name, part)}
+        onclick={() =>
+          applyStyle(
+            part === 'stroke'
+              ? { stroke: choice.name as CanvasInk }
+              : { fill: choice.name },
+          )}
+      ></button>
+    {/each}
+  </div>
 {/snippet}
 
 {#snippet choices(
@@ -1826,13 +1860,13 @@
               >
                 {@render strokes(
                   pathSegments(path),
-                  object.stroke,
+                  canvasPaint(object.stroke, 'stroke'),
                   object.stroke_width,
                   object.stroke_style,
                 )}
                 {@render strokes(
                   arrowHead(path, object.stroke_width),
-                  object.stroke,
+                  canvasPaint(object.stroke, 'stroke'),
                   object.stroke_width,
                   'solid',
                 )}
@@ -1851,7 +1885,7 @@
               style:top={`${object.y}px`}
               style:width={`${object.width}px`}
               style:height={`${object.height}px`}
-              style:color={object.stroke}
+              style:color={canvasPaint(object.stroke, 'stroke')}
               style:justify-content={ALIGN[object.text_align]}
               style:align-items={VALIGN[object.text_valign]}
               style:text-align={object.text_align}
@@ -1933,13 +1967,13 @@
           <div class="canvas-object canvas-arrow pending">
             {@render strokes(
               pathSegments(arrowPreview.path),
-              arrowPreview.stroke,
+              canvasPaint(arrowPreview.stroke, 'stroke'),
               arrowPreview.stroke_width,
               arrowPreview.stroke_style,
             )}
             {@render strokes(
               arrowHead(arrowPreview.path, arrowPreview.stroke_width),
-              arrowPreview.stroke,
+              canvasPaint(arrowPreview.stroke, 'stroke'),
               arrowPreview.stroke_width,
               'solid',
             )}
@@ -2302,27 +2336,12 @@
         {#if tab === 'style'}
           <div class="canvas-field wide">
             <span class="canvas-field-name">Stroke</span>
-            <ColorField
-              value={panelStyle.stroke}
-              ariaLabel="Stroke"
-              allowTransparent={false}
-              presets={CANVAS_STROKE_COLORS}
-              onchange={(color) => {
-                if (color !== '' && color !== 'transparent')
-                  applyStyle({ stroke: color })
-              }}
-            />
+            {@render inks('stroke')}
           </div>
           {#if !onlyArrows}
             <div class="canvas-field wide">
               <span class="canvas-field-name">Background</span>
-              <ColorField
-                value={panelStyle.fill}
-                ariaLabel="Background"
-                presets={CANVAS_FILL_COLORS}
-                onchange={(color) =>
-                  applyStyle({ fill: color === '' ? 'transparent' : color })}
-              />
+              {@render inks('fill')}
             </div>
           {/if}
           <div class="canvas-field">

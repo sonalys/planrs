@@ -1,6 +1,7 @@
 import { WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import type { CanvasValues } from './canvas'
 import { checklistDoneProperty } from './checklist'
 import {
   folderKey,
@@ -84,7 +85,8 @@ interface CanvasObjectSpec {
   width: number
   height: number
   text: unknown
-  fill: string
+  /** An ink's name, or `transparent` (FR-CANVAS-144). */
+  fill: CanvasValues['fill']
   style?: Record<string, string>
 }
 
@@ -142,11 +144,6 @@ function stringValue(value: string) {
 
 function floatValue(value: number) {
   return { type: 'float', value }
-}
-
-/** `value` is a hex colour or `transparent`. */
-function colorValue(value: string) {
-  return { type: 'color', value }
 }
 
 function referenceValue(id: DocumentId) {
@@ -272,8 +269,8 @@ class DemoPlanner {
       width: floatValue(spec.width),
       height: floatValue(spec.height),
       text: spec.text,
-      fill: colorValue(spec.fill),
-      stroke: colorValue('#1e1e1e'),
+      fill: stringValue(spec.fill),
+      stroke: stringValue('ink'),
       stroke_width: { type: 'integer', value: 2 },
       ...Object.fromEntries(
         Object.entries(spec.style ?? {}).map(([name, value]) => [
@@ -301,7 +298,7 @@ class DemoPlanner {
         item_type: 'float',
         value: points.flat(),
       },
-      stroke: colorValue('#1e1e1e'),
+      stroke: stringValue('ink'),
       stroke_width: { type: 'integer', value: 2 },
       stroke_style: stringValue(strokeStyle),
     })
@@ -590,7 +587,7 @@ export function planDemoWorkspace(
       width: 160,
       height: 80,
       text: stringValue('Plan'),
-      fill: '#a5d8ff',
+      fill: 'blue',
       style: { text_align: 'left', text_valign: 'top' },
     },
     {
@@ -600,7 +597,7 @@ export function planDemoWorkspace(
       width: 180,
       height: 120,
       text: stringValue('Review?'),
-      fill: '#ffec99',
+      fill: 'yellow',
     },
     {
       shape: 'ellipse',
@@ -609,7 +606,7 @@ export function planDemoWorkspace(
       width: 160,
       height: 80,
       text: stringValue('Ship'),
-      fill: '#b2f2bb',
+      fill: 'green',
     },
     {
       shape: 'text',
@@ -630,7 +627,7 @@ export function planDemoWorkspace(
         type: 'reference',
         value: { $ref: readOnlyChecklist, property: 'title' },
       },
-      fill: '#ffc9c9',
+      fill: 'red',
       style: { stroke_style: 'dashed', corner: 'sharp' },
     },
   ]

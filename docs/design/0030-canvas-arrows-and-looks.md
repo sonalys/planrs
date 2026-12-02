@@ -1,7 +1,8 @@
 # DR-0030: Arrows are canvas objects that name their two ends; looks are properties
 
 Status: accepted (2026-12-01); where an end is drawn is superseded by
-DR-0034
+DR-0034; the dark sheet's filter and the colour type of `fill` and `stroke`
+are superseded by DR-0044
 
 ## Context
 

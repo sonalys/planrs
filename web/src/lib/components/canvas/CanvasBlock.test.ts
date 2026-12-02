@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import type { CanvasObject } from '@/lib/models/canvas'
+import { CANVAS_INKS, type CanvasObject } from '@/lib/models/canvas'
 import { documentId, type DocumentId, userId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 
@@ -9,28 +9,6 @@ const first = documentId('0190a000-0000-7000-8000-00000000d001')
 const second = documentId('0190a000-0000-7000-8000-00000000d002')
 const made = documentId('0190a000-0000-7000-8000-00000000d003')
 const page = documentId('0190a000-0000-7000-8000-00000000d004')
-
-/**
- * Open a colour field's popup and press one of its colours (FR-CANVAS-142).
- * The browser opens the popup from its button; jsdom has no popovers, so the
- * popup is told it is opening, as the browser would.
- */
-async function pickColor(field: string, color: string): Promise<void> {
-  const button = screen.getByRole('button', {
-    name: new RegExp(`^${field}: `),
-  })
-  const id = button.getAttribute('popovertarget') ?? ''
-  const popup = document.getElementById(id)
-  if (!popup) throw new Error(`no colour popup for ${field}`)
-  popup.dispatchEvent(
-    Object.assign(new Event('beforetoggle'), { newState: 'open' }),
-  )
-  await tick()
-  // jsdom keeps a dialog that has no `open` attribute out of the tree.
-  await fireEvent.click(
-    screen.getByRole('button', { name: `${field} ${color}`, hidden: true }),
-  )
-}
 
 const roadmap = documentId('0190a000-0000-7000-8000-00000000d0f1')
 const bea = userId('0190a000-0000-7000-8000-00000000d0f2')
@@ -127,7 +105,7 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     height: 60,
     text: 'Plan',
     fill: 'transparent',
-    stroke: '#1e1e1e',
+    stroke: 'ink',
     stroke_width: 2,
     stroke_style: 'solid',
     corner: 'round',
@@ -533,7 +511,7 @@ describe('CanvasBlock', () => {
     expect(onduplicate).toHaveBeenCalledWith([second])
   })
 
-  // FR-CANVAS-035, FR-CANVAS-100, FR-CANVAS-101, FR-CANVAS-142
+  // FR-CANVAS-035, FR-CANVAS-100, FR-CANVAS-101, FR-CANVAS-146
   it('opens the menu on a right click, then the property editor, and applies a style', async () => {
     const { pointer, menu, properties, onchange, selectedIds, surface } =
       setup()
@@ -566,9 +544,9 @@ describe('CanvasBlock', () => {
     expect(screen.getByRole('menu')).toBeTruthy()
     expect(selectedIds()).toEqual([second])
     await properties(150, 130)
-    await pickColor('Background', '#a5d8ff')
+    await fireEvent.click(screen.getByRole('button', { name: 'Background blue' }))
     expect(onchange).toHaveBeenCalledWith([
-      { id: first, values: { fill: '#a5d8ff' } },
+      { id: first, values: { fill: 'blue' } },
     ])
   })
 
@@ -607,45 +585,119 @@ describe('CanvasBlock', () => {
     expect(outline?.style.border).toContain('dashed')
   })
 
-  // FR-CANVAS-142
-  it('leaves focus in a colour popup that is pressed', async () => {
-    const { surface } = setup()
-    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
-    const button = screen.getByRole('button', { name: /^Background: / })
-    const popup = document.getElementById(
-      button.getAttribute('popovertarget') ?? '',
-    )
-    if (!popup) throw new Error('no colour popup')
-    popup.dispatchEvent(
-      Object.assign(new Event('beforetoggle'), { newState: 'open' }),
-    )
-    // jsdom renders, and so focuses, a dialog's contents only while it is open.
-    popup.setAttribute('open', '')
-    await tick()
-
-    // The panel takes focus back to the sheet after a press, which would
-    // close the popup.
-    const hex = screen.getByRole('textbox', { name: 'Background hex' })
-    hex.focus()
-    expect(document.activeElement).toBe(hex)
-    const head = popup.querySelector<HTMLElement>('.color-field-head')
-    if (!head) throw new Error('no popup head')
-    await fireEvent.click(head)
-    expect(document.activeElement).toBe(hex)
-    expect(document.activeElement).not.toBe(surface)
-  })
-
-  // FR-CANVAS-035, FR-CANVAS-142
+  // FR-CANVAS-035, FR-CANVAS-145, FR-CANVAS-146
   it('offers the style of the next object while a drawing tool is chosen', async () => {
     const { drag, oncreate, onchange } = setup()
     await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
-    await pickColor('Background', '#ffec99')
+    // A new object starts with the Ink stroke and no background.
+    expect(
+      screen.getByRole('button', { name: 'Stroke ink', pressed: true }),
+    ).toBeTruthy()
+    expect(
+      screen.getByRole('button', { name: 'Background none', pressed: true }),
+    ).toBeTruthy()
+    await fireEvent.click(screen.getByRole('button', { name: 'Background yellow' }))
     await fireEvent.click(screen.getByRole('button', { name: 'Dotted border' }))
     expect(onchange).not.toHaveBeenCalled()
+    expect(
+      screen.getByRole('button', { name: 'Background yellow', pressed: true }),
+    ).toBeTruthy()
     await drag([400, 200], [500, 280])
     expect(oncreate).toHaveBeenCalledWith(
-      expect.objectContaining({ fill: '#ffec99', stroke_style: 'dotted' }),
+      expect.objectContaining({
+        stroke: 'ink',
+        fill: 'yellow',
+        stroke_style: 'dotted',
+      }),
     )
+  })
+
+  // FR-CANVAS-146
+  it('offers every ink as a named swatch, none for the background, and no other colour', async () => {
+    const { properties, onchange } = setup({
+      objects: [shape(first, { stroke: 'red', fill: 'transparent' })],
+    })
+    await properties(150, 130)
+    const swatches = (field: string) =>
+      within(screen.getByRole('group', { name: field }))
+        .getAllByRole('button')
+        .map((button) => ({
+          name: button.getAttribute('aria-label'),
+          title: button.getAttribute('title'),
+          pressed: button.getAttribute('aria-pressed'),
+          paint: button.style.getPropertyValue('--swatch'),
+        }))
+    const inks = CANVAS_INKS.map(({ name, label }) => ({ name, label }))
+    expect(swatches('Stroke')).toEqual(
+      inks.map(({ name, label }) => ({
+        name: `Stroke ${label.toLowerCase()}`,
+        title: label,
+        pressed: String(name === 'red'),
+        paint: `var(--ink-${name}-stroke)`,
+      })),
+    )
+    expect(swatches('Background')).toEqual([
+      {
+        name: 'Background none',
+        title: 'None',
+        pressed: 'true',
+        paint: 'transparent',
+      },
+      ...inks.map(({ name, label }) => ({
+        name: `Background ${label.toLowerCase()}`,
+        title: label,
+        pressed: 'false',
+        paint: `var(--ink-${name}-fill)`,
+      })),
+    ])
+    // No picker of free colours.
+    expect(screen.queryByRole('textbox', { name: /hex/i })).toBeNull()
+    expect(screen.queryByLabelText(/custom/i)).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Stroke teal' }))
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { stroke: 'teal' } },
+    ])
+  })
+
+  // FR-CANVAS-143
+  it('draws strokes, text, and backgrounds in the variables of their inks', () => {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d0a3')
+    const { container } = setup({
+      objects: [
+        shape(first, { stroke: 'red', fill: 'yellow' }),
+        shape(second, {
+          x: 300,
+          shape: 'diamond',
+          stroke: 'blue',
+          fill: 'green',
+        }),
+        shape(arrow, {
+          shape: 'arrow',
+          stroke: 'violet',
+          start: first,
+          end: second,
+        }),
+      ],
+    })
+    const drawn = (id: DocumentId) =>
+      container.querySelector<HTMLElement>(`[data-canvas-object="${id}"]`)
+    const styles = (id: DocumentId) =>
+      Array.from(
+        drawn(id)?.querySelectorAll<HTMLElement>('.canvas-shape, .canvas-line') ??
+          [],
+        (node) => node.getAttribute('style') ?? '',
+      ).join(' ')
+
+    expect(drawn(first)?.getAttribute('style')).toContain(
+      'color: var(--ink-red-stroke)',
+    )
+    expect(styles(first)).toContain('var(--ink-red-stroke)')
+    expect(styles(first)).toContain('var(--ink-yellow-fill)')
+    expect(styles(second)).toContain('var(--ink-blue-stroke)')
+    expect(styles(second)).toContain('var(--ink-green-fill)')
+    expect(styles(arrow)).toContain('var(--ink-violet-stroke)')
+    // Nothing is drawn in a colour of its own.
+    expect(container.innerHTML).not.toMatch(/#[0-9a-f]{6}/i)
   })
 
   // FR-CANVAS-090, FR-CANVAS-091

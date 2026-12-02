@@ -41,8 +41,8 @@ export interface CanvasValues {
   width: number
   height: number
   text: string
-  fill: string
-  stroke: string
+  fill: CanvasInk | 'transparent'
+  stroke: CanvasInk
   stroke_width: number
   stroke_style: 'solid' | 'dashed' | 'dotted'
   corner: 'round' | 'sharp'
@@ -132,21 +132,48 @@ export const CANVAS_PROPERTY_LABELS: Record<CanvasProperty, string> = {
   text_valign: 'Vertical align',
 }
 
-export const CANVAS_STROKE_COLORS = [
-  '#1e1e1e',
-  '#e03131',
-  '#2f9e44',
-  '#1971c2',
-  '#f08c00',
+/**
+ * The named inks of the canvas (FR-CANVAS-144, DR-0044). An object stores an
+ * ink's name, never a colour; each ink has a stroke and a background colour
+ * for the light scheme and another pair for the dark one, kept in `app.css`
+ * as `--ink-<name>-stroke` and `--ink-<name>-fill`.
+ */
+export const CANVAS_INKS = [
+  { name: 'ink', label: 'Ink' },
+  { name: 'grey', label: 'Grey' },
+  { name: 'red', label: 'Red' },
+  { name: 'pink', label: 'Pink' },
+  { name: 'purple', label: 'Purple' },
+  { name: 'violet', label: 'Violet' },
+  { name: 'indigo', label: 'Indigo' },
+  { name: 'blue', label: 'Blue' },
+  { name: 'cyan', label: 'Cyan' },
+  { name: 'teal', label: 'Teal' },
+  { name: 'green', label: 'Green' },
+  { name: 'lime', label: 'Lime' },
+  { name: 'yellow', label: 'Yellow' },
+  { name: 'orange', label: 'Orange' },
 ] as const
+export type CanvasInk = (typeof CANVAS_INKS)[number]['name']
 
-export const CANVAS_FILL_COLORS = [
-  'transparent',
-  '#ffc9c9',
-  '#b2f2bb',
-  '#a5d8ff',
-  '#ffec99',
-] as const
+const INK_NAMES: ReadonlySet<string> = new Set(
+  CANVAS_INKS.map((ink) => ink.name),
+)
+
+function isCanvasInk(value: unknown): value is CanvasInk {
+  return typeof value === 'string' && INK_NAMES.has(value)
+}
+
+/**
+ * What draws an ink as a stroke or as a background, in the variant for the
+ * scheme in use (FR-CANVAS-143); no background is `transparent`.
+ */
+export function canvasPaint(
+  ink: CanvasInk | 'transparent',
+  part: 'stroke' | 'fill',
+): string {
+  return ink === 'transparent' ? 'transparent' : `var(--ink-${ink}-${part})`
+}
 
 export const CANVAS_STROKE_WIDTHS = [1, 2, 4] as const
 
@@ -162,8 +189,9 @@ export const CANVAS_DEFAULTS: CanvasValues = {
   width: 140,
   height: 80,
   text: '',
+  // FR-CANVAS-145: the Ink stroke and no background.
   fill: 'transparent',
-  stroke: '#1e1e1e',
+  stroke: 'ink',
   stroke_width: 2,
   stroke_style: 'solid',
   corner: 'round',
@@ -178,14 +206,6 @@ const NUMERIC = new Set<CanvasProperty>([
   'height',
   'stroke_width',
 ])
-
-const COLOR = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i
-
-function isCanvasColor(value: unknown): value is string {
-  return (
-    typeof value === 'string' && (value === 'transparent' || COLOR.test(value))
-  )
-}
 
 /** The reference a canvas property holds, if it is read from elsewhere. */
 export function canvasLink(raw: unknown): CanvasLink | null {
@@ -255,7 +275,9 @@ export function readCanvasValue<P extends CanvasProperty>(
     if (raw === undefined || raw === null) return null
     return canvasPlainText(raw) as Value
   }
-  return isCanvasColor(value) ? (value as Value) : null
+  // FR-CANVAS-144, FR-CANVAS-145: an ink's name; anything else is the default.
+  if (property === 'fill' && value === 'transparent') return value as Value
+  return isCanvasInk(value) ? (value as Value) : null
 }
 
 /** Whether a stored value is plain text, which the canvas edits in place. */
@@ -319,10 +341,7 @@ export function canvasStoredValue(
     return { type: 'integer', value: Math.round(Number(value)) }
   }
   if (NUMERIC.has(property)) return { type: 'float', value: Number(value) }
-  // FR-CANVAS-080: colours are stored as the colour property type.
-  if (property === 'fill' || property === 'stroke') {
-    return { type: 'color', value: String(value) }
-  }
+  // FR-CANVAS-144: an ink is stored by its name, as text.
   return { type: 'string', value: String(value) }
 }
 
@@ -349,10 +368,8 @@ export function linkedStoredValue(
     if (typeof existing === 'number' && numeric) return Number(value)
     return undefined
   }
+  // A colour property cannot hold an ink's name (FR-CANVAS-055).
   const type = (existing as { type: string }).type
-  if (type === 'color' && (property === 'fill' || property === 'stroke')) {
-    return { type: 'color', value: String(value) }
-  }
   const entry = { type }
   if (entry.type === 'string' && !numeric) {
     return { type: 'string', value: String(value) }

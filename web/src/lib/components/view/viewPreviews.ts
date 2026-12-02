@@ -14,6 +14,7 @@ import {
   type CanvasLinkTarget,
   type CanvasObject,
   type CanvasShape,
+  type CanvasValues,
   pathBounds,
   type Point,
   type Rect,
@@ -256,8 +257,8 @@ export async function loadTablePreview(
 interface CanvasPreviewShape extends Rect {
   id: DocumentId
   shape: CanvasShape
-  fill: string
-  stroke: string
+  fill: CanvasValues['fill']
+  stroke: CanvasValues['stroke']
   text: string
   /** An arrow's line; null for every other shape. */
   path: Point[] | null

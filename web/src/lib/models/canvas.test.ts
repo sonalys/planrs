@@ -12,9 +12,11 @@ import {
   routeArrow,
   boundsOf,
   CANVAS_DEFAULTS,
+  CANVAS_INKS,
   canvasLink,
   canvasLinkValue,
   canvasObjectAt,
+  canvasPaint,
   canvasPlainText,
   canvasStoredValue,
   diamondClipPaths,
@@ -53,8 +55,8 @@ const own = {
   width: { type: 'float', value: 100 },
   height: { type: 'float', value: 50 },
   text: { type: 'string', value: 'Ship' },
-  fill: { type: 'string', value: '#b2f2bb' },
-  stroke: { type: 'string', value: '#1e1e1e' },
+  fill: { type: 'string', value: 'green' },
+  stroke: { type: 'string', value: 'blue' },
   stroke_width: { type: 'integer', value: 4 },
 }
 
@@ -70,8 +72,8 @@ describe('canvas object values', () => {
       width: 100,
       height: 50,
       text: 'Ship',
-      fill: '#b2f2bb',
-      stroke: '#1e1e1e',
+      fill: 'green',
+      stroke: 'blue',
       stroke_width: 4,
       links: {},
       locked: [],
@@ -82,7 +84,7 @@ describe('canvas object values', () => {
   it('falls back to the default for a missing or unusable value', () => {
     const resolved = resolveCanvasObject(
       object,
-      { shape: { type: 'string', value: 'star' }, fill: 'red', x: 'left' },
+      { shape: { type: 'string', value: 'star' }, fill: 'crimson', x: 'left' },
       true,
       () => undefined,
     )
@@ -165,22 +167,100 @@ describe('canvas object values', () => {
       type: 'string',
       value: 'Hi',
     })
-    // FR-CANVAS-080
-    expect(canvasStoredValue('fill', '#a5d8ff')).toEqual({
-      type: 'color',
-      value: '#a5d8ff',
-    })
-    expect(readCanvasValue('fill', { type: 'color', value: '#a5d8ff' })).toBe(
-      '#a5d8ff',
-    )
-    // A colour stored as plain text before the colour type is still read.
-    expect(readCanvasValue('stroke', { type: 'string', value: '#1e1e1e' })).toBe(
-      '#1e1e1e',
-    )
-    expect(
-      linkedStoredValue('fill', '#ffec99', { type: 'color', value: '' }),
-    ).toEqual({ type: 'color', value: '#ffec99' })
     expect(readCanvasValue('width', { type: 'float', value: 1 })).toBe(8)
+  })
+
+  // FR-CANVAS-144
+  it('names fourteen inks and stores an ink by its name, as text', () => {
+    expect(CANVAS_INKS.map((ink) => ink.name)).toEqual([
+      'ink',
+      'grey',
+      'red',
+      'pink',
+      'purple',
+      'violet',
+      'indigo',
+      'blue',
+      'cyan',
+      'teal',
+      'green',
+      'lime',
+      'yellow',
+      'orange',
+    ])
+    expect(CANVAS_INKS.map((ink) => ink.label)).toEqual([
+      'Ink',
+      'Grey',
+      'Red',
+      'Pink',
+      'Purple',
+      'Violet',
+      'Indigo',
+      'Blue',
+      'Cyan',
+      'Teal',
+      'Green',
+      'Lime',
+      'Yellow',
+      'Orange',
+    ])
+    expect(canvasStoredValue('stroke', 'red')).toEqual({
+      type: 'string',
+      value: 'red',
+    })
+    expect(canvasStoredValue('fill', 'transparent')).toEqual({
+      type: 'string',
+      value: 'transparent',
+    })
+    expect(readCanvasValue('stroke', { type: 'string', value: 'teal' })).toBe(
+      'teal',
+    )
+    expect(readCanvasValue('fill', 'yellow')).toBe('yellow')
+    expect(readCanvasValue('fill', { type: 'string', value: 'transparent' })).toBe(
+      'transparent',
+    )
+    // A colour property cannot hold an ink's name, so the canvas leaves it.
+    expect(
+      linkedStoredValue('fill', 'yellow', { type: 'color', value: '#ffec99' }),
+    ).toBeUndefined()
+    expect(
+      linkedStoredValue('stroke', 'red', { type: 'string', value: 'blue' }),
+    ).toEqual({ type: 'string', value: 'red' })
+  })
+
+  // FR-CANVAS-145
+  it('starts with the Ink stroke and no background, and reads anything but an ink as those', () => {
+    expect(CANVAS_DEFAULTS.stroke).toBe('ink')
+    expect(CANVAS_DEFAULTS.fill).toBe('transparent')
+    for (const stored of [
+      { type: 'color', value: '#1e1e1e' },
+      { type: 'string', value: '#ffc9c9' },
+      { type: 'string', value: 'Red' },
+      { type: 'string', value: '' },
+      'transparent',
+    ]) {
+      expect(readCanvasValue('stroke', stored)).toBeNull()
+    }
+    expect(readCanvasValue('fill', { type: 'color', value: '#ffc9c9' })).toBeNull()
+    const resolved = resolveCanvasObject(
+      object,
+      {
+        ...own,
+        stroke: { type: 'color', value: '#e03131' },
+        fill: { type: 'color', value: '#ffc9c9' },
+      },
+      true,
+      () => undefined,
+    )
+    expect([resolved.stroke, resolved.fill]).toEqual(['ink', 'transparent'])
+  })
+
+  // FR-CANVAS-143
+  it('draws an ink through its variable, so the scheme picks the variant', () => {
+    expect(canvasPaint('red', 'stroke')).toBe('var(--ink-red-stroke)')
+    expect(canvasPaint('red', 'fill')).toBe('var(--ink-red-fill)')
+    expect(canvasPaint('ink', 'stroke')).toBe('var(--ink-ink-stroke)')
+    expect(canvasPaint('transparent', 'fill')).toBe('transparent')
   })
 
   // FR-CANVAS-052
