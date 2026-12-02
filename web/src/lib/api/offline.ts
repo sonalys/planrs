@@ -15,7 +15,7 @@ const DB_VERSION = 5
 const DOCUMENTS = 'documents'
 const PENDING = 'pending'
 const WORKSPACE_CORE = 'workspaceCore'
-/** DR-0044: image uploads and blob references waiting for the server. */
+/** DR-0045: image uploads and blob references waiting for the server. */
 const BLOBS = 'blobs'
 /**
  * The queued records by `[kind, blob]` (version 5), so whether an image's
@@ -152,7 +152,7 @@ function openDatabase(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains(WORKSPACE_CORE)) {
         db.createObjectStore(WORKSPACE_CORE, { keyPath: 'id' })
       }
-      // Version 4 (DR-0044) adds the store and version 5 its `[kind, blob]`
+      // Version 4 (DR-0045) adds the store and version 5 its `[kind, blob]`
       // index; older databases keep every other store, and their records,
       // as they are.
       const blobs = db.objectStoreNames.contains(BLOBS)
@@ -499,7 +499,7 @@ export function removePendingUpdates(
 
 /**
  * An image upload, or a blob reference, waiting on this device for the
- * server (DR-0044, FR-IMAGE-030–FR-IMAGE-034). Both kinds share one store
+ * server (DR-0045, FR-IMAGE-030–FR-IMAGE-034). Both kinds share one store
  * and are sent in `key` order.
  */
 export interface QueuedBlobRecord {

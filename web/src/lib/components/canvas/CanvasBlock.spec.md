@@ -113,7 +113,7 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-005** When a canvas has the focus, nothing is selected, and the
   viewer presses Arrow Up or Arrow Down, the system shall move the focus to the
   block above or below.
-- **FR-CANVAS-143** A canvas shall take part in the page's caret moves as an
+- **FR-CANVAS-155** A canvas shall take part in the page's caret moves as an
   image block does (`FR-IMAGE-029`): when the canvas has the focus and nothing
   is selected, ArrowRight shall move the caret to the position after the
   block (`FR-SECTION-010`, shown as in `FR-SECTION-050`), ArrowLeft shall move
@@ -512,7 +512,7 @@ style panel for the selection, and zoom controls in a corner.
 
 ## Acceptance criteria
 
-- `FR-CANVAS-143` — `PageSections.navigation.browser.test.ts` ("caret moves
+- `FR-CANVAS-155` — `PageSections.navigation.browser.test.ts` ("caret moves
   around a real canvas", with the harness's `realCanvas`) focuses a real
   canvas between two paragraphs and presses ArrowRight, ArrowLeft, ArrowDown
   on a last canvas, and Enter, comes back from the position after it with

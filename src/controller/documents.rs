@@ -198,7 +198,7 @@ async fn validate_document_placement_among(
         .unwrap_or("");
     // A blob document's properties describe stored bytes: only an upload
     // makes a stored one, and a client may only make one waiting for its
-    // upload (`FR-BLOB-019`, `FR-BLOB-021`, DR-0044).
+    // upload (`FR-BLOB-019`, `FR-BLOB-021`, DR-0045).
     if content_type == BLOB_CONTENT_TYPE {
         if cloning {
             return Err(ServiceError::BadRequest(

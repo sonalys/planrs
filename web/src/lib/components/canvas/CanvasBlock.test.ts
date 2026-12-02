@@ -1806,7 +1806,7 @@ describe('CanvasBlock', () => {
     expect(onexit).toHaveBeenLastCalledWith(1)
   })
 
-  // FR-CANVAS-143
+  // FR-CANVAS-155
   it('takes part in the page caret moves as an image block does', async () => {
     const onblockend = vi.fn(() => true)
     const onenter = vi.fn()
@@ -1835,7 +1835,7 @@ describe('CanvasBlock', () => {
     expect(onenter).toHaveBeenCalledTimes(1)
   })
 
-  // FR-CANVAS-143, FR-CANVAS-004
+  // FR-CANVAS-155, FR-CANVAS-004
   it('moves a reader caret out of the canvas but adds nothing on Enter', async () => {
     const onblockend = vi.fn(() => false)
     const { surface, onexit, oncreate } = setup({ canWrite: false, onblockend })

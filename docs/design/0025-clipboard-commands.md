@@ -1,7 +1,7 @@
 # DR-0025: Copy, cut, and paste are commands with one clipboard format
 
 Status: accepted (2026-12-01); the paste trigger is amended by DR-0027; the
-one-format rule is amended by DR-0045 for a copy of a lone image block
+one-format rule is amended by DR-0046 for a copy of a lone image block
 
 Supersedes DR-0024.
 

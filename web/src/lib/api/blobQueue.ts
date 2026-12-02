@@ -22,7 +22,7 @@ import { isSessionEndedError, reportSessionEnded } from './sessionEnd'
 
 /**
  * Images inserted while the server could not be reached, and blob
- * references that could not be sent, waiting on this device (DR-0044,
+ * references that could not be sent, waiting on this device (DR-0045,
  * FR-IMAGE-030–FR-IMAGE-034). Records live in the offline database's
  * `blobs` store and are sent one at a time, in the order queued.
  */

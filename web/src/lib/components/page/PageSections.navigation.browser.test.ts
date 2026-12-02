@@ -436,7 +436,7 @@ describe('PageSections caret moves around a real canvas', () => {
     return range.toString()
   }
 
-  // FR-CANVAS-143, FR-SECTION-028
+  // FR-CANVAS-155, FR-SECTION-028
   it('moves the caret right of a canvas, back into it, to the block above, and adds a line on Enter', async () => {
     const { surface, onAddSectionAfter } = await setup()
 
@@ -471,7 +471,7 @@ describe('PageSections caret moves around a real canvas', () => {
     expect(onAddSectionAfter).toHaveBeenLastCalledWith(canvas)
   })
 
-  // FR-CANVAS-143, FR-SECTION-029
+  // FR-CANVAS-155, FR-SECTION-029
   it('stops after a canvas that is the last block of the page', async () => {
     const { surface } = await setup({ last: true })
     surface.focus()
@@ -483,7 +483,7 @@ describe('PageSections caret moves around a real canvas', () => {
     await waitFor(() => expect(document.activeElement).toBe(surface))
   })
 
-  // FR-CANVAS-143
+  // FR-CANVAS-155
   it('moves a reader with the arrows but adds nothing on Enter', async () => {
     const { surface, onAddSectionAfter } = await setup({ pageCanWrite: false })
     expect(caretAfterCanvas()).toBeNull()
@@ -496,7 +496,7 @@ describe('PageSections caret moves around a real canvas', () => {
     expect(document.activeElement).toBe(surface)
   })
 
-  // FR-CANVAS-143, FR-SECTION-083
+  // FR-CANVAS-155, FR-SECTION-083
   it('puts the caret after a real canvas from a press in the right margin', async () => {
     const { container } = await setup()
     const block = container.querySelector<HTMLElement>(

@@ -106,7 +106,7 @@ fn is_pending(document: &DocumentSummary) -> bool {
 /// Decides what a client-chosen blob document id names. A replay by the
 /// member who uploaded it is answered with the stored document; an id that
 /// names anyone else's document, or any other document, is refused without
-/// saying more, as for offline document creation (DR-0022, DR-0044).
+/// saying more, as for offline document creation (DR-0022, DR-0045).
 async fn requested_blob(
     state: &AppState,
     principal: &AccessPrincipal,

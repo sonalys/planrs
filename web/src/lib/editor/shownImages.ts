@@ -1,7 +1,7 @@
 /**
  * The bytes of the images the page shows now, by blob document id, so a copy
  * can put an image on the clipboard while the key press still counts as the
- * member's own, without downloading it again (FR-IMAGE-025, DR-0045).
+ * member's own, without downloading it again (FR-IMAGE-025, DR-0046).
  *
  * An image block registers what it shows and takes it back when it shows
  * something else or goes away. Several blocks can show the same blob; the

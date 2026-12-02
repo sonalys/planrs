@@ -1,4 +1,4 @@
-# DR-0045: A copied image block also carries its image
+# DR-0046: A copied image block also carries its image
 
 Status: accepted (2026-12-02); amends the one-format rule of DR-0025
 
@@ -21,7 +21,7 @@ behavior is `FR-IMAGE-025` and `FR-IMAGE-026` in
     absolute URL and its text alternative;
   - `image/png`: bytes the device already has, never a new download: the
     image the block shows (`web/src/lib/editor/shownImages.ts`) or the copy
-    queued on the device (DR-0044). They are passed as a promise so the item
+    queued on the device (DR-0045). They are passed as a promise so the item
     is built while the key press still counts as the member's action; an
     image stored in another format is redrawn on an `OffscreenCanvas` and
     encoded as PNG. A block that shows no image copies without the part;

@@ -130,12 +130,12 @@
     /** Leave the canvas for the block above (-1) or below (1). */
     onexit?: (direction: -1 | 1) => boolean | void
     /**
-     * FR-CANVAS-143: put the caret after the block (FR-SECTION-010); false
+     * FR-CANVAS-155: put the caret after the block (FR-SECTION-010); false
      * when the viewer has no such position.
      */
     onblockend?: () => boolean
     /**
-     * FR-CANVAS-143: a writer's Enter adds an empty text block below the
+     * FR-CANVAS-155: a writer's Enter adds an empty text block below the
      * canvas. Left out for a viewer who may not write the page.
      */
     onenter?: () => void
@@ -1693,7 +1693,7 @@
         if (expanded) return
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           if (command || event.altKey) return
-          // FR-CANVAS-143: right is the caret position after the block, left
+          // FR-CANVAS-155: right is the caret position after the block, left
           // the end of the block above; with neither the canvas keeps focus.
           if (event.key === 'ArrowRight') onblockend?.()
           else onexit?.(-1)
@@ -1701,7 +1701,7 @@
           return
         }
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-        // Past the page's last block the caret stops after it (FR-CANVAS-143,
+        // Past the page's last block the caret stops after it (FR-CANVAS-155,
         // FR-SECTION-029). At the edge of the page the key is left to the
         // page.
         if (
@@ -1757,7 +1757,7 @@
       !expanded &&
       onenter
     ) {
-      // FR-CANVAS-143: Enter on the canvas starts a new line below it.
+      // FR-CANVAS-155: Enter on the canvas starts a new line below it.
       onenter()
       handled()
       return
