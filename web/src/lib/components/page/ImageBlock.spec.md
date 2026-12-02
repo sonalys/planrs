@@ -148,6 +148,16 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   image, with at least 3:1 contrast against the page and visible in forced
   colors mode. The border shall go away when the block loses both focus and
   selection.
+- **FR-IMAGE-029** While an image block has focus, the arrow keys shall move
+  as they do out of a checklist's or table's fields: ArrowRight to the
+  position after the block (`FR-SECTION-010`, shown as in
+  `FR-SECTION-050`), ArrowDown to the start of the next block, or to the
+  position after the block when it is the page's last block
+  (`FR-SECTION-029`), and ArrowLeft and ArrowUp to the end of the block
+  above, keeping focus on the image when there is none. Backspace and Delete
+  shall remove the block (`FR-SECTION-010`). From the position after the
+  block, ArrowLeft and ArrowUp shall give the image focus again
+  (`FR-SECTION-028`). No arrow key shall add a block.
 - **FR-IMAGE-025** When a copy or cut selects exactly one image block and
   nothing else, and the browser lets the page write images to the
   clipboard, the clipboard shall carry the image as `image/png` (converted
@@ -179,6 +189,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   message.
 - `FR-IMAGE-021` — `web/src/lib/editor/pageClipboard.test.ts` keeps valid
   image blocks and drops invalid ones.
+- `FR-IMAGE-029` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
+  focuses an image between two paragraphs and presses each arrow key,
+  Backspace, and Delete; ArrowDown on an image that is the last block; and
+  ArrowLeft back from the position after the block.
 - `FR-IMAGE-028` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   focuses an image block by click and by arrow key and reads its indicator
   outline; running-app check of the border in light, dark, and forced colors.
