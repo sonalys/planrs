@@ -1,6 +1,7 @@
 //! The route table and the state every handler shares.
 
 use super::awareness::AwarenessOwners;
+use super::blobs::{download_blob, reference_blob, upload_blob};
 use super::events::{AccessEvent, AwarenessEvent};
 use super::graphql::execute_graphql;
 use super::hub::Topics;
@@ -24,7 +25,7 @@ use axum::{
     http::{HeaderValue, StatusCode, header::CACHE_CONTROL},
     middleware::{Next, from_fn, from_fn_with_state},
     response::Response,
-    routing::{delete, get, patch, post},
+    routing::{delete, get, patch, post, put},
 };
 use std::{
     path::{Path as FsPath, PathBuf},
@@ -44,6 +45,8 @@ pub struct Dependencies {
     /// The single sign-on provider, when `PLANRS_OIDC_ISSUER` configures one
     /// (DR-0038).
     pub oidc: Option<Arc<crate::oidc::OidcProvider>>,
+    /// Where uploaded files' bytes are kept (DR-0042).
+    pub blob_store: Arc<dyn ports::blob_store::BlobStore>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
@@ -102,6 +105,9 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         )
         .route("/invitations/code/{code}", get(get_invitation))
         .route("/invitations/code/{code}/accept", post(accept_invitation))
+        .route("/blobs", post(upload_blob))
+        .route("/blobs/{id}", get(download_blob))
+        .route("/blobs/{id}/references/{document}", put(reference_blob))
         .route("/graphql", post(execute_graphql))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })

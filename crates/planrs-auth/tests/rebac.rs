@@ -50,7 +50,8 @@
 
 use planrs_api::{DocumentId, ObjectId, SubjectId, UserId};
 use planrs_auth::{
-    AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, DocumentMeta, Role, WORKSPACE_SYSTEM,
+    AUTH_MODEL, AccessControl, AccessLevel, AccessRelation, BLOB_CONTENT_TYPE, DocumentMeta, Role,
+    WORKSPACE_SYSTEM,
 };
 
 const ROOT_FOLDER: &str = "0190a000-0000-7000-8000-000000000001";
@@ -106,6 +107,15 @@ fn document(
         content_type: content_type.to_string(),
         folder: folder.map(ToString::to_string),
         parent: parent.map(|id| id.to_string()),
+        referrers: Vec::new(),
+    }
+}
+
+/// A blob document read through `referrers` (`FR-BLOB-022`).
+fn blob(id: DocumentId, referrers: &[DocumentId]) -> DocumentMeta {
+    DocumentMeta {
+        referrers: referrers.to_vec(),
+        ..document(id, BLOB_CONTENT_TYPE, None, None)
     }
 }
 
@@ -664,6 +674,181 @@ fn owners_keep_write_access_without_inherited_grants() {
     assert_eq!(admin.document_access(&doc), AccessLevel::None);
 }
 
+// FR-BLOB-020: a blob document is read-only for everyone, its owner and
+// administrators included, while reading it still follows the usual grants.
+#[test]
+fn blob_documents_are_capped_at_read() {
+    let page_id = DocumentId::new();
+    let page = document(page_id, "page", Some(PROJECTS_FOLDER), None);
+    let blob_id = DocumentId::new();
+    let blob = blob(blob_id, &[page_id]);
+
+    let owner = member(
+        vec![
+            relation("owner", "document", &blob_id.to_string()),
+            relation("owner", "document", &page_id.to_string()),
+        ],
+        vec![page.clone(), blob.clone()],
+    );
+    assert_eq!(owner.document_access(&page), AccessLevel::Write);
+    assert_eq!(owner.document_access(&blob), AccessLevel::Read);
+    assert!(!owner.can_write_document_id(blob_id));
+
+    let editor = member(
+        vec![relation("editor", "document", &blob_id.to_string())],
+        vec![blob.clone()],
+    );
+    assert_eq!(editor.document_access(&blob), AccessLevel::Read);
+
+    let admin = admin(vec![document(
+        blob_id,
+        BLOB_CONTENT_TYPE,
+        Some(ROOT_FOLDER),
+        None,
+    )]);
+    assert_eq!(admin.document_access_by_id(blob_id), AccessLevel::Read);
+
+    // The cap never grants: without a grant there is still no access.
+    let stranger = member(Vec::new(), vec![page, blob.clone()]);
+    assert_eq!(stranger.document_access(&blob), AccessLevel::None);
+}
+
+// FR-BLOB-022: whoever reads a document that refers to a blob reads the
+// blob, and only reads it.
+#[test]
+fn blob_documents_are_read_through_their_referrers() {
+    let first_id = DocumentId::new();
+    let first = document(first_id, "page", Some(PROJECTS_FOLDER), None);
+    let second_id = DocumentId::new();
+    let second = document(second_id, "page", Some(RESOURCES_FOLDER), None);
+    let blob_id = DocumentId::new();
+    let shared = blob(blob_id, &[first_id, second_id]);
+    let documents = || vec![first.clone(), second.clone(), shared.clone()];
+
+    // A reader of either referrer reads the blob, by id and as metadata.
+    for folder in [PROJECTS_FOLDER, RESOURCES_FOLDER] {
+        let reader = member(vec![relation("viewer", "folder", folder)], documents());
+        assert_eq!(
+            reader.document_access(&shared),
+            AccessLevel::Read,
+            "{folder}"
+        );
+        assert_eq!(reader.document_access_by_id(blob_id), AccessLevel::Read);
+    }
+    // A writer of a referrer still only reads it.
+    let writer = member(
+        vec![relation("owner", "document", &first_id.to_string())],
+        documents(),
+    );
+    assert_eq!(writer.document_access(&first), AccessLevel::Write);
+    assert_eq!(writer.document_access(&shared), AccessLevel::Read);
+    // A reader of no referrer reads nothing.
+    let outsider = member(
+        vec![relation("viewer", "folder", NOTES_FOLDER)],
+        documents(),
+    );
+    assert_eq!(outsider.document_access(&shared), AccessLevel::None);
+    // A referrer the snapshot does not hold cannot be resolved.
+    let partial = member(
+        vec![relation("viewer", "folder", RESOURCES_FOLDER)],
+        vec![first.clone(), shared.clone()],
+    );
+    assert_eq!(partial.document_access(&shared), AccessLevel::None);
+    // A direct grant on the blob takes precedence, as for any document.
+    let direct = member(
+        vec![
+            relation("viewer", "folder", PROJECTS_FOLDER),
+            relation("viewer", "document", &blob_id.to_string()),
+        ],
+        documents(),
+    );
+    assert_eq!(direct.document_access(&shared), AccessLevel::Read);
+}
+
+// FR-BLOB-022
+#[test]
+fn a_referrer_passes_on_the_access_it_inherits() {
+    let page_id = DocumentId::new();
+    let page = document(page_id, "page", Some(PROJECTS_FOLDER), None);
+    let row_id = DocumentId::new();
+    let row = document(row_id, "row", None, Some(page_id));
+    let blob_id = DocumentId::new();
+    let image = blob(blob_id, &[row_id]);
+
+    let reader = member(
+        vec![relation("viewer", "folder", ROOT_FOLDER)],
+        vec![page.clone(), row.clone(), image.clone()],
+    );
+    assert_eq!(reader.document_access(&row), AccessLevel::Read);
+    assert_eq!(reader.document_access(&image), AccessLevel::Read);
+
+    let page_reader = member(
+        vec![relation("viewer", "document", &page_id.to_string())],
+        vec![page, row, image.clone()],
+    );
+    assert_eq!(page_reader.document_access(&image), AccessLevel::Read);
+
+    let public = AccessControl::new(
+        Role::Public,
+        vec![AccessRelation {
+            subject_id: SubjectId::public(),
+            ..relation("viewer", "folder", PROJECTS_FOLDER)
+        }],
+        vec![
+            document(page_id, "page", Some(PROJECTS_FOLDER), None),
+            document(row_id, "row", None, Some(page_id)),
+            image.clone(),
+        ],
+    );
+    assert_eq!(public.document_access(&image), AccessLevel::Read);
+}
+
+// FR-BLOB-022: only a blob document is read through referrers. Any other
+// document's properties are written by its editors, so a `referrers`
+// property there must not open it to anyone.
+#[test]
+fn only_blob_documents_have_referrers() {
+    let page_id = DocumentId::new();
+    let page = document(page_id, "page", Some(PROJECTS_FOLDER), None);
+    let target_id = DocumentId::new();
+    let properties = serde_json::json!({
+        "content_type": "page",
+        "folder": NOTES_FOLDER,
+        "referrers": [page_id.to_string()],
+    });
+    let target = DocumentMeta::from_properties(target_id, &properties);
+    assert!(target.referrers.is_empty());
+    // Not even when a caller fills the field itself.
+    let forged = DocumentMeta {
+        referrers: vec![page_id],
+        ..target
+    };
+    let reader = member(
+        vec![relation("viewer", "folder", PROJECTS_FOLDER)],
+        vec![page.clone(), forged.clone()],
+    );
+    assert_eq!(reader.document_access(&forged), AccessLevel::None);
+    assert_eq!(reader.document_access_by_id(target_id), AccessLevel::None);
+
+    // A blob document's referrers are read from its properties, and the
+    // workspace index passes nothing on.
+    let index_id = DocumentId::new();
+    let index = document(index_id, "workspace-index", None, None);
+    let properties = serde_json::json!({
+        "content_type": BLOB_CONTENT_TYPE,
+        "referrers": [index_id.to_string(), "not-an-id", page_id.to_string()],
+    });
+    let image = DocumentMeta::from_properties(DocumentId::new(), &properties);
+    assert_eq!(image.referrers, vec![index_id, page_id]);
+    let member_only = member(Vec::new(), vec![index, image.clone()]);
+    assert_eq!(member_only.document_access(&image), AccessLevel::None);
+    let reader = member(
+        vec![relation("viewer", "folder", PROJECTS_FOLDER)],
+        vec![page, image.clone()],
+    );
+    assert_eq!(reader.document_access(&image), AccessLevel::Read);
+}
+
 #[test]
 fn document_metadata_reads_folder_and_parent() {
     let parent = DocumentId::new();
@@ -744,4 +929,47 @@ fn bearer_credentials_are_stored_as_lowercase_sha256_hex() {
         planrs_auth::sha256_hex(b"abc"),
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
+}
+
+/// A chain of `ancestors` parents under a root that carries a direct viewer
+/// grant, and the grant: the leaf is readable when `ancestors` is at most
+/// `MAX_ANCESTORS`.
+fn readable_chain(ancestors: usize) -> (Vec<DocumentMeta>, AccessRelation) {
+    let root = DocumentId::new();
+    let mut documents = vec![document(root, "page", None, None)];
+    let mut parent = root;
+    for _ in 0..ancestors {
+        let id = DocumentId::new();
+        documents.push(document(id, "page", None, Some(parent)));
+        parent = id;
+    }
+    (documents, relation("viewer", "document", &root.to_string()))
+}
+
+// FR-BLOB-022: every referrer counts on its own. A referrer as deep as a
+// document may be still passes on its readers, and one the engine cannot
+// resolve does not hide the others.
+#[test]
+fn each_referrer_of_a_blob_is_resolved_on_its_own() {
+    let (deep, grant) = readable_chain(planrs_auth::MAX_ANCESTORS);
+    let deep_leaf = deep.last().unwrap().id;
+    let blob_id = DocumentId::new();
+    let mut documents = deep;
+    documents.push(blob(blob_id, &[deep_leaf]));
+    let reader = member(vec![grant], documents);
+    assert_eq!(reader.document_access_by_id(deep_leaf), AccessLevel::Read);
+    assert_eq!(reader.document_access_by_id(blob_id), AccessLevel::Read);
+
+    let (too_deep, _) = readable_chain(planrs_auth::MAX_ANCESTORS + 1);
+    let too_deep_leaf = too_deep.last().unwrap().id;
+    let shallow = DocumentId::new();
+    let blob_id = DocumentId::new();
+    let mut documents = too_deep;
+    documents.push(document(shallow, "page", Some(PROJECTS_FOLDER), None));
+    documents.push(blob(blob_id, &[too_deep_leaf, shallow]));
+    let reader = member(
+        vec![relation("viewer", "folder", PROJECTS_FOLDER)],
+        documents,
+    );
+    assert_eq!(reader.document_access_by_id(blob_id), AccessLevel::Read);
 }

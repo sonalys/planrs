@@ -39,6 +39,19 @@
     viewTables?: Record<string, TableSectionConfig>
     /** The blocks of the pages views show, by page (DR-0037). */
     viewSources?: Record<string, PageSectionEntry[]>
+    /** Told the block list each time the page document changes it. */
+    onBlocks?: (sections: PageSectionEntry[]) => void
+    editorCommands?: ComponentProps<
+      typeof PageSectionsHarness
+    >['editorCommands']
+    onTextSectionCommand?: ComponentProps<
+      typeof PageSectionsHarness
+    >['onTextSectionCommand']
+    onPasteImageFiles?: ComponentProps<
+      typeof PageSectionsHarness
+    >['onPasteImageFiles']
+    /** How many images are uploading, read on every render. */
+    imageUploads?: () => number
   }
 
   let {
@@ -46,6 +59,11 @@
     lists: initialLists,
     viewTables = {},
     viewSources = {},
+    onBlocks,
+    editorCommands,
+    onTextSectionCommand,
+    onPasteImageFiles,
+    imageUploads = () => 0,
   }: Props = $props()
 
   function viewBlock(view: ViewBlockConfig): PageSectionEntry | null {
@@ -70,6 +88,7 @@
   let sections = $state.raw(readBlocks())
   const showBlocks = (): void => {
     sections = readBlocks()
+    onBlocks?.(sections)
   }
   blocks.observe(showBlocks)
   onDestroy(() => {
@@ -202,4 +221,8 @@
   onCutChecklistSelection={cutChecklist}
   onRegisterPageCutUndo={registerPageCutUndo}
   onPastePageBlocks={pastePageBlocks}
+  {editorCommands}
+  {onTextSectionCommand}
+  {onPasteImageFiles}
+  imageUploads={imageUploads()}
 />

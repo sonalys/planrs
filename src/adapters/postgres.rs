@@ -2338,6 +2338,136 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage("Failed to commit trash purge"))?;
         Ok(result.rows_affected())
     }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn blob_paths(&self) -> RepositoryResult<HashSet<String>> {
+        // Containment is served by the properties GIN index.
+        let rows = sqlx::query(
+            "SELECT properties->>'path' AS path FROM documents \
+             WHERE properties @> $1::jsonb AND properties->>'path' IS NOT NULL",
+        )
+        .bind(Json(
+            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
+        ))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to list blob paths"))?;
+        rows.iter()
+            .map(|row| column::<String>(row, "path"))
+            .collect()
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn add_blob_referrer(
+        &self,
+        blob: DocumentId,
+        referrer: DocumentId,
+        limit: usize,
+    ) -> RepositoryResult<bool> {
+        // One statement: a concurrent request for the same blob waits for the
+        // row and then re-checks the conditions, so a referrer is never added
+        // twice and the limit holds.
+        let result = sqlx::query(
+            "UPDATE documents \
+             SET properties = jsonb_set( \
+                 properties, '{referrers}', \
+                 COALESCE(properties->'referrers', '[]'::jsonb) || to_jsonb($2::text)) \
+             WHERE id = $1 \
+               AND properties @> $3::jsonb \
+               AND jsonb_typeof(COALESCE(properties->'referrers', '[]'::jsonb)) = 'array' \
+               AND NOT COALESCE(properties->'referrers', '[]'::jsonb) ? $2::text \
+               AND jsonb_array_length(COALESCE(properties->'referrers', '[]'::jsonb)) < $4",
+        )
+        .bind(blob.as_uuid())
+        .bind(referrer.to_string())
+        .bind(Json(
+            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
+        ))
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .execute(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to add a blob referrer"))?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
+        // A referrer that is not a UUID names no document. The `CASE` keeps
+        // the cast from ever seeing one, and lets the primary key serve the
+        // lookup. The delete trigger removes the access relations.
+        let mut transaction = self.pool.begin().await.map_err(RepositoryError::storage(
+            "Failed to start the blob document purge",
+        ))?;
+        allow_long_statements(&mut transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to start the blob document purge",
+            ))?;
+        let result = sqlx::query(
+            "DELETE FROM documents blob \
+             WHERE blob.properties @> $2::jsonb \
+               AND blob.created_at < $1 \
+               AND NOT EXISTS ( \
+                   SELECT 1 \
+                   FROM jsonb_array_elements_text( \
+                       CASE WHEN jsonb_typeof(blob.properties->'referrers') = 'array' \
+                            THEN blob.properties->'referrers' \
+                            ELSE '[]'::jsonb END) AS referrer(id) \
+                   JOIN documents document ON document.id = CASE \
+                       WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                       THEN referrer.id::uuid END \
+               )",
+        )
+        .bind(before)
+        .bind(Json(
+            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
+        ))
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to delete unreferenced blob documents",
+        ))?;
+        // The blobs that stay forget referrers that are gone, so ids of
+        // purged documents neither count towards the referrer limit nor cost
+        // a lookup in every access check (`FR-BLOB-016`, `FR-BLOB-031`).
+        sqlx::query(
+            "UPDATE documents blob \
+             SET properties = jsonb_set(blob.properties, '{referrers}', COALESCE(( \
+                 SELECT jsonb_agg(referrer.id ORDER BY referrer.position) \
+                 FROM jsonb_array_elements_text(blob.properties->'referrers') \
+                      WITH ORDINALITY AS referrer(id, position) \
+                 JOIN documents document ON document.id = CASE \
+                     WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                     THEN referrer.id::uuid END \
+             ), '[]'::jsonb)) \
+             WHERE blob.properties @> $1::jsonb \
+               AND jsonb_typeof(blob.properties->'referrers') = 'array' \
+               AND EXISTS ( \
+                   SELECT 1 \
+                   FROM jsonb_array_elements_text(blob.properties->'referrers') AS referrer(id) \
+                   WHERE NOT EXISTS ( \
+                       SELECT 1 FROM documents document WHERE document.id = CASE \
+                           WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                           THEN referrer.id::uuid END \
+                   ) \
+               )",
+        )
+        .bind(Json(
+            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
+        ))
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to remove gone referrers from blob documents",
+        ))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to commit the blob document purge",
+            ))?;
+        Ok(result.rows_affected())
+    }
 }
 
 /// A stored clone source, read inside the batch transaction.

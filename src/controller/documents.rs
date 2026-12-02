@@ -10,7 +10,7 @@ use super::error::{ServiceError, service_backend};
 use super::events::{publish_document_access_change, publish_subject_relations};
 use super::router::AppState;
 use crate::{
-    auth::DocumentMeta,
+    auth::{BLOB_CONTENT_TYPE, DocumentMeta},
     ports::repository::{
         DocumentId, DocumentSummary, RepositoryError, RepositoryResult, SubjectId, clone_properties,
     },
@@ -39,6 +39,23 @@ async fn validate_document_placement(
     properties: &Value,
 ) -> Result<(), ServiceError> {
     validate_document_placement_among(state, principal, properties, &HashMap::new(), false).await
+}
+
+/// A blob document is never copied, not even into another content type: a
+/// copy would carry the blob's path and referrers into a document its
+/// cloner writes (`FR-BLOB-021`, DR-0042).
+fn refuse_blob_source(source_properties: &Value) -> Result<(), ServiceError> {
+    if source_properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(BLOB_CONTENT_TYPE)
+    {
+        Err(ServiceError::BadRequest(
+            "Blob documents are created by uploading a file".to_string(),
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// What a document made earlier in the same request is as a parent for a
@@ -75,6 +92,13 @@ async fn validate_document_placement_among(
         .get("content_type")
         .and_then(Value::as_str)
         .unwrap_or("");
+    // A blob document's properties describe stored bytes; only an upload
+    // makes one (`FR-BLOB-021`, DR-0042).
+    if content_type == BLOB_CONTENT_TYPE {
+        return Err(ServiceError::BadRequest(
+            "Blob documents are created by uploading a file".to_string(),
+        ));
+    }
     if matches!(content_type, "workspace-index" | "access-index") {
         if !can_manage_workspace(state, principal)
             .await
@@ -300,6 +324,7 @@ pub(super) async fn clone_document_with_id_service(
     if !access.can_read() {
         return Err(ServiceError::NotFound);
     }
+    refuse_blob_source(&source.properties)?;
     // The copy is stored with the source's properties under the requested
     // ones, so that is what is placed: a content type or placement the
     // request leaves out comes from the source.
@@ -500,6 +525,7 @@ pub(super) async fn apply_document_batch_service(
                     if !access.can_read() {
                         return Err(ServiceError::NotFound);
                     }
+                    refuse_blob_source(&source.properties)?;
                     let direct = state
                         .dependencies
                         .access_repository
@@ -766,6 +792,13 @@ async fn validate_structural_update(
     if patch.contains_key("content_type") {
         let before = text(&current.properties, "content_type").unwrap_or_default();
         let after = next("content_type").unwrap_or_default();
+        // Only an upload makes a blob document, and its metadata never
+        // changes (`FR-BLOB-020`, `FR-BLOB-021`).
+        if before != after && (before == BLOB_CONTENT_TYPE || after == BLOB_CONTENT_TYPE) {
+            return Err(ServiceError::BadRequest(
+                "A document's content type cannot change to or from blob".to_string(),
+            ));
+        }
         needs_admin |=
             before != after && (is_system_content_type(&before) || is_system_content_type(&after));
     }

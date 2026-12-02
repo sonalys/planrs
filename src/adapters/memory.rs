@@ -1414,6 +1414,92 @@ impl DocumentRepository for InMemoryDocumentRepository {
         documents.retain(|id, _| !purged.contains(id));
         Ok((before_count - documents.len()) as u64)
     }
+
+    async fn blob_paths(&self) -> RepositoryResult<HashSet<String>> {
+        let documents = self.documents.lock().await;
+        Ok(documents
+            .values()
+            .filter(|document| is_blob_document(document))
+            .filter_map(|document| document.properties.get("path").and_then(Value::as_str))
+            .map(ToString::to_string)
+            .collect())
+    }
+
+    async fn add_blob_referrer(
+        &self,
+        blob: DocumentId,
+        referrer: DocumentId,
+        limit: usize,
+    ) -> RepositoryResult<bool> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents
+            .get_mut(&blob)
+            .filter(|document| is_blob_document(document))
+        else {
+            return Ok(false);
+        };
+        let Some(properties) = document.properties.as_object_mut() else {
+            return Ok(false);
+        };
+        let referrers = properties
+            .entry("referrers")
+            .or_insert_with(|| Value::Array(Vec::new()));
+        let Some(referrers) = referrers.as_array_mut() else {
+            return Ok(false);
+        };
+        let id = Value::String(referrer.to_string());
+        if referrers.contains(&id) || referrers.len() >= limit {
+            return Ok(false);
+        }
+        referrers.push(id);
+        Ok(true)
+    }
+
+    async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
+        let mut documents = self.documents.lock().await;
+        let unreferenced = documents
+            .iter()
+            .filter(|(_, document)| is_blob_document(document) && document.created_at < before)
+            .filter(|(_, document)| {
+                !crate::auth::blob_referrers(&document.properties)
+                    .iter()
+                    .any(|referrer| documents.contains_key(referrer))
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        for id in &unreferenced {
+            documents.remove(id);
+        }
+        // The blobs that stay forget referrers that are gone.
+        let existing = documents.keys().copied().collect::<HashSet<_>>();
+        for document in documents.values_mut() {
+            if !is_blob_document(document) {
+                continue;
+            }
+            let Some(referrers) = document
+                .properties
+                .get_mut("referrers")
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            referrers.retain(|referrer| {
+                referrer
+                    .as_str()
+                    .and_then(|id| DocumentId::parse(id).ok())
+                    .is_some_and(|id| existing.contains(&id))
+            });
+        }
+        Ok(unreferenced.len() as u64)
+    }
+}
+
+fn is_blob_document(document: &MemoryDocument) -> bool {
+    document
+        .properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(crate::auth::BLOB_CONTENT_TYPE)
 }
 
 /// Applies a document batch to the two in-memory repositories as one unit.

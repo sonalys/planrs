@@ -48,9 +48,13 @@ COPY --from=builder /app/target/release/planrs /usr/local/bin/planrs
 # Serve the built frontend from the API process so the workspace is reachable on
 # a single host and port.
 COPY --from=web /web/dist /app/web
+# Uploaded file bytes (FR-BLOB-040). Mount a volume here so they outlive the
+# container.
+RUN mkdir -p /app/data/blobs && chown -R 10001:10001 /app/data
 
 ENV RUST_LOG=info \
-    PLANRS_WEB_DIR=/app/web
+    PLANRS_WEB_DIR=/app/web \
+    PLANRS_BLOB_DIR=/app/data/blobs
 EXPOSE 3000
 USER 10001:10001
 

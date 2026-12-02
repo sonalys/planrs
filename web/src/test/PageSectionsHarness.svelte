@@ -62,6 +62,13 @@
     >['viewTableStatuses']
     /** What each view shows; every view is loading unless given. */
     resolveView?: ComponentProps<typeof PageSections>['resolveView']
+    /** The page editor's slash commands; none unless given. */
+    editorCommands?: readonly SectionCommand[]
+    onTextSectionCommand?: ComponentProps<
+      typeof PageSections
+    >['applyTextSectionCommand']
+    onPasteImageFiles?: ComponentProps<typeof PageSections>['pasteImageFiles']
+    imageUploads?: number
   }
 
   let {
@@ -100,6 +107,10 @@
     viewTableConfigs = {},
     viewTableStatuses = {},
     resolveView = () => ({ status: 'loading' }),
+    editorCommands = [],
+    onTextSectionCommand,
+    onPasteImageFiles,
+    imageUploads = 0,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -198,14 +209,18 @@
     headingDrafts,
     // svelte-ignore state_referenced_locally
     collabDoc,
-    editorSectionCommands: [],
+    // svelte-ignore state_referenced_locally
+    editorSectionCommands: editorCommands,
     availableNewSectionCommands: () => commands,
     checklistEntryEditor: null,
     addChecklistItemAfter: () => {},
     addSectionAfter: async (id) => {
       onAddSectionAfter?.(id)
     },
-    applyTextSectionCommand: () => {},
+    applyTextSectionCommand: (sectionId, commandId, html, insert) =>
+      onTextSectionCommand?.(sectionId, commandId, html, insert),
+    // svelte-ignore state_referenced_locally
+    pasteImageFiles: onPasteImageFiles,
     beginChecklistDrag: () => {},
     beginTableColumnDrag: () => {},
     beginTableRowDrag: () => {},
@@ -281,6 +296,7 @@
   {viewTableConfigs}
   {viewTableStatuses}
   {resolveView}
+  {imageUploads}
   {checklistItems}
   bind:newSectionMenuIndex
   {dropzone}

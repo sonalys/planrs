@@ -57,7 +57,9 @@
   import LocalTableView from '@/lib/components/table/LocalTableView.svelte'
   import TableBlock from '@/lib/components/table/TableBlock.svelte'
   import ViewTextContent from '@/lib/components/view/ViewTextContent.svelte'
+  import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
   import ChecklistBlock from './ChecklistBlock.svelte'
+  import ImageBlock from './ImageBlock.svelte'
 
   type PageSectionKey = string
 
@@ -141,6 +143,22 @@
         replaceEmpty: boolean,
       ) => { replaced: boolean } | null,
     ) => void
+    /**
+     * FR-IMAGE-002, FR-IMAGE-003: a paste or drop carried image files.
+     * Upload them, then add their blocks with `insert` as a paste adds
+     * blocks after `sectionId`.
+     */
+    pasteImageFiles?: (
+      sectionId: PageSectionKey,
+      files: File[],
+      replaceEmpty: boolean,
+      insert: (
+        sections: PageSectionEntry[],
+        replaceEmpty: boolean,
+      ) => { replaced: boolean } | null,
+    ) => void
+    /** FR-IMAGE-008: how many images are uploading. */
+    imageUploads?: number
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
     remoteSelections: ChecklistProps['remoteSelections']
@@ -343,6 +361,8 @@
     checklistIndent,
     checklistPasteSection,
     pastePageBlocks,
+    pasteImageFiles,
+    imageUploads = 0,
     checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
@@ -434,6 +454,8 @@
     viewCanvasBlock,
     updateRichTextReferences,
   }: Props = $props()
+  // Ids of this page's own elements, unique however many are on screen.
+  const uid = $props.id()
 
   let selectionBridgeElement = $state<HTMLDivElement | null>(null)
   let selectionBridgeActive = $state(false)
@@ -1493,6 +1515,13 @@
         frames.push(frame)
         continue
       }
+      if (section.type === 'image') {
+        // FR-IMAGE-021: an image copies as its block, naming the same blob.
+        if (!part.whole || !section.image) continue
+        blocks.push({ type: 'image', image: section.image })
+        frames.push(frame)
+        continue
+      }
       if (section.type === 'canvas') {
         // FR-CANVAS-041: a canvas is copied whole or not at all.
         if (!part.whole || !section.canvas) continue
@@ -1898,7 +1927,72 @@
     const fields = document.querySelectorAll<HTMLElement>(
       `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface)`,
     )
-    fields[fields.length - 1]?.focus()
+    const last = fields[fields.length - 1]
+    // A block with no field of its own (an image) is stepped over.
+    if (last) last.focus()
+    else focusAdjacentPageSection(sectionId, -1)
+  }
+
+  /**
+   * FR-IMAGE-003: whether a drag is over the page's blocks, or over the page
+   * body below the last one, where image files may be dropped.
+   */
+  function overPageBody(event: DragEvent): boolean {
+    const bridge = selectionBridgeElement
+    if (!pageCanWrite || !bridge) return false
+    if (event.target instanceof Node && bridge.contains(event.target)) {
+      return true
+    }
+    const box = bridge.getBoundingClientRect()
+    return (
+      box.width > 0 &&
+      event.clientY >= box.bottom &&
+      event.clientX >= box.left &&
+      event.clientX <= box.right
+    )
+  }
+
+  /** The page editor, which adds dropped images to the page. */
+  function pageEditorHandle(): RichTextSelectionHandle | null {
+    return (
+      [...flowSelectionHandles.values()].find(
+        (handle) => handle.dropFiles && handle.dom.closest('[data-page-root]'),
+      ) ?? null
+    )
+  }
+
+  /**
+   * FR-IMAGE-004: a file dragged over the app outside the page may not be
+   * dropped there, so the browser never leaves the app to open it. The page
+   * editor takes image files dropped onto its text itself; the page takes
+   * them over its blocks and below them (FR-IMAGE-003).
+   */
+  function guardFileDragOver(event: DragEvent): void {
+    if (event.defaultPrevented || !carriesFiles(event.dataTransfer)) return
+    event.preventDefault()
+    const target = event.target instanceof Element ? event.target : null
+    const editable = target?.closest('[contenteditable="true"]')
+    const accepted =
+      editable?.closest('[data-flow-editor]') ||
+      (overPageBody(event) && pageEditorHandle() !== null)
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = accepted ? 'copy' : 'none'
+    }
+  }
+
+  /**
+   * FR-IMAGE-003: image files dropped onto a block (whose frame keeps the
+   * drop from the page editor) go right after that block, and dropped below
+   * the last block they go at the end. A drop the page editor took on its
+   * text is already handled.
+   */
+  function guardFileDrop(event: DragEvent): void {
+    if (event.defaultPrevented || !carriesFiles(event.dataTransfer)) return
+    event.preventDefault()
+    if (!overPageBody(event)) return
+    const files = transferImageFiles(event.dataTransfer)
+    if (files.length === 0) return
+    pageEditorHandle()?.dropFiles?.(files, event.clientY)
   }
 
   /**
@@ -2234,6 +2328,35 @@
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
+  {:else if section.type === 'image'}
+    <!-- FR-IMAGE-010, FR-IMAGE-013: shown to every reader of the page. -->
+    <section
+      class="block image-section page-block"
+      class:dragging={pageSectionDragKeys.includes(section.id)}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
+        <!-- Never lazy-load what may be the largest image shown first. -->
+        <ImageBlock image={section.image} eager={index < 3} />
+      </div>
+      {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
+    </section>
   {:else}
     <section
       class="block table-block page-block"
@@ -2416,6 +2539,20 @@
                     ),
                 )
             : undefined}
+          onpastefiles={pasteImageFiles
+            ? (files, target, insert) =>
+                pasteImageFiles(
+                  target.sectionId,
+                  files,
+                  target.empty,
+                  (sections, replaceEmpty) =>
+                    insert(
+                      sections.map(sectionFlowInput),
+                      sections,
+                      replaceEmpty,
+                    ),
+                )
+            : undefined}
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
           onchange={() => {}}
         />
@@ -2435,6 +2572,8 @@
   onkeydowncapture={extendSelectionWithKeyboard}
   onpointermovecapture={extendSelectionBesideContent}
   onscrollcapture={selectBesideContent}
+  ondragover={guardFileDragOver}
+  ondrop={guardFileDrop}
 />
 
 <div
@@ -2469,7 +2608,7 @@
       {@render dropzone(index)}
       {#if run}
         {@render flowEditor(run.key, run.sections.map(sectionFlowInput), false)}
-      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table' || section.type === 'canvas'}
+      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table' || section.type === 'canvas' || section.type === 'image'}
         {@render sectionBlock(section, index)}
   {:else if section.type === 'heading'}
     {@const headingLevel = section.level ?? 2}
@@ -2698,6 +2837,19 @@
   {/each}
 {/if}
 </div>
+{#if imageUploads > 0}
+  <!-- FR-IMAGE-008: a progress element, not a live region, for this
+       interim state. -->
+  <div class="image-upload-status">
+    <progress
+      class="image-upload-spinner"
+      aria-labelledby={`${uid}-image-uploads`}
+    ></progress>
+    <span id={`${uid}-image-uploads`}>
+      {imageUploads === 1 ? 'Uploading image…' : `Uploading ${imageUploads} images…`}
+    </span>
+  </div>
+{/if}
 {@render tableColumnEditor()}
 {@render tableCellSetup()}
 {@render viewSourceEditor()}

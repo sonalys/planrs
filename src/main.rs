@@ -1,6 +1,10 @@
 use planrs::{
-    adapters::postgres::{PoolConfig, PostgresRepository},
+    adapters::{
+        filesystem_blobs::FilesystemBlobStore,
+        postgres::{PoolConfig, PostgresRepository},
+    },
     controller::{
+        blobs::{BlobMaintenance, maintain_blobs},
         onboarding::Onboarding,
         router::{self, Dependencies},
     },
@@ -10,7 +14,13 @@ use planrs::{
         OnboardingRepository, SessionRepository, UserRepository,
     },
 };
-use std::{env, sync::Arc, time::Duration};
+use std::{
+    env,
+    ffi::OsStr,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use chrono::{Duration as ChronoDuration, Utc};
 use tracing::{Instrument, error, info};
@@ -42,6 +52,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => None,
     };
 
+    // A server that could not keep uploads does not start (FR-BLOB-040).
+    let blob_store = Arc::new(FilesystemBlobStore::new(blob_dir(
+        env::var_os("PLANRS_BLOB_DIR").as_deref(),
+    )));
+    if let Err(error) = blob_store.prepare().await {
+        error!(
+            error = &error as &dyn std::error::Error,
+            path = %blob_store.root().display(),
+            "The blob directory cannot be created or written; aborting startup"
+        );
+        return Err(format!(
+            "PLANRS_BLOB_DIR {} is not a writable directory: {error}",
+            blob_store.root().display()
+        )
+        .into());
+    }
+    info!(path = %blob_store.root().display(), "Storing uploaded files");
+
     let database_url = env::var("DATABASE_URL")?;
     let pool_config = PoolConfig {
         max_connections: max_connections(env::var("PLANRS_DB_MAX_CONNECTIONS").ok().as_deref())?,
@@ -59,6 +87,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let maintenance_repository = document_repository.clone();
     let maintenance_sessions = session_repository.clone();
+    let maintenance_blobs = blob_store.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_hours(1));
         loop {
@@ -72,6 +101,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Err(error) => error!(
                         error = &error as &dyn std::error::Error,
                         "Failed to purge documents from the trash"
+                    ),
+                }
+                // After the purge, so the bytes of what it removed go now.
+                match maintain_blobs(
+                    maintenance_repository.as_ref(),
+                    maintenance_blobs.as_ref(),
+                    SystemTime::now(),
+                )
+                .await
+                {
+                    Ok(BlobMaintenance {
+                        documents: 0,
+                        files: 0,
+                    }) => {}
+                    Ok(BlobMaintenance { documents, files }) => info!(
+                        documents,
+                        files, "Deleted blob documents and files nothing uses"
+                    ),
+                    Err(error) => error!(
+                        error = &error as &dyn std::error::Error,
+                        "Failed to maintain blobs"
                     ),
                 }
                 let compact_before = Utc::now() - ChronoDuration::days(UPDATE_RETENTION_DAYS);
@@ -127,6 +177,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         invitation_repository,
         document_batch_writer,
         oidc,
+        blob_store,
     });
     let address = env::var("PLANRS_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
     let listener = tokio::net::TcpListener::bind(&address).await?;
@@ -152,6 +203,14 @@ fn max_connections(value: Option<&str>) -> Result<u32, String> {
             )),
         },
     }
+}
+
+/// The blob store directory from `PLANRS_BLOB_DIR`, or `data/blobs` under
+/// the working directory when the variable is unset or empty (FR-BLOB-040).
+fn blob_dir(value: Option<&OsStr>) -> PathBuf {
+    value
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("data/blobs"), PathBuf::from)
 }
 
 /// Waits for Ctrl+C or, in containers, the SIGTERM sent by `docker stop`.
@@ -199,5 +258,16 @@ mod tests {
         assert!(max_connections(Some("0")).is_err());
         assert!(max_connections(Some("-1")).is_err());
         assert!(max_connections(Some("many")).is_err());
+    }
+
+    // FR-BLOB-040
+    #[test]
+    fn blob_dir_comes_from_the_environment_or_the_default() {
+        assert_eq!(blob_dir(None), PathBuf::from("data/blobs"));
+        assert_eq!(blob_dir(Some(OsStr::new(""))), PathBuf::from("data/blobs"));
+        assert_eq!(
+            blob_dir(Some(OsStr::new("/srv/planrs/blobs"))),
+            PathBuf::from("/srv/planrs/blobs")
+        );
     }
 }

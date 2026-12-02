@@ -98,7 +98,14 @@ bcrypt = "0.19.3"
 bon = "3.10.3"
 rand = "0.10.4"
 sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "chrono", "json"] }
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+# Blob storage (DR-0042): uploads and downloads stream through the blob store
+# in bounded chunks, and bytes are keyed by their SHA-256. The fake identity
+# provider in the tests also checks the PKCE challenge with it (FR-OIDC-010).
+bytes = "1.12.2"
+futures-util = "0.3.34"
+sha2.workspace = true
+tokio-util = { version = "0.7.20", features = ["io"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 opentelemetry = { version = "0.33.1", default-features = false, features = ["trace", "logs"] }
@@ -123,10 +130,7 @@ openidconnect = { version = "4.1.0", default-features = false, features = [
 wasm-bindgen.workspace = true
 
 [dev-dependencies]
-# The fake identity provider checks the PKCE challenge (FR-OIDC-010).
-sha2.workspace = true
 tower = { version = "0.5.3", features = ["util"] }
-futures-util = "0.3.34"
 tokio-tungstenite = "0.30.0"
 
 [profile.dev]

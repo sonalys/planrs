@@ -252,6 +252,32 @@ describe('view source picker', () => {
     expect(fake.sections[0]?.view).toEqual(viewOf(SOURCE, table))
   })
 
+  // FR-IMAGE-014
+  it('never offers or shows an image block', async () => {
+    const image = newSectionId()
+    const blob = newDocumentId()
+    fake.sources[SOURCE] = ready([
+      { id: table, type: 'table', table: { columns: [], rows: [], cells: {} } },
+      { id: image, type: 'image', image: { blob, alt: 'Diagram' } },
+    ])
+    openViewSourceEditor(viewId)
+    const editor = viewSourceState.viewSourceEditor
+    if (!editor) throw new Error('picker missing')
+    expect(viewSourceCandidates(editor).map((block) => block.id)).toEqual([
+      table,
+    ])
+    chooseViewSourceBlock(image)
+    await saveViewSource()
+    expect(viewSourceState.viewSourceEditor?.error).toBe(
+      'A view cannot show an image.',
+    )
+    expect(fake.saved).toEqual([])
+    expect(resolveViewTarget(viewOf(SOURCE, image))).toEqual({
+      status: 'error',
+      message: 'A view cannot show an image.',
+    })
+  })
+
   // FR-SECTION-077
   it('refuses a block that is gone or is a view', async () => {
     openViewSourceEditor(viewId)

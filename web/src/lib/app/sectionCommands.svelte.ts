@@ -1,4 +1,5 @@
 import { tick } from 'svelte'
+import { pickImageFiles } from '@/lib/editor/imageFiles'
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import { createDraft } from '@/lib/forms/draft.svelte'
 import { newColumnId, newLocalRowId, newSectionId } from '@/lib/models/ids'
@@ -13,6 +14,7 @@ import { requirePageWrite } from './access.svelte'
 import { beginChecklistDraft } from './checklistEntries.svelte'
 import { checklistPasteState, newChecklistBlock } from './checklistPaste'
 import { documentsState, touchSelectedDocument } from './documents.svelte'
+import { pasteImageFiles } from './imageUpload.svelte'
 import {
   addSectionAfter,
   findPageSection,
@@ -60,6 +62,7 @@ async function insertBuiltInBlockAfter(
     await addSectionAfter(afterKey)
     return
   }
+  if (command.type === 'image') return
   const made = builtInBlock(command.type)
   const index = pageSectionIndex(afterKey)
   const saved = await insertPageSection(
@@ -153,10 +156,27 @@ function builtInBlock(type: 'checklist' | 'table' | 'view' | 'canvas'): {
   }
 }
 
+/**
+ * FR-IMAGE-001: open the file picker now, while the key press or click that
+ * chose the command lets the page open it, and add the chosen images after
+ * `afterKey` once they uploaded, all in one step to undo. This path has no
+ * page editor to place them; an image not added is named in an error.
+ */
+function pickImagesAfter(afterKey: PageSectionKey): void {
+  if (!requirePageWrite()) return
+  pickImageFiles((files) => {
+    pasteImageFiles(afterKey, files, false, null)
+  })
+}
+
 export function chooseNewSectionCommand(commandId: SectionCommandId): void {
   const afterKey = sectionCommandsState.newSectionAfterKey
   cancelNewSection()
   if (!afterKey) return
+  if (commandId === 'image') {
+    pickImagesAfter(afterKey)
+    return
+  }
   void insertBuiltInBlockAfter(commandId, afterKey)
 }
 
@@ -177,6 +197,20 @@ export function applyTextSectionCommand(
   checklistPasteState.pendingChecklistPasteUndo = null
   const command = SECTION_COMMANDS.find((entry) => entry.command === commandId)
   if (!command || command.type === 'text') return
+  if (command.type === 'image') {
+    // FR-IMAGE-001: the picker opens within the command's key press or
+    // click; the images go where the command was typed once they uploaded.
+    // Cancelling the picker adds nothing.
+    if (!insert) {
+      pickImagesAfter(sectionId)
+      return
+    }
+    const replaceEmpty = isRichTextEmpty(html)
+    pickImageFiles((files) => {
+      pasteImageFiles(sectionId, files, replaceEmpty, insert)
+    })
+    return
+  }
   if (insert) {
     // FR-SECTION-075: the block goes where the command was typed, dividing
     // the text around it, as one step of the page editor's history. Undo

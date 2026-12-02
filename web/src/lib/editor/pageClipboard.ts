@@ -4,6 +4,7 @@ import {
   type ChecklistClipboardEntry,
 } from '@/lib/editor/checklistClipboard'
 import { inertHtml } from '@/lib/editor/richText'
+import { parseImageConfig } from '@/lib/models/image'
 import {
   tryColumnId,
   tryDocumentId,
@@ -14,6 +15,7 @@ import {
 } from '@/lib/models/ids'
 import type {
   CanvasSectionConfig,
+  ImageBlockConfig,
   PageSectionEntry,
   TableSectionConfig,
 } from '@/lib/models/types'
@@ -55,6 +57,8 @@ export type PageClipboardBlock =
   | { type: 'view'; view: ViewLink }
   /** A canvas with the objects it lists; a paste copies the ones it owns. */
   | { type: 'canvas'; canvas: CanvasSectionConfig }
+  /** An image; a paste shows the same blob again (FR-IMAGE-021). */
+  | { type: 'image'; image: ImageBlockConfig }
 
 interface PageClipboardPayload {
   version: typeof PAGE_CLIPBOARD_VERSION
@@ -115,7 +119,12 @@ function parseTable(value: unknown): TableSectionConfig | null {
   return { columns, rows, cells: Object.fromEntries(cells) }
 }
 
-function parseBlock(value: unknown): PageClipboardBlock | null {
+/** A block of a known kind that is left out, not the whole payload. */
+const DROPPED = Symbol('dropped')
+
+function parseBlock(
+  value: unknown,
+): PageClipboardBlock | typeof DROPPED | null {
   if (!isRecord(value)) return null
   if (value.type === 'text') {
     return typeof value.html === 'string'
@@ -163,6 +172,12 @@ function parseBlock(value: unknown): PageClipboardBlock | null {
     if (!ref || !block) return null
     return { type: 'view', view: { $ref: ref, block } }
   }
+  if (value.type === 'image') {
+    // FR-IMAGE-021: an image that names no blob by id is left out; the
+    // rest of the copy still pastes.
+    const image = parseImageConfig(value.image)
+    return image ? { type: 'image', image } : DROPPED
+  }
   return null
 }
 
@@ -185,9 +200,9 @@ export function parsePageClipboard(raw: string): PageClipboardBlock[] | null {
     for (const entry of payload.blocks) {
       const block = parseBlock(entry)
       if (!block) return null
-      blocks.push(block)
+      if (block !== DROPPED) blocks.push(block)
     }
-    return blocks
+    return blocks.length > 0 ? blocks : null
   } catch {
     return null
   }
@@ -295,6 +310,14 @@ export async function pageSectionsFromClipboard(
         id,
         type: 'table',
         table: await tools.cloneTable(block.table, id),
+      })
+      continue
+    }
+    if (block.type === 'image') {
+      sections.push({
+        id: tools.newSectionId(),
+        type: 'image',
+        image: { ...block.image },
       })
       continue
     }

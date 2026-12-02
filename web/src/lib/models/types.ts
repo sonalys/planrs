@@ -221,17 +221,30 @@ export interface CanvasSectionConfig {
   height?: number
 }
 
+/**
+ * An image (FR-IMAGE): the blob document that holds its bytes, its natural
+ * size when known, and its text alternative. The blob id is deliberately not
+ * a `$ref`: a blob document has no content to load or sync (DR-0042).
+ */
+export interface ImageBlockConfig {
+  blob: DocumentId
+  width?: number
+  height?: number
+  alt?: string
+}
+
 type HeadingLevel = 1 | 2 | 3
 
 export interface PageSectionEntry {
   id: SectionId
-  type: 'text' | 'heading' | 'checklist' | 'view' | 'table' | 'canvas'
+  type: 'text' | 'heading' | 'checklist' | 'view' | 'table' | 'canvas' | 'image'
   level?: HeadingLevel
   value?: string
   table?: TableSectionConfig
   checklist?: ChecklistBlockConfig
   view?: ViewBlockConfig
   canvas?: CanvasSectionConfig
+  image?: ImageBlockConfig
   /** A view inserted from the slash menu until its source is linked. */
   draft?: boolean
 }

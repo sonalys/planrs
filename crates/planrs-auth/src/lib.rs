@@ -30,6 +30,9 @@ pub mod relation {
     pub const CAN_CREATE: &str = "can_create";
     pub const PARENT: &str = "parent";
     pub const FOLDER: &str = "folder";
+    /// Links a blob document to a document that refers to it, whose readers
+    /// read the blob (`FR-BLOB-022`). Structural, never stored.
+    pub const REFERRER: &str = "referrer";
 }
 
 pub mod object {
@@ -74,6 +77,10 @@ pub const PUBLIC_SUBJECT: &str = "*";
 /// the folder and edit existing ones. The separate `can_create` relation keeps
 /// the creation capability explicit so the server and the client can gate
 /// creation without implying folder write access for future grant types.
+///
+/// A blob document is read through the documents that refer to it
+/// (`referrer`, `FR-BLOB-022`): whoever reads one of them reads the blob,
+/// like an inherited grant. It never passes on write access.
 pub const AUTH_MODEL: &str = r"model
   schema 1.1
 
@@ -98,6 +105,7 @@ type document
   relations
     define folder: [folder]
     define parent: [document]
+    define referrer: [document]
     define workspace: [system]
     define owner: [user]
     define viewer: [user]
@@ -110,9 +118,10 @@ type document
     define folder_write: folder->can_write
     define parent_read: parent->can_read
     define parent_write: parent->can_write
+    define referrer_read: referrer->can_read
     define inherited_read: folder_read or parent_read
     define inherited_write: folder_write or parent_write
-    define can_read: direct or (inherited_read but not direct)
+    define can_read: direct or ((inherited_read or referrer_read) but not direct)
     define can_write: direct_write or (inherited_write but not direct)
 ";
 
@@ -128,6 +137,16 @@ const PRINCIPAL_ID: &str = "current";
 
 /// Content type of the one document that lists the workspace's pages.
 const WORKSPACE_INDEX: &str = "workspace-index";
+
+/// Content type of a document that holds an uploaded blob's metadata
+/// (`FR-BLOB-007`). Such a document is read-only for everyone
+/// (`FR-BLOB-020`, DR-0042).
+pub const BLOB_CONTENT_TYPE: &str = "blob";
+
+/// How many documents a blob document is read through at most
+/// (`FR-BLOB-022`). Each one is resolved with its ancestors, so this bounds
+/// the work of one access check; referrers past it are ignored.
+pub const MAX_BLOB_REFERRERS: usize = 64;
 
 /// Relation used internally for legacy parentless checklist documents.
 const LEGACY: &str = "legacy";
@@ -279,17 +298,28 @@ pub struct DocumentMeta {
     pub folder: Option<String>,
     #[serde(default)]
     pub parent: Option<String>,
+    /// The documents a blob document is read through (`FR-BLOB-022`). Only
+    /// a blob document's are used: anyone who writes another document can
+    /// write any property of it.
+    #[serde(default)]
+    pub referrers: Vec<DocumentId>,
 }
 
 impl DocumentMeta {
     pub fn from_properties(id: DocumentId, properties: &Value) -> Self {
+        let content_type = properties
+            .get("content_type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let referrers = if content_type == BLOB_CONTENT_TYPE {
+            blob_referrers(properties)
+        } else {
+            Vec::new()
+        };
         Self {
             id,
-            content_type: properties
-                .get("content_type")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
+            content_type,
             folder: properties
                 .get("folder")
                 .and_then(Value::as_str)
@@ -298,8 +328,33 @@ impl DocumentMeta {
                 .get("parent")
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
+            referrers,
         }
     }
+
+    /// The documents this one is read through: the first
+    /// [`MAX_BLOB_REFERRERS`] referrers of a blob document, none for any
+    /// other document.
+    pub fn blob_referrers(&self) -> &[DocumentId] {
+        if self.content_type == BLOB_CONTENT_TYPE {
+            &self.referrers[..self.referrers.len().min(MAX_BLOB_REFERRERS)]
+        } else {
+            &[]
+        }
+    }
+}
+
+/// The valid document ids in a blob document's `referrers` property, in
+/// order.
+pub fn blob_referrers(properties: &Value) -> Vec<DocumentId> {
+    properties
+        .get("referrers")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| DocumentId::parse(id).ok())
+        .collect()
 }
 
 /// Shared relationship-based authorization engine.
@@ -400,7 +455,39 @@ impl AccessControl {
     }
 
     pub fn document_access(&self, document: &DocumentMeta) -> AccessLevel {
+        if document.content_type == BLOB_CONTENT_TYPE {
+            return self.blob_access(document);
+        }
         self.document_access_with_engine(document)
+    }
+
+    /// A blob document's access. Its properties are its blob's metadata,
+    /// outside the CRDT: no one edits, moves, or retypes it, owners and
+    /// administrators included (`FR-BLOB-020`, DR-0042).
+    ///
+    /// The engine resolves the `referrer` relation in one check, but the
+    /// referrer hop comes on top of each referrer's own ancestors, so a
+    /// referrer as deep as a document may be would exceed the engine's depth
+    /// and fail the whole check, hiding the other referrers. When the engine
+    /// does not grant reading, each referrer is therefore asked on its own:
+    /// reading any of them is reading the blob (`FR-BLOB-022`).
+    fn blob_access(&self, blob: &DocumentMeta) -> AccessLevel {
+        if self.document_access_with_engine(blob).can_read() {
+            return AccessLevel::Read;
+        }
+        let readable_referrer = referrers_in(blob, &self.documents).any(|referrer| {
+            self.documents.get(&referrer).is_some_and(|referrer| {
+                // Blob documents never refer to anything; not following
+                // them also keeps this from recursing.
+                referrer.content_type != BLOB_CONTENT_TYPE
+                    && self.document_access_with_engine(referrer).can_read()
+            })
+        });
+        if readable_referrer {
+            AccessLevel::Read
+        } else {
+            AccessLevel::None
+        }
     }
 
     pub fn document_access_by_id(&self, id: DocumentId) -> AccessLevel {
@@ -571,6 +658,13 @@ impl AccessControl {
                 format!("{}:{id}", object::DOCUMENT),
             ));
         }
+        for referrer in referrers_in(document, &self.documents) {
+            context.push(RelationshipTuple::new(
+                format!("{}:{referrer}", object::DOCUMENT),
+                relation::REFERRER,
+                format!("{}:{id}", object::DOCUMENT),
+            ));
+        }
         if !self.role.is_public() {
             // System pages and legacy checklist items are represented as
             // ordinary grants so the resolver has no special cases.
@@ -604,6 +698,25 @@ impl AccessControl {
 
 fn is_workspace_index(document: &DocumentMeta) -> bool {
     document.content_type == WORKSPACE_INDEX
+}
+
+/// The referrers of a blob document that `documents` holds, and so can be
+/// resolved. Like a parent, the workspace index passes nothing on: every
+/// member reads it through a grant no other document inherits.
+fn referrers_in<'a>(
+    document: &'a DocumentMeta,
+    documents: &'a HashMap<DocumentId, DocumentMeta>,
+) -> impl Iterator<Item = DocumentId> + 'a {
+    document
+        .blob_referrers()
+        .iter()
+        .copied()
+        .filter(move |referrer| {
+            *referrer != document.id
+                && documents
+                    .get(referrer)
+                    .is_some_and(|referrer| !is_workspace_index(referrer))
+        })
 }
 
 /// Builds the per-principal snapshot consumed by the authorization engine.
@@ -717,7 +830,15 @@ fn build_engine(
             store.insert(AuthzTuple::new(
                 AuthzSubject::new(object::DOCUMENT, parent_id.to_string()),
                 relation::PARENT,
-                AuthzObject::new(object::DOCUMENT, id),
+                AuthzObject::new(object::DOCUMENT, id.clone()),
+            ));
+        }
+
+        for referrer in referrers_in(document, documents) {
+            store.insert(AuthzTuple::new(
+                AuthzSubject::new(object::DOCUMENT, referrer.to_string()),
+                relation::REFERRER,
+                AuthzObject::new(object::DOCUMENT, id.clone()),
             ));
         }
     }

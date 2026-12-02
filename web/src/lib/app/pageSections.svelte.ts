@@ -45,6 +45,7 @@ import { forgetCanvasState } from './canvas.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
 import { cellSetupState } from './cellSetup.svelte'
 import { createChecklistSourceDocument } from './checklistPaste'
+import { IMAGE_SHARE_WARNING, shareImagesWith } from './imageUpload.svelte'
 import { checklistReorderState } from './checklistReorder.svelte'
 import { workspace } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
@@ -53,7 +54,7 @@ import {
   PAGE_CONTENT_TYPE,
   touchSelectedDocument,
 } from './documents.svelte'
-import { noticesState } from './notices.svelte'
+import { noticesState, showWarning } from './notices.svelte'
 import {
   flushCollabUpdates,
   pageDocumentState,
@@ -260,6 +261,24 @@ export function insertPageSection(
   return applyPageSectionUpdate((blocks) =>
     insertPageBlock(blocks, index, section),
   )
+}
+
+/**
+ * Insert `sections` at `index`, in their order, as one change of the block
+ * list, so one undo takes them all back.
+ */
+export function insertPageSectionsAt(
+  index: number,
+  sections: readonly PageSectionEntry[],
+): Promise<boolean> {
+  if (sections.length === 0) return Promise.resolve(true)
+  return applyPageSectionUpdate((blocks) => {
+    let at = Math.max(0, Math.min(index, blocks.length))
+    for (const section of sections) {
+      insertPageBlock(blocks, at, section)
+      at += 1
+    }
+  })
 }
 
 function removePageSection(id: string): Promise<boolean> {
@@ -555,6 +574,13 @@ export function pastePageBlocks(
     }
     if (pasted.replaced && anchor) forgetSectionState(anchor)
     touchSelectedDocument()
+    // FR-IMAGE-022: the page's readers may read the pasted images too. The
+    // paste stays when that fails; one warning says so.
+    if (pageId) {
+      void shareImagesWith(sections, pageId).then((shared) => {
+        if (!shared) showWarning(IMAGE_SHARE_WARNING)
+      })
+    }
   })().catch((error) => {
     noticesState.editorError = errorText(error)
   })

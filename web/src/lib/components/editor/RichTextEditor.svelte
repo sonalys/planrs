@@ -42,6 +42,7 @@
     createDecorations,
     isStructuralTransaction,
     prosemirrorJSONToYXmlFragment,
+    relativePositionToAbsolutePosition,
     setMeta,
     ySyncPluginKey,
     yUndoPluginKey,
@@ -82,6 +83,7 @@
     sanitizeChecklistEntries,
     sanitizePageBlocks,
   } from '@/lib/editor/clipboardHtml'
+  import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
   import {
     PAGE_CLIPBOARD_MIME,
     pageClipboardHasStructure,
@@ -1490,6 +1492,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       entries: ChecklistClipboardEntry[],
       sectionId?: string,
     ) => void
+    /**
+     * Page editor only (FR-IMAGE-002, FR-IMAGE-003): a paste without plain
+     * text, or a drop onto the text, carried image files. `target` and
+     * `insert` are as for `onpastepage`; a drop first puts the caret at the
+     * drop point.
+     */
+    onpastefiles?: (
+      files: File[],
+      target: { sectionId: string; empty: boolean },
+      insert: (
+        sections: FlowSectionInput[],
+        blocks: readonly object[],
+        replaceEmpty: boolean,
+      ) => { replaced: boolean } | null,
+    ) => void
     /** Exposes range serialization for a parent that owns several editors. */
     onselectionhandle?: (handle: RichTextSelectionHandle | null) => void
   }
@@ -1535,6 +1552,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onblur,
     onpastepage,
     onpastechecklist,
+    onpastefiles,
     onselectionhandle,
   }: Props = $props()
 
@@ -2007,6 +2025,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       },
       focusSelection() {
         view.focus()
+      },
+      dropFiles(files, y) {
+        return dropFilesBeside(view, files, y)
       },
     }
   }
@@ -2622,12 +2643,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    * after it, which becomes a section of its own; with nothing before the
    * caret they go before the section, and otherwise after it. `replaceEmpty`
    * takes the section away if it is a text section that still holds nothing.
+   * `fixedCaret` is the caret's place when it was fixed earlier
+   * (FR-IMAGE-003), or null to put them right after the section; by default
+   * the caret now.
    */
   function insertPageSections(
     afterId: string,
     sections: FlowSectionInput[],
     blocks: readonly object[],
     replaceEmpty: boolean,
+    fixedCaret?: number | null,
   ): { replaced: boolean } | null {
     const page = pageStructureHistory()
     if (!page || !editor || sections.length === 0) return null
@@ -2651,7 +2676,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       held?.type === 'text' &&
       flowSectionValueEmpty(held)
     // Where the caret divides the section, when it is in its text.
-    const caret = view.state.selection.to
+    const caret =
+      fixedCaret === undefined ? view.state.selection.to : (fixedCaret ?? -1)
     const within =
       !replaced &&
       target !== null &&
@@ -2730,6 +2756,129 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     }, ySyncPluginKey)
     page.manager.stopCapturing()
     return { replaced }
+  }
+
+  /**
+   * FR-IMAGE-003: where the blocks of a paste or drop of image files go,
+   * fixed when the files arrive. `at` holds the caret's place in the text as
+   * a position in the page document, so text typed, removed, or received
+   * from others while the images upload does not carry them elsewhere; a
+   * plain ProseMirror mapping would lose it when a collaborator's change
+   * re-renders the section. Without `at`, they go right after `section`.
+   */
+  interface BlockPlace {
+    section: string
+    at: Y.RelativePosition | null
+  }
+
+  function blockPlaceAt(
+    view: EditorView,
+    position: number,
+  ): BlockPlace | null {
+    const section = sectionIdAt(view.state.doc, position)
+    if (!section) return null
+    const ystate = ySyncPluginKey.getState(view.state)
+    if (!ystate?.binding) return { section, at: null }
+    try {
+      return {
+        section,
+        at: absolutePositionToRelativePosition(
+          position,
+          ystate.type,
+          ystate.binding.mapping,
+        ),
+      }
+    } catch {
+      return { section, at: null }
+    }
+  }
+
+  /** The section and caret position a fixed place stands for now. */
+  function resolveBlockPlace(
+    view: EditorView,
+    place: BlockPlace,
+  ): { section: string; at: number | null } {
+    const ystate = ySyncPluginKey.getState(view.state)
+    if (!place.at || !ystate?.binding) return { section: place.section, at: null }
+    let position: number | null = null
+    try {
+      position = relativePositionToAbsolutePosition(
+        ystate.doc,
+        ystate.type,
+        place.at,
+        ystate.binding.mapping,
+      )
+    } catch {
+      position = null
+    }
+    if (position === null || position > view.state.doc.content.size) {
+      return { section: place.section, at: null }
+    }
+    const section = sectionIdAt(view.state.doc, position)
+    return section ? { section, at: position } : { section: place.section, at: null }
+  }
+
+  /**
+   * Hand image files to the page, to add as blocks at `place` once they
+   * uploaded (FR-IMAGE-002, FR-IMAGE-003). False when this editor cannot add
+   * them, so nothing is uploaded: it is not bound to a page document, or
+   * there is no section there.
+   */
+  function pasteFilesAt(files: File[], place: BlockPlace | null): boolean {
+    if (!onpastefiles || !place || !recordsPageStructure()) return false
+    const section = currentFlowSections().find(
+      (entry) => entry.id === place.section,
+    )
+    if (!section) return false
+    commandUndo = null
+    onpastefiles(
+      files,
+      {
+        sectionId: place.section,
+        empty: section.type !== 'widget' && flowSectionValueEmpty(section),
+      },
+      (sections, blocks, replaceEmpty) => {
+        // Null once this editor is gone: the page adds them without it.
+        if (!editor) return null
+        const where = resolveBlockPlace(editor.view, place)
+        return insertPageSections(
+          where.section,
+          sections,
+          blocks,
+          // Only the block the files arrived in is taken away when empty.
+          replaceEmpty && where.section === place.section,
+          where.at,
+        )
+      },
+    )
+    return true
+  }
+
+  /**
+   * FR-IMAGE-003: image files dropped beside the text, onto a block such as
+   * an image or a table, or below the last block. They go right after the
+   * last block that starts above the drop point.
+   */
+  function dropFilesBeside(view: EditorView, files: File[], y: number): boolean {
+    if (!flowMode || !view.editable) return false
+    const { doc } = view.state
+    let section: string | null = null
+    let offset = 0
+    for (let index = 0; index < doc.childCount; index += 1) {
+      const node = doc.child(index)
+      const id = String(node.attrs.id ?? '')
+      const dom = view.nodeDOM(offset)
+      offset += node.nodeSize
+      if (!id) continue
+      // Above the first block, they go after it.
+      if (
+        section === null ||
+        (dom instanceof Element && dom.getBoundingClientRect().top <= y)
+      ) {
+        section = id
+      }
+    }
+    return section ? pasteFilesAt(files, { section, at: null }) : false
   }
 
   /** The id of a block as the page's block list stores it. */
@@ -4232,6 +4381,33 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             return true
           },
         },
+        handleDrop: (view, event, _slice, moved) => {
+          if (moved || !carriesFiles(event.dataTransfer)) return false
+          // FR-IMAGE-004: files never land as text, and the browser never
+          // opens them; only image files dropped on the page text are kept.
+          const files = transferImageFiles(event.dataTransfer)
+          if (
+            files.length === 0 ||
+            !flowMode ||
+            !view.editable ||
+            !recordsPageStructure()
+          ) {
+            return true
+          }
+          const point = view.posAtCoords({
+            left: event.clientX,
+            top: event.clientY,
+          })
+          if (!point) return true
+          // FR-IMAGE-003: the images go where they were dropped, a place
+          // fixed now.
+          const selection = TextSelection.near(
+            view.state.doc.resolve(point.pos),
+          )
+          view.dispatch(view.state.tr.setSelection(selection))
+          pasteFilesAt(files, blockPlaceAt(view, selection.to))
+          return true
+        },
         handlePaste: (view, event, slice) => {
           // A paste command hands over what it read; a paste the editor took
           // from the browser itself has it on the event.
@@ -4241,6 +4417,27 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
               ? ClipboardContent.fromDataTransfer(event.clipboardData)
               : null)
           if (!data) return false
+          // FR-IMAGE-002: image files without plain text are images to add.
+          // A copy that also has text (spreadsheet cells come with a picture
+          // of themselves) pastes its text.
+          // Only an editor that adds blocks to the page's history takes them;
+          // otherwise the paste goes on as any other.
+          const pastedFiles =
+            flowMode && onpastefiles && view.editable && recordsPageStructure()
+              ? transferImageFiles(event.clipboardData)
+              : []
+          const pastedText =
+            event.clipboardData?.getData('text/plain') ??
+            data.getData('text/plain') ??
+            ''
+          if (
+            pastedFiles.length > 0 &&
+            pastedText.trim() === '' &&
+            pasteFilesAt(pastedFiles, blockPlaceAt(view, view.state.selection.to))
+          ) {
+            event.preventDefault()
+            return true
+          }
           const checklistEntries = parseChecklistClipboard(
             data.getData(CHECKLIST_CLIPBOARD_MIME),
           )

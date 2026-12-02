@@ -30,6 +30,15 @@ directory at runtime, and `PLANRS_ADDR` overrides the listen address
 trusted network. When no built frontend is present the process only serves the
 `/api` routes.
 
+Uploaded files (for example images in pages, at most 50 MiB each) are stored
+in `PLANRS_BLOB_DIR` (`data/blobs` under the working directory by default,
+`/app/data/blobs` in the container image), one file per distinct content named
+by its SHA-256; their metadata lives in PostgreSQL. Keep the directory on
+persistent storage and back it up together with the database: the compose
+stack mounts the `blob_data` volume there. The server creates the directory
+at startup and refuses to start when it cannot write to it. An hourly job
+removes files no document uses any more.
+
 `PLANRS_DB_MAX_CONNECTIONS` sets the size of the PostgreSQL connection pool
 (10 by default). Startup waits about half a minute for a database that is not
 reachable yet, and stops at once on rejected credentials or an invalid value.

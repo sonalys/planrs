@@ -1,5 +1,5 @@
-import { userId } from '@/lib/models/ids'
-import type { UserId } from '@/lib/models/ids'
+import { tryDocumentId, userId } from '@/lib/models/ids'
+import type { DocumentId, UserId } from '@/lib/models/ids'
 import type {
   AuthMethods,
   CreatedInvitation,
@@ -93,6 +93,117 @@ function parseRole(value: RolePayload): RoleSummary {
 
 function rolePath(name: string): string {
   return `/api/roles/${encodeURIComponent(name)}`
+}
+
+/** A stored blob as the upload answers it (FR-BLOB-001). */
+interface UploadedBlob {
+  id: DocumentId
+  name: string | null
+  media_type: string
+  size: number
+  sha256: string | null
+}
+
+/** The request got no answer: no connection, or the server is unreachable. */
+export class NetworkError extends Error {
+  constructor(cause: unknown) {
+    super('No connection to the server', { cause })
+    this.name = 'NetworkError'
+  }
+}
+
+/** The server accepted the request but answered with something unexpected. */
+export class UnexpectedResponseError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'UnexpectedResponseError'
+  }
+}
+
+async function failure(response: Response): Promise<ApiError> {
+  const text = await response.text().catch(() => '')
+  return new ApiError(response.status, text || response.statusText)
+}
+
+/** `fetch`, with a request that got no answer as a `NetworkError`. */
+async function send(input: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(input, init)
+  } catch (error) {
+    throw new NetworkError(error)
+  }
+}
+
+const BLOB_NAME_LIMIT = 255
+
+/**
+ * A file name the server records as it is (FR-BLOB-006): no control or
+ * format characters (such as bidirectional overrides) and at most 255
+ * characters, so a long or odd name does not refuse the whole upload.
+ */
+function blobName(name: string): string {
+  const clean = name.replace(/[\p{Cc}\p{Cf}]/gu, '').trim()
+  return Array.from(clean).slice(0, BLOB_NAME_LIMIT).join('').trim()
+}
+
+/** Where a blob's bytes are read from (FR-BLOB-010). */
+export function blobUrl(id: string): string {
+  return `/api/blobs/${encodeURIComponent(id)}`
+}
+
+/**
+ * Upload a file as a blob for the document `document`, which the member must
+ * be able to write; the document's readers can then read it (FR-BLOB). The
+ * body is the raw file and its media type the `Content-Type` header, so this
+ * does not go through `jsonRequest`.
+ */
+export async function uploadBlob(
+  file: Blob & { name?: string },
+  options: { document: DocumentId },
+): Promise<UploadedBlob> {
+  const query = new URLSearchParams({ document: options.document })
+  const name = blobName(file.name ?? '')
+  if (name !== '') query.set('name', name)
+  const response = await send(`/api/blobs?${query}`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  })
+  if (!response.ok) throw await failure(response)
+  let value: Record<string, unknown> | null
+  try {
+    value = (await response.json()) as Record<string, unknown> | null
+  } catch {
+    throw new UnexpectedResponseError('The server did not answer with the blob')
+  }
+  const id = tryDocumentId(value?.id)
+  if (!id) throw new UnexpectedResponseError('The server did not name the blob')
+  return {
+    id,
+    name: typeof value?.name === 'string' ? value.name : null,
+    media_type:
+      typeof value?.media_type === 'string'
+        ? value.media_type
+        : file.type || 'application/octet-stream',
+    size: typeof value?.size === 'number' ? value.size : file.size,
+    sha256: typeof value?.sha256 === 'string' ? value.sha256 : null,
+  }
+}
+
+/**
+ * Let the readers of `document` read the blob `blob` too, for an image block
+ * pasted or duplicated into it (FR-BLOB).
+ */
+export async function addBlobReference(
+  blob: DocumentId,
+  document: DocumentId,
+): Promise<void> {
+  const response = await send(
+    `${blobUrl(blob)}/references/${encodeURIComponent(document)}`,
+    { method: 'PUT', credentials: 'include' },
+  )
+  if (!response.ok) throw await failure(response)
 }
 
 export const api = {

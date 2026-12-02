@@ -52,7 +52,17 @@ export function focusAdjacentPageSection(
   ]
   const target =
     direction < 0 ? candidates[candidates.length - 1] : candidates[0]
-  if (!target) return false
+  if (!target) {
+    // A block with no field of its own (an image): the caret stops after it,
+    // where Backspace removes it and the next arrow key moves on.
+    const end = wrapper.querySelector<HTMLElement>(
+      `[data-block-end="${CSS.escape(next.id)}"]`,
+    )
+    if (!end) return false
+    scrollToTarget(wrapper)
+    end.focus()
+    return true
+  }
   scrollToTarget(wrapper)
   focusSectionTarget(target, direction, columnX)
   return true
