@@ -125,9 +125,17 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   left of the label, at its end from the right.
 - **FR-SECTION-073** The system shall leave to the browser, and shall not
   place a caret under `FR-SECTION-070` for, a press on the page's scrollbar,
-  a press above the first block or below the last, a press beside a table or
-  a view with no line of text at its height, and a press with a finger or a
-  pen.
+  a press above the first block or below the last, a press left of a block
+  with no line of text at its height, and a press with a finger or a pen. A
+  press right of such a block places the caret after it
+  (`FR-SECTION-083`).
+- **FR-SECTION-083** When a writer presses the mouse to the right of an opaque
+  block (a checklist, table, view, canvas, or image), in the blank space
+  beside its content at the block's height, whether inside the block's frame
+  (an image narrower than the page) or in the page margin, the system shall
+  place the caret after that block, shown as in `FR-SECTION-050`, so that
+  Backspace or Delete removes the block (`FR-SECTION-010`). A press with a
+  finger or a pen is left to the browser.
 - **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`
   or `FR-SECTION-072`, the system shall select from that caret to the
   pointer, over the content and beside it alike, and shall scroll the page
@@ -151,12 +159,13 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
   be a Tab stop; Tab from the page text shall move to the next visible control.
 - **FR-SECTION-026** When a writer presses ArrowLeft or Backspace with the
-  caret at the start of a text or heading block that follows a checklist,
-  table, or view block, the system shall move the caret to the position after
-  that block, where FR-SECTION-010 applies.
+  caret at the start of a text or heading block that follows an opaque block
+  (a checklist, table, view, canvas, or image), the system shall move the
+  caret to the position after that block, where FR-SECTION-010 applies.
 - **FR-SECTION-027** When a writer presses Backspace in an empty text block
-  that follows a checklist, table, or view block, the system shall remove the
-  empty block and place the caret after the block above it.
+  that follows an opaque block (a checklist, table, view, canvas, or image),
+  the system shall remove the empty block and place the caret after the block
+  above it.
 - **FR-SECTION-028** While the caret is after a block, ArrowRight or ArrowDown
   shall move it to the start of the next block and ArrowLeft or ArrowUp into
   the block's last field; after FR-SECTION-010 removes the block the caret
@@ -452,9 +461,15 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   the page's text. Verified in Firefox 161 against the running app: a press
   on the page's scrollbar arrives on the box that scrolls the page, is left
   to the browser, keeps the standing selection, and scrolls; in Chromium and
-  Firefox a press in the margin beside the middle of a table is not taken:
+  Firefox a press in the margin left of the middle of a table is not taken:
   the browser handles it as it did before, and no caret is placed in the
   text above or below the table.
+- `FR-SECTION-083` — `PageSections.selection.browser.test.ts` presses right
+  of a table, a checklist, a view, a canvas, and an image (inside the frame
+  of an image narrower than the page, and in the page margin), asserts the
+  caret is after that block, that Backspace removes it, and that undo
+  restores it, and that a press left of the table is still left to the
+  browser.
 - `FR-SECTION-071` — `PageSections.selection.browser.test.ts` drags down the
   left margin from beside a paragraph to beside the second checklist entry
   and asserts the selection holds the paragraph and the first entry and
@@ -538,6 +553,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   element is the first table cell (`insertBuiltInBlockAfter` in `sectionCommands.svelte.ts`).
 - `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every
   trailing block caret.
+- `FR-SECTION-026`, `FR-SECTION-027` (canvas and image blocks) —
+  `PageSections.selection.browser.test.ts` or `ImageBlock.browser.test.ts`
+  steps from the text after a canvas and after an image to the position
+  after it with ArrowLeft and Backspace.
 - `FR-SECTION-026`, `FR-SECTION-027` — verified in the running app in Chromium
   and Firefox on a page with a table and a checklist between paragraphs:
   ArrowLeft and Backspace at the start of the paragraph below focus the caret
