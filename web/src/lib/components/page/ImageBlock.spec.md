@@ -5,8 +5,9 @@ Status: proposed (2026-12-02)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: image blocks in a page: inserting them from the slash menu, by pasting
-image files, and by dropping image files; uploading the image; showing it;
-and how image blocks behave as blocks (removal, undo, copy and paste).
+image files, and by dropping image files; uploading the image, also while
+offline; showing it; and how image blocks behave as blocks (removal, undo,
+copy and paste).
 
 Implemented by: `ImageBlock.svelte` (rendering), `imageUpload.svelte.ts`
 (upload state, validation, and references), `imageFiles.ts` (picking and
@@ -24,12 +25,13 @@ kind), `pageClipboard.ts` (image blocks on the clipboard),
 `pageSectionFocus.ts` (arrow keys past an image), `types.ts` and
 `pageModel.ts` (the block type), and `.image-block` in `app.css`.
 
-Related specs: [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
+Related specs: [`session.spec.md`](../../app/session.spec.md) (`FR-SESSION`,
+unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
 (`FR-BLOB`, the upload and download endpoints),
 [`PageSections.spec.md`](PageSections.spec.md) (`FR-SECTION`, block
 placement, removal, undo, clipboard),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`),
-and DR-0042.
+DR-0042, and DR-0043.
 
 ## Context
 
@@ -92,16 +94,49 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - **FR-IMAGE-006** The page shall not upload an image larger than the size
   limit; it shall show an error that names the limit and insert no block for
   that image.
-- **FR-IMAGE-007** When an upload fails (no connection, refused, or a server
-  error), the page shall show an error and insert no block for that image.
-  Other images of the same paste, drop, or pick are unaffected.
+- **FR-IMAGE-007** When an upload is refused or fails with a server error,
+  the page shall show an error and insert no block for that image. Other
+  images of the same paste, drop, or pick are unaffected. An upload that
+  cannot reach the server is queued instead (`FR-IMAGE-030`).
 - **FR-IMAGE-008** While at least one image is uploading, the page shall show
   a status saying that images are uploading, and remove it when the last
   upload ends.
-- **FR-IMAGE-009** An image block shall be inserted only after its upload
-  succeeds, so collaborators never see a block without an image. When the
-  member has left the page by then, the page shall show an error naming the
-  images that were not added.
+- **FR-IMAGE-009** While the device is online, an image block shall be
+  inserted only after its upload succeeds, so collaborators do not see a
+  block without an image. When the member has left the page by then, the
+  page shall show an error naming the images that were not added.
+
+### Offline
+
+- **FR-IMAGE-030** When the device is offline, or an upload cannot reach the
+  server, inserting an image on a page the member can write
+  (`FR-IMAGE-001`–`FR-IMAGE-003`, `FR-IMAGE-027`) shall still insert its
+  image block at once, under a blob document id chosen on the device, and
+  shall keep on the device the image's bytes and its blob document's
+  metadata (name, media type, size, and the page it was inserted in), queued
+  for upload. The size limit (`FR-IMAGE-006`) applies offline too.
+- **FR-IMAGE-031** An image block whose image is queued on the device shall
+  show the image from the device, on every page of that device that shows
+  the block, including after a reload.
+- **FR-IMAGE-032** When the connection returns and the device owner is
+  confirmed (`FR-SESSION-017`), the app shall upload each queued image under
+  its chosen id, in the order queued and after the page changes queued
+  before it (`FR-SYNC-011`), and shall delete the device's copy only once the
+  server has confirmed the upload. An upload refused because its page is not
+  on the server yet shall be tried again later; an upload refused for any
+  other reason shall be dropped from the queue with an error naming the
+  image.
+- **FR-IMAGE-033** A reference that cannot reach the server (`FR-IMAGE-022`,
+  `FR-IMAGE-023`) shall be queued on the device and sent when the connection
+  returns, after the uploads queued before it, instead of warning.
+- **FR-IMAGE-034** Queued uploads and references are unsent changes: they
+  shall be counted when signing out (`FR-SESSION-003`) and when the session
+  ends (`FR-SESSION-010`), kept while the session has ended
+  (`FR-SESSION-011`), sent when the device owner signs in again
+  (`FR-SESSION-013`), and never sent as another account (`FR-SESSION-020`).
+- **FR-IMAGE-035** When the device cannot store a queued image (its storage
+  is full or unavailable), the page shall show an error naming the image and
+  insert no block for it.
 
 ### Showing
 
@@ -117,7 +152,9 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 - **FR-IMAGE-012** When an image block's image cannot be loaded (deleted, no
   access, or offline), the block shall show a message that the image is
   unavailable instead of a broken image, and shall try again when the
-  browser comes back online. When the image's natural size is known, the
+  browser comes back online, and also at growing intervals while the page is
+  open, so an image uploaded later from another device appears without a
+  reload. When the image's natural size is known, the
   message shall take the box the image would take, with the image's aspect
   ratio, so the page does not shift when the image comes back.
 - **FR-IMAGE-013** Image blocks shall show on read-only pages and to readers;
@@ -138,9 +175,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   dropped, as clipboard content is untrusted (`FR-SECTION-063`).
 - **FR-IMAGE-022** After pasting image blocks into a page, the page shall add
   itself as a referrer of each pasted image's blob (`FR-BLOB-015`), so the
-  page's readers can see them. When adding a reference fails, the paste shall
-  stay and the page shall show one warning that some images may not be
-  visible to the page's other readers.
+  page's readers can see them. When the server refuses a reference, the paste
+  shall stay and the page shall show one warning that some images may not be
+  visible to the page's other readers; a reference that cannot reach the
+  server is queued (`FR-IMAGE-033`).
 - **FR-IMAGE-023** After a page is duplicated, the new page shall be added as a
   referrer of the blob of every image block it holds, with the same warning
   when that fails.
@@ -177,7 +215,8 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 
 ## Out of scope
 
-- Offline uploads and offline display of images.
+- Offline display of images that were uploaded already: only images queued
+  on the device show offline (`FR-IMAGE-031`).
 - Resizing, cropping, captions, editing the text alternative, and alignment.
 - Views of an image block (`FR-SECTION-077`).
 - Removing a page as a referrer when its image block is removed: referrers
@@ -186,6 +225,14 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
 
 ## Acceptance criteria
 
+- `FR-IMAGE-030`–`FR-IMAGE-035` — `web/src/lib/app/blobQueue.test.ts` (or
+  the module that holds the queue) stores, shows, orders, sends, retries,
+  and drops queued uploads and references against a stubbed server, and
+  counts them as unsent changes; `web/src/lib/api/offline.test.ts` opens the
+  new store and keeps older databases; `session.svelte.test.ts` counts and
+  keeps them through an ended session; a browser test inserts an image
+  offline, reloads, sees it from the device, and sees it uploaded with the
+  same id when the connection returns.
 - `FR-IMAGE-005`–`FR-IMAGE-008` — `web/src/lib/app/imageUpload.test.ts`
   checks the size limit, the request to `/api/blobs` with the page as parent,
   failures, and the uploading status.

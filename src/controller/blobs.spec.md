@@ -23,7 +23,7 @@ read-only blob documents), `src/ports/blob_store.rs` (storage port),
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-API`),
 [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
-(`FR-IMAGE`, the first client), and DR-0042.
+(`FR-IMAGE`, the first client), DR-0042, and DR-0043 (offline uploads).
 
 ## Context
 
@@ -82,6 +82,13 @@ access rule are built this way is recorded in DR-0042.
   cannot read gets `404`. The server shall decide this before it reads the
   body and check it again before it creates the blob document. That document
   becomes the blob's first referrer.
+- **FR-BLOB-018** An upload may name its blob document's id with the `id`
+  query parameter, a UUIDv7 chosen by the client while it was offline
+  (DR-0043). The server shall create the blob document under that id. When
+  the id already names a blob document the member owns, the server shall
+  answer `200` with that document's metadata and change nothing, so a
+  replayed upload is harmless; when it names any other document, the server
+  shall answer `403`; when it is not a UUIDv7, `400`.
 - **FR-BLOB-005** The server shall answer `401` to an upload without a
   session, and keep nothing.
 - **FR-BLOB-006** The server shall record the optional `name` query parameter,
@@ -212,7 +219,7 @@ access rule are built this way is recorded in DR-0042.
 
 ## Acceptance criteria
 
-- `FR-BLOB-001`–`FR-BLOB-017`, `FR-BLOB-020`–`FR-BLOB-022`,
+- `FR-BLOB-001`–`FR-BLOB-018`, `FR-BLOB-020`–`FR-BLOB-022`,
   `FR-BLOB-030`, `FR-BLOB-031` — `src/controller/blobs_tests.rs` drives
   the routes through the full HTTP stack against the in-memory repositories
   and a temporary filesystem store.

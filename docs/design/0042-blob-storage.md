@@ -1,6 +1,6 @@
 # DR-0042: Content-addressed blob storage, read through referring documents
 
-Status: accepted (2026-12-02)
+Status: accepted (2026-12-02); offline uploads added by DR-0043
 
 ## Context
 
