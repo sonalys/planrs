@@ -124,6 +124,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   there (`FR-SECTION-083`), and nothing where neither is. It shall never
   select or mark as selected a block or text at another height, such as the
   page's first image block.
+- **FR-SECTION-086** While a pointer drags a selection that started beside
+  the page content, upwards or downwards, the system shall move the
+  selection's end in place on every pointer move: the selection shall never
+  disappear, collapse, or show a different range for a frame in between, so
+  it does not blink.
 - **FR-SECTION-069** While a pointer that is dragging a selection is over a
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
@@ -523,6 +528,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   beside an image, and beside empty space on a page whose first block is an
   image, and asserts the selection holds only the word at that line (or the
   caret after the block), and no image block is marked selected.
+- `FR-SECTION-086` — `PageSections.selection.browser.test.ts` drags with a
+  real pointer from the right margin upwards across paragraphs and a block,
+  records the selection after every `selectionchange` and animation frame,
+  and asserts it never collapses or loses its anchor on the way.
 - `FR-SECTION-074` — `PageSections.selection.browser.test.ts` presses the
   page editor's own box just above a checklist and asserts that the press is
   not left to the browser, that the selection is outside the checklist while
