@@ -58,6 +58,8 @@
     confirmRemovePageProperty: (name: string) => void
     startPropertyEdit: (name: string, focusName?: boolean) => Promise<void>
     addPageProperty: () => Promise<void>
+    /** Whether the `url` property `name` is waiting for its preview (FR-PROP-068). */
+    linkPreviewPending?: (name: string) => boolean
   }
 
   let {
@@ -88,6 +90,7 @@
     confirmRemovePageProperty,
     startPropertyEdit,
     addPageProperty,
+    linkPreviewPending,
   }: Props = $props()
 
   let section = $state<HTMLElement | null>(null)
@@ -298,6 +301,7 @@
                     readOnly={!pageCanWrite}
                     showType={false}
                     commitInPlace
+                    linkDisplayToggle
                     ondone={() => void closePropertyEdit(name)}
                     oninvalid={(field) => (invalidValueField = field)}
                     loadReferenceTarget={(id) =>
@@ -316,6 +320,7 @@
                   {onOpenDocument}
                   {onOpenUser}
                   booleanLabel={name}
+                  linkLoading={linkPreviewPending?.(name) ?? false}
                   onToggleBoolean={pageCanWrite
                     ? (next) =>
                         void savePageProperties({

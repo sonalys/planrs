@@ -1,0 +1,159 @@
+import { tryDocumentId, type DocumentId } from './ids'
+
+/**
+ * A link with an optional preview (DR-0047). The same value is a `url`
+ * property's value (FR-PROP-064) and, without `display`, a link block's value
+ * (FR-LINK). The member who adds the link stores its preview; readers only
+ * show it.
+ */
+export interface LinkValue {
+  /** An absolute `http` or `https` URL. */
+  href: string
+  /** How a property or table cell shows the link; `compact` when absent. */
+  display?: LinkDisplay
+  preview?: LinkPreview
+}
+
+export type LinkDisplay = 'compact' | 'preview'
+
+/** What the linked page says about itself (FR-UNFURL-021). */
+export interface LinkPreview {
+  title: string
+  description?: string
+  site?: string
+  image?: LinkPreviewImage
+}
+
+/** The thumbnail, a blob the document refers to (FR-UNFURL-031). */
+interface LinkPreviewImage {
+  blob: DocumentId
+}
+
+/** The longest `href` a link keeps. Longer text is not a link. */
+const LINK_HREF_LIMIT = 8192
+/** The longest texts a preview may hold (FR-UNFURL-022). */
+const LINK_TITLE_LIMIT = 300
+const LINK_DESCRIPTION_LIMIT = 1000
+const LINK_SITE_LIMIT = 100
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * `text` as a link's `href`: an absolute `http` or `https` URL in the form the
+ * URL parser writes it, or `null` when it is not one (FR-PROP-030).
+ */
+export function linkHref(text: unknown): string | null {
+  if (typeof text !== 'string') return null
+  const trimmed = text.trim()
+  if (trimmed === '' || trimmed.length > LINK_HREF_LIMIT) return null
+  let url: URL
+  try {
+    url = new URL(trimmed)
+  } catch {
+    return null
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+  const href = url.toString()
+  return href.length > LINK_HREF_LIMIT ? null : href
+}
+
+/** A preview text no longer than `limit` characters, or `undefined`. */
+function previewText(value: unknown, limit: number): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const text = value.trim()
+  if (text === '' || Array.from(text).length > limit) return undefined
+  return text
+}
+
+/**
+ * A preview read from untrusted input (the clipboard or a stored value):
+ * `null` unless it has a title and every part it has is valid (FR-LINK-031).
+ */
+export function parseLinkPreview(value: unknown): LinkPreview | null {
+  if (!isRecord(value)) return null
+  const title = previewText(value.title, LINK_TITLE_LIMIT)
+  if (title === undefined) return null
+  const preview: LinkPreview = { title }
+  if (value.description !== undefined && value.description !== null) {
+    const description = previewText(value.description, LINK_DESCRIPTION_LIMIT)
+    if (description === undefined) return null
+    preview.description = description
+  }
+  if (value.site !== undefined && value.site !== null) {
+    const site = previewText(value.site, LINK_SITE_LIMIT)
+    if (site === undefined) return null
+    preview.site = site
+  }
+  if (value.image !== undefined && value.image !== null) {
+    const blob = isRecord(value.image) ? tryDocumentId(value.image.blob) : null
+    if (!blob) return null
+    preview.image = { blob }
+  }
+  return preview
+}
+
+/**
+ * A link read from untrusted input: `null` unless its `href` is an `http` or
+ * `https` URL. An invalid preview or display is dropped, keeping the link
+ * (FR-LINK-031, FR-PROP-064).
+ */
+export function parseLinkValue(value: unknown): LinkValue | null {
+  if (!isRecord(value)) return null
+  const href = linkHref(value.href)
+  if (href === null) return null
+  const link: LinkValue = { href }
+  if (value.display === 'compact' || value.display === 'preview') {
+    link.display = value.display
+  }
+  const preview = parseLinkPreview(value.preview)
+  if (preview) link.preview = preview
+  return link
+}
+
+/** How a link is shown; `compact` unless it says `preview`. */
+export function linkDisplay(link: LinkValue): LinkDisplay {
+  return link.display === 'preview' ? 'preview' : 'compact'
+}
+
+/** The text of a compact link: its title when known, else its `href`. */
+export function linkText(link: LinkValue): string {
+  return link.preview?.title ?? link.href
+}
+
+/** The host of `href` without a leading `www.`, or `href` itself. */
+export function linkHost(href: string): string {
+  try {
+    return new URL(href).hostname.replace(/^www\./, '')
+  } catch {
+    return href
+  }
+}
+
+/** The thumbnail blob of a link, if it has one. */
+export function linkImageBlob(link: LinkValue | null | undefined): DocumentId | null {
+  return link?.preview?.image?.blob ?? null
+}
+
+/**
+ * The preview in the endpoint's answer (FR-UNFURL-001), in the form a link
+ * stores it, or `null` when the answer is not one.
+ */
+export function linkPreviewFromAnswer(answer: unknown): LinkPreview | null {
+  if (!isRecord(answer)) return null
+  const image = isRecord(answer.image) ? tryDocumentId(answer.image.id) : null
+  return parseLinkPreview({
+    title: answer.title,
+    description: answer.description,
+    site: answer.site,
+    image: image ? { blob: image } : null,
+  })
+}
+
+/** Whether pasted text is one lone `http` or `https` link (FR-LINK-001). */
+export function loneLink(text: string): string | null {
+  const trimmed = text.trim()
+  if (trimmed === '' || /\s/.test(trimmed)) return null
+  return linkHref(trimmed)
+}

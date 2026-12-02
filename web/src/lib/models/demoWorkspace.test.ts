@@ -8,6 +8,7 @@ import {
   withDemoFolders,
 } from './demoWorkspace'
 import { CANVAS_INKS } from './canvas'
+import { linkHref, parseLinkValue } from './link'
 import { createDocumentAccessControl, documentMeta } from './documentAccess'
 import { userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
 import {
@@ -667,5 +668,32 @@ describe('withDemoFolders', () => {
       RESOURCES_FOLDER_KEY,
       other,
     ])
+  })
+})
+
+describe('planDemoWorkspace links', () => {
+  beforeAll(() => initWasm())
+
+  // FR-PROP-064: every seeded `url` value is a link object with an absolute
+  // `http` or `https` address, without a preview.
+  it('seeds url values as compact links', () => {
+    const { pages } = plan()
+    const links = pages.flatMap(({ snapshot }) =>
+      Object.entries(snapshot.properties as StoredProperties).filter(
+        ([, value]) => value?.type === 'url',
+      ),
+    )
+    expect(links.length).toBeGreaterThanOrEqual(4)
+    for (const [name, value] of links) {
+      expect(parseLinkValue(value?.value), name).toEqual(value?.value)
+      expect(value?.value, name).not.toHaveProperty('preview')
+    }
+    const shared = links.filter(([name]) => name.startsWith('Public'))
+    expect(shared).toHaveLength(2)
+    for (const [, value] of shared) {
+      expect(linkHref(parseLinkValue(value?.value)?.href)).toMatch(
+        /^http:\/\/localhost(:\d+)?\/#\/p\/[0-9a-f-]{36}$/,
+      )
+    }
   })
 })

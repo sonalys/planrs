@@ -9,6 +9,7 @@ import {
   type DocumentId,
   type TableRowKey,
 } from '@/lib/models/ids'
+import { linkHref, parseLinkValue } from '@/lib/models/link'
 import {
   defaultTablePropertyValue,
   INTERNAL_PROPERTY_KEYS,
@@ -169,9 +170,16 @@ export function tableCellSelectionText(
     type = record.type
     inner = record.value
   }
-  if (type === 'string' || type === 'url') {
+  if (type === 'string') {
     if (typeof inner === 'string') return inner
     return inner === undefined || inner === null ? '' : String(inner)
+  }
+  if (type === 'url') {
+    // FR-PROP-064: anything but a link reads as empty. A link shown by its
+    // title or as a card does not show its `href`, which is what is edited.
+    const link = parseLinkValue(inner)
+    if (!link) return ''
+    return link.preview ? null : link.href
   }
   if (type === 'integer' || type === 'float') {
     if (typeof inner === 'number') return String(inner)
@@ -319,6 +327,16 @@ export function tableCellPastedValue(
         user.id.toLowerCase() === raw || user.username.toLowerCase() === raw,
     )
     return match ? { type: 'user', value: { $user: match.id } } : undefined
+  }
+
+  // FR-PROP-070: a link copied from planrs keeps its display and preview. The
+  // clipboard is untrusted, so only a valid link is kept.
+  if (target === 'url' && entry.type === 'url') {
+    if (entry.value === null || entry.value === undefined) {
+      return { type: 'url', value: null }
+    }
+    const link = parseLinkValue(entry.value)
+    return link ? { type: 'url', value: link } : undefined
   }
 
   if (entry.type === target) return source
@@ -605,9 +623,10 @@ export function tableCellValueForColumn(
       mismatch: false,
     }
   } catch {
+    // A link has no text form to keep (FR-PROP-064), so it starts empty.
     return {
       value:
-        type === 'boolean'
+        type === 'boolean' || type === 'url'
           ? defaultTablePropertyValue(type)
           : { type, value: text },
       mismatch: true,
@@ -830,7 +849,10 @@ export function tableColumnTypeChangePlan(
  */
 export function tableCellDisplayEmpty(value: unknown): boolean {
   if (value === undefined || value === null) return true
-  const inner = propertyEntry(value).value
+  const entry = propertyEntry(value)
+  // FR-PROP-064: a `url` value that is not a link shows as empty.
+  if (entry.type === 'url') return parseLinkValue(entry.value) === null
+  const inner = entry.value
   return inner === undefined || inner === null || inner === ''
 }
 
@@ -943,8 +965,15 @@ export function tableCellRedacted(
   return redacted[source] === true || !canRead(source)
 }
 
-/** Parse a copied HTML cell value back into a reference or user property. */
-export function tableCellValueFromHtml(html: string): unknown | undefined {
+/**
+ * Parse a copied HTML cell value back into a reference or user property, or,
+ * for a `url` column (`targetType`), into the first `http` or `https` link it
+ * holds. Other columns keep a link's text rather than its address.
+ */
+export function tableCellValueFromHtml(
+  html: string,
+  targetType?: string,
+): unknown | undefined {
   if (html.trim() === '') return undefined
   const template = document.createElement('template')
   template.innerHTML = html
@@ -969,6 +998,12 @@ export function tableCellValueFromHtml(html: string): unknown | undefined {
     const id = tryUserId(mention.getAttribute('data-user-id'))
     if (id) return { type: 'user', value: { $user: id } }
   }
+  if (targetType !== undefined && tableColumnType(targetType) === 'url') {
+    for (const anchor of template.content.querySelectorAll('a[href]')) {
+      const href = linkHref(anchor.getAttribute('href'))
+      if (href) return { type: 'url', value: { href } }
+    }
+  }
   return undefined
 }
 
@@ -986,7 +1021,7 @@ export function tableCellChecklistSource(
   )
   if (values.length === 0) return undefined
   if (values.length === 1 && targetType !== 'string') {
-    const typed = tableCellValueFromHtml(values[0]?.html ?? '')
+    const typed = tableCellValueFromHtml(values[0]?.html ?? '', targetType)
     if (typed !== undefined) return typed
   }
   const text = values

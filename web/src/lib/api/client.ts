@@ -1,5 +1,6 @@
 import { tryDocumentId, userId } from '@/lib/models/ids'
 import type { DocumentId, UserId } from '@/lib/models/ids'
+import { linkPreviewFromAnswer, type LinkPreview } from '@/lib/models/link'
 import type {
   AuthMethods,
   CreatedInvitation,
@@ -207,6 +208,38 @@ export async function addBlobReference(
     { method: 'PUT', credentials: 'include' },
   )
   if (!response.ok) throw await failure(response)
+}
+
+/** How long the app waits for a preview, in milliseconds. */
+const LINK_PREVIEW_TIMEOUT_MS = 20_000
+
+/**
+ * Ask the server for the preview of `href`, with `document` as the document
+ * the link is added to; its thumbnail becomes a blob that document refers to
+ * (FR-UNFURL-001). Answers `null` for every failure: no connection, previews
+ * turned off, a link the server will not fetch, or a page without a preview.
+ * A failed preview is never an error to show (FR-LINK-004, FR-PROP-068).
+ */
+export async function requestLinkPreview(
+  href: string,
+  options: { document: DocumentId; signal?: AbortSignal },
+): Promise<LinkPreview | null> {
+  const query = new URLSearchParams({ document: options.document })
+  try {
+    const response = await fetch(`/api/link-previews?${query}`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: href }),
+      // The server answers within ten seconds (NFR-UNFURL-001); a request
+      // that hangs longer ends, so a loading state never sticks.
+      signal: options.signal ?? AbortSignal.timeout(LINK_PREVIEW_TIMEOUT_MS),
+    })
+    if (response.status !== 200) return null
+    return linkPreviewFromAnswer(await response.json())
+  } catch {
+    return null
+  }
 }
 
 export const api = {

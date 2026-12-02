@@ -9,6 +9,7 @@ mod events;
 mod graphql;
 mod hub;
 mod invitations;
+mod link_previews;
 mod oidc;
 pub mod onboarding;
 pub mod password;
@@ -23,6 +24,8 @@ mod ws_session;
 
 #[cfg(test)]
 mod blobs_tests;
+#[cfg(test)]
+mod link_previews_tests;
 #[cfg(test)]
 mod oidc_tests;
 #[cfg(test)]

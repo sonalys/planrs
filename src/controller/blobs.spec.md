@@ -23,7 +23,9 @@ read-only blob documents), `src/ports/blob_store.rs` (storage port),
 Related specs: [`product.spec.md`](../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-API`),
 [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md)
-(`FR-IMAGE`, the first client), DR-0042, and DR-0045 (offline uploads).
+(`FR-IMAGE`, the first client),
+[`link_previews.spec.md`](link_previews.spec.md) (`FR-UNFURL`, link preview
+thumbnails), DR-0042, and DR-0045 (offline uploads).
 
 ## Context
 
@@ -186,9 +188,10 @@ access rule are built this way is recorded in DR-0042.
   blob document (`FR-BLOB-018`), the references endpoint (`FR-BLOB-015`),
   and the maintenance job (`FR-BLOB-031`, `FR-BLOB-032`) change it.
 - **FR-BLOB-021** The server shall refuse, with `400`, to create a document of
-  content type `blob` by any means other than an upload or a pending blob
-  document (`FR-BLOB-019`): cloning one is refused, and so is changing a
-  document's content type to or from `blob`.
+  content type `blob` by any means other than an upload, a pending blob
+  document (`FR-BLOB-019`), or a link preview's thumbnail (`FR-UNFURL-031`):
+  cloning one is refused, and so is changing a document's content type to or
+  from `blob`.
 - **FR-BLOB-022** A principal who can read any of a blob document's referrers
   shall be able to read the blob document, through the access model's
   `referrer` relation, in addition to its owner and any direct grant on it.

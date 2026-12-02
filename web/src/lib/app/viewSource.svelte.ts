@@ -91,6 +91,9 @@ export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
   if (block.type === 'image') {
     return { status: 'error', message: 'A view cannot show an image.' }
   }
+  if (block.type === 'link') {
+    return { status: 'error', message: 'A view cannot show a link.' }
+  }
   return {
     status: 'ready',
     block,
@@ -169,14 +172,15 @@ export function chooseViewSourceBlock(blockId: string): void {
 
 /**
  * FR-SECTION-078: the blocks of the chosen page a view can show, in order.
- * Never a view, nor an image (FR-IMAGE-014).
+ * Never a view, an image (FR-IMAGE-014), or a link (FR-LINK-015).
  */
 export function viewSourceCandidates(
   editor: ViewSourceEditorState,
 ): PageSectionEntry[] {
   if (!editor.docId) return []
   return (sourceOf(editor.docId)?.blocks ?? []).filter(
-    (block) => block.type !== 'view' && block.type !== 'image',
+    (block) =>
+      block.type !== 'view' && block.type !== 'image' && block.type !== 'link',
   )
 }
 
@@ -243,6 +247,10 @@ export async function saveViewSource(): Promise<void> {
   }
   if (target.type === 'image') {
     editor.error = 'A view cannot show an image.'
+    return
+  }
+  if (target.type === 'link') {
+    editor.error = 'A view cannot show a link.'
     return
   }
   editor.loading = true

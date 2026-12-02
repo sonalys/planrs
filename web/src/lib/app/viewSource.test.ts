@@ -278,6 +278,31 @@ describe('view source picker', () => {
     })
   })
 
+  // FR-LINK-015
+  it('never offers or shows a link block', async () => {
+    const link = newSectionId()
+    fake.sources[SOURCE] = ready([
+      { id: table, type: 'table', table: { columns: [], rows: [], cells: {} } },
+      { id: link, type: 'link', link: { href: 'https://example.com/' } },
+    ])
+    openViewSourceEditor(viewId)
+    const editor = viewSourceState.viewSourceEditor
+    if (!editor) throw new Error('picker missing')
+    expect(viewSourceCandidates(editor).map((block) => block.id)).toEqual([
+      table,
+    ])
+    chooseViewSourceBlock(link)
+    await saveViewSource()
+    expect(viewSourceState.viewSourceEditor?.error).toBe(
+      'A view cannot show a link.',
+    )
+    expect(fake.saved).toEqual([])
+    expect(resolveViewTarget(viewOf(SOURCE, link))).toEqual({
+      status: 'error',
+      message: 'A view cannot show a link.',
+    })
+  })
+
   // FR-SECTION-077
   it('refuses a block that is gone or is a view', async () => {
     openViewSourceEditor(viewId)

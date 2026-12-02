@@ -8,6 +8,7 @@ export const PAGE_SECTION_LABELS: Record<PageSectionEntry['type'], string> = {
   table: 'Table',
   canvas: 'Canvas',
   image: 'Image',
+  link: 'Link',
 }
 
 function normalizeIcon(value: unknown): string {

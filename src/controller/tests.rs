@@ -510,6 +510,7 @@ fn test_state() -> Arc<AppState> {
         document_batch_writer: Arc::new(InMemoryDocumentBatchWriter::new(documents, access)),
         oidc: None,
         blob_store: test_blob_store(),
+        link_previews: None,
     }))
 }
 
@@ -555,6 +556,7 @@ impl TestServer {
             )),
             oidc: None,
             blob_store: test_blob_store(),
+            link_previews: None,
         }));
         let app = app_with_state(state.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -789,6 +791,7 @@ async fn login_sets_persisted_session_only_after_password_verification() {
         document_batch_writer: detached_batch_writer(),
         oidc: None,
         blob_store: test_blob_store(),
+        link_previews: None,
     }));
     let response = login(
         State(state.clone()),
@@ -4719,6 +4722,7 @@ async fn two_websocket_sessions_share_inline_reference_updates() {
             )),
             oidc: None,
             blob_store: test_blob_store(),
+            link_previews: None,
         },
         std::env::temp_dir().join(format!("planrs-ws-{}", Uuid::now_v7())),
     );
@@ -4878,6 +4882,7 @@ async fn serves_built_frontend_beside_the_api() {
             document_batch_writer: detached_batch_writer(),
             oidc: None,
             blob_store: test_blob_store(),
+            link_previews: None,
         },
         &dir,
     );

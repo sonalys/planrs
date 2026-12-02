@@ -1,3 +1,5 @@
+import { linkHref, linkText, parseLinkValue, type LinkValue } from './link'
+
 const PROPERTY_TYPES = [
   'string',
   'url',
@@ -119,8 +121,35 @@ export function propertyInputValue(value: unknown): string {
   if (entry.type === 'list' || entry.type === 'dict') {
     return entry.value === undefined ? '' : JSON.stringify(entry.value)
   }
+  // FR-PROP-064: a link is edited as its `href`; any other shape as empty.
+  if (entry.type === 'url') return parseLinkValue(entry.value)?.href ?? ''
   if (entry.value === undefined || entry.value === null) return ''
   return typeof entry.value === 'string' ? entry.value : String(entry.value)
+}
+
+/**
+ * The link a `url` value holds, or `null` when it is empty, of another type,
+ * or not a valid link (FR-PROP-064).
+ */
+export function urlPropertyLink(value: unknown): LinkValue | null {
+  const entry = propertyEntry(value)
+  return entry.type === 'url' ? parseLinkValue(entry.value) : null
+}
+
+/**
+ * The link to store when a writer saves the link `next` over `current`. The
+ * same `href` keeps the stored link with its preview; a new one keeps only the
+ * display, and its preview is asked for after it is saved (FR-PROP-068).
+ * `display` stands in for the display of a link that is not stored yet.
+ */
+export function editedLink(
+  current: LinkValue | null,
+  next: LinkValue | null,
+  display = current?.display,
+): LinkValue | null {
+  if (!next) return null
+  if (current && current.href === next.href) return current
+  return display ? { href: next.href, display } : { href: next.href }
 }
 
 /**
@@ -195,7 +224,8 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
     return color
   }
   if (type === 'url') {
-    if (text === '') return ''
+    // FR-PROP-064: a link holds its `href`; an empty link is `null`.
+    if (text === '') return null
     let url: URL
     try {
       url = new URL(text)
@@ -205,7 +235,9 @@ export function parsePropertyValue(type: PropertyType, raw: string): unknown {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       throw new Error('URL must start with http:// or https://')
     }
-    return url.toString()
+    const href = linkHref(text)
+    if (href === null) throw new Error('Enter a valid URL')
+    return { href } satisfies LinkValue
   }
   if (type === 'reference') {
     if (text === '') return null
@@ -373,7 +405,12 @@ export function defaultTablePropertyValue(type: string): unknown {
     return { type: value, value: 0 }
   }
   if (value === 'boolean') return { type: value, value: false }
-  if (value === 'reference' || value === 'user' || value === 'coordinates') {
+  if (
+    value === 'reference' ||
+    value === 'user' ||
+    value === 'coordinates' ||
+    value === 'url'
+  ) {
     return { type: value, value: null }
   }
   return { type: value, value: '' }
@@ -439,21 +476,12 @@ function scalarPropertyHtml(
     return escapeHtml(input === true ? 'true' : 'false')
   }
   if (type === 'url') {
-    const url = typeof input === 'string' ? input : ''
-    if (url === '') return ''
-    let href: string
-    try {
-      const parsed = new URL(url)
-      // Only http(s) links are safe to materialize as anchors; anything else
-      // stays escaped text so clipboard HTML cannot smuggle javascript: URLs.
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return escapeHtml(url)
-      }
-      href = parsed.toString()
-    } catch {
-      return escapeHtml(url)
-    }
-    return `<a href="${escapeAttribute(href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(url)}</a>`
+    // FR-PROP-070: a link copies as a link to its `href`. Only a valid link
+    // (http or https) becomes an anchor, so clipboard HTML cannot smuggle a
+    // `javascript:` URL; anything else copies as nothing.
+    const link = parseLinkValue(input)
+    if (!link) return ''
+    return `<a href="${escapeAttribute(link.href)}" target="_blank" rel="noopener noreferrer">${escapeHtml(linkText(link))}</a>`
   }
   return escapeHtml(propertyInputValue({ type, value: input }))
 }

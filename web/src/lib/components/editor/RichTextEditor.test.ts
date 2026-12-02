@@ -809,4 +809,30 @@ describe('RichTextEditor', () => {
     expect(anchor?.getAttribute('href') ?? '').toBe('')
     expect(editor).toHaveTextContent('unsafe')
   })
+
+  // FR-LINK-010, FR-EDITOR-018: a link in the text that claims a link card's
+  // class still opens through the editor, in a new tab without an opener,
+  // never by the browser following its own `rel` and `target`.
+  it('opens a text link styled as a link card through the editor', async () => {
+    const { editor } = await setup({
+      value:
+        '<p><a href="https://example.com/" class="link-card" rel="opener" target="_blank">card</a></p>',
+      readOnly: true,
+    })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    try {
+      const anchor = editor.querySelector('a')
+      expect(anchor).not.toBeNull()
+      const click = new MouseEvent('click', { bubbles: true, cancelable: true })
+      anchor?.dispatchEvent(click)
+      expect(click.defaultPrevented).toBe(true)
+      expect(open).toHaveBeenCalledWith(
+        'https://example.com/',
+        '_blank',
+        'noopener,noreferrer',
+      )
+    } finally {
+      open.mockRestore()
+    }
+  })
 })

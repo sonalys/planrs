@@ -150,6 +150,11 @@ function referenceValue(id: DocumentId) {
   return { type: 'reference', value: { $ref: id } }
 }
 
+/** A `url` value: a compact link without a preview (FR-PROP-064). */
+function urlValue(href: string) {
+  return { type: 'url', value: { href } }
+}
+
 function stringList(value: string[]) {
   return { type: 'list', item_type: 'string', value }
 }
@@ -324,7 +329,14 @@ export function planDemoWorkspace(
   const privateNotes = newDocumentId()
   const gallery = newDocumentId()
   const welcome = newDocumentId()
-  const publicLink = `#/p/${shared}`
+  // FR-PROP-064: a `url` value holds an absolute link, so the shared page's
+  // address is written out from the app's own origin.
+  const publicLink = urlValue(
+    new URL(
+      `#/p/${shared}`,
+      globalThis.location?.origin ?? 'http://localhost',
+    ).toString(),
+  )
   // Every block a view names is chosen first too (FR-SEED-018).
   const launchChecklistId = newSectionId()
   const sourceIntroId = newSectionId()
@@ -420,7 +432,7 @@ export function planDemoWorkspace(
       Status: stringValue('Active'),
       Teams: stringList(['Design', 'Engineering']),
       'Launch date': { type: 'date', value: '2026-12-15' },
-      Docs: { type: 'url', value: DOCS_URL },
+      Docs: urlValue(DOCS_URL),
     },
   })
 
@@ -480,7 +492,7 @@ export function planDemoWorkspace(
     ],
     properties: {
       Visibility: stringValue('Anyone with the link'),
-      'Public link': { type: 'url', value: publicLink },
+      'Public link': publicLink,
     },
   })
 
@@ -740,13 +752,13 @@ export function planDemoWorkspace(
     properties: {
       'Related page': referenceValue(project),
       Status: stringValue('Ready'),
-      Docs: { type: 'url', value: DOCS_URL },
+      Docs: urlValue(DOCS_URL),
       Release: { type: 'date', value: '2026-12-15' },
       Priority: { type: 'integer', value: 1 },
       Tags: stringList(['CRDT', 'offline', 'ReBAC']),
       Owner: { type: 'user', value: { $user: ownerId } },
       Visibility: stringValue('Workspace members'),
-      'Public demo': { type: 'url', value: publicLink },
+      'Public demo': publicLink,
     },
   })
 

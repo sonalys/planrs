@@ -7,6 +7,7 @@ import type {
   TableRowKey,
   UserId,
 } from './ids'
+import type { LinkValue } from './link'
 
 type SimpleSectionType =
   | 'string'
@@ -238,11 +239,25 @@ export interface ImageBlockConfig {
   alt?: string
 }
 
+/**
+ * A link block (FR-LINK): the link and the preview its writer stored, without
+ * the `display` a property's link has (DR-0047).
+ */
+export type LinkBlockConfig = Omit<LinkValue, 'display'>
+
 type HeadingLevel = 1 | 2 | 3
 
 export interface PageSectionEntry {
   id: SectionId
-  type: 'text' | 'heading' | 'checklist' | 'view' | 'table' | 'canvas' | 'image'
+  type:
+    | 'text'
+    | 'heading'
+    | 'checklist'
+    | 'view'
+    | 'table'
+    | 'canvas'
+    | 'image'
+    | 'link'
   level?: HeadingLevel
   value?: string
   table?: TableSectionConfig
@@ -250,6 +265,7 @@ export interface PageSectionEntry {
   view?: ViewBlockConfig
   canvas?: CanvasSectionConfig
   image?: ImageBlockConfig
+  link?: LinkBlockConfig
   /** A view inserted from the slash menu until its source is linked. */
   draft?: boolean
 }

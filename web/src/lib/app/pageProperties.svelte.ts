@@ -1,4 +1,5 @@
 import { tick } from 'svelte'
+import { withDocumentSocket } from '@/lib/api/documentSockets'
 import {
   cacheJson,
   isNetworkError,
@@ -10,6 +11,7 @@ import {
 import { errorText, parseSnapshot } from '@/lib/api/wasm'
 import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
 import { type DocumentId, tryDocumentId, tryUserId } from '@/lib/models/ids'
+import { linkText, parseLinkValue } from '@/lib/models/link'
 import {
   applyPropertyPatch,
   INTERNAL_PROPERTY_KEYS,
@@ -32,6 +34,11 @@ import {
 } from './access.svelte'
 import { handleUnauthorized } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
+import {
+  linkPreviewKey,
+  newLinkHref,
+  storeLinkPreview,
+} from './linkPreviews.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import {
   documentsState,
@@ -204,10 +211,19 @@ export async function flushQueuedProperties(): Promise<boolean> {
   return changed
 }
 
+/**
+ * Write the page's property map. `askPreviews` asks for the preview of each
+ * `url` value saved with a new `href` (FR-PROP-068); a rename, which only
+ * moves values, does not. `wholeMap` removes the stored properties that
+ * `properties` leaves out; without it only the given keys are written.
+ */
 async function writePageProperties(
   properties: Record<string, unknown>,
+  askPreviews = true,
+  wholeMap = true,
 ): Promise<boolean> {
-  if (!routingState.selectedId) return false
+  const pageId = routingState.selectedId
+  if (!pageId) return false
   if (!requireLocalWrite()) return false
   if (!pageDocumentState.crdt || !pageDocumentState.socket) {
     noticesState.editorError = 'Connect to a page before editing'
@@ -218,13 +234,16 @@ async function writePageProperties(
     for (const key of STRUCTURAL_PROPERTY_KEYS) delete next[key]
     const current = parseSnapshot(pageDocumentState.crdt).properties
     const updates: Uint8Array[] = []
+    const newLinks: Array<[string, string]> = []
     for (const [key, value] of Object.entries(next)) {
       if (sameValue(current[key], value)) continue
       updates.push(
         pageDocumentState.crdt.setProperty(key, JSON.stringify(value)),
       )
+      const href = askPreviews ? newLinkHref(current[key], value) : null
+      if (href) newLinks.push([key, href])
     }
-    for (const key of Object.keys(current)) {
+    for (const key of wholeMap ? Object.keys(current) : []) {
       if (Object.hasOwn(next, key)) continue
       updates.push(pageDocumentState.crdt.removeProperty(key))
     }
@@ -249,22 +268,60 @@ async function writePageProperties(
         }
       }
       documentsState.documents = documentsState.documents.map((document) =>
-        document.id === routingState.selectedId ? apply(document) : document,
+        document.id === pageId ? apply(document) : document,
       )
-      if (documentsState.documentMetadata[routingState.selectedId]) {
+      if (documentsState.documentMetadata[pageId]) {
         documentsState.documentMetadata = {
           ...documentsState.documentMetadata,
-          [routingState.selectedId]: apply(
-            documentsState.documentMetadata[routingState.selectedId],
-          ),
+          [pageId]: apply(documentsState.documentMetadata[pageId]),
         }
       }
+    }
+    // FR-PROP-068: the link is saved without a preview at once; its preview
+    // follows when the server answers.
+    for (const [key, href] of newLinks) {
+      void storeLinkPreview(href, pageId, linkPreviewKey(pageId, key), (apply) =>
+        updateStoredPageProperty(pageId, key, apply),
+      )
     }
     return true
   } catch (error) {
     noticesState.editorError = errorText(error)
     return false
   }
+}
+
+/**
+ * Store `apply(current)` as page property `key` of page `id`, unless it
+ * answers `undefined`: through the open page when it is still open, and
+ * otherwise through a connection to that page of its own.
+ */
+async function updateStoredPageProperty(
+  id: DocumentId,
+  key: string,
+  apply: (current: unknown) => unknown,
+): Promise<void> {
+  if (routingState.selectedId === id && pageDocumentState.crdt) {
+    const next = apply(parseSnapshot(pageDocumentState.crdt).properties[key])
+    // Only this key: the rest of the map may have changed since the save
+    // that asked for the preview, and is not this write's to restore.
+    if (next !== undefined) await writePageProperties({ [key]: next }, false, false)
+    return
+  }
+  let written: unknown
+  await withDocumentSocket(
+    id,
+    (document, socket) => {
+      const stored = parseSnapshot(document).properties[key]
+      const next = apply(stored)
+      if (next === undefined) return
+      written = next
+      const update = document.setProperty(key, JSON.stringify(next))
+      if (update.length > 0) socket.sendUpdate(update)
+    },
+    'properties',
+  )
+  if (written !== undefined) applyLocalProperties(id, { [key]: written })
 }
 
 export async function savePageProperties(
@@ -289,6 +346,7 @@ export async function savePageProperties(
   }
   return writePageProperties(
     applyPropertyPatch(pagePropertiesState.pageProperties, properties, replace),
+    !replace,
   )
 }
 
@@ -499,11 +557,25 @@ function propertyReferenceLabel(
       ? `${point.lat}, ${point.lng}`
       : ''
   }
+  if (entry.type === 'url') return linkLabel(entry.value)
+  if (entry.type === 'list' && entry.itemType === 'url') {
+    const items = Array.isArray(entry.value) ? entry.value : []
+    return items
+      .map(linkLabel)
+      .filter((text) => text !== '')
+      .join(', ')
+  }
   if (entry.type === 'list' || entry.type === 'dict') {
     return entry.value === undefined ? '' : JSON.stringify(entry.value)
   }
   if (entry.value === undefined || entry.value === null) return ''
   return typeof entry.value === 'string' ? entry.value : String(entry.value)
+}
+
+/** A link's text where a reference shows it (FR-PROP-065), or nothing. */
+function linkLabel(value: unknown): string {
+  const link = parseLinkValue(value)
+  return link ? linkText(link) : ''
 }
 
 function propertyValueFor(name: string, type: PropertyType): unknown {

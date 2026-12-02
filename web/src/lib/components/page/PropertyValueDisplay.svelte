@@ -1,6 +1,13 @@
 <script lang="ts">
+  import LinkPreviewCard from './LinkPreviewCard.svelte'
   import { tryDocumentId, tryUserId } from '@/lib/models/ids'
   import type { DocumentId, UserId } from '@/lib/models/ids'
+  import {
+    linkDisplay,
+    linkText,
+    parseLinkValue,
+    type LinkValue,
+  } from '@/lib/models/link'
   import {
     isColorValue,
     normalizeColor,
@@ -61,6 +68,16 @@
     referenceAccess?: (
       id: DocumentId,
     ) => 'readable' | 'unreadable' | 'unknown'
+    /**
+     * The top-level `url` value is waiting for its preview after it was saved
+     * with a new `href` (FR-PROP-068).
+     */
+    linkLoading?: boolean
+    /**
+     * Show every link compact, even one whose display is `preview`, for a
+     * surface too small for a card, such as a canvas object.
+     */
+    compactLinks?: boolean
   }
 
   let {
@@ -76,6 +93,8 @@
     referenceAccess,
     onToggleBoolean,
     booleanLabel,
+    linkLoading = false,
+    compactLinks = false,
   }: Props = $props()
 
   type PropertyType =
@@ -173,6 +192,10 @@
     }
     if (type === 'date') return isoDate(input)
     if (type === 'boolean') return input === true ? 'true' : 'false'
+    if (type === 'url') {
+      const link = parseLinkValue(input)
+      return link ? linkText(link) : ''
+    }
     if (input === undefined || input === null) return ''
     return typeof input === 'string' ? input : String(input)
   }
@@ -241,8 +264,18 @@
     return users.find((user) => user.id === id)?.username ?? id
   }
 
-  function urlValue(input: unknown): string {
-    return typeof input === 'string' ? input : ''
+  /**
+   * Whether a link shows as its preview card: only a whole value, not a list
+   * or dictionary item (FR-PROP-069), whose display is `preview` and that has
+   * a preview or is waiting for one (FR-PROP-066).
+   */
+  function showsCard(link: LinkValue, whole: boolean): boolean {
+    return (
+      whole &&
+      !compactLinks &&
+      linkDisplay(link) === 'preview' &&
+      (link.preview !== undefined || linkLoading)
+    )
   }
 
   /** The colour to paint a swatch with, or null when the value is not one. */
@@ -361,19 +394,30 @@
         onchange={(event) => onToggleBoolean?.(event.currentTarget.checked)}
       />
     {/if}
-  {:else if type === 'url' && urlValue(input) !== ''}
-    {#if reference}
-      <span>{urlValue(input)}</span>
+  {:else if type === 'url'}
+    {@const link = parseLinkValue(input)}
+    <!-- FR-PROP-064: a value that is not a link shows as empty. -->
+    {#if !link}
+      <span class="muted">—</span>
+    {:else if reference}
+      <span>{linkText(link)}</span>
+    {:else if showsCard(link, interactive)}
+      <!-- FR-PROP-066: the same card as a link block. -->
+      <LinkPreviewCard {link} loading={linkLoading} />
     {:else}
+      <!-- FR-PROP-065: the title when known, else the address; a new tab
+           without a referrer or an opener. -->
       <a
         class="property-display-link"
-        href={urlValue(input)}
+        href={link.href}
         target="_blank"
         rel="noopener noreferrer"
+        referrerpolicy="no-referrer"
         draggable="false"
+        aria-busy={(interactive && linkLoading) || undefined}
         onclick={(event) => event.stopPropagation()}
       >
-        {urlValue(input)}
+        {linkText(link)}
       </a>
     {/if}
   {:else if type === 'color' && swatchColor(input) !== null}

@@ -65,9 +65,20 @@ impl Drop for TelemetryGuard {
     }
 }
 
+/// The HTTP client's libraries name the host they connect to in their debug
+/// events; link previews connect to hosts members chose, so those libraries
+/// never log below `info`, whatever `RUST_LOG` says (`NFR-UNFURL-003`).
+fn without_link_hosts(filter: EnvFilter) -> EnvFilter {
+    ["reqwest=info", "hyper_util=info", "hyper=info"]
+        .into_iter()
+        .filter_map(|directive| directive.parse().ok())
+        .fold(filter, EnvFilter::add_directive)
+}
+
 pub fn init() -> Result<TelemetryGuard, Box<dyn Error>> {
-    let filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER));
+    let filter = without_link_hosts(
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(DEFAULT_FILTER)),
+    );
     if env::var("OTEL_SDK_DISABLED").is_ok_and(|value| value.eq_ignore_ascii_case("true")) {
         tracing_subscriber::registry()
             .with(filter)

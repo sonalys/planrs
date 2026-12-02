@@ -716,4 +716,52 @@ describe('sharing images with a page', () => {
     ).resolves.toBe(true)
     expect(fetchMock).not.toHaveBeenCalled()
   })
+
+  // FR-LINK-032: a link block's thumbnail is shared like an image, once.
+  it('adds the page as a referrer of each link thumbnail once', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    const thumbnail = newDocumentId()
+    const links = [
+      {
+        id: 'l1',
+        type: 'link',
+        link: {
+          href: 'https://example.com/a',
+          preview: { title: 'A', image: { blob: thumbnail } },
+        },
+      },
+      {
+        id: 'l2',
+        type: 'link',
+        link: {
+          href: 'https://example.com/b',
+          preview: { title: 'B', image: { blob: thumbnail } },
+        },
+      },
+      { id: 'l3', type: 'link', link: { href: 'https://example.com/c' } },
+      {
+        id: 'l4',
+        type: 'link',
+        link: {
+          href: 'https://example.com/d',
+          preview: { title: 'D', image: { blob: '../../users' } },
+        },
+      },
+      {
+        id: 'l5',
+        type: 'link',
+        link: {
+          href: 'https://example.com/e',
+          preview: { title: 'E', image: { blob } },
+        },
+      },
+    ] as unknown as PageSectionEntry[]
+    await expect(
+      shareImagesWith([...links, blocks[0] as PageSectionEntry], PAGE),
+    ).resolves.toBe(true)
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      `/api/blobs/${thumbnail}/references/${PAGE}`,
+      `/api/blobs/${blob}/references/${PAGE}`,
+    ])
+  })
 })

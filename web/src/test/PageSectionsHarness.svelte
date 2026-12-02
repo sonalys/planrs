@@ -76,6 +76,15 @@
      * wires it (`PageCanvas.svelte`); without it a canvas is an empty frame.
      */
     realCanvas?: boolean
+    /** FR-LINK: what the app does for link blocks; nothing unless given. */
+    linkPreviewPending?: ComponentProps<typeof PageSections>['linkPreviewPending']
+    onRequestLinkBlockPreview?: ComponentProps<
+      typeof PageSections
+    >['requestLinkBlockPreview']
+    onShowLinkBlockAsLink?: ComponentProps<
+      typeof PageSections
+    >['showLinkBlockAsLink']
+    onLinkBlockAdded?: ComponentProps<typeof PageSections>['linkBlockAdded']
   }
 
   let {
@@ -119,6 +128,10 @@
     onPasteImageFiles,
     imageUploads = 0,
     realCanvas = false,
+    linkPreviewPending,
+    onRequestLinkBlockPreview,
+    onShowLinkBlockAsLink,
+    onLinkBlockAdded,
   }: Props = $props()
 
   // The harness only seeds the initial values; the component owns the rest.
@@ -229,6 +242,14 @@
       onTextSectionCommand?.(sectionId, commandId, html, insert),
     // svelte-ignore state_referenced_locally
     pasteImageFiles: onPasteImageFiles,
+    // svelte-ignore state_referenced_locally
+    linkPreviewPending,
+    // svelte-ignore state_referenced_locally
+    requestLinkBlockPreview: onRequestLinkBlockPreview,
+    // svelte-ignore state_referenced_locally
+    showLinkBlockAsLink: onShowLinkBlockAsLink,
+    // svelte-ignore state_referenced_locally
+    linkBlockAdded: onLinkBlockAdded,
     beginChecklistDrag: () => {},
     beginTableColumnDrag: () => {},
     beginTableRowDrag: () => {},

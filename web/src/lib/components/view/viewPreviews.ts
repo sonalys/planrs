@@ -27,6 +27,7 @@ import {
   checklistLabelValue,
 } from '@/lib/models/checklist'
 import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
+import { linkText, parseLinkValue } from '@/lib/models/link'
 import { propertyEntry, propertyValueAtPath } from '@/lib/models/properties'
 import {
   type CanvasSectionConfig,
@@ -153,9 +154,13 @@ function previewValueText(value: unknown): string {
   const inner = entry.value
   if (inner === undefined || inner === null) return ''
   if (entry.type === 'boolean') return inner === true ? '✓' : ''
+  if (entry.type === 'url') {
+    const link = parseLinkValue(inner)
+    return link ? linkText(link) : ''
+  }
   if (entry.type === 'list' && Array.isArray(inner)) {
     return inner
-      .map((item) => previewValueText(item))
+      .map((item) => previewValueText({ type: entry.itemType, value: item }))
       .filter((text) => text !== '')
       .join(', ')
   }
@@ -341,6 +346,8 @@ export function blockKindLabel(block: PageSectionEntry): string {
       return 'View'
     case 'image':
       return 'Image'
+    case 'link':
+      return 'Link'
     default:
       return 'Text'
   }

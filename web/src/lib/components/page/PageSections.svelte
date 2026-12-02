@@ -58,6 +58,10 @@
     TableSectionConfig,
     ViewBlockConfig,
   } from '@/lib/models/types'
+  import type {
+    LinkBlockEditor,
+    LinkBlockEditorSource,
+  } from '@/lib/app/linkBlocks.svelte'
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
@@ -68,6 +72,7 @@
   import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
   import ChecklistBlock from './ChecklistBlock.svelte'
   import ImageBlock from './ImageBlock.svelte'
+  import LinkBlock from './LinkBlock.svelte'
 
   type PageSectionKey = string
 
@@ -167,6 +172,26 @@
     ) => void
     /** FR-IMAGE-008: how many images are uploading. */
     imageUploads?: number
+    /** FR-LINK-005: whether link block `id` is waiting for its preview. */
+    linkPreviewPending?: (id: string) => boolean
+    /** FR-LINK-022: the browser is online, so a preview can be asked for. */
+    networkOnline?: boolean
+    /** FR-LINK-022: ask again for the preview of a link block. */
+    requestLinkBlockPreview?: (
+      id: SectionId,
+      editor: LinkBlockEditorSource,
+    ) => unknown
+    /** FR-LINK-020: turn a link block into a link in the text. */
+    showLinkBlockAsLink?: (id: SectionId, editor: LinkBlockEditorSource) => unknown
+    /**
+     * FR-LINK-001, FR-LINK-021: the page editor added link block `id`, in
+     * place of the text section `replaced` when it took one away.
+     */
+    linkBlockAdded?: (
+      id: string,
+      replaced: string | null,
+      editor: LinkBlockEditorSource,
+    ) => void
     checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
     remoteSelections: ChecklistProps['remoteSelections']
@@ -371,6 +396,11 @@
     pastePageBlocks,
     pasteImageFiles,
     imageUploads = 0,
+    linkPreviewPending,
+    networkOnline = true,
+    requestLinkBlockPreview,
+    showLinkBlockAsLink,
+    linkBlockAdded,
     checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
@@ -545,6 +575,18 @@
   ): void {
     if (handle) flowSelectionHandles.set(key, handle)
     else flowSelectionHandles.delete(key)
+  }
+
+  /**
+   * FR-LINK-023: the page editor, which changes link blocks as steps of its
+   * history; read when a change is made, so a reconnect's new editor is used.
+   */
+  function linkBlockEditor(): LinkBlockEditor | null {
+    const handle = flowSelectionHandles.get('page-root')
+    const { writePageBlock, showBlockAsLink } = handle ?? {}
+    return writePageBlock && showBlockAsLink
+      ? { writePageBlock, showBlockAsLink }
+      : null
   }
 
   function eventElement(event: Event): Element | null {
@@ -2242,6 +2284,13 @@
         frames.push(frame)
         continue
       }
+      if (section.type === 'link') {
+        // FR-LINK-031: a link block copies its link and stored preview.
+        if (!part.whole || !section.link) continue
+        blocks.push({ type: 'link', link: section.link })
+        frames.push(frame)
+        continue
+      }
       if (section.type === 'canvas') {
         // FR-CANVAS-041: a canvas is copied whole or not at all.
         if (!part.whole || !section.canvas) continue
@@ -3121,6 +3170,46 @@
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
+  {:else if section.type === 'link'}
+    <!-- FR-LINK-010, FR-LINK-014: shown to every reader of the page; only a
+         writer of a writable page gets its actions. -->
+    <section
+      class="block link-section-block page-block"
+      class:dragging={pageSectionDragKeys.includes(section.id)}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+      role="group"
+      aria-label={pageSectionLabel(section)}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      <div
+        class="page-block-content"
+        data-focus-key={section.id}
+        inert={pageReorderMode}
+      >
+        <LinkBlock
+          link={section.link}
+          loading={linkPreviewPending?.(section.id) ?? false}
+          canWrite={pageCanWrite}
+          online={networkOnline}
+          onShowAsLink={showLinkBlockAsLink
+            ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
+            : undefined}
+          onLoadPreview={requestLinkBlockPreview
+            ? () => requestLinkBlockPreview(section.id, linkBlockEditor)
+            : undefined}
+        />
+      </div>
+      {@render pageSectionArrangeChrome(section.id)}
+      {@render blockEndCaret(section.id)}
+    </section>
   {:else}
     <section
       class="block table-block page-block"
@@ -3316,6 +3405,9 @@
                     ),
                 )
             : undefined}
+          onlinkblockadded={linkBlockAdded && pageRoot
+            ? (id, replaced) => linkBlockAdded(id, replaced, linkBlockEditor)
+            : undefined}
           onselectionhandle={(handle) => registerFlowSelectionHandle(key, handle)}
           onchange={() => {}}
         />
@@ -3371,7 +3463,7 @@
       {@render dropzone(index)}
       {#if run}
         {@render flowEditor(run.key, run.sections.map(sectionFlowInput), false)}
-      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table' || section.type === 'canvas' || section.type === 'image'}
+      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table' || section.type === 'canvas' || section.type === 'image' || section.type === 'link'}
         {@render sectionBlock(section, index)}
   {:else if section.type === 'heading'}
     {@const headingLevel = section.level ?? 2}

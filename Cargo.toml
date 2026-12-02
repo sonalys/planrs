@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-local-graphql"]
+members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-link-preview", "crates/planrs-local-graphql"]
 resolver = "3"
 
 [workspace.package]
@@ -14,6 +14,7 @@ publish = false
 authz = { path = "crates/authz", default-features = false }
 planrs-api = { path = "crates/planrs-api" }
 planrs-auth = { path = "crates/planrs-auth" }
+planrs-link-preview = { path = "crates/planrs-link-preview" }
 planrs-local-graphql = { path = "crates/planrs-local-graphql" }
 
 async-trait = "0.1.92"
@@ -125,6 +126,11 @@ openidconnect = { version = "4.1.0", default-features = false, features = [
     "accept-rfc3339-timestamps",
     "accept-string-booleans",
 ] }
+# Link previews (DR-0047): the scraper's rules, and an HTTP client of its own
+# whose resolver refuses addresses that are not public. Same reqwest and TLS
+# stack as the single sign-on client: rustls with ring and webpki roots.
+planrs-link-preview.workspace = true
+reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true

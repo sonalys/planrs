@@ -52,6 +52,19 @@
     >['onPasteImageFiles']
     /** How many images are uploading, read on every render. */
     imageUploads?: () => number
+    /** FR-LINK: what the app does for link blocks; nothing unless given. */
+    linkPreviewPending?: ComponentProps<
+      typeof PageSectionsHarness
+    >['linkPreviewPending']
+    onRequestLinkBlockPreview?: ComponentProps<
+      typeof PageSectionsHarness
+    >['onRequestLinkBlockPreview']
+    onShowLinkBlockAsLink?: ComponentProps<
+      typeof PageSectionsHarness
+    >['onShowLinkBlockAsLink']
+    onLinkBlockAdded?: ComponentProps<
+      typeof PageSectionsHarness
+    >['onLinkBlockAdded']
   }
 
   let {
@@ -64,6 +77,10 @@
     onTextSectionCommand,
     onPasteImageFiles,
     imageUploads = () => 0,
+    linkPreviewPending,
+    onRequestLinkBlockPreview,
+    onShowLinkBlockAsLink,
+    onLinkBlockAdded,
   }: Props = $props()
 
   function viewBlock(view: ViewBlockConfig): PageSectionEntry | null {
@@ -225,4 +242,8 @@
   {onTextSectionCommand}
   {onPasteImageFiles}
   imageUploads={imageUploads()}
+  {linkPreviewPending}
+  {onRequestLinkBlockPreview}
+  {onShowLinkBlockAsLink}
+  {onLinkBlockAdded}
 />
