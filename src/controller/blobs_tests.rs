@@ -410,6 +410,7 @@ async fn an_uploaded_file_is_stored_by_digest_and_served_with_its_headers() {
     assert_eq!(response.status(), StatusCode::OK);
     let tag = format!("\"{digest}\"");
     let length = PNG.len().to_string();
+    let resource_policy = axum::http::HeaderName::from_static("cross-origin-resource-policy");
     for (name, value) in [
         (&CONTENT_TYPE, "image/png"),
         (&CONTENT_LENGTH, length.as_str()),
@@ -417,6 +418,7 @@ async fn an_uploaded_file_is_stored_by_digest_and_served_with_its_headers() {
         (&CACHE_CONTROL, "private, no-cache"),
         (&X_CONTENT_TYPE_OPTIONS, "nosniff"),
         (&CONTENT_SECURITY_POLICY, "default-src 'none'; sandbox"),
+        (&resource_policy, "same-origin"),
         (&CONTENT_DISPOSITION, "inline"),
     ] {
         assert_eq!(header(&response, name), Some(value), "{name}");
@@ -554,6 +556,63 @@ async fn a_file_over_the_limit_is_refused_and_leaves_nothing() {
 
     assert!(workspace.files().is_empty(), "{:?}", workspace.files());
     assert!(workspace.blob_documents().await.is_empty());
+}
+
+// FR-BLOB-017
+#[tokio::test]
+async fn uploads_and_references_from_another_origin_are_refused() {
+    let workspace = Workspace::new();
+    let alice = workspace.member("alice", "member").await;
+    let page = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let other = workspace.page(PROJECTS_FOLDER, &alice).await;
+    let id = workspace.uploaded(&alice, page, PNG).await;
+    let request = |method: &str, uri: String, site: &str| {
+        Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(COOKIE, format!("session={}", alice.token))
+            .header("sec-fetch-site", site)
+            .body(Body::from(PNG))
+            .unwrap()
+    };
+    for site in ["same-site", "cross-site"] {
+        let upload = workspace
+            .send(request("POST", format!("/api/blobs?document={page}"), site))
+            .await;
+        assert_eq!(upload.status(), StatusCode::FORBIDDEN, "{site}");
+        let reference = workspace
+            .send(request(
+                "PUT",
+                format!("/api/blobs/{id}/references/{other}"),
+                site,
+            ))
+            .await;
+        assert_eq!(reference.status(), StatusCode::FORBIDDEN, "{site}");
+    }
+    assert_eq!(workspace.blob_documents().await.len(), 1);
+    let stored = workspace
+        .summary(DocumentId::parse(&id).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stored.properties["referrers"], json!([page]));
+
+    // The app's own requests go through.
+    let upload = workspace
+        .send(request(
+            "POST",
+            format!("/api/blobs?document={page}"),
+            "same-origin",
+        ))
+        .await;
+    assert_eq!(upload.status(), StatusCode::CREATED);
+    let reference = workspace
+        .send(request(
+            "PUT",
+            format!("/api/blobs/{id}/references/{other}"),
+            "same-origin",
+        ))
+        .await;
+    assert_eq!(reference.status(), StatusCode::NO_CONTENT);
 }
 
 // FR-BLOB-005
@@ -1133,13 +1192,25 @@ async fn only_an_upload_makes_a_blob_document() {
         "referrers": [page],
     });
     reserved(create_document_service(&workspace.state, &admin, blob.clone()).await);
-    // Copying a blob document would make one too.
+    // Copying a blob document would make one too, and a copy under another
+    // content type would carry its path and referrers into a writable
+    // document.
+    for overrides in [
+        json!({ "folder": PROJECTS_FOLDER }),
+        json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+    ] {
+        reserved(clone_document_service(&workspace.state, &admin, blob_id, overrides).await);
+    }
     reserved(
-        clone_document_service(
+        apply_document_batch_service(
             &workspace.state,
             &admin,
-            blob_id,
-            json!({ "folder": PROJECTS_FOLDER }),
+            vec![DocumentBatchOperation {
+                id: DocumentId::new(),
+                source_id: Some(blob_id),
+                properties: json!({ "content_type": "page", "folder": PROJECTS_FOLDER }),
+                update: None,
+            }],
         )
         .await,
     );
@@ -1266,6 +1337,12 @@ async fn maintenance_removes_blobs_nothing_refers_to_and_their_bytes() {
     assert!(exists(&of_live).await);
     assert!(exists(&of_trashed).await);
     assert!(exists(&both).await);
+    // FR-BLOB-016: a blob that stays forgets the referrer that is gone.
+    let stored = workspace
+        .summary(DocumentId::parse(&both).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(stored.properties["referrers"], json!([live]));
     // The bytes the removed document named are still named by another.
     files.retain(|file| *file != orphan.key.to_string());
     assert_eq!(workspace.files(), files);

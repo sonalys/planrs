@@ -455,14 +455,38 @@ impl AccessControl {
     }
 
     pub fn document_access(&self, document: &DocumentMeta) -> AccessLevel {
-        let access = self.document_access_with_engine(document);
-        // A blob document's properties are its blob's metadata, outside the
-        // CRDT: no one edits, moves, or retypes it, owners and
-        // administrators included (`FR-BLOB-020`, DR-0042).
         if document.content_type == BLOB_CONTENT_TYPE {
-            access.min(AccessLevel::Read)
+            return self.blob_access(document);
+        }
+        self.document_access_with_engine(document)
+    }
+
+    /// A blob document's access. Its properties are its blob's metadata,
+    /// outside the CRDT: no one edits, moves, or retypes it, owners and
+    /// administrators included (`FR-BLOB-020`, DR-0042).
+    ///
+    /// The engine resolves the `referrer` relation in one check, but the
+    /// referrer hop comes on top of each referrer's own ancestors, so a
+    /// referrer as deep as a document may be would exceed the engine's depth
+    /// and fail the whole check, hiding the other referrers. When the engine
+    /// does not grant reading, each referrer is therefore asked on its own:
+    /// reading any of them is reading the blob (`FR-BLOB-022`).
+    fn blob_access(&self, blob: &DocumentMeta) -> AccessLevel {
+        if self.document_access_with_engine(blob).can_read() {
+            return AccessLevel::Read;
+        }
+        let readable_referrer = referrers_in(blob, &self.documents).any(|referrer| {
+            self.documents.get(&referrer).is_some_and(|referrer| {
+                // Blob documents never refer to anything; not following
+                // them also keeps this from recursing.
+                referrer.content_type != BLOB_CONTENT_TYPE
+                    && self.document_access_with_engine(referrer).can_read()
+            })
+        });
+        if readable_referrer {
+            AccessLevel::Read
         } else {
-            access
+            AccessLevel::None
         }
     }
 

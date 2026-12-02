@@ -1470,6 +1470,26 @@ impl DocumentRepository for InMemoryDocumentRepository {
         for id in &unreferenced {
             documents.remove(id);
         }
+        // The blobs that stay forget referrers that are gone.
+        let existing = documents.keys().copied().collect::<HashSet<_>>();
+        for document in documents.values_mut() {
+            if !is_blob_document(document) {
+                continue;
+            }
+            let Some(referrers) = document
+                .properties
+                .get_mut("referrers")
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            referrers.retain(|referrer| {
+                referrer
+                    .as_str()
+                    .and_then(|id| DocumentId::parse(id).ok())
+                    .is_some_and(|id| existing.contains(&id))
+            });
+        }
         Ok(unreferenced.len() as u64)
     }
 }

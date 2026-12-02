@@ -117,8 +117,9 @@ access rule are built this way is recorded in DR-0042.
   document, the server shall answer `404`: an unreadable blob looks missing,
   as in `FR-DOC-006`.
 - **FR-BLOB-012** Every blob download shall carry
-  `X-Content-Type-Options: nosniff` and
-  `Content-Security-Policy: default-src 'none'; sandbox`. It shall carry
+  `X-Content-Type-Options: nosniff`,
+  `Content-Security-Policy: default-src 'none'; sandbox`, and
+  `Cross-Origin-Resource-Policy: same-origin`. It shall carry
   `Content-Disposition: inline` for `image/png`, `image/jpeg`, `image/gif`,
   `image/webp`, and `image/avif`, and `Content-Disposition: attachment` with
   the blob's name (when it has one) for every other media type.
@@ -140,6 +141,10 @@ access rule are built this way is recorded in DR-0042.
   malformed, missing, unreadable, or not a blob document, `400` when the
   document id is malformed, `404` when the document is missing or unreadable,
   and `403` when the member can only read the document.
+- **FR-BLOB-017** When an upload or a reference request carries a
+  `Sec-Fetch-Site` header other than `same-origin` or `none`, the server shall
+  answer `403` and change nothing, so a page of another origin cannot upload
+  or reference in a member's name.
 - **FR-BLOB-016** A blob document shall have at most 64 referrers. When a
   reference would add a 65th, the server shall answer `409` and change
   nothing; access decisions consider at most the first 64 referrers.
@@ -172,8 +177,9 @@ access rule are built this way is recorded in DR-0042.
   matches shall count as new again.
 - **FR-BLOB-031** The background maintenance job shall permanently delete blob
   documents that are more than one hour old and none of whose referrers
-  exists any more. A referrer in the trash still exists and keeps the blob
-  document.
+  exists any more, and shall remove from every other blob document the
+  referrers that no longer exist. A referrer in the trash still exists and
+  keeps the blob document.
 
 ### Configuration
 
@@ -198,12 +204,15 @@ access rule are built this way is recorded in DR-0042.
 - Removing a referrer when a document stops showing a blob; referrers are
   only added, and leave with the referrer document itself.
 - Renaming or replacing a blob; a new upload makes a new blob document.
+- Listing blob documents: document listings decide access within the listed
+  page of documents, so they show a blob document only to its owner and to
+  principals with a grant on it, not to readers of its referrers.
 - Range requests, resumable uploads, upload progress, and quotas.
 - Storage other than one server's local filesystem.
 
 ## Acceptance criteria
 
-- `FR-BLOB-001`–`FR-BLOB-016`, `FR-BLOB-020`–`FR-BLOB-022`,
+- `FR-BLOB-001`–`FR-BLOB-017`, `FR-BLOB-020`–`FR-BLOB-022`,
   `FR-BLOB-030`, `FR-BLOB-031` — `src/controller/blobs_tests.rs` drives
   the routes through the full HTTP stack against the in-memory repositories
   and a temporary filesystem store.

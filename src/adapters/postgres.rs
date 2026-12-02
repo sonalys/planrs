@@ -2427,6 +2427,39 @@ impl DocumentRepository for PostgresRepository {
         .map_err(RepositoryError::storage(
             "Failed to delete unreferenced blob documents",
         ))?;
+        // The blobs that stay forget referrers that are gone, so ids of
+        // purged documents neither count towards the referrer limit nor cost
+        // a lookup in every access check (`FR-BLOB-016`, `FR-BLOB-031`).
+        sqlx::query(
+            "UPDATE documents blob \
+             SET properties = jsonb_set(blob.properties, '{referrers}', COALESCE(( \
+                 SELECT jsonb_agg(referrer.id ORDER BY referrer.position) \
+                 FROM jsonb_array_elements_text(blob.properties->'referrers') \
+                      WITH ORDINALITY AS referrer(id, position) \
+                 JOIN documents document ON document.id = CASE \
+                     WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                     THEN referrer.id::uuid END \
+             ), '[]'::jsonb)) \
+             WHERE blob.properties @> $1::jsonb \
+               AND jsonb_typeof(blob.properties->'referrers') = 'array' \
+               AND EXISTS ( \
+                   SELECT 1 \
+                   FROM jsonb_array_elements_text(blob.properties->'referrers') AS referrer(id) \
+                   WHERE NOT EXISTS ( \
+                       SELECT 1 FROM documents document WHERE document.id = CASE \
+                           WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
+                           THEN referrer.id::uuid END \
+                   ) \
+               )",
+        )
+        .bind(Json(
+            serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
+        ))
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to remove gone referrers from blob documents",
+        ))?;
         transaction
             .commit()
             .await

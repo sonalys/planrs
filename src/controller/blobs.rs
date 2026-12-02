@@ -225,6 +225,16 @@ fn matches_if_none_match(headers: &HeaderMap, tag: &str) -> bool {
         })
 }
 
+/// Whether the browser says the request comes from a page of another origin.
+/// The upload takes any body, so a form on a sibling site (which still sends
+/// the `SameSite=Lax` cookie) could otherwise upload in a member's name
+/// (`FR-BLOB-017`). Clients that send no `Sec-Fetch-Site` are not browsers.
+fn from_another_origin(headers: &HeaderMap) -> bool {
+    headers
+        .get("sec-fetch-site")
+        .is_some_and(|site| site != "same-origin" && site != "none")
+}
+
 fn insert_header(response: &mut Response, name: HeaderName, value: &str) {
     match HeaderValue::from_str(value) {
         Ok(value) => {
@@ -324,6 +334,9 @@ pub(super) async fn upload_blob(
     let Some(Extension(user)) = user else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if from_another_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let principal = AccessPrincipal::from_user(&user);
     let Ok(Query(query)) = query else {
         return plain(StatusCode::BAD_REQUEST, "Invalid query parameters");
@@ -520,6 +533,13 @@ pub(super) async fn download_blob(
     insert_header(&mut response, ETAG, &tag);
     insert_header(&mut response, CACHE_CONTROL, BLOB_CACHE_CONTROL);
     insert_header(&mut response, X_CONTENT_TYPE_OPTIONS, "nosniff");
+    // Only the app itself embeds a blob, not a page of a sibling site that
+    // the member's cookie would also reach (`FR-BLOB-012`).
+    insert_header(
+        &mut response,
+        HeaderName::from_static("cross-origin-resource-policy"),
+        "same-origin",
+    );
     insert_header(
         &mut response,
         CONTENT_SECURITY_POLICY,
@@ -537,10 +557,14 @@ pub(super) async fn reference_blob(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthenticatedUser>>,
     Path((id, document)): Path<(String, String)>,
+    headers: HeaderMap,
 ) -> Response {
     let Some(Extension(user)) = user else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    if from_another_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let principal = AccessPrincipal::from_user(&user);
     let blob = match readable_blob(&state, &principal, &id).await {
         Ok(Some(blob)) => blob,

@@ -28,9 +28,16 @@ behavior is specified in [`blobs.spec.md`](../../src/controller/blobs.spec.md)
   `PLANRS_BLOB_DIR`. An upload is streamed into `<uuid>.part` while it is
   hashed; if the digest is already stored, the stored file is kept and only
   its modification time is refreshed, otherwise the temporary file is
-  `fsync`ed and renamed to the digest. Stored bytes are therefore immutable,
-  identical uploads take the space of one, and a digest never names a
-  partial file.
+  `fsync`ed and hard-linked as the digest (a link, unlike a rename, never
+  replaces a file that a concurrent identical upload stored first), then the
+  directory is `fsync`ed. Stored bytes are therefore immutable, identical
+  uploads take the space of one, and a digest never names a partial file.
+- **Each referrer is resolved on its own when needed.** The engine checks
+  `referrer->can_read` in one pass, but the referrer hop sits on top of each
+  referrer's own ancestor chain, so a referrer as deep as a document may be
+  would exceed the engine's depth and fail the whole check. When the engine
+  does not grant reading, the access model asks each referrer separately;
+  one unresolvable referrer never hides the others.
 - **Metadata is a document per upload.** Each upload creates a document with
   `content_type: "blob"` and `name`, `media_type`, `size`, `sha256`, `path`
   (the digest), and `referrers` in its JSONB `properties`; its CRDT state is

@@ -32,14 +32,30 @@ fn document_write_error(error: RepositoryError) -> ServiceError {
 }
 
 /// Validate that the principal may place a new document at the requested
-/// folder, parent, or workspace root. Shared by creation, cloning, and blob
-/// uploads.
-pub(super) async fn validate_document_placement(
+/// folder, parent, or workspace root. Shared by creation and cloning.
+async fn validate_document_placement(
     state: &AppState,
     principal: &AccessPrincipal,
     properties: &Value,
 ) -> Result<(), ServiceError> {
     validate_document_placement_among(state, principal, properties, &HashMap::new(), false).await
+}
+
+/// A blob document is never copied, not even into another content type: a
+/// copy would carry the blob's path and referrers into a document its
+/// cloner writes (`FR-BLOB-021`, DR-0042).
+fn refuse_blob_source(source_properties: &Value) -> Result<(), ServiceError> {
+    if source_properties
+        .get("content_type")
+        .and_then(Value::as_str)
+        == Some(BLOB_CONTENT_TYPE)
+    {
+        Err(ServiceError::BadRequest(
+            "Blob documents are created by uploading a file".to_string(),
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// What a document made earlier in the same request is as a parent for a
@@ -308,6 +324,7 @@ pub(super) async fn clone_document_with_id_service(
     if !access.can_read() {
         return Err(ServiceError::NotFound);
     }
+    refuse_blob_source(&source.properties)?;
     // The copy is stored with the source's properties under the requested
     // ones, so that is what is placed: a content type or placement the
     // request leaves out comes from the source.
@@ -508,6 +525,7 @@ pub(super) async fn apply_document_batch_service(
                     if !access.can_read() {
                         return Err(ServiceError::NotFound);
                     }
+                    refuse_blob_source(&source.properties)?;
                     let direct = state
                         .dependencies
                         .access_repository

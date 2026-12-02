@@ -374,7 +374,9 @@ pub trait DocumentRepository: Sync + Send {
     ) -> RepositoryResult<bool>;
     /// Hard-deletes, with their access relations, the blob documents created
     /// before `before` none of whose referrers exists any more; a trashed
-    /// referrer still exists. Returns how many were deleted (`FR-BLOB-031`).
+    /// referrer still exists. The blob documents that stay lose the
+    /// referrers that no longer exist. Returns how many were deleted
+    /// (`FR-BLOB-031`, `FR-BLOB-016`).
     async fn purge_unreferenced_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
 }
 

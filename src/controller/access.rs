@@ -262,17 +262,62 @@ pub(super) async fn document_access_control(
     Ok(document_access_context(state, principal, document).await?.0)
 }
 
+/// Access to a blob document, deciding as early as it can: on the blob's
+/// own grants first, then one referrer at a time, so reading an image
+/// usually loads one referrer chain instead of all of them. It decides as
+/// `AccessControl::document_access` does with every chain loaded: read
+/// through the owner, a direct grant, or any readable referrer, and never
+/// write (`FR-BLOB-020`, `FR-BLOB-022`).
+async fn blob_access(
+    state: &AppState,
+    principal: &AccessPrincipal,
+    blob: DocumentMeta,
+) -> RepositoryResult<AccessLevel> {
+    let relations = effective_relations(state, principal).await?;
+    let referrers = blob.blob_referrers().to_vec();
+    let own = AccessControl::new(principal.role, relations.clone(), vec![blob.clone()]);
+    if own.document_access(&blob).can_read() {
+        return Ok(AccessLevel::Read);
+    }
+    for referrer in referrers {
+        if referrer == blob.id {
+            continue;
+        }
+        let Some(summary) = state
+            .dependencies
+            .document_repository
+            .get_document_summary(referrer)
+            .await?
+        else {
+            continue;
+        };
+        let meta = DocumentMeta::from_properties(summary.id, &summary.properties);
+        let parent = meta.parent.clone();
+        let mut visited = HashSet::from([blob.id, referrer]);
+        let mut documents = vec![blob.clone(), meta];
+        push_ancestors(state, parent, &mut visited, &mut documents).await?;
+        let control = AccessControl::new(principal.role, relations.clone(), documents);
+        if control.document_access(&blob).can_read() {
+            return Ok(AccessLevel::Read);
+        }
+    }
+    Ok(AccessLevel::None)
+}
+
 #[tracing::instrument(name = "access.document", skip_all)]
 pub(super) async fn document_access(
     state: &AppState,
     principal: &AccessPrincipal,
     document: &DocumentSummary,
 ) -> RepositoryResult<AccessLevel> {
-    let control = document_access_control(state, principal, document).await?;
-    let access = control.document_access(&DocumentMeta::from_properties(
-        document.id,
-        &document.properties,
-    ));
+    let meta = DocumentMeta::from_properties(document.id, &document.properties);
+    let access = if meta.content_type == crate::auth::BLOB_CONTENT_TYPE {
+        blob_access(state, principal, meta).await?
+    } else {
+        document_access_control(state, principal, document)
+            .await?
+            .document_access(&meta)
+    };
     // Soft-deleted pages stay readable for restore/history, but never writable.
     if document.deleted_at.is_some() {
         return Ok(if access.can_read() {

@@ -930,3 +930,46 @@ fn bearer_credentials_are_stored_as_lowercase_sha256_hex() {
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
+
+/// A chain of `ancestors` parents under a root that carries a direct viewer
+/// grant, and the grant: the leaf is readable when `ancestors` is at most
+/// `MAX_ANCESTORS`.
+fn readable_chain(ancestors: usize) -> (Vec<DocumentMeta>, AccessRelation) {
+    let root = DocumentId::new();
+    let mut documents = vec![document(root, "page", None, None)];
+    let mut parent = root;
+    for _ in 0..ancestors {
+        let id = DocumentId::new();
+        documents.push(document(id, "page", None, Some(parent)));
+        parent = id;
+    }
+    (documents, relation("viewer", "document", &root.to_string()))
+}
+
+// FR-BLOB-022: every referrer counts on its own. A referrer as deep as a
+// document may be still passes on its readers, and one the engine cannot
+// resolve does not hide the others.
+#[test]
+fn each_referrer_of_a_blob_is_resolved_on_its_own() {
+    let (deep, grant) = readable_chain(planrs_auth::MAX_ANCESTORS);
+    let deep_leaf = deep.last().unwrap().id;
+    let blob_id = DocumentId::new();
+    let mut documents = deep;
+    documents.push(blob(blob_id, &[deep_leaf]));
+    let reader = member(vec![grant], documents);
+    assert_eq!(reader.document_access_by_id(deep_leaf), AccessLevel::Read);
+    assert_eq!(reader.document_access_by_id(blob_id), AccessLevel::Read);
+
+    let (too_deep, _) = readable_chain(planrs_auth::MAX_ANCESTORS + 1);
+    let too_deep_leaf = too_deep.last().unwrap().id;
+    let shallow = DocumentId::new();
+    let blob_id = DocumentId::new();
+    let mut documents = too_deep;
+    documents.push(document(shallow, "page", Some(PROJECTS_FOLDER), None));
+    documents.push(blob(blob_id, &[too_deep_leaf, shallow]));
+    let reader = member(
+        vec![relation("viewer", "folder", PROJECTS_FOLDER)],
+        documents,
+    );
+    assert_eq!(reader.document_access_by_id(blob_id), AccessLevel::Read);
+}

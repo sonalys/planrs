@@ -811,6 +811,19 @@ async fn blob_documents_without_a_remaining_referrer_are_purged() {
         for id in [in_trash, shown, trashed, live] {
             assert!(database.exists(id).await, "{id} was purged");
         }
+        // FR-BLOB-016: the blobs that stay forget the referrers that are gone.
+        let referrers = async |id: DocumentId| {
+            database
+                .repository
+                .get_document_summary(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .properties["referrers"]
+                .clone()
+        };
+        assert_eq!(referrers(in_trash).await, json!([trashed]));
+        assert_eq!(referrers(shown).await, json!([live]));
         // The delete trigger took the blob's grants with it.
         let relations = database
             .repository
