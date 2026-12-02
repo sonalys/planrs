@@ -68,6 +68,14 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   or more image files and no plain text, the page shall upload each image and
   insert one image block per image, in clipboard order, placed as pasted
   blocks are (`FR-SECTION-075`).
+- **FR-IMAGE-027** When image files without plain text are pasted on a page
+  the member can write while the caret is not in the page's text (nothing
+  is focused, or a block such as an image, table, or canvas is selected or
+  focused), the page shall upload them and insert their image blocks right
+  after that block, or at the end of the page when no block is selected or
+  focused, so an image can be pasted without first placing a caret or
+  choosing a command. A paste into a text field, such as the title, a
+  property value, or a table cell being edited, shall be left to that field.
 - **FR-IMAGE-003** When image files are dropped onto the body of a page the
   member can write, the page shall upload each image and insert one image
   block per image, in drop order: at the drop point when they are dropped on
@@ -165,6 +173,10 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   message.
 - `FR-IMAGE-021` — `web/src/lib/editor/pageClipboard.test.ts` keeps valid
   image blocks and drops invalid ones.
+- `FR-IMAGE-027` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
+  pastes image files with nothing focused, with an image block selected, and
+  on a page whose only block is an image, and leaves a paste into the title
+  alone.
 - `FR-IMAGE-024`–`FR-IMAGE-026` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   selects an image block by clicking it, copies it with an `image/png` part
   and the planrs representation, and pastes that copy as the same blob
