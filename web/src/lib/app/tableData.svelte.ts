@@ -70,6 +70,53 @@ class TableDataState {
 
 export const tableDataState = new TableDataState()
 
+// Values on their way to a document, oldest first. A document is shown with
+// them on top of what it holds, so a state heard from the server before a
+// write is stored never takes the written values back (FR-CANVAS-156).
+const pendingWrites = new Map<DocumentId, Array<Record<string, unknown>>>()
+
+/**
+ * Show `properties` as what document `id` holds, with the values still on
+ * their way to it on top: a value of `undefined` is a property being removed.
+ * Returns what is shown.
+ */
+export function showDocumentValues(
+  id: DocumentId,
+  properties: Record<string, unknown>,
+): Record<string, unknown> {
+  const next = { ...properties }
+  for (const pending of pendingWrites.get(id) ?? []) {
+    for (const [path, value] of Object.entries(pending)) {
+      if (value === undefined) delete next[path]
+      else next[path] = value
+    }
+  }
+  tableDataState.tableDocValues = {
+    ...tableDataState.tableDocValues,
+    [id]: next,
+  }
+  return next
+}
+
+/**
+ * Note that `values` are on their way to document `id`. Returns the function
+ * that takes them off again once they are stored or have failed; it does not
+ * change what is shown.
+ */
+export function beginDocumentWrite(
+  id: DocumentId,
+  values: Record<string, unknown>,
+): () => void {
+  pendingWrites.set(id, [...(pendingWrites.get(id) ?? []), values])
+  return () => {
+    const rest = (pendingWrites.get(id) ?? []).filter(
+      (entry) => entry !== values,
+    )
+    if (rest.length > 0) pendingWrites.set(id, rest)
+    else pendingWrites.delete(id)
+  }
+}
+
 const tableDocSockets = new Map<DocumentId, DocumentSocket>()
 
 export function stopTableSubscriptions(): void {
@@ -154,10 +201,8 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
             !Array.isArray(event.value)
               ? (event.value as Record<string, unknown>)
               : {}
-          tableDataState.tableDocValues = {
-            ...tableDataState.tableDocValues,
-            [id]: properties,
-          }
+          // FR-CANVAS-156: a write still on its way stays shown on top.
+          showDocumentValues(id, properties)
           if (tableDataState.tableDocRedacted[id]) {
             const redacted = { ...tableDataState.tableDocRedacted }
             delete redacted[id]

@@ -57,7 +57,11 @@ import {
 } from './pageSections.svelte'
 import { loadReferenceTarget } from './references.svelte'
 import { routingState } from './routing.svelte'
-import { tableDataState } from './tableData.svelte'
+import {
+  beginDocumentWrite,
+  showDocumentValues,
+  tableDataState,
+} from './tableData.svelte'
 import { viewSourceBlock } from './viewSources.svelte'
 
 /**
@@ -230,10 +234,6 @@ export function canvasLoading(section: PageSectionEntry): boolean {
 
 type PropertyWrites = Map<DocumentId, Record<string, unknown>>
 
-// Values on their way to a document. A save that finishes shows what the
-// document then holds with the later, unfinished writes still on top.
-const unfinished = new Map<DocumentId, Array<Record<string, unknown>>>()
-
 // Writes to one document are sent one after another: two sockets writing
 // the same property at once would be concurrent edits, and the older value
 // could be the one that is kept.
@@ -258,18 +258,10 @@ async function writeProperties(
   id: DocumentId,
   values: Record<string, unknown>,
 ): Promise<void> {
+  // FR-CANVAS-156: what the document holds, with every write still on its
+  // way to it on top, this one included until it is stored.
   const show = (base: Record<string, unknown>) => {
-    const next = { ...base }
-    for (const pending of unfinished.get(id) ?? []) {
-      for (const [path, value] of Object.entries(pending)) {
-        if (value === undefined) delete next[path]
-        else next[path] = value
-      }
-    }
-    tableDataState.tableDocValues = {
-      ...tableDataState.tableDocValues,
-      [id]: next,
-    }
+    const next = showDocumentValues(id, base)
     // A title written through a link is the page's name everywhere else.
     if ('title' in values && typeof next.title === 'string') {
       const title = next.title
@@ -285,7 +277,7 @@ async function writeProperties(
     }
   }
   const before = tableDataState.tableDocValues[id] ?? {}
-  unfinished.set(id, [...(unfinished.get(id) ?? []), values])
+  const endWrite = beginDocumentWrite(id, values)
   show(before)
   let saved: Record<string, unknown> | null = null
   const earlier = writing.get(id)
@@ -299,13 +291,16 @@ async function writeProperties(
     await withDocumentSocket(
       id,
       (document, socket) => {
-        for (const [path, value] of Object.entries(values)) {
-          const update =
+        // FR-CANVAS-157: every property of the write in one change, so
+        // nobody sees the document with only some of them changed.
+        const update = mergedUpdate(
+          Object.entries(values).map(([path, value]) =>
             value === undefined
               ? document.removeProperty(path)
-              : document.setProperty(path, JSON.stringify(value))
-          if (update.length > 0) socket.sendUpdate(update)
-        }
+              : document.setProperty(path, JSON.stringify(value)),
+          ),
+        )
+        if (update) socket.sendUpdate(update)
         try {
           const section = JSON.parse(document.getSection('properties'))
           if (section && typeof section === 'object' && !Array.isArray(section))
@@ -319,9 +314,7 @@ async function writeProperties(
   } catch (error) {
     noticesState.editorError = errorText(error)
   } finally {
-    const rest = (unfinished.get(id) ?? []).filter((entry) => entry !== values)
-    if (rest.length > 0) unfinished.set(id, rest)
-    else unfinished.delete(id)
+    endWrite()
     // A failed save shows the values from before it again.
     show(saved ?? before)
     if (writing.get(id) === turn) writing.delete(id)

@@ -15,6 +15,8 @@ Implemented by: `CanvasBlock.svelte` (drawing surface and controls),
 `CanvasLinkPanel.svelte` (the form that links a property),
 `web/src/lib/models/canvas.ts` (values, references, geometry),
 `web/src/lib/app/canvas.svelte.ts` (object documents, writes, history),
+`web/src/lib/app/tableData.svelte.ts` (the objects' subscriptions, and
+writes still on their way drawn over what they hear),
 `web/src/lib/components/app/PageCanvas.svelte` (binding to the open page),
 `PageSections.svelte` and `web/src/lib/editor/virtualSections.ts` (the block
 in the page), `web/src/lib/collab/awareness.ts` and
@@ -186,6 +188,11 @@ style panel for the selection, and zoom controls in a corner.
   resize the selection from that handle while the opposite edge stays in place,
   scaling several selected objects together, never below the minimum size, and
   keeping the proportions while Shift is held on a corner handle.
+- **FR-CANVAS-156** When a writer changes an object on a canvas (a move, a
+  resize, a style, a text, a dot), the system shall draw the object with its
+  new values from that moment until they are stored, and shall not draw it
+  with any of its earlier values meanwhile, also when an earlier state of the
+  object reaches the canvas before the change is stored.
 - **FR-CANVAS-029** When a writer double-clicks an object, or presses Enter
   with one object selected, the system shall open its text for editing in
   place, and shall store the text when the editor loses focus or the writer
@@ -386,6 +393,12 @@ style panel for the selection, and zoom controls in a corner.
   undo a change to another, and both shall end with the same canvas. When both
   change the same property of the same object, or restack the same object, one
   of the two values shall be kept for both.
+- **FR-CANVAS-157** When one change of a writer stores several values in the
+  same document (for example both coordinates of a moved object), the system
+  shall store them in one change to that document, so that nobody, the writer
+  included, sees that document with only some of them changed. Values linked
+  to another document (`FR-CANVAS-052`) are stored in that document, in one
+  change of their own.
 - **FR-CANVAS-121** While a canvas property is linked, or an arrow joins two
   objects, the system shall redraw the canvas when the referenced document
   changes, whoever changed it and from wherever, without reloading the page.
@@ -627,6 +640,13 @@ style panel for the selection, and zoom controls in a corner.
   running app: two tabs.
 - `FR-CANVAS-121` — running app: renaming a linked page in another tab
   renames the object.
+- `FR-CANVAS-156`, `FR-CANVAS-157` — `canvas.svelte.test.ts` sends both
+  coordinates of a move in one change, and, through the object subscription
+  of `tableData.svelte.ts` with a fake socket, keeps the new place drawn while
+  the subscription hears the old place and a state with only x moved, and
+  keeps a second move drawn while the first is stored; running app: the position of a dragged shape, sampled every frame
+  after the release, stays where it was dropped (it showed the new x with the
+  old y for a moment before).
 - `FR-CANVAS-112` — `canvas.test.ts`, `CanvasBlock.test.ts`.
 - `FR-CANVAS-100`, `FR-CANVAS-101`, `FR-CANVAS-110`, `FR-CANVAS-111` —
   `CanvasBlock.test.ts` opens the menu and the editor and groups and ungroups;
