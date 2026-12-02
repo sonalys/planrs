@@ -11,8 +11,9 @@ as blocks (removal, undo, copy and paste, duplication).
 
 Implemented by: `LinkBlock.svelte` (the block), `LinkPreviewCard.svelte` (the
 card, shared with property values), `models/link.ts` (the link value and its
-validation), `app/linkPreviews.svelte.ts` (asking for previews and writing
-them into the block), `client.ts` (`requestLinkPreview`),
+validation), `app/linkPreviews.svelte.ts` (asking for previews),
+`app/linkBlocks.svelte.ts` (writing them into the block and switching between
+link and block), `client.ts` (`requestLinkPreview`),
 `RichTextEditor.svelte` (paste, and the **Show preview** action of the link
 editor), `PageSections.svelte` (block rendering, insertion, and the
 **Show as link** action), `virtualSections.ts` (the `link` widget kind),
@@ -136,7 +137,7 @@ the linked site (DR-0045).
 ## Acceptance criteria
 
 - `FR-LINK-003`, `FR-LINK-004`, `FR-LINK-022` —
-  `web/src/lib/app/linkPreviews.test.ts` stores an answered preview only into
+  `web/src/lib/app/linkBlocks.test.ts` stores an answered preview only into
   a block that still holds the same link, and keeps the block on failures.
 - `FR-LINK-010`–`FR-LINK-013` — `web/src/lib/components/page/LinkBlock.test.ts`
   renders a card with and without a preview, hides an image that fails, and
