@@ -123,7 +123,7 @@ owning spec has the exact requirement IDs.
 | `src/controller/blobs.rs`, `src/controller/blobs_tests.rs`, `src/ports/blob_store.rs`, `src/adapters/filesystem_blobs.rs` | blob storage (`FR-BLOB`, `NFR-BLOB`) in [`blobs.spec.md`](../../src/controller/blobs.spec.md); product (`FR-DOC`, `FR-TRASH`, `FR-API`) | DR-0042, DR-0045 |
 | `web/src/lib/components/page/ImageBlock.svelte`, `web/src/lib/app/imageUpload.svelte.ts`, `web/src/lib/app/imageBlocks.svelte.ts`, `web/src/lib/models/image.ts`, `web/src/lib/api/blobQueue.ts`, `.image-block` in `web/src/app.css` | image blocks (`FR-IMAGE`) in [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md) | DR-0014, DR-0042, DR-0045, DR-0049 |
 | `src/ports/repository.rs`, `src/adapters/postgres.rs`, `src/adapters/postgres_copy.rs`, `src/adapters/memory.rs` | product (`FR-DOC`, `FR-TRASH`, `FR-ACCESS`, `FR-SYNC`, `NFR-RELIABILITY`) | DR-0002, DR-0006, DR-0022, DR-0050 |
-| `src/adapters/document_cache.rs` | hot-document cache and write-back: product (`NFR-RELIABILITY-001`, `NFR-RELIABILITY-005`–`013`, `FR-API-005`) | DR-0050 |
+| `src/adapters/document_cache.rs` | hot-document cache and write-back: product (`NFR-RELIABILITY-001`, `NFR-RELIABILITY-005`–`014`, `FR-API-005`) | DR-0050 |
 | `src/crdt.rs`, `src/workspace_core.rs` | product (`FR-DOC`, `FR-SYNC`, `FR-COLLAB`) | DR-0001, DR-0002 |
 | `crates/authz/` | product (`FR-ACCESS`) | DR-0003 |
 | `crates/planrs-auth/` | product (`FR-ACCESS`, `FR-AUTH`) | DR-0003, DR-0039 |

@@ -601,6 +601,34 @@ async fn eviction_writes_back_the_least_recently_used_document() {
     .await;
 }
 
+// NFR-RELIABILITY-014, NFR-RELIABILITY-010: the server's write-back task
+// stores the snapshot of a document nobody uses any more and lets go of it.
+#[tokio::test]
+async fn the_write_back_task_lets_go_of_an_idle_document() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        assert_eq!(database.repository.cached_documents(), 1);
+        let task = database
+            .repository
+            .spawn_document_write_back(Duration::from_millis(50), Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while database.repository.cached_documents() > 0 {
+            assert!(Instant::now() < deadline, "the idle document stayed cached");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        task.abort();
+        assert_eq!(
+            database.document_row(id).await,
+            (newest_event(&database.pool, id).await, true),
+            "the idle document's snapshot was not stored"
+        );
+    })
+    .await;
+}
+
 // NFR-RELIABILITY-013
 #[tokio::test]
 async fn a_purged_document_is_neither_served_nor_written_back() {

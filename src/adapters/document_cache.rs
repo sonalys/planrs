@@ -6,8 +6,8 @@
 //! listing projection and activity (`NFR-RELIABILITY-012`). What the cache
 //! writes back later is the full snapshot and the modification time: every
 //! flush interval (`NFR-RELIABILITY-010`), when an entry is evicted
-//! (`NFR-RELIABILITY-008`, `NFR-RELIABILITY-009`), and on shutdown
-//! (`NFR-RELIABILITY-011`).
+//! (`NFR-RELIABILITY-008`, `NFR-RELIABILITY-009`) or released after sitting
+//! idle (`NFR-RELIABILITY-014`), and on shutdown (`NFR-RELIABILITY-011`).
 //!
 //! Each document has a slot with an async lock, so the operations on one
 //! document run one at a time and in the order of the log. The LRU index is a
@@ -16,7 +16,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use chrono::{DateTime, Utc};
@@ -35,6 +35,8 @@ use crate::{
 pub const DEFAULT_CAPACITY: usize = 256;
 /// How often dirty documents are written back by default.
 pub const DEFAULT_FLUSH_INTERVAL: Duration = Duration::from_secs(5);
+/// How long a document nobody reads or updates stays cached by default.
+pub const DEFAULT_IDLE_AFTER: Duration = Duration::from_mins(5);
 
 /// A document as the store holds it: its snapshot with the log after it
 /// applied.
@@ -150,6 +152,9 @@ struct Indexed {
     slot: Arc<Slot>,
     /// The `clock` value of its last use; its key in `Index::order`.
     used: u64,
+    /// When it was last used. Grows with `used`, so `Index::order` is also
+    /// oldest first by this.
+    used_at: Instant,
 }
 
 #[derive(Default)]
@@ -273,9 +278,11 @@ impl<S: DocumentStore> DocumentCache<S> {
         let indexed = slots.entry(id).or_insert_with(|| Indexed {
             slot: Arc::new(Slot::default()),
             used: now,
+            used_at: Instant::now(),
         });
         order.remove(&indexed.used);
         indexed.used = now;
+        indexed.used_at = Instant::now();
         order.insert(now, id);
         indexed.slot.clone()
     }
@@ -450,9 +457,40 @@ impl<S: DocumentStore> DocumentCache<S> {
         }
     }
 
+    /// Writes back and lets go of `id`, picked while nobody else held its
+    /// `slot` and last used at `used`. Returns whether it is gone. It stays
+    /// when a request has it, touched it since it was picked, or its
+    /// write-back fails (`NFR-RELIABILITY-009`).
+    async fn release(&self, id: DocumentId, slot: Arc<Slot>, used: u64) -> bool {
+        // Taken by a request since it was picked: it is in use.
+        let Ok(mut guard) = slot.entry.try_lock() else {
+            return false;
+        };
+        if let Err(error) = self.write_back(&mut guard, id).await {
+            tracing::warn!(
+                error = &error as &dyn std::error::Error,
+                %id,
+                "Failed to write back a document leaving the cache; keeping it"
+            );
+            return false;
+        }
+        let mut index = self.index();
+        if index.only_caller_holds(id, &slot)
+            && index
+                .slots
+                .get(&id)
+                .is_some_and(|indexed| indexed.used == used)
+        {
+            *guard = None;
+            index.remove(id);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Evicts the least recently used documents nobody is using, other than
-    /// `keep`, until at most the capacity remain. A dirty one is written
-    /// back first; one whose write-back fails stays (`NFR-RELIABILITY-009`).
+    /// `keep`, until at most the capacity remain (`NFR-RELIABILITY-008`).
     async fn evict(&self, keep: DocumentId) {
         let mut passed = HashSet::from([keep]);
         loop {
@@ -471,32 +509,44 @@ impl<S: DocumentStore> DocumentCache<S> {
                 return;
             };
             passed.insert(id);
-            // Taken by a request since it was picked: it is in use.
-            let Ok(mut guard) = slot.entry.try_lock() else {
+            self.release(id, slot, used).await;
+        }
+    }
+
+    /// Writes back and lets go of every document nobody is using that was
+    /// last used `idle_after` or longer before `now` (`NFR-RELIABILITY-014`).
+    /// Returns how many went.
+    pub(crate) async fn release_idle(&self, idle_after: Duration, now: Instant) -> usize {
+        let idle: Vec<(DocumentId, u64)> = {
+            let index = self.index();
+            index
+                .order
+                .values()
+                .map_while(|id| {
+                    let indexed = index.slots.get(id)?;
+                    (now.saturating_duration_since(indexed.used_at) >= idle_after)
+                        .then_some((*id, indexed))
+                })
+                .filter(|(_, indexed)| Arc::strong_count(&indexed.slot) == 1)
+                .map(|(id, indexed)| (id, indexed.used))
+                .collect()
+        };
+        let mut released = 0;
+        for (id, used) in idle {
+            // Taken one at a time, so only this one reference is added.
+            let Some(slot) = self
+                .index()
+                .slots
+                .get(&id)
+                .map(|indexed| indexed.slot.clone())
+            else {
                 continue;
             };
-            if let Err(error) = self.write_back(&mut guard, id).await {
-                tracing::warn!(
-                    error = &error as &dyn std::error::Error,
-                    %id,
-                    "Failed to write back an evicted document; keeping it"
-                );
-                continue;
-            }
-            {
-                let mut index = self.index();
-                // A request that touched it meanwhile keeps it.
-                if index.only_caller_holds(id, &slot)
-                    && index
-                        .slots
-                        .get(&id)
-                        .is_some_and(|indexed| indexed.used == used)
-                {
-                    *guard = None;
-                    index.remove(id);
-                }
+            if self.release(id, slot, used).await {
+                released += 1;
             }
         }
+        released
     }
 
     /// Writes back every dirty document, one at a time, waiting for each to
@@ -549,9 +599,14 @@ impl<S: DocumentStore> DocumentCache<S> {
         }
     }
 
-    /// Flushes every `interval`, starting one interval from now, until the
-    /// runtime stops (`NFR-RELIABILITY-010`).
-    pub(crate) fn spawn_flush(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
+    /// Every `interval`, starting one interval from now and until the
+    /// runtime stops, lets go of the documents idle for `idle_after`
+    /// (`NFR-RELIABILITY-014`) and flushes the rest (`NFR-RELIABILITY-010`).
+    pub(crate) fn spawn_flush(
+        &self,
+        interval: Duration,
+        idle_after: Duration,
+    ) -> tokio::task::JoinHandle<()> {
         let cache = self.clone();
         tokio::spawn(async move {
             let mut ticks =
@@ -559,6 +614,13 @@ impl<S: DocumentStore> DocumentCache<S> {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticks.tick().await;
+                let released = cache
+                    .release_idle(idle_after, Instant::now())
+                    .instrument(tracing::debug_span!("document_cache.release_idle"))
+                    .await;
+                if released > 0 {
+                    tracing::debug!(released, "Let go of idle documents");
+                }
                 let flushed = cache
                     .flush()
                     .instrument(tracing::debug_span!("document_cache.flush"))
@@ -952,29 +1014,123 @@ mod tests {
     async fn the_flush_task_writes_back_every_interval() {
         let cache = cache(4);
         let id = create(&cache);
-        let task = cache.spawn_flush(Duration::from_millis(100));
+        let task = cache.spawn_flush(Duration::from_millis(100), DEFAULT_IDLE_AFTER);
         set(&cache, id, "title", json!("Timed")).await;
         assert!(
             write_backs(&cache).is_empty(),
             "nothing before the interval"
         );
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while write_backs(&cache).is_empty() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the flush task never ran"
-            );
+            assert!(Instant::now() < deadline, "the flush task never ran");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(write_backs(&cache), vec![id]);
         set(&cache, id, "title", json!("Again")).await;
         while write_backs(&cache).len() < 2 {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the flush task stopped"
-            );
+            assert!(Instant::now() < deadline, "the flush task stopped");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        task.abort();
+    }
+
+    // NFR-RELIABILITY-014, NFR-RELIABILITY-009: what nobody used for the
+    // idle time is written back and let go; what was used since stays.
+    #[tokio::test]
+    async fn documents_idle_for_the_idle_time_are_written_back_and_let_go() {
+        let idle_after = Duration::from_mins(5);
+        let cache = cache(8);
+        let changed = create(&cache);
+        let read = create(&cache);
+        let recent = create(&cache);
+        set(&cache, changed, "title", json!("Changed")).await;
+        property(&cache, read, "title").await;
+        let between = Instant::now();
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        property(&cache, recent, "title").await;
+
+        // Not idle long enough yet.
+        let almost = between + Duration::from_secs(299);
+        assert_eq!(cache.release_idle(idle_after, almost).await, 0);
+        assert_eq!(cache.len(), 3);
+
+        assert_eq!(
+            cache.release_idle(idle_after, between + idle_after).await,
+            2
+        );
+        assert_eq!(cache.len(), 1, "only the recently used document stays");
+        assert_eq!(
+            write_backs(&cache),
+            vec![changed],
+            "the clean one needs no write"
+        );
+        assert!(cache.store().tables().rows[&changed].snapshot_event_id > 0);
+
+        let before = loads(&cache);
+        assert_eq!(
+            property(&cache, changed, "title").await,
+            Some(json!("Changed"))
+        );
+        assert_eq!(property(&cache, recent, "title").await, None);
+        assert_eq!(
+            loads(&cache),
+            before + 1,
+            "only the released document is loaded again"
+        );
+    }
+
+    // NFR-RELIABILITY-014: a document a request is using stays, however long
+    // it has been since it was touched.
+    #[tokio::test]
+    async fn an_idle_document_in_use_is_not_let_go() {
+        let cache = cache(8);
+        let busy = create(&cache);
+        set(&cache, busy, "title", json!("Busy")).await;
+        let in_use = cache.touch(busy);
+        let guard = in_use.entry.lock().await;
+        let later = Instant::now() + Duration::from_hours(1);
+        assert_eq!(cache.release_idle(DEFAULT_IDLE_AFTER, later).await, 0);
+        assert_eq!(cache.len(), 1);
+        drop(guard);
+        drop(in_use);
+        assert_eq!(cache.release_idle(DEFAULT_IDLE_AFTER, later).await, 1);
+        assert_eq!(cache.len(), 0);
+    }
+
+    // NFR-RELIABILITY-014, NFR-RELIABILITY-009
+    #[tokio::test]
+    async fn an_idle_document_whose_write_back_fails_stays() {
+        let cache = cache(8);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Kept")).await;
+        let later = Instant::now() + Duration::from_hours(1);
+        cache
+            .store()
+            .fail_write_backs
+            .store(true, Ordering::Relaxed);
+        assert_eq!(cache.release_idle(DEFAULT_IDLE_AFTER, later).await, 0);
+        assert_eq!(cache.len(), 1);
+        cache
+            .store()
+            .fail_write_backs
+            .store(false, Ordering::Relaxed);
+        assert_eq!(cache.release_idle(DEFAULT_IDLE_AFTER, later).await, 1);
+        assert!(cache.store().tables().rows[&id].snapshot_event_id > 0);
+    }
+
+    // NFR-RELIABILITY-014: the flush task lets go of idle documents itself.
+    #[tokio::test]
+    async fn the_flush_task_lets_go_of_idle_documents() {
+        let cache = cache(8);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Idle")).await;
+        let task = cache.spawn_flush(Duration::from_millis(50), Duration::from_millis(100));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while cache.len() > 0 {
+            assert!(Instant::now() < deadline, "the idle document stayed");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(write_backs(&cache), vec![id]);
         task.abort();
     }
 

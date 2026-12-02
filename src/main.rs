@@ -103,6 +103,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .as_deref(),
         document_cache::DEFAULT_FLUSH_INTERVAL.as_secs(),
     )?);
+    let idle_after = Duration::from_secs(positive_setting(
+        "PLANRS_DOCUMENT_IDLE_SECS",
+        env::var("PLANRS_DOCUMENT_IDLE_SECS").ok().as_deref(),
+        document_cache::DEFAULT_IDLE_AFTER.as_secs(),
+    )?);
     let postgres = Arc::new(
         PostgresRepository::connect_with(&database_url, pool_config)
             .await?
@@ -112,10 +117,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     info!(
         capacity = cache_capacity,
         flush_interval_secs = flush_interval.as_secs(),
+        idle_secs = idle_after.as_secs(),
         "Caching hot documents"
     );
-    // NFR-RELIABILITY-010
-    postgres.spawn_document_write_back(flush_interval);
+    // NFR-RELIABILITY-010, NFR-RELIABILITY-014
+    postgres.spawn_document_write_back(flush_interval, idle_after);
     let cached_documents = postgres.clone();
     let user_repository: Arc<dyn UserRepository> = postgres.clone();
     let document_repository: Arc<dyn DocumentRepository> = postgres.clone();
@@ -354,6 +360,10 @@ mod tests {
             |value| positive_setting("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS", value, 5_u64);
         assert_eq!(interval(None), Ok(5));
         assert_eq!(interval(Some(" 30 ")), Ok(30));
+        let idle = |value| positive_setting("PLANRS_DOCUMENT_IDLE_SECS", value, 300_u64);
+        assert_eq!(idle(None), Ok(300));
+        assert_eq!(idle(Some("60")), Ok(60));
+        assert!(idle(Some("0")).is_err());
         for invalid in ["0", "-1", "1.5", "5s", "many"] {
             let error = interval(Some(invalid)).unwrap_err();
             assert!(

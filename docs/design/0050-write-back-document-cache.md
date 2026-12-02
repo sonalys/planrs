@@ -53,6 +53,10 @@ The PostgreSQL adapter keeps an LRU cache of decoded documents
   (default 256). The request that grows it past the capacity evicts the least
   recently used entries that no other request is using, after its own work. An
   entry being used is skipped, so the cache can briefly hold more.
+- **Idle release.** At every flush tick, before the flush, entries neither
+  read nor updated for `PLANRS_DOCUMENT_IDLE_SECS` (default 300) are written
+  back and let go, the same way as an eviction. A quiet server therefore holds
+  no decoded documents, whatever the capacity.
 - **Purge.** Purging trashed, unreferenced, or pending blob documents drops
   their entries without writing them back.
 
@@ -65,7 +69,8 @@ costs a reload; it cannot corrupt the log.
 - **Positive** — a cached update is one statement and one commit, and the
   `documents` row is written only when its listing data changes or once per
   flush; reads of hot documents touch no storage; snapshots are written at
-  most once per document per flush interval rather than every 32 updates.
+  most once per document per flush interval rather than every 32 updates;
+  memory follows the documents in use, not the largest working set seen.
 - **Negative** — `updated_at` trails the newest update by up to one flush
   interval; after a crash it catches up when the document is next loaded and
   written back. A reader of the database that bypasses the server sees a
@@ -79,7 +84,8 @@ costs a reload; it cannot corrupt the log.
   change in the same statement as the event (`NFR-RELIABILITY-012`); cached
   reads and writes do not read stored state (`NFR-RELIABILITY-007`); eviction,
   the periodic flush, and shutdown write back dirty entries
-  (`NFR-RELIABILITY-008`–`011`); a purged document is neither served from
+  (`NFR-RELIABILITY-008`–`011`), and so does the idle release
+  (`NFR-RELIABILITY-014`); a purged document is neither served from
   memory nor written back, also under a reused id (`NFR-RELIABILITY-013`); the
   in-memory adapter needs no cache and keeps its own semantics.
 - **Follow-up** — a deployment with more than one server process needs a
@@ -107,7 +113,8 @@ costs a reload; it cannot corrupt the log.
   discard, and the store interface; unit tests against a fake store.
 - `src/adapters/postgres.rs` — `PgDocumentStore`: the cold load, the one-statement
   append, and the write-back; purges discard entries.
-- `src/main.rs` — the two settings, the periodic flush task, and the flush on
-  shutdown.
+- `src/main.rs` — the three settings, the periodic flush and idle release
+  task, and the flush on shutdown.
 - `tests/postgres_repository.rs` — the write-back against PostgreSQL: crash
-  safety, `state_current` under a concurrent writer, retries, and eviction.
+  safety, `state_current` under a concurrent writer, retries, eviction, and
+  the idle release.

@@ -596,10 +596,16 @@ impl PostgresRepository {
         self.documents.flush().await
     }
 
-    /// Flushes the document cache every `interval` until the runtime stops
-    /// (`PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS`, `NFR-RELIABILITY-010`).
-    pub fn spawn_document_write_back(&self, interval: Duration) -> tokio::task::JoinHandle<()> {
-        self.documents.spawn_flush(interval)
+    /// Every `interval` until the runtime stops, lets go of the cached
+    /// documents nobody has used for `idle_after`
+    /// (`PLANRS_DOCUMENT_IDLE_SECS`, `NFR-RELIABILITY-014`) and flushes the
+    /// rest (`PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS`, `NFR-RELIABILITY-010`).
+    pub fn spawn_document_write_back(
+        &self,
+        interval: Duration,
+        idle_after: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        self.documents.spawn_flush(interval, idle_after)
     }
 
     /// How many documents the cache holds.
