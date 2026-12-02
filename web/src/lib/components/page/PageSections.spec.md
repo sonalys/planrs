@@ -109,14 +109,15 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   the left of the text, at its end from the right. The selection shall not
   change while the pointer moves at one height there, and shall follow the
   content when the page scrolls under a pointer held still.
-- **FR-SECTION-084** While a pointer that is dragging a selection is at the
-  height of an opaque block, anywhere across the page content's width, also
-  in the blank space beside a block narrower than the page such as an image,
-  the system shall decide the selection's end at that block by the pointer's
-  height alone, as it does for blocks as wide as the page: for an image block
-  the selection shall end before the block while the pointer is in its upper
-  half and after it in its lower half, so it covers the block wholly once the
-  pointer passes its middle.
+- **FR-SECTION-084** While a pointer drags a selection, a block with no text of
+  its own (an image or a canvas) shall be in the selection exactly when the
+  vertical span from where the selection started to the pointer covers the
+  whole block; until then the selection shall end at the block's edge facing
+  where it started. Only the pointer's height counts: its horizontal
+  position across the page content, also in the blank space beside a block
+  narrower than the page, makes no difference. Checklists and tables keep
+  selecting their entries and rows up to the pointer's height
+  (`FR-SECTION-004`, `FR-CHECK`).
 - **FR-SECTION-085** A double-click in the blank space beside the page
   content shall select only what is at the press's height: the word at the
   start or end of the line of text there (where `FR-SECTION-070` places the
@@ -129,12 +130,12 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   shall move the selection's end in place on every pointer move: the
   selection shall never disappear, collapse, or show a different range for a
   frame in between, so it does not blink. The selection's end shall be
-  decided from the blocks and their heights alone, as if the blocks touched,
-  in either drag direction: the gaps between blocks count for nothing, so a
-  pointer at the height of a gap, in the content or beside it, ends the
-  selection as at the nearer edge of the block above or below it (the end of
-  the block above, or the start of the block below), and the selection stays
-  highlighted.
+  decided from the blocks and their heights alone, in either drag
+  direction, and the gaps between blocks count for nothing: a pointer at the
+  height of a gap, in the content or beside it, ends the selection as it
+  does at the near edge of that gap, with every block between the start and
+  the gap wholly selected and nothing of the block past it, and the
+  selection stays highlighted.
 - **FR-SECTION-069** While a pointer that is dragging a selection is over a
   bar or panel that covers page text, the system shall end the selection on
   the covered line at the pointer's horizontal position, as it does over
@@ -525,10 +526,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   from right of a table into the paragraph below and asserts the selection
   starts right after the table and reaches into the paragraph.
 - `FR-SECTION-084` — `PageSections.selection.browser.test.ts` drags with a
-  real pointer from a paragraph above a narrow image down into the blank
-  space right of the image, past its middle and before it, and asserts the
-  selection covers the image block, or ends before it, as it does with the
-  pointer over the image; and the same at a table's height.
+  real pointer from a paragraph above an image, and from one below it, to
+  heights inside the image and past it, over the image and in the blank
+  space beside it, and asserts the image is in the selection only once the
+  pointer has passed its far edge; the same with a real canvas.
 - `FR-SECTION-085` — `PageSections.selection.browser.test.ts` double-clicks
   with a real pointer in the left and right margins beside a paragraph,
   beside an image, and beside empty space on a page whose first block is an
