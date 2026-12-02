@@ -33,6 +33,12 @@ use tracing::{Instrument, error, info};
 const TRASH_RETENTION_DAYS: i64 = 30;
 const UPDATE_RETENTION_DAYS: i64 = 30;
 const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
+/// The longest flush interval: a longer one would leave snapshots and
+/// modification times behind for no gain, and overflow the timer.
+const MAX_FLUSH_INTERVAL_SECS: u64 = 86_400;
+/// How long shutdown waits for the cached documents to be written back.
+/// Cutting it short loses nothing: every update is in the log.
+const SHUTDOWN_FLUSH_LIMIT: Duration = Duration::from_secs(30);
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -95,6 +101,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "PLANRS_DOCUMENT_CACHE_CAPACITY",
         env::var("PLANRS_DOCUMENT_CACHE_CAPACITY").ok().as_deref(),
         document_cache::DEFAULT_CAPACITY,
+        usize::MAX,
     )?;
     let flush_interval = Duration::from_secs(positive_setting(
         "PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS",
@@ -102,11 +109,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok()
             .as_deref(),
         document_cache::DEFAULT_FLUSH_INTERVAL.as_secs(),
+        MAX_FLUSH_INTERVAL_SECS,
     )?);
     let idle_after = Duration::from_secs(positive_setting(
         "PLANRS_DOCUMENT_IDLE_SECS",
         env::var("PLANRS_DOCUMENT_IDLE_SECS").ok().as_deref(),
         document_cache::DEFAULT_IDLE_AFTER.as_secs(),
+        u64::MAX,
     )?);
     let postgres = Arc::new(
         PostgresRepository::connect_with(&database_url, pool_config)
@@ -236,30 +245,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // NFR-RELIABILITY-011: also when serving failed. Every update is in the
     // log already; this stores the snapshots, so the next start replays
     // nothing.
-    let flushed = cached_documents.flush_documents().await;
-    if flushed.failed > 0 {
-        error!(
+    match tokio::time::timeout(SHUTDOWN_FLUSH_LIMIT, cached_documents.flush_documents()).await {
+        Ok(flushed) if flushed.failed > 0 => error!(
             written = flushed.written,
             failed = flushed.failed,
             "Some documents could not be written back on shutdown; the next start replays their log"
-        );
-    } else {
-        info!(written = flushed.written, "Wrote back cached documents");
+        ),
+        Ok(flushed) => info!(written = flushed.written, "Wrote back cached documents"),
+        Err(_) => error!(
+            limit_secs = SHUTDOWN_FLUSH_LIMIT.as_secs(),
+            "Writing back cached documents took too long; the next start replays their log"
+        ),
     }
     served?;
     info!("Shutdown successful");
     Ok(())
 }
 
-/// A positive integer setting, or `default` when the variable is unset or
-/// blank. Any other value stops startup instead of running with a guess.
-fn positive_setting<T>(name: &str, value: Option<&str>, default: T) -> Result<T, String>
+/// A positive integer setting no larger than `max`, or `default` when the
+/// variable is unset or blank. Any other value stops startup instead of
+/// running with a guess.
+fn positive_setting<T>(name: &str, value: Option<&str>, default: T, max: T) -> Result<T, String>
 where
-    T: std::str::FromStr + PartialOrd + Default,
+    T: std::str::FromStr + PartialOrd + Default + std::fmt::Display + Copy,
 {
     match value.map(str::trim).filter(|value| !value.is_empty()) {
         None => Ok(default),
         Some(value) => match value.parse::<T>() {
+            Ok(parsed) if parsed > max => {
+                Err(format!("{name} must be at most {max}, got {value:?}"))
+            }
             Ok(parsed) if parsed > T::default() => Ok(parsed),
             _ => Err(format!("{name} must be a positive integer, got {value:?}")),
         },
@@ -352,15 +367,31 @@ mod tests {
     // FR-API-005, FR-API-006
     #[test]
     fn document_cache_settings_come_from_the_environment_or_the_default() {
-        let capacity = |value| positive_setting("PLANRS_DOCUMENT_CACHE_CAPACITY", value, 256_usize);
+        let capacity = |value| {
+            positive_setting(
+                "PLANRS_DOCUMENT_CACHE_CAPACITY",
+                value,
+                256_usize,
+                usize::MAX,
+            )
+        };
         assert_eq!(capacity(None), Ok(256));
         assert_eq!(capacity(Some(" ")), Ok(256));
         assert_eq!(capacity(Some("1000")), Ok(1000));
-        let interval =
-            |value| positive_setting("PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS", value, 5_u64);
+        let interval = |value| {
+            positive_setting(
+                "PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS",
+                value,
+                5_u64,
+                MAX_FLUSH_INTERVAL_SECS,
+            )
+        };
         assert_eq!(interval(None), Ok(5));
         assert_eq!(interval(Some(" 30 ")), Ok(30));
-        let idle = |value| positive_setting("PLANRS_DOCUMENT_IDLE_SECS", value, 300_u64);
+        assert_eq!(interval(Some("86400")), Ok(86_400));
+        assert!(interval(Some("86401")).is_err(), "a day at most");
+        assert!(interval(Some("18446744073709551615")).is_err());
+        let idle = |value| positive_setting("PLANRS_DOCUMENT_IDLE_SECS", value, 300_u64, u64::MAX);
         assert_eq!(idle(None), Ok(300));
         assert_eq!(idle(Some("60")), Ok(60));
         assert!(idle(Some("0")).is_err());

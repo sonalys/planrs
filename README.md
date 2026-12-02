@@ -51,13 +51,13 @@ reachable yet, and stops at once on rejected credentials or an invalid value.
 
 The server keeps the documents being worked on decoded in memory and serves
 their reads and updates from there. `PLANRS_DOCUMENT_CACHE_CAPACITY` sets how
-many it keeps (256 by default); the least recently used go first. Every update
-is stored in the update log before it is acknowledged. The full snapshot and
-the modification time are written back every
-`PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` seconds (5 by default), when a document
-leaves memory, and on shutdown. A document nobody has read or changed for
-`PLANRS_DOCUMENT_IDLE_SECS` seconds (300 by default) is written back and leaves
-memory. All three settings must be positive integers.
+many it keeps (256 by default); the least recently used go first, once their
+changes are written back. Every update is stored in the update log before it
+is acknowledged. The full snapshot and the modification time are written back
+every `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` seconds (5 by default, at most
+86400) and on shutdown. A document nobody has read or changed for
+`PLANRS_DOCUMENT_IDLE_SECS` seconds (300 by default) leaves memory. All three
+settings must be positive integers.
 
 The app runs database migrations at startup. The migration history is the
 ordered SQL set under `migrations/`; the initial file is a clean baseline for

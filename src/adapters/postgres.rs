@@ -17,6 +17,7 @@ use uuid::Uuid;
 use super::{
     document_cache::{
         self, Append, Appended, DocumentCache, DocumentStore, Flushed, StoredDocument, WriteBack,
+        WroteBack,
     },
     postgres_copy::{BinaryCopy, CopyError},
 };
@@ -383,20 +384,21 @@ impl DocumentStore for PgDocumentStore {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        let newest = tail.last().map(|update| (update.id, update.created_at));
-        let updates = tail
+        let newest_update_at = tail.last().map(|update| update.created_at);
+        let (events, updates): (Vec<i64>, Vec<Vec<u8>>) = tail
             .into_iter()
-            .map(|update| update.update)
-            .collect::<Vec<_>>();
+            .map(|update| (update.id, update.update))
+            .unzip();
         // A load stores nothing (`NFR-RELIABILITY-006`); a snapshot behind
         // the log is written back with the next flush.
         Ok(Some(StoredDocument {
             document: CrdtDocument::restore(&snapshot, &updates)
                 .map_err(RepositoryError::corrupt("Stored document is invalid"))?,
             created_at: column(&row, "created_at")?,
-            last_event_id: newest.map_or(snapshot_event_id, |(event_id, _)| event_id),
+            snapshot_event_id,
+            tail: events,
             snapshot_current: state_current,
-            newest_update_at: newest.map(|(_, created_at)| created_at),
+            newest_update_at,
         }))
     }
 
@@ -436,14 +438,15 @@ impl DocumentStore for PgDocumentStore {
         })
     }
 
-    /// Locks the row first and writes in a statement of its own. Every log
-    /// insert holds the row's `KEY SHARE` lock until it commits, which
-    /// `FOR UPDATE` waits for, so the second statement sees every event
-    /// committed before the lock and no event can be added until this
-    /// commits. A single `UPDATE ... WHERE NOT EXISTS (newer event)` would
-    /// evaluate the subquery against the snapshot taken before any wait.
+    /// Locks the row, then reads and writes in statements of their own.
+    /// Every log insert holds the row's `KEY SHARE` lock until it commits,
+    /// which `FOR UPDATE` waits for, so the later statements see every event
+    /// committed before the lock and none can be added until this commits.
+    /// The snapshot stored is the cached state with every event after the
+    /// stored snapshot merged in, so it misses none, also one another
+    /// process appended that the cache never saw.
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
-    async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<bool> {
+    async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
         const CONTEXT: &str = "Failed to write back document state";
         let mut transaction = self
             .pool
@@ -461,39 +464,66 @@ impl DocumentStore for PgDocumentStore {
         .await
         .map_err(RepositoryError::storage(CONTEXT))?;
         let Some(stored_event_id) = stored_event_id else {
-            return Ok(false);
+            return Ok(WroteBack::Gone);
         };
-        let statement = if stored_event_id <= write.event_id {
-            sqlx::query(
-                "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, \
-                 state_current = NOT EXISTS ( \
-                     SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $3 \
-                 ), \
-                 updated_at = GREATEST(updated_at, COALESCE($4, updated_at)) \
-                 WHERE id = $1",
-            )
-            .bind(write.id.as_uuid())
-            .bind(write.state)
-            .bind(write.event_id)
-            .bind(write.newest_update_at)
-        } else {
-            // A newer snapshot is stored already; never move it back.
+        if stored_event_id != write.snapshot_event_id {
+            // Someone else wrote a snapshot the cached state may not hold.
             sqlx::query(
                 "UPDATE documents SET updated_at = GREATEST(updated_at, COALESCE($2, updated_at)) \
                  WHERE id = $1",
             )
             .bind(write.id.as_uuid())
             .bind(write.newest_update_at)
-        };
-        statement
             .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
+            transaction
+                .commit()
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+            return Ok(WroteBack::Moved);
+        }
+        // Every event after the snapshot; the bytes only of those the cached
+        // state lacks.
+        let events = sqlx::query(
+            "SELECT id, CASE WHEN id = ANY($3) THEN NULL ELSE update_data END AS update_data \
+             FROM document_updates WHERE document_id = $1 AND id > $2 ORDER BY id",
+        )
+        .bind(write.id.as_uuid())
+        .bind(stored_event_id)
+        .bind(write.tail)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let mut event_id = stored_event_id;
+        for event in &events {
+            event_id = column(event, "id")?;
+            if let Some(update) = column::<Option<Vec<u8>>>(event, "update_data")? {
+                write
+                    .document
+                    .merge_stored_update(&update)
+                    .map_err(RepositoryError::corrupt(
+                        "Stored document update is invalid",
+                    ))?;
+            }
+        }
+        sqlx::query(
+            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
+             updated_at = GREATEST(updated_at, COALESCE($4, updated_at)) \
+             WHERE id = $1",
+        )
+        .bind(write.id.as_uuid())
+        .bind(write.document.encode_state())
+        .bind(event_id)
+        .bind(write.newest_update_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
         transaction
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        Ok(true)
+        Ok(WroteBack::Stored { event_id })
     }
 }
 
@@ -2421,10 +2451,13 @@ impl StoredBatchSource {
 }
 
 /// Current state, properties, and author of the stored clone sources of a
-/// batch, in two statements however many sources there are. The rows
-/// are share-locked so an update cannot land between reading a snapshot and
-/// its tail, and so a source cannot be purged before the batch commits. A
-/// missing source is absent from the result.
+/// batch, in two statements however many sources there are. The rows are
+/// share-locked so no write-back can move a snapshot between reading it and
+/// its tail, and so a source cannot be purged before the batch commits. An
+/// update can still append to the log meanwhile (it takes only the row's
+/// `KEY SHARE` lock); the tail is read in a later statement, so it holds
+/// every event committed by then and the copy is a state the log passed
+/// through. A missing source is absent from the result.
 async fn load_batch_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ids: &[Uuid],
@@ -2442,7 +2475,7 @@ async fn load_batch_sources(
     .map_err(RepositoryError::storage("Failed to load the clone sources"))?;
 
     // Updates newer than a snapshot are replayed on top of it. Read after the
-    // locks are held, so no event can be added behind them.
+    // locks are held, so no write-back can have moved the snapshot.
     let mut behind_ids: Vec<Uuid> = Vec::new();
     let mut behind_event_ids: Vec<i64> = Vec::new();
     for row in &rows {

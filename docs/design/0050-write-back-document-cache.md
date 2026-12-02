@@ -36,33 +36,48 @@ The PostgreSQL adapter keeps an LRU cache of decoded documents
   loaded (an id reused after a purge is another document), and has no event
   newer than the cached state. On a refusal the adapter reads why: missing,
   trashed, or stale. Stale drops the cached copy, reloads, and tries once more.
-  Any failure after the update was applied in memory drops the cached copy, so
-  memory never holds an update the log lacks.
+  The entry is out of its slot from the moment the update is applied until the
+  log holds it, so an error, a refusal, a panic, or a dropped future leaves the
+  slot empty: memory never holds an update the log lacks.
 - **Write-back.** An entry is dirty when its stored snapshot lacks events it
-  holds or its `updated_at` is behind. A write-back locks the row
-  (`FOR UPDATE`, which every log insert's foreign-key `KEY SHARE` lock
-  conflicts with), then, in a separate statement, stores the snapshot, sets
-  `state_current` only when no newer event exists, and moves `updated_at`
-  forward to the newest update. It never moves `snapshot_event_id` backwards
-  and writes nothing to a row with another `created_at`.
-- **When it runs.** Every `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` (default 5) for
-  every dirty entry; on eviction for the entry going out; on shutdown, after
-  the HTTP server stops, for every dirty entry. A failed write-back leaves the
-  entry dirty and cached; the next flush tries again.
+  holds or its `updated_at` is behind. It remembers the stored snapshot it was
+  built on and the ids of the events after it that it holds. A write-back
+  locks the row (`FOR UPDATE`, which every log insert's foreign-key
+  `KEY SHARE` lock conflicts with). Then, in later statements that therefore
+  see every committed event, it reads every event after the stored snapshot,
+  fetching the bytes only of those the entry lacks, and merges them into the
+  cached state. Merging an update twice changes nothing. It stores that state
+  as the snapshot of the newest event, marks it current, and moves
+  `updated_at` forward. The snapshot so holds every event up to its id, also
+  one another process appended that the entry never saw. If the stored
+  snapshot is not the one the entry was built on, someone else wrote it; the
+  write-back only moves `updated_at` and drops the entry. Nothing is written
+  to a row with another `created_at`.
+- **When it runs.** Only the flush writes back: every
+  `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` (default 5, at most a day) for every
+  dirty entry, and on shutdown, after the HTTP server stops, for up to 30
+  seconds. A failed write-back leaves the entry dirty and cached; the next
+  flush tries again. No request waits on a write-back.
 - **Eviction.** The cache holds `PLANRS_DOCUMENT_CACHE_CAPACITY` documents
-  (default 256). The request that grows it past the capacity evicts the least
-  recently used entries that no other request is using, after its own work. An
-  entry being used is skipped, so the cache can briefly hold more.
-- **Idle release.** At every flush tick, before the flush, entries neither
-  read nor updated for `PLANRS_DOCUMENT_IDLE_SECS` (default 300) are written
-  back and let go, the same way as an eviction. A quiet server therefore holds
-  no decoded documents, whatever the capacity.
+  (default 256). The request that grows it past the capacity lets go of the
+  least recently used entries that no other request is using and that are
+  clean, after its own work and without touching storage. A dirty entry stays
+  until the next flush has stored it; each flush ends by evicting down to the
+  capacity. The cache can therefore exceed the capacity briefly, by the
+  entries in use and those changed since the last flush.
+- **Idle release.** After every flush, clean entries neither read nor updated
+  for `PLANRS_DOCUMENT_IDLE_SECS` (default 300) are let go. A quiet server
+  therefore holds no decoded documents, whatever the capacity.
 - **Purge.** Purging trashed, unreferenced, or pending blob documents drops
   their entries without writing them back.
 
-One server process owns the documents; the WebSocket hub and the blob store
-already assume it (DR-0004, DR-0042). A second writer is detected (stale) and
-costs a reload; it cannot corrupt the log.
+One server process is expected to own the documents; the WebSocket hub and the
+blob store already assume it (DR-0004, DR-0042). A second one, as in an
+overlapping deployment, still loses no update: the two processes' appends both
+reach the log; a copy that missed the other's event is refused as stale on its
+next append and reloaded; and a write-back merges the events its copy lacks
+before storing a snapshot. Until then, each process serves its own copy, as
+its WebSocket hub only relays its own updates.
 
 ## Consequences
 
@@ -73,7 +88,10 @@ costs a reload; it cannot corrupt the log.
   memory follows the documents in use, not the largest working set seen.
 - **Negative** — `updated_at` trails the newest update by up to one flush
   interval; after a crash it catches up when the document is next loaded and
-  written back. A reader of the database that bypasses the server sees a
+  written back. The sidebar orders pages missing from a folder's `order` by
+  `updated_at` (`FR-SIDEBAR-043`, `FR-INDEX-007`), so their place follows an
+  edit by up to that interval. A write-back re-reads the ids, not the bytes,
+  of the events since the last one. A reader of the database that bypasses the server sees a
   snapshot that trails the log until the next flush, as `state_current = false`
   already allowed. A cached read copies the document (encode and decode). Memory
   grows with the capacity times the size of the largest hot documents.
@@ -82,14 +100,17 @@ costs a reload; it cannot corrupt the log.
   `snapshot_event_id` exists (`NFR-RELIABILITY-005`); a load never writes
   (`NFR-RELIABILITY-006`); the listing projection, author, and activity summary
   change in the same statement as the event (`NFR-RELIABILITY-012`); cached
-  reads and writes do not read stored state (`NFR-RELIABILITY-007`); eviction,
-  the periodic flush, and shutdown write back dirty entries
-  (`NFR-RELIABILITY-008`–`011`), and so does the idle release
-  (`NFR-RELIABILITY-014`); a purged document is neither served from
+  reads and writes do not read stored state (`NFR-RELIABILITY-007`); only the
+  flush writes back, and neither eviction nor the idle release lets go of a
+  dirty entry (`NFR-RELIABILITY-008`–`011`, `NFR-RELIABILITY-014`); a
+  snapshot holds every event up to its id, whoever appended them
+  (`NFR-RELIABILITY-005`); a purged document is neither served from
   memory nor written back, also under a reused id (`NFR-RELIABILITY-013`); the
   in-memory adapter needs no cache and keeps its own semantics.
-- **Follow-up** — a deployment with more than one server process needs a
-  document owner per process before it can run.
+- **Follow-up** — running more than one server process at once is safe for
+  stored data but not useful: live updates only reach the subscribers of the
+  process that stored them. Serving from several processes needs a shared hub
+  and a document owner per process.
 
 ## Alternatives considered
 
@@ -116,5 +137,5 @@ costs a reload; it cannot corrupt the log.
 - `src/main.rs` — the three settings, the periodic flush and idle release
   task, and the flush on shutdown.
 - `tests/postgres_repository.rs` — the write-back against PostgreSQL: crash
-  safety, `state_current` under a concurrent writer, retries, eviction, and
-  the idle release.
+  safety, `state_current` under a concurrent writer, two servers appending at
+  once, retries, eviction, and the idle release.

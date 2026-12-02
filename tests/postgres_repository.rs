@@ -352,10 +352,10 @@ async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
 }
 
 // NFR-RELIABILITY-005, DR-0050: a write-back waits for an update that holds
-// the row's KEY SHARE lock, as every log insert does, and must not mark the
-// snapshot current behind it.
+// the row's KEY SHARE lock, as every log insert does, and stores it in the
+// snapshot although the cached copy never saw it.
 #[tokio::test]
-async fn a_write_back_does_not_mark_the_snapshot_current_behind_a_committed_update() {
+async fn a_write_back_stores_an_update_committed_while_it_waited() {
     with_database(|database| async move {
         let author = UserId::new();
         let id = database
@@ -365,7 +365,6 @@ async fn a_write_back_does_not_mark_the_snapshot_current_behind_a_committed_upda
             !database.document_row(id).await.1,
             "the seed is only in the log"
         );
-        let cached = newest_event(&database.pool, id).await;
         let late = edit_of(&database.state(id).await, "status", json!("late"));
 
         // Another writer of the log: its event's foreign key holds the row's
@@ -397,26 +396,122 @@ async fn a_write_back_does_not_mark_the_snapshot_current_behind_a_committed_upda
             }
         );
 
-        // The snapshot is what the cache held; the row must still say the
-        // log holds more.
+        assert_eq!(database.document_row(id).await, (late_event_id, true));
+        let stored = CrdtDocument::restore(&database.state(id).await, &[]).unwrap();
         assert_eq!(
-            database.document_row(id).await,
-            (cached, false),
-            "the snapshot was marked current behind a committed update"
+            stored.get_properties().unwrap().get("status"),
+            Some(&json!("late")),
+            "the snapshot skipped the update committed behind the cached copy"
         );
-        let loaded = database
-            .restarted()
-            .await
+        let cached = database
+            .repository
             .load_document(id)
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(loaded.last_event_id, late_event_id);
+        assert_eq!(cached.last_event_id, late_event_id);
         assert_eq!(
-            loaded.document.get_properties().unwrap().get("status"),
+            cached.document.get_properties().unwrap().get("status"),
             Some(&json!("late")),
-            "the concurrently committed update was dropped"
+            "the cached copy did not take the merged update"
         );
+    })
+    .await;
+}
+
+// NFR-RELIABILITY-001, NFR-RELIABILITY-005, DR-0050: two servers on one
+// database, each with its own cached copy, append at the same moment. The
+// second one's statement cannot see the first's uncommitted event. Neither
+// update may be lost: not by a load, and not by a write-back that stores the
+// second server's copy, which never saw the first update.
+#[tokio::test]
+async fn two_servers_appending_at_once_lose_no_update() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        let state = database.state(id).await;
+        let other = database.restarted().await;
+        other.load_document(id).await.unwrap().unwrap();
+
+        // The other server's append, held open before it commits.
+        let mut first = database.pool.begin().await.unwrap();
+        let first_event_id: i64 = sqlx::query_scalar(
+            "INSERT INTO document_updates (document_id, actor_id, update_data) \
+             VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(id.as_uuid())
+        .bind(author.as_uuid())
+        .bind(edit_of(&state, "status", json!("first")))
+        .fetch_one(&mut *first)
+        .await
+        .unwrap();
+        // This server's append; the same title, so only the log changes.
+        let second = database
+            .repository
+            .append_update(id, author, &edit_of(&state, "title", json!("Seed")))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(second.id > first_event_id);
+        first.commit().await.unwrap();
+
+        assert_eq!(database.flush().await, 1);
+        assert_eq!(database.document_row(id).await, (second.id, true));
+        for (name, repository) in [
+            ("this server", &database.repository),
+            ("a restarted server", &database.restarted().await),
+        ] {
+            let loaded = repository.load_document(id).await.unwrap().unwrap();
+            assert_eq!(loaded.last_event_id, second.id, "{name}");
+            assert_eq!(
+                loaded.document.get_properties().unwrap().get("status"),
+                Some(&json!("first")),
+                "{name} lost the other server's update"
+            );
+        }
+        // The other server's copy is behind; its next update reloads it.
+        let refreshed = edit_of(&state, "status", json!("third"));
+        let third = other
+            .append_update(id, author, &refreshed)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(third.id > second.id);
+        assert_eq!(other.flush_documents().await.failed, 0);
+        assert_eq!(database.document_row(id).await, (third.id, true));
+    })
+    .await;
+}
+
+// NFR-RELIABILITY-002: an update to a trashed document is refused, and the
+// cached copy keeps nothing of it.
+#[tokio::test]
+async fn an_update_to_a_trashed_document_is_refused() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        let state = database.state(id).await;
+        assert!(
+            database
+                .repository
+                .delete_document(id, author)
+                .await
+                .unwrap()
+        );
+        let error = database
+            .repository
+            .append_update(id, author, &edit_of(&state, "status", json!("late")))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::DocumentTrashed),
+            "{error:?}"
+        );
+        assert_eq!(database.loaded_properties(id).await.get("status"), None);
     })
     .await;
 }
@@ -564,9 +659,11 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
     .await;
 }
 
-// NFR-RELIABILITY-008, NFR-RELIABILITY-009
+// NFR-RELIABILITY-008, NFR-RELIABILITY-009: past the capacity, a document
+// with updates to store stays until a flush stores them, then the least
+// recently used one goes.
 #[tokio::test]
-async fn eviction_writes_back_the_least_recently_used_document() {
+async fn eviction_lets_go_of_the_least_recently_used_document_once_stored() {
     with_database(|database| async move {
         let repository = database.repository.clone().with_document_cache_capacity(1);
         let author = UserId::new();
@@ -587,16 +684,21 @@ async fn eviction_writes_back_the_least_recently_used_document() {
         let [first, second] = documents[..] else {
             unreachable!()
         };
-        assert_eq!(repository.cached_documents(), 1);
         assert_eq!(
-            database.document_row(first).await,
-            (newest_event(&database.pool, first).await, true),
-            "the evicted document's snapshot was not stored"
+            repository.cached_documents(),
+            2,
+            "nothing unstored was let go"
         );
-        assert!(
-            !database.document_row(second).await.1,
-            "the cached document waits for a flush"
-        );
+        assert!(!database.document_row(first).await.1);
+
+        assert_eq!(repository.flush_documents().await.written, 2);
+        assert_eq!(repository.cached_documents(), 1);
+        for id in [first, second] {
+            assert_eq!(
+                database.document_row(id).await,
+                (newest_event(&database.pool, id).await, true)
+            );
+        }
     })
     .await;
 }
