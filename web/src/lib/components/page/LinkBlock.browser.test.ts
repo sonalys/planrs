@@ -5,6 +5,7 @@ import { accessState } from '@/lib/app/access.svelte'
 import {
   linkBlockAdded,
   requestLinkBlockPreview,
+  setLinkBlockLayout,
   showLinkBlockAsLink,
 } from '@/lib/app/linkBlocks.svelte'
 import { linkPreviewPending } from '@/lib/app/linkPreviews.svelte'
@@ -20,8 +21,9 @@ import PageStructureHarness from '@/test/PageStructureHarness.svelte'
  * FR-LINK-003, FR-LINK-005); pasted anywhere else it stays a link
  * (FR-LINK-002); Show preview turns a link in the text into a block between
  * the text around it (FR-LINK-021) and Show as link turns a block back into
- * a link (FR-LINK-020); each change and the stored preview are one undoable
- * step (FR-LINK-023), like any other block's (FR-LINK-030). The preview
+ * a link (FR-LINK-020); a writer chooses the card layout (FR-LINK-040); each
+ * change and the stored preview are one undoable step (FR-LINK-023), like any
+ * other block's (FR-LINK-030). The preview
  * endpoint is stubbed at `fetch`; everything above it is the app's own code.
  */
 
@@ -87,6 +89,7 @@ function setup(sections: PageSectionEntry[]): HTMLElement {
     linkPreviewPending,
     onRequestLinkBlockPreview: requestLinkBlockPreview,
     onShowLinkBlockAsLink: showLinkBlockAsLink,
+    onSetLinkBlockLayout: setLinkBlockLayout,
     onLinkBlockAdded: linkBlockAdded,
   })
   return container
@@ -340,7 +343,7 @@ describe('switching between a link and a block', () => {
     const container = setup([text('<p>Before</p>'), block, text('<p>After</p>')])
     const button = await waitFor(() => {
       const found = container.querySelector<HTMLButtonElement>(
-        '.link-section-actions button',
+        '.link-card .link-card-actions button',
       )
       if (!found) throw new Error('actions missing')
       return found
@@ -348,8 +351,9 @@ describe('switching between a link and a block', () => {
     expect(button.getAttribute('aria-label')).toBe(
       'Show as link: Example article',
     )
-    // A block with a preview is not asked for one again.
-    expect(container.querySelector('.link-section-actions button + button')).toBeNull()
+    // A block with a preview is not asked for one again, and one without an
+    // image has no layout to choose.
+    expect(container.querySelector('.link-card-actions button + button')).toBeNull()
     await userEvent.click(button)
 
     await waitFor(() => expect(types()).toEqual(['text', 'text', 'text']))
@@ -368,6 +372,56 @@ describe('switching between a link and a block', () => {
       expect(container.querySelector('.link-card .card-link')?.textContent).toBe(
         'Example article',
       ),
+    )
+    expect(requests).toHaveLength(0)
+  })
+})
+
+describe('choosing the card layout', () => {
+  // FR-LINK-040, FR-LINK-023: the layout is stored in the block, as one
+  // step of the page editor's history.
+  it('stores the chosen layout in the block, and undo takes it back', async () => {
+    const preview = {
+      title: 'Example article',
+      site: 'Example',
+      image: { blob: documentId('0190a000-0000-7000-8000-0000000000e2') },
+    }
+    const block: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'link',
+      link: { href: HREF, preview },
+    }
+    const container = setup([text('<p>Before</p>'), block])
+    const stacked = await waitFor(() => {
+      const found = container.querySelector<HTMLButtonElement>(
+        '.link-card-actions button[aria-label="Image on top"]',
+      )
+      if (!found) throw new Error('layout control missing')
+      return found
+    })
+    expect(stacked.getAttribute('aria-pressed')).toBe('false')
+    await userEvent.click(stacked)
+
+    await waitFor(() =>
+      expect(linkOf(1)).toEqual({ href: HREF, preview, layout: 'stacked' }),
+    )
+    await waitFor(() =>
+      expect(
+        container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+      ).toBe('stacked'),
+    )
+    expect(
+      container
+        .querySelector('.link-card-actions button[aria-label="Image on top"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true')
+
+    await undo(container, 'Before')
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF, preview }))
+    await waitFor(() =>
+      expect(
+        container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
+      ).toBe('side'),
     )
     expect(requests).toHaveLength(0)
   })

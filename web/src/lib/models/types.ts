@@ -241,9 +241,12 @@ export interface ImageBlockConfig {
 
 /**
  * A link block (FR-LINK): the link and the preview its writer stored, without
- * the `display` a property's link has (DR-0047).
+ * the `display` a property's link has (DR-0047), and its card layout:
+ * `stacked`, or left out for the default side layout (DR-0048).
  */
-export type LinkBlockConfig = Omit<LinkValue, 'display'>
+export type LinkBlockConfig = Omit<LinkValue, 'display'> & {
+  layout?: 'stacked'
+}
 
 type HeadingLevel = 1 | 2 | 3
 

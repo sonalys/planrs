@@ -3040,10 +3040,15 @@ img.image-block-focus:focus {
   pointer-events: none;
 }
 
-/* FR-LINK-010, FR-PROP-066: a link's preview card. The card is its own size
-   container: narrow, the image sits on top; wide, it moves to a column on the
-   right. Only a card with an image gets that column. */
+/* FR-LINK-010, FR-LINK-016, FR-LINK-017, FR-PROP-066: a link's preview card.
+   The card is its own size container. Its text is always in the one explicit
+   column. In the stacked layout, and in the side layout while the card is
+   narrow, the image sits on top; in a wide side layout it moves to a column
+   before the text. Only a card with an image gets that column, and the image
+   reaches the card's edges. */
 .link-card {
+  --link-card-pad-block: 10px;
+  --link-card-pad-inline: 12px;
   container-type: inline-size;
   position: relative;
   display: grid;
@@ -3053,7 +3058,7 @@ img.image-block-focus:focus {
   column-gap: 12px;
   row-gap: 2px;
   max-inline-size: 40rem;
-  padding: 10px 12px;
+  padding: var(--link-card-pad-block) var(--link-card-pad-inline);
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--page);
@@ -3062,35 +3067,57 @@ img.image-block-focus:focus {
   line-height: 1.4;
 }
 
+/* A stacked card with an image is a picture first; a narrower card keeps the
+   image's height in proportion to the text below it. Without an image it is
+   the same card as in the side layout (FR-LINK-018). */
+.link-card[data-layout="stacked"]:has(> img) {
+  max-inline-size: 26rem;
+}
+
 .link-card > p {
   margin: 0;
   overflow-wrap: anywhere;
 }
 
+.link-card > p,
+.link-card > .link-card-skeleton {
+  grid-column: 1;
+}
+
+/* The image on top, across the card from edge to edge (FR-LINK-017). */
 .link-card > img {
   display: block;
-  inline-size: 100%;
+  inline-size: calc(100% + 2 * var(--link-card-pad-inline));
   aspect-ratio: 1.91 / 1;
-  max-block-size: 12rem;
-  margin-block-end: 6px;
+  max-block-size: 16rem;
+  margin-block: calc(-1 * var(--link-card-pad-block)) 8px;
+  margin-inline: calc(-1 * var(--link-card-pad-inline));
   object-fit: cover;
-  border-radius: 4px;
+  border-radius: 7px 7px 0 0;
   background: var(--code);
 }
 
 @container (min-width: 20rem) {
-  /* The text sets the card's height; size containment keeps the image from
-     stretching the text's rows apart, and it fills their height instead. */
-  .link-card > img {
-    grid-column: 2;
+  /* FR-LINK-016: the image in a column of its own before the text's
+     (`span 1 / 1` makes that column), from the card's top edge to its
+     bottom edge. The text sets the card's height; size containment keeps the
+     image from stretching the text's rows apart, and it fills their height
+     instead. */
+  .link-card:not([data-layout="stacked"]) > img {
+    grid-column: span 1 / 1;
     grid-row: 1 / span 3;
     align-self: stretch;
     contain: size;
+    inline-size: calc(100% + var(--link-card-pad-inline));
     block-size: auto;
     min-block-size: 4.5rem;
     max-block-size: none;
     aspect-ratio: auto;
-    margin: 0;
+    margin-block: calc(-1 * var(--link-card-pad-block));
+    margin-inline: calc(-1 * var(--link-card-pad-inline)) 0;
+    border-radius: 0;
+    border-start-start-radius: 7px;
+    border-end-start-radius: 7px;
   }
 }
 
@@ -3206,53 +3233,105 @@ button.property-link-toggle[aria-pressed="true"] {
 }
 /* --- end link property values ------------------------------------------- */
 
-/* FR-LINK-010, FR-LINK-020, FR-LINK-022: a link block in a page: its card,
-   and beside it a writer's actions. The actions are outside the card, so its
-   stretched link never covers them. */
+/* FR-LINK-010: a link block in a page. */
 .link-section {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  gap: 4px 8px;
   padding: 4px 0;
 }
 
-.link-section > .link-card {
-  flex: 1 1 18rem;
-  min-inline-size: 0;
-}
-
-.link-section-actions {
+/* FR-LINK-020, FR-LINK-022, FR-LINK-024, FR-LINK-040: a writer's actions,
+   inside the card in its top corner at the end of the line, above the title
+   link's hit area so using one never opens the link. They show while the
+   card is hovered or holds focus, and always where nothing can hover. */
+.link-card-actions {
+  position: absolute;
+  inset-block-start: 6px;
+  inset-inline-end: 6px;
+  z-index: 1;
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--page);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
+  opacity: 0;
+  transition: opacity 120ms ease;
 }
 
-.link-section-actions button {
+.link-card:is(:hover, :focus-within) > .link-card-actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .link-card-actions {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .link-card-actions {
+    transition: none;
+  }
+}
+
+/* The layout choice, set off from the other actions by a rule. */
+.link-card-layouts {
+  display: flex;
+  gap: 2px;
+  padding-inline-end: 2px;
+  border-inline-end: 1px solid var(--border);
+}
+
+.link-card-actions button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-block-size: 24px;
-  padding: 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
+  min-inline-size: 24px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
   background: transparent;
   color: var(--muted);
   font: inherit;
   font-size: 0.8125rem;
+  line-height: 1.2;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.link-section-actions button:hover {
+.link-card-layouts button {
+  padding: 2px;
+}
+
+.link-card-actions button:hover {
   background: var(--hover);
   color: var(--text);
 }
 
-.link-section-actions button:focus-visible {
+.link-card-actions button:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 2px;
+  outline-offset: 1px;
+}
+
+/* Pressed is drawn with a tint, which keeps the button's size. */
+.link-card-actions button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--text);
+}
+
+@media (forced-colors: active) {
+  .link-card-actions button[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 @media (pointer: coarse) {
-  .link-section-actions button {
+  .link-card-actions button {
     min-block-size: 32px;
+    min-inline-size: 32px;
   }
 }
 

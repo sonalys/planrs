@@ -302,8 +302,9 @@ one-field-per-line editors; see the open questions.
   `href` in a new tab without a referrer or an opener.
 - **FR-PROP-066** A link whose display is `preview` and that has a preview
   shall display, in the page properties table and in table cells, as the same
-  card as a link block (`FR-LINK-010`–`FR-LINK-013`); without a preview it
-  shall display as a compact link.
+  card as a link block (`FR-LINK-010`–`FR-LINK-013`), in the side layout
+  (`FR-LINK-016`, `FR-LINK-019`); without a preview it shall display as a
+  compact link.
 - **FR-PROP-067** When a writer edits a `url` value in the page properties
   table or a table cell editor, the editor shall offer a **Show preview**
   toggle that reports whether it is on and switches the stored `display`

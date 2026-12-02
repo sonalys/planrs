@@ -112,6 +112,20 @@ export function parseLinkValue(value: unknown): LinkValue | null {
   return link
 }
 
+/**
+ * How a link block's card places its image (DR-0048): `side`, the default,
+ * beside the text (FR-LINK-016); `stacked` above it (FR-LINK-017).
+ */
+export type LinkCardLayout = 'side' | 'stacked'
+
+/**
+ * The layout of a stored or pasted link block value: `stacked` when it says
+ * so, `side` for anything else (FR-LINK-041).
+ */
+export function linkBlockLayout(value: unknown): LinkCardLayout {
+  return isRecord(value) && value.layout === 'stacked' ? 'stacked' : 'side'
+}
+
 /** How a link is shown; `compact` unless it says `preview`. */
 export function linkDisplay(link: LinkValue): LinkDisplay {
   return link.display === 'preview' ? 'preview' : 'compact'

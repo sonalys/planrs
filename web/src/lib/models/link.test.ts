@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  linkBlockLayout,
   linkDisplay,
   linkHost,
   linkHref,
@@ -96,6 +97,22 @@ describe('link values', () => {
     expect(
       linkDisplay({ href: 'https://example.com/', display: 'preview' }),
     ).toBe('preview')
+  })
+
+  // FR-LINK-041, DR-0048: only `stacked` is stacked; anything else is side.
+  it('reads a link block layout, side unless it says stacked', () => {
+    expect(
+      linkBlockLayout({ href: 'https://example.com/', layout: 'stacked' }),
+    ).toBe('stacked')
+    expect(linkBlockLayout({ href: 'https://example.com/' })).toBe('side')
+    expect(
+      linkBlockLayout({ href: 'https://example.com/', layout: 'side' }),
+    ).toBe('side')
+    expect(
+      linkBlockLayout({ href: 'https://example.com/', layout: 'grid' }),
+    ).toBe('side')
+    expect(linkBlockLayout(null)).toBe('side')
+    expect(linkBlockLayout('stacked')).toBe('side')
   })
 
   it('reads hosts and thumbnails', () => {

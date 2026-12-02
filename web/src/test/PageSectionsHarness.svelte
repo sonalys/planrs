@@ -84,6 +84,9 @@
     onShowLinkBlockAsLink?: ComponentProps<
       typeof PageSections
     >['showLinkBlockAsLink']
+    onSetLinkBlockLayout?: ComponentProps<
+      typeof PageSections
+    >['setLinkBlockLayout']
     onLinkBlockAdded?: ComponentProps<typeof PageSections>['linkBlockAdded']
   }
 
@@ -131,6 +134,7 @@
     linkPreviewPending,
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
+    onSetLinkBlockLayout,
     onLinkBlockAdded,
   }: Props = $props()
 
@@ -248,6 +252,8 @@
     requestLinkBlockPreview: onRequestLinkBlockPreview,
     // svelte-ignore state_referenced_locally
     showLinkBlockAsLink: onShowLinkBlockAsLink,
+    // svelte-ignore state_referenced_locally
+    setLinkBlockLayout: onSetLinkBlockLayout,
     // svelte-ignore state_referenced_locally
     linkBlockAdded: onLinkBlockAdded,
     beginChecklistDrag: () => {},

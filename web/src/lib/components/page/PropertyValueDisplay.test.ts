@@ -298,6 +298,9 @@ describe('PropertyValueDisplay links', () => {
     })
     const card = screen.getByRole('article')
     expect(card).toHaveClass('link-card')
+    // FR-LINK-019: a property's card uses the side layout, with no actions.
+    expect(card).toHaveAttribute('data-layout', 'side')
+    expect(card.querySelector('.link-card-actions')).toBeNull()
     expect(
       screen.getByRole('link', { name: 'Example Domain' }),
     ).toHaveAttribute('href', 'https://example.com/')

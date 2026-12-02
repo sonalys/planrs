@@ -208,6 +208,27 @@ const iconDefinitions = {
       { type: 'path', d: 'M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1' },
     ],
   },
+  // FR-LINK-040: a card with its image beside the text, and above it.
+  'layout-side': {
+    viewBox: '0 0 20 20',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.6,
+    shapes: [
+      { type: 'rect', x: 2.5, y: 4.5, width: 6, height: 11, rx: 1.5 },
+      { type: 'path', d: 'M11.5 7h6M11.5 10h6M11.5 13h4' },
+    ],
+  },
+  'layout-stacked': {
+    viewBox: '0 0 20 20',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.6,
+    shapes: [
+      { type: 'rect', x: 3.5, y: 2.5, width: 13, height: 7, rx: 1.5 },
+      { type: 'path', d: 'M3.5 13h13M3.5 16.5h8' },
+    ],
+  },
   page: {
     viewBox: '0 0 16 16',
     width: 16,

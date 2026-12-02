@@ -63,6 +63,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0045](0045-offline-image-uploads.md) | An image inserted offline first creates its blob document as a pending document through the offline document outbox (only the server sets `state`), its bytes wait in an IndexedDB `blobs` store (database version 4) with queued references and fill the pending document on upload; a pending blob answers `409`; image blocks download their bytes themselves to show downloading, uploading, offline, redacted, and retry states | `FR-IMAGE`, `FR-BLOB`, `FR-SESSION`, `FR-SYNC` |
 | [DR-0046](0046-image-copies-carry-png.md) | A copy of exactly one image block also writes `image/png` (converted when needed) next to the planrs HTML, with no plain text; paste prefers the planrs blocks over image files | `FR-IMAGE` |
 | [DR-0047](0047-link-previews.md) | The member who adds a link makes its preview once, through the server (https only, public addresses only, capped); the thumbnail is a blob referred to by the document; the preview is kept in the document so readers never fetch the site; a `url` value is `{ href, display, preview }`; in text, compact is a link mark and preview is a `link` block | `FR-UNFURL`, `FR-LINK`, `FR-PROP` |
+| [DR-0048](0048-link-card-layout.md) | A link block stores its card layout in its value, `{ href, preview?, layout? }`: `stacked` puts the image on top, and side (image at the start of the line) is the default, stored by leaving `layout` out; `url` values have no layout | `FR-LINK` |
 
 ## Conventions
 

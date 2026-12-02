@@ -1,15 +1,29 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import { blobUrl } from '@/lib/api/client'
-  import { linkHost, linkImageBlob, type LinkValue } from '@/lib/models/link'
+  import {
+    linkHost,
+    linkImageBlob,
+    type LinkCardLayout,
+    type LinkValue,
+  } from '@/lib/models/link'
 
   interface Props {
     /** The link and the preview stored with it (DR-0047). */
     link: LinkValue
     /** The member who added the link is waiting for its preview (FR-LINK-005). */
     loading?: boolean
+    /**
+     * Where the image goes (DR-0048): beside the text (FR-LINK-016), the
+     * default and the only layout of a `url` value (FR-LINK-019), or on top
+     * (FR-LINK-017).
+     */
+    layout?: LinkCardLayout
+    /** FR-LINK-024: a writer's actions, shown in the card's top corner. */
+    actions?: Snippet
   }
 
-  let { link, loading = false }: Props = $props()
+  let { link, loading = false, layout = 'side', actions }: Props = $props()
 
   const preview = $derived(link.preview)
   const host = $derived(linkHost(link.href))
@@ -33,8 +47,13 @@
 <svelte:window ononline={retry} />
 
 <!-- FR-LINK-010: one card, the title is the link and its hit area covers the
-     whole card; the image is decorative because the title says the same. -->
-<article class="link-card" aria-busy={loading || undefined}>
+     whole card; the image is decorative because the title says the same.
+     The actions come last and sit above that hit area (FR-LINK-024). -->
+<article
+  class="link-card"
+  data-layout={layout}
+  aria-busy={loading || undefined}
+>
   {#if src && failed !== src}
     <img
       {src}
@@ -60,4 +79,7 @@
     <p class="link-card-description">{description}</p>
   {/if}
   <p class="link-card-site">{site}</p>
+  {#if actions}
+    <footer class="link-card-actions">{@render actions()}</footer>
+  {/if}
 </article>

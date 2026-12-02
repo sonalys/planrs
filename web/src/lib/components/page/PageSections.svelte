@@ -63,6 +63,7 @@
     LinkBlockEditorSource,
   } from '@/lib/app/linkBlocks.svelte'
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
+  import type { LinkCardLayout } from '@/lib/models/link'
   import Icon from '@/lib/components/common/Icon.svelte'
   import RemoteTextSelection from '@/lib/components/editor/RemoteTextSelection.svelte'
   import LinkedTableView from '@/lib/components/table/LinkedTableView.svelte'
@@ -183,6 +184,12 @@
     ) => unknown
     /** FR-LINK-020: turn a link block into a link in the text. */
     showLinkBlockAsLink?: (id: SectionId, editor: LinkBlockEditorSource) => unknown
+    /** FR-LINK-040: store the card layout of a link block. */
+    setLinkBlockLayout?: (
+      id: SectionId,
+      layout: LinkCardLayout,
+      editor: LinkBlockEditorSource,
+    ) => unknown
     /**
      * FR-LINK-001, FR-LINK-021: the page editor added link block `id`, in
      * place of the text section `replaced` when it took one away.
@@ -400,6 +407,7 @@
     networkOnline = true,
     requestLinkBlockPreview,
     showLinkBlockAsLink,
+    setLinkBlockLayout,
     linkBlockAdded,
     checklistSourceCanWrite,
     collaborationFor,
@@ -3204,6 +3212,9 @@
             : undefined}
           onLoadPreview={requestLinkBlockPreview
             ? () => requestLinkBlockPreview(section.id, linkBlockEditor)
+            : undefined}
+          onLayoutChange={setLinkBlockLayout
+            ? (layout) => setLinkBlockLayout(section.id, layout, linkBlockEditor)
             : undefined}
         />
       </div>
