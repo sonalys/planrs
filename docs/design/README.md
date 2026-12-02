@@ -57,6 +57,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0039](0039-role-levels-as-relations.md) | A role's level is one relation on the workspace, `admin` or `member`; `admin` there also writes the workspace tree and index; the `is_admin` flag is gone | `FR-WORKSPACE`, `FR-ACCESS`, `FR-MEMBER`, `FR-OIDC` |
 | [DR-0040](0040-session-end-on-the-device.md) | An ended session is refused (`401`, WebSocket `4401`) instead of served as the public user; the device keeps unsent changes for its owner's next sign-in and never sends them as another account; signing out needs a connection, clears the device's workspace data, and stops automatic single sign-on until the next sign-in | `FR-SESSION`, `FR-AUTH`, `FR-SYNC`, `FR-REL`, `FR-OIDC` |
 | [DR-0041](0041-per-worktree-cargo-targets.md) | Each linked worktree builds into a Cargo target directory of its own, with sccache sharing dependencies by content | — |
+| [DR-0042](0042-blob-storage.md) | File bytes live in a blob store port (filesystem today, UUIDv7 keys, written then renamed); each blob's metadata and path are a read-only `blob` document placed like any document; raw-body upload up to 50 MiB; revalidated downloads with sandboxing headers; an hourly sweep removes bytes no document names | `FR-BLOB`, `FR-IMAGE`, `FR-DOC`, `FR-TRASH`, `FR-ACCESS` |
 
 ## Conventions
 

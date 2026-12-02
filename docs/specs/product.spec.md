@@ -51,6 +51,8 @@ members or public links.
 | Properties and typed values | `FR-PROP` | [`properties.spec.md`](../../web/src/lib/models/properties.spec.md) | implemented |
 | Page section arrangement preview | `FR-SECTION` | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | implemented |
 | Loading placeholders | `FR-LOADING` | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | implemented |
+| Blob storage: upload, download, retention | `FR-BLOB` | [`blobs.spec.md`](../../src/controller/blobs.spec.md) | proposed |
+| Image blocks | `FR-IMAGE` | [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md) | proposed |
 | Canvas blocks | `FR-CANVAS` | [`CanvasBlock.spec.md`](../../web/src/lib/components/canvas/CanvasBlock.spec.md) | implemented |
 | Checklist read-only, selection, copy, cut, and paste | `FR-CHECK` | [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md) | implemented |
 | Editor and block content | `FR-EDITOR` | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) (empty text section Backspace); remaining editor content is a gap | gap |
@@ -190,9 +192,10 @@ members or public links.
   listings and filters; `content_type`, `folder`, and `parent` are structural
   metadata outside the CRDT and change only through the document-properties
   mutation.
-- **FR-DOC-002** The workspace shall support `page`, `checklist`, and
-  `workspace-index` content types; a page is the ordinary user-authored
-  document.
+- **FR-DOC-002** The workspace shall support `page`, `checklist`,
+  `workspace-index`, and `blob` content types; a page is the ordinary
+  user-authored document, and a `blob` document holds the metadata of one
+  uploaded file ([`blobs.spec.md`](../../src/controller/blobs.spec.md)).
 - **FR-DOC-003** A page shall keep its body in one `page-body` Yjs fragment, and
   its title and user properties in the CRDT `properties` map. `page_blocks`
   shall remain the ordered seed and layout summary of block identity and
@@ -440,7 +443,9 @@ members or public links.
   API routes only.
 - **FR-API-005** Configuration shall be environment-driven: `DATABASE_URL`,
   `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`,
-  `PLANRS_DB_MAX_CONNECTIONS`, the `PLANRS_OIDC_*` single sign-on variables
+  `PLANRS_DB_MAX_CONNECTIONS`, `PLANRS_BLOB_DIR`
+  ([`blobs.spec.md`](../../src/controller/blobs.spec.md)), the
+  `PLANRS_OIDC_*` single sign-on variables
   ([`oidc.spec.md`](../../src/controller/oidc.spec.md)), and the standard
   OpenTelemetry variables.
 - **FR-API-006** Startup shall wait for a database that is still starting or
