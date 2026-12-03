@@ -175,6 +175,10 @@ struct Entry {
     /// holds.
     dirty: bool,
     newest_update_at: Option<DateTime<Utc>>,
+    /// `document`'s encoded state, kept from one read to the next until the
+    /// document changes, so the sessions that subscribe meanwhile share one
+    /// encoding (`NFR-RELIABILITY-019`).
+    encoded: Option<Arc<[u8]>>,
 }
 
 impl From<StoredDocument> for Entry {
@@ -191,6 +195,7 @@ impl From<StoredDocument> for Entry {
             tail: stored.tail,
             dirty: !stored.snapshot_current,
             newest_update_at: stored.newest_update_at,
+            encoded: None,
         }
     }
 }
@@ -346,8 +351,12 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
 /// A cached document's state and the newest event it holds. The state is
 /// encoded once; the cached document was validated when it was loaded, so
 /// nothing is built or validated here (`NFR-RELIABILITY-019`).
-fn loaded_copy(entry: &Entry) -> LoadedDocument {
-    LoadedDocument::new(entry.document.encode_state(), entry.last_event_id)
+fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
+    let state = entry
+        .encoded
+        .get_or_insert_with(|| entry.document.encode_state().into())
+        .clone();
+    LoadedDocument::new(state, entry.last_event_id)
 }
 
 impl<S: DocumentStore> DocumentCache<S> {
@@ -480,8 +489,8 @@ impl<S: DocumentStore> DocumentCache<S> {
         // most one slot at a time and the rest only try a lock, and another
         // batch locks in the same order, so no two can wait for each other.
         for (id, slot) in slots {
-            let guard = slot.entry.lock().await;
-            if let Some(entry) = guard.as_ref() {
+            let mut guard = slot.entry.lock().await;
+            if let Some(entry) = guard.as_mut() {
                 loaded.insert(*id, Ok(loaded_copy(entry)));
             } else {
                 missing.push((*id, guard));
@@ -615,7 +624,11 @@ impl<S: DocumentStore> DocumentCache<S> {
                 Checked::Command(command) => edit(&mut entry.document, command)?,
             };
             match made {
-                Made::Changed(applied) => (entry, applied),
+                Made::Changed(applied) => {
+                    // The document moved on: the next read encodes it again.
+                    entry.encoded = None;
+                    (entry, applied)
+                }
                 // The document already held all of it: nothing to store,
                 // and the entry goes back as it was (`FR-COLLAB-020`).
                 Made::Unchanged => {
@@ -674,6 +687,8 @@ impl<S: DocumentStore> DocumentCache<S> {
         let Some(entry) = guard.as_mut().filter(|entry| entry.dirty) else {
             return Ok(WrittenBack::Clean);
         };
+        // The store may merge log events this copy lacks into it.
+        entry.encoded = None;
         let wrote = self
             .inner
             .store
@@ -2090,6 +2105,42 @@ mod tests {
             Some(&json!("draft"))
         );
         assert_eq!(loads(&cache), 1, "reading did not load from the store");
+    }
+
+    // NFR-RELIABILITY-019
+    #[tokio::test]
+    async fn reads_share_one_encoding_until_the_document_changes() {
+        let cache = cache(4);
+        let id = create_task(&cache);
+        set(&cache, id, "status", json!("draft")).await;
+
+        // Sessions subscribing one after another, and a batch of them.
+        let first = cache.load(id).await.unwrap().unwrap();
+        let second = cache.load(id).await.unwrap().unwrap();
+        let mut batch = cache.load_many(&[id]).await.unwrap();
+        let third = batch.remove(&id).unwrap().unwrap();
+        assert!(std::ptr::eq(first.state(), second.state()), "one encoding");
+        assert!(std::ptr::eq(first.state(), third.state()), "one encoding");
+
+        // A replay changes nothing, so the encoding stays.
+        let replay = edit(first.document(), "status", &json!("draft"));
+        let _ = cache.append_update(id, UserId::new(), &replay).await;
+        let same = cache.load(id).await.unwrap().unwrap();
+        assert!(std::ptr::eq(first.state(), same.state()));
+
+        // A stored change is in the next read; the earlier readers keep
+        // the state they were given.
+        set(&cache, id, "status", json!("done")).await;
+        let after = cache.load(id).await.unwrap().unwrap();
+        assert!(!std::ptr::eq(first.state(), after.state()));
+        assert_eq!(
+            after.document().get_properties().unwrap().get("status"),
+            Some(&json!("done"))
+        );
+        assert_eq!(
+            first.document().get_properties().unwrap().get("status"),
+            Some(&json!("draft"))
+        );
     }
 
     #[tokio::test]

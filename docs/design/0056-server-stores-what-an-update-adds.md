@@ -89,6 +89,14 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   transaction's update. The server's edits to a document share the client
   id of the copy in memory until the server lets go of it; a reload makes a
   new random id, so no clock is ever reused.
+- **One encoding of a hot document for every session.** The cache already
+  holds one copy of a document for all sessions, and a stored update's
+  frames are encoded once for all subscribers (`NFR-WS-002`). A read no
+  longer builds and validates a copy of its own: it takes the cached copy's
+  encoded state, which the cache keeps until the document next changes, so
+  the sessions that subscribe or resync meanwhile (a reconnect after a
+  restart, a page many people open) share one encoding and one allocation.
+  A reader that needs values builds a document from that state on demand.
 - **A document stays sendable.** The server refuses finally an update that
   would make the document's state larger than the largest update it can
   send.

@@ -646,11 +646,12 @@ pub struct UserDocumentActivity {
     pub last_event_id: i64,
 }
 
-/// A document as the repository holds it: its encoded state, encoded once,
-/// and the newest event it holds. The document itself is built from the
+/// A document as the repository holds it: its encoded state, encoded once
+/// and shared by every read until the document changes, and the newest
+/// event it holds. The document itself is built from the
 /// state only when something reads it (`NFR-RELIABILITY-019`).
 pub struct LoadedDocument {
-    state: Vec<u8>,
+    state: Arc<[u8]>,
     document: OnceLock<CrdtDocument>,
     pub last_event_id: i64,
 }
@@ -659,7 +660,7 @@ impl LoadedDocument {
     /// The document whose encoded state is `state`. `state` must be the
     /// state of a document the repository holds, valid already: it is not
     /// validated again.
-    pub(crate) fn new(state: Vec<u8>, last_event_id: i64) -> Self {
+    pub(crate) fn new(state: Arc<[u8]>, last_event_id: i64) -> Self {
         Self {
             state,
             document: OnceLock::new(),
@@ -671,7 +672,7 @@ impl LoadedDocument {
     #[cfg(test)]
     pub(crate) fn from_document(document: CrdtDocument, last_event_id: i64) -> Self {
         Self {
-            state: document.encode_state(),
+            state: document.encode_state().into(),
             document: OnceLock::from(document),
             last_event_id,
         }
@@ -831,7 +832,7 @@ impl User {
         self
     }
 }
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
