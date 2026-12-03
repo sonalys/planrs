@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 
 /// One automation: WHEN any trigger fires, IF every condition holds, THEN
 /// every action runs, in order.
+/// Unknown fields are refused here and in every part, so an automation a
+/// newer client wrote is never run half understood (FR-AUTO-002).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Automation {
     /// What people call it.
     pub name: String,
@@ -37,7 +40,7 @@ const fn enabled() -> bool {
 
 /// A value of the document an automation reads, and may watch or write.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Handle {
     /// A property of the automation's own document, by name.
     Property { name: String },
@@ -55,7 +58,7 @@ impl Handle {
 
 /// WHEN an automation runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Trigger {
     /// A change a member's device makes to the value a handle names. Runs on
     /// the device that made the change, offline too.
@@ -76,7 +79,7 @@ impl Trigger {
 
 /// THEN: one write. `value` is a Rhai expression.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// Writes the expression's value to the handle; `()` removes it.
     Set { handle: String, value: String },

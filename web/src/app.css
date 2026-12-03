@@ -8482,6 +8482,19 @@ dialog::backdrop {
 
 /* Automations (FR-AUTO-030–FR-AUTO-034) */
 
+/* Hidden from sight, kept for assistive technology (forms). */
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  clip-path: inset(50%) !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
 .automations-dialog {
   width: min(760px, calc(100% - 32px));
   max-height: min(88vh, 900px);

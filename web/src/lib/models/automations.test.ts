@@ -8,6 +8,7 @@ import {
   conditionExpression,
   describeRun,
   draftFromAutomation,
+  draftReport,
   handleNameFor,
   parseAutomationRuns,
   parseAutomations,
@@ -98,7 +99,9 @@ describe('automation blocks', () => {
     })
     expect(valueBlock('()')).toEqual({ mode: 'nothing' })
     expect(valueBlock('false')).toEqual({ mode: 'boolean', value: false })
-    expect(valueExpression({ mode: 'number', text: 'twelve' })).toBe('()')
+    // A number that is none is written as typed, for the core to refuse.
+    expect(valueExpression({ mode: 'number', text: 'twelve' })).toBe('twelve')
+    expect(valueExpression({ mode: 'number', text: ' ' })).toBe('')
     expect(
       conditionExpression({
         mode: 'compare',
@@ -160,6 +163,31 @@ describe('automations in the core', () => {
     expect(problemsOf(report, 'trigger', 0)).toHaveLength(1)
     expect(problemsOf(report, 'condition', 0)).toHaveLength(1)
     expect(problemsOf(report, 'condition', 1)).toEqual([])
+  })
+
+  // FR-AUTO-032: a problem of a value shows on its row, whatever order the
+  // rows were added in, and a name two rows share is a problem.
+  it('names the row of a value with a problem, and a name used twice', () => {
+    const draft = markDone()
+    draft.context = [
+      { name: 'zeta', property: 'Z' },
+      { name: 'alpha', property: 'folder' },
+      { name: 'zeta', property: 'Y' },
+    ]
+    draft.when = [{ kind: 'changed', handle: 'alpha' }]
+    draft.conditions = []
+    draft.actions = [{ kind: 'set', handle: 'zeta', value: { mode: 'number', text: '1' } }]
+    const report = draftReport(draft, analyze(draft))
+    expect(report.analysis).toBeNull()
+    expect(problemsOf(report, 'context', 1)[0]).toMatch(/folder/)
+    expect(problemsOf(report, 'context', 0)).toEqual([])
+    expect(problemsOf(report, 'context', 2)).toEqual(["'zeta' already names value 1"])
+  })
+
+  it('refuses an empty number instead of clearing the value', () => {
+    const draft = markDone()
+    draft.actions = [{ kind: 'set', handle: 'status', value: { mode: 'number', text: '' } }]
+    expect(problemsOf(analyze(draft), 'action', 0)).toEqual(['is empty'])
   })
 
   it('reports an automation this version does not understand', () => {

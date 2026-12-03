@@ -140,7 +140,7 @@ pub fn run(
             .cloned()
             .unwrap_or_else(|| stored.get(&property).cloned());
         let next = match action {
-            Action::Set { .. } => values::stored_value(current.as_ref(), value),
+            Action::Set { .. } => values::stored_value(&property, current.as_ref(), value),
             Action::Append { .. } => values::appended_value(current.as_ref(), value).map(Some),
         }
         .map_err(|error| Failure::one(Part::Action(index), format!("'{property}' {error}")))?;

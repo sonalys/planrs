@@ -1,6 +1,6 @@
 # DR-0062: Document automations are WHEN-IF-THEN data with Rhai expressions, kept in the document; the device that makes a change runs what it triggers, in the same update; the server runs schedules as the automation's author
 
-Status: proposed (2026-12-03); proof of concept. Amends DR-0060's
+Status: accepted (2026-12-03); proof of concept. Amends DR-0060's
 invariant that the server writes to no document: it writes one when a
 scheduled automation runs, and for nothing else.
 
@@ -69,19 +69,27 @@ An automation is one plain JSON value:
   the list a handle holds.
 
 The structure is the program: only the conditions and the written values
-are Rhai, compiled as expressions (`Engine::compile_expression`) on an
-engine built without script functions, modules, clock, or custom syntax,
-with looping, statement expressions, and shadowing turned off, strict
-variables on, `eval`, `print`, `debug`, `Fn`, `call`, `curry`, `import`,
-and `export` disabled, and limits on operations (10,000), nesting (32),
-strings (16 KiB), arrays (1,000), and maps (256). So an expression cannot
-assign, loop, recurse, or reach the outside, and always ends.
+are Rhai, compiled as expressions (`Engine::compile_expression`) on a raw
+engine with only the arithmetic, logic, string, maths, array, map, bit-field,
+and iterator packages (Rhai's language core holds `sleep`, `exit`, and
+`parse_json`, which are functions `disable_symbol` cannot reach), built
+without script functions, modules, clock, or custom syntax, with looping,
+statement expressions, and shadowing turned off, strict variables on,
+`eval`, `print`, `debug`, `Fn`, `call`, `curry`, `import`, and `export`
+disabled, and limits on operations (10,000), nesting (32), strings
+(16 KiB), arrays (1,000), and maps (256). So an expression cannot assign,
+loop, recurse, sleep, or reach the outside, and always ends. A value that
+is no finite number fails the run instead of being stored as nothing. A
+document holds at most 64 automations, and a part of one with a field this
+version does not know is not understood.
 
 Because triggers and targets are data, `analyze` tells without running an
 automation what it watches, reads, and writes, whether it runs offline, and
 every problem that would stop it. `listing` writes the automation out as one
 Rhai-like script for review. The visual editor builds the data and the
-expressions; it never parses Rhai back into blocks.
+expressions; reading a stored automation back, it recognises only the
+comparisons and literals it writes itself, and shows any other expression
+as Rhai text.
 
 The crate `planrs-automation` holds the model, the analysis, the engine,
 and `run`, a pure function from the stored values, the trigger, and the

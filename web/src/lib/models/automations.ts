@@ -45,7 +45,7 @@ export type AutomationPart =
   | { part: 'definition' }
   | { part: 'context' | 'trigger' | 'condition' | 'action'; index: number }
 
-type AutomationProblem = AutomationPart & { message: string }
+export type AutomationProblem = AutomationPart & { message: string }
 
 /** What the core says of an automation without running it (FR-AUTO-004–008). */
 export interface AutomationReport {
@@ -191,7 +191,9 @@ export function valueExpression(block: ValueBlock): string {
     case 'text':
       return rhaiString(block.text)
     case 'number':
-      return NUMBER.test(block.text.trim()) ? block.text.trim() : '()'
+      // Written as typed: what is no number is refused by the core, never
+      // stored as nothing.
+      return block.text.trim()
     case 'boolean':
       return block.value ? 'true' : 'false'
     case 'today':
@@ -390,6 +392,58 @@ export function parseAutomationRuns(json: string): AutomationRun[] {
     )
   } catch {
     return []
+  }
+}
+
+/**
+ * The core's report of a draft, as the editor shows it: a problem of the
+ * context names its row (the core counts values in name order, the editor
+ * in the order they were added), and a name two rows share is a problem of
+ * the second (the stored automation keeps one value per name).
+ */
+export function draftReport(
+  draft: AutomationDraft,
+  report: AutomationReport,
+): AutomationReport {
+  const names = [...new Set(draft.context.map((row) => row.name.trim()))].sort()
+  const problems: AutomationProblem[] = report.problems.map((problem) => {
+    if (problem.part !== 'context') return problem
+    const name = names[problem.index]
+    const row = draft.context.findIndex((entry) => entry.name.trim() === name)
+    return { ...problem, index: row < 0 ? problem.index : row }
+  })
+  const seen = new Map<string, number>()
+  draft.context.forEach((row, index) => {
+    const name = row.name.trim()
+    const first = seen.get(name)
+    if (first === undefined) seen.set(name, index)
+    else
+      problems.push({
+        part: 'context',
+        index,
+        message: `'${name}' already names value ${first + 1}`,
+      })
+  })
+  return {
+    ...report,
+    analysis: problems.length > 0 ? null : report.analysis,
+    problems,
+  }
+}
+
+/** Where a problem is, in words, for the summary of a failed save. */
+export function partLabel(problem: AutomationProblem): string {
+  switch (problem.part) {
+    case 'definition':
+      return 'Automation'
+    case 'context':
+      return `Value ${problem.index + 1}`
+    case 'trigger':
+      return `Trigger ${problem.index + 1}`
+    case 'condition':
+      return `Condition ${problem.index + 1}`
+    case 'action':
+      return `Action ${problem.index + 1}`
   }
 }
 

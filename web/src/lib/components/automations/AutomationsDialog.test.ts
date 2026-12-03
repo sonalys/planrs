@@ -8,6 +8,7 @@ import {
   type AutomationReport,
   automationFromDraft,
   draftFromAutomation,
+  draftReport,
 } from '@/lib/models/automations'
 import AutomationsDialog from './AutomationsDialog.svelte'
 
@@ -27,7 +28,8 @@ function reportOf(automation: Automation): AutomationReport {
   return JSON.parse(analyzeAutomation(JSON.stringify(automation))) as AutomationReport
 }
 
-const analyze = (draft: AutomationDraft) => reportOf(automationFromDraft(draft))
+const analyze = (draft: AutomationDraft) =>
+  draftReport(draft, reportOf(automationFromDraft(draft)))
 
 const markDone: Automation = {
   name: 'Mark done',
@@ -38,6 +40,7 @@ const markDone: Automation = {
   },
   when: [{ kind: 'changed', handle: 'progress' }],
   if: ['progress >= 100'],
+  // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
   then: [{ kind: 'set', handle: 'status', value: '"Done"' }],
 }
 
@@ -47,6 +50,7 @@ const hourly: Automation = {
   context: { log: { kind: 'property', name: 'Log' } },
   when: [{ kind: 'schedule', every_minutes: 60 }],
   if: [],
+  // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
   then: [{ kind: 'append', handle: 'log', value: 'today' }],
 }
 
@@ -64,8 +68,9 @@ function setup(overrides: Record<string, unknown> = {}) {
     onedit: vi.fn(),
     ontoggle: vi.fn(),
     onremove: vi.fn(),
-    onsave: vi.fn(() => true),
+    onsave: vi.fn((_draft: AutomationDraft) => true),
     oncancel: vi.fn(),
+    ondirty: vi.fn(),
   }
   const view = render(AutomationsDialog, {
     pageTitle: 'Launch plan',
@@ -159,7 +164,7 @@ describe('AutomationsDialog', () => {
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
     expect(onsave).toHaveBeenCalledOnce()
-    const saved = automationFromDraft(onsave.mock.calls[0][0] as AutomationDraft)
+    const saved = automationFromDraft(onsave.mock.calls[0][0])
     expect(saved).toEqual({ ...markDone })
   })
 
@@ -168,13 +173,36 @@ describe('AutomationsDialog', () => {
   it('names what keeps an automation from running and does not save it', async () => {
     const draft = draftFromAutomation('a1', { ...markDone, if: ['progress >>> 1'] })
     const { onsave } = setup({ draft })
-    expect(screen.queryByRole('alert')).toBeNull()
+    expect(document.querySelector('.automation-summary')).toBeNull()
     await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
     expect(onsave).not.toHaveBeenCalled()
-    const summary = screen.getByRole('alert')
+    const summary = document.querySelector('.automation-summary')
     expect(summary).toHaveTextContent('1 thing keeps this automation from running')
+    expect(summary).toHaveTextContent('Condition 1:')
     expect(document.activeElement).toBe(summary)
-    expect(document.querySelectorAll('.automation-problem')).toHaveLength(1)
+    const problem = document.querySelector('.automation-problem')
+    expect(problem).not.toBeNull()
+    const kind = screen.getByRole('combobox', { name: 'Condition 1: kind' })
+    expect(kind).toHaveAttribute('aria-invalid', 'true')
+    expect(kind).toHaveAttribute('aria-describedby', problem?.id)
+
+    // The summary keeps what the save found while the member types.
+    await fireEvent.input(screen.getByRole('textbox', { name: 'Condition 1 (Rhai)' }), {
+      target: { value: 'progress >= 1' },
+    })
+    expect(document.querySelector('.automation-problem')).toBeNull()
+    expect(summary).toHaveTextContent('Condition 1:')
+  })
+
+  // dialog: an editor with unsaved changes says so, so closing can ask first.
+  it('tells whether the editor holds unsaved changes', async () => {
+    const { ondirty } = setup({ draft: draftFromAutomation('a1', markDone) })
+    expect(ondirty).toHaveBeenLastCalledWith(false)
+    expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Name' }))
+    await fireEvent.input(screen.getByRole('textbox', { name: 'Name' }), {
+      target: { value: 'Renamed' },
+    })
+    expect(ondirty).toHaveBeenLastCalledWith(true)
   })
 
   // FR-AUTO-033

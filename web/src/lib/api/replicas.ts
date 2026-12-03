@@ -14,6 +14,7 @@ import {
   updateOutcome,
   type UpdateOutcome,
 } from './socket'
+import { reportAutomationRuns } from './automationReports'
 import { initWasm, isWasmLoaded, WasmCrdtDocument } from './wasm'
 import { encodeCreationContent, queueLocalCreation } from './workspaceSocket'
 
@@ -229,6 +230,8 @@ function perform(
     doc.reconcileMentions(),
     // A write that changes nothing is stored already.
   ].filter((update) => !addsNothing(update))
+  // FR-AUTO-015: what the automations the change triggered did.
+  reportAutomationRuns(doc.takeAutomationRuns())
   if (updates.length === 0) {
     return { key: null, outcome: Promise.resolve('stored') }
   }

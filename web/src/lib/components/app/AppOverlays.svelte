@@ -15,19 +15,19 @@
   } from '@/lib/app/access.svelte'
   import { authState } from '@/lib/app/auth.svelte'
   import {
+    automationsShown,
     automationsState,
     canEditAutomations,
-    closeAutomations,
     closeEditor,
     editAutomation,
     newAutomation,
     pageAutomations,
     removeAutomation,
-    reportFor,
+    reportForDraft,
+    requestCloseAutomations,
     saveDraft,
     setAutomationEnabled,
   } from '@/lib/app/automations.svelte'
-  import { automationFromDraft } from '@/lib/models/automations'
   import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
   import { pageTitle } from '@/lib/app/documents.svelte'
   import {
@@ -182,7 +182,7 @@
   />
 {/if}
 
-{#if automationsState.open && routingState.selectedId}
+{#if automationsShown() && routingState.selectedId}
   <AutomationsDialog
     pageTitle={pageTitle(routingState.selectedId) || 'Untitled'}
     automations={pageAutomations()}
@@ -191,8 +191,9 @@
     canEdit={canEditAutomations()}
     propertyNames={pagePropertiesState.userPageProperties.map(([name]) => name)}
     serverStatus={automationsState.serverStatus}
-    analyze={(draft) => reportFor(automationFromDraft(draft))}
-    onclose={closeAutomations}
+    analyze={reportForDraft}
+    ondirty={(dirty) => (automationsState.dirty = dirty)}
+    onclose={requestCloseAutomations}
     onnew={newAutomation}
     onedit={editAutomation}
     ontoggle={(id, enabled) => void setAutomationEnabled(id, enabled)}

@@ -1,3 +1,4 @@
+import { onAutomationRuns } from '@/lib/api/automationReports'
 import { describeRun, parseAutomationRuns } from '@/lib/models/automations'
 import { showError, showNotice } from './notices.svelte'
 
@@ -15,3 +16,7 @@ export function announceAutomationRuns(json: string | undefined): void {
     else showNotice(message)
   }
 }
+
+// The writers of documents other than the open page report through the api
+// layer (`withDocumentSocket`, replicas).
+onAutomationRuns(announceAutomationRuns)

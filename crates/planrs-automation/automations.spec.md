@@ -62,14 +62,15 @@ server as their author, is
   document itself, each under an id, so they are cached, edited offline,
   and merged with the document, and two writers changing two automations
   both keep their change; only a member who may write the document shall
-  change them.
+  change them, and a document shall hold at most 64.
 - **FR-AUTO-002** The system shall run an automation only when it is
   enabled and fully understood: one disabled is kept and never runs, and
-  one holding a trigger, action, or value kind the device does not know is
-  not run at all.
+  one holding a trigger, action, or value kind, or a field, the device does
+  not know is not run at all.
 - **FR-AUTO-003** The system shall accept conditions and written values
   only as Rhai expressions, with no statements, assignments, loops,
-  functions of the script's own, modules, clock, `eval`, or printing, and
+  functions of the script's own, modules, clock, sleeping, exiting, `eval`,
+  or printing, and
   shall stop any evaluation past 10,000 operations, 32 levels of nesting,
   16 KiB strings, 1,000-item arrays, or 256-key maps, so every run ends.
 
@@ -101,9 +102,9 @@ server as their author, is
   document as the ones before it left it: when every condition holds its
   actions write, and otherwise nothing is written. Writing the value a
   property already holds shall run nothing.
-- **FR-AUTO-011** When a condition is not `true` or `false`, or an
-  expression or a write fails, the system shall fail that run and write
-  nothing of it.
+- **FR-AUTO-011** When a condition is not `true` or `false`, an expression
+  fails or gives a number that is not finite, or a write fails, the system
+  shall fail that run and write nothing of it.
 - **FR-AUTO-012** When a device receives an update from another device or
   from the server, the system shall run no automation for it on the
   receiving device.
@@ -125,9 +126,11 @@ server as their author, is
   `#{ kind: "schedule" }`), as they were when the run started.
 - **FR-AUTO-018** When an action sets a property, the system shall keep the
   property's type when the value fits it and otherwise store the value's
-  own type, and remove the property for `()`; when an action appends, it
-  shall add the value at the end of the property's list, making a list when
-  there is none, and fail the run when the property holds something else.
+  own type, and remove the property for `()`, except the page's title,
+  which only text may set; when an action appends, it shall add the value
+  at the end of the property's list, as the list's item type, making a list
+  when there is none, and fail the run when the property holds something
+  else or the value is not of the list's item type.
 
 ### Running on a schedule
 
@@ -168,14 +171,22 @@ server as their author, is
   and THEN (set a value, or add to the list in a value, to such a value,
   nothing, or a Rhai expression), and show where it runs and its Rhai
   listing as it is built.
-- **FR-AUTO-032** When a writer saves an automation that cannot run, the
-  system shall keep it unsaved, name each problem next to the part it is
-  about, and move focus to a summary of them.
+- **FR-AUTO-032** When a writer saves an automation that cannot run (a
+  name two values share included), the system shall keep it unsaved, name
+  each problem next to the part it is about, mark that part invalid, and
+  move focus to a summary listing each problem with its part, which keeps
+  what the save found until the next save.
 - **FR-AUTO-033** The system shall show a reader the page's automations and
   each one's blocks without a way to change them.
 - **FR-AUTO-034** When the automations a member's change triggered changed
-  something or failed, the system shall tell the member in a notice; a run
-  that skipped or changed nothing says nothing.
+  something or failed, the system shall tell the member in a notice,
+  whichever document the change was made to; a run that skipped or changed
+  nothing says nothing.
+- **FR-AUTO-035** When a writer closes the panel while the editor holds
+  unsaved changes, the system shall ask before discarding them.
+- **FR-AUTO-036** The system shall show and write the automations of the
+  page the panel was opened on only, and hide the panel when another page
+  is opened.
 
 ## Non-functional requirements
 
@@ -199,10 +210,14 @@ server as their author, is
   the tests of `crates/planrs-automation` (`src/lib.rs`, `src/values.rs`):
   what an automation watches, reads, writes, and where it runs; every
   problem named with its part; statements, loops, functions, closures,
-  `eval`, `print`, and unknown names refused; runs bounded in operations
-  and size; a condition that is no truth value fails; an unknown trigger is
-  not understood; the trigger and the time; types kept or inferred,
-  appends, unsafe integers refused; the listing.
+  `eval`, `print`, and unknown names refused; `sleep`, `exit`, and
+  `parse_json` not there, also named as a string, without any wait; runs
+  bounded in operations and size, a chain of calls as long as an
+  expression may be included; a condition that is no truth value and a
+  value that is no finite number fail; an unknown trigger or field is not
+  understood; Rhai's reserved words are no names; the trigger and the time;
+  types kept or inferred, the title text only, strict dates, appends of the
+  list's item type, unsafe integers refused; the listing.
 - `FR-AUTO-001`, `FR-AUTO-007`, `FR-AUTO-010`, `FR-AUTO-012`–`FR-AUTO-014`,
   `FR-AUTO-016`, `FR-AUTO-020` — the automation tests of `src/crdt.rs`:
   `a_change_the_device_makes_runs_the_automations_that_watch_it`,
@@ -210,13 +225,21 @@ server as their author, is
   `an_update_from_elsewhere_runs_no_automation`,
   `automations_run_offline_on_two_devices_converge`,
   `an_automation_that_cannot_run_is_refused`,
+  `two_writers_change_two_automations_and_both_stay` (and at most 64),
+  `a_failed_run_writes_nothing`,
   `a_scheduled_run_writes_and_triggers_nothing`.
-- `FR-AUTO-010`, `FR-AUTO-014`, `FR-AUTO-015`, `FR-AUTO-031` —
-  `web/src/lib/models/automations.test.ts`: blocks write Rhai and read back,
-  analysed by the core, run on the replica in the update of the change and
-  reported once, refused with problems.
-- `FR-AUTO-030`–`FR-AUTO-033` —
-  `web/src/lib/components/automations/AutomationsDialog.test.ts`.
+- `FR-AUTO-010`, `FR-AUTO-014`, `FR-AUTO-015`, `FR-AUTO-031`,
+  `FR-AUTO-032` — `web/src/lib/models/automations.test.ts`: blocks write
+  Rhai and read back, analysed by the core, run on the replica in the
+  update of the change and reported once, refused with problems, a value's
+  problem on its row and a name used twice, an empty number refused.
+- `FR-AUTO-030`–`FR-AUTO-033`, `FR-AUTO-035` —
+  `web/src/lib/components/automations/AutomationsDialog.test.ts` (the
+  summary, invalid parts and their descriptions, and telling whether the
+  editor holds unsaved changes).
+- `FR-AUTO-034`, `FR-AUTO-036` — running app: a notice after a change runs
+  an automation; the panel's page guard is `automationsShown` and the guard
+  in `write` of `automations.svelte.ts`.
 - `FR-AUTO-020`–`FR-AUTO-025` — `src/controller/automations_tests.rs`:
   `a_saved_schedule_runs_when_due_as_its_author` (projected from a member's
   update, run once when due with the author as actor, stored and sent to a
@@ -234,9 +257,13 @@ server as their author, is
 - `NFR-AUTO-001` —
   `the_automation_tick_comes_from_the_environment_or_the_default` in
   `src/main.rs`.
-- Running app: a property changed offline runs its automation and the
-  change and its effect reach a second session; a one-minute schedule
-  appends to a list property on an open page without a reload.
+- Running app (2026-12-03): a property changed on the page runs its
+  automation in the same update, the notice says what it changed, and a
+  second session shows the change and its effect; a one-minute schedule
+  appends to a list property on two open pages without a reload, the
+  status endpoint reports its last run, and disabling it makes the server
+  forget it. Offline was not simulated in the browser; the device's run
+  happens in the WASM write before anything is sent (core tests).
 
 ## Implementation notes
 
@@ -245,7 +272,13 @@ server as their author, is
   properties a device's own write changed; `WasmCrdtDocument`'s every write
   ends with `run_triggered_automations` before its update is taken, and
   `takeAutomationRuns` hands the runs to `sendPageUpdate`, which announces
-  them (`automationRuns.ts`).
+  them (`automationRuns.ts`); the writers of other documents
+  (`withDocumentSocket`, replicas) report through
+  `api/automationReports.ts`. A replica keeps at most 64 unreported runs.
+- The engine is `Engine::new_raw` with the arithmetic, logic, string, maths,
+  array, map, bit-field, and iterator packages: Rhai's language core
+  (`sleep`, `exit`, `parse_json`) is left out, since those are functions
+  `disable_symbol` cannot reach.
 - The server projects scheduled automations into `document_automations`
   in the `APPEND_UPDATE` statement that stores an update, when
   `take_automations_changed` says it changed the register (a clone copies

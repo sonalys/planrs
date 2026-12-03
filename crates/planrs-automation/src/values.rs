@@ -24,6 +24,9 @@ const PROPERTY_TYPES: [&str; 12] = [
     "color",
 ];
 
+/// The property that holds a page's title, a bare string (FR-PROP).
+const TITLE: &str = "title";
+
 /// The largest integer every reader of a document holds exactly
 /// (NFR-RELIABILITY-020): JavaScript's safe integers.
 const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
@@ -49,7 +52,18 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
 
 /// What is stored when an expression writes `value` over `current`: `None`
 /// removes the property.
-pub(crate) fn stored_value(current: Option<&Value>, value: Value) -> Result<Option<Value>, String> {
+pub(crate) fn stored_value(
+    property: &str,
+    current: Option<&Value>,
+    value: Value,
+) -> Result<Option<Value>, String> {
+    if property == TITLE {
+        // A page's title is a bare string, which the page always has.
+        return match value {
+            Value::String(title) => Ok(Some(Value::String(title))),
+            _ => Err("is a page's title: text only".into()),
+        };
+    }
     if value.is_null() {
         return Ok(None);
     }
@@ -102,8 +116,18 @@ pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Val
         None | Some(Value::Null) => Vec::new(),
         Some(_) => return Err("holds no list".into()),
     };
-    items.push(item);
     let item_type = record.get("item_type").and_then(Value::as_str);
+    let item = match item_type {
+        Some("url") => url_value(item),
+        _ => item,
+    };
+    if let Some(kind) = item_type
+        && PROPERTY_TYPES.contains(&kind)
+        && !fits(kind, &item)
+    {
+        return Err(format!("holds a list of {kind}, and {item} is none"));
+    }
+    items.push(item);
     Ok(typed_value("list", Value::Array(items), item_type))
 }
 
@@ -154,8 +178,17 @@ fn check_integers(value: &Value) -> Result<(), String> {
     }
 }
 
+/// A calendar date as the page writes one: `YYYY-MM-DD`, digits only.
 fn is_date(text: &str) -> bool {
-    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok() && text.len() == 10
+    let bytes = text.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+        && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok()
 }
 
 fn is_color(text: &str) -> bool {
@@ -246,37 +279,66 @@ mod tests {
     fn a_write_keeps_the_type_the_value_fits() {
         let date = json!({ "type": "date", "value": "2026-01-01" });
         assert_eq!(
-            stored_value(Some(&date), json!("2026-12-03")).unwrap(),
+            stored_value("Due", Some(&date), json!("2026-12-03")).unwrap(),
             Some(json!({ "type": "date", "value": "2026-12-03" }))
         );
         assert_eq!(
-            stored_value(Some(&date), json!("soon")).unwrap(),
+            stored_value("Due", Some(&date), json!("soon")).unwrap(),
             Some(json!({ "type": "string", "value": "soon" }))
         );
         let integer = json!({ "type": "integer", "value": 1 });
         assert_eq!(
-            stored_value(Some(&integer), json!(2.5)).unwrap(),
+            stored_value("Count", Some(&integer), json!(2.5)).unwrap(),
             Some(json!({ "type": "float", "value": 2.5 }))
         );
         assert_eq!(
-            stored_value(Some(&json!("title")), json!("New title")).unwrap(),
-            Some(json!("New title"))
+            stored_value("Label", Some(&json!("label")), json!("New label")).unwrap(),
+            Some(json!("New label"))
         );
         assert_eq!(
-            stored_value(None, json!(true)).unwrap(),
+            stored_value("Done", None, json!(true)).unwrap(),
             Some(json!({ "type": "boolean", "value": true }))
         );
-        assert_eq!(stored_value(Some(&integer), Value::Null).unwrap(), None);
+        assert_eq!(
+            stored_value("Count", Some(&integer), Value::Null).unwrap(),
+            None
+        );
         let link = json!({ "type": "url", "value": { "href": "https://a.example" } });
         assert_eq!(
-            stored_value(Some(&link), json!("https://b.example")).unwrap(),
+            stored_value("Site", Some(&link), json!("https://b.example")).unwrap(),
             Some(json!({ "type": "url", "value": { "href": "https://b.example" } }))
         );
     }
 
     #[test]
+    fn a_title_stays_text_and_dates_are_strict() {
+        assert_eq!(
+            stored_value("title", Some(&json!("Old")), json!("New")).unwrap(),
+            Some(json!("New"))
+        );
+        assert!(stored_value("title", Some(&json!("Old")), json!(3)).is_err());
+        assert!(stored_value("title", Some(&json!("Old")), Value::Null).is_err());
+        let date = json!({ "type": "date", "value": "2026-01-01" });
+        assert_eq!(
+            stored_value("Due", Some(&date), json!("+2026-1-01")).unwrap(),
+            Some(json!({ "type": "string", "value": "+2026-1-01" }))
+        );
+    }
+
+    #[test]
+    fn an_append_follows_the_lists_item_type() {
+        let links = json!({ "type": "list", "item_type": "url", "value": [] });
+        assert_eq!(
+            appended_value(Some(&links), json!("https://a.example")).unwrap(),
+            json!({ "type": "list", "item_type": "url", "value": [{ "href": "https://a.example" }] })
+        );
+        let numbers = json!({ "type": "list", "item_type": "integer", "value": [1] });
+        assert!(appended_value(Some(&numbers), json!("two")).is_err());
+    }
+
+    #[test]
     fn integers_no_reader_holds_are_refused() {
-        assert!(stored_value(None, json!(9_007_199_254_740_993_i64)).is_err());
+        assert!(stored_value("Big", None, json!(9_007_199_254_740_993_i64)).is_err());
         assert!(appended_value(None, json!([9_007_199_254_740_993_i64])).is_err());
     }
 

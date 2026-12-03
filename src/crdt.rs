@@ -63,6 +63,10 @@ pub const MENTIONS_ROOT: &str = "map:mentions";
 /// that watch it, and the server runs scheduled ones.
 pub const AUTOMATIONS_ROOT: &str = "map:automations";
 
+/// How many automations a document holds: every change a device makes to a
+/// watched property reads them all.
+pub const MAX_AUTOMATIONS: usize = 64;
+
 /// The rich-text element that mentions a member, and the attribute naming
 /// the member by id: the editor's `userMention` node as its binding stores
 /// it (FR-COLLAB-032).
@@ -1839,8 +1843,15 @@ impl CrdtDocument {
         })?;
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("automation '{id}'"))?;
-        self.automations
-            .try_update(&mut self.doc.transact_mut(), id, value);
+        let mut txn = self.doc.transact_mut();
+        if self.automations.get(&txn, id).is_none()
+            && self.automations.len(&txn) as usize >= MAX_AUTOMATIONS
+        {
+            return Err(CrdtError::InvalidAutomation(format!(
+                "a document holds at most {MAX_AUTOMATIONS} automations"
+            )));
+        }
+        self.automations.try_update(&mut txn, id, value);
         Ok(())
     }
 
@@ -1863,7 +1874,7 @@ impl CrdtDocument {
             return Vec::new();
         }
         let mut runs = Vec::new();
-        for (id, value) in self.automations() {
+        for (id, value) in self.automations().into_iter().take(MAX_AUTOMATIONS) {
             let Ok(automation) = planrs_automation::parse(&value) else {
                 continue;
             };
@@ -2901,6 +2912,12 @@ mod wasm {
                 .document
                 .run_triggered_automations(chrono::Utc::now().timestamp_millis());
             self.automation_runs.extend(runs);
+            // A writer that never asks keeps only the latest runs.
+            let excess = self
+                .automation_runs
+                .len()
+                .saturating_sub(super::MAX_AUTOMATIONS);
+            self.automation_runs.drain(..excess);
             self.document.take_recorded_update().map_err(js_error)
         }
 
@@ -5937,6 +5954,68 @@ mod tests {
             Err(CrdtError::InvalidAutomation(_))
         ));
         assert!(document.automations().is_empty());
+    }
+
+    // FR-AUTO-001: two writers who change two automations offline both
+    // keep their change; a document holds a bounded number of them.
+    #[test]
+    fn two_writers_change_two_automations_and_both_stay() {
+        let mut left = automated_document();
+        let mut right = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        let mut renamed = left.automations()[0].1.clone();
+        renamed["name"] = json!("Mark done, renamed");
+        left.set_automation("a1", &renamed).unwrap();
+        let mut disabled = right.automations()[1].1.clone();
+        disabled["enabled"] = json!(false);
+        right.set_automation("a2", &disabled).unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(left.automations(), right.automations());
+        assert_eq!(left.automations()[0].1["name"], json!("Mark done, renamed"));
+        assert_eq!(left.automations()[1].1["enabled"], json!(false));
+
+        let template = left.automations()[0].1.clone();
+        for index in left.automations().len()..MAX_AUTOMATIONS {
+            left.set_automation(&format!("more-{index}"), &template)
+                .unwrap();
+        }
+        assert!(matches!(
+            left.set_automation("one-too-many", &template),
+            Err(CrdtError::InvalidAutomation(_))
+        ));
+        // Changing one it holds is still allowed.
+        left.set_automation("a1", &template).unwrap();
+    }
+
+    // FR-AUTO-011: a run that cannot store one of its writes writes none.
+    #[test]
+    fn a_failed_run_writes_nothing() {
+        let mut document = CrdtDocument::new();
+        document
+            .set_automation(
+                "a1",
+                &json!({
+                    "name": "Half",
+                    "context": {
+                        "x": { "kind": "property", "name": "X" },
+                        "title": { "kind": "property", "name": "title" }
+                    },
+                    "when": [{ "kind": "changed", "handle": "x" }],
+                    "then": [
+                        { "kind": "set", "handle": "x", "value": "x + 1" },
+                        { "kind": "set", "handle": "title", "value": "3" }
+                    ]
+                }),
+            )
+            .unwrap();
+        document
+            .set_property("X", &json!({ "type": "integer", "value": 1 }))
+            .unwrap();
+        let runs = document.run_triggered_automations(NOW);
+        assert!(matches!(runs[0].result, AutomationResult::Failed { .. }));
+        assert_eq!(
+            property(&document, "X"),
+            Some(json!({ "type": "integer", "value": 1 }))
+        );
     }
 
     // FR-AUTO-020: a scheduled run writes once, under the copy that runs

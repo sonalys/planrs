@@ -19,6 +19,8 @@
     propertyNames: readonly string[]
     serverStatus: Record<string, AutomationServerStatus>
     analyze: (draft: AutomationDraft) => AutomationReport
+    /** Whether the editor holds unsaved changes. */
+    ondirty?: (dirty: boolean) => void
     onclose: () => void
     onnew: () => void
     onedit: (id: string) => void
@@ -37,6 +39,7 @@
     propertyNames,
     serverStatus,
     analyze,
+    ondirty,
     onclose,
     onnew,
     onedit,
@@ -84,6 +87,7 @@
           {propertyNames}
           {canEdit}
           {analyze}
+          {ondirty}
           {onsave}
           {oncancel}
         />
@@ -159,7 +163,9 @@
         {canEdit ? 'Automations are part of this page.' : 'You can view these automations.'}
       </span>
       {#if canEdit}
-        <button type="button" onclick={onnew}>New automation</button>
+        <!-- dialog: focus starts on the primary action. -->
+        <!-- svelte-ignore a11y_autofocus -->
+        <button type="button" autofocus onclick={onnew}>New automation</button>
       {/if}
     </div>
   {/if}

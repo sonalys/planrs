@@ -118,7 +118,7 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                 part,
                 format!("'{name}' is no name: letters, digits, and _, not first a digit"),
             ));
-        } else if RESERVED_NAMES.contains(&name.as_str()) {
+        } else if RESERVED_NAMES.contains(&name.as_str()) || !engine::usable_name(name) {
             problems.push(Problem::new(part, format!("'{name}' is a reserved word")));
         }
         let property = handle.property().trim();

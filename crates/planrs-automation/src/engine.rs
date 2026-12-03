@@ -35,8 +35,28 @@ const DISABLED_SYMBOLS: [&str; 8] = [
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(build_engine);
 
+/// The engine expressions run on. Built raw, with only the packages an
+/// expression needs: arithmetic, logic, strings, maths, arrays, maps, bit
+/// fields, and ranges. Rhai's language core is left out on purpose: it holds
+/// `sleep`, `exit`, `parse_json`, and the tag functions, which `no_time`
+/// does not remove and `disable_symbol` cannot reach (they are functions,
+/// not keywords); `sleep` blocks a server thread and panics in WASM.
 fn build_engine() -> Engine {
-    let mut engine = Engine::new();
+    use rhai::packages::{
+        ArithmeticPackage, BasicArrayPackage, BasicIteratorPackage, BasicMapPackage,
+        BasicMathPackage, BasicStringPackage, BitFieldPackage, LogicPackage, MoreStringPackage,
+        Package as _,
+    };
+    let mut engine = Engine::new_raw();
+    ArithmeticPackage::new().register_into_engine(&mut engine);
+    LogicPackage::new().register_into_engine(&mut engine);
+    BasicStringPackage::new().register_into_engine(&mut engine);
+    MoreStringPackage::new().register_into_engine(&mut engine);
+    BasicMathPackage::new().register_into_engine(&mut engine);
+    BasicArrayPackage::new().register_into_engine(&mut engine);
+    BasicMapPackage::new().register_into_engine(&mut engine);
+    BasicIteratorPackage::new().register_into_engine(&mut engine);
+    BitFieldPackage::new().register_into_engine(&mut engine);
     engine.set_allow_looping(false);
     engine.set_allow_loop_expressions(false);
     engine.set_allow_statement_expression(false);
@@ -100,12 +120,36 @@ pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, Stri
         .map_err(|error| error.to_string())
 }
 
-/// Runs a compiled expression and returns its value as JSON.
+/// Runs a compiled expression and returns its value as JSON. A value that
+/// is or holds a float that is no number (`0.0 / 0.0`, `1.0 / 0.0`) fails:
+/// JSON has no such number, and it would be stored as nothing.
 pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, String> {
     let value: Dynamic = ENGINE
         .eval_ast_with_scope(&mut bindings.scope, ast)
         .map_err(|error| error.to_string())?;
+    if !finite(&value) {
+        return Err("is not a finite number".into());
+    }
     from_dynamic(&value)
+}
+
+/// Whether `name` is a name an expression can use: not a keyword or a word
+/// Rhai keeps for itself.
+pub(crate) fn usable_name(name: &str) -> bool {
+    compile(&Bindings::names([name]), name).is_ok()
+}
+
+fn finite(value: &Dynamic) -> bool {
+    if let Ok(float) = value.as_float() {
+        return float.is_finite();
+    }
+    if let Ok(items) = value.as_array_ref() {
+        return items.iter().all(finite);
+    }
+    if let Ok(entries) = value.as_map_ref() {
+        return entries.values().all(finite);
+    }
+    true
 }
 
 fn to_dynamic(value: &Value) -> Result<Dynamic, String> {

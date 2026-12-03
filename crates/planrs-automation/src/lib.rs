@@ -226,6 +226,75 @@ mod tests {
         );
     }
 
+    // FR-AUTO-003: the language core is not there: nothing sleeps, exits,
+    // or reads JSON, also when named as a string; the run fails at once.
+    #[test]
+    fn no_expression_sleeps_exits_or_calls_by_name() {
+        let started = std::time::Instant::now();
+        for expression in [
+            "sleep(5) == ()",
+            "sleep(5.0) == ()",
+            "exit(true)",
+            "parse_json(\"1\") == 1",
+            "is_def_fn(\"f\", 0)",
+            "[1, 2].map(\"sleep\").len() == 2",
+        ] {
+            let mut automation = mark_done();
+            automation.when.truncate(1);
+            automation.conditions = vec![expression.to_owned()];
+            let failed = run(
+                &automation,
+                &stored(100, "Doing"),
+                &Fired::Schedule,
+                NOON_2026_12_03,
+            );
+            assert!(failed.is_err(), "{expression} ran");
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    // FR-AUTO-011: a value that is no finite number fails the run instead of
+    // being stored as nothing.
+    #[test]
+    fn a_value_that_is_no_finite_number_fails_the_run() {
+        for value in ["0.0 / 0.0", "1.0 / 0.0", "[1.0, -1.0 / 0.0]"] {
+            let mut automation = mark_done();
+            automation.when.truncate(1);
+            automation.then = vec![Action::Set {
+                handle: "status".into(),
+                value: value.into(),
+            }];
+            let failure = run(
+                &automation,
+                &stored(100, "Doing"),
+                &Fired::Schedule,
+                NOON_2026_12_03,
+            )
+            .unwrap_err();
+            assert_eq!(failure.problems[0].part, Part::Action(0), "{value}");
+        }
+    }
+
+    // FR-AUTO-003: a chain of calls as long as an expression may be is
+    // refused or ends.
+    #[test]
+    fn a_long_chain_of_calls_ends() {
+        let mut expression = String::from("\"a\"");
+        while expression.len() + ".to_upper()".len() + " != \"\"".len() <= MAX_EXPRESSION_BYTES {
+            expression.push_str(".to_upper()");
+        }
+        expression.push_str(" != \"\"");
+        let mut automation = mark_done();
+        automation.when.truncate(1);
+        automation.conditions = vec![expression];
+        let _ = run(
+            &automation,
+            &stored(100, "Doing"),
+            &Fired::Schedule,
+            NOON_2026_12_03,
+        );
+    }
+
     // FR-AUTO-007
     #[test]
     fn problems_are_all_reported() {
@@ -258,6 +327,34 @@ mod tests {
                 Part::Action(0),
             ]
         );
+    }
+
+    // FR-AUTO-002: an unknown field anywhere is not understood either.
+    #[test]
+    fn an_unknown_field_is_not_understood() {
+        for value in [
+            json!({ "name": "x", "later": true }),
+            json!({ "name": "x", "context": { "a": { "kind": "property", "name": "A", "document": "d" } } }),
+            json!({ "name": "x", "when": [{ "kind": "schedule", "every_minutes": 1, "at": "09:00" }] }),
+            json!({ "name": "x", "then": [{ "kind": "set", "handle": "a", "value": "1", "to": "d" }] }),
+        ] {
+            assert!(parse(&value).is_err(), "{value}");
+        }
+    }
+
+    // FR-AUTO-007: a word Rhai keeps for itself is no name for a value.
+    #[test]
+    fn a_reserved_word_is_no_name() {
+        for name in ["default", "match", "null", "is", "new", "module", "now"] {
+            let automation = automation(json!({
+                "name": "x",
+                "context": { name: { "kind": "property", "name": "A" } },
+                "when": [{ "kind": "schedule", "every_minutes": 1 }],
+                "then": [{ "kind": "set", "handle": name, "value": "1" }]
+            }));
+            let problems = analyze(&automation).unwrap_err();
+            assert_eq!(problems[0].part, Part::Context(0), "{name}");
+        }
     }
 
     // FR-AUTO-002: an automation this version does not understand is not run.

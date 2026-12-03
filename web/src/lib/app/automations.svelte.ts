@@ -6,11 +6,13 @@ import {
   type AutomationServerStatus,
   automationFromDraft,
   draftFromAutomation,
+  draftReport,
   newAutomationDraft,
   parseAutomations,
 } from '@/lib/models/automations'
 import { uuidv7 } from '@/lib/models/ids'
 import { accessState, requireLocalWrite } from './access.svelte'
+import { requestConfirm } from './dialogs.svelte'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
 import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
@@ -19,6 +21,10 @@ import { routingState } from './routing.svelte'
 /** The automations panel of the open page (DR-0062, FR-AUTO-030–034). */
 class AutomationsState {
   open = $state(false)
+  /** The page the panel was opened on; it shows and writes that page only. */
+  pageId = $state<string | null>(null)
+  /** Whether the editor holds changes that are not saved. */
+  dirty = $state(false)
   /** The automation being edited; `null` shows the list. */
   draft = $state<AutomationDraft | null>(null)
   /** Whether the draft is a new automation. */
@@ -64,6 +70,16 @@ export function pageAutomations(): PageAutomation[] {
   }))
 }
 
+/** What the core says of a draft, as the editor shows it (FR-AUTO-032). */
+export function reportForDraft(draft: AutomationDraft): AutomationReport {
+  return draftReport(draft, reportFor(automationFromDraft(draft)))
+}
+
+/** Whether the panel belongs to the page that is open. */
+export function automationsShown(): boolean {
+  return automationsState.open && automationsState.pageId === routingState.selectedId
+}
+
 /** Whether the member may change the open page's automations (FR-AUTO-033). */
 export function canEditAutomations(): boolean {
   return accessState.pageCanWrite && !accessState.pageSchemaBlocked
@@ -71,14 +87,37 @@ export function canEditAutomations(): boolean {
 
 export function openAutomations(): void {
   automationsState.open = true
+  automationsState.pageId = routingState.selectedId
   automationsState.draft = null
+  automationsState.dirty = false
+  automationsState.serverStatus = {}
   void loadServerStatus()
 }
 
 export function closeAutomations(): void {
   automationsState.open = false
+  automationsState.pageId = null
   automationsState.draft = null
+  automationsState.dirty = false
   automationsState.serverStatus = {}
+}
+
+/**
+ * Escape, the back gesture, an outside click, or the close button: an
+ * editor with unsaved changes asks first (dialog: a dirty form is closed
+ * only on purpose).
+ */
+export function requestCloseAutomations(): void {
+  if (!automationsState.draft || !automationsState.dirty) {
+    closeAutomations()
+    return
+  }
+  requestConfirm({
+    title: 'Discard this automation’s changes?',
+    message: 'The changes you made in the editor are not saved.',
+    confirmLabel: 'Discard',
+    action: closeAutomations,
+  })
 }
 
 export function newAutomation(): void {
@@ -95,9 +134,12 @@ export function editAutomation(id: string): void {
 
 export function closeEditor(): void {
   automationsState.draft = null
+  automationsState.dirty = false
 }
 
 function write(change: (crdt: NonNullable<typeof pageDocumentState.crdt>) => Uint8Array): boolean {
+  // The panel writes only to the page it was opened on.
+  if (automationsState.pageId !== routingState.selectedId) return false
   if (!requireLocalWrite()) return false
   const crdt = pageDocumentState.crdt
   if (!crdt || !pageDocumentState.socket) {
@@ -119,11 +161,12 @@ function write(change: (crdt: NonNullable<typeof pageDocumentState.crdt>) => Uin
  * one that cannot run, and the editor stays open with its problems.
  */
 export function saveDraft(draft: AutomationDraft): boolean {
+  if (reportForDraft(draft).problems.length > 0) return false
   const automation = automationFromDraft(draft)
-  if (reportFor(automation).problems.length > 0) return false
   const saved = write((crdt) => crdt.setAutomation(draft.id, JSON.stringify(automation)))
   if (saved) {
     automationsState.draft = null
+    automationsState.dirty = false
     void loadServerStatus()
   }
   return saved

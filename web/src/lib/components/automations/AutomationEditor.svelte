@@ -5,6 +5,7 @@
   import {
     type ActionBlock,
     type AutomationDraft,
+    type AutomationProblem,
     type AutomationReport,
     COMPARE_OPERATORS,
     type CompareOperator,
@@ -16,6 +17,7 @@
     type ValueMode,
     automationFromDraft,
     handleNameFor,
+    partLabel,
     problemsOf,
     scheduleLabel,
   } from '@/lib/models/automations'
@@ -27,12 +29,22 @@
     propertyNames: readonly string[]
     canEdit: boolean
     analyze: (draft: AutomationDraft) => AutomationReport
+    /** Told whether the editor holds unsaved changes. */
+    ondirty?: (dirty: boolean) => void
     onsave: (draft: AutomationDraft) => boolean
     oncancel: () => void
   }
 
-  let { draft, creating, propertyNames, canEdit, analyze, onsave, oncancel }: Props =
-    $props()
+  let {
+    draft,
+    creating,
+    propertyNames,
+    canEdit,
+    analyze,
+    ondirty,
+    onsave,
+    oncancel,
+  }: Props = $props()
   const uid = $props.id()
 
   // The editor's own copy, taken once (the dialog mounts a new editor for
@@ -40,15 +52,24 @@
   let edited = $state<AutomationDraft>(
     untrack(() => structuredClone($state.snapshot(draft))),
   )
+  const initial = untrack(() => JSON.stringify($state.snapshot(draft)))
   /** Problems are shown once a save was tried (forms: validate on submit). */
   let triedSave = $state(false)
+  /** The problems as the last save found them: the summary does not
+   * change, or speak, while the member types (forms). */
+  let savedProblems = $state<AutomationProblem[]>([])
   let summary = $state<HTMLElement | null>(null)
 
   const report = $derived(analyze(edited))
-  const shownProblems = $derived(triedSave ? report.problems : [])
-  const handles = $derived(
-    edited.context.map((row) => row.name.trim()).filter((name) => name !== ''),
-  )
+  const handles = $derived([
+    ...new Set(
+      edited.context.map((row) => row.name.trim()).filter((name) => name !== ''),
+    ),
+  ])
+
+  $effect(() => {
+    ondirty?.(JSON.stringify($state.snapshot(edited)) !== initial)
+  })
 
   const COMPARE_MODES: readonly ValueMode[] = ['text', 'number', 'boolean', 'today']
   const WRITE_MODES: readonly ValueMode[] = [
@@ -127,6 +148,7 @@
     event.preventDefault()
     if (!canEdit) return
     triedSave = true
+    savedProblems = report.problems
     if (report.problems.length === 0 && onsave($state.snapshot(edited))) return
     // forms: on a failed submit, move focus to the error summary.
     await tick()
@@ -147,33 +169,34 @@
     {creating ? 'New automation' : `Edit “${savedName || 'automation'}”`}
   </h2>
 
-  {#if shownProblems.length > 0}
-    <div class="error automation-summary" tabindex="-1" bind:this={summary} role="alert">
+  {#if savedProblems.length > 0}
+    <div class="error automation-summary" tabindex="-1" bind:this={summary}>
       <strong>
-        {shownProblems.length === 1
+        {savedProblems.length === 1
           ? '1 thing keeps this automation from running:'
-          : `${shownProblems.length} things keep this automation from running:`}
+          : `${savedProblems.length} things keep this automation from running:`}
       </strong>
       <ul>
-        {#each problemsOf(report, 'definition') as problem (problem)}
-          <li>{problem}</li>
+        {#each savedProblems as problem, index (index)}
+          <li>{partLabel(problem)}: {problem.message}</li>
         {/each}
-        {#if shownProblems.some((problem) => problem.part !== 'definition')}
-          <li>See the marked parts below.</li>
-        {/if}
       </ul>
     </div>
   {/if}
 
   <fieldset class="automation-fields" disabled={!canEdit}>
+    <legend class="visually-hidden">Automation</legend>
     <div class="automation-field">
       <label for={`${uid}-name`}>Name</label>
+      <!-- svelte-ignore a11y_autofocus -->
       <input
         id={`${uid}-name`}
         name="name"
         required
         maxlength="200"
         autocomplete="off"
+        autofocus
+        aria-invalid={triedSave && edited.name.trim() === '' ? 'true' : 'false'}
         bind:value={edited.name}
       />
     </div>
@@ -196,6 +219,10 @@
         <div class="automation-row">
           <input
             aria-label={`Value ${index + 1}: property`}
+            aria-invalid={partProblems('context', index).length > 0 ? 'true' : 'false'}
+            aria-describedby={partProblems('context', index).length > 0
+              ? `${uid}-context-${index}-problem`
+              : undefined}
             list={`${uid}-properties`}
             placeholder="Property"
             autocomplete="off"
@@ -222,9 +249,11 @@
             <Icon name="close" size={14} />
           </button>
         </div>
-        {#each partProblems('context', index) as problem (problem)}
-          <p class="automation-problem">{problem}</p>
-        {/each}
+        {#if partProblems('context', index).length > 0}
+          <p class="automation-problem" id={`${uid}-context-${index}-problem`}>
+            {partProblems('context', index).join('; ')}
+          </p>
+        {/if}
       {/each}
       <button type="button" class="secondary small" onclick={addValue}>Add a value</button>
     </fieldset>
@@ -236,6 +265,10 @@
         <div class="automation-row">
           <select
             aria-label={`Trigger ${index + 1}: kind`}
+            aria-invalid={partProblems('trigger', index).length > 0 ? 'true' : 'false'}
+            aria-describedby={partProblems('trigger', index).length > 0
+              ? `${uid}-trigger-${index}-problem`
+              : undefined}
             value={trigger.kind}
             onchange={(event) =>
               setTriggerKind(index, event.currentTarget.value as TriggerBlock['kind'])}
@@ -275,9 +308,11 @@
             <Icon name="close" size={14} />
           </button>
         </div>
-        {#each partProblems('trigger', index) as problem (problem)}
-          <p class="automation-problem">{problem}</p>
-        {/each}
+        {#if partProblems('trigger', index).length > 0}
+          <p class="automation-problem" id={`${uid}-trigger-${index}-problem`}>
+            {partProblems('trigger', index).join('; ')}
+          </p>
+        {/if}
       {/each}
       <button type="button" class="secondary small" onclick={addTrigger}>Add a trigger</button>
     </fieldset>
@@ -291,6 +326,10 @@
         <div class="automation-row">
           <select
             aria-label={`Condition ${index + 1}: kind`}
+            aria-invalid={partProblems('condition', index).length > 0 ? 'true' : 'false'}
+            aria-describedby={partProblems('condition', index).length > 0
+              ? `${uid}-condition-${index}-problem`
+              : undefined}
             value={condition.mode}
             onchange={(event) =>
               setConditionMode(index, event.currentTarget.value as ConditionBlock['mode'])}
@@ -349,9 +388,11 @@
             <Icon name="close" size={14} />
           </button>
         </div>
-        {#each partProblems('condition', index) as problem (problem)}
-          <p class="automation-problem">{problem}</p>
-        {/each}
+        {#if partProblems('condition', index).length > 0}
+          <p class="automation-problem" id={`${uid}-condition-${index}-problem`}>
+            {partProblems('condition', index).join('; ')}
+          </p>
+        {/if}
       {/each}
       <button type="button" class="secondary small" onclick={addCondition}>
         Add a condition
@@ -363,7 +404,11 @@
       <p class="muted small automation-hint">In order. What it writes runs no other automation.</p>
       {#each edited.actions as action, index (index)}
         <div class="automation-row">
-          <select aria-label={`Action ${index + 1}: kind`} bind:value={action.kind}>
+          <select aria-label={`Action ${index + 1}: kind`}
+            aria-invalid={partProblems('action', index).length > 0 ? 'true' : 'false'}
+            aria-describedby={partProblems('action', index).length > 0
+              ? `${uid}-action-${index}-problem`
+              : undefined} bind:value={action.kind}>
             <option value="set">Set</option>
             <option value="append">Add to the list in</option>
           </select>
@@ -391,9 +436,11 @@
             <Icon name="close" size={14} />
           </button>
         </div>
-        {#each partProblems('action', index) as problem (problem)}
-          <p class="automation-problem">{problem}</p>
-        {/each}
+        {#if partProblems('action', index).length > 0}
+          <p class="automation-problem" id={`${uid}-action-${index}-problem`}>
+            {partProblems('action', index).join('; ')}
+          </p>
+        {/if}
       {/each}
       <button type="button" class="secondary small" onclick={addAction}>Add an action</button>
     </fieldset>
