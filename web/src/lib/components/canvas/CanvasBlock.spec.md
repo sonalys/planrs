@@ -926,9 +926,10 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-186` — `canvas.svelte.test.ts` trashes a table object's rows and
   a checklist object's list with it and restores them on undo and redo;
   `canvasSections.svelte.test.ts` lists the parts.
-- `FR-CANVAS-187` — `canvas.svelte.test.ts` (duplicate), `deepClone.test.ts`
-  (page duplication), and `pageClipboard.test.ts` (paste) copy a table
-  object's rows and a checklist object's list and share the rest.
+- `FR-CANVAS-187` — `canvas.svelte.test.ts` (duplicate, and a pasted canvas
+  through `pastePageBlocks`) and `deepClone.test.ts` (page duplication) copy
+  a table object's rows and a checklist object's list in the batch that
+  copies the object, and share the rest.
 - `FR-CANVAS-188` — `CanvasBlock.test.ts` hands `canWrite` false to the
   content of a reader, a view, and a locked object; each embed's test draws
   it read-only.

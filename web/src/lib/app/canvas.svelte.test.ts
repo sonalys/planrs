@@ -142,6 +142,7 @@ const {
   setCanvasTextValue,
 } = await import('./canvas.svelte')
 const { canvasBlockPartIds } = await import('./canvasSections.svelte')
+const { pastePageBlocks } = await import('./pageSections.svelte')
 const { documentsState } = await import('./documents.svelte')
 const { workspace } = await import('./connection.svelte')
 const { syncTableData, tableDataState } = await import('./tableData.svelte')
@@ -837,6 +838,125 @@ describe('block objects', () => {
     expect(await duplicateCanvasObjects(sectionId, [id])).toEqual([])
     expect(batch).not.toHaveBeenCalled()
     expect(history.steps).toHaveLength(0)
+  })
+
+  // FR-CANVAS-187
+  it('gives the block objects of a pasted canvas copies of their rows and list, in the same batch', async () => {
+    // A canvas copied from one page, pasted into another.
+    const from = newDocumentId()
+    const to = newDocumentId()
+    routingState.selectedId = to
+    const canvasSection = newSectionId()
+    const [table, checklist, image] = [
+      newDocumentId(),
+      newDocumentId(),
+      newDocumentId(),
+    ]
+    const row = newDocumentId()
+    const list = newDocumentId()
+    const column = newColumnId()
+    const tableBlock = {
+      type: 'table',
+      table: {
+        columns: [{ id: column, name: 'Name', type: 'string' }],
+        rows: [{ $ref: row }],
+        cells: { [`${row}|${column}`]: { $ref: row, path: 'title' } },
+      },
+    }
+    const imageBlock = {
+      type: 'image',
+      image: { blob: newDocumentId(), alt: 'Plan' },
+    }
+    const object = (block: unknown) => ({
+      shape: canvasStoredValue('shape', 'block'),
+      source: canvasSection,
+      block,
+    })
+    serverDocument(table, from, object(tableBlock))
+    serverDocument(
+      checklist,
+      from,
+      object({ type: 'checklist', checklist: { $ref: list } }),
+    )
+    serverDocument(image, from, object(imageBlock))
+    serverDocument(row, from, { source: table, title: 'First' })
+    serverDocument(list, from, { title: 'Checklist' }, [])
+    const batch = acceptBatch()
+    const insert = vi.fn(
+      (_sections: unknown[], _replaceEmpty: boolean) => ({ replaced: false }),
+    )
+
+    pastePageBlocks(
+      newSectionId(),
+      [
+        {
+          type: 'canvas',
+          canvas: {
+            objects: [{ $ref: table }, { $ref: checklist }, { $ref: image }],
+          },
+        },
+      ],
+      false,
+      insert,
+    )
+    await vi.waitFor(() => expect(insert).toHaveBeenCalledTimes(1))
+
+    // The copies of the objects and of their parts are made in one batch.
+    expect(batch).toHaveBeenCalledTimes(1)
+    const [operations] = batch.mock.calls[0] ?? []
+    expect(operations?.map((operation) => operation.sourceId)).toEqual([
+      table,
+      checklist,
+      image,
+      row,
+      list,
+    ])
+    const [tableCopy, checklistCopy, imageCopy, rowCopy, listCopy] =
+      operations ?? []
+    if (!tableCopy || !checklistCopy || !imageCopy || !rowCopy || !listCopy) {
+      throw new Error('the canvas was not copied')
+    }
+    for (const operation of operations ?? []) {
+      expect(operation.properties).toMatchObject({ parent: to })
+    }
+    // The copied row is made for the copied table object.
+    expect(cloned(rowCopy).properties).toMatchObject({
+      source: tableCopy.id,
+      title: 'First',
+    })
+    expect(
+      documentsState.documents.find((document) => document.id === rowCopy.id)
+        ?.properties.source,
+    ).toBe(tableCopy.id)
+    // The copied objects name the copied row and list; an image is shared.
+    expect(cloned(tableCopy).properties.block).toEqual({
+      type: 'table',
+      table: {
+        ...tableBlock.table,
+        rows: [{ $ref: rowCopy.id }],
+        cells: {
+          [`${rowCopy.id}|${column}`]: { $ref: rowCopy.id, path: 'title' },
+        },
+      },
+    })
+    expect(cloned(checklistCopy).properties.block).toEqual({
+      type: 'checklist',
+      checklist: { $ref: listCopy.id },
+    })
+    expect(cloned(imageCopy).properties.block).toEqual(imageBlock)
+    // The pasted canvas lists the copies.
+    expect(insert.mock.calls[0]?.[0]).toMatchObject([
+      {
+        type: 'canvas',
+        canvas: {
+          objects: [
+            { $ref: tableCopy.id },
+            { $ref: checklistCopy.id },
+            { $ref: imageCopy.id },
+          ],
+        },
+      },
+    ])
   })
 
   // FR-CANVAS-186
