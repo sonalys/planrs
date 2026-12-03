@@ -212,9 +212,13 @@ when its task is closed. A read-only look needs no worktree of its own.
    `browser: <snippet>`.
 3. `execute`: paste the snippet. It returns the id of a signed-in tab on
    that page; then `tools.browser.screenshot({ tabID })`, `snapshot`, or
-   `evaluate`.
+   `evaluate`. Without `tools.browser` (a `general` subagent, for example),
+   run `bash scripts/agent-env.sh shot --page "Feature tour"` instead and
+   read the PNG it prints (`--full` for the whole page). Do not write
+   Playwright for this.
 
-For API checks, use the session's cookie jar:
+`bash scripts/agent-env.sh blocks --page "Feature tour"` lists a page's
+blocks without a browser. For API checks, use the session's cookie jar:
 `curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/..."`. Leave
 the task running when you finish; it is an OpenCode task the user closes.
 Run `bash scripts/agent-env.sh down` only when asked. For a workspace
