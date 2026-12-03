@@ -1,6 +1,6 @@
 # DR-0053: Opening a page in a fixed number of frames, one per link level
 
-Status: proposed (2026-12-03)
+Status: accepted (2026-12-03)
 
 ## Context
 
@@ -9,12 +9,16 @@ A page's checklist entries and table rows are documents of their own
 server answered each subscription on its own. Measured in the running app on
 a page with one checklist of 300 entries and one table of 200 rows:
 
-| | Before |
-| --- | --- |
-| Frames the browser sent | 1,528, one message each |
-| Frames the server sent | 1,013 |
-| SQL statements the server ran | about 7,200 |
-| Time until every entry and row showed | about 20 s |
+| | Before | After |
+| --- | --- | --- |
+| Frames the browser sent | 1,528, one message each | 14 |
+| Frames the server sent | 1,013 | 14 |
+| SQL statements the server ran | about 7,200 | 47 |
+| Server time for a frame of 300 subscriptions | — | about 0.1 s |
+| Authorization models the browser built | 619 | 2 |
+| Time until every entry and row showed | about 20 s | about 6 s, mostly mounting 300 rich-text rows and 200 table rows |
+
+(Debug server build, Vite dev server, same machine; one sample each.)
 
 Three paths in the browser grew with the page:
 
@@ -98,9 +102,21 @@ model, not by the size of the page. The server does not read block contents.
   receives every update stored after the state it starts from
   (`FR-COLLAB-017`); a frame the browser sends never exceeds the server's
   frame limit.
+- **Verified under load** — six sessions (four of the administrator, two of
+  a member granted edit on both pages) and two browser tabs opened the page
+  above and a second page showing a view of its checklist and a table of its
+  200 rows, and edited entries and rows at once: 900 updates in 1.1 s, one
+  session dropping its connection halfway and resubscribing in one frame.
+  Every update was acknowledged, no connection closed, nothing was refused or
+  redacted, and all 500 documents ended the same in every session's
+  replicas and section values and in both tabs. A section event reached the
+  other sessions in 60 ms at the median and 0.6 s at the 95th percentile
+  (7.8 s before `FR-COLLAB-019`). Restarting the server under both tabs left
+  every row shown (`FR-TABLE-087`, found by this run).
 - **Follow-up** — the number of frames grows by one for about every 3,000
   subscriptions made in one task, the frame limit divided by the size of a
-  `subscribe`.
+  `subscribe`. Mounting a rich-text editor per checklist row now dominates
+  the time to show a large checklist.
 
 ## Alternatives considered
 
@@ -135,4 +151,11 @@ model, not by the size of the page. The server does not read block contents.
   subscriptions.
 - `web/src/lib/app/offline.svelte.ts` — the offline download a level at a
   time.
-- `web/src/lib/api/socket.test.ts`, `src/controller/tests.rs` — evidence.
+- `web/src/lib/app/access.svelte.ts` — `referenceAccessBatch`, one model per
+  parent for a checklist's entries.
+- `src/controller/ws_session.rs` — `persist_update` (no access change for
+  content updates), `revalidate_write_access` (one batch per window).
+- `web/src/lib/api/socket.test.ts`, `wire.test.ts`,
+  `web/src/lib/app/blockChecklists.svelte.test.ts`, `offline.svelte.test.ts`,
+  `referenceAccessBatch.test.ts`, `src/controller/tests.rs`,
+  `src/controller/access.rs`, `src/adapters/document_cache.rs` — evidence.
