@@ -28,9 +28,10 @@ export interface ChecklistItemState {
   done: boolean
   loaded: boolean
   /**
-   * FR-CHECK-063: the entry could not be read because the connection is down
-   * or did not answer, and the device holds no copy of it. It is not loaded,
-   * and shows as not available offline instead of a placeholder.
+   * FR-CHECK-063: the network is offline, and the entry got no answer while
+   * the device holds no copy of it. It is not loaded, and shows as not
+   * available offline instead of a placeholder. Online, such an entry is
+   * just not loaded yet.
    */
   offline?: boolean
   status: 'connecting' | 'live' | 'error' | 'closed'

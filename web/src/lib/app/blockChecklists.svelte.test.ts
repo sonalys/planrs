@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers, SubscriptionMode } from '@/lib/api/socket'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
@@ -98,7 +98,9 @@ const {
   blockChecklistKey,
   buildBlockChecklistItems,
   loadBlockChecklist,
+  refreshBlockChecklistsOnNetworkChange,
 } = await import('./blockChecklists.svelte')
+const { connectionState } = await import('./connection.svelte')
 const { DOCUMENT_UNAVAILABLE } = await import('@/lib/api/socket')
 const { REDACTED_REFERENCE } = await import('@/lib/models/references')
 
@@ -231,36 +233,44 @@ describe('opening a checklist block', () => {
 
 /*
  * FR-CHECK-063: a connection that is down, or slow to answer, is not a
- * denial. An entry whose first answer does not come keeps waiting for it,
- * unloaded, and is filled in when the connection returns; only the server
- * refusing the entry's document redacts it.
+ * denial. An entry whose first answer does not come, and that the device
+ * holds no copy of, shows as not available offline while the network is
+ * offline and as not loaded otherwise; it is filled in when the connection
+ * returns. Only the server refusing the entry's document redacts it.
  */
 describe('checklist entries without a connection', () => {
   beforeAll(async () => {
     await initWasm()
   })
 
+  afterEach(() => {
+    connectionState.networkOnline = true
+  })
+
   // FR-CHECK-063
-  it('leaves an entry unanswered offline unloaded, not redacted, and fills it in later', async () => {
-    const [timedOut, notCached, refused, answered] = Array.from(
-      { length: 4 },
+  it('shows an entry unanswered offline as not available offline, and resolves it once back', async () => {
+    const [timedOut, notCached, refused, answered, deniedLater] = Array.from(
+      { length: 5 },
       () => newDocumentId(),
     )
-    const list = storeList([timedOut, notCached, refused, answered])
-    initialFailures.set(
-      timedOut,
-      new Error('Timed out waiting for the initial document state'),
-    )
+    const list = storeList([timedOut, notCached, refused, answered, deniedLater])
+    for (const id of [timedOut, deniedLater]) {
+      initialFailures.set(
+        id,
+        new Error('Timed out waiting for the initial document state'),
+      )
+    }
     initialFailures.set(
       notCached,
       new Error('This page is not cached for offline use'),
     )
     initialFailures.set(refused, new Error(DOCUMENT_UNAVAILABLE))
     entryValues.set(answered, { title: 'Shown', done: { type: 'boolean', value: true } })
+    connectionState.networkOnline = false
 
     await loadBlockChecklist(newSectionId(), list, 'checklist')
 
-    for (const entry of [timedOut, notCached]) {
+    for (const entry of [timedOut, notCached, deniedLater]) {
       const row = rowOf(list, entry)
       expect(row?.label).not.toBe(REDACTED_REFERENCE)
       expect(row?.loaded).toBe(false)
@@ -272,14 +282,49 @@ describe('checklist entries without a connection', () => {
     expect(rowOf(list, answered)?.label).toBe('Shown')
     expect(rowOf(list, answered)?.offline).toBeUndefined()
 
-    // The connection returns, and the subscriptions answer.
+    // The network is back: not loaded until the subscriptions answer.
+    connectionState.networkOnline = true
+    refreshBlockChecklistsOnNetworkChange()
+    for (const entry of [timedOut, notCached, deniedLater]) {
+      expect(rowOf(list, entry)?.offline).toBeUndefined()
+      expect(rowOf(list, entry)?.loaded).toBe(false)
+      expect(rowOf(list, entry)?.label).not.toBe(REDACTED_REFERENCE)
+    }
+
+    // The subscriptions answer: values when readable, redacted only when
+    // the server refuses.
     answer(timedOut, 'Back')
     answer(notCached, 'Cached later')
+    handlersOf.get(deniedLater)?.onError?.('forbidden')
     await frame()
     expect(rowOf(list, timedOut)?.label).toBe('Back')
     expect(rowOf(list, notCached)?.label).toBe('Cached later')
+    expect(rowOf(list, deniedLater)?.label).toBe(REDACTED_REFERENCE)
     expect(rowsOf(list).every((row) => row.loaded)).toBe(true)
     expect(rowsOf(list).some((row) => row.offline)).toBe(false)
+  })
+
+  // FR-CHECK-063
+  it('leaves an entry the server is slow to answer online not loaded, not offline or redacted', async () => {
+    const slow = newDocumentId()
+    const list = storeList([slow])
+    initialFailures.set(
+      slow,
+      new Error('Timed out waiting for the initial document state'),
+    )
+    connectionState.networkOnline = true
+
+    await loadBlockChecklist(newSectionId(), list, 'checklist')
+
+    const row = rowOf(list, slow)
+    expect(row?.loaded).toBe(false)
+    expect(row?.offline).toBeUndefined()
+    expect(row?.label).not.toBe(REDACTED_REFERENCE)
+
+    // Going offline before it answers shows it as not available offline.
+    connectionState.networkOnline = false
+    refreshBlockChecklistsOnNetworkChange()
+    expect(rowOf(list, slow)?.offline).toBe(true)
   })
 
   // FR-CHECK-063
@@ -325,6 +370,7 @@ describe('checklist entries without a connection', () => {
     const [notCached, refused] = [newDocumentId(), newDocumentId()]
     readFailures.set(notCached, new Error('This page is not cached for offline use'))
     readFailures.set(refused, new Error(DOCUMENT_UNAVAILABLE))
+    connectionState.networkOnline = false
     const annotations = [notCached, refused].map(($ref) => ({
       $ref,
       properties: { label: 'title', done: 'done' },
