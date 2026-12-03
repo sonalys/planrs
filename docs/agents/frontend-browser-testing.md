@@ -165,7 +165,9 @@ These are the steps `scripts/agent-env.sh` automates.
 4. **WASM core of your own.** A worktree has no `web/src/wasm` until it is
    generated, and the app shows `WASM failed to load` without it. Generate it
    with `bun run --cwd web build:wasm`, which runs
-   `scripts/session-build.sh wasm`.
+   `scripts/session-build.sh wasm`. Test runs need no such step: every
+   Vitest run (`bun run test`, `bun run test:browser`) builds it first when
+   it is missing or older than the Rust sources.
 
 5. **Vite on a session host and port.** Browsers keep cookies per host, not
    per port, and every session's browser tabs share one cookie jar. Two

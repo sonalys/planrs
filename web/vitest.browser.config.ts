@@ -23,6 +23,7 @@ export default defineConfig({
   },
   test: {
     include: ['src/**/*.browser.test.ts'],
+    globalSetup: ['./src/test/global-setup.ts'],
     setupFiles: ['./src/test/browser-setup.ts'],
     browser: {
       enabled: true,

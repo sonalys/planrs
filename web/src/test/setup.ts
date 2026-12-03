@@ -2,14 +2,22 @@
 import 'fake-indexeddb/auto'
 import '@testing-library/jest-dom/vitest'
 import { cleanup } from '@testing-library/svelte'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach } from 'vitest'
 
 // The wasm-bindgen loader fetches its module by URL. jsdom resolves that URL
 // against the page origin, so serve the real binary from disk instead of the
 // dev server's index.html fallback.
-const wasmBytes = readFileSync(resolve('src/wasm/planrs_bg.wasm'))
+const wasmPath = resolve('src/wasm/planrs_bg.wasm')
+if (!existsSync(wasmPath)) {
+  // The global setup builds it; this run started without it.
+  throw new Error(
+    `${wasmPath} is missing. Run \`bun run build:wasm\` in web/, or run the ` +
+      'tests with vitest.config.ts, whose global setup builds it.',
+  )
+}
+const wasmBytes = readFileSync(wasmPath)
 const fetchFromNetwork = globalThis.fetch
 globalThis.fetch = (input, init) => {
   const url =

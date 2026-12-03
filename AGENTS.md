@@ -263,9 +263,12 @@ already follows every rule below; they apply to anything else you start.
   the LSP bridge. Run Cargo as `scripts/cargo …` (for example
   `scripts/cargo test -p authz`), never a bare `cargo`, in a worktree. Build
   the server with `bash scripts/session-build.sh server` and run the copy it
-  prints; generate `web/src/wasm` with `bun run --cwd web build:wasm`. After
-  removing a worktree, run `bash scripts/worktree-target.sh --prune` from the
-  main checkout.
+  prints. Web tests need no setup: `bun run test` (and `test:browser`,
+  `make web-test`) installs a missing `web/node_modules`, and every Vitest
+  run first builds `web/src/wasm` when it is missing or older than the Rust
+  sources; `bun run --cwd web build:wasm` builds it by hand. After removing a
+  worktree, run `bash scripts/worktree-target.sh --prune` from the main
+  checkout.
 - **Databases.** Start a Postgres container of your own for a preview. Never
   create a database, role, or table in a container another session started,
   even when its port answers; use a shared server only when the user names

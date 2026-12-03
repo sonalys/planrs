@@ -83,7 +83,6 @@ shot_log=$deploy/$name.shot.log
 preview_logs=("$supervisor_log" "$reaper_log" "$pg_log" "$install_log"
   "$build_server_log" "$build_wasm_log" "$backend_log" "$vite_log"
   "$session_log" "$shot_log")
-wasm=web/src/wasm/planrs_bg.wasm
 
 # The session logic (web/scripts/agent-session.ts), run by bun with the
 # app's tsconfig so its `@/` imports resolve. The preview is on loopback; a
@@ -543,13 +542,6 @@ running() { # pid
   [[ -n $1 && -n $(live_pids "$1" '') ]]
 }
 
-wasm_stale() {
-  [[ -f $wasm ]] || return 0
-  [[ -n $(find src crates Cargo.toml Cargo.lock -type f \
-    \( -name '*.rs' -o -name Cargo.toml -o -name Cargo.lock \) \
-    ! -path src/main.rs -newer "$wasm" -print -quit 2>/dev/null) ]]
-}
-
 cmd_up() {
   local fresh='' rebuild='' empty='' args=("$@")
   while (($#)); do
@@ -651,10 +643,11 @@ cmd_up() {
     run_step install "$install_log" \
       bun install --cwd web --frozen-lockfile || fail "bun install" "$install_log"
   fi
-  if [[ -n $rebuild ]] || wasm_stale; then
-    run_step wasm "$build_wasm_log" \
-      bun run --cwd web build:wasm || fail "wasm build" "$build_wasm_log"
-  fi
+  # Without --rebuild, session-build.sh returns at once when it is current.
+  local wasm_args=(--if-stale)
+  [[ -z $rebuild ]] || wasm_args=()
+  run_step wasm "$build_wasm_log" \
+    bun run --cwd web build:wasm "${wasm_args[@]}" || fail "wasm build" "$build_wasm_log"
   run_step server "$build_server_log" \
     bash scripts/session-build.sh server "$backend_bin" || fail "server build" "$build_server_log"
   [[ $(tail -n1 "$build_server_log") == "$backend_bin" && -x $backend_bin ]] ||
