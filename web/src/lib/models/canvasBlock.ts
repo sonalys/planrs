@@ -1,0 +1,175 @@
+import type { DocumentId } from './ids'
+import type {
+  ImageBlockConfig,
+  LinkBlockConfig,
+  TableSectionConfig,
+  ViewBlockConfig,
+} from './types'
+
+/**
+ * Block objects of a canvas (FR-CANVAS-173–FR-CANVAS-190, DR-0056).
+ *
+ * A block object is a canvas object (a document, DR-0029) whose `shape` is
+ * `block`. Its kind and content are kept in the object document's `block`
+ * property, stored as the raw JSON value below (not a typed property value),
+ * replaced whole on each change, as a page block is (DR-0014). Its position,
+ * size, looks, group, arrows, and links are the ordinary canvas properties.
+ *
+ * - `image` — the image block's config (FR-IMAGE); the blob's referrer is the
+ *   page.
+ * - `link` — the link block's config (FR-LINK), or null until a writer gives
+ *   an address.
+ * - `table` — the table block's config (FR-TABLE). Its rows are documents
+ *   with `parent` the page and `source` the object's document id: the object
+ *   is the block they are parts of (DR-0023).
+ * - `checklist` — the checklist block's config (FR-CHECK): its list document.
+ * - `view` — a view of one block of another page (FR-SECTION-077), or null
+ *   until a source is chosen.
+ * - `list`, `dict` — the value is the object's `text` property: a typed list
+ *   or dictionary value of its own, or a link to one (FR-CANVAS-052).
+ */
+export const CANVAS_BLOCK_KINDS = [
+  'image',
+  'link',
+  'table',
+  'checklist',
+  'view',
+  'list',
+  'dict',
+] as const
+export type CanvasBlockKind = (typeof CANVAS_BLOCK_KINDS)[number]
+
+export type CanvasBlockValue =
+  | { type: 'image'; image: ImageBlockConfig }
+  | { type: 'link'; link: LinkBlockConfig | null }
+  | { type: 'table'; table: TableSectionConfig }
+  | { type: 'checklist'; checklist: { $ref: DocumentId } }
+  | { type: 'view'; view: ViewBlockConfig | null }
+  | { type: 'list' }
+  | { type: 'dict' }
+
+/** The object document property that holds a block object's value. */
+export const CANVAS_BLOCK_PROPERTY = 'block'
+
+/** FR-CANVAS-175: the height of the top bar, in canvas units. */
+export const CANVAS_BLOCK_BAR_HEIGHT = 28
+
+/** FR-CANVAS-177: a block object is never resized below this. */
+export const CANVAS_BLOCK_MIN_SIZE = { width: 120, height: 72 } as const
+
+/** The size a new block object of each kind starts with. */
+export const CANVAS_BLOCK_DEFAULT_SIZE: Record<
+  CanvasBlockKind,
+  { width: number; height: number }
+> = {
+  image: { width: 320, height: 240 },
+  link: { width: 360, height: 168 },
+  table: { width: 440, height: 220 },
+  checklist: { width: 300, height: 220 },
+  view: { width: 400, height: 260 },
+  list: { width: 260, height: 120 },
+  dict: { width: 300, height: 160 },
+}
+
+export const CANVAS_BLOCK_LABELS: Record<CanvasBlockKind, string> = {
+  image: 'Image',
+  link: 'Link',
+  table: 'Table',
+  checklist: 'Checklist',
+  view: 'View',
+  list: 'List',
+  dict: 'Dictionary',
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Reads a stored `block` property. Anything that is not a block value of a
+ * known kind is null, and the object is then drawn as a rectangle.
+ */
+export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
+  if (!isRecord(raw) || typeof raw.type !== 'string') return null
+  switch (raw.type) {
+    case 'image':
+      return isRecord(raw.image) && typeof raw.image.blob === 'string'
+        ? (raw as CanvasBlockValue)
+        : null
+    case 'link':
+      return raw.link === null ||
+        (isRecord(raw.link) && typeof raw.link.href === 'string')
+        ? ({ type: 'link', link: raw.link ?? null } as CanvasBlockValue)
+        : null
+    case 'table':
+      return isRecord(raw.table) &&
+        Array.isArray(raw.table.columns) &&
+        Array.isArray(raw.table.rows)
+        ? (raw as CanvasBlockValue)
+        : null
+    case 'checklist':
+      return isRecord(raw.checklist) && typeof raw.checklist.$ref === 'string'
+        ? (raw as CanvasBlockValue)
+        : null
+    case 'view':
+      return raw.view === null ||
+        raw.view === undefined ||
+        (isRecord(raw.view) &&
+          typeof raw.view.$ref === 'string' &&
+          typeof raw.view.block === 'string')
+        ? ({ type: 'view', view: raw.view ?? null } as CanvasBlockValue)
+        : null
+    case 'list':
+      return { type: 'list' }
+    case 'dict':
+      return { type: 'dict' }
+    default:
+      return null
+  }
+}
+
+/** The value stored in the `block` property: a deep copy, plain JSON. */
+export function canvasBlockStoredValue(value: CanvasBlockValue): unknown {
+  return JSON.parse(JSON.stringify(value))
+}
+
+/**
+ * Creates a block object on the canvas the creator was made for, in `rect`
+ * (canvas coordinates), selects it, and records one history step. `text` is
+ * the object's starting `text` property value as stored (a typed list or
+ * dictionary for those kinds, or a reference for a linked one). Resolves to
+ * the new object's id, or null when nothing was created. Implemented by
+ * `createCanvasBlockObject` in `canvas.svelte.ts`; passed to the per-kind
+ * modules so they do not depend on it.
+ */
+export type CreateCanvasBlock = (
+  value: CanvasBlockValue,
+  rect: { x: number; y: number; width: number; height: number },
+  init?: { text?: unknown },
+) => Promise<DocumentId | null>
+
+/**
+ * What a block object's content is drawn with (FR-CANVAS-175): the object,
+ * its block value, and whether the viewer may change it. `width` and
+ * `height` are the content box below the top bar, in canvas units.
+ */
+export interface CanvasEmbedContext {
+  /** The canvas block's id in the page. */
+  sectionId: string
+  objectId: DocumentId
+  block: CanvasBlockValue
+  /** The object's `text`: its title, or for `list`/`dict` a plain reading. */
+  text: string
+  /** For `list`/`dict`: the typed value (own or linked), if any. */
+  textValue?: unknown
+  /** The property name the text is linked to, if it is linked. */
+  linkedProperty?: string
+  /** The viewer may change the content (FR-CANVAS-004, FR-CANVAS-188). */
+  canWrite: boolean
+  /** Drawn in a view of the canvas on another page (FR-CANVAS-141). */
+  inView: boolean
+  width: number
+  height: number
+  zoom: number
+  selected: boolean
+}

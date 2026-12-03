@@ -1132,3 +1132,52 @@ export function forgetCanvasState(sectionId: string): void {
   if (canvasState.linkEditor?.sectionId === sectionId)
     canvasState.linkEditor = null
 }
+
+// ---------------------------------------------------------------------------
+// Block objects (FR-CANVAS-173–FR-CANVAS-190, DR-0056). Contract stubs: the
+// canvas foundation work replaces their bodies; the per-kind modules import
+// them.
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates a block object on the canvas `sectionId` in `rect`, as a part of
+ * it with every canvas property set, `shape` `block`, and `value` in its
+ * `block` property, lists it on top, selects it, and records one history
+ * step (FR-CANVAS-174). Matches `CreateCanvasBlock` once bound to a canvas.
+ */
+export async function createCanvasBlockObject(
+  _sectionId: string,
+  _value: import('@/lib/models/canvasBlock').CanvasBlockValue,
+  _rect: { x: number; y: number; width: number; height: number },
+  _init?: { text?: unknown },
+): Promise<DocumentId | null> {
+  return null
+}
+
+/**
+ * Stores a block object's new value in its `block` property, in one change
+ * to its document, as one step of the page's history (FR-CANVAS-174).
+ */
+export async function saveCanvasBlock(
+  _objectId: DocumentId,
+  _value: import('@/lib/models/canvasBlock').CanvasBlockValue,
+): Promise<void> {}
+
+/**
+ * Stores a typed value as an object's text: in the object's own `text`
+ * property, or through its link in the referenced property (FR-CANVAS-052),
+ * as one step of the page's history (FR-CANVAS-184, FR-CANVAS-185).
+ */
+export async function setCanvasTextValue(
+  _objectId: DocumentId,
+  _value: unknown,
+): Promise<void> {}
+
+/** The block objects listed by the open page's canvases, with their values. */
+export function canvasBlockObjects(): Array<{
+  sectionId: string
+  objectId: DocumentId
+  block: import('@/lib/models/canvasBlock').CanvasBlockValue
+}> {
+  return []
+}
