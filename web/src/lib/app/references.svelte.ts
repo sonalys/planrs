@@ -17,6 +17,7 @@ import {
   type PageReference,
   REDACTED_REASON,
   REDACTED_REFERENCE,
+  OFFLINE_REFERENCE,
   referenceDisplayValue,
   referenceKey,
   referenceSection,
@@ -36,6 +37,7 @@ import {
   accessState,
   canReadReference,
   ensureReferenceMetadata,
+  referenceOfflineUnavailable,
 } from './access.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
 import { connectionState, workspace } from './connection.svelte'
@@ -62,6 +64,15 @@ const referenceDependencies = new Map<string, string[]>()
 
 let referenceEpoch = 0
 
+/**
+ * What stands in for a reference the viewer cannot see: not available
+ * offline when the device is offline and knows nothing of the target
+ * (FR-ACCESS-012), redacted otherwise.
+ */
+function hiddenReferenceLabel(id: DocumentId): string {
+  return referenceOfflineUnavailable(id) ? OFFLINE_REFERENCE : REDACTED_REFERENCE
+}
+
 let pagePropertyReferences = $derived(
   nestedPropertyReferences(pagePropertiesState.pageProperties),
 )
@@ -70,7 +81,7 @@ export async function resolveReferenceValue(
   id: DocumentId,
   section: string,
 ): Promise<string> {
-  if (!canReadReference(id)) return REDACTED_REFERENCE
+  if (!canReadReference(id)) return hiddenReferenceLabel(id)
   if (section === 'title') return pageTitle(id)
   const referenceSocket = new DocumentSocket(
     id,
@@ -100,7 +111,7 @@ export async function resolveReferencePropertyValue(
   id: DocumentId,
   property: string,
 ): Promise<string> {
-  if (!canReadReference(id)) return REDACTED_REFERENCE
+  if (!canReadReference(id)) return hiddenReferenceLabel(id)
   let summary = documentSummary(id)
   if (!summary) {
     try {
@@ -335,7 +346,7 @@ function resolveReferenceLabel(key: string, path: Set<string>): string {
       const id = element.getAttribute('data-doc-ref') ?? ''
       if (!isDocumentId(id)) continue
       if (!canReadReference(id)) {
-        element.textContent = REDACTED_REFERENCE
+        element.textContent = hiddenReferenceLabel(id)
         continue
       }
       const section = element.getAttribute('data-doc-section') || null
@@ -410,8 +421,12 @@ function refreshReferenceGraph(): void {
   const nextValues: Record<string, string> = {}
   for (const key of reachable) {
     const reference = referenceByKey.get(key)
-    if (!reference || !canReadReference(reference.id)) {
+    if (!reference) {
       nextValues[key] = REDACTED_REFERENCE
+      continue
+    }
+    if (!canReadReference(reference.id)) {
+      nextValues[key] = hiddenReferenceLabel(reference.id)
       continue
     }
     const label = resolveReferenceLabel(key, new Set())

@@ -27,6 +27,12 @@ export interface ChecklistItemState {
   labelIsReference?: boolean
   done: boolean
   loaded: boolean
+  /**
+   * FR-CHECK-063: the entry could not be read because the connection is down
+   * or did not answer, and the device holds no copy of it. It is not loaded,
+   * and shows as not available offline instead of a placeholder.
+   */
+  offline?: boolean
   status: 'connecting' | 'live' | 'error' | 'closed'
   error?: string
 }

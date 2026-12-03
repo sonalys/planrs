@@ -21,7 +21,7 @@ import {
   propertyValueAtPath,
   urlPropertyLink,
 } from '@/lib/models/properties'
-import { REDACTED_REFERENCE } from '@/lib/models/references'
+import { OFFLINE_REFERENCE, REDACTED_REFERENCE } from '@/lib/models/references'
 import type {
   TableCellConfig,
   TableColumnConfig,
@@ -34,6 +34,7 @@ import {
   tableCellCanWrite as linkedTableCellCanWrite,
   tableCellConfig as linkedTableCellConfig,
   tableCellRedacted as linkedTableCellRedacted,
+  tableCellSourceId,
   parseTableCellClipboard,
   serializeTableCellClipboard,
   tabAdjacentTableCell,
@@ -121,6 +122,9 @@ export const tableFeatureSet = tableFeatures({})
 export function tableRowLabel(ref: TableRowKey): string {
   if (isDocumentId(ref) && tableDataState.tableDocRedacted[ref])
     return REDACTED_REFERENCE
+  // FR-ACCESS-012
+  if (isDocumentId(ref) && tableDataState.tableDocOffline[ref])
+    return OFFLINE_REFERENCE
   const text = isDocumentId(ref)
     ? tableRowStoredTitle(tableDataState.tableDocValues[ref])
     : ''
@@ -246,6 +250,20 @@ export function tableCellRedacted(
     tableDocumentReadable,
     tableDataState.tableDocRedacted,
   )
+}
+
+/**
+ * FR-ACCESS-012: a cell whose source page is hidden only because the device
+ * is offline and knows nothing of it. It shows as not available offline,
+ * never redacted; `tableCellRedacted` still keeps its value hidden.
+ */
+export function tableCellUnavailableOffline(
+  config: TableSectionConfig,
+  rowRef: TableRowKey,
+  column: TableColumnConfig,
+): boolean {
+  const source = tableCellSourceId(config, rowRef, column)
+  return source !== null && tableDataState.tableDocOffline[source] === true
 }
 
 function tableCellCanEnterEdit(

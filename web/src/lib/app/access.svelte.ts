@@ -564,12 +564,23 @@ export function ensureReferenceMetadata(id: DocumentId): void {
  */
 export function referenceDisplayAccess(
   id: DocumentId,
-): 'readable' | 'unreadable' | 'unknown' {
+): 'readable' | 'unreadable' | 'unknown' | 'offline' {
   const access = referenceAccess(id)
-  const { visible, request } = referenceVisible(id, access)
+  const { visible, request, offline } = referenceVisible(id, access)
   if (request) ensureReferenceMetadata(id)
   if (visible) return 'readable'
+  // FR-ACCESS-012: unknown while offline is not available offline.
+  if (offline) return 'offline'
   return access === 'unknown' ? 'unknown' : 'unreadable'
+}
+
+/**
+ * FR-ACCESS-012: whether a target is hidden only because the device is
+ * offline and knows nothing of it, so it shows as not available offline
+ * instead of redacted.
+ */
+export function referenceOfflineUnavailable(id: DocumentId): boolean {
+  return referenceVisible(id, referenceAccess(id)).offline
 }
 
 /**

@@ -111,6 +111,7 @@ function blockChecklist(sourceId: DocumentId, section: string) {
 function blockChecklistMaps(key: string): {
   values: Map<DocumentId, Record<string, unknown>>
   redacted: Set<DocumentId>
+  offline: Set<DocumentId>
 } {
   let values = blockChecklistItemValues.get(key)
   if (!values) {
@@ -122,7 +123,12 @@ function blockChecklistMaps(key: string): {
     redacted = new Set()
     blockChecklistItemRedacted.set(key, redacted)
   }
-  return { values, redacted }
+  let offline = blockChecklistItemOffline.get(key)
+  if (!offline) {
+    offline = new Set()
+    blockChecklistItemOffline.set(key, offline)
+  }
+  return { values, redacted, offline }
 }
 
 /**
@@ -185,13 +191,14 @@ function queueBlockChecklistRefresh(key: string): void {
 function refreshBlockChecklistItems(key: string): void {
   const state = blockChecklistsState.blockChecklists[key]
   if (!state) return
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, offline } = blockChecklistMaps(key)
   const items = checklistViewItems(
     state.sectionId,
     state.annotations,
     values,
     redacted,
     pagePropertiesState.propertyDocumentOptions,
+    offline,
   )
   blockChecklistsState.blockChecklists = {
     ...blockChecklistsState.blockChecklists,
@@ -209,7 +216,7 @@ function syncBlockChecklistItemSockets(
   sourceId: DocumentId,
   annotations: ReferenceAnnotation[],
 ): void {
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, offline } = blockChecklistMaps(key)
   let sockets = blockChecklistItemSockets.get(key)
   if (!sockets) {
     sockets = new Map()
@@ -222,6 +229,7 @@ function syncBlockChecklistItemSockets(
     sockets.delete(id)
     values.delete(id)
     redacted.delete(id)
+    offline.delete(id)
   }
   for (const annotation of annotations) {
     const id = annotation.$ref
@@ -243,6 +251,7 @@ function syncBlockChecklistItemSockets(
     const refuse = () => {
       if (blockChecklistItemSockets.get(key)?.get(id) !== socket) return
       redacted.add(id)
+      offline.delete(id)
       values.set(id, {})
       queueBlockChecklistRefresh(key)
     }
@@ -257,6 +266,7 @@ function syncBlockChecklistItemSockets(
           else delete current[event.section]
           values.set(id, current)
           redacted.delete(id)
+          offline.delete(id)
           queueBlockChecklistRefresh(key)
         },
         onError(message) {
@@ -344,7 +354,7 @@ async function readBlockChecklistItemValues(
   key: string,
   annotations: ReferenceAnnotation[],
 ): Promise<void> {
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, offline } = blockChecklistMaps(key)
   await Promise.all(
     annotations.map(async (annotation) => {
       if (values.has(annotation.$ref) || redacted.has(annotation.$ref)) {
@@ -364,9 +374,13 @@ async function readBlockChecklistItemValues(
           }
           if (values.has(annotation.$ref)) return
           // FR-CHECK-063: only the server refusing the entry redacts it. Not
-          // cached offline, or no answer in time, leaves it unloaded: its
-          // subscription fills it in once the connection returns.
-          if (!entryRefused(error)) return
+          // cached offline, or no answer in time, shows it as not available
+          // offline: its subscription fills it in once the connection
+          // returns.
+          if (!entryRefused(error)) {
+            offline.add(annotation.$ref)
+            return
+          }
           redacted.add(annotation.$ref)
           values.set(annotation.$ref, {})
         }
@@ -382,10 +396,14 @@ async function readBlockChecklistItemValues(
           properties: itemSnapshot.properties,
         })
         redacted.delete(annotation.$ref)
+        offline.delete(annotation.$ref)
       } catch (error) {
         // FR-CHECK-063: as above; the entry's subscription, opened when the
-        // block is synced, fills in an entry left unloaded here.
-        if (!entryRefused(error)) return
+        // block is synced, fills in an entry not available offline here.
+        if (!entryRefused(error)) {
+          offline.add(annotation.$ref)
+          return
+        }
         redacted.add(annotation.$ref)
         values.set(annotation.$ref, {})
       }
@@ -405,6 +423,7 @@ function stopBlockChecklist(key: string): void {
   }
   blockChecklistItemValues.delete(key)
   blockChecklistItemRedacted.delete(key)
+  blockChecklistItemOffline.delete(key)
   if (key in blockChecklistsState.blockChecklists) {
     const next = { ...blockChecklistsState.blockChecklists }
     delete next[key]
@@ -434,13 +453,14 @@ export async function buildBlockChecklistItems(
   key: string,
 ): Promise<ChecklistItemState[]> {
   await readBlockChecklistItemValues(key, annotations)
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, offline } = blockChecklistMaps(key)
   return checklistViewItems(
     sectionId,
     annotations,
     values,
     redacted,
     pagePropertiesState.propertyDocumentOptions,
+    offline,
   )
 }
 
@@ -574,7 +594,7 @@ export async function refreshBlockChecklist(
     await loadBlockChecklist(sectionId, state.sourceId, state.section)
     return
   }
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, offline } = blockChecklistMaps(key)
   await Promise.all(
     entryIds.map(async (id) => {
       try {
@@ -586,6 +606,7 @@ export async function refreshBlockChecklist(
           properties: itemSnapshot.properties,
         })
         redacted.delete(id)
+        offline.delete(id)
       } catch {
         // Keep what is shown; the entry's subscription brings changes.
       }
@@ -810,6 +831,12 @@ const blockChecklistItemValues = new Map<
 >()
 
 const blockChecklistItemRedacted = new Map<string, Set<DocumentId>>()
+
+/**
+ * FR-CHECK-063: entries whose first read failed for want of a connection
+ * while the device holds no copy of them; shown as not available offline.
+ */
+const blockChecklistItemOffline = new Map<string, Set<DocumentId>>()
 
 export function syncBlockChecklists() {
   const page = routingState.selectedId

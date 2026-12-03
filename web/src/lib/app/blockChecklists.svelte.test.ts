@@ -264,9 +264,13 @@ describe('checklist entries without a connection', () => {
       const row = rowOf(list, entry)
       expect(row?.label).not.toBe(REDACTED_REFERENCE)
       expect(row?.loaded).toBe(false)
+      // Shown as not available offline, not as a loading placeholder.
+      expect(row?.offline).toBe(true)
     }
     expect(rowOf(list, refused)?.label).toBe(REDACTED_REFERENCE)
+    expect(rowOf(list, refused)?.offline).toBeUndefined()
     expect(rowOf(list, answered)?.label).toBe('Shown')
+    expect(rowOf(list, answered)?.offline).toBeUndefined()
 
     // The connection returns, and the subscriptions answer.
     answer(timedOut, 'Back')
@@ -275,6 +279,7 @@ describe('checklist entries without a connection', () => {
     expect(rowOf(list, timedOut)?.label).toBe('Back')
     expect(rowOf(list, notCached)?.label).toBe('Cached later')
     expect(rowsOf(list).every((row) => row.loaded)).toBe(true)
+    expect(rowsOf(list).some((row) => row.offline)).toBe(false)
   })
 
   // FR-CHECK-063
@@ -335,6 +340,7 @@ describe('checklist entries without a connection', () => {
     const [first, second] = items
     expect(first?.label).not.toBe(REDACTED_REFERENCE)
     expect(first?.loaded).toBe(false)
+    expect(first?.offline).toBe(true)
     expect(second?.label).toBe(REDACTED_REFERENCE)
   })
 })

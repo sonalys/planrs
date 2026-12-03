@@ -11,6 +11,14 @@ export interface PageReference {
 
 export const REDACTED_REFERENCE = '[Redacted]'
 export const REDACTED_REASON = 'You do not have access to this document.'
+/**
+ * FR-ACCESS-012, FR-CHECK-063: in place of a value the device holds no copy
+ * of while offline. Unlike a redaction it says nothing about access; the
+ * value is resolved once the connection returns.
+ */
+export const OFFLINE_REFERENCE = '[Not available offline]'
+export const OFFLINE_REASON =
+  'This page is not available offline. It is shown once the connection returns.'
 export const CIRCULAR_REFERENCE = '[CIRCULAR REF]'
 export const LINK_UNAVAILABLE = 'This link is not available.'
 

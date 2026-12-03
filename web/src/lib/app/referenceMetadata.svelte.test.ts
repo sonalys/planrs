@@ -63,11 +63,17 @@ describe('resolving a page the device does not know', () => {
     expect(remote).toHaveBeenCalledTimes(1)
     expect(connectionState.networkOnline).toBe(false)
     expect(accessState.deniedReferenceIds[id]).toBeUndefined()
+    // FR-ACCESS-012: meanwhile it is not available offline, not redacted.
+    expect(referenceVisible(id, 'unknown').offline).toBe(true)
 
     // The connection returns: the page is asked for again, not held back as
     // denied, and shown once the server confirms it.
     connectionState.networkOnline = true
-    expect(referenceVisible(id, 'unknown')).toEqual({ visible: false, request: true })
+    expect(referenceVisible(id, 'unknown')).toEqual({
+      visible: false,
+      request: true,
+      offline: false,
+    })
     remote.mockResolvedValue(summary(id))
     ensureReferenceMetadata(id)
     await settle()
@@ -91,6 +97,10 @@ describe('resolving a page the device does not know', () => {
     await settle()
 
     expect(accessState.deniedReferenceIds[id]).toBe(true)
-    expect(referenceVisible(id, 'unknown')).toEqual({ visible: false, request: false })
+    expect(referenceVisible(id, 'unknown')).toEqual({
+      visible: false,
+      request: false,
+      offline: false,
+    })
   })
 })

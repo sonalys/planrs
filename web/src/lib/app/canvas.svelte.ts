@@ -244,12 +244,16 @@ export function canvasObjects(
   })
 }
 
-/** Whether every listed object of the canvas has been read or redacted. */
+/**
+ * Whether every listed object of the canvas has been read, redacted, or found
+ * not available offline (FR-ACCESS-012).
+ */
 export function canvasLoading(section: PageSectionEntry): boolean {
   return (section.canvas?.objects ?? []).some(
     (entry) =>
       !tableDataState.tableDocValues[entry.$ref] &&
-      !tableDataState.tableDocRedacted[entry.$ref],
+      !tableDataState.tableDocRedacted[entry.$ref] &&
+      !tableDataState.tableDocOffline[entry.$ref],
   )
 }
 

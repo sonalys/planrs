@@ -172,6 +172,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   } from '@/lib/models/referencePicker'
   import {
     CIRCULAR_REFERENCE,
+    OFFLINE_REASON,
+    OFFLINE_REFERENCE,
     REDACTED_REASON,
     REDACTED_REFERENCE,
   } from '@/lib/models/references'
@@ -3888,10 +3890,17 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         referenceValues[`${id}|${section}|${property}`] === REDACTED_REFERENCE
       const circular =
         referenceValues[`${id}|${section}|${property}`] === CIRCULAR_REFERENCE
+      // FR-ACCESS-012: not available offline is not a redaction; its label
+      // stays the element's own text.
+      const offline =
+        referenceValues[`${id}|${section}|${property}`] === OFFLINE_REFERENCE
       element.classList.toggle('reference-redacted', redacted)
       element.classList.toggle('reference-circular', circular)
+      element.classList.toggle('reference-offline', offline)
       if (redacted) {
         element.setAttribute('title', REDACTED_REASON)
+      } else if (offline) {
+        element.setAttribute('title', OFFLINE_REASON)
       } else if (circular) {
         element.setAttribute(
           'title',

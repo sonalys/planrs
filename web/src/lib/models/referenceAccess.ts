@@ -39,6 +39,11 @@ export interface ReferenceVisibility {
   visible: boolean
   /** Whether the caller should load the target metadata on demand. */
   request: boolean
+  /**
+   * FR-ACCESS-012: hidden only because the device is offline and knows
+   * nothing of the target; shown as not available offline, not as redacted.
+   */
+  offline: boolean
 }
 
 /**
@@ -47,17 +52,18 @@ export interface ReferenceVisibility {
  * Only a known readable target is visible. A known denial hides the value, and
  * so does a target the server already denied, even if the local snapshot still
  * considers it readable. An unknown target is hidden while it is resolved on
- * demand online; offline there is no authority to resolve it. The WASM core
- * being unavailable keeps the previous fail-open behavior.
+ * demand online; offline there is no authority to resolve it, so it is hidden
+ * as not available offline until the connection returns (FR-ACCESS-012). The
+ * WASM core being unavailable keeps the previous fail-open behavior.
  */
 export function referenceVisibility(
   kind: ReferenceAccessKind,
   { denied, online }: { denied: boolean; online: boolean },
 ): ReferenceVisibility {
-  if (kind === 'unavailable') return { visible: true, request: false }
-  if (denied) return { visible: false, request: false }
-  if (kind === 'readable') return { visible: true, request: false }
-  if (kind === 'unreadable') return { visible: false, request: false }
-  if (!online) return { visible: false, request: false }
-  return { visible: false, request: true }
+  if (kind === 'unavailable') return { visible: true, request: false, offline: false }
+  if (denied) return { visible: false, request: false, offline: false }
+  if (kind === 'readable') return { visible: true, request: false, offline: false }
+  if (kind === 'unreadable') return { visible: false, request: false, offline: false }
+  if (!online) return { visible: false, request: false, offline: true }
+  return { visible: false, request: true, offline: false }
 }

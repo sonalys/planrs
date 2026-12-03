@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers } from '@/lib/api/socket'
+import { initWasm } from '@/lib/api/wasm'
 import { newColumnId, newDocumentId, newSectionId } from '@/lib/models/ids'
 
 /*
@@ -82,5 +83,47 @@ describe('table rows when the connection drops', () => {
     expect(tableDataState.tableDocRedacted[rows[0]]).toBe(true)
     expect(accessState.deniedReferenceIds[rows[0]]).toBe(true)
     expect(tableDataState.tableDocValues[rows[1]]).toEqual({ title: 'Row 2' })
+  })
+
+  // FR-ACCESS-012: a row the device knows nothing of while offline is hidden
+  // as not available offline, not redacted, and read once back online.
+  it('marks an unknown row not available offline instead of redacting it', async () => {
+    // The real access model: the device knows nothing of the row's page.
+    vi.doUnmock('./access.svelte')
+    vi.resetModules()
+    await initWasm()
+    const { connectionState } = await import('./connection.svelte')
+    const fresh = {
+      sections: (await import('./pageSections.svelte')).pageSectionsState,
+      routing: (await import('./routing.svelte')).routingState,
+      table: await import('./tableData.svelte'),
+    }
+    const row = newDocumentId()
+    const column = newColumnId()
+    fresh.routing.selectedId = newDocumentId()
+    connectionState.networkOnline = false
+    fresh.sections.pageSections = [
+      {
+        id: newSectionId(),
+        type: 'table',
+        table: {
+          columns: [{ id: column, name: 'Title', type: 'string' }],
+          rows: [{ $ref: row }],
+          cells: { [`${row}|${column}`]: { $ref: row, path: 'title' } },
+        },
+      },
+    ] as typeof fresh.sections.pageSections
+    fresh.table.syncTableData()
+    const state = fresh.table.tableDataState
+    expect(state.tableDocOffline[row]).toBe(true)
+    expect(state.tableDocRedacted[row]).toBeFalsy()
+    expect(handlers.has(row)).toBe(false)
+
+    // Back online: no longer offline; hidden while it is asked for
+    // (FR-ACCESS-007), as before.
+    connectionState.networkOnline = true
+    fresh.table.syncTableData()
+    expect(state.tableDocOffline[row]).toBeUndefined()
+    expect(state.tableDocRedacted[row]).toBe(true)
   })
 })

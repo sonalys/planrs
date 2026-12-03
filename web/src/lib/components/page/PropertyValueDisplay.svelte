@@ -15,6 +15,8 @@
   } from '@/lib/models/properties'
   import {
     CIRCULAR_REFERENCE,
+    OFFLINE_REASON,
+    OFFLINE_REFERENCE,
     REDACTED_REASON,
     REDACTED_REFERENCE,
     referenceValueKey,
@@ -53,6 +55,12 @@
     /** Hide the value entirely, for example when its source page is unreadable. */
     redacted?: boolean
     /**
+     * FR-ACCESS-012: hide the value because its source page is not available
+     * offline, which says nothing about access. Wins over `redacted`, which
+     * a caller may also set for a page it cannot read yet.
+     */
+    unavailableOffline?: boolean
+    /**
      * Toggle a top-level boolean value directly. Tables pass it when the viewer
      * may write, so the checkbox is live; without it the checkbox is read-only.
      */
@@ -62,12 +70,13 @@
     /**
      * Resolve a reference target that is absent from `documents`. Only
      * `readable` shows the link; `unknown` and `unreadable` hide it while the
-     * caller resolves the metadata. Without it, a target missing from
-     * `documents` is treated as unreadable.
+     * caller resolves the metadata, and `offline` hides it as not available
+     * offline (FR-ACCESS-012). Without it, a target missing from `documents`
+     * is treated as unreadable.
      */
     referenceAccess?: (
       id: DocumentId,
-    ) => 'readable' | 'unreadable' | 'unknown'
+    ) => 'readable' | 'unreadable' | 'unknown' | 'offline'
     /**
      * The top-level `url` value is waiting for its preview after it was saved
      * with a new `href` (FR-PROP-068).
@@ -90,6 +99,7 @@
     referenceTarget = null,
     referenceProperty = 'title',
     redacted = false,
+    unavailableOffline = false,
     referenceAccess,
     onToggleBoolean,
     booleanLabel,
@@ -154,7 +164,9 @@
 
   let entry = $derived(entryOf(value))
   let reference = $derived(
-    redacted || entry.type === 'reference' ? null : referenceTarget,
+    redacted || unavailableOffline || entry.type === 'reference'
+      ? null
+      : referenceTarget,
   )
 
   function documentTitle(id: DocumentId | null): string {
@@ -169,6 +181,11 @@
   function referenceReadable(id: DocumentId): boolean {
     if (!referenceAccess) return hasDocument(id)
     return referenceAccess(id) === 'readable'
+  }
+
+  /** FR-ACCESS-012: a target hidden only because it is not available offline. */
+  function referenceOffline(id: DocumentId, label: string): boolean {
+    return label === OFFLINE_REFERENCE || referenceAccess?.(id) === 'offline'
   }
 
   function isoDate(input: unknown): string {
@@ -331,7 +348,15 @@
     {@const section = referenceSectionOf(input)}
     {@const property = referencePropertyOf(input)}
     {@const resolved = resolvedReferenceValue(input)}
-    {#if input === REDACTED_REFERENCE || resolved.redacted || (id && !referenceReadable(id))}
+    {#if input === REDACTED_REFERENCE || resolved.redacted}
+      <span class="property-reference-redacted" title={REDACTED_REASON}>
+        {REDACTED_REFERENCE}
+      </span>
+    {:else if id && referenceOffline(id, resolved.label)}
+      <span class="property-reference-offline muted" title={OFFLINE_REASON}>
+        {OFFLINE_REFERENCE}
+      </span>
+    {:else if id && !referenceReadable(id)}
       <span class="property-reference-redacted" title={REDACTED_REASON}>
         {REDACTED_REFERENCE}
       </span>
@@ -435,7 +460,11 @@
 {/snippet}
 
 {#snippet content()}
-  {#if redacted}
+  {#if unavailableOffline}
+    <span class="property-reference-offline muted" title={OFFLINE_REASON}>
+      {OFFLINE_REFERENCE}
+    </span>
+  {:else if redacted}
     <span class="property-reference-redacted" title={REDACTED_REASON}>
       {REDACTED_REFERENCE}
     </span>

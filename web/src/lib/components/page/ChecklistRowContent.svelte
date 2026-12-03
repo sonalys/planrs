@@ -4,7 +4,12 @@
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import type { ChecklistItemState } from '@/lib/models/checklist'
-  import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+  import {
+    OFFLINE_REASON,
+    OFFLINE_REFERENCE,
+    REDACTED_REASON,
+    REDACTED_REFERENCE,
+  } from '@/lib/models/references'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -57,7 +62,7 @@
   const item = $derived(row.item)
   const selectionKey = $derived(`checklist:${row.item.targetId}`)
   const rowSelections = $derived(
-    row.item.label !== REDACTED_REFERENCE
+    row.item.label !== REDACTED_REFERENCE && !row.item.offline
       ? (row.remoteSelections[selectionKey] ?? [])
       : [],
   )
@@ -83,6 +88,12 @@
   {#if item.label === REDACTED_REFERENCE}
     <div class="redacted-checklist-label" title={REDACTED_REASON}>
       {REDACTED_REFERENCE}
+    </div>
+  {:else if item.offline}
+    <!-- FR-CHECK-063: no copy on this device while offline. Visible text,
+         not a redaction; the entry fills in when the connection returns. -->
+    <div class="offline-checklist-label" title={OFFLINE_REASON}>
+      {OFFLINE_REFERENCE}
     </div>
   {:else if item.loaded}
     {#if RichTextEditor}

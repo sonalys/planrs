@@ -5164,6 +5164,14 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   text-decoration: underline dotted;
 }
 
+/* FR-ACCESS-012: not available offline keeps its label as the element's own
+   text (no generated content), muted rather than the redacted look. */
+.rich-text-content .document-reference.reference-offline {
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+
 .rich-text-content .document-reference.reference-circular {
   padding: 0 3px;
   border-radius: 3px;
@@ -5931,6 +5939,14 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   color: #2563eb;
   font-size: 15px;
   text-decoration: underline dotted;
+  cursor: help;
+}
+
+/* FR-CHECK-063: muted, not the redacted look; the text is the DOM's own. */
+.offline-checklist-label {
+  padding: 3px 2px;
+  color: var(--muted);
+  font-size: 15px;
   cursor: help;
 }
 
