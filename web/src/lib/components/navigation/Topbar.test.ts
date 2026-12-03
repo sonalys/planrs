@@ -31,6 +31,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     onopenbreadcrumbpage: vi.fn(),
     onopenuserprofile: vi.fn(),
     onsharepage: vi.fn(),
+    onopenautomations: vi.fn(),
     oncopypagelink: vi.fn(),
     onopenofflinemenu: vi.fn(),
     ontrashpage: vi.fn(),

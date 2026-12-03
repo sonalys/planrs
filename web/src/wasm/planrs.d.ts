@@ -33,6 +33,11 @@ export class WasmCrdtDocument {
      */
     addBlocks(blocks_json: string): Uint8Array;
     applyUpdate(update: Uint8Array | number[]): void;
+    /**
+     * The automations this document holds, as a JSON object from id to
+     * definition (DR-0062).
+     */
+    automations(): string;
     defineShape(name: string, sections_json: string): Uint8Array;
     /**
      * Encodes the complete merged CRDT state. The offline cache stores this
@@ -95,6 +100,10 @@ export class WasmCrdtDocument {
      */
     references(): string;
     /**
+     * Removes an automation.
+     */
+    removeAutomation(id: string): Uint8Array;
+    /**
      * Removes the blocks `ids_json` lists and every block inside
      * them, in one update.
      */
@@ -113,6 +122,11 @@ export class WasmCrdtDocument {
     removeFromList(name: string, id: string): Uint8Array;
     removePageBlock(index: number): Uint8Array;
     removeProperty(name: string): Uint8Array;
+    /**
+     * Writes an automation under its id; one that cannot run is
+     * refused (FR-AUTO-007).
+     */
+    setAutomation(id: string, value_json: string): Uint8Array;
     /**
      * Puts a block inside another, or at the top.
      */
@@ -137,6 +151,11 @@ export class WasmCrdtDocument {
     setReference(id: string, need?: string | null): Uint8Array;
     setSection(section: string, value_json: string): Uint8Array;
     snapshot(): string;
+    /**
+     * The automation runs since the last call, as a JSON array of
+     * `{ automation, name, result, ... }` (FR-AUTO-015).
+     */
+    takeAutomationRuns(): string;
 }
 
 export class WorkspaceCore {
@@ -155,6 +174,14 @@ export class WorkspaceCore {
     restore(snapshot: Uint8Array | number[]): boolean;
     snapshot(): Uint8Array;
 }
+
+/**
+ * What an automation does and whether it can run, without a document
+ * (FR-AUTO-004–FR-AUTO-008): `{ analysis, problems, listing }`, where
+ * `analysis` is `null` when there are problems and `listing` is `null`
+ * when the value is no automation at all.
+ */
+export function analyzeAutomation(value_json: string): string;
 
 export function authModel(): string;
 
@@ -180,6 +207,7 @@ export interface InitOutput {
     readonly __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
     readonly __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
+    readonly analyzeAutomation: (a: number, b: number, c: number) => void;
     readonly authModel: (a: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
@@ -200,6 +228,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_addBlock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasmcrdtdocument_addBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_automations: (a: number, b: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
@@ -216,12 +245,14 @@ export interface InitOutput {
     readonly wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
     readonly wasmcrdtdocument_references: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_removeBlock: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_removeBlockTrees: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_removeBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_removeFromList: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -231,6 +262,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setReference: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_takeAutomationRuns: (a: number, b: number) => void;
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canRead: (a: number, b: number, c: number) => number;
@@ -247,9 +279,9 @@ export interface InitOutput {
     readonly __wbindgen_export2: () => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_add_to_stack_pointer: (a: number) => number;
-    readonly __wbindgen_export3: (a: number, b: number, c: number) => void;
-    readonly __wbindgen_export4: (a: number, b: number) => number;
-    readonly __wbindgen_export5: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_export3: (a: number, b: number) => number;
+    readonly __wbindgen_export4: (a: number, b: number, c: number, d: number) => number;
+    readonly __wbindgen_export5: (a: number, b: number, c: number) => void;
     readonly __wbindgen_export6: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }

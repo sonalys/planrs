@@ -59,6 +59,7 @@ members or public links.
 | Checklist read-only, selection, copy, cut, and paste | `FR-CHECK` | [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md) | implemented |
 | Editor and block content | `FR-EDITOR` | [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md) (empty text section Backspace); remaining editor content is a gap | gap |
 | Search and mentions | — | no requirement-ID spec yet | gap |
+| Document automations | `FR-AUTO` | [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md) | accepted |
 | API and deployment | `FR-API` | this spec; [`README.md`](../../README.md) | accepted |
 
 ## Workspace lifecycle

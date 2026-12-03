@@ -1,0 +1,34 @@
+[package]
+name = "planrs-automation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+# Document automations (DR-0062): what an automation is, what it reads,
+# watches, and writes, and running one against the values it reads. Pure:
+# no CRDT, no I/O, no clock. The core (`src/crdt.rs`) feeds it values and
+# writes what it returns, natively on the server and in the browser's WASM.
+[dependencies]
+# Rhai is the expression language of conditions and values (DR-0062). Only
+# expressions are compiled; the features take out what an automation must
+# never do: define functions (so nothing recurses), load modules, read the
+# clock, or add syntax. `sync` lets one engine be shared by server threads;
+# `compact_str` replaces the unmaintained `smartstring`.
+rhai = { version = "1.27.0", default-features = false, features = [
+    "std",
+    "sync",
+    "serde",
+    "only_i64",
+    "no_function",
+    "no_module",
+    "no_time",
+    "no_custom_syntax",
+    "compact_str",
+] }
+serde.workspace = true
+serde_json.workspace = true
+chrono = { workspace = true, default-features = false, features = ["alloc"] }
+
+[lints]
+workspace = true

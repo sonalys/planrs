@@ -1,4 +1,5 @@
 import init, {
+  analyzeAutomation,
   updateId,
   WasmAccessControl,
   WasmCrdtDocument,
@@ -27,6 +28,11 @@ export function isWasmLoaded(): boolean {
 }
 
 export {
+  /**
+   * FR-AUTO-004–FR-AUTO-008: what an automation watches, reads, and writes,
+   * whether it runs offline, its problems, and its listing, as JSON.
+   */
+  analyzeAutomation,
   /**
    * FR-COLLAB-018: the id the server names an update by in its answer,
    * computed from the update's bytes by the same Rust code.

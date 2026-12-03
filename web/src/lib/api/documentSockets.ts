@@ -6,6 +6,7 @@ import {
   updateOutcome,
 } from './socket'
 import type { PageSectionEntry } from '@/lib/models/types'
+import { reportAutomationRuns } from './automationReports'
 import { WasmCrdtDocument } from './wasm'
 
 /**
@@ -178,6 +179,8 @@ async function write(
     // left in it; nothing is sent when they already do.
     const reconciled = document.reconcileMentions()
     if (!addsNothing(reconciled)) pageSocket.sendUpdate(reconciled)
+    // FR-AUTO-015: what the automations the write triggered did.
+    reportAutomationRuns(document.takeAutomationRuns())
     if (barrierSection) await pageSocket.requestSection(barrierSection)
   } catch (error) {
     // The action may have edited the copy and not sent the edit.

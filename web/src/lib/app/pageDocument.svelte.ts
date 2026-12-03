@@ -58,6 +58,7 @@ import {
   requireLocalWrite,
 } from './access.svelte'
 import { arrangeState } from './arrange.svelte'
+import { announceAutomationRuns } from './automationRuns'
 import { authState } from './auth.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
 import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
@@ -981,6 +982,9 @@ export function sendPageUpdate(update: Uint8Array): void {
     Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
   // FR-COLLAB-032: a property or a block may name a member.
   if (!addsNothing(update)) scheduleMentionReconcile(connectToken)
+  // FR-AUTO-015: the update carries what the automations the change ran
+  // wrote; say what they did.
+  announceAutomationRuns(pageDocumentState.crdt?.takeAutomationRuns())
 }
 
 export function closeSelectedPage(): void {

@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-link-preview", "crates/planrs-local-graphql"]
+members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql"]
 resolver = "3"
 
 [workspace.package]
@@ -14,6 +14,7 @@ publish = false
 authz = { path = "crates/authz", default-features = false }
 planrs-api = { path = "crates/planrs-api" }
 planrs-auth = { path = "crates/planrs-auth" }
+planrs-automation = { path = "crates/planrs-automation" }
 planrs-link-preview = { path = "crates/planrs-link-preview" }
 planrs-local-graphql = { path = "crates/planrs-local-graphql" }
 
@@ -84,6 +85,9 @@ crate-type = ["cdylib", "rlib"]
 planrs-api.workspace = true
 planrs-local-graphql.workspace = true
 planrs-auth.workspace = true
+# Document automations (DR-0062): the core runs them on its own writes and
+# the server's schedules.
+planrs-automation.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 postcard.workspace = true
@@ -148,6 +152,11 @@ debug = 1
 [profile.release]
 lto = "thin"
 strip = true
+
+# Rhai (DR-0062) only evaluates short expressions; built for size, it adds
+# less to the WASM module every browser downloads.
+[profile.release.package.rhai]
+opt-level = "s"
 
 # Yrs decodes and integrates updates clients send. Its clock and length
 # arithmetic is unchecked in a release build, so a crafted update can wrap a

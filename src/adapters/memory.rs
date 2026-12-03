@@ -16,14 +16,15 @@ use tokio::sync::Mutex;
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, AccessRepository, ClientOwners, DocumentActivity, DocumentBatchEntry,
-        DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId,
-        DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary,
-        DocumentUpdate, Invitation, InvitationId, InvitationRepository, LoadedDocument,
-        OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult, RoleDeletion,
-        RoleSummary, SessionRepository, SubjectId, UpdateOutcome, User, UserDocumentActivity,
-        UserId, UserProfile, UserRepository, UserSummary, claim_clients, clone_properties,
-        plan_batch_document, tagged_members,
+        AccessRelation, AccessRepository, AutomationSchedule, ClientOwners, DocumentActivity,
+        DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
+        DocumentCommand, DocumentId, DocumentMention, DocumentRepository, DocumentSectionChange,
+        DocumentSummary, DocumentUpdate, DueAutomation, Invitation, InvitationId,
+        InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
+        RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, ScheduledRun,
+        SessionRepository, SubjectId, UpdateOutcome, User, UserDocumentActivity, UserId,
+        UserProfile, UserRepository, UserSummary, claim_clients, clone_properties,
+        plan_batch_document, scheduled_automations, tagged_members,
     },
 };
 
@@ -911,6 +912,73 @@ struct MemoryDocument {
     /// registered them was stored, like `document_mentions` in PostgreSQL
     /// (`FR-COLLAB-031`).
     mentions: BTreeMap<UserId, DateTime<Utc>>,
+    /// The scheduled automations by id, like `document_automations` in
+    /// PostgreSQL (`FR-AUTO-021`).
+    automations: BTreeMap<String, MemoryAutomation>,
+}
+
+/// A scheduled automation of a document, as the server runs it
+/// (`FR-AUTO-020`).
+#[derive(Clone)]
+struct MemoryAutomation {
+    author_id: UserId,
+    definition: Value,
+    every_minutes: u32,
+    next_run_at: DateTime<Utc>,
+    last_run_at: Option<DateTime<Utc>>,
+    last_result: Option<Value>,
+}
+
+impl MemoryAutomation {
+    /// A scheduled automation `author_id` saved at `now`: it runs first one
+    /// interval later.
+    fn new(author_id: UserId, definition: Value, every_minutes: u32, now: DateTime<Utc>) -> Self {
+        Self {
+            author_id,
+            definition,
+            every_minutes,
+            next_run_at: now + every(every_minutes),
+            last_run_at: None,
+            last_result: None,
+        }
+    }
+}
+
+/// `minutes` as a time span.
+fn every(minutes: u32) -> chrono::Duration {
+    chrono::Duration::minutes(i64::from(minutes))
+}
+
+/// The scheduled automations `document` holds once `actor_id`'s change is
+/// stored at `now` (`FR-AUTO-021`): one whose definition is new or changed
+/// is the actor's and runs one interval after `now`; one left as it was
+/// keeps its author and its next run. Either keeps its last result.
+fn automations_since(
+    document: &CrdtDocument,
+    before: &BTreeMap<String, MemoryAutomation>,
+    actor_id: UserId,
+    now: DateTime<Utc>,
+) -> BTreeMap<String, MemoryAutomation> {
+    scheduled_automations(document)
+        .into_iter()
+        .map(|scheduled| {
+            let previous = before.get(&scheduled.id);
+            let automation = match previous {
+                Some(kept) if kept.definition == scheduled.definition => kept.clone(),
+                _ => MemoryAutomation {
+                    last_run_at: previous.and_then(|previous| previous.last_run_at),
+                    last_result: previous.and_then(|previous| previous.last_result.clone()),
+                    ..MemoryAutomation::new(
+                        actor_id,
+                        scheduled.definition,
+                        scheduled.every_minutes,
+                        now,
+                    )
+                },
+            };
+            (scheduled.id, automation)
+        })
+        .collect()
 }
 
 /// Whom `document` tags, each since `now` unless `before` already had them.
@@ -982,6 +1050,8 @@ pub struct InMemoryDocumentRepository {
     documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
     next_event_id: Mutex<i64>,
     reads: DocumentReads,
+    /// The automations whose scheduled run panics, as a bug would.
+    panicking_runs: std::sync::Mutex<HashSet<String>>,
 }
 
 impl InMemoryDocumentRepository {
@@ -993,6 +1063,15 @@ impl InMemoryDocumentRepository {
     /// How many document loads were served, one per call.
     pub fn document_loads(&self) -> usize {
         self.reads.document_loads.load(Ordering::Relaxed)
+    }
+
+    /// Makes every scheduled run of the automation `automation_id` panic, as
+    /// a bug would, for tests that one run's panic is contained.
+    pub fn panic_when_running(&self, automation_id: &str) {
+        self.panicking_runs
+            .lock()
+            .unwrap()
+            .insert(automation_id.to_string());
     }
 
     /// Replaces a document's stored state with bytes that do not decode, as
@@ -1067,6 +1146,10 @@ impl InMemoryDocumentRepository {
         };
         // FR-COLLAB-031: who the document tags once the change is stored.
         document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
+        // FR-AUTO-021: what the document schedules once the change is
+        // stored.
+        document.automations =
+            automations_since(crdt, &document.automations, actor_id, event.created_at);
         document.events.push(event.clone());
         document.author_id.get_or_insert(actor_id);
         document.updated_at = event.created_at;
@@ -1103,6 +1186,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 live: None,
                 clients: ClientOwners::new(),
                 mentions: BTreeMap::new(),
+                automations: BTreeMap::new(),
             },
         );
         Ok(DocumentSummary {
@@ -1121,7 +1205,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         id: DocumentId,
         properties: &Value,
     ) -> RepositoryResult<Option<DocumentSummary>> {
-        let (state, author, source_properties) = {
+        let (state, author, source_properties, source_automations) = {
             let documents = self.documents.lock().await;
             let Some(document) = documents.get(&source) else {
                 return Ok(None);
@@ -1130,6 +1214,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 document.snapshot.clone(),
                 document.author_id,
                 document.properties.clone(),
+                document.automations.clone(),
             )
         };
         let merged = clone_properties(&source_properties, properties);
@@ -1154,10 +1239,27 @@ impl DocumentRepository for InMemoryDocumentRepository {
         let copied = CrdtDocument::restore(&state, &[])
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
         let mentions = mentions_since(&copied, &BTreeMap::new(), now);
+        // FR-AUTO-021: a copy schedules what its source schedules, each
+        // still its author's, from now on.
+        let automations = source_automations
+            .into_iter()
+            .map(|(automation_id, automation)| {
+                (
+                    automation_id,
+                    MemoryAutomation::new(
+                        automation.author_id,
+                        automation.definition,
+                        automation.every_minutes,
+                        now,
+                    ),
+                )
+            })
+            .collect();
         self.documents.lock().await.insert(
             id,
             MemoryDocument {
                 mentions,
+                automations,
                 snapshot: state,
                 snapshot_event_id: event.as_ref().map_or(0, |event| event.id),
                 events: event.into_iter().collect(),
@@ -1773,6 +1875,138 @@ impl DocumentRepository for InMemoryDocumentRepository {
         }
         Ok(unreferenced.len() as u64)
     }
+
+    async fn claim_due_automations(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueAutomation>> {
+        let mut documents = self.documents.lock().await;
+        let mut due: Vec<(DateTime<Utc>, DocumentId, String)> = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .flat_map(|(id, document)| {
+                document
+                    .automations
+                    .iter()
+                    .filter(|(_, automation)| automation.next_run_at <= now)
+                    .map(|(automation_id, automation)| {
+                        (automation.next_run_at, *id, automation_id.clone())
+                    })
+            })
+            .collect();
+        due.sort();
+        due.truncate(row_limit(limit));
+        // Claimed under the lock: moved on before anyone else can claim it.
+        Ok(due
+            .into_iter()
+            .filter_map(|(_, document_id, automation_id)| {
+                let automation = documents
+                    .get_mut(&document_id)?
+                    .automations
+                    .get_mut(&automation_id)?;
+                automation.next_run_at = now + every(automation.every_minutes);
+                Some(DueAutomation {
+                    document_id,
+                    name: automation
+                        .definition
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                    author_id: automation.author_id,
+                    automation_id,
+                })
+            })
+            .collect())
+    }
+
+    async fn run_scheduled_automation(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<Option<ScheduledRun>> {
+        let panics = self.panicking_runs.lock().unwrap().contains(automation_id);
+        assert!(!panics, "the run of '{automation_id}' panicked");
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err(RepositoryError::DocumentTrashed);
+        }
+        // Made like a command: on the copy commands share
+        // (`NFR-RELIABILITY-018`), storing only what the run wrote.
+        let mut crdt = match document.live.take() {
+            Some(crdt) => crdt,
+            None => document.restored()?,
+        };
+        let (run, delta) = match crdt.edit_and_encode_delta(|crdt| {
+            crdt.run_scheduled_automation(automation_id, now.timestamp_millis())
+        }) {
+            (Ok(run), Some(delta)) => (run, delta),
+            (Ok(run), None) => {
+                document.live = Some(crdt);
+                return Ok(Some(ScheduledRun {
+                    outcome: UpdateOutcome::Unchanged {
+                        last_event_id: document.last_event_id(),
+                    },
+                    run,
+                }));
+            }
+            (Err(error), None) => {
+                document.live = Some(crdt);
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+            (Err(error), Some(_)) => {
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+        };
+        let outcome = self.store_change(document, &crdt, actor_id, delta).await?;
+        document.clients.entry(crdt.client_id()).or_insert(None);
+        document.live = Some(crdt);
+        Ok(Some(ScheduledRun { outcome, run }))
+    }
+
+    async fn record_automation_run(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        at: DateTime<Utc>,
+        result: &Value,
+    ) -> RepositoryResult<()> {
+        let mut documents = self.documents.lock().await;
+        if let Some(automation) = documents
+            .get_mut(&id)
+            .and_then(|document| document.automations.get_mut(automation_id))
+        {
+            automation.last_run_at = Some(at);
+            automation.last_result = Some(result.clone());
+        }
+        Ok(())
+    }
+
+    async fn list_document_automations(
+        &self,
+        id: DocumentId,
+    ) -> RepositoryResult<Vec<AutomationSchedule>> {
+        let documents = self.documents.lock().await;
+        Ok(documents
+            .get(&id)
+            .into_iter()
+            .flat_map(|document| &document.automations)
+            .map(|(automation_id, automation)| AutomationSchedule {
+                automation: automation_id.clone(),
+                every_minutes: automation.every_minutes,
+                next_run_at: automation.next_run_at,
+                last_run_at: automation.last_run_at,
+                last_result: automation.last_result.clone(),
+            })
+            .collect())
+    }
 }
 
 fn is_pending_blob(document: &MemoryDocument) -> bool {
@@ -1893,6 +2127,21 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                         .mentions
                         .iter()
                         .map(|member| (*member, updated_at))
+                        .collect(),
+                    automations: plan
+                        .automations
+                        .into_iter()
+                        .map(|scheduled| {
+                            (
+                                scheduled.id,
+                                MemoryAutomation::new(
+                                    actor_id,
+                                    scheduled.definition,
+                                    scheduled.every_minutes,
+                                    updated_at,
+                                ),
+                            )
+                        })
                         .collect(),
                 },
             );

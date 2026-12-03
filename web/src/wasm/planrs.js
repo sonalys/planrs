@@ -16,7 +16,7 @@ export class WasmAccessControl {
      * @returns {boolean}
      */
     canCreateFolder(key) {
-        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.wasmaccesscontrol_canCreateFolder(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -40,7 +40,7 @@ export class WasmAccessControl {
      * @returns {boolean}
      */
     canReadDocumentById(id) {
-        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.wasmaccesscontrol_canReadDocumentById(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -52,7 +52,7 @@ export class WasmAccessControl {
     canReadDocument(document_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(document_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(document_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmaccesscontrol_canReadDocument(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -71,7 +71,7 @@ export class WasmAccessControl {
      * @returns {boolean}
      */
     canReadFolder(key) {
-        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.wasmaccesscontrol_canReadFolder(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -88,7 +88,7 @@ export class WasmAccessControl {
      * @returns {boolean}
      */
     canWriteDocumentById(id) {
-        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.wasmaccesscontrol_canWriteDocumentById(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -100,7 +100,7 @@ export class WasmAccessControl {
     canWriteDocument(document_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(document_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(document_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmaccesscontrol_canWriteDocument(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -119,7 +119,7 @@ export class WasmAccessControl {
      * @returns {boolean}
      */
     canWriteFolder(key) {
-        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.wasmaccesscontrol_canWriteFolder(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -129,7 +129,7 @@ export class WasmAccessControl {
      * @returns {boolean}
      */
     hasDocument(id) {
-        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.wasmaccesscontrol_hasDocument(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -151,16 +151,16 @@ export class WasmAccessControl {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1, ptr2, len2;
             try {
-                ptr0 = passStringToWasm0(role, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(role, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(relations_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(relations_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
-                ptr2 = passStringToWasm0(documents_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr2 = passStringToWasm0(documents_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len2 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmaccesscontrol_new(retptr, ptr0, len0, ptr1, len1, ptr2, len2);
@@ -204,16 +204,16 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1, ptr2, len2;
             try {
-                ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
-                ptr2 = isLikeNone(parent) ? 0 : passStringToWasm0(parent, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr2 = isLikeNone(parent) ? 0 : passStringToWasm0(parent, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len2 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_addBlock(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
@@ -225,7 +225,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v4 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v4;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -240,7 +240,7 @@ export class WasmCrdtDocument {
     addBlocks(blocks_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(blocks_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(blocks_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_addBlocks(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -251,7 +251,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v2 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -263,7 +263,7 @@ export class WasmCrdtDocument {
     applyUpdate(update) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export4);
+            const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export3);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_applyUpdate(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -276,6 +276,35 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * The automations this document holds, as a JSON object from id to
+     * definition (DR-0062).
+     * @returns {string}
+     */
+    automations() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.wasmcrdtdocument_automations(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * @param {string} name
      * @param {string} sections_json
      * @returns {Uint8Array}
@@ -285,13 +314,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(sections_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(sections_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_defineShape(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -303,7 +332,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -321,7 +350,7 @@ export class WasmCrdtDocument {
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -336,7 +365,7 @@ export class WasmCrdtDocument {
         let deferred3_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(section, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(section, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_getSection(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -354,7 +383,7 @@ export class WasmCrdtDocument {
             return getStringFromWasm0(ptr2, len2);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred3_0, deferred3_1, 1);
+            wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
         }
     }
     /**
@@ -366,7 +395,7 @@ export class WasmCrdtDocument {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             const val2 = +index;
-            const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_insertPageBlock(retptr, this.__wbg_ptr, val2, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -377,7 +406,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -393,7 +422,7 @@ export class WasmCrdtDocument {
         let deferred3_1;
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_listIds(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -411,7 +440,7 @@ export class WasmCrdtDocument {
             return getStringFromWasm0(ptr2, len2);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred3_0, deferred3_1, 1);
+            wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
         }
     }
     /**
@@ -420,7 +449,7 @@ export class WasmCrdtDocument {
     loadSnapshot(snapshot) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passArray8ToWasm0(snapshot, wasm.__wbindgen_export4);
+            const ptr0 = passArray8ToWasm0(snapshot, wasm.__wbindgen_export3);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_loadSnapshot(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -457,7 +486,7 @@ export class WasmCrdtDocument {
             return getStringFromWasm0(ptr1, len1);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred2_0, deferred2_1, 1);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
         }
     }
     /**
@@ -471,7 +500,7 @@ export class WasmCrdtDocument {
     mergeTrustedUpdate(update) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export4);
+            const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export3);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_mergeTrustedUpdate(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -496,13 +525,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_moveBlock(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -514,7 +543,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -534,16 +563,16 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1, ptr2, len2;
             try {
-                ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = isLikeNone(parent) ? 0 : passStringToWasm0(parent, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = isLikeNone(parent) ? 0 : passStringToWasm0(parent, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
-                ptr2 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr2 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len2 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_moveBlocks(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
@@ -555,7 +584,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v4 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v4;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -574,16 +603,16 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1, ptr2, len2;
             try {
-                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
-                ptr2 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr2 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len2 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_moveInList(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
@@ -595,7 +624,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v4 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v4;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -619,13 +648,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(patch_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(patch_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_patchBlock(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -637,7 +666,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -656,16 +685,16 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1, ptr2, len2;
             try {
-                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(ids_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(ids_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
-                ptr2 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr2 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len2 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_placeInList(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
@@ -677,7 +706,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v4 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v4;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -701,7 +730,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -733,7 +762,32 @@ export class WasmCrdtDocument {
             return getStringFromWasm0(ptr1, len1);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred2_0, deferred2_1, 1);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Removes an automation.
+     * @param {string} id
+     * @returns {Uint8Array}
+     */
+    removeAutomation(id) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_removeAutomation(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v2 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -745,7 +799,7 @@ export class WasmCrdtDocument {
     removeBlockTrees(ids_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_removeBlockTrees(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -756,7 +810,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v2 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -770,7 +824,7 @@ export class WasmCrdtDocument {
     removeBlock(id) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_removeBlock(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -781,7 +835,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v2 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -795,7 +849,7 @@ export class WasmCrdtDocument {
     removeBlocks(ids_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(ids_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_removeBlocks(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -806,7 +860,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v2 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -823,13 +877,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_removeFromList(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -841,7 +895,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -863,7 +917,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -876,7 +930,7 @@ export class WasmCrdtDocument {
     removeProperty(name) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(name, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_removeProperty(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -887,8 +941,44 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v2 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Writes an automation under its id; one that cannot run is
+     * refused (FR-AUTO-007).
+     * @param {string} id
+     * @param {string} value_json
+     * @returns {Uint8Array}
+     */
+    setAutomation(id, value_json) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            wasm.wasmcrdtdocument_setAutomation(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v3 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
@@ -904,13 +994,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = isLikeNone(parent) ? 0 : passStringToWasm0(parent, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = isLikeNone(parent) ? 0 : passStringToWasm0(parent, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_setBlockParent(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -922,7 +1012,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -940,13 +1030,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = isLikeNone(before) ? 0 : passStringToWasm0(before, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_setBlock(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -958,7 +1048,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -975,7 +1065,7 @@ export class WasmCrdtDocument {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             const val2 = +tagged;
-            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_setMention(retptr, this.__wbg_ptr, ptr0, len0, val2);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -986,7 +1076,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1001,7 +1091,7 @@ export class WasmCrdtDocument {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             const val2 = +index;
-            const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_setPageBlock(retptr, this.__wbg_ptr, val2, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -1012,7 +1102,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1025,7 +1115,7 @@ export class WasmCrdtDocument {
     setPageBlocks(blocks_json) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(blocks_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(blocks_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.wasmcrdtdocument_setPageBlocks(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -1036,7 +1126,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v2 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1052,13 +1142,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(name, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_setProperty(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -1070,7 +1160,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1088,13 +1178,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = isLikeNone(need) ? 0 : passStringToWasm0(need, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = isLikeNone(need) ? 0 : passStringToWasm0(need, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_setReference(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -1106,7 +1196,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1122,13 +1212,13 @@ export class WasmCrdtDocument {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(section, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(section, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(value_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.wasmcrdtdocument_setSection(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -1140,7 +1230,7 @@ export class WasmCrdtDocument {
                 throw takeFromExternrefTable0(r2);
             }
             var v3 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v3;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1170,7 +1260,36 @@ export class WasmCrdtDocument {
             return getStringFromWasm0(ptr1, len1);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred2_0, deferred2_1, 1);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The automation runs since the last call, as a JSON array of
+     * `{ automation, name, result, ... }` (FR-AUTO-015).
+     * @returns {string}
+     */
+    takeAutomationRuns() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.wasmcrdtdocument_takeAutomationRuns(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr1 = r0;
+            var len1 = r1;
+            if (r3) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
         }
     }
 }
@@ -1197,13 +1316,13 @@ export class WorkspaceCore {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passArray8ToWasm0(update, wasm.__wbindgen_export4);
+                ptr1 = passArray8ToWasm0(update, wasm.__wbindgen_export3);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.workspacecore_applyUpdate(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -1223,7 +1342,7 @@ export class WorkspaceCore {
      * @returns {boolean}
      */
     canCreateFolder(key) {
-        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.workspacecore_canCreateFolder(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -1233,7 +1352,7 @@ export class WorkspaceCore {
      * @returns {boolean}
      */
     canReadFolder(key) {
-        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.workspacecore_canReadFolder(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -1243,7 +1362,7 @@ export class WorkspaceCore {
      * @returns {boolean}
      */
     canRead(document_id) {
-        const ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.workspacecore_canRead(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -1253,7 +1372,7 @@ export class WorkspaceCore {
      * @returns {boolean}
      */
     canWriteFolder(key) {
-        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(key, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.workspacecore_canWriteFolder(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -1263,7 +1382,7 @@ export class WorkspaceCore {
      * @returns {boolean}
      */
     canWrite(document_id) {
-        const ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        const ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.workspacecore_canWrite(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -1275,13 +1394,13 @@ export class WorkspaceCore {
     documentState(document_id) {
         try {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-            const ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            const ptr0 = passStringToWasm0(document_id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             const len0 = WASM_VECTOR_LEN;
             wasm.workspacecore_documentState(retptr, this.__wbg_ptr, ptr0, len0);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var v2 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v2;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1299,13 +1418,13 @@ export class WorkspaceCore {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1;
             try {
-                ptr0 = passStringToWasm0(query, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(query, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(variables_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(variables_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.workspacecore_execute(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
@@ -1316,7 +1435,7 @@ export class WorkspaceCore {
             return getStringFromWasm0(r0, r1);
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
-            wasm.__wbindgen_export3(deferred3_0, deferred3_1, 1);
+            wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
         }
     }
     /**
@@ -1330,19 +1449,19 @@ export class WorkspaceCore {
             const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
             let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
             try {
-                ptr0 = passStringToWasm0(documents_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr0 = passStringToWasm0(documents_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len0 = WASM_VECTOR_LEN;
-                ptr1 = passStringToWasm0(relations_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr1 = passStringToWasm0(relations_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len1 = WASM_VECTOR_LEN;
-                ptr2 = passStringToWasm0(role, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr2 = passStringToWasm0(role, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len2 = WASM_VECTOR_LEN;
-                ptr3 = passStringToWasm0(offline_set_json, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+                ptr3 = passStringToWasm0(offline_set_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
                 len3 = WASM_VECTOR_LEN;
             } catch (e) {
-                if (ptr3) { wasm.__wbindgen_export3(ptr3, len3 * 1, 1); }
-                if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
-                if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-                if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+                if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
+                if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
                 throw e;
             }
             wasm.workspacecore_importWorkspace(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
@@ -1366,7 +1485,7 @@ export class WorkspaceCore {
      * @returns {boolean}
      */
     restore(snapshot) {
-        const ptr0 = passArray8ToWasm0(snapshot, wasm.__wbindgen_export4);
+        const ptr0 = passArray8ToWasm0(snapshot, wasm.__wbindgen_export3);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.workspacecore_restore(this.__wbg_ptr, ptr0, len0);
         return ret !== 0;
@@ -1386,7 +1505,7 @@ export class WorkspaceCore {
                 throw takeFromExternrefTable0(r2);
             }
             var v1 = getArrayU8FromWasm0(r0, r1).slice();
-            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
             return v1;
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
@@ -1394,6 +1513,41 @@ export class WorkspaceCore {
     }
 }
 if (Symbol.dispose) WorkspaceCore.prototype[Symbol.dispose] = WorkspaceCore.prototype.free;
+
+/**
+ * What an automation does and whether it can run, without a document
+ * (FR-AUTO-004–FR-AUTO-008): `{ analysis, problems, listing }`, where
+ * `analysis` is `null` when there are problems and `listing` is `null`
+ * when the value is no automation at all.
+ * @param {string} value_json
+ * @returns {string}
+ */
+export function analyzeAutomation(value_json) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const ptr0 = passStringToWasm0(value_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.analyzeAutomation(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+        var ptr2 = r0;
+        var len2 = r1;
+        if (r3) {
+            ptr2 = 0; len2 = 0;
+            throw takeFromExternrefTable0(r2);
+        }
+        deferred3_0 = ptr2;
+        deferred3_1 = len2;
+        return getStringFromWasm0(ptr2, len2);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
+    }
+}
 
 /**
  * @returns {string}
@@ -1411,7 +1565,7 @@ export function authModel() {
         return getStringFromWasm0(r0, r1);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export3(deferred1_0, deferred1_1, 1);
+        wasm.__wbindgen_export5(deferred1_0, deferred1_1, 1);
     }
 }
 
@@ -1430,13 +1584,13 @@ export function localCredentialVerifier(password, salt) {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
         let ptr0, len0, ptr1, len1;
         try {
-            ptr0 = passStringToWasm0(password, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            ptr0 = passStringToWasm0(password, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len0 = WASM_VECTOR_LEN;
-            ptr1 = passStringToWasm0(salt, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+            ptr1 = passStringToWasm0(salt, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len1 = WASM_VECTOR_LEN;
         } catch (e) {
-            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
             throw e;
         }
         wasm.localCredentialVerifier(retptr, ptr0, len0, ptr1, len1);
@@ -1447,7 +1601,7 @@ export function localCredentialVerifier(password, salt) {
         return getStringFromWasm0(r0, r1);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export3(deferred3_0, deferred3_1, 1);
+        wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
     }
 }
 
@@ -1462,7 +1616,7 @@ export function updateId(update) {
     let deferred2_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export4);
+        const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export3);
         const len0 = WASM_VECTOR_LEN;
         wasm.updateId(retptr, ptr0, len0);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
@@ -1472,7 +1626,7 @@ export function updateId(update) {
         return getStringFromWasm0(r0, r1);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export3(deferred2_0, deferred2_1, 1);
+        wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
     }
 }
 
@@ -1485,16 +1639,16 @@ export function updateId(update) {
 export function verifyLocalCredential(password, salt, verifier) {
     let ptr0, len0, ptr1, len1, ptr2, len2;
     try {
-        ptr0 = passStringToWasm0(password, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        ptr0 = passStringToWasm0(password, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         len0 = WASM_VECTOR_LEN;
-        ptr1 = passStringToWasm0(salt, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        ptr1 = passStringToWasm0(salt, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         len1 = WASM_VECTOR_LEN;
-        ptr2 = passStringToWasm0(verifier, wasm.__wbindgen_export4, wasm.__wbindgen_export5);
+        ptr2 = passStringToWasm0(verifier, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
         len2 = WASM_VECTOR_LEN;
     } catch (e) {
-        if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
-        if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
-        if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+        if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
+        if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
         throw e;
     }
     const ret = wasm.verifyLocalCredential(ptr0, len0, ptr1, len1, ptr2, len2);

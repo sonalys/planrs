@@ -2,6 +2,7 @@
   import Topbar from '@/lib/components/navigation/Topbar.svelte'
   import { accessState } from '@/lib/app/access.svelte'
   import { authState } from '@/lib/app/auth.svelte'
+  import { openAutomations } from '@/lib/app/automations.svelte'
   import { dialogsState, openContextMenu } from '@/lib/app/dialogs.svelte'
   import { documentsState } from '@/lib/app/documents.svelte'
   import { layoutState } from '@/lib/app/layout.svelte'
@@ -54,6 +55,7 @@
   onopenbreadcrumbpage={openBreadcrumbPage}
   onopenuserprofile={openUserProfile}
   onsharepage={shareCurrentPage}
+  onopenautomations={openAutomations}
   oncopypagelink={copyPageLink}
   onopenofflinemenu={(event) => {
     if (!routingState.selectedId) return

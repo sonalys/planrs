@@ -445,6 +445,16 @@ const iconDefinitions = {
       },
     ],
   },
+  /** A lightning bolt: the page's automations (FR-AUTO-030). */
+  bolt: {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [{ type: 'path', d: 'M9 1.75 3.5 9h4l-.5 5.25L12.5 7h-4z' }],
+  },
   clock: {
     viewBox: '0 0 16 16',
     width: 16,

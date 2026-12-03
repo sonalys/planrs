@@ -474,6 +474,275 @@ async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
     .await;
 }
 
+/// An automation that stamps `Stamp` with `"done"`, every `every_minutes`.
+fn stamp(every_minutes: u32) -> Value {
+    json!({
+        "name": "Stamp",
+        "context": { "stamp": { "kind": "property", "name": "Stamp" } },
+        "when": [{ "kind": "schedule", "every_minutes": every_minutes }],
+        "then": [{ "kind": "set", "handle": "stamp", "value": "\"done\"" }]
+    })
+}
+
+/// The update a client sends after saving the automation `id` on a copy of
+/// `state`, or removing it for `None`.
+fn automation_of(state: &[u8], id: &str, definition: Option<&Value>) -> Vec<u8> {
+    let mut document = CrdtDocument::restore(state, &[]).unwrap();
+    let before = document.state_vector();
+    match definition {
+        Some(definition) => document.set_automation(id, definition).unwrap(),
+        None => assert!(document.remove_automation(id)),
+    }
+    document.encode_state_since(&before)
+}
+
+/// `(automation_id, author_id, every_minutes, next_run_at)` of a document's
+/// projected automations, read from the table.
+async fn projected(
+    pool: &PgPool,
+    id: DocumentId,
+) -> Vec<(String, uuid::Uuid, i32, chrono::DateTime<Utc>)> {
+    sqlx::query_as(
+        "SELECT automation_id, author_id, every_minutes, next_run_at \
+         FROM document_automations WHERE document_id = $1 ORDER BY automation_id",
+    )
+    .bind(id.as_uuid())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+// FR-AUTO-021: what a document schedules is stored with the update that
+// changes its automations: the author is whoever last changed a
+// definition, and an update that leaves it keeps its author and its next
+// run; a removed automation is no longer stored. A copy and a batch
+// document schedule what their state does.
+// FR-AUTO-023, FR-AUTO-024: a due automation is claimed once, a row
+// another claim holds is skipped rather than waited for, a claim moves the
+// next run one interval past the claim however many were missed, and a
+// document in trash has none claimed.
+// FR-AUTO-020, FR-AUTO-025: a run stores the author's update and its
+// result is listed.
+#[tokio::test]
+async fn scheduled_automations_are_projected_and_claimed_once() {
+    with_database(|database| async move {
+        let (ann, bob) = (UserId::new(), UserId::new());
+        let id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let repository = &database.repository;
+        repository
+            .append_update(
+                id,
+                ann,
+                &automation_of(&database.state(id).await, "stamp", Some(&stamp(60))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let saved = projected(&database.pool, id).await;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            (saved[0].0.as_str(), saved[0].1, saved[0].2),
+            ("stamp", ann.as_uuid(), 60)
+        );
+        let first_run = saved[0].3;
+
+        // Bob's property change leaves Ann's automation as it was.
+        repository
+            .append_update(
+                id,
+                bob,
+                &edit_of(&database.state(id).await, "title", json!("Retitled")),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(projected(&database.pool, id).await, saved);
+
+        // Bob saving another automation changes the register but not Ann's
+        // definition: hers keeps its author and next run. So does Bob
+        // removing his again.
+        repository
+            .append_update(
+                id,
+                bob,
+                &automation_of(&database.state(id).await, "zeta", Some(&stamp(1440))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let both = projected(&database.pool, id).await;
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], saved[0]);
+        assert_eq!((both[1].0.as_str(), both[1].1), ("zeta", bob.as_uuid()));
+        repository
+            .append_update(
+                id,
+                bob,
+                &automation_of(&database.state(id).await, "zeta", None),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(projected(&database.pool, id).await, saved);
+
+        // Bob changes the definition: his, one interval after his update.
+        repository
+            .append_update(
+                id,
+                bob,
+                &automation_of(&database.state(id).await, "stamp", Some(&stamp(30))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let changed = projected(&database.pool, id).await;
+        assert_eq!((changed[0].1, changed[0].2), (bob.as_uuid(), 30));
+        assert!(changed[0].3 < first_run);
+        let due = changed[0].3;
+
+        // Not due yet.
+        assert!(
+            repository
+                .claim_due_automations(due - chrono::Duration::seconds(1), 64)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // A row another claim holds is skipped, not waited for.
+        let mut holder = database.pool.begin().await.unwrap();
+        sqlx::query("SELECT 1 FROM document_automations WHERE document_id = $1 FOR UPDATE")
+            .bind(id.as_uuid())
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        let back = due + chrono::Duration::hours(5);
+        assert!(
+            repository
+                .claim_due_automations(back, 64)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        holder.rollback().await.unwrap();
+
+        // Two claims at once: one of them has it.
+        let restarted = database.restarted().await;
+        let (first, second) = tokio::join!(
+            repository.claim_due_automations(back, 64),
+            restarted.claim_due_automations(back, 64)
+        );
+        let mut claimed = first.unwrap();
+        claimed.extend(second.unwrap());
+        assert_eq!(claimed.len(), 1, "{claimed:?}");
+        assert_eq!(claimed[0].document_id, id);
+        assert_eq!(claimed[0].automation_id, "stamp");
+        assert_eq!(claimed[0].author_id, bob);
+        assert_eq!(claimed[0].name, "Stamp");
+        // Missed hours run once: the next run is one interval on.
+        assert!(
+            repository
+                .claim_due_automations(back, 64)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            projected(&database.pool, id).await[0].3,
+            back + chrono::Duration::minutes(30)
+        );
+
+        // The run stores Bob's update, and its result is listed.
+        let run = repository
+            .run_scheduled_automation(id, "stamp", bob, back)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(run.outcome.stored().unwrap().actor_id, bob);
+        let result = json!({ "automation": "stamp", "result": "ran" });
+        repository
+            .record_automation_run(id, "stamp", back, &result)
+            .await
+            .unwrap();
+        let listed = restarted.list_document_automations(id).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].automation, "stamp");
+        assert_eq!(listed[0].every_minutes, 30);
+        assert_eq!(listed[0].last_run_at, Some(back));
+        assert_eq!(listed[0].last_result, Some(result));
+        assert_eq!(
+            database.loaded_properties(id).await["Stamp"]["value"],
+            json!("done")
+        );
+
+        // A copy and a batch document schedule what their state does.
+        let copy = DocumentId::new();
+        repository
+            .clone_document_with_id(id, copy, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(projected(&database.pool, copy).await[0].1, bob.as_uuid());
+        let batched = DocumentId::new();
+        repository
+            .apply_document_batch(
+                ann,
+                &[DocumentBatchEntry {
+                    id: batched,
+                    source: None,
+                    properties: json!({ "content_type": "page" }),
+                    update: Some(automation_of(
+                        &CrdtDocument::new().encode_state(),
+                        "nightly",
+                        Some(&stamp(1440)),
+                    )),
+                    relations: Vec::new(),
+                }],
+            )
+            .await
+            .unwrap();
+        let nightly = projected(&database.pool, batched).await;
+        assert_eq!(
+            (nightly[0].0.as_str(), nightly[0].1, nightly[0].2),
+            ("nightly", ann.as_uuid(), 1440)
+        );
+
+        // In trash, nothing of the document is claimed.
+        assert!(repository.delete_document(batched, ann).await.unwrap());
+        let later = back + chrono::Duration::days(3);
+        let mut claimed: Vec<DocumentId> = repository
+            .claim_due_automations(later, 64)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|due| due.document_id)
+            .collect();
+        claimed.sort();
+        let mut expected = vec![id, copy];
+        expected.sort();
+        assert_eq!(claimed, expected);
+
+        // Removed, it is no longer stored.
+        repository
+            .append_update(
+                id,
+                bob,
+                &automation_of(&database.state(id).await, "stamp", None),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(projected(&database.pool, id).await.is_empty());
+        assert!(
+            restarted
+                .list_document_automations(id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    })
+    .await;
+}
+
 // FR-COLLAB-024: who writes under a CRDT client is stored with the update
 // that first wrote under it, so a server that starts later still refuses
 // another member's update under it, and the server's own edits are nobody
