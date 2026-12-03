@@ -237,8 +237,27 @@
     block-size: 100%;
     margin: 0;
     overflow: hidden;
-    /* The card's width decides where its image goes (FR-LINK-019). */
-    container-type: inline-size;
+    /* The card's width decides where its image goes (FR-LINK-019), and its
+       width and height together how large its text is (FR-CANVAS-198). */
+    container-type: size;
+  }
+
+  /* FR-CANVAS-198: the card's text and spacing grow and shrink with the
+     object, so a smaller link object shows the same text smaller rather
+     than cut. One size drives them all, in proportion to the narrower of
+     the box's width and height, between 10 and 20 pixels (no more than
+     2.5 times apart, so the browser's text zoom still works); 14 pixels,
+     the page card's, at the object's starting size. */
+  .canvas-link-embed :global(.link-card) {
+    --link-card-pad-block: 0.7em;
+    --link-card-pad-inline: 0.85em;
+    column-gap: 0.85em;
+    row-gap: 0.15em;
+    font-size: clamp(0.625rem, min(3.9cqi, 10cqb), 1.25rem);
+  }
+
+  .canvas-link-embed :global(.link-card-site) {
+    font-size: 0.93em;
   }
 
   .canvas-link-embed :global(.link-section) {

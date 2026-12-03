@@ -2947,6 +2947,25 @@ describe('block objects', () => {
     expect(onpastelink).toHaveBeenCalledTimes(1)
   })
 
+  // FR-CANVAS-199
+  it('adds nothing for the selection a middle click pastes', async () => {
+    const onpastefiles = vi.fn()
+    const onpastelink = vi.fn()
+    const { surface } = setupBlocks({ onpastefiles, onpastelink })
+    surface.setPointerCapture = vi.fn()
+    surface.focus()
+    // A middle click (it pans the canvas), then the paste Linux follows it
+    // with.
+    await fireEvent.pointerDown(surface, { button: 1, buttons: 4, pointerId: 7 })
+    await fireEvent.pointerUp(surface, { button: 1, buttons: 0, pointerId: 7 })
+    const link = await paste(surface, { text: 'https://example.com/a' })
+    const files = await paste(surface, { files: [png] })
+    expect(link.defaultPrevented).toBe(true)
+    expect(files.defaultPrevented).toBe(true)
+    expect(onpastelink).not.toHaveBeenCalled()
+    expect(onpastefiles).not.toHaveBeenCalled()
+  })
+
   // FR-CANVAS-179, FR-CANVAS-180, FR-CANVAS-189
   it('adds nothing for a paste into a block object’s content', async () => {
     const onpastefiles = vi.fn()

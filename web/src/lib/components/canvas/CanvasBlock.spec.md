@@ -589,6 +589,14 @@ style panel for the selection, and zoom controls in a corner.
   set in from the frame's edges as page text is, while the content's
   background still fills the frame (`FR-CANVAS-175`); a table, an image, and
   a link card keep their own spacing.
+- **FR-CANVAS-198** A link object's card shall size its text and spacing to
+  the space the object gives it, smaller in a smaller object and larger in
+  a larger one, within a readable range, so that a writer can make the
+  object smaller without its text being cut, down to the smallest size.
+- **FR-CANVAS-199** A middle click on a canvas shall add no object: the
+  selected text some systems paste after it is not a writer's paste
+  (`FR-CANVAS-180`), and the middle button pans the canvas
+  (`FR-CANVAS-022`).
 - **FR-CANVAS-176** A press, drag, Shift-press, right click, double click,
   or touch and hold on a block object's top bar shall act as it does on any
   object (select, move, open the menu, edit the title); a press inside its
@@ -995,6 +1003,16 @@ style panel for the selection, and zoom controls in a corner.
   the objects it still lists, and shows the block when none is left;
   `CanvasBlock.test.ts` reports the selection and centres, zooms out to fit
   (never in), selects, and focuses on a reveal request.
+- `FR-CANVAS-197` — running app: a viewed text block sits 14 pixels in from
+  the frame's sides and 10 from its top and wraps around the change button;
+  a checklist's and a list's entries are set in the same way
+  (`CanvasViewEmbed.svelte`, `CanvasChecklistEmbed.svelte`,
+  `CanvasValueEmbed.svelte`).
+- `FR-CANVAS-198` — running app: a link card's text measures 10 pixels in a
+  240 by 110 object, 13.7 at the starting 360 by 168, and 20 from 520 by 260
+  up, and the card never overflows its box (`CanvasLinkEmbed.svelte`).
+- `FR-CANVAS-199` — `CanvasBlock.test.ts` adds no object for the link or
+  the image pasted right after a middle click, and calls the paste off.
 - `FR-CANVAS-190` — `viewPreviews.test.ts` reads a block object for the
   miniature and `ViewBlockPreview.test.ts` draws it as a frame with its
   kind's name.

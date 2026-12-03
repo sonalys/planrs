@@ -1236,7 +1236,16 @@
     })
   }
 
+  /**
+   * FR-CANVAS-199: when the middle button was last pressed or released on
+   * the canvas. Linux pastes its primary selection on a middle click, but on
+   * a canvas that click pans (FR-CANVAS-022); it never adds an object.
+   */
+  let middleButtonAt = Number.NEGATIVE_INFINITY
+  const MIDDLE_PASTE_MS = 1000
+
   function handlePointerDown(event: PointerEvent): void {
+    if (event.button === 1) middleButtonAt = performance.now()
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
     // FR-CANVAS-176: a press in a block object's content is its own. A
@@ -1670,6 +1679,7 @@
   }
 
   function handlePointerUp(event: PointerEvent): void {
+    if (event.button === 1) middleButtonAt = performance.now()
     touches.delete(event.pointerId)
     // A third finger lifting leaves the two that scroll and zoom.
     if (gesture?.kind === 'pinch' && !gesture.ids.includes(event.pointerId)) {
@@ -2505,6 +2515,13 @@
   // a block object's content, nor while a text is being edited).
   function handlePaste(event: ClipboardEvent): void {
     if (event.target !== surface || editing || !canWrite) return
+    // FR-CANVAS-199: the primary selection a middle click pastes is not a
+    // writer's paste.
+    if (performance.now() - middleButtonAt < MIDDLE_PASTE_MS) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
     const data = event.clipboardData
     const at = toCanvasPoint(viewport, viewCenter())
     const files = transferImageFiles(data)
