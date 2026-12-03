@@ -256,11 +256,6 @@
     return `padding-left: ${6 + depth * 20}px`
   }
 
-  /** Folder icons sit after the disclosure toggle. */
-  function folderIconIndent(depth: number): string {
-    return `padding-left: ${24 + depth * 20}px`
-  }
-
   function folderExpanded(folderId: string): boolean {
     return !collapsedFolderIds.includes(folderId)
   }
@@ -528,7 +523,6 @@
                 icon={row.folder.icon}
                 confirmLabel="Save rename"
                 cancelLabel="Cancel rename"
-                style={folderIconIndent(row.depth)}
                 onsubmit={(name) => void saveFolderRename(name)}
                 oncancel={cancelFolderEdit}
               />
@@ -661,7 +655,6 @@
                 ariaLabel="Page title"
                 confirmLabel="Save title"
                 cancelLabel="Cancel rename"
-                style={rowIndent(row.depth)}
                 onsubmit={(title) => void savePageRename(title)}
                 oncancel={cancelPageRename}
               />

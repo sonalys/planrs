@@ -11,7 +11,9 @@ footer's sync indicator.
 Implemented by: `Sidebar.svelte`, the sidebar orchestration in
 `web/src/lib/app/` (`workspaceTree.svelte.ts`, `sidebarSelection.svelte.ts`,
 `sidebarActions.svelte.ts`, `sidebarDrag.svelte.ts`), `AppSidebar.svelte`, and
-the ordering model in `indexTree.ts` / `folders.ts`. The sync indicator:
+the ordering model in `indexTree.ts` / `folders.ts`. The name field of a
+rename or a new folder: `InlineForm.svelte` and `.inline-input` in
+`web/src/app.css`. The sync indicator:
 `syncProgress.svelte.ts` (dot or ring, and the ring's fill),
 `connection.svelte.ts` (counting unsent changes as they change), the change
 notice in `offline.ts` / `workspaceQueue.ts`, and `.connection-dot` in
@@ -150,6 +152,15 @@ for the folder dialog actions.
 - **FR-SIDEBAR-065** The folder collapse button and the folder icon button
   shall each offer a pointer target of at least 24 by 24 CSS pixels without
   changing where the chevron, icon, and title sit in the row.
+- **FR-SIDEBAR-079** While a page or folder is being renamed in the sidebar,
+  its name field shall span the width of the page list without the row's
+  indent, at any depth, and shall never make the page list scroll sideways.
+- **FR-SIDEBAR-080** While a new folder is being named in the sidebar, its
+  name field shall stand at the indent of the folder's place and take the
+  free width of its row, and shall never by its own width make the page
+  list scroll sideways. A new folder nested deeper than the sidebar is wide
+  shall still make it scroll, as the rows around it do, with its field at
+  least eight characters wide.
 - **FR-SIDEBAR-062** When the sidebar uses a synthetic public folder without a
   page filter, the system shall list only standalone pages and shall omit
   checklist items and pages created only to back a table row.
@@ -213,6 +224,15 @@ the server has not stored yet.
   settings are open; verified in the running app.
 - `FR-SIDEBAR-065` — verified in the running app: both buttons measure 24 by
   24 CSS pixels and the row geometry matches the previous layout.
+- `FR-SIDEBAR-079`, `FR-SIDEBAR-080` — `Sidebar.browser.test.ts` renders the
+  sidebar in a 254-pixel column with the app's styles and measures, in a
+  real browser, that renaming a page or folder, shallow or deeply nested,
+  shows the field across the list without the indent and without sideways
+  scrolling; that naming a new folder keeps its indent, fills its row, and
+  does not scroll; and that a new folder nested deeper than the sidebar
+  still scrolls it with the field at least eight characters wide. The
+  rename forms in `Sidebar.svelte` carry no indent, and the `.inline-input`
+  rule in `app.css` keeps the field's own width out of the row's minimum.
 - `FR-SIDEBAR-066`–`FR-SIDEBAR-071` — `syncProgress.svelte.test.ts` covers the
   dot, the ring after 400 ms, no ring for changes sent sooner, the fill share
   with changes queued meanwhile, the full ring before it shrinks, the next run
