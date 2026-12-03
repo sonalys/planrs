@@ -19,6 +19,9 @@ services:
       postgres:
         condition: service_started
     restart: unless-stopped
+    # Room to finish requests and write back cached documents on shutdown
+    # (NFR-RELIABILITY-011, up to 30 seconds); Docker's default is 10.
+    stop_grace_period: 45s
 
   postgres:
     image: postgres:19-alpine

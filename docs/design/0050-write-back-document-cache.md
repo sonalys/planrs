@@ -55,8 +55,9 @@ The PostgreSQL adapter keeps an LRU cache of decoded documents
   to a row with another `created_at`.
 - **When it runs.** Only the flush writes back: every
   `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` (default 5, at most a day) for every
-  dirty entry, and on shutdown, after the HTTP server stops, for up to 30
-  seconds. A failed write-back leaves the entry dirty and cached; the next
+  dirty entry, each tick a task of its own so a panic is logged and the next
+  tick still runs; and on shutdown, after the HTTP server stops, for up to 30
+  seconds (`compose.yaml` gives the container 45 to stop). A failed write-back leaves the entry dirty and cached; the next
   flush tries again. No request waits on a write-back.
 - **Eviction.** The cache holds `PLANRS_DOCUMENT_CACHE_CAPACITY` documents
   (default 256). The request that grows it past the capacity lets go of the
@@ -71,13 +72,15 @@ The PostgreSQL adapter keeps an LRU cache of decoded documents
 - **Purge.** Purging trashed, unreferenced, or pending blob documents drops
   their entries without writing them back.
 
-One server process is expected to own the documents; the WebSocket hub and the
-blob store already assume it (DR-0004, DR-0042). A second one, as in an
-overlapping deployment, still loses no update: the two processes' appends both
-reach the log; a copy that missed the other's event is refused as stale on its
-next append and reloaded; and a write-back merges the events its copy lacks
-before storing a snapshot. Until then, each process serves its own copy, as
-its WebSocket hub only relays its own updates.
+One server process owns the documents; the WebSocket hub and the blob store
+already assume it (DR-0004, DR-0042), and running two at once is unsupported.
+If two overlap anyway, as in a careless deployment, the log still keeps every
+update both accept: a copy that missed the other's event is refused as stale
+on its next append and reloaded, and a write-back merges the events its copy
+lacks before storing a snapshot. What is not guaranteed is that the two
+processes' simultaneous updates are valid together: each process checks an
+update only against its own copy, so a combination could break a structural
+rule and leave the document unreadable until it is repaired.
 
 ## Consequences
 
@@ -107,10 +110,10 @@ its WebSocket hub only relays its own updates.
   (`NFR-RELIABILITY-005`); a purged document is neither served from
   memory nor written back, also under a reused id (`NFR-RELIABILITY-013`); the
   in-memory adapter needs no cache and keeps its own semantics.
-- **Follow-up** — running more than one server process at once is safe for
-  stored data but not useful: live updates only reach the subscribers of the
-  process that stored them. Serving from several processes needs a shared hub
-  and a document owner per process.
+- **Follow-up** — running more than one server process at once needs a
+  document owner per process (an advisory lock would at least refuse a second
+  one) and a shared hub; today live updates only reach the subscribers of the
+  process that stored them.
 
 ## Alternatives considered
 

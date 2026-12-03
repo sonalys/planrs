@@ -14,7 +14,7 @@
 //! short synchronous critical section that never spans an await.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
@@ -532,24 +532,33 @@ impl<S: DocumentStore> DocumentCache<S> {
     /// (`NFR-RELIABILITY-008`). One with updates to store stays until a
     /// flush has stored them.
     fn evict(&self, keep: Option<DocumentId>) {
-        let mut passed: HashSet<DocumentId> = keep.into_iter().collect();
-        loop {
-            let victim = {
-                let index = self.index();
-                if index.slots.len() <= self.inner.capacity {
-                    return;
-                }
-                index.order.values().find_map(|id| {
+        // One pass over the candidates, least recently used first: each is
+        // tried once, however many cannot go.
+        let (mut excess, candidates) = {
+            let index = self.index();
+            let excess = index.slots.len().saturating_sub(self.inner.capacity);
+            if excess == 0 {
+                return;
+            }
+            let candidates: Vec<(DocumentId, Arc<Slot>, u64)> = index
+                .order
+                .values()
+                .filter(|id| Some(**id) != keep)
+                .filter_map(|id| {
                     let indexed = index.slots.get(id)?;
-                    (!passed.contains(id) && Arc::strong_count(&indexed.slot) == 1)
+                    (Arc::strong_count(&indexed.slot) == 1)
                         .then(|| (*id, indexed.slot.clone(), indexed.used))
                 })
-            };
-            let Some((id, slot, used)) = victim else {
+                .collect();
+            (excess, candidates)
+        };
+        for (id, slot, used) in candidates {
+            if excess == 0 {
                 return;
-            };
-            passed.insert(id);
-            self.release(id, &slot, used);
+            }
+            if self.release(id, &slot, used) {
+                excess -= 1;
+            }
         }
     }
 
@@ -653,16 +662,25 @@ impl<S: DocumentStore> DocumentCache<S> {
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 ticks.tick().await;
-                let flushed = cache
-                    .maintain(idle_after, Instant::now())
-                    .instrument(tracing::debug_span!("document_cache.flush"))
-                    .await;
-                if flushed.failed > 0 {
-                    tracing::warn!(
+                // Each tick is a task of its own, so a panic in one is
+                // reported and the next tick runs as usual: without the
+                // flush nothing changed would be stored or let go again.
+                let tick = tokio::spawn({
+                    let cache = cache.clone();
+                    async move { cache.maintain(idle_after, Instant::now()).await }
+                        .instrument(tracing::debug_span!("document_cache.flush"))
+                });
+                match tick.await {
+                    Ok(flushed) if flushed.failed > 0 => tracing::warn!(
                         written = flushed.written,
                         failed = flushed.failed,
                         "Some documents could not be written back"
-                    );
+                    ),
+                    Ok(_) => {}
+                    Err(error) => tracing::error!(
+                        error = &error as &dyn std::error::Error,
+                        "A document write-back tick failed; the next one runs as usual"
+                    ),
                 }
             }
         })
@@ -705,6 +723,7 @@ mod tests {
     struct FakeStore {
         tables: Mutex<Tables>,
         fail_write_backs: AtomicBool,
+        panic_write_backs: AtomicBool,
     }
 
     impl FakeStore {
@@ -769,6 +788,10 @@ mod tests {
         }
 
         async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
+            assert!(
+                !self.panic_write_backs.load(Ordering::Relaxed),
+                "write-back panicked"
+            );
             if self.fail_write_backs.load(Ordering::Relaxed) {
                 return Err(RepositoryError::storage("Failed to write back")(
                     "lock timeout".to_string(),
@@ -934,6 +957,7 @@ mod tests {
             FakeStore {
                 tables: Mutex::new(std::mem::take(&mut *first.store().tables())),
                 fail_write_backs: AtomicBool::new(false),
+                panic_write_backs: AtomicBool::new(false),
             },
             4,
         );
@@ -1252,6 +1276,56 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(write_backs(&cache), vec![id]);
+        task.abort();
+    }
+
+    // A snapshot written by someone else since the copy was built may hold
+    // events the copy lacks: the write-back stores nothing over it, and the
+    // copy is dropped and loaded again.
+    #[tokio::test]
+    async fn a_write_back_over_someone_elses_snapshot_drops_the_copy() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Ours")).await;
+        let theirs = {
+            let mut tables = cache.store().tables();
+            let event = tables.log.last().unwrap().1;
+            let row = tables.rows.get_mut(&id).unwrap();
+            let mut snapshot = CrdtDocument::restore(&row.snapshot, &[]).unwrap();
+            snapshot.set_property("title", &json!("Theirs")).unwrap();
+            row.snapshot = snapshot.encode_state();
+            row.snapshot_event_id = event;
+            row.snapshot.clone()
+        };
+        assert_eq!(cache.flush().await, Flushed::default());
+        assert_eq!(cache.len(), 0, "the copy was dropped");
+        assert_eq!(cache.store().tables().rows[&id].snapshot, theirs);
+        assert_eq!(property(&cache, id, "title").await, Some(json!("Theirs")));
+    }
+
+    // NFR-RELIABILITY-010: a tick that panics is reported, and the next
+    // one stores what it could not.
+    #[tokio::test]
+    async fn the_flush_task_outlives_a_panicking_tick() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Kept")).await;
+        cache
+            .store()
+            .panic_write_backs
+            .store(true, Ordering::Relaxed);
+        let task = cache.spawn_flush(Duration::from_millis(30), DEFAULT_IDLE_AFTER);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!task.is_finished(), "the flush task died with the tick");
+        cache
+            .store()
+            .panic_write_backs
+            .store(false, Ordering::Relaxed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while write_backs(&cache).is_empty() {
+            assert!(Instant::now() < deadline, "no tick ran after the panic");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         task.abort();
     }
 

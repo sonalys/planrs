@@ -299,7 +299,12 @@ macro_rules! projected_properties {
 ///
 /// `live` takes the row's `KEY SHARE` lock before anything else, as the
 /// event's foreign key would, so a write-back holding `FOR UPDATE` is
-/// waited for. A locking read returns the row as that write-back committed
+/// waited for. It must come before the insert draws the event's id: a
+/// write-back reads every event above the stored snapshot once it holds the
+/// row, and an id drawn before the lock could commit below a snapshot stored
+/// meanwhile and be skipped for good. A plain `INSERT`, which locks only in
+/// its foreign-key check after drawing the id, must not append to a
+/// document that may be cached. A locking read returns the row as that write-back committed
 /// it, so `live.state_current` is never older than the write-back that set
 /// it; a condition on the statement's own snapshot of the row could be, and
 /// would leave the row current behind this event.
