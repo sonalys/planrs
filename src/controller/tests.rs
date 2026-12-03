@@ -5554,6 +5554,56 @@ async fn an_update_missing_its_predecessors_is_rejected_for_now() {
     );
 }
 
+// NFR-RELIABILITY-022
+#[tokio::test]
+async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _state = subscribe_stream(&mut socket, page.id).await;
+    let stored = stored_event_ids(&server.state, page.id).await;
+
+    // One value of 50,000 nested lists: a decoder that recurses would
+    // overflow its stack, and the process with it.
+    let mut deep = vec![1, 1, 1, 0, 8, 1, 10];
+    deep.extend_from_slice(b"properties");
+    deep.push(1);
+    deep.extend(std::iter::repeat_n([117, 1], 50_000).flatten());
+    deep.extend([126, 0]);
+    send_binary_frame(&mut socket, page.id, &deep).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["retry"], json!(false), "{rejected}");
+    assert_eq!(
+        rejected["update_id"],
+        json!(crate::crdt::update_hash_id(&deep)),
+        "named by its bytes: it was never decoded"
+    );
+    assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
+
+    // The connection, its subscription, and the document still work.
+    let (first, _) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    send_binary_frame(&mut socket, page.id, &first).await;
+    let answer = next_update_answer(&mut socket).await;
+    assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("One"))
+    );
+}
+
 #[tokio::test]
 async fn serves_built_frontend_beside_the_api() {
     let dir = std::env::temp_dir().join(format!("planrs-web-{}", Uuid::now_v7()));

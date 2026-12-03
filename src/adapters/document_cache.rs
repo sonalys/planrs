@@ -23,10 +23,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
-use yrs::Update;
-
 use crate::{
-    crdt::{CrdtDocument, crdt_properties, decode_update},
+    crdt::{ClientUpdate, CrdtDocument, crdt_properties, decode_update},
     ports::repository::{
         DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate, LoadedDocument,
         RepositoryError, RepositoryResult, UpdateOutcome, UserId,
@@ -280,7 +278,7 @@ enum Change<'a> {
 
 /// A [`Change`] ready to make: an update decoded and checked.
 enum Checked<'a> {
-    Update(Update),
+    Update(ClientUpdate),
     Command(&'a DocumentCommand),
 }
 
@@ -296,7 +294,7 @@ enum Made {
 
 /// Applies a checked `update`; `None` when it added nothing
 /// (`FR-COLLAB-020`), which leaves `document` as it was.
-fn apply(document: &mut CrdtDocument, update: Update) -> RepositoryResult<Option<Applied>> {
+fn apply(document: &mut CrdtDocument, update: ClientUpdate) -> RepositoryResult<Option<Applied>> {
     let Some(delta) = document
         .apply_update_and_encode_delta(update)
         .map_err(RepositoryError::from_update_error)?
@@ -1769,7 +1767,7 @@ mod tests {
         let peer = yrs::Doc::new();
         let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_SECTION);
         peer.transact_mut()
-            .apply_update(Update::decode_v1(&state.encode_state()).unwrap())
+            .apply_update(yrs::Update::decode_v1(&state.encode_state()).unwrap())
             .unwrap();
         let before = peer.transact().state_vector();
         properties.insert(&mut peer.transact_mut(), "content_type", "folder");

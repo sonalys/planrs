@@ -46,6 +46,16 @@ Yrs authors warn against.
 - **No limit on a document's size.** Two updates near the 256 MiB limit made
   a document larger than the server can send, after which nobody could
   subscribe to it.
+- **An update could end the process.** Yrs decodes nested values by
+  recursion with no depth limit, and the server decoded every update, to
+  name it, before it checked who sent it: a 20 KB update holding one value
+  of 10,000 nested lists overflowed the stack of the thread that read it,
+  which ends the whole process, from a connection nobody was signed in on.
+  A writer could do the same with shared types nested a few thousand deep,
+  which Yrs deletes, collects, and serializes by recursion. Yrs 0.28.2, the
+  newest release, also has open reports of panics and of a use after free
+  on crafted updates when its arithmetic wraps (y-crdt #720, #787), and the
+  release build had no overflow checks.
 
 The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
 (`FR-COLLAB-018`, `FR-COLLAB-020`–`022`, `NFR-RELIABILITY-002`,
@@ -97,6 +107,27 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   the sessions that subscribe or resync meanwhile (a reconnect after a
   restart, a page many people open) share one encoding and one allocation.
   A reader that needs values builds a document from that state on demand.
+- **Read before decoded.** `src/update_skim.rs` reads a client's update
+  with loops and explicit stacks before the Yrs decoder sees it, mirroring
+  the Yrs 0.28.2 decoder byte for byte. It refuses a value nested more than
+  32 lists or maps deep, content the product never writes (sub-documents,
+  hooks, an item placed by itself, a clock past the largest), and shared
+  types that nest more than 100 deep among themselves, counted through
+  parents and through the siblings an item is placed beside. After the
+  update is applied, the depth of the types it attached to, which the
+  commit lists with their ancestors, is added: more than 100 in all is
+  refused and the copy let go of. Every recursion Yrs and the validation
+  make is therefore bounded by those two limits. The update id comes from
+  the same reading, so naming an update no longer decodes it, and the
+  ranges the reader found must equal the ones the Yrs decoder then finds, or
+  the update is refused: the checks hold only if both read the same update.
+  State the server stored itself is decoded without the reader.
+- **A failing library is one refused update.** Decoding and applying a
+  client's update run under `catch_unwind`. A panic refuses the update
+  finally; the transaction and the copy it held are left behind, never
+  dropped, because dropping a transaction commits it; the cache reloads the
+  document from storage on its next use. Yrs is built with overflow checks
+  in release, so arithmetic that wraps panics instead of going on.
 - **A document stays sendable.** The server refuses finally an update that
   would make the document's state larger than the largest update it can
   send.
@@ -129,6 +160,13 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   device's ordering fixes (send unanswered records of a document before any
   new one) are needed to make that rare. The size check costs an encoding
   of the document when an update could cross the limit.
+- **Negative (limits)** — A value may nest 32 deep and shared types 100
+  deep; a deeper document cannot be stored. Documents stored before the
+  limits were not scanned. The reader mirrors one Yrs release: an upgrade
+  of Yrs must keep its tests passing (the ranges it reads against the Yrs
+  decoder's, and the id against Yjs `parseUpdateMeta`), and a mismatch at
+  run time refuses the update and logs an error rather than letting it
+  through. A panic leaves that copy of the document allocated.
 - **Invariants** — A stored or relayed update holds only what it added
   (`NFR-RELIABILITY-015`). One answer per update, in order, and only a
   durable answer settles a record (`FR-COLLAB-018`); a replay is answered
@@ -137,7 +175,10 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   update stores nothing (`NFR-RELIABILITY-002`); an unreadable or gapped one
   keeps the cached document (`NFR-RELIABILITY-016`); no stored state carries
   pending data (`NFR-RELIABILITY-017`); the server's own edits share one
-  client per cached copy (`NFR-RELIABILITY-018`).
+  client per cached copy (`NFR-RELIABILITY-018`). No update is decoded
+  before it is read and bounded (`NFR-RELIABILITY-022`); a panic in the
+  library is a refusal, never the end of the process or a kept copy
+  (`NFR-RELIABILITY-023`).
 - **Follow-up** — Out of this record's scope, found by the same review:
   bind CRDT client ids to the member who first wrote them (a writer can
   currently pre-empt another writer's next clocks, and the server silently
@@ -150,6 +191,14 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   one-off WASM documents and per-update full backups.
 
 ## Alternatives considered
+
+- **A patched Yrs with a depth limit** — the fix is open upstream
+  (y-crdt #787) but unreleased; a fork would have to be carried and audited
+  on every release. The reader is one file with tests against the real
+  decoder, and goes when Yrs bounds its own recursion.
+- **A larger stack for the threads that decode** — an update of the largest
+  size the server accepts can nest values tens of millions deep; no stack is
+  large enough, and an overflow cannot be caught.
 
 - **Store the client's bytes** — smallest change, but it stores items the
   server already had when an update partly repeats earlier ones, and gives
@@ -169,6 +218,8 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
 
 ## Code anchors
 
+- `src/update_skim.rs` — the reader, its limits, and the update id.
+- `Cargo.toml` — `[profile.release.package.yrs] overflow-checks`.
 - `src/crdt.rs` — `apply_update_and_encode_delta` (the transaction's own
   update, no-op detection, the missing-predecessor refusal), `restore`
   (pending data dropped), the update recorder behind the WASM `take_update`.

@@ -8,6 +8,9 @@ use chrono::{DateTime, NaiveDate};
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeSet;
 
+use crate::update_skim;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::update_skim::{MAX_TYPE_DEPTH, SkimError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
@@ -614,7 +617,7 @@ impl CrdtDocument {
                 if bytes.is_empty() {
                     continue;
                 }
-                txn.apply_update(decode_update(bytes)?)
+                txn.apply_update(decode_stored(bytes)?)
                     .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
             }
         }
@@ -1082,30 +1085,62 @@ impl CrdtDocument {
     /// origin is missing. Validation errors also leave it changed.
     #[cfg(not(target_arch = "wasm32"))]
     #[tracing::instrument(name = "crdt.apply_update_delta", skip_all)]
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "exclusive access is the contract"
-    )]
     pub(crate) fn apply_update_and_encode_delta(
         &mut self,
-        update: Update,
+        update: ClientUpdate,
     ) -> Result<Option<Vec<u8>>, CrdtError> {
         self.take_section_changes();
         self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
         self.structure_changed.store(false, Ordering::Relaxed);
-        let delta = {
-            let mut txn = self.doc.transact_mut();
+        let ClientUpdate {
+            update,
+            new_type_depth,
+        } = update;
+        // The transaction is dropped by hand: its drop commits, and after a
+        // panic inside Yrs that would run on a half-changed document.
+        let mut txn = std::mem::ManuallyDrop::new(self.doc.transact_mut());
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             txn.apply_update(update)
                 .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+            #[cfg(test)]
+            assert!(
+                !tests::PANIC_WHILE_APPLYING.with(std::cell::Cell::get),
+                "a panic inside Yrs, for the test"
+            );
             // Committing runs the observers and squashes the transaction's
-            // blocks and deletions; it happens once, so the drop below does
-            // not commit again. The update it encodes is the one an update
-            // observer receives.
+            // blocks and deletions; it happens once, so dropping the
+            // transaction does not commit again. The update it encodes is
+            // the one an update observer receives.
             txn.commit();
+            // The types the update adds hang below types the document held,
+            // which the commit lists with their ancestors
+            // (NFR-RELIABILITY-022).
+            if new_type_depth > 0
+                && deepest_changed_type(txn.changed_parent_types()) + new_type_depth
+                    > MAX_TYPE_DEPTH
+            {
+                return Err(CrdtError::InvalidUpdate(
+                    SkimError::TypesTooDeep.to_string(),
+                ));
+            }
             let added = !txn.delete_set().is_empty() || txn.after_state() != txn.before_state();
-            added.then(|| txn.encode_update_v1())
+            Ok(added.then(|| txn.encode_update_v1()))
+        }));
+        let Ok(applied) = applied else {
+            // Yrs panicked on the update (NFR-RELIABILITY-023). Its
+            // transaction still holds the document and nothing may touch
+            // either again: both are left behind, never dropped, and the
+            // caller, who must not keep this document after an error, gets
+            // an empty one in its place.
+            tracing::error!("Yrs panicked applying an update; the update is refused");
+            std::mem::forget(std::mem::take(self));
+            return Err(CrdtError::InvalidUpdate(
+                "the update cannot be applied".to_string(),
+            ));
         };
+        drop(std::mem::ManuallyDrop::into_inner(txn));
+        let delta = applied?;
         // An update that depends on changes this document has never seen
         // cannot be integrated or validated. Yrs would park it and carry it
         // in every later encoded state, so refuse it instead of storing it.
@@ -1190,7 +1225,7 @@ impl CrdtDocument {
         reason = "exclusive access is the contract"
     )]
     fn apply_update_unchecked(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
-        let update = decode_update(update_bytes)?;
+        let update = decode_stored(update_bytes)?;
         self.doc
             .transact_mut()
             .apply_update(update)
@@ -1260,37 +1295,87 @@ impl CrdtSnapshot {
 ///
 /// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update.
 pub fn update_id(update: &[u8]) -> Result<String, CrdtError> {
-    let decoded =
-        Update::decode_v1(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
-    // Items and garbage-collected ranges alike; skips are never a client's
-    // first or last block, so its bounds are those of the blocks it adds.
-    let inserted = decoded.insertions(true);
-    let mut ranges: Vec<(u64, u32, u32)> = inserted
+    // Read without the Yrs decoder: these may be bytes from a connection
+    // nobody is signed in on (NFR-RELIABILITY-022).
+    let skim =
+        update_skim::skim(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+    Ok(update_skim::id_of(&skim).unwrap_or_else(|| update_hash_id(update)))
+}
+
+/// A client's update: read and bounded before the Yrs decoder saw it
+/// (NFR-RELIABILITY-022), then decoded.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ClientUpdate {
+    update: Update,
+    /// How deep the shared types it adds nest among themselves.
+    new_type_depth: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::ops::Deref for ClientUpdate {
+    type Target = Update;
+
+    fn deref(&self) -> &Update {
+        &self.update
+    }
+}
+
+/// Decodes a v1 update a client sent.
+///
+/// # Errors
+///
+/// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update the
+/// product could have written, nest values or shared types too deep, or
+/// make Yrs panic.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn decode_update(update: &[u8]) -> Result<ClientUpdate, CrdtError> {
+    let invalid = |reason: &dyn std::fmt::Display| CrdtError::InvalidUpdate(reason.to_string());
+    let skim = update_skim::skim(update).map_err(|error| invalid(&error))?;
+    let decoded = std::panic::catch_unwind(|| Update::decode_v1(update))
+        .map_err(|_| invalid(&"the update cannot be read"))?
+        .map_err(|error| invalid(&error))?;
+    // The checks above hold only if both readers saw the same update.
+    let ranges: update_skim::Ranges = decoded
+        .insertions(true)
         .iter()
         .filter_map(|(client, ranges)| {
             let from = ranges.iter().map(|range| range.start).min()?;
             let to = ranges.iter().map(|range| range.end).max()?;
-            Some((client.get(), from, to))
+            Some((client.get(), (from, to)))
         })
         .collect();
-    if ranges.is_empty() {
-        return Ok(update_hash_id(update));
+    if ranges != skim.ranges {
+        tracing::error!("an update reads differently before and after decoding; refused");
+        return Err(invalid(&"the update cannot be read"));
     }
-    ranges.sort_unstable_by_key(|(client, _, _)| *client);
-    Ok(ranges
-        .iter()
-        .map(|(client, from, to)| format!("{client}:{from}-{to}"))
-        .collect::<Vec<_>>()
-        .join(","))
+    Ok(ClientUpdate {
+        update: decoded,
+        new_type_depth: skim.new_type_depth,
+    })
 }
 
-/// Decodes a v1 update.
-///
-/// # Errors
-///
-/// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update.
-pub(crate) fn decode_update(update: &[u8]) -> Result<Update, CrdtError> {
+/// Decodes a v1 update this side stored or made itself: it was checked
+/// when it was accepted.
+fn decode_stored(update: &[u8]) -> Result<Update, CrdtError> {
     Update::decode_v1(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
+}
+
+/// How deep the deepest of `changed` lies below its root. A commit lists
+/// each type it changed followed by its ancestors, up to the root.
+#[cfg(not(target_arch = "wasm32"))]
+fn deepest_changed_type(changed: &[yrs::branch::BranchPtr]) -> u32 {
+    let mut deepest = 0u32;
+    let mut below_root = 0u32;
+    for branch in changed {
+        match branch.id() {
+            yrs::branch::BranchID::Root(_) => {
+                deepest = deepest.max(below_root);
+                below_root = 0;
+            }
+            yrs::branch::BranchID::Nested(_) => below_root += 1,
+        }
+    }
+    deepest.max(below_root)
 }
 
 /// The id of an update named by its content: `h:` and the first 16 lowercase
@@ -2473,6 +2558,148 @@ mod tests {
             update_id(&[0xff, 0xff, 0xff]),
             Err(CrdtError::InvalidUpdate(_))
         ));
+    }
+
+    thread_local! {
+        /// Makes the next applied update panic where Yrs would.
+        pub(super) static PANIC_WHILE_APPLYING: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// Adds `count` maps to `peer`, each inside the one before, starting
+    /// inside `top`; returns the update and the innermost map.
+    fn nest_maps(peer: &Doc, top: &MapRef, count: u32) -> (Vec<u8>, MapRef) {
+        let before = peer.transact().state_vector();
+        let mut current = top.clone();
+        {
+            let mut txn = peer.transact_mut();
+            for _ in 0..count {
+                current = current.insert(&mut txn, "k", yrs::MapPrelim::default());
+            }
+        }
+        (peer.transact().encode_state_as_update_v1(&before), current)
+    }
+
+    // NFR-RELIABILITY-022
+    #[test]
+    fn shared_types_nest_no_deeper_than_the_limit_across_updates() {
+        // A root nothing validates, and one that is projected to JSON.
+        for root in ["extra", PROPERTIES_SECTION] {
+            let mut server = CrdtDocument::new();
+            let peer = Doc::new();
+            let top = peer.get_or_insert_map(root);
+            let (first, innermost) = nest_maps(&peer, &top, 60);
+            assert!(
+                server
+                    .apply_update_and_encode_delta(decode_update(&first).unwrap())
+                    .unwrap()
+                    .is_some(),
+                "{root}: 60 deep is stored"
+            );
+            // 30 more below the innermost: 90 deep in all.
+            let (second, innermost) = nest_maps(&peer, &innermost, 30);
+            server
+                .apply_update_and_encode_delta(decode_update(&second).unwrap())
+                .unwrap();
+            assert!(
+                server.validate().is_ok(),
+                "{root}: read without overflowing"
+            );
+
+            // 20 more would make it 110 deep: counted with what the
+            // document holds, and refused.
+            let (third, _) = nest_maps(&peer, &innermost, 20);
+            let mut copy = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+            let refused = copy.apply_update_and_encode_delta(decode_update(&third).unwrap());
+            assert_eq!(
+                refused,
+                Err(CrdtError::InvalidUpdate(
+                    "content nests deeper than a document may hold".into()
+                )),
+                "{root}"
+            );
+        }
+        // Too deep in one update: refused before the Yrs decoder reads it.
+        let lone = Doc::new();
+        let top = lone.get_or_insert_map("extra");
+        let (deep, _) = nest_maps(&lone, &top, MAX_TYPE_DEPTH + 1);
+        assert!(matches!(
+            decode_update(&deep),
+            Err(CrdtError::InvalidUpdate(_))
+        ));
+        assert!(update_id(&deep).is_err());
+    }
+
+    // NFR-RELIABILITY-022
+    #[test]
+    fn updates_yrs_cannot_read_safely_are_refused_before_it_reads_them() {
+        // A value of 100,000 nested lists: Yrs would decode it by recursion.
+        let mut deep = vec![1, 1, 1, 0, 8, 1, 1, b'r', 1];
+        deep.extend(std::iter::repeat_n([117, 1], 100_000).flatten());
+        deep.extend([126, 0]);
+        // An item placed beside itself (y-crdt #720), and a clock that
+        // wraps past the largest one (y-crdt #787).
+        let beside_itself = [1, 1, 0, 0, 0x52, 0, 0, 0, 0, 0];
+        let wrapping = [
+            1, 2, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 4, 1, 1, b'r', 1, b'a', 4, 1, 1, b'r', 1, b'b',
+            0,
+        ];
+        for bytes in [&deep[..], &beside_itself, &wrapping] {
+            assert!(matches!(
+                decode_update(bytes),
+                Err(CrdtError::InvalidUpdate(_))
+            ));
+            assert!(update_id(bytes).is_err(), "named by its hash instead");
+        }
+        let mut server = note_document();
+        let before = server.encode_state();
+        assert!(decode_update(&deep).is_err());
+        assert_eq!(server.encode_state(), before);
+        // What the product writes still reads: a value nested as deep as
+        // one may be.
+        let peer = Doc::new();
+        let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+        let mut value = Any::Null;
+        for _ in 0..update_skim::MAX_VALUE_DEPTH {
+            value = Any::Array(vec![value].into());
+        }
+        properties.insert(&mut peer.transact_mut(), "deep", value);
+        let update = peer
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        server
+            .apply_update_and_encode_delta(decode_update(&update).unwrap())
+            .unwrap();
+    }
+
+    // NFR-RELIABILITY-023
+    #[test]
+    fn a_panic_inside_yrs_refuses_the_update_and_leaves_nothing_to_wait_on() {
+        let mut server = note_document();
+        let mut client = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+        client.enable_update_recording();
+        client
+            .set_section(&SetSection {
+                section: "title".into(),
+                value: json!("typed"),
+            })
+            .unwrap();
+        let update = client.take_recorded_update().unwrap();
+
+        PANIC_WHILE_APPLYING.with(|panic| panic.set(true));
+        let refused = server.apply_update_and_encode_delta(decode_update(&update).unwrap());
+        PANIC_WHILE_APPLYING.with(|panic| panic.set(false));
+        assert_eq!(
+            refused,
+            Err(CrdtError::InvalidUpdate(
+                "the update cannot be applied".into()
+            ))
+        );
+        // The caller lets go of the document; until then it is an empty
+        // one that answers, not one a broken transaction still holds.
+        assert_eq!(server.state_vector(), StateVector::default());
+        assert!(server.get_properties().unwrap().is_empty());
+        drop(server);
     }
 
     // NFR-RELIABILITY-018, NFR-RELIABILITY-015
