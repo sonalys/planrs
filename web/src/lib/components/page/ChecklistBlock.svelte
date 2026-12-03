@@ -30,7 +30,10 @@
     PAGE_COPY_EVENT,
     type PageCopyDetail,
   } from '@/lib/editor/pageClipboard'
-  import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+  import {
+    PLACE_CARET_EVENT,
+    type RichTextSelectionHandle,
+  } from '@/lib/editor/richTextSelection'
   import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
   import { checklistListHTML } from '@/lib/editor/checklistList'
   import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
@@ -1101,6 +1104,22 @@
       editorElement.focus({ preventScroll: true })
     }
   }
+
+  /**
+   * FR-CHECK-060: the page puts a caret in one of the labels
+   * (`PLACE_CARET_EVENT`), as for a press beside the content
+   * (FR-SECTION-070), while a selection across entries still holds the
+   * bridge open. The open bridge makes the whole checklist one editing host,
+   * so the label could not take focus or the caret and the old selection
+   * stayed. Close the bridge first; the label then takes the caret itself.
+   */
+  $effect(() => {
+    const element = checklistElement
+    if (!element) return
+    const handler = (): void => deactivateSelectionBridge(true)
+    element.addEventListener(PLACE_CARET_EVENT, handler, true)
+    return () => element.removeEventListener(PLACE_CARET_EVENT, handler, true)
+  })
 
   $effect(() => {
     const element = checklistElement

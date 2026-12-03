@@ -1,6 +1,6 @@
 # Checklist Block Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -78,6 +78,16 @@ remain references.
   system shall end the selection and place the caret at its start for
   ArrowLeft and ArrowUp and at its end for ArrowRight and ArrowDown, in the
   entry or text block that holds that position, ready for typing.
+- **FR-CHECK-059** While a selection crosses entries of a checklist, during
+  the pointer gesture and afterwards for as long as the selection lasts,
+  including while a later press ends it, the system shall keep every row of
+  that checklist at its height and shall not render extra blank lines in the
+  rows.
+- **FR-CHECK-060** When a writer presses the mouse beside the page content at
+  the height of a checklist entry while a selection crosses entries of that
+  checklist, the system shall end that selection and place the caret on the
+  entry's line as for any press beside the content (`FR-SECTION-070`), ready
+  for typing.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -360,6 +370,21 @@ remain references.
   presses ArrowRight or ArrowLeft, and asserts one caret, the focused editor,
   and that a typed character lands at the end of the entry or in front of the
   selected page text (`collapseCrossEditorSelection` in `PageSections.svelte`).
+- `FR-CHECK-059` — `widgetFrameWhitespace.browser.test.ts` makes a checklist,
+  its list, and its rows editable inside a non-editable page frame under
+  Tiptap's whitespace rules, as `openSelectionBridge` in
+  `ChecklistBlock.svelte` does, and asserts every row keeps its height while
+  the label keeps its own whitespace (the `.check-row > *` rule in
+  `app.css`). `PageSections.selection.browser.test.ts` drags from the first
+  entry into the second, then presses and lifts in the left margin, and
+  asserts no row's height changes at any step. Verified in the running app on
+  the "Launch checklist" page: rows used to grow from 26px to 48px after that
+  press.
+- `FR-CHECK-060` — the same `PageSections.selection.browser.test.ts` gesture
+  asserts that the press leaves one caret in the second entry, which has
+  focus, and that a typed character lands at the start of its label (the
+  `PLACE_CARET_EVENT` listener in `ChecklistBlock.svelte` closes the
+  checklist's selection bridge before the label takes the caret).
 - `FR-CHECK-047` — `PageSections.structure.browser.test.ts` cuts the whole
   "All features" structure and pastes it: the page's checklist comes back as an
   editable checklist block after the same paragraph with its three entries and

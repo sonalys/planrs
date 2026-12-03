@@ -925,6 +925,47 @@ describe('PageSections drag selection beside the content', () => {
     )
   })
 
+  // FR-CHECK-059, FR-CHECK-060, FR-SECTION-070
+  it('keeps the rows their height and puts the caret in the entry beside a press after a selection across entries', async () => {
+    const { container, labels, beside } = await withMargins()
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    const rows = [...container.querySelectorAll<HTMLElement>('.check-row')]
+    const heights = () => rows.map((row) => row.getBoundingClientRect().height)
+    const before = heights()
+
+    await userEvent.pointer([
+      {
+        target: first,
+        coords: { x: 4, y: first.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: second,
+        coords: { x: 40, y: second.getBoundingClientRect().height / 2 },
+      },
+      { keys: '[/MouseLeft]' },
+    ])
+    // The selection crosses from the first entry into the second.
+    await waitFor(() => expect(selected()).toMatch(/checklist label secon/))
+    expect(heights()).toEqual(before)
+
+    // The press in the left margin ends the selection; while it is held
+    // and after it lifts, no row grows.
+    await userEvent.pointer([{ ...beside(second, 12), keys: '[MouseLeft>]' }])
+    expect(heights()).toEqual(before)
+    await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    await waitFor(() => expect(document.activeElement).toBe(second))
+    expect(window.getSelection()?.isCollapsed).toBe(true)
+    expect(heights()).toEqual(before)
+
+    // The entry has the caret at the start of its line.
+    await userEvent.keyboard('A')
+    await waitFor(() =>
+      expect(second.textContent).toMatch(/^Asecond checklist label/),
+    )
+  })
+
   // FR-SECTION-070
   it('puts the caret at the end of the entry beside a press in the right margin', async () => {
     const { container, labels, beside } = await withMargins()
