@@ -162,8 +162,9 @@ The rows of the expanded page properties table sit between the page title
 and the page's first block, and the arrow keys move through them as they
 move through the page's lines (`FR-SECTION-108`, `FR-SECTION-109`). A row
 counts as focused when the row itself or its edit control has focus; for a
-writer, the new-property name field is the table's last row. While the table
-is collapsed, the arrow keys pass over it.
+writer, the new-property row is the table's last row, which the arrow keys
+reach in its name field. While the table is collapsed, the arrow keys pass
+over it.
 
 - **FR-PROP-072** While a row of the expanded page properties table is
   focused, ArrowDown and ArrowUp without a modifier shall move keyboard focus
@@ -180,6 +181,11 @@ is collapsed, the arrow keys pass over it.
 - **FR-PROP-076** While a property row is open for editing, ArrowUp and
   ArrowDown in its name, type, and value fields shall keep the behavior those
   fields have and shall not move focus to another row.
+- **FR-PROP-077** While the name field, a text value field, or the boolean
+  checkbox of the new-property row has focus, ArrowUp and ArrowDown without
+  a modifier shall move focus to the row above and to the page's first
+  block, as from any other row; the type select, a date field, and the
+  colour and reference controls of that row shall keep their own arrow keys.
 
 ### List and dictionary editing
 
@@ -494,6 +500,10 @@ one-field-per-line editors; see the open questions.
   from its edit control, and takes a reader from the last property row
   (Enter opens nothing) into the block; `pageSectionFocus.browser.test.ts`
   walks the stops in `pageHeaderStops` (`pageHeaderFocus.ts`) both ways.
+- `FR-PROP-077` — `propertyTable.browser.test.ts` presses ArrowUp and
+  ArrowDown in the new-property row's text value field and boolean checkbox
+  and expects the last property row and the first block, and keeps them in
+  the type select and a date value field.
 - `FR-PROP-057`, `FR-PROP-058` — `propertyTable.browser.test.ts` chooses
   `color` in the new-property row, opens the popup, enters `#1971C2`, and
   expects the property added as `#1971c2` with focus in the name field;

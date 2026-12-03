@@ -517,6 +517,44 @@ describe('Property table arrow keys', () => {
     cleanup()
   })
 
+  // FR-PROP-077
+  it('moves on from the value field and checkbox of the new-property row', async () => {
+    await page.viewport(1024, 768)
+    const { rows, editor, cleanup } = renderPage()
+    const type = screen.getByLabelText('New property type')
+
+    // A text value moves as the name does.
+    screen.getByRole('textbox', { name: 'New property value' }).focus()
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(rows[1])
+    screen.getByRole('textbox', { name: 'New property value' }).focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(editor)
+
+    // So does the boolean checkbox, which has no use for the arrows.
+    await userEvent.selectOptions(type, 'boolean')
+    const checkbox = screen.getByRole('checkbox', { name: 'New property value' })
+    checkbox.focus()
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(rows[1])
+    checkbox.focus()
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(editor)
+
+    // A date field steps its value with the arrows, and keeps them.
+    await userEvent.selectOptions(type, 'date')
+    const date = screen.getByLabelText('New property value')
+    date.focus()
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(date)
+
+    // The type select keeps them too.
+    type.focus()
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(type)
+    cleanup()
+  })
+
   // FR-PROP-073, FR-PROP-075
   it('takes a reader from the last property row into the first block', async () => {
     await page.viewport(1024, 768)

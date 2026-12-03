@@ -195,6 +195,19 @@
     return null
   }
 
+  /**
+   * ArrowUp or ArrowDown in a field of the new-property row moves on from the
+   * row, as from any other row (FR-PROP-072, FR-PROP-077). Leaving it adds a
+   * drafted property, as leaving the row does (FR-PROP-011).
+   */
+  function leaveNewRow(event: KeyboardEvent): void {
+    const direction = arrowDirection(event)
+    if (direction === null) return
+    if (onarrow?.(event.currentTarget as HTMLElement, direction)) {
+      event.preventDefault()
+    }
+  }
+
   function handleRowKeydown(event: KeyboardEvent, name: string): void {
     if (editingProperty === name && event.key === 'Escape') {
       event.preventDefault()
@@ -433,13 +446,7 @@
                     void addDraftProperty(true)
                     return
                   }
-                  const direction = arrowDirection(event)
-                  if (
-                    direction !== null &&
-                    onarrow?.(event.currentTarget, direction)
-                  ) {
-                    event.preventDefault()
-                  }
+                  leaveNewRow(event)
                 }}
               />
               {#if draftProblem?.field === 'name'}
@@ -524,7 +531,11 @@
                       if (event.key === 'Enter') {
                         event.preventDefault()
                         void addDraftProperty(true)
+                        return
                       }
+                      // Nor for the arrows: they move between rows
+                      // (FR-PROP-077).
+                      leaveNewRow(event)
                     }}
                   />
                 </label>
@@ -566,7 +577,11 @@
                     if (event.key === 'Enter') {
                       event.preventDefault()
                       void addDraftProperty(true)
+                      return
                     }
+                    // A date field steps its value with the arrows; a text
+                    // value moves between rows as the name does (FR-PROP-077).
+                    if (newPropertyType !== 'date') leaveNewRow(event)
                   }}
                 />
               {/if}

@@ -108,7 +108,11 @@ export function moveFromPageHeader(
   direction: -1 | 1,
 ): boolean {
   const stops = pageHeaderStops()
-  const index = stops.indexOf(from)
+  // A field of the new-property row moves as the row its name field stands
+  // for (FR-PROP-077).
+  const index = stops.findIndex(
+    (stop) => stop === from || stop.closest('tr')?.contains(from) === true,
+  )
   if (index < 0) return false
   // Only a text field has a caret column to keep; a focused row has none.
   const columnX =
