@@ -14,6 +14,7 @@
   import { generateJSON } from '@tiptap/html'
   import { GapCursor } from '@tiptap/pm/gapcursor'
   import {
+    DOMSerializer,
     Fragment,
     type Node as ProseMirrorNode,
     type ResolvedPos,
@@ -3313,12 +3314,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       const dom = view.nodeDOM(offset)
       offset += node.nodeSize
       if (!id) continue
-      // A block the drop preview hides has no place on the screen.
-      if (dom instanceof Element && dom.getClientRects().length === 0) continue
+      // The block the drop preview hides is where the preview stands, so
+      // the place does not flip with the room the preview makes.
+      const box =
+        dom instanceof Element && dom.getClientRects().length === 0
+          ? view.dom.querySelector('[data-image-drop-preview]')
+          : dom
       // Above the first block, they go after it.
       if (
         section === null ||
-        (dom instanceof Element && dom.getBoundingClientRect().top <= y)
+        (box instanceof Element && box.getBoundingClientRect().top <= y)
       ) {
         section = id
       }
@@ -3363,10 +3368,22 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     )
   }
 
-  /** The text block `id` holds nothing, so dropped images replace it. */
-  function emptyTextSection(id: string): boolean {
-    const held = currentFlowSections().find((entry) => entry.id === id)
-    return held?.type === 'text' && flowSectionValueEmpty(held)
+  /**
+   * FR-IMAGE-052: the text block `id` holds nothing, so dropped images
+   * replace it, as `insertPageSections` decides. Only that block is read: a
+   * drag asks this as the pointer moves.
+   */
+  function emptyTextSection(doc: ProseMirrorNode, id: string): boolean {
+    const range = sectionRange(doc, id)
+    const node = range && !range.atom ? doc.nodeAt(range.from) : null
+    if (node?.type.name !== 'flowSection' || node.attrs.kind === 'heading') {
+      return false
+    }
+    const host = document.createElement('div')
+    host.appendChild(
+      DOMSerializer.fromSchema(doc.type.schema).serializeFragment(node.content),
+    )
+    return flowSectionValueEmpty({ id, type: 'text', value: host.innerHTML })
   }
 
   function setFileDropPreview(
@@ -3400,17 +3417,22 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       drag.over === 'block'
         ? besideDropPlace(view, drag.y)
         : textDropPlace(view, drag.x, drag.y)
-    setFileDropPreview(
-      view,
-      place
-        ? {
-            ...place,
-            replace: emptyTextSection(place.section),
-            count: drag.count,
-          }
-        : null,
-    )
-    return place !== null
+    if (!place) {
+      setFileDropPreview(view, null)
+      return false
+    }
+    // The same place as shown: what it replaces is already known, and kept
+    // current as the document changes.
+    const same =
+      current?.section === place.section && current.caret === place.caret
+    setFileDropPreview(view, {
+      ...place,
+      replace: same
+        ? current.replace
+        : emptyTextSection(view.state.doc, place.section),
+      count: drag.count,
+    })
+    return true
   }
 
   /** FR-IMAGE-055: the place the drop preview shows, which it gives up. */
@@ -4800,7 +4822,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         HardBreakFill,
         OpaqueInlineMarks,
         // FR-IMAGE-050: the page shows where dragged image files would go.
-        ...(flowMode ? [ImageDropPreviewExtension] : []),
+        ...(flowMode
+          ? [
+              ImageDropPreviewExtension.configure({
+                emptyBlock: emptyTextSection,
+              }),
+            ]
+          : []),
         Placeholder.configure({
           placeholder: ({ node }) =>
             flowMode && node.type.name === 'heading'

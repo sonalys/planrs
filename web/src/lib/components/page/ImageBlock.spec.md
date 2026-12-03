@@ -149,29 +149,32 @@ it shows the box an image block takes until its size is known
   is not known yet (`FR-IMAGE-012`): 320 pixels wide at four by three,
   scaled down to the page column, at the left. When the browser does not
   tell the dragged files' types, the preview shall count every dragged file
-  as an image.
+  as an image, and when it does not list the files, one image.
 - **FR-IMAGE-052** Over the text of a block, the preview shall stand where
   `FR-SECTION-075` places pasted blocks: dividing the block at the drop
   point, with the text before the point above the preview and the text
   after it below; before the block at the start of its text; and after it
-  at its end. Over an empty text block, the preview shall take that block's
+  at its end. Over an empty text block, or below the page's last block when
+  that block is an empty text block, the preview shall take that block's
   place and hide it, as the images will replace it.
 - **FR-IMAGE-053** Over a block such as an image, table, or checklist, also
   over the text of a checklist entry, the preview shall stand right after
   that block, and below the page's last block it shall stand at the end of
-  the page. Over a canvas that takes dropped images itself
-  (`FR-CANVAS-179`), the page shall show no preview.
+  the page.
 - **FR-IMAGE-054** While the pointer is over the preview, the preview shall
   stay where it is, so the room it makes does not move it away from the
   pointer.
 - **FR-IMAGE-055** A drop while the preview is shown shall add the image
-  blocks where the preview stands, and the preview shall go away.
+  blocks where the preview stands.
 - **FR-IMAGE-056** The preview shall go away when the drag leaves the page
   body or the window, is cancelled, or ends.
 - **FR-IMAGE-057** While the preview is shown, the page shall not show the
   text drop caret, which the preview replaces.
-- **FR-IMAGE-058** A drag that carries no image file, and a drag over a page
-  the member can only read, shall show no preview.
+- **FR-IMAGE-058** A drag that carries no image file shall show no preview.
+- **FR-IMAGE-059** A drag over a page the member can only read shall show no
+  preview.
+- **FR-IMAGE-060** Over a canvas that takes dropped images itself
+  (`FR-CANVAS-179`), the page shall show no preview.
 
 ### Offline
 
@@ -533,17 +536,22 @@ the left of the page column.
 - `FR-IMAGE-001`–`FR-IMAGE-004`, `FR-IMAGE-009`, `FR-IMAGE-020` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   inserts image blocks by slash command, paste, and drop with a stubbed
   upload, ignores other files, and removes and restores a block with undo.
-- `FR-IMAGE-050`–`FR-IMAGE-058`, `FR-IMAGE-003` (a checklist entry) —
+- `FR-IMAGE-050`–`FR-IMAGE-060`, `FR-IMAGE-003` (a checklist entry) —
   `web/src/lib/components/page/ImageBlock.browser.test.ts` ("the drop
   preview of dragged images") drags image files over a block's text, its
-  start and end, an empty block, an image, a checklist entry, the page
-  below its last block, and the preview itself; it checks one default box
+  start and end, an empty block and below an empty last block, an image, a
+  checklist entry, the page below its last block, and the preview itself;
+  it checks that repeated drags over one place change nothing, one default box
   per image, where the boxes stand, the room they make, the hidden drop
   caret, that a drop lands where they stand, and that they go when the drag
-  leaves the page or the window, a block keeps the drag, or it ends, and
-  that a drag without images and a read-only page show none.
-  `web/src/lib/editor/imageFiles.test.ts` counts the dragged images,
-  also when the browser tells no types.
+  leaves the page or the window, a block keeps the drag (as a canvas
+  does), or it ends, and that a drag without images and a read-only page
+  show none. `web/src/lib/editor/imageFiles.test.ts` counts the dragged
+  images, also when the browser tells no types or lists no files.
+  `web/src/lib/editor/imageDropPreview.test.ts` places the preview for each
+  insertion place, keeps it at its place through a change of the document,
+  shows a hidden block again once it holds text, and drops it with its
+  block.
 - Running-app check (drop preview): dragging image files over a page shows
   the boxes where the drop adds them, dividing text at the pointer, and the
   drop adds the images there; verified in Chromium against the running app.

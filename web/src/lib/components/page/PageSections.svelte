@@ -3088,14 +3088,17 @@
    * pointer would add the dragged image files, or hide the preview when it
    * would add none.
    */
-  function previewFileDrop(event: DragEvent): void {
+  function previewFileDrop(
+    event: DragEvent,
+    handle: RichTextSelectionHandle | null,
+    onPage: boolean,
+  ): void {
     fileDragsSeen.add(event)
     if (fileDropPreviewClear !== null) clearTimeout(fileDropPreviewClear)
     fileDropPreviewClear = null
-    const handle = pageEditorHandle()
     if (!handle?.previewFileDrop) return
     const count = draggedImageCount(event.dataTransfer)
-    if (count === 0 || !overPageBody(event)) {
+    if (count === 0 || !onPage) {
       handle.previewFileDrop(null)
       return
     }
@@ -3125,14 +3128,15 @@
    */
   function guardFileDragOver(event: DragEvent): void {
     if (!carriesFiles(event.dataTransfer)) return
-    previewFileDrop(event)
+    const handle = pageEditorHandle()
+    const onPage = overPageBody(event)
+    previewFileDrop(event, handle, onPage)
     if (event.defaultPrevented) return
     event.preventDefault()
     const target = event.target instanceof Element ? event.target : null
     const editable = target?.closest('[contenteditable="true"]')
     const accepted =
-      editable?.closest('[data-flow-editor]') ||
-      (overPageBody(event) && pageEditorHandle() !== null)
+      editable?.closest('[data-flow-editor]') || (onPage && handle !== null)
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect = accepted ? 'copy' : 'none'
     }
@@ -3149,8 +3153,17 @@
   function guardFileDrop(event: DragEvent): void {
     if (!carriesFiles(event.dataTransfer)) return
     const handle = pageEditorHandle()
-    const previewed = handle?.showsFileDropPreview?.() ?? false
-    if (event.defaultPrevented && !previewed) return
+    // Only the text inside a block of the page refuses files it then leaves
+    // to the page; anything else that took the drop keeps it.
+    const target = event.target instanceof Element ? event.target : null
+    const refusedInBlock =
+      !!handle?.showsFileDropPreview?.() &&
+      !!target?.closest('[data-section-widget-frame]') &&
+      handle.dom.contains(target)
+    if (event.defaultPrevented && !refusedInBlock) {
+      hideFileDropPreview()
+      return
+    }
     event.preventDefault()
     const files = transferImageFiles(event.dataTransfer)
     if (files.length > 0 && overPageBody(event)) {

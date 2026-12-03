@@ -4,7 +4,8 @@ import { draggedImageCount } from './imageFiles'
 /*
  * Requirement: the drop preview shows one box per image file a drag carries,
  * counted from what the browser tells while the drag is under way; when it
- * tells no types, every file counts as an image (FR-IMAGE-051). A drag
+ * tells no types, every file counts as an image, and when it lists no files
+ * there is one (FR-IMAGE-051). A drag
  * without image files shows nothing (FR-IMAGE-058).
  */
 

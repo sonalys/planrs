@@ -1,6 +1,6 @@
 /**
  * The drop preview of image files dragged over the page editor
- * (FR-IMAGE-050–FR-IMAGE-058): boxes drawn in the page where a drop would add
+ * (FR-IMAGE-050–FR-IMAGE-060): boxes drawn in the page where a drop would add
  * the image blocks. They are decorations, never content: nothing of them is
  * stored or sent to collaborators.
  */
@@ -177,72 +177,97 @@ function alignSplitPreview(view: EditorView): void {
   if (indent > 0.5) preview.style.marginInlineStart = `${-indent}px`
 }
 
-/** The page editor's drop preview (FR-IMAGE-050–FR-IMAGE-058). */
-export const ImageDropPreviewExtension = Extension.create({
+/**
+ * Whether block `id` of `doc` is an empty text block, which dropped images
+ * replace (FR-IMAGE-052): the editor's own rule, as `insertPageSections`
+ * applies it.
+ */
+export type EmptyTextBlock = (doc: ProseMirrorNode, id: string) => boolean
+
+/**
+ * The drop preview's state and drawing (FR-IMAGE-050–FR-IMAGE-060). A change
+ * of the document keeps the preview at its place and decides again whether
+ * its block is empty, so text a collaborator adds to the block the preview
+ * hides shows it again, and the images go after it, as the drop would.
+ */
+export function imageDropPreviewPlugin(
+  emptyBlock: EmptyTextBlock,
+): Plugin<ImageDropPreview | null> {
+  let cached: {
+    doc: ProseMirrorNode
+    preview: ImageDropPreview
+    set: DecorationSet
+  } | null = null
+  return new Plugin<ImageDropPreview | null>({
+    key: imageDropPreviewKey,
+    state: {
+      init: () => null,
+      apply(transaction, value) {
+        const meta = transaction.getMeta(imageDropPreviewKey) as
+          | { preview: ImageDropPreview | null }
+          | undefined
+        if (meta) return meta.preview
+        if (!value || !transaction.docChanged) return value
+        const mapped = mapPreview(transaction.doc, value, (position) =>
+          transaction.mapping.mapResult(position),
+        )
+        if (!mapped) return null
+        const replace = emptyBlock(transaction.doc, mapped.section)
+        return replace === mapped.replace ? mapped : { ...mapped, replace }
+      },
+    },
+    props: {
+      decorations(state) {
+        const preview = imageDropPreviewKey.getState(state)
+        if (!preview) return null
+        if (cached?.doc !== state.doc || cached.preview !== preview) {
+          cached = {
+            doc: state.doc,
+            preview,
+            set: previewDecorations(state.doc, preview),
+          }
+        }
+        return cached.set
+      },
+    },
+    view: () => {
+      let shown = false
+      const show = (next: boolean): void => {
+        if (next === shown) return
+        shown = next
+        // FR-IMAGE-057: the preview replaces the text drop caret.
+        document.body.classList.toggle(IMAGE_DROP_PREVIEW_BODY_CLASS, next)
+      }
+      return {
+        update(current, previous) {
+          const preview = imageDropPreviewKey.getState(current.state)
+          show(preview != null)
+          if (
+            preview &&
+            (preview !== imageDropPreviewKey.getState(previous) ||
+              current.state.doc !== previous.doc)
+          ) {
+            alignSplitPreview(current)
+          }
+        },
+        destroy() {
+          show(false)
+        },
+      }
+    },
+  })
+}
+
+/** The page editor's drop preview (FR-IMAGE-050–FR-IMAGE-060). */
+export const ImageDropPreviewExtension = Extension.create<{
+  emptyBlock: EmptyTextBlock
+}>({
   name: 'imageDropPreview',
+  addOptions() {
+    return { emptyBlock: () => false }
+  },
   addProseMirrorPlugins() {
-    let cached: {
-      doc: ProseMirrorNode
-      preview: ImageDropPreview
-      set: DecorationSet
-    } | null = null
-    return [
-      new Plugin<ImageDropPreview | null>({
-        key: imageDropPreviewKey,
-        state: {
-          init: () => null,
-          apply(transaction, value) {
-            const meta = transaction.getMeta(imageDropPreviewKey) as
-              | { preview: ImageDropPreview | null }
-              | undefined
-            if (meta) return meta.preview
-            if (!value || !transaction.docChanged) return value
-            return mapPreview(transaction.doc, value, (position) =>
-              transaction.mapping.mapResult(position),
-            )
-          },
-        },
-        props: {
-          decorations(state) {
-            const preview = imageDropPreviewKey.getState(state)
-            if (!preview) return null
-            if (cached?.doc !== state.doc || cached.preview !== preview) {
-              cached = {
-                doc: state.doc,
-                preview,
-                set: previewDecorations(state.doc, preview),
-              }
-            }
-            return cached.set
-          },
-        },
-        view: () => {
-          let shown = false
-          const show = (next: boolean): void => {
-            if (next === shown) return
-            shown = next
-            // FR-IMAGE-057: the preview replaces the text drop caret.
-            document.body.classList.toggle(IMAGE_DROP_PREVIEW_BODY_CLASS, next)
-          }
-          return {
-            update(current, previous) {
-              const preview = imageDropPreviewKey.getState(current.state)
-              show(preview != null)
-              if (
-                preview &&
-                (preview !== imageDropPreviewKey.getState(previous) ||
-                  current.state.doc !== previous.doc)
-              ) {
-                alignSplitPreview(current)
-              }
-            },
-            destroy() {
-              show(false)
-            },
-          }
-        },
-      }),
-    ]
+    return [imageDropPreviewPlugin(this.options.emptyBlock)]
   },
 })
 

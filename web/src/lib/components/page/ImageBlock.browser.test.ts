@@ -1864,6 +1864,55 @@ describe('the drop preview of dragged images', () => {
     expect(shown.parentElement).toBe(flowEditor(container))
   })
 
+  // FR-IMAGE-052, FR-IMAGE-053, FR-IMAGE-055
+  it('takes the place of an empty last block while dragged below it, and drops there', async () => {
+    const container = setup([text('<p>One</p>'), text('<p></p>')])
+    await paragraph(container, 'One')
+    const files = transfer([await png('dropped.png')])
+    const empty = flowEditor(container).querySelectorAll('p')[1]
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    const emptySection = sectionOf(empty)
+    const page = container.querySelector('.page-selection-bridge')
+    if (!page) throw new Error('page missing')
+    // Well below the page, so below the preview too once it shows.
+    const below = () => {
+      const box = page.getBoundingClientRect()
+      return { x: box.left + box.width / 2, y: box.bottom + 300 }
+    }
+    for (let step = 0; step < 4; step += 1) {
+      drag('dragover', document.body, files, below())
+      await nextFrame()
+      expect(emptySection?.hasAttribute('data-image-drop-replaced')).toBe(true)
+      expect(preview(container)?.nextElementSibling).toBe(emptySection)
+    }
+    drag('drop', document.body, files, below())
+    await waitFor(() => expect(kinds()).toEqual(['text One', 'image dropped']))
+  })
+
+  // FR-IMAGE-054, FR-IMAGE-050
+  it('changes nothing in the page while dragged over the same place', async () => {
+    const container = setup([text('<p>Lorem ipsum</p>'), text('<p>After</p>')])
+    const divided = await paragraph(container, 'Lorem ipsum')
+    const files = transfer([await png('dropped.png')])
+    const at = beforeCharacter(divided, 6)
+    dragOver(files, at)
+    await shownPreview(container)
+    const changes: MutationRecord[] = []
+    const observer = new MutationObserver((records) => changes.push(...records))
+    observer.observe(flowEditor(container), {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    })
+    for (let step = 0; step < 5; step += 1) {
+      dragOver(files, at)
+      await nextFrame()
+    }
+    observer.disconnect()
+    expect(changes).toEqual([])
+  })
+
   // FR-IMAGE-054
   it('stays where it is while the pointer is over it', async () => {
     const container = setup([
@@ -1890,7 +1939,7 @@ describe('the drop preview of dragged images', () => {
     }
   })
 
-  // FR-IMAGE-056, FR-IMAGE-053
+  // FR-IMAGE-056, FR-IMAGE-060
   it('goes away when the drag leaves the page or the window, or a block takes it', async () => {
     const blob = documentId('0190a000-0000-7000-8000-0000000000d6')
     const container = setup([text('<p>Lorem ipsum</p>'), image(blob, 'Plan')])
@@ -1921,8 +1970,8 @@ describe('the drop preview of dragged images', () => {
     await new Promise((resolve) => setTimeout(resolve, 150))
     expect(preview(container)).not.toBeNull()
 
-    // A block that takes dropped files itself, as a canvas does, keeps the
-    // drag from the page.
+    // FR-IMAGE-060: a block that takes dropped files itself, as a canvas
+    // does, keeps the drag from the page.
     const imageSection = container.querySelector<HTMLElement>('.image-section')
     if (!imageSection) throw new Error('image block missing')
     const keep = (event: Event): void => event.stopPropagation()
@@ -1944,7 +1993,7 @@ describe('the drop preview of dragged images', () => {
     expect(uploads).toHaveLength(0)
   })
 
-  // FR-IMAGE-058
+  // FR-IMAGE-058, FR-IMAGE-059
   it('shows nothing for a drag without images or on a page the member can only read', async () => {
     const container = setup([text('<p>Lorem ipsum</p>')])
     const divided = await paragraph(container, 'Lorem ipsum')
