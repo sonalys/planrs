@@ -103,7 +103,11 @@ jobs:
             echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           fi
           rustup target add wasm32-unknown-unknown
+          rustup component add rustfmt
           cargo install wasm-bindgen-cli --version 0.2.130 --locked
+
+      - name: Check generated wire codecs
+        run: bun scripts/wire-codegen.mjs --check
 
       - name: Build WASM bindings
         working-directory: web

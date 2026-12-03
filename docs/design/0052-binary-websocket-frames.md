@@ -38,15 +38,30 @@ versions.
 
 Every WebSocket message in both directions is binary. A frame holds one or
 more messages, each starting with a one-byte tag, laid out with fixed-width
-little-endian integers, 16-byte ids, and length-prefixed UTF-8 strings. The
-layout is specified in
-[`websocket.spec.md`](../../src/controller/websocket.spec.md) (`FR-WS`).
+little-endian integers, 16-byte ids, and length-prefixed UTF-8 strings
+([`websocket.spec.md`](../../src/controller/websocket.spec.md), `FR-WS`).
 
-- **Hand-written codecs on both sides.** The server encodes and decodes in
-  `src/controller/ws_protocol.rs`; the browser in
-  `web/src/lib/api/wire.ts`, without the WASM module. A Rust test writes one
-  vector file of frames, and the browser codec is tested against the same
-  file, so the two cannot drift silently.
+- **One protocol definition, generated codecs.**
+  [`websocket.protocol`](../../src/controller/websocket.protocol) defines
+  every message, its tag, and its typed fields, including the Rust type each
+  field maps to (`id<DocumentId>`, `json<BTreeMap<…>>`, an extern struct
+  such as `crate::auth::AccessRelation`). `scripts/wire-codegen.mjs`, a
+  dependency-free script, writes from it the Rust message types and codec
+  (`ws_messages.rs`), the browser's (`wire.ts`), and each side's other
+  direction for tests (`cfg(test)` in Rust, `web/src/test/wireCodec.ts`).
+  The serde shape of the Rust types is the object shape the browser
+  decodes into, so tests on both sides read and write messages the same
+  way. Server messages also get writers that take borrowed fields, so a
+  relay encodes from shared data without cloning it. `make wire-check`
+  fails the gate when a generated file is stale.
+- **Hand-written primitives.** The field readers and writers the generated
+  code calls are small and hand-tuned: `ws_codec.rs` and `wireRuntime.ts`
+  (the browser caches document id strings by their bytes and reads short
+  ASCII without a `TextDecoder` call). The browser decodes without the WASM
+  module.
+- **Shared vectors.** A Rust test writes one vector file of frames for every
+  message, and the browser's codec is tested against the same file; the
+  test refuses a new layout under an unchanged version.
 - **Updates and awareness are raw bytes.** No base64 anywhere on the socket;
   the server reads awareness entries from the bytes it relays.
 - **One frame per burst.** A subscription's acknowledgement travels with its
@@ -73,16 +88,16 @@ layout is specified in
   per subscription and per `document` event; no text decoding of frames in
   the browser.
 - **Negative** — frames are no longer readable in browser developer tools;
-  each side has a hand-written codec to keep in step with the other (the
-  shared vectors catch a mismatch); a deployment that changes the wire
-  version reloads every open tab when it reconnects; section values and the
-  `define_shape` sections stay JSON text inside the frame, since they are
+  the generator is code of our own to maintain, and generating needs
+  `rustfmt` and the web app's Biome installed; a deployment that changes the
+  wire version reloads every open tab when it reconnects; section values and
+  the `define_shape` sections stay JSON text inside the frame, since they are
   arbitrary JSON.
-- **Invariants** — every frame is binary; `WIRE_VERSION` is the same constant
-  in `ws_protocol.rs` and `wire.ts`, and both codecs match
-  `web/src/lib/api/wire.vectors.json`; any change to the layout raises the
-  version (`FR-WS-001`, `NFR-WS-001`); update answers and their order are
-  unchanged (`FR-COLLAB-018`).
+- **Invariants** — every frame is binary; the generated files are never
+  edited by hand (`NFR-WS-003`); both codecs match
+  `web/src/lib/api/wire.vectors.json`, and any change to the layout raises
+  `version` in `websocket.protocol` (`FR-WS-001`, `NFR-WS-001`); update
+  answers and their order are unchanged (`FR-COLLAB-018`).
 - **Follow-up** — none required. Compression can be reconsidered if page
   states grow large enough that transfer time dominates.
 
@@ -106,6 +121,15 @@ layout is specified in
   schema compiler and generated code to the build, its JavaScript decoder was
   no faster than `JSON.parse`, and its main benefit, compatibility between
   versions, is not needed.
+- **An external schema compiler (Protocol Buffers, FlatBuffers, Bebop)** —
+  each brings a compiler binary into the Docker and CI builds and generated
+  code written to its own conventions, not to this workspace's lints or its
+  domain types (ids, `AccessRelation`), and none lets us tune the browser's
+  id and text reads. A dependency-free generator of our own (under 900 lines) emits
+  code that passes `clippy::pedantic` and Biome as it is.
+- **Hand-written codecs on both sides, checked by the vectors** — the first
+  version of this record: as fast, but every protocol change meant editing
+  four codecs (two directions, two languages) by hand.
 - **FlatBuffers or Cap'n Proto** — zero-copy reads do not help small control
   messages or opaque Yjs bytes, and their JavaScript accessors are slower to
   read than plain objects.
@@ -115,13 +139,20 @@ layout is specified in
 
 ## Code anchors
 
-- `src/controller/ws_protocol.rs` — `WIRE_VERSION`, the frame codec, chunking,
-  and the vector test `wire_vectors_match_the_shared_file`.
+- `src/controller/websocket.protocol` — the protocol definition;
+  `scripts/wire-codegen.mjs` — the generator (`make wire`,
+  `make wire-check`).
+- `src/controller/ws_messages.rs`, `web/src/lib/api/wire.ts`,
+  `web/src/test/wireCodec.ts` — generated codecs.
+- `src/controller/ws_codec.rs`, `web/src/lib/api/wireRuntime.ts` — field
+  primitives.
+- `src/controller/ws_protocol.rs` — frames, chunking, and the vector test
+  `wire_vectors_match_the_shared_file`.
 - `src/controller/ws_session.rs` — the version check, frame dispatch, batched
   subscription replies and relays.
 - `src/controller/events.rs` — updates and awareness encoded once per relay.
 - `src/controller/awareness.rs` — awareness entries read from raw bytes.
-- `web/src/lib/api/wire.ts` — the browser codec; `wire.test.ts` checks it
-  against `wire.vectors.json`.
+- `web/src/lib/api/wire.test.ts` — the browser's codecs against
+  `wire.vectors.json`.
 - `web/src/lib/api/socket.ts` — frame dispatch, the version-mismatch reload.
 - `src/controller/tests.rs`, `web/src/lib/api/socket.test.ts` — evidence.

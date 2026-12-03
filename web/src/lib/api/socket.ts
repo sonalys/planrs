@@ -32,9 +32,7 @@ import {
   type ClientMessage,
   type DocumentEventMessage,
   decodeServerFrame,
-  encodeAwarenessMessage,
   encodeClientMessage,
-  encodeUpdateMessage,
   type SectionEventMessage,
   type SectionMessage,
   type ServerMessage,
@@ -1152,7 +1150,7 @@ class DocumentHub {
   /** FR-WS-006: the awareness bytes as they are, in a frame of their own. */
   sendAwareness(documentId: string, update: Uint8Array): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
-    this.sendFrame(encodeAwarenessMessage(documentId, update))
+    this.sendMessage({ type: 'awareness', document_id: documentId, update })
   }
 
   requestAwareness(documentId: string): void {
@@ -1364,16 +1362,13 @@ class DocumentHub {
     group.unanswered += 1
   }
 
-  private sendFrame(frame: Uint8Array<ArrayBuffer>): void {
+  /** One message in a frame of its own (FR-WS-004). */
+  private sendMessage(message: ClientMessage): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
-    ws.send(frame)
-  }
-
-  private sendMessage(message: ClientMessage): void {
-    this.sendFrame(encodeClientMessage(message))
+    ws.send(encodeClientMessage(message))
   }
 
   /** FR-WS-007: in `YRSCHNK1` chunks when it is over one chunk. */
@@ -1382,8 +1377,10 @@ class DocumentHub {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
-    for (const chunk of chunkFrames(update)) {
-      ws.send(encodeUpdateMessage(documentId, chunk))
+    for (const payload of chunkFrames(update)) {
+      ws.send(
+        encodeClientMessage({ type: 'update', document_id: documentId, payload }),
+      )
     }
   }
 

@@ -15,10 +15,10 @@ use super::events::{
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
-    ClientItem, FrameWriter, MAX_CLIENT_FRAME, UpdateAssembler, UpdateRefusal,
-    WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION, WsClientMessage, WsReply, WsServerMessage,
-    WsSubscriptionMode, assemble_update, client_messages, ends_update, frames_with_update,
-    section_event, send_error, send_frame, send_frames, send_update_rejected, send_ws_message,
+    FrameWriter, MAX_CLIENT_FRAME, UpdateAssembler, UpdateRefusal, WIRE_MISMATCH_CLOSE_CODE,
+    WIRE_VERSION, WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update,
+    client_messages, ends_update, frames_with_update, section_event, send_error, send_frame,
+    send_frames, send_update_rejected, send_ws_message,
 };
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta},
@@ -495,7 +495,7 @@ impl WsSession<'_> {
                         .is_ok();
                 }
                 Ok((
-                    ClientItem::Update {
+                    WsClientMessage::Update {
                         document_id,
                         payload,
                     },
@@ -506,7 +506,7 @@ impl WsSession<'_> {
                         .instrument(span)
                         .await
                 }
-                Ok((ClientItem::Message(message), bytes)) => {
+                Ok((message, bytes)) => {
                     match message_span(self.session_id, self.actor_id, &message, bytes) {
                         Some(span) => {
                             self.dispatch_message(socket, message)
@@ -1313,6 +1313,10 @@ pub(super) async fn process_ws_message(
         }
         WsClientMessage::Awareness { .. } | WsClientMessage::AwarenessRequest { .. } => {
             return Err("Invalid awareness command".to_string().into());
+        }
+        // Updates arrive through `handle_update`.
+        WsClientMessage::Update { .. } => {
+            return Err("Invalid update command".to_string().into());
         }
     }
 

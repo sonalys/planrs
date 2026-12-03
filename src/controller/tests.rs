@@ -85,9 +85,9 @@ use super::users::{
 };
 use super::workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend};
 use super::ws_protocol::{
-    ClientItem, UpdateAssembler, UpdateRefusal, WIRE_VERSION, WS_CHUNK_MAGIC, WS_CHUNK_SIZE,
-    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
-    testing::{ServerItem, client_frame, decode_server_frame},
+    UpdateAssembler, UpdateRefusal, WIRE_VERSION, WS_CHUNK_MAGIC, WS_CHUNK_SIZE, WsClientMessage,
+    WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
+    testing::{client_frame, decode_server_frame},
 };
 use super::ws_session::{
     Subscription, initial_section_values, message_span, persist_update, process_ws_message,
@@ -4247,7 +4247,7 @@ async fn websocket_awareness_updates_are_relayed() {
     // FR-WS-006: relayed as the raw bytes it arrived as.
     assert_eq!(
         decode_server_frame(&frame).unwrap(),
-        [ServerItem::Awareness {
+        [WsServerMessage::Awareness {
             document_id: document.id,
             update: bytes::Bytes::from_static(&[1, 2, 3, 4]),
         }]
@@ -7253,7 +7253,7 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
 }
 
 /// Every message of the next frame the server sends.
-async fn next_frame(socket: &mut ClientSocket) -> Vec<ServerItem> {
+async fn next_frame(socket: &mut ClientSocket) -> Vec<WsServerMessage> {
     loop {
         let message = timeout(Duration::from_secs(5), socket.raw().next())
             .await
@@ -7268,16 +7268,14 @@ async fn next_frame(socket: &mut ClientSocket) -> Vec<ServerItem> {
     }
 }
 
-fn message_types(items: &[ServerItem]) -> Vec<String> {
-    items
+fn message_types(messages: &[WsServerMessage]) -> Vec<String> {
+    messages
         .iter()
-        .map(|item| match item {
-            ServerItem::Update { .. } => "update".to_string(),
-            ServerItem::Awareness { .. } => "awareness".to_string(),
-            ServerItem::Message(message) => serde_json::to_value(message).unwrap()["type"]
+        .map(|message| {
+            serde_json::to_value(message).unwrap()["type"]
                 .as_str()
                 .unwrap()
-                .to_string(),
+                .to_string()
         })
         .collect()
 }
@@ -7334,11 +7332,9 @@ async fn malformed_frames_get_an_error_and_keep_the_connection() {
     // A message with an unknown tag, followed by one that is skipped.
     let mut unknown = vec![99];
     unknown.extend_from_slice(page.id.as_bytes());
-    unknown.extend_from_slice(&client_frame(&ClientItem::Message(
-        WsClientMessage::AwarenessRequest {
-            document_id: page.id,
-        },
-    )));
+    unknown.extend_from_slice(&client_frame(&WsClientMessage::AwarenessRequest {
+        document_id: page.id,
+    }));
     for frame in [
         ClientMessage::Text(json!({ "type": "awareness_request" }).to_string().into()),
         ClientMessage::Binary(unknown.into()),
@@ -7452,7 +7448,9 @@ async fn subscription_replies_and_relays_share_frames() {
     // FR-WS-009: the event travels with its update.
     let frame = next_frame(&mut document).await;
     assert_eq!(message_types(&frame), ["document_event", "update"]);
-    assert!(matches!(&frame[1], ServerItem::Update { payload, .. } if payload[..] == update[..]));
+    assert!(
+        matches!(&frame[1], WsServerMessage::Update { payload, .. } if payload[..] == update[..])
+    );
     // FR-WS-010: both section events in one frame.
     let frame = next_frame(&mut sections).await;
     assert_eq!(message_types(&frame), ["section_event", "section_event"]);

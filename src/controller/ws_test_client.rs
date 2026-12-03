@@ -4,15 +4,13 @@
 //! 16-byte document id followed by an update or a chunk of one.
 
 use super::ws_protocol::{
-    ClientItem, WIRE_VERSION, WsClientMessage,
-    testing::{ServerItem, client_frame, decode_server_frame},
+    WIRE_VERSION, WsClientMessage, WsServerMessage,
+    testing::{client_frame, decode_server_frame},
 };
 use crate::ports::repository::DocumentId;
 use axum::http::header::COOKIE;
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::json;
 use std::collections::VecDeque;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -58,22 +56,19 @@ impl ClientSocket {
     /// Sends a JSON message or a `[document id][update]` binary message as
     /// a frame of its own.
     pub(super) async fn send(&mut self, message: Message) -> Result<(), Error> {
-        let item = match message {
-            Message::Text(text) => {
-                let message: WsClientMessage = serde_json::from_str(&text)
-                    .unwrap_or_else(|error| panic!("{text} is not a message: {error}"));
-                ClientItem::Message(message)
-            }
+        let message = match message {
+            Message::Text(text) => serde_json::from_str(&text)
+                .unwrap_or_else(|error| panic!("{text} is not a message: {error}")),
             Message::Binary(bytes) => {
                 let (id, payload) = bytes.split_at(16);
-                ClientItem::Update {
+                WsClientMessage::Update {
                     document_id: DocumentId::from(Uuid::from_slice(id).unwrap()),
                     payload: Bytes::copy_from_slice(payload),
                 }
             }
             other => return self.raw.send(other).await,
         };
-        self.raw.send(Message::Binary(client_frame(&item))).await
+        self.raw.send(Message::Binary(client_frame(&message))).await
     }
 
     /// The next message: each message of a frame in turn.
@@ -85,9 +80,9 @@ impl ClientSocket {
         let Ok(Message::Binary(frame)) = message else {
             return Some(message);
         };
-        for item in decode_server_frame(&frame).expect("the server sent a readable frame") {
-            self.pending.push_back(match item {
-                ServerItem::Update {
+        for message in decode_server_frame(&frame).expect("the server sent a readable frame") {
+            self.pending.push_back(match message {
+                WsServerMessage::Update {
                     document_id,
                     payload,
                 } => {
@@ -95,21 +90,8 @@ impl ClientSocket {
                     bytes.extend_from_slice(&payload);
                     Message::Binary(bytes.into())
                 }
-                ServerItem::Awareness {
-                    document_id,
-                    update,
-                } => Message::Text(
-                    json!({
-                        "type": "awareness",
-                        "document_id": document_id,
-                        "update": BASE64.encode(update),
-                    })
-                    .to_string()
-                    .into(),
-                ),
-                ServerItem::Message(message) => {
-                    Message::Text(serde_json::to_string(&message).unwrap().into())
-                }
+                // Awareness bytes in base64, as the serde shape has them.
+                message => Message::Text(serde_json::to_string(&message).unwrap().into()),
             });
         }
         self.pending.pop_front().map(Ok)

@@ -178,6 +178,9 @@ logging but does not try to reach a collector.
 `make check` runs the full local gate, including the dead-code and
 specification checks:
 
+- WebSocket protocol: `make wire` writes the Rust and TypeScript codecs from
+  `src/controller/websocket.protocol`, and `make wire-check` fails when they
+  are out of date (DR-0052).
 - Docs: `make spec-check` validates requirement ID format and uniqueness,
   spec/design index coverage, and relative documentation links.
 - Rust: `cargo clippy --workspace --all-targets -- -D warnings` catches

@@ -8,10 +8,13 @@ updates, and which messages share a frame. What the messages mean, when
 they are sent, and how updates are answered stay in `FR-COLLAB` and
 `FR-SYNC`.
 
-Implemented by: `src/controller/ws_protocol.rs`, `src/controller/ws_session.rs`,
+Implemented by: `src/controller/websocket.protocol` (the layout),
+`scripts/wire-codegen.mjs` (generates `src/controller/ws_messages.rs`,
+`web/src/lib/api/wire.ts`, `web/src/test/wireCodec.ts`),
+`src/controller/ws_codec.rs` and `web/src/lib/api/wireRuntime.ts` (field
+primitives), `src/controller/ws_protocol.rs`, `src/controller/ws_session.rs`,
 `src/controller/events.rs`, `src/controller/awareness.rs`,
-`web/src/lib/api/wire.ts`, `web/src/lib/api/socket.ts`,
-`web/src/lib/api/chunks.ts`. Related specs:
+`web/src/lib/api/socket.ts`, `web/src/lib/api/chunks.ts`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-COLLAB`,
 `FR-SYNC`), [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md)
 (`FR-PRESENCE`), [`session.spec.md`](../../web/src/lib/app/session.spec.md)
@@ -38,52 +41,19 @@ browser are deployed together and always speak the same version.
 
 ## Wire format
 
-Wire version: **1**.
+The layout is defined once, in
+[`websocket.protocol`](websocket.protocol): every message of each
+direction, its one-byte tag, and its typed fields, with the encoding of each
+field type in its header. Both codecs are generated from it
+(`scripts/wire-codegen.mjs`, `make wire`). In short:
 
-Every field is little-endian. A message starts with a one-byte tag; its
-fields follow with no padding.
-
-| Field type | Encoding |
-| --- | --- |
-| `u8`, `bool` | 1 byte; a `bool` is `0` or `1` |
-| `u32` | 4 bytes |
-| `i64` | 8 bytes, two's complement; values stay within ±2^53 |
-| `id` | 16 bytes, the UUID in its standard byte order |
-| `str` | `u32` byte length, then UTF-8 |
-| `bytes` | `u32` length, then the bytes |
-| `json` | a `str` holding JSON text |
-| `opt<T>` | `u8` `0` (absent) or `1` followed by `T` |
-| `list<T>` | `u32` count, then each `T` |
-| `mode` | `u8` `0` stream, `1` document, `2` sections; for sections, a `list<str>` of section names follows |
-
-Browser to server:
-
-| Tag | Message | Fields |
-| --- | --- | --- |
-| 1 | update | `id` document, `bytes` update or `YRSCHNK1` chunk |
-| 2 | awareness | `id` document, `bytes` Yjs awareness update |
-| 3 | subscribe | `id` document, `mode` |
-| 4 | unsubscribe | `id` document, `mode` |
-| 5 | awareness_request | `id` document |
-| 6 | get_section | `id` document, `str` section |
-| 7 | set_section | `id` document, `str` section, `json` value |
-| 8 | define_shape | `id` document, `str` name, `json` sections (an object of section name to type) |
-
-Server to browser:
-
-| Tag | Message | Fields |
-| --- | --- | --- |
-| 1 | update | `id` document, `bytes` update or `YRSCHNK1` chunk |
-| 2 | awareness | `id` document, `bytes` Yjs awareness update |
-| 3 | subscribed | `id` document, `u8` scope (as in `mode`), `i64` last event id, `opt<list<str>>` sections |
-| 4 | document_event | `id` document, `i64` event id, `opt<id>` actor, `opt<str>` RFC 3339 time, `bool` resync |
-| 5 | section_event | `id` document, `i64` event id, `str` section, `opt<json>` value (absent: the section is absent) |
-| 6 | section | `id` document, `str` section, `opt<json>` value |
-| 7 | update_ack | `id` document, `str` update id, `i64` event id |
-| 8 | update_rejected | `id` document, `opt<str>` update id, `str` message, `bool` retry |
-| 9 | awareness_request | `id` document |
-| 10 | access_changed | `list` of `str` subject, `str` object type, `str` object id, `str` relation |
-| 11 | error | `opt<id>` document, `str` message |
+- Every field is little-endian, with no padding. A message is its tag, then
+  its fields in order; a frame holds one or more messages.
+- Integers are fixed-width (`u8`, `u32`, `i64` within ±2^53); a document or
+  user id is its 16 UUID bytes; text and bytes are a `u32` length, then the
+  UTF-8 or the bytes; arbitrary JSON values (section values, shapes) are
+  JSON text; an optional field is a `u8` presence byte, then the field.
+- Tags start at 1; 0 is reserved.
 
 A `YRSCHNK1` chunk is the 8 bytes `YRSCHNK1`, a 16-byte transfer id, then
 big-endian `u32` chunk index, `u32` chunk count, and `u64` total length,
@@ -106,7 +76,7 @@ then the chunk's bytes.
 ### Frames
 
 - **FR-WS-004** Every message in both directions shall travel in a binary
-  frame laid out as in "Wire format", and the receiver shall handle the
+  frame laid out as `websocket.protocol` defines it (see "Wire format"), and the receiver shall handle the
   messages of a frame in the order they appear.
 - **FR-WS-005** When the server receives a text frame or a message it cannot
   read, it shall answer with an `error` message without a document, skip
@@ -138,6 +108,10 @@ then the chunk's bytes.
 - **NFR-WS-002** The server shall encode a stored update's frames for
   `stream` and `document` subscribers, and each awareness update it relays,
   once per relay, not once per subscriber.
+- **NFR-WS-003** The server's and the browser's codecs shall be generated
+  from the one protocol definition, and the check gate shall fail when a
+  generated codec differs from what the definition produces. Measured by
+  `make wire-check` (in `make check` and CI).
 
 ## Out of scope
 
@@ -156,7 +130,8 @@ then the chunk's bytes.
   `src/controller/tests.rs`.
 - `FR-WS-004`, `FR-WS-006`, `NFR-WS-001` — `wire_vectors_match_the_shared_file`
   in `src/controller/ws_protocol.rs` and `web/src/lib/api/wire.test.ts`
-  (every message of both directions against `wire.vectors.json`); the router
+  (every message of both directions against `wire.vectors.json`, and the
+  writer growing past its capacity hint); the router
   WebSocket tests in `src/controller/tests.rs` and the socket suites in
   `web/src/lib/api/socket.test.ts` exchange every message through the codecs.
 - `FR-WS-005` — `malformed_frames_get_an_error_and_keep_the_connection` in
@@ -168,3 +143,6 @@ then the chunk's bytes.
   `src/controller/tests.rs`.
 - `NFR-WS-002` — `relay_frames_are_encoded_once` in
   `src/controller/events.rs`.
+- `NFR-WS-003` — `make wire-check` (`scripts/wire-codegen.mjs --check`), run
+  by `make check` and the web CI job; the vector tests on both sides check
+  the generated codecs byte for byte.
