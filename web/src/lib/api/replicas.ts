@@ -36,7 +36,7 @@ export interface ReplicaWrite {
   outcome: Promise<UpdateOutcome>
 }
 
-export type ReplicaChange = (
+type ReplicaChange = (
   doc: WasmCrdtDocument,
 ) => Uint8Array | Uint8Array[] | undefined
 
