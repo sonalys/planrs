@@ -23,8 +23,12 @@ class AutomationsState {
   open = $state(false)
   /** The page the panel was opened on; it shows and writes that page only. */
   pageId = $state<string | null>(null)
-  /** Whether the editor holds changes that are not saved. */
-  dirty = $state(false)
+  /**
+   * Whether the editor holds changes that are not saved. Read only when a
+   * close is asked for, so it is not reactive: the editor's effect writes
+   * it, and a reactive write there would run the page's effects again.
+   */
+  dirty = false
   /** The automation being edited; `null` shows the list. */
   draft = $state<AutomationDraft | null>(null)
   /** Whether the draft is a new automation. */

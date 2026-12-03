@@ -67,8 +67,12 @@
     ),
   ])
 
+  let reportedDirty: boolean | null = null
   $effect(() => {
-    ondirty?.(JSON.stringify($state.snapshot(edited)) !== initial)
+    const dirty = JSON.stringify($state.snapshot(edited)) !== initial
+    if (dirty === reportedDirty) return
+    reportedDirty = dirty
+    untrack(() => ondirty?.(dirty))
   })
 
   const COMPARE_MODES: readonly ValueMode[] = ['text', 'number', 'boolean', 'today']
