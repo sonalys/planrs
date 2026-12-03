@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/svelte'
+import { fireEvent, render, screen } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { connectionState } from '@/lib/app/connection.svelte'
 import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
@@ -7,9 +7,20 @@ import CanvasImageEmbed from './CanvasImageEmbed.svelte'
 
 /*
  * Requirements: an image object shows its image, downloaded as an image
- * block's is, with its text alternative (FR-CANVAS-179); nothing in its
- * content changes the object (FR-CANVAS-188).
+ * block's is, with its text alternative (FR-CANVAS-179), fitted unless its
+ * writer chose filled, from a control on the image (FR-CANVAS-196); nothing
+ * else in its content changes the object (FR-CANVAS-188).
  */
+
+const fake = vi.hoisted(() => ({
+  fits: [] as Array<{ id: string; fit: string }>,
+}))
+
+vi.mock('@/lib/app/canvasMediaObjects.svelte', () => ({
+  setCanvasImageFit: async (id: string, fit: string) => {
+    fake.fits.push({ id, fit })
+  },
+}))
 
 const BLOB = documentId('0190a000-0000-7000-8000-0000000000c1')
 const OBJECT = documentId('0190a000-0000-7000-8000-0000000000b1')
@@ -45,6 +56,7 @@ async function until(check: () => void): Promise<void> {
 let fetchMock: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
+  fake.fits = []
   connectionState.networkOnline = true
   fetchMock = vi.fn(
     async () =>
@@ -121,5 +133,41 @@ describe('CanvasImageEmbed', () => {
     await until(() => expect(screen.getByRole('img', { name: 'Floor plan' })).toBeTruthy())
     expect(container.querySelector('.image-block-resize')).toBeNull()
     expect(container.querySelector('.image-block-layout-toggle')).toBeNull()
+  })
+
+  // FR-CANVAS-196
+  it('shows the image fitted unless it is stored filled', async () => {
+    const image = { blob: BLOB, alt: 'Floor plan' }
+    const fitted = render(CanvasImageEmbed, { ctx: context() })
+    const embed = () => fitted.container.querySelector('[data-canvas-embed="image"]')
+    expect(embed()?.getAttribute('data-fit')).toBe('fit')
+    await fitted.rerender({ ctx: context({ block: { type: 'image', image, fit: 'fill' } }) })
+    expect(embed()?.getAttribute('data-fit')).toBe('fill')
+  })
+
+  // FR-CANVAS-196
+  it('lets a writer choose the fit on the image, storing a new choice once', async () => {
+    render(CanvasImageEmbed, { ctx: context() })
+    const group = screen.getByRole('group', { name: 'Image fit' })
+    const fit = screen.getByRole('button', { name: 'Fit image' })
+    const fill = screen.getByRole('button', { name: 'Fill with image' })
+    expect(group.contains(fit) && group.contains(fill)).toBe(true)
+    expect(fit.getAttribute('aria-pressed')).toBe('true')
+    expect(fill.getAttribute('aria-pressed')).toBe('false')
+    // The fit it has already is no change.
+    await fireEvent.click(fit)
+    expect(fake.fits).toEqual([])
+    await fireEvent.click(fill)
+    expect(fake.fits).toEqual([{ id: OBJECT, fit: 'fill' }])
+  })
+
+  // FR-CANVAS-196, FR-CANVAS-188
+  it('offers no fit choice to a reader or in a view of the canvas', () => {
+    const reader = render(CanvasImageEmbed, { ctx: context({ canWrite: false }) })
+    expect(screen.queryByRole('group', { name: 'Image fit' })).toBeNull()
+    reader.unmount()
+    render(CanvasImageEmbed, { ctx: context({ inView: true }) })
+    expect(screen.queryByRole('group', { name: 'Image fit' })).toBeNull()
+    expect(fake.fits).toEqual([])
   })
 })

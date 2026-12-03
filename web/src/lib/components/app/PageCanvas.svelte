@@ -8,6 +8,10 @@
     pasteCanvasImages,
     pasteCanvasLink,
   } from '@/lib/app/canvasBlocks.svelte'
+  import {
+    setCanvasImageFit,
+    setCanvasLinkLayout,
+  } from '@/lib/app/canvasMediaObjects.svelte'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
   import { propertyLabel } from '@/lib/models/properties'
   import type { DocumentId } from '@/lib/models/ids'
@@ -108,6 +112,9 @@
   }}
   onvalue={(objectId, value) => void setLinkedCanvasText(objectId, value)}
   onrename={(objectId, title) => void renameCanvasObject(objectId, title)}
+  onimagefit={(objectId, fit) => void setCanvasImageFit(objectId, fit)}
+  onlinklayout={(objectId, link, layout) =>
+    void setCanvasLinkLayout(objectId, link, layout)}
   linkLabel={(link) =>
     `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
   oncreate={(values) => createCanvasObject(section.id, values)}

@@ -8,8 +8,10 @@ import {
   CANVAS_BLOCK_DEFAULT_SIZE,
   CANVAS_BLOCK_MIN_SIZE,
   type CanvasBlockValue,
+  type CanvasImageFit,
   type CanvasLinkConfig,
   type CreateCanvasBlock,
+  canvasImageFit,
 } from '@/lib/models/canvasBlock'
 import { imageDimension } from '@/lib/models/image'
 import type { DocumentId } from '@/lib/models/ids'
@@ -348,6 +350,27 @@ export async function setCanvasLinkLayout(
   if (!requirePageWrite()) return
   if (link.layout === layout) return
   await saveCanvasBlock(objectId, linkBlockValue({ ...link, layout }))
+}
+
+/**
+ * FR-CANVAS-196: a writer chooses whether image object `objectId` shows its
+ * image fitted (the default, stored as no fit) or filling its content, as
+ * one step of the page's history. The fit it already has changes nothing.
+ */
+export async function setCanvasImageFit(
+  objectId: DocumentId,
+  fit: CanvasImageFit,
+): Promise<void> {
+  if (!requirePageWrite()) return
+  const found = canvasBlockObjects().find((entry) => entry.objectId === objectId)
+  if (found?.block.type !== 'image') return
+  const { image } = found.block
+  if (canvasImageFit(found.block) === fit) return
+  await saveCanvasBlock(objectId, {
+    type: 'image',
+    image,
+    ...(fit === 'fill' ? { fit: 'fill' as const } : {}),
+  })
 }
 
 /**

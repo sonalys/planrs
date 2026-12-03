@@ -229,6 +229,29 @@ const iconDefinitions = {
       { type: 'path', d: 'M3.5 13h13M3.5 16.5h8' },
     ],
   },
+  // FR-CANVAS-196: an image fitted whole inside its box, and one filling it.
+  'image-fit': {
+    viewBox: '0 0 20 20',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.6,
+    shapes: [
+      { type: 'rect', x: 2.5, y: 2.5, width: 15, height: 15, rx: 1.5 },
+      { type: 'rect', x: 5.5, y: 7, width: 9, height: 6, rx: 1 },
+    ],
+  },
+  'image-fill': {
+    viewBox: '0 0 20 20',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.6,
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 2.5, y: 2.5, width: 15, height: 15, rx: 1.5 },
+      { type: 'path', d: 'M2.5 14l4.5-4.5 4 4 2-2 4.5 4.5' },
+      { type: 'circle', cx: 13, cy: 6.5, r: 1.5 },
+    ],
+  },
   page: {
     viewBox: '0 0 16 16',
     width: 16,

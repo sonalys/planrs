@@ -584,6 +584,11 @@ style panel for the selection, and zoom controls in a corner.
   top bar showing its kind's icon and its title, and the block's content
   filling the rest of the frame to its edges, with no space at its sides or
   bottom.
+- **FR-CANVAS-197** Text in a block object's content (a viewed text block or
+  heading, a checklist's entries, a list's or dictionary's entries) shall be
+  set in from the frame's edges as page text is, while the content's
+  background still fills the frame (`FR-CANVAS-175`); a table, an image, and
+  a link card keep their own spacing.
 - **FR-CANVAS-176** A press, drag, Shift-press, right click, double click,
   or touch and hold on a block object's top bar shall act as it does on any
   object (select, move, open the menu, edit the title); a press inside its
@@ -650,6 +655,17 @@ style panel for the selection, and zoom controls in a corner.
   address, and saving a new address shall store it as one step of the page's
   history and ask for its preview, keeping the card layout the writer chose;
   cancelling, or saving the same address, shall change nothing.
+- **FR-CANVAS-195** For block objects, the property editor shall offer only
+  what changes them: the frame's stroke and background inks, border, width,
+  and corners, and no text alignment; for one image object it shall offer
+  the image's fit (FR-CANVAS-196), and for one link object the card layout.
+  With shapes selected too, text alignment shall apply to the shapes only.
+- **FR-CANVAS-196** An image object shall show its image fitted (whole,
+  inside the content) unless its writer chose filled (covering the content,
+  cropped about its centre); a writer shall choose it from a control on the
+  image, as a link object's layout is chosen on its card, or from the
+  property editor, and the system shall store the choice as one step of the
+  page's history.
 
 ### Links to an object
 
@@ -982,3 +998,18 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-190` — `viewPreviews.test.ts` reads a block object for the
   miniature and `ViewBlockPreview.test.ts` draws it as a frame with its
   kind's name.
+- `FR-CANVAS-195` — `CanvasBlock.test.ts` offers a block object the Style
+  and Data tabs without Text, one image object an Image tab whose fit choice
+  is reported once (the current fit not at all), one link object a Link tab
+  whose card layout choice is reported with its link, neither where it
+  cannot be stored or for a link object without a link, and with a shape
+  selected too aligns the shape's text only while the style changes both;
+  `canvasBlock.test.ts` reads a link card's layout as stored or as its box
+  suits.
+- `FR-CANVAS-196` — `canvasBlock.test.ts` reads an image object's fit as
+  filled only when it says `fill`; `CanvasImageEmbed.test.ts` shows the image
+  fitted or filled as stored, gives a writer the fit choice on the image with
+  the current one pressed and a new one stored once, and gives a reader or a
+  view none; `canvasMediaObjects.test.ts` stores fill, and fit as no fit, in
+  one write, and writes nothing for the current fit, a reader, or another
+  kind.

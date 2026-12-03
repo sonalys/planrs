@@ -183,7 +183,8 @@
         />
       {:else if target.block.type === 'text' || target.block.type === 'heading'}
         <!-- FR-SECTION-080: a text block or heading of another page,
-             read-only. -->
+             read-only, set in from the frame (FR-CANVAS-197). -->
+        <div class="canvas-view-text" class:beside-change={writable}>
         <ViewTextContent
           content={target.content}
           editorProps={{
@@ -198,6 +199,7 @@
             linkOptions: referencesState.linkOptions,
           }}
         />
+        </div>
       {:else}
         <!-- A kind drawn live only on its own page (a canvas), or a
              checklist whose entries are still being read: its miniature. -->
@@ -265,6 +267,28 @@
     margin: 0;
     padding: 8px;
     color: var(--muted);
+  }
+
+  /* FR-CANVAS-197: text is set in from the frame's edges, as page text is
+     from the page's; the background still fills the frame. */
+  .canvas-view-text {
+    box-sizing: border-box;
+    padding: var(--canvas-text-inset, 10px 14px);
+  }
+
+  /* The text flows around the change button in the corner, never under it. */
+  .canvas-view-text.beside-change::before {
+    content: "";
+    float: right;
+    inline-size: 24px;
+    block-size: 22px;
+  }
+
+  @media (pointer: coarse) {
+    .canvas-view-text.beside-change::before {
+      inline-size: 30px;
+      block-size: 28px;
+    }
   }
 
   .canvas-view-loading {

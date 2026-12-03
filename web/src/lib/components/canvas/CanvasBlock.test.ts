@@ -2690,6 +2690,97 @@ describe('block objects', () => {
     expect(reader.onchange).not.toHaveBeenCalled()
   })
 
+  const tabNames = () =>
+    screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())
+
+  // FR-CANVAS-195
+  it('offers a block object its frame style and no text alignment', async () => {
+    const { properties, onchange } = setupBlocks()
+    await properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Data'])
+    for (const name of ['Stroke blue', 'Background blue', 'No border', 'Straight corners']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
+    await fireEvent.click(screen.getByRole('button', { name: 'Background blue' }))
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { fill: 'blue' } },
+    ])
+  })
+
+  // FR-CANVAS-195, FR-CANVAS-196
+  it('offers one image object its fit', async () => {
+    const onimagefit = vi.fn()
+    const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const { properties, onchange } = setupBlocks({
+      onimagefit,
+      objects: [blockObject(blockId, { block: image })],
+    })
+    await properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Image', 'Data'])
+    await fireEvent.click(screen.getByRole('tab', { name: 'Image' }))
+    const fit = screen.getByRole('button', { name: 'Fit image' })
+    expect(fit.getAttribute('aria-pressed')).toBe('true')
+    // The fit it has is no change.
+    await fireEvent.click(fit)
+    expect(onimagefit).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Fill with image' }))
+    expect(onimagefit).toHaveBeenCalledExactlyOnceWith(blockId, 'fill')
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-195
+  it('offers one link object its card layout', async () => {
+    const onlinklayout = vi.fn()
+    const link = { href: 'https://example.com/' }
+    const { properties } = setupBlocks({
+      onlinklayout,
+      objects: [blockObject(blockId, { block: { type: 'link', link } })],
+    })
+    await properties(150, 110, 'Link')
+    expect(tabNames()).toEqual(['Style', 'Link', 'Data'])
+    // A wide box without a stored layout shows the image beside the text.
+    const side = screen.getByRole('button', { name: 'Image beside text' })
+    expect(side.getAttribute('aria-pressed')).toBe('true')
+    await fireEvent.click(side)
+    expect(onlinklayout).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Image on top' }))
+    expect(onlinklayout).toHaveBeenCalledExactlyOnceWith(blockId, link, 'stacked')
+  })
+
+  // FR-CANVAS-195
+  it('offers no fit or layout where it cannot be stored, or to a link without one', async () => {
+    const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const view = setupBlocks({ objects: [blockObject(blockId, { block: image })] })
+    await view.properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Data'])
+    view.unmount()
+    const empty = setupBlocks({
+      onlinklayout: vi.fn(),
+      objects: [blockObject(blockId, { block: { type: 'link', link: null } })],
+    })
+    await empty.properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Data'])
+  })
+
+  // FR-CANVAS-195
+  it('aligns the text of the shapes only, with block objects selected too', async () => {
+    const { surface, properties, onchange, selectedIds } = setupBlocks()
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await properties(550, 130, 'Text')
+    expect(selectedIds()).toEqual([blockId, second])
+    await fireEvent.click(screen.getByRole('button', { name: 'Align text left' }))
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: second, values: { text_align: 'left' } },
+    ])
+    // The style still changes both.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Style' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke_style: 'dashed' } },
+      { id: second, values: { stroke_style: 'dashed' } },
+    ])
+  })
+
   // FR-CANVAS-177
   it('stops a resize at the smallest block object', async () => {
     const { pointer, onchange, container } = setupBlocks()

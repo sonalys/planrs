@@ -814,16 +814,19 @@ export function revealViewport(
   bounds: Rect,
   size: { width: number; height: number },
   margin = 32,
+  /** The height at the top of the view that controls cover (the toolbar). */
+  top = 0,
 ): Viewport {
+  const height = Math.max(1, size.height - top)
   const fit = Math.min(
     Math.max(1, size.width - margin * 2) / Math.max(1, bounds.width),
-    Math.max(1, size.height - margin * 2) / Math.max(1, bounds.height),
+    Math.max(1, height - margin * 2) / Math.max(1, bounds.height),
   )
   const zoom = clampZoom(Math.min(viewport.zoom, fit))
   return {
     zoom,
     x: size.width / 2 - (bounds.x + bounds.width / 2) * zoom,
-    y: size.height / 2 - (bounds.y + bounds.height / 2) * zoom,
+    y: top + height / 2 - (bounds.y + bounds.height / 2) * zoom,
   }
 }
 

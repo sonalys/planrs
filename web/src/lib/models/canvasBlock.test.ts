@@ -8,6 +8,7 @@ import {
   canvasBlockBarHeight,
   canvasBlockRect,
   canvasBlockStoredValue,
+  canvasLinkLayout,
   inCanvasBlockContent,
   readCanvasBlock,
 } from './canvasBlock'
@@ -25,7 +26,7 @@ const page = documentId('0190a000-0000-7000-8000-00000000b003')
 const row = documentId('0190a000-0000-7000-8000-00000000b004')
 
 const EVERY_KIND: CanvasBlockValue[] = [
-  { type: 'image', image: { blob, width: 640, height: 480, alt: 'Plan' } },
+  { type: 'image', image: { blob, width: 640, height: 480, alt: 'Plan' }, fit: 'fill' },
   {
     type: 'link',
     link: { href: 'https://example.com', title: 'Example', layout: 'side' },
@@ -69,6 +70,31 @@ describe('reading a block value', () => {
       view: null,
     })
     expect(readCanvasBlock({ type: 'view' })).toEqual({ type: 'view', view: null })
+  })
+
+  // FR-CANVAS-196
+  it('reads an image filled only when it says fill, and fitted otherwise', () => {
+    const image = { blob }
+    expect(readCanvasBlock({ type: 'image', image, fit: 'fill' })).toEqual({
+      type: 'image',
+      image,
+      fit: 'fill',
+    })
+    for (const fit of [undefined, 'fit', 'cover', 1, null]) {
+      expect(readCanvasBlock({ type: 'image', image, fit })).toEqual({
+        type: 'image',
+        image,
+      })
+    }
+  })
+
+  // FR-CANVAS-180
+  it('shows a link card as stored, or as its box suits', () => {
+    const href = 'https://example.com'
+    expect(canvasLinkLayout({ href, layout: 'side' }, 100, 200)).toBe('side')
+    expect(canvasLinkLayout({ href, layout: 'stacked' }, 400, 100)).toBe('stacked')
+    expect(canvasLinkLayout({ href }, 100, 70)).toBe('stacked')
+    expect(canvasLinkLayout(null, 100, 69)).toBe('side')
   })
 
   // FR-CANVAS-175

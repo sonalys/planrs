@@ -48,8 +48,49 @@ export type CanvasLinkConfig = Omit<LinkBlockConfig, 'layout'> & {
   layout?: 'stacked' | 'side'
 }
 
+/**
+ * FR-CANVAS-196: how an image object shows its image: fitted whole inside
+ * its content (the default, stored as no `fit`), or filling it, cropped
+ * about its centre.
+ */
+export type CanvasImageFit = 'fit' | 'fill'
+
+/** FR-CANVAS-196: the fits a writer chooses from, in the order shown. */
+export const CANVAS_IMAGE_FITS: ReadonlyArray<{
+  value: CanvasImageFit
+  label: string
+}> = [
+  { value: 'fit', label: 'Fit image' },
+  { value: 'fill', label: 'Fill with image' },
+]
+
+/** FR-CANVAS-196: the fit image object value `block` shows. */
+export function canvasImageFit(block: { fit?: unknown }): CanvasImageFit {
+  return block.fit === 'fill' ? 'fill' : 'fit'
+}
+
+/**
+ * FR-CANVAS-180: without a stored layout, a link object's content box at
+ * least this tall for its width shows the card's image on top; a wider one
+ * shows it beside the text.
+ */
+export const CANVAS_LINK_STACKED_RATIO = 0.7
+
+/**
+ * FR-CANVAS-180: the card layout a link object shows: the one stored, or
+ * the one that suits its content box of `width` by `height`.
+ */
+export function canvasLinkLayout(
+  link: CanvasLinkConfig | null,
+  width: number,
+  height: number,
+): 'stacked' | 'side' {
+  if (link?.layout === 'side' || link?.layout === 'stacked') return link.layout
+  return height >= width * CANVAS_LINK_STACKED_RATIO ? 'stacked' : 'side'
+}
+
 export type CanvasBlockValue =
-  | { type: 'image'; image: ImageBlockConfig }
+  | { type: 'image'; image: ImageBlockConfig; fit?: 'fill' }
   | { type: 'link'; link: CanvasLinkConfig | null }
   | { type: 'table'; table: TableSectionConfig }
   | { type: 'checklist'; checklist: { $ref: DocumentId } }
@@ -151,8 +192,13 @@ export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
   if (!isRecord(raw) || typeof raw.type !== 'string') return null
   switch (raw.type) {
     case 'image':
+      // FR-CANVAS-196: only `fill` is a fit; anything else is the default.
       return isRecord(raw.image) && typeof raw.image.blob === 'string'
-        ? (raw as CanvasBlockValue)
+        ? {
+            type: 'image',
+            image: raw.image as unknown as ImageBlockConfig,
+            ...(raw.fit === 'fill' ? { fit: 'fill' as const } : {}),
+          }
         : null
     case 'link':
       return raw.link === null ||

@@ -132,6 +132,7 @@ const {
   insertCanvasLink,
   pickCanvasImages,
   requestCanvasLinkPreview,
+  setCanvasImageFit,
   setCanvasLinkAddress,
   setCanvasLinkLayout,
 } = await import('./canvasMediaObjects.svelte')
@@ -508,5 +509,39 @@ describe('link objects', () => {
     fake.writable = false
     await setCanvasLinkLayout(OBJECT, { href: 'https://example.com/' }, 'stacked')
     expect(fake.saves).toHaveLength(1)
+  })
+})
+
+describe('the fit of an image object', () => {
+  const image = { blob: BLOB_A, width: 640, height: 480 }
+  const holding = (block: CanvasBlockValue) => {
+    fake.objects = [{ sectionId: 'canvas', objectId: OBJECT, block }]
+  }
+
+  // FR-CANVAS-196
+  it('stores fill in one write, and fit as no fit', async () => {
+    holding({ type: 'image', image })
+    await setCanvasImageFit(OBJECT, 'fill')
+    expect(fake.saves).toEqual([
+      { id: OBJECT, value: { type: 'image', image, fit: 'fill' } },
+    ])
+    holding({ type: 'image', image, fit: 'fill' })
+    await setCanvasImageFit(OBJECT, 'fit')
+    expect(fake.saves).toHaveLength(2)
+    expect(fake.saves[1]).toEqual({ id: OBJECT, value: { type: 'image', image } })
+  })
+
+  // FR-CANVAS-196
+  it('writes nothing for the fit it has, for a reader, or for another kind', async () => {
+    holding({ type: 'image', image })
+    await setCanvasImageFit(OBJECT, 'fit')
+    holding({ type: 'image', image, fit: 'fill' })
+    await setCanvasImageFit(OBJECT, 'fill')
+    holding({ type: 'link', link: null })
+    await setCanvasImageFit(OBJECT, 'fill')
+    holding({ type: 'image', image })
+    fake.writable = false
+    await setCanvasImageFit(OBJECT, 'fill')
+    expect(fake.saves).toEqual([])
   })
 })

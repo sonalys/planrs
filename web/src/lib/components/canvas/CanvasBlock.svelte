@@ -101,10 +101,15 @@
     CANVAS_BLOCK_KINDS,
     CANVAS_BLOCK_LABELS,
     CANVAS_BLOCK_MIN_SIZE,
+    CANVAS_IMAGE_FITS,
     type CanvasBlockKind,
     type CanvasBlockValue,
     type CanvasEmbedContext,
+    type CanvasImageFit,
+    type CanvasLinkConfig,
     canvasBlockBarHeight,
+    canvasImageFit,
+    canvasLinkLayout,
     inCanvasBlockContent,
   } from '@/lib/models/canvasBlock'
   import type { DocumentId, UserId } from '@/lib/models/ids'
@@ -198,6 +203,20 @@
      * kept apart from its value. Left out where nothing may be renamed.
      */
     onrename?: (objectId: DocumentId, title: string) => void
+    /**
+     * FR-CANVAS-195, FR-CANVAS-196: store an image object's fit. Left out
+     * where it may not be changed.
+     */
+    onimagefit?: (objectId: DocumentId, fit: CanvasImageFit) => void
+    /**
+     * FR-CANVAS-195: store a link object's card layout, for its `link`.
+     * Left out where it may not be changed.
+     */
+    onlinklayout?: (
+      objectId: DocumentId,
+      link: CanvasLinkConfig,
+      layout: 'side' | 'stacked',
+    ) => void
     /** FR-CANVAS-175: what a block object's content is drawn with. */
     blockContent?: Snippet<[CanvasEmbedContext]>
     /** FR-CANVAS-141, FR-CANVAS-188: drawn in a view on another page. */
@@ -261,6 +280,8 @@
     values = { documents: [] },
     onvalue,
     onrename,
+    onimagefit,
+    onlinklayout,
     nextStyle,
     onstyle,
     blockContent,
@@ -347,6 +368,18 @@
     { value: 'top', label: 'Align text top' },
     { value: 'middle', label: 'Align text middle' },
     { value: 'bottom', label: 'Align text bottom' },
+  ]
+  // FR-CANVAS-196: an image object's fit, as its image offers it.
+  const IMAGE_FITS: ReadonlyArray<Choice & { value: CanvasImageFit }> =
+    CANVAS_IMAGE_FITS.map((choice) => ({
+      ...choice,
+      icon: `image-${choice.value}` as const,
+    }))
+  // FR-CANVAS-195: a link object's card layout, as its card offers it
+  // (FR-LINK-042).
+  const LINK_LAYOUTS: ReadonlyArray<Choice & { value: 'side' | 'stacked' }> = [
+    { value: 'side', label: 'Image beside text', icon: 'layout-side' },
+    { value: 'stacked', label: 'Image on top', icon: 'layout-stacked' },
   ]
   const ALIGN = { left: 'flex-start', center: 'center', right: 'flex-end' }
   const VALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }
@@ -439,7 +472,7 @@
       })
     | null
   >(null)
-  let panelTab = $state<'style' | 'text' | 'data'>('style')
+  let panelTab = $state<'style' | 'text' | 'image' | 'link' | 'data'>('style')
   let holdStart: Point | null = null
   let animating = false
   let holdTimer: ReturnType<typeof setTimeout> | null = null
@@ -526,7 +559,12 @@
     reportedSelection = ids.join(',')
     onselection?.(ids)
     const bounds = boundsOf(selectedShapes.length > 0 ? selectedShapes : selected)
-    if (bounds) moveView(revealViewport(viewport, bounds, viewSize))
+    // The objects are shown below the toolbar, not under it.
+    const toolbar = root?.querySelector<HTMLElement>('.canvas-toolbar')
+    const covered = toolbar ? toolbar.offsetTop + toolbar.offsetHeight : 0
+    if (bounds) {
+      moveView(revealViewport(viewport, bounds, viewSize, 32, covered))
+    }
     surface?.focus({ preventScroll: true })
   }
 
@@ -754,6 +792,34 @@
   const onlyArrows = $derived(
     menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
   )
+  // FR-CANVAS-195: block objects have no text of their own to align.
+  const onlyBlocks = $derived(
+    menuOpen && selected.length > 0 && selected.every(isBlockObject),
+  )
+  // FR-CANVAS-195, FR-CANVAS-196: one image object's fit, where it may be
+  // changed.
+  const panelImage = $derived.by(() => {
+    const block = menuOpen && onimagefit && single ? single.block : null
+    return block?.type === 'image' && single
+      ? { id: single.id, fit: canvasImageFit(block) }
+      : null
+  })
+  // FR-CANVAS-195: one link object's card layout, the stored one or the one
+  // its box suits (FR-CANVAS-180), where it may be changed.
+  const panelLink = $derived.by(() => {
+    const block = menuOpen && onlinklayout && single ? single.block : null
+    return block?.type === 'link' && block.link && single
+      ? {
+          id: single.id,
+          link: block.link,
+          layout: canvasLinkLayout(
+            block.link,
+            single.width,
+            Math.max(0, single.height - barHeight),
+          ),
+        }
+      : null
+  })
   // FR-CANVAS-099: the arrow being drawn, or the selected arrow while one of
   // its ends is dragged, to where its end would be attached.
   const arrowPreview = $derived.by(() => {
@@ -826,6 +892,14 @@
     // A shape first: the border an arrow shows is always a line
     // (FR-CANVAS-165), so it would hide a None the shapes have.
     menuOpen && selected[0] ? ((selectedShapes[0] ?? selected[0]) as Style) : style,
+  )
+  // FR-CANVAS-195: the alignment shown is a shape's with text, not a block
+  // object's, which the alignment does not change.
+  const textStyle = $derived(
+    menuOpen
+      ? ((selectedShapes.find((object) => !isBlockObject(object)) ??
+          panelStyle) as Style)
+      : style,
   )
   const marquee = $derived(
     gesture?.kind === 'marquee'
@@ -2044,6 +2118,23 @@
     if (ids.length > 0) selection = ids
   }
 
+  /** A block object, drawn as a frame around its content (FR-CANVAS-175). */
+  function isBlockObject(object: CanvasObject): boolean {
+    return object.shape === 'block' && Boolean(object.block)
+  }
+
+  /** FR-CANVAS-195, FR-CANVAS-196: the panel's fit choice; the same is none. */
+  function chooseImageFit(value: string): void {
+    if (!panelImage || value === panelImage.fit) return
+    onimagefit?.(panelImage.id, value as CanvasImageFit)
+  }
+
+  /** FR-CANVAS-195: the panel's card layout choice; the same is none. */
+  function chooseLinkLayout(value: string): void {
+    if (!panelLink || value === panelLink.layout) return
+    onlinklayout?.(panelLink.id, panelLink.link, value as 'side' | 'stacked')
+  }
+
   function applyStyle(values: Partial<Style>): void {
     // FR-CANVAS-167: the choice is also the next object's style.
     const next = { ...style, ...values }
@@ -2051,12 +2142,16 @@
     onstyle?.(next)
     if (!menuOpen) return
     const changes = selected.flatMap((object): CanvasChange[] => {
-      if (object.shape !== 'arrow' || values.stroke_style !== 'none') {
-        return [{ id: object.id, values }]
-      }
-      // FR-CANVAS-163: an arrow keeps its line.
       const rest = { ...values }
-      delete rest.stroke_style
+      // FR-CANVAS-163: an arrow keeps its line.
+      if (object.shape === 'arrow' && rest.stroke_style === 'none') {
+        delete rest.stroke_style
+      }
+      // FR-CANVAS-195: a block object has no text to align.
+      if (isBlockObject(object)) {
+        delete rest.text_align
+        delete rest.text_valign
+      }
       return Object.keys(rest).length > 0 ? [{ id: object.id, values: rest }] : []
     })
     if (changes.length > 0) onchange(changes)
@@ -2764,9 +2859,10 @@
 <!-- FR-CANVAS-160: each choice shows what it does, as an icon or, for the
      text alignments, as lines of text drawn in `app.css`. -->
 {#snippet choices(
-  property: 'stroke_style' | 'corner' | 'text_align' | 'text_valign',
+  property: 'stroke_style' | 'corner' | 'text_align' | 'text_valign' | 'fit' | 'layout',
   options: ReadonlyArray<Choice>,
   current: string,
+  choose?: (value: string) => void,
 )}
   <div class="canvas-swatches">
     {#each options as choice (choice.value)}
@@ -2778,7 +2874,8 @@
         aria-label={choice.label}
         title={choice.label}
         data-choice={`${property}:${choice.value}`}
-        onclick={() => applyStyle({ [property]: choice.value })}
+        onclick={() =>
+          choose ? choose(choice.value) : applyStyle({ [property]: choice.value })}
       >
         {#if choice.icon}
           <Icon name={choice.icon} />
@@ -3441,7 +3538,10 @@
     {#if canWrite && (menuOpen || shapeTool || tool === 'arrow')}
       {@const tabs = [
         { id: 'style', label: 'Style', show: true },
-        { id: 'text', label: 'Text', show: !onlyArrows },
+        // FR-CANVAS-195: block objects alone have no text to align.
+        { id: 'text', label: 'Text', show: !onlyArrows && !onlyBlocks },
+        { id: 'image', label: 'Image', show: panelImage !== null },
+        { id: 'link', label: 'Link', show: panelLink !== null },
         {
           id: 'data',
           label: 'Data',
@@ -3542,11 +3642,26 @@
         {:else if tab === 'text'}
           <div class="canvas-field">
             <span class="canvas-field-name">Horizontal</span>
-            {@render choices('text_align', TEXT_ALIGNS, panelStyle.text_align)}
+            {@render choices('text_align', TEXT_ALIGNS, textStyle.text_align)}
           </div>
           <div class="canvas-field">
             <span class="canvas-field-name">Vertical</span>
-            {@render choices('text_valign', TEXT_VALIGNS, panelStyle.text_valign)}
+            {@render choices('text_valign', TEXT_VALIGNS, textStyle.text_valign)}
+          </div>
+        {:else if tab === 'image' && panelImage}
+          <div class="canvas-field">
+            <span class="canvas-field-name">Image</span>
+            {@render choices('fit', IMAGE_FITS, panelImage.fit, chooseImageFit)}
+          </div>
+        {:else if tab === 'link' && panelLink}
+          <div class="canvas-field">
+            <span class="canvas-field-name">Card</span>
+            {@render choices(
+              'layout',
+              LINK_LAYOUTS,
+              panelLink.layout,
+              chooseLinkLayout,
+            )}
           </div>
         {:else if single}
           <p class="canvas-panel-note">

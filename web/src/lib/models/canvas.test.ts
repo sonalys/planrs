@@ -33,6 +33,7 @@ import {
   linkedStoredValue,
   readCanvasValue,
   recenter,
+  revealViewport,
   rectContains,
   rectFromPoints,
   remappedArrowEnds,
@@ -1289,5 +1290,28 @@ describe('following a view', () => {
     expect(viewOf(followed, { width: 400, height: 300 })).toEqual(view)
     // A zoom this canvas does not allow is brought within its range.
     expect(followViewport({ x: 0, y: 0, zoom: 40 }, { width: 0, height: 0 }).zoom).toBe(4)
+  })
+})
+
+describe('revealViewport', () => {
+  // FR-CANVAS-194
+  it('centres the objects in the view below the toolbar, zooming out to fit', () => {
+    const view = { width: 800, height: 400 }
+    const bounds = { x: 0, y: 0, width: 400, height: 200 }
+    const shown = revealViewport({ x: 0, y: 0, zoom: 1 }, bounds, view, 32, 60)
+    expect(shown.zoom).toBe(1)
+    // The centre of the objects is the centre of what the toolbar leaves.
+    expect(shown.x + 200 * shown.zoom).toBe(400)
+    expect(shown.y + 100 * shown.zoom).toBe(60 + (400 - 60) / 2)
+    // Too tall for what is left: zoomed out until they fit below it.
+    const tall = revealViewport(
+      { x: 0, y: 0, zoom: 1 },
+      { x: 0, y: 0, width: 100, height: 400 },
+      view,
+      32,
+      60,
+    )
+    expect(400 * tall.zoom).toBeLessThanOrEqual(400 - 60 - 64)
+    expect(tall.y).toBeGreaterThanOrEqual(60)
   })
 })

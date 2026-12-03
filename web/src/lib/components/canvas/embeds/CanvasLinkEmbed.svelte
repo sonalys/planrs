@@ -11,7 +11,7 @@
   import { connectionState } from '@/lib/app/connection.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import LinkBlock from '@/lib/components/page/LinkBlock.svelte'
-  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  import { type CanvasEmbedContext, canvasLinkLayout } from '@/lib/models/canvasBlock'
   import { type LinkCardLayout, linkHref } from '@/lib/models/link'
   import type { LinkBlockConfig } from '@/lib/models/types'
 
@@ -27,21 +27,12 @@
    */
   let { ctx }: { ctx: CanvasEmbedContext } = $props()
 
-  /**
-   * FR-CANVAS-180: without a stored layout, a box at least this tall for its
-   * width shows the image on top; a wider one shows it beside the text.
-   */
-  const STACKED_RATIO = 0.7
-
   const uid = $props.id()
   const link = $derived(ctx.block.type === 'link' ? ctx.block.link : null)
   const canWrite = $derived(ctx.canWrite && !ctx.inView)
+  // FR-CANVAS-180: the stored layout, or the one that suits the box.
   const layout = $derived<LinkCardLayout>(
-    link?.layout === 'side' || link?.layout === 'stacked'
-      ? link.layout
-      : ctx.height >= ctx.width * STACKED_RATIO
-        ? 'stacked'
-        : 'side',
+    canvasLinkLayout(link, ctx.width, ctx.height),
   )
   // The card reads `stacked` and nothing else (DR-0048).
   const shown = $derived<LinkBlockConfig | null>(
@@ -217,7 +208,12 @@
       />
       {#if changing}
         <button type="submit" onkeydown={cancelKey}>Save</button>
-        <button type="button" onkeydown={cancelKey} onclick={stopEditing}>Cancel</button>
+        <button
+          type="button"
+          class="secondary"
+          onkeydown={cancelKey}
+          onclick={stopEditing}>Cancel</button
+        >
       {:else}
         <button type="submit">Add</button>
       {/if}

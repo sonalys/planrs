@@ -184,6 +184,8 @@
     box-sizing: border-box;
     inline-size: 100%;
     block-size: 100%;
+    /* FR-CANVAS-197: entries are set in from the frame, as page text is. */
+    padding: 6px 8px;
     overflow: auto;
     overscroll-behavior: contain;
     background: var(--page);

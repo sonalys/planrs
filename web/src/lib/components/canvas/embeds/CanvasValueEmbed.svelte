@@ -147,7 +147,8 @@
     box-sizing: border-box;
     width: 100%;
     height: 100%;
-    padding: 6px;
+    /* FR-CANVAS-197: set in from the frame, as the other text blocks. */
+    padding: 8px 12px;
     overflow: auto;
     overscroll-behavior: contain;
     background: var(--page);
