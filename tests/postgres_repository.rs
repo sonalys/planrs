@@ -148,6 +148,19 @@ fn edit_of(state: &[u8], name: &str, value: Value) -> Vec<u8> {
     document.encode_state_since(&before)
 }
 
+/// An update that changes the document's content and none of its
+/// properties: it is stored, and leaves the listing data as it is. Writing
+/// a property the value it already holds would make no update at all
+/// (`NFR-RELIABILITY-021`).
+fn content_edit_of(state: &[u8]) -> Vec<u8> {
+    let mut document = CrdtDocument::restore(state, &[]).unwrap();
+    let before = document.state_vector();
+    document
+        .insert_page_block(0, &json!({"id": "block", "type": "text"}))
+        .unwrap();
+    document.encode_state_since(&before)
+}
+
 impl Database {
     /// A stored document with exactly `properties` and no content update,
     /// as the server stores a blob document: an update would replace the
@@ -449,10 +462,10 @@ async fn two_servers_appending_at_once_lose_no_update() {
         .fetch_one(&mut *first)
         .await
         .unwrap();
-        // This server's append; the same title, so only the log changes.
+        // This server's append; no property changes, so only the log does.
         let second = database
             .repository
-            .append_update(id, author, &edit_of(&state, "title", json!("Seed")))
+            .append_update(id, author, &content_edit_of(&state))
             .await
             .unwrap()
             .unwrap()
@@ -563,7 +576,7 @@ async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
         // the author, so only `state_current` can make it write the row.
         let update = tokio::spawn({
             let repository = database.repository.clone();
-            let edit = edit_of(&state, "title", json!("Seed"));
+            let edit = content_edit_of(&state);
             async move { repository.append_update(id, author, &edit).await }
         });
         database.wait_until_blocked_by(write_back_pid).await;
@@ -640,7 +653,7 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
             .encode_state();
         let second = database
             .repository
-            .append_update(id, author, &edit_of(&state, "title", json!("Listed")))
+            .append_update(id, author, &content_edit_of(&state))
             .await
             .unwrap()
             .unwrap()
