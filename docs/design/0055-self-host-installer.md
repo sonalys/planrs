@@ -49,9 +49,11 @@ The behavior is specified in `scripts/install.spec.md` (`FR-INSTALL`).
   `compose.yml` changes nothing and only checks whether both services run,
   offering to start them when they do not. A `.env` found without a
   `compose.yml` is kept: its password may already guard a database.
-- A new install never adopts what it did not create. It stops when the folder
-  holds other files, and when Docker already has containers or volumes of the
-  project the folder would use, naming the project and how to remove it. The
+- A new install never adopts what it did not create, except a `.env` with a
+  database password (FR-INSTALL-022). It stops when the folder holds other
+  files, and, unless it keeps such a `.env`, when Docker already has
+  containers or volumes of the project the folder would use, naming the
+  project and how to remove it. The
   project name is written into `compose.yml`, so moving the folder keeps its
   volumes.
 - Recommended settings: PostgreSQL not published, named volumes for the
@@ -82,12 +84,18 @@ The behavior is specified in `scripts/install.spec.md` (`FR-INSTALL`).
   moving `dev` tag until a versioned tag is published for everyone.
 - **Invariants** — the raw URL stays valid; the installer never rewrites an
   existing `compose.yml` or `.env` (FR-INSTALL-017, FR-INSTALL-022); a new
-  install never takes over an existing project (FR-INSTALL-023); a cut
+  install without a kept `.env` never takes over an existing project
+  (FR-INSTALL-023); a cut
   download runs nothing (FR-INSTALL-002); the database password is never a
   shared default (FR-INSTALL-006).
 - **Follow-up** — point `PLANRS_IMAGE`'s default at a versioned tag once one
   is published to a public registry; an upgrade path that pulls and restarts
-  could be added as an explicit option, never as the default re-run.
+  could be added as an explicit option, never as the default re-run. The
+  installer guards only one direction of the shared `planrs` project name: the
+  development `compose.yaml` has no `name:`, so a checkout named `planrs`
+  started after an install in `~/planrs` would replace the install's
+  containers. Giving it a name of its own renames the development volumes and
+  is left to a separate change.
 
 ## Alternatives considered
 

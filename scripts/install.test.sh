@@ -55,15 +55,15 @@ printf '%s\n' "$*" >>"$FAKE_LOG"
 # What Compose would see from the environment, once the installer is past its
 # version check.
 case "$*" in
-"compose version") ;;
-compose*) printf 'PLANRS_PORT=%s COMPOSE_PROJECT_NAME=%s\n' "${PLANRS_PORT-unset}" \
-  "${COMPOSE_PROJECT_NAME-unset}" >>"$FAKE_ENV_LOG" ;;
+"compose version --short") ;;
+compose*) printf 'PLANRS_PORT=%s COMPOSE_PROJECT_NAME=%s COMPOSE_FILE=%s\n' "${PLANRS_PORT-unset}" \
+  "${COMPOSE_PROJECT_NAME-unset}" "${COMPOSE_FILE-unset}" >>"$FAKE_ENV_LOG" ;;
 esac
 in_list() { case " $1 " in *" $2 "*) return 0 ;; esac; return 1; }
 case "$*" in
-"compose version")
+"compose version --short")
   [ -z "${FAKE_NO_PLUGIN-}" ] || { echo "docker: 'compose' is not a docker command." >&2; exit 1; }
-  echo "Docker Compose version v2.99.0"
+  echo "${FAKE_PLUGIN_VERSION:-2.99.0}"
   ;;
 info)
   case ${FAKE_DAEMON:-up} in
@@ -80,6 +80,7 @@ info)
   ;;
 "compose config --services")
   [ -f compose.yml ] || { echo "no configuration file provided: not found" >&2; exit 1; }
+  ! grep -q '^INVALID' compose.yml || { echo "yaml: line 1: did not find expected key" >&2; exit 1; }
   awk '/^services:/ { s = 1; next } /^[^ #]/ { s = 0 }
     s && /^  [A-Za-z0-9_-]+:$/ { sub(/^  /, ""); sub(/:$/, ""); print }' compose.yml
   ;;
@@ -117,8 +118,11 @@ EOF
 
 cat >"$fakes/curl" <<'EOF'
 #!/bin/sh
-# The app's setup status once the fake stack is running; no answer before.
+# The app's setup status once the fake stack is running and has missed the
+# first $FAKE_CURL_MISSES calls; no answer before.
 [ -f "$FAKE_STATE/running" ] || exit 7
+echo call >>"$FAKE_STATE/curl-calls"
+[ "$(wc -l <"$FAKE_STATE/curl-calls")" -gt "${FAKE_CURL_MISSES:-0}" ] || exit 7
 if [ -n "${FAKE_SETUP_DONE-}" ]; then printf '{"required":false}'; else printf '{"required":true}'; fi
 EOF
 
@@ -137,7 +141,7 @@ chmod +x "$fakes"/* "$standalone"/*
 tools="$work/tools"
 mkdir -p "$tools"
 for tool in sh bash dash busybox "$shell" cat od tr sed awk head ls mkdir mv rm chmod touch \
-  date sleep find env script; do
+  date sleep find env script grep wc; do
   if found="$(command -v "$tool")" && [[ ! -e "$tools/${tool##*/}" ]]; then
     ln -s "$found" "$tools/${tool##*/}"
   fi
@@ -181,6 +185,11 @@ home="$work/compose-v1"
 run "$home" PATH="$standalone:$fake_path" FAKE_NO_PLUGIN=1 FAKE_COMPOSE_VERSION=1.25.0 PLANRS_START=no
 check "FR-INSTALL-003 a Compose v1 binary is refused" \
   bash -c '[[ $0 -ne 0 && $1 == *"Compose v2"* ]] && test ! -e "$2"' "$code" "$out" "$home/planrs"
+
+home="$work/podman-compose"
+run "$home" FAKE_PLUGIN_VERSION=1.5.0 PLANRS_START=no
+check "FR-INSTALL-003 podman-compose behind docker compose is refused" \
+  bash -c '[[ $0 -ne 0 && $1 == *"podman-compose"* ]] && test ! -e "$2"' "$code" "$out" "$home/planrs"
 
 home="$work/compose-standalone"
 run "$home" PATH="$standalone:$fake_path" FAKE_NO_PLUGIN=1 FAKE_COMPOSE_VERSION=2.30.0 PLANRS_START=yes
@@ -254,10 +263,21 @@ check "FR-INSTALL-010 the project name follows Compose's rules for the folder" \
   grep -qx 'name: myplanrs' "$dir/compose.yml"
 check "FR-INSTALL-010 printed commands quote the folder" says "cd ~/'My Planrs' && docker compose up -d"
 
+bad_count=0
+home="$work/dot-dir"
+mkdir -p "$home/work-dir"
+run "$home" PLANRS_START=no PLANRS_DIR="$home/work-dir/."
+check "FR-INSTALL-010 PLANRS_DIR ending in /. names the project after the folder" \
+  grep -qx 'name: work-dir' "$home/work-dir/compose.yml"
+run "$home" PLANRS_START=no PLANRS_DIR="$home/a/../b//"
+check "FR-INSTALL-010 .. and extra slashes in PLANRS_DIR are resolved" \
+  bash -c 'grep -qx "name: b" "$0/b/compose.yml" && test ! -e "$0/a"' "$home"
+
 # shellcheck disable=SC2016 # the $(id) must reach the installer unexpanded
 for bad in PLANRS_PORT=80a PLANRS_PORT=0 PLANRS_PORT=65536 PLANRS_BIND=localhost \
-  PLANRS_BIND=::1 PLANRS_BIND=1.2.3 "PLANRS_IMAGE=bad image" 'PLANRS_IMAGE=x$(id)'; do
-  home="$work/bad-${bad%%=*}-$RANDOM"
+  PLANRS_BIND=::1 PLANRS_BIND=1.2.3 PLANRS_BIND=1.2.3.4.5 PLANRS_BIND=999.1.1.1 \
+  PLANRS_BIND=010.0.0.1 PLANRS_BIND=1.2.3.4. "PLANRS_IMAGE=bad image" 'PLANRS_IMAGE=x$(id)'; do
+  home="$work/bad-$((++bad_count))"
   run "$home" PLANRS_START=no "$bad"
   check "FR-INSTALL-011 $bad is refused before anything is written" \
     bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs"
@@ -298,6 +318,13 @@ check "FR-INSTALL-022 compose.yml is written next to it" \
   bash -c '[[ $0 -eq 0 ]] && grep -qx "name: planrs" "$1"' "$code" "$home/planrs/compose.yml"
 check "FR-INSTALL-025 settings that cannot apply are reported" says 'Ignoring PLANRS_PORT'
 
+home="$work/env-no-password"
+mkdir -p "$home/planrs"
+printf 'PLANRS_PORT=4000\n' >"$home/planrs/.env"
+run "$home" PLANRS_START=no
+check "FR-INSTALL-021 a .env without a database password is not adopted" \
+  bash -c '[[ $0 -ne 0 ]] && test ! -e "$1"' "$code" "$home/planrs/compose.yml"
+
 home="$work/project-taken"
 run "$home" PLANRS_START=no FAKE_VOLUMES=planrs
 check "FR-INSTALL-023 volumes of the same project stop a new install" \
@@ -319,6 +346,16 @@ check "FR-INSTALL-024 another stack's compose.yml is not started" \
   bash -c '[[ $0 -ne 0 && $1 == *"not a planrs stack"* ]]' "$code" "$out"
 check "FR-INSTALL-024 nothing is started" no_up "$home"
 
+home="$work/unreadable"
+mkdir -p "$home/planrs"
+printf 'INVALID: [\n' >"$home/planrs/compose.yml"
+run "$home" PLANRS_START=yes
+check "FR-INSTALL-024 a compose.yml that cannot be read is not started" \
+  bash -c '[[ $0 -ne 0 && $1 == *"cannot be read"* && $1 == *"did not find expected key"* ]]' "$code" "$out"
+check "FR-INSTALL-024 and is reported before saying planrs is set up" \
+  bash -c '[[ $0 != *"already set up"* ]]' "$out"
+check "FR-INSTALL-024 nothing is started there" no_up "$home"
+
 # --- FR-INSTALL-014: no terminal, no PLANRS_START ----------------------------
 
 home="$work/no-tty"
@@ -336,15 +373,18 @@ before="$(cat "$dir/compose.yml" "$dir/.env" | cksum)"
 files_before="$(cd "$dir" && find . | LC_ALL=C sort)"
 : >"$home/docker.log"
 : >"$home/env.log"
-run "$home" PLANRS_START=yes PLANRS_PORT=9999
+run "$home" PLANRS_START=yes PLANRS_PORT=9999 COMPOSE_PROJECT_NAME=other COMPOSE_FILE=other.yml
 check "FR-INSTALL-017 a re-run reports the existing install" says 'already set up'
 check "FR-INSTALL-017 a re-run leaves compose.yml and .env unchanged" \
   test "$(cat "$dir/compose.yml" "$dir/.env" | cksum)" = "$before"
 check "FR-INSTALL-017 a re-run adds no file" test "$(cd "$dir" && find . | LC_ALL=C sort)" = "$files_before"
 check "FR-INSTALL-017 .env stays private" mode_600 "$dir/.env"
 check "FR-INSTALL-025 install settings on a re-run are reported" says 'Ignoring PLANRS_PORT'
-check "FR-INSTALL-025 and never reach Compose" \
-  bash -c 'test -s "$0" && ! grep -qv "PLANRS_PORT=unset" "$0"' "$home/env.log"
+check "FR-INSTALL-025 with where to change them" says 'Change them in ~/planrs/.env'
+check "FR-INSTALL-025 and never reach Compose, nor do COMPOSE_* variables" \
+  bash -c 'test -s "$0" &&
+    ! grep -qv "PLANRS_PORT=unset COMPOSE_PROJECT_NAME=unset COMPOSE_FILE=unset" "$0"' "$home/env.log"
+check "FR-INSTALL-019 a stopped install is reported as not running" says 'planrs is not running.'
 check "FR-INSTALL-019 a stopped install is started" started "$home"
 check "FR-INSTALL-015 once up it prints the address" says 'planrs is running at http://localhost:3000'
 check "FR-INSTALL-027 it says to create the administrator" says 'create the administrator account'
@@ -378,7 +418,11 @@ check "FR-INSTALL-026 the default install says this computer only" \
 home="$work/network-note"
 run "$home" PLANRS_START=yes PLANRS_BIND=0.0.0.0
 check "FR-INSTALL-026 a network install warns about the administrator account" \
-  bash -c '[[ $0 == *"accepts connections from other devices"* && $0 != *"this computer only"* ]]' "$out"
+  bash -c '[[ $0 == *"whoever opens it first creates the administrator"* && $0 != *"this computer only"* ]]' "$out"
+home="$work/network-set-up"
+run "$home" PLANRS_START=yes PLANRS_BIND=0.0.0.0 FAKE_SETUP_DONE=1
+check "FR-INSTALL-026 with an administrator already there it does not warn" \
+  bash -c '[[ $0 == *"accepts connections from other devices"* && $0 != *"whoever opens it first"* ]]' "$out"
 
 # --- FR-INSTALL-016: a start that fails ---------------------------------------
 
@@ -386,6 +430,12 @@ home="$work/up-fails"
 run "$home" PLANRS_START=yes FAKE_UP_FAILS=1
 check "FR-INSTALL-016 a refused start exits non-zero" test "$code" -ne 0
 check "FR-INSTALL-016 a refused start shows Docker's error" says 'port is already allocated'
+
+home="$work/slow"
+run "$home" PLANRS_START=yes FAKE_CURL_MISSES=2
+check "FR-INSTALL-015 it keeps waiting until the app answers" \
+  bash -c '[[ $0 -eq 0 && $1 == *"planrs is running at"* ]] && test "$(wc -l <"$2")" -eq 3' \
+  "$code" "$out" "$home/state/curl-calls"
 
 home="$work/crashes"
 run "$home" PLANRS_START=yes FAKE_APP_CRASHES=1

@@ -72,25 +72,29 @@ has_word() {
 	esac
 }
 
+# Compose v2 or later. Compose v1 and podman-compose (which Podman's
+# `docker compose` may hand the call to) answer 1.x and lack what is used here.
+compose_v2() {
+	case $1 in
+	'' | 1.* | v1.* | *podman-compose*) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+
 # FR-INSTALL-003: Docker and Compose v2 are checked before any file is written.
 find_compose() {
 	command -v docker >/dev/null 2>&1 ||
 		die "Docker is not installed. Install Docker (https://docs.docker.com/get-docker/), then run this again."
-	if docker compose version >/dev/null 2>&1; then
+	if version=$(docker compose version --short 2>/dev/null) && compose_v2 "$version"; then
 		compose_cmd='docker compose'
 		return 0
 	fi
-	if command -v docker-compose >/dev/null 2>&1; then
-		version=$(docker-compose version --short 2>/dev/null) || version=''
-		case $version in
-		'' | 1.* | v1.*) ;;
-		*)
-			compose_cmd='docker-compose'
-			return 0
-			;;
-		esac
+	if command -v docker-compose >/dev/null 2>&1 &&
+		version=$(docker-compose version --short 2>/dev/null) && compose_v2 "$version"; then
+		compose_cmd='docker-compose'
+		return 0
 	fi
-	die "Docker Compose v2 is not installed. Install the Compose plugin (https://docs.docker.com/compose/install/), then run this again."
+	die "Docker Compose v2 is not installed (Compose v1 and podman-compose do not work). Install the Compose plugin (https://docs.docker.com/compose/install/), then run this again."
 }
 
 dc() {
@@ -115,6 +119,22 @@ check_daemon() {
 	fi
 }
 
+# An absolute path without ., .., or repeated and trailing slashes, so the
+# folder and its project are named like the folder Compose sees.
+normalize_path() {
+	printf '%s\n' "$1" | awk -F/ '{
+		n = 0
+		for (i = 1; i <= NF; i++) {
+			if ($i == "" || $i == ".") continue
+			if ($i == "..") { if (n > 0) n--; continue }
+			part[++n] = $i
+		}
+		out = ""
+		for (i = 1; i <= n; i++) out = out "/" part[i]
+		print (out == "" ? "/" : out)
+	}'
+}
+
 resolve_dir() {
 	if [ -n "${PLANRS_DIR-}" ]; then
 		dir=$PLANRS_DIR
@@ -127,13 +147,7 @@ resolve_dir() {
 	/*) ;;
 	*) dir=$(pwd)/$dir ;;
 	esac
-	while :; do
-		case $dir in
-		/) break ;;
-		*/) dir=${dir%/} ;;
-		*) break ;;
-		esac
-	done
+	dir=$(normalize_path "$dir")
 	shown_dir=$dir
 	if [ -n "${HOME-}" ] && [ "$HOME" != / ]; then
 		# shellcheck disable=SC2088 # shown to people, not expanded
@@ -160,6 +174,25 @@ project_name() {
 project_in_use() {
 	[ -n "$(docker ps -aq --filter "label=com.docker.compose.project=$1" 2>/dev/null)" ] ||
 		[ -n "$(docker volume ls -q --filter "label=com.docker.compose.project=$1" 2>/dev/null)" ]
+}
+
+# Four decimal parts of 0 to 255 without leading zeros, as Compose accepts.
+ipv4() {
+	case $1 in
+	'' | *[!0-9.]* | .* | *. | *..*) return 1 ;;
+	esac
+	saved_ifs=$IFS
+	IFS=.
+	# shellcheck disable=SC2086 # split on the dots; only digits and dots remain
+	set -- $1
+	IFS=$saved_ifs
+	[ $# -eq 4 ] || return 1
+	for part in "$@"; do
+		case $part in
+		0?* | ????*) return 1 ;;
+		esac
+		[ "$part" -le 255 ] || return 1
+	done
 }
 
 port_in_use() {
@@ -211,16 +244,15 @@ folder_is_free() {
 	return 0
 }
 
-# FR-INSTALL-025: install settings only shape a new install.
-warn_ignored_settings() {
+# FR-INSTALL-025: install settings only shape a new install; sets ignored to
+# the ones given anyway.
+collect_ignored_settings() {
 	ignored=''
 	for setting in PLANRS_PORT PLANRS_BIND PLANRS_IMAGE; do
 		eval "value=\${$setting-}"
 		# shellcheck disable=SC2154 # set by the eval above
 		[ -z "$value" ] || ignored="$ignored $setting"
 	done
-	[ -z "$ignored" ] ||
-		warn "Ignoring${ignored}: $1 Change them in $shown_dir/.env, then run: $cd_dir && $compose_cmd up -d"
 }
 
 write_env() {
@@ -326,8 +358,12 @@ install_folder() {
 
 	if [ -f "$dir/.env" ]; then
 		# FR-INSTALL-022: its password may already guard a database.
+		grep -q '^POSTGRES_PASSWORD=..*' "$dir/.env" ||
+			die "$shown_dir already exists and is not a planrs install folder: its .env holds no POSTGRES_PASSWORD. Choose another one with PLANRS_DIR=/path/to/folder."
 		keep_env=1
-		warn_ignored_settings "$shown_dir/.env is kept as it is."
+		collect_ignored_settings
+		[ -z "$ignored" ] ||
+			warn "Ignoring${ignored}: $shown_dir/.env is kept as it is. Change them there, then run: $cd_dir && $compose_cmd up -d"
 	else
 		keep_env=0
 		project_in_use "$project" &&
@@ -338,11 +374,8 @@ install_folder() {
 		case $image in
 		'' | *[!A-Za-z0-9._:/@-]*) die "PLANRS_IMAGE is not an image reference: '$image'." ;;
 		esac
-		case $bind in
-		*[!0-9.]* | *..* | .* | *.) die "PLANRS_BIND must be an IPv4 address such as 127.0.0.1 or 0.0.0.0, not '$bind'." ;;
-		*.*.*.*) ;;
-		*) die "PLANRS_BIND must be an IPv4 address such as 127.0.0.1 or 0.0.0.0, not '$bind'." ;;
-		esac
+		ipv4 "$bind" ||
+			die "PLANRS_BIND must be an IPv4 address such as 127.0.0.1 or 0.0.0.0, not '$bind'."
 		if [ -n "${PLANRS_PORT-}" ]; then
 			port=$PLANRS_PORT
 			case $port in
@@ -369,6 +402,8 @@ install_folder() {
 			umask 077
 			write_env >"$dir/.env.tmp"
 		)
+		# umask alone does not hold under a default ACL.
+		chmod 600 "$dir/.env.tmp"
 		mv -f "$dir/.env.tmp" "$dir/.env"
 	fi
 	write_compose >"$dir/compose.yml.tmp"
@@ -482,15 +517,21 @@ print_setup_note() {
 	esac
 }
 
-# FR-INSTALL-026
+# FR-INSTALL-026; $1 is the setup status.
 print_access_note() {
 	say ""
 	if [ "$scope" = local ]; then
 		say "planrs accepts connections from this computer only. To use it from other"
 		say "devices, serve it over HTTPS through a reverse proxy; see compose.yml."
-	else
-		warn "planrs accepts connections from other devices. Whoever opens it first creates the administrator account, so do that now. Signing in needs HTTPS there unless PLANRS_COOKIE_SECURE is off; see compose.yml."
+		return 0
 	fi
+	case $1 in
+	*'"required":true'*)
+		warn "planrs accepts connections from other devices, and whoever opens it first creates the administrator account: do that now."
+		;;
+	*) say "planrs accepts connections from other devices." ;;
+	esac
+	say "Signing in from them needs HTTPS unless PLANRS_COOKIE_SECURE is off; see compose.yml."
 }
 
 print_commands() {
@@ -540,6 +581,14 @@ start_planrs() {
 	ok "planrs is running at $url"
 }
 
+enter_folder() {
+	cd "$dir"
+	# From here on the folder's files decide, not leftover settings.
+	unset PLANRS_IMAGE PLANRS_BIND PLANRS_PORT POSTGRES_PASSWORD \
+		COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
+	check_stack
+}
+
 main() {
 	setup_output
 	find_compose
@@ -548,19 +597,17 @@ main() {
 
 	if [ -f "$dir/compose.yml" ]; then
 		# FR-INSTALL-017: never touch an existing install.
+		collect_ignored_settings
+		enter_folder
 		step "planrs is already set up in $shown_dir"
-		warn_ignored_settings "they apply to a new install only."
+		[ -z "$ignored" ] ||
+			warn "Ignoring${ignored}: they apply to a new install only. Change them in $shown_dir/.env, then run: $cd_dir && $compose_cmd up -d"
 		fresh=0
 	else
 		install_folder
+		enter_folder
 		fresh=1
 	fi
-
-	cd "$dir"
-	# From here on the folder's files decide, not leftover settings.
-	unset PLANRS_IMAGE PLANRS_BIND PLANRS_PORT POSTGRES_PASSWORD \
-		COMPOSE_FILE COMPOSE_PROJECT_NAME COMPOSE_PROFILES COMPOSE_ENV_FILES
-	check_stack
 
 	if is_running && read_address; then
 		# FR-INSTALL-018
@@ -580,7 +627,7 @@ main() {
 	if confirm_start "$question"; then
 		start_planrs
 		print_setup_note "$setup"
-		[ "$fresh" -eq 0 ] || print_access_note
+		[ "$fresh" -eq 0 ] || print_access_note "$setup"
 		print_commands
 	else
 		say ""

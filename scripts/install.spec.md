@@ -36,8 +36,8 @@ and DR-0055 for why the installer works this way.
 - **FR-INSTALL-002** A download of the installer cut short at any point shall
   run no command.
 - **FR-INSTALL-003** When Docker or Docker Compose v2 is missing, including
-  when the only Compose is a v1 binary, the installer shall stop before
-  writing anything, with a message naming what to install.
+  when the only Compose is a v1 binary or podman-compose, the installer shall
+  stop before writing anything, with a message naming what to install.
 - **FR-INSTALL-020** When the Docker daemon cannot be reached, the installer
   shall stop before writing anything, say whether Docker is not running or the
   user may not use it, and exit with a non-zero status.
@@ -51,8 +51,9 @@ and DR-0055 for why the installer works this way.
   files in named volumes, cap the size of both services' logs, restart both
   services unless stopped, and start the app only once the database reports
   healthy.
-- **FR-INSTALL-006** `.env` shall hold a database password generated at random
-  for that install, and shall be readable and writable by its owner only.
+- **FR-INSTALL-006** A `.env` the installer writes shall hold a database
+  password generated at random for that install, and shall be readable and
+  writable by its owner only.
 - **FR-INSTALL-007** The database shall not be published on a host port.
 - **FR-INSTALL-008** By default the app shall be published on port 3000 of
   `127.0.0.1` only.
@@ -65,8 +66,9 @@ and DR-0055 for why the installer works this way.
 - **FR-INSTALL-011** An install setting that is not a valid value shall stop
   the installer before it writes anything.
 - **FR-INSTALL-021** When the install folder holds no `compose.yml` and holds
-  anything besides a `.env` and the temporary files of an interrupted run, or
-  is not a folder, the installer shall stop without writing into it.
+  anything besides a `.env` and the temporary files of an interrupted run,
+  holds a `.env` without a database password, or is not a folder, the
+  installer shall stop without writing into it.
 - **FR-INSTALL-022** When the install folder holds a `.env` but no
   `compose.yml`, the installer shall keep that `.env` unchanged and write only
   `compose.yml`.
@@ -123,10 +125,13 @@ and DR-0055 for why the installer works this way.
 - `compose.yml` is moved into place last; its presence is what marks a
   finished install (FR-INSTALL-017). Temporary files are removed before they
   are written, so nothing is written through a link left at their names.
-- The project name is written into `compose.yml` as `name:`, computed as
-  Compose does from the folder name (lowercased, only `a-z0-9_-`), so the
-  folder can be moved without losing its volumes (FR-INSTALL-005,
-  FR-INSTALL-023). A planrs source checkout in a folder named `planrs` uses
+- `PLANRS_DIR` is made absolute and `.`, `..`, and repeated or trailing
+  slashes are resolved before anything else, so `PLANRS_DIR=.` names the
+  current folder. The project name is written into `compose.yml` as `name:`,
+  computed as Compose does from the folder name (lowercased, only `a-z0-9_-`,
+  leading `_` and `-` dropped), so the folder can be moved without losing its
+  volumes (FR-INSTALL-005, FR-INSTALL-023). Where Compose would refuse an
+  empty name, the installer uses `planrs`. A planrs source checkout in a folder named `planrs` uses
   the same project name as the default install; FR-INSTALL-023 keeps the
   installer from taking it over.
 - The question is written to and read from `/dev/tty` (FR-INSTALL-012).
@@ -134,8 +139,9 @@ and DR-0055 for why the installer works this way.
   install settings, `POSTGRES_PASSWORD`, and `COMPOSE_FILE`,
   `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`, and `COMPOSE_ENV_FILES`, so the
   folder's files alone decide what runs.
-- Running is read with `ps --filter status=running`, which every Compose v2
-  accepts. Readiness and FR-INSTALL-027 come from `GET /api/setup`, asked with
+- Compose v2 is told apart by `version --short`: Compose v1 and podman-compose,
+  which Podman's `docker compose` may call, answer `1.x`. Running is read with
+  `ps --filter status=running`, which every Compose v2 accepts. Readiness and FR-INSTALL-027 come from `GET /api/setup`, asked with
   curl or wget with proxies bypassed; only a 2xx answer counts.
 - Session cookies are `Secure` (`src/controller/session.rs`), so the loopback
   default (FR-INSTALL-008) is the address that works without HTTPS; the
@@ -145,20 +151,24 @@ and DR-0055 for why the installer works this way.
 
 - `scripts/install.test.sh` (`make install-test`) pipes the installer into
   `sh` with fake `docker`, `docker-compose`, `curl`, and `ss` commands on a
-  PATH that holds nothing else but basic tools. It covers every requirement
-  above except the 120-second timeout of FR-INSTALL-016: missing Docker,
-  missing Compose, a Compose v1 binary, and a standalone Compose v2; the files,
-  their contents, and the password and its file mode; a busy port and every
-  port busy; install settings, a quoted folder name, and invalid ports,
-  addresses, and images; an occupied folder, a hidden-only folder, a file at
-  the folder's path, and a `.env`-only folder; a project already in use; a
-  `compose.yml` of another stack; `PLANRS_START`, no terminal, and the
-  terminal question through `script` with the answers `n`, `y`, and empty;
-  re-runs while stopped, half running, and running, and the environment
-  Compose sees; a refused start and an app that stops while starting; an
-  unreachable or forbidden daemon; the setup and access notes; and the
-  installer cut after every seventh line, against a control run of the whole
-  file. The fakes record any call they do not know, and the suite fails on
+  PATH that holds nothing else but basic tools. Each requirement has at least
+  one case; not automated are the 120-second timeout of FR-INSTALL-016 and
+  answers that the real Compose, Docker, and app would give differently from
+  the fakes. The cases: missing Docker, missing Compose, a Compose v1 binary,
+  podman-compose, and a standalone Compose v2; the files, their contents, and
+  the password and its file mode; a busy port and every port busy; install
+  settings, a quoted folder name, `/.`, `..`, and extra slashes in
+  `PLANRS_DIR`, and invalid ports, addresses, and images; an occupied folder,
+  a hidden-only folder, a file at the folder's path, a `.env`-only folder, and
+  a `.env` without a password; a project already in use; a `compose.yml` of
+  another stack and one that cannot be read; `PLANRS_START`, no terminal, and
+  the terminal question through `script` with the answers `n`, `y`, and empty;
+  re-runs while stopped, half running, and running, with the messages and the
+  environment Compose sees; an app that answers on the third try, a refused
+  start, and an app that stops while starting; an unreachable or forbidden
+  daemon; the setup and access notes with and without an administrator; and
+  the installer cut after every seventh line, against a control run of the
+  whole file. The fakes record any call they do not know, and the suite fails on
   one. Where a real `docker compose` exists, it also validates the generated
   files with `docker compose config`.
 - CI runs the suite under Ubuntu's `sh` (dash) (FR-INSTALL-001);
