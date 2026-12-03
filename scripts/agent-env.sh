@@ -6,6 +6,9 @@
 #
 #   scripts/agent-env.sh up [--empty] [--fresh] [--rebuild]   (the default)
 #   scripts/agent-env.sh wait [--page TITLE] [--timeout SECONDS]
+#   scripts/agent-env.sh shot [--page TITLE] [--out FILE] [--width N]
+#                             [--height N] [--full]
+#   scripts/agent-env.sh blocks [--page TITLE]
 #   scripts/agent-env.sh status
 #   scripts/agent-env.sh down
 #
@@ -25,10 +28,18 @@
 #    `--page` names (case and a leading icon do not matter).
 # 3. Paste the snippet into `execute`; it returns the tab's id.
 #
+# Without the in-app browser tools, `shot` replaces step 3: it opens the
+# page in headless Chromium (the repo's Playwright), signed in with this
+# preview's session, waits for its content, and prints `screenshot <path>
+# (<title>, <w>x<h>)`, by default for a PNG in /tmp/opencode/deployments.
+# `blocks` prints a page's blocks from the stored document, for example
+# `blocks: text×10, checklist, view(canvas)`. Both fail at once when no
+# preview is running.
+#
 # Closing the task, killing it, or `down` removes everything it started:
 # the backend, Vite, the container, and this checkout's files in
-# /tmp/opencode/deployments (env file, credentials, cookie jar, logs, and
-# the server binary). A detached reaper finishes the cleanup when the
+# /tmp/opencode/deployments (env file, credentials, cookie jar, logs,
+# screenshots, and the server binary). A detached reaper finishes the cleanup when the
 # supervisor is killed before it can. Only a failed `up` leaves its logs, to
 # be read; the next `up` overwrites them. Each start therefore begins with an
 # empty database; `--fresh` also discards a container left behind (by a
@@ -43,6 +54,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 script=$root/scripts/$(basename "${BASH_SOURCE[0]}")
+caller_dir=$PWD
 cd "$root"
 
 name=$(basename "$root")
@@ -67,8 +79,10 @@ build_wasm_log=$deploy/$name.build-wasm.log
 backend_log=$deploy/$name.backend.log
 vite_log=$deploy/$name.vite.log
 session_log=$deploy/$name.session.log
+shot_log=$deploy/$name.shot.log
 preview_logs=("$supervisor_log" "$reaper_log" "$pg_log" "$install_log"
-  "$build_server_log" "$build_wasm_log" "$backend_log" "$vite_log" "$session_log")
+  "$build_server_log" "$build_wasm_log" "$backend_log" "$vite_log"
+  "$session_log" "$shot_log")
 wasm=web/src/wasm/planrs_bg.wasm
 
 # The session logic (web/scripts/agent-session.ts), run by bun with the
@@ -269,7 +283,7 @@ step_marker() { # step
 # nothing there then looks like a preview that is still running.
 forget_preview() {
   rm -f "$env_file" "$credentials_file" "$cookie_jar" "$backend_bin" \
-    "${preview_logs[@]}"
+    "${preview_logs[@]}" "$deploy/$name".*.png
 }
 
 # Remove this checkout's container, and confirm it is gone: a removal that
@@ -301,14 +315,10 @@ stop_recorded() {
 # Remove everything an env file records whose supervisor is gone: its
 # processes, this checkout's container, and this checkout's files.
 clean_recorded() {
-  local rm_pid=''
-  if [[ ${E[PG_CONTAINER]:-} == "$container" ]]; then
-    remove_container &
-    rm_pid=$!
-  fi
+  # Processes first: the backend writes back to the database as it stops.
   stop_recorded
-  if [[ -n $rm_pid ]]; then
-    wait "$rm_pid" || true
+  if [[ ${E[PG_CONTAINER]:-} == "$container" ]]; then
+    remove_container
   fi
   forget_preview
 }
@@ -419,23 +429,21 @@ print_ready() { # [page]
 
 pg_owned='' torn_down='' signalled='' failed=''
 
-# Stop everything at once so the cleanup fits a short grace period. The
-# container removal runs in a session of its own, so a SIGKILL to this
-# process group does not cut it short; the reaper covers the rest.
+# Stop the processes at once, then the container, so the cleanup fits a
+# short grace period. The container removal runs in a session of its own,
+# so a SIGKILL to this process group does not cut it short; the reaper
+# covers the rest.
 teardown() {
   [[ -z $torn_down ]] || return 0
   torn_down=1
   trap '' INT TERM HUP PIPE
+  # The task output is read by people: no job notices such as "Killed".
+  exec 2>/dev/null
   local rm_pid='' targets=() t
   # An `up` that comes now waits for this one to end, then starts afresh.
   if read_env && [[ ${E[SUPERVISOR_PID]:-} == "$$" ]]; then
     state=stopping
     write_env
-  fi
-  if [[ -n $pg_owned ]]; then
-    setsid "$docker" rm -f -v "$container" >/dev/null 2>&1 </dev/null &
-    rm_pid=$!
-    rm -f "$credentials_file" "$cookie_jar"
   fi
   t=$(owned_target "$step_pid" "$(step_marker "$step")")
   [[ -z $t ]] || targets+=("$t")
@@ -445,15 +453,21 @@ teardown() {
   fi
   t=$(owned_target "$backend_pid" "$backend_bin")
   [[ -z $t ]] || targets+=("$t")
+  # The backend writes the documents it holds back to Postgres as it stops,
+  # so the database goes only after it: removed first, the write would hang
+  # until the KILL.
   stop_targets "${targets[@]}"
-  if [[ -n $rm_pid ]]; then
+  if [[ -n $pg_owned ]]; then
+    rm -f "$credentials_file" "$cookie_jar"
+    setsid "$docker" rm -f -v "$container" >/dev/null 2>&1 </dev/null &
+    rm_pid=$!
     wait "$rm_pid" || true
     remove_container
   fi
   if read_env && [[ ${E[SUPERVISOR_PID]:-} == "$$" ]]; then
     if [[ -n $failed ]]; then
       # Keep the logs of the failure; the next `up` overwrites them.
-      rm -f "$env_file" "$backend_bin"
+      rm -f "$env_file" "$backend_bin" "$deploy/$name".*.png
       [[ -s $reaper_log ]] || rm -f "$reaper_log"
     else
       forget_preview
@@ -737,6 +751,86 @@ cmd_wait() {
   wait_ready "$timeout" && print_ready "$page"
 }
 
+# A ready preview of this checkout, with its env file read: wait for one
+# that is starting, and fail at once when none is running.
+require_ready() {
+  if read_env && live_supervisor; then
+    wait_ready 1200 1
+    return
+  fi
+  echo "failed: no preview running; start it with bash scripts/agent-env.sh up" >&2
+  return 1
+}
+
+cmd_shot() {
+  local page=() out='' width=1280 height=900 full='' target
+  while (($#)); do
+    case $1 in
+      --page)
+        page=(--page "${2:?--page needs a title}")
+        shift
+        ;;
+      --out)
+        out=${2:?--out needs a file}
+        shift
+        ;;
+      --width)
+        width=${2:?--width needs pixels}
+        shift
+        ;;
+      --height)
+        height=${2:?--height needs pixels}
+        shift
+        ;;
+      --full) full=1 ;;
+      *)
+        echo "failed: unknown option $1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+  if [[ ! $width =~ ^[1-9][0-9]*$ || ! $height =~ ^[1-9][0-9]*$ ]]; then
+    echo "failed: --width and --height take pixels" >&2
+    return 2
+  fi
+  require_ready || return 1
+  target=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --target-json "${page[@]}") ||
+    return 1
+  if [[ -z $out ]]; then
+    out=$deploy/$name.$(sed -n 's/.*"slug":"\([^"]*\)".*/\1/p' <<<"$target").png
+  elif [[ $out != /* ]]; then
+    out=$caller_dir/$out
+  fi
+  SHOT_TARGET=$target SHOT_OUT=$out SHOT_WIDTH=$width SHOT_HEIGHT=$height \
+    SHOT_FULL=$full env -C "$root/web" \
+    -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY \
+    node ./scripts/agent-shot.mjs 2>"$shot_log" || {
+    echo "failed: screenshot" >&2
+    tail -n 20 "$shot_log" >&2
+    return 1
+  }
+}
+
+cmd_blocks() {
+  local page=()
+  while (($#)); do
+    case $1 in
+      --page)
+        page=(--page "${2:?--page needs a title}")
+        shift
+        ;;
+      *)
+        echo "failed: unknown option $1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+  require_ready || return 1
+  "${session_cmd[@]}" --url "${E[WEB_URL]}" --blocks "${page[@]}"
+}
+
 cmd_status() {
   if read_env && live_supervisor; then
     if [[ ${E[STATE]:-} == ready ]]; then
@@ -777,6 +871,8 @@ case $cmd in
   up) cmd_up "$@" ;;
   --fresh | --rebuild) cmd_up "$cmd" "$@" ;;
   wait) cmd_wait "$@" ;;
+  shot) cmd_shot "$@" ;;
+  blocks) cmd_blocks "$@" ;;
   status) cmd_status ;;
   down) cmd_down ;;
   __reap) cmd_reap "$@" ;;

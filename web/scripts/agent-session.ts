@@ -44,6 +44,7 @@ import {
   parseIndexTree,
 } from '@/lib/models/indexTree'
 import { splitPageName } from '@/lib/models/pageModel'
+import type { PageSectionEntry } from '@/lib/models/types'
 import { initSync } from '@/wasm/planrs.js'
 
 /** A failure to report as `failed: <message>`, with the log when it helps. */
@@ -63,6 +64,10 @@ interface Options {
   log: string
   demo: boolean
   browserOnly: boolean
+  /** Print the page's blocks instead of a browser line. */
+  blocks: boolean
+  /** Print the target as JSON for scripts/agent-shot.mjs instead. */
+  targetJson: boolean
   page: string | null
   user: string | null
 }
@@ -72,7 +77,12 @@ function parseOptions(argv: readonly string[]): Options {
   const switches = new Set<string>()
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index]
-    if (flag === '--demo' || flag === '--browser-only') {
+    if (
+      flag === '--demo' ||
+      flag === '--browser-only' ||
+      flag === '--blocks' ||
+      flag === '--target-json'
+    ) {
       switches.add(flag)
       continue
     }
@@ -102,6 +112,8 @@ function parseOptions(argv: readonly string[]): Options {
     log: required('log'),
     demo: switches.has('--demo'),
     browserOnly: switches.has('--browser-only'),
+    blocks: switches.has('--blocks'),
+    targetJson: switches.has('--target-json'),
     page: values.get('page')?.trim() || null,
     user,
   }
@@ -438,14 +450,49 @@ async function readIndexTree(id: string): Promise<IndexTree> {
   }
 }
 
-/** The id of a page's last block, which the app renders last. */
-async function lastBlockId(pageId: string): Promise<string | null> {
+const blocksByPage = new Map<string, PageSectionEntry[]>()
+
+/** A page's blocks, in order, from its stored updates. */
+async function pageBlocks(pageId: string): Promise<PageSectionEntry[]> {
+  const known = blocksByPage.get(pageId)
+  if (known) return known
   const document = await loadDocument(pageId)
   try {
-    return parseSnapshot(document).blocks?.at(-1)?.id ?? null
+    const blocks = parseSnapshot(document).blocks ?? []
+    blocksByPage.set(pageId, blocks)
+    return blocks
   } finally {
     document.free()
   }
+}
+
+/** The id of a page's last block, which the app renders last. */
+async function lastBlockId(pageId: string): Promise<string | null> {
+  return (await pageBlocks(pageId)).at(-1)?.id ?? null
+}
+
+/** A block's kind; a view names the kind of the block it shows. */
+async function blockKind(block: PageSectionEntry): Promise<string> {
+  if (block.type !== 'view') return block.type
+  if (!block.view) return 'view(unlinked)'
+  const source = (await pageBlocks(block.view.$ref).catch(() => [])).find(
+    (candidate) => candidate.id === block.view?.block,
+  )
+  return `view(${source?.type ?? 'unreadable'})`
+}
+
+/** A page's blocks by kind, in order of first appearance: `text×10, …`. */
+async function describeBlocks(pageId: string | null): Promise<string> {
+  const counts = new Map<string, number>()
+  for (const block of pageId ? await pageBlocks(pageId) : []) {
+    const kind = await blockKind(block)
+    counts.set(kind, (counts.get(kind) ?? 0) + 1)
+  }
+  return (
+    [...counts]
+      .map(([kind, count]) => (count > 1 ? `${kind}×${count}` : kind))
+      .join(', ') || 'none'
+  )
 }
 
 async function applyDocumentBatch(
@@ -610,6 +657,8 @@ interface Target {
   pageId: string | null
   /** The page's last block, shown once its content has arrived. */
   blockId: string | null
+  /** The page's title without its icon; null for the app. */
+  title: string | null
 }
 
 async function chooseTarget(
@@ -633,12 +682,30 @@ async function chooseTarget(
       false,
     )
   }
-  if (!page) return { url: options.url, pageId: null, blockId: null }
+  if (!page) {
+    return { url: options.url, pageId: null, blockId: null, title: null }
+  }
   return {
     url: `${options.url}#/p/${page.id}`,
     pageId: page.id,
     blockId: await lastBlockId(page.id),
+    title: page.title,
   }
+}
+
+/** What scripts/agent-shot.mjs needs to open the target signed in. */
+function targetJson(target: Target): string {
+  const slug =
+    (target.title ?? 'workspace')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'page'
+  return JSON.stringify({
+    ...target,
+    slug,
+    host: new URL(options.url).hostname,
+    cookie: sessionCookie,
+  })
 }
 
 // --- Output ----------------------------------------------------------------------
@@ -694,6 +761,14 @@ async function main(): Promise<void> {
     throw new Failure('demo: no pages after adding the demo content')
   }
   const target = await chooseTarget(pages, welcomeId)
+  if (options.blocks) {
+    console.log(`blocks: ${await describeBlocks(target.pageId)}`)
+    return
+  }
+  if (options.targetJson) {
+    console.log(targetJson(target))
+    return
+  }
   if (!options.browserOnly) {
     console.log(
       `signed in as ${credentials.username} at ${options.url} (cookies: ${options.cookies}, credentials: ${options.credentials})`,

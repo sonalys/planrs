@@ -62,8 +62,19 @@ Three calls give a signed-in tab on a page of the demo workspace:
    without `--page` for the welcome page. It prints `ready <url> (env:
    <file>)` and `browser: <snippet>`.
 3. `execute`: paste the snippet. It returns
-   `{ tabID, login, shown, signedIn, title }` for a signed-in tab on that
-   page.
+   `{ tabID, login, shown, signedIn, title, blocks }` for a signed-in tab
+   on that page.
+
+When the session has no `tools.browser` (a `general` subagent, for
+example), replace step 3 with
+`bash scripts/agent-env.sh shot --page "Feature tour"` and read the PNG it
+names with the read tool. It prints
+`screenshot <path> (<title>, <width>x<height>)` once the page's content is
+on screen; `--full` captures the whole page, `--width`/`--height` set the
+viewport (1280x900), and `--out FILE` picks the file. It replaces any
+hand-written Playwright. `bash scripts/agent-env.sh blocks --page
+"Feature tour"` prints the page's blocks from the stored document, such as
+`blocks: text×10, checklist, view(canvas)`.
 
 `up` is safe to run at any time without checking anything first: it reuses
 this checkout's preview when one is running (and then prints what `wait`
@@ -79,7 +90,8 @@ a page's leading icon; an unknown title prints the titles there are.
 (by a reboot, say), and `up --rebuild` regenerates the WASM core. For API
 checks, use the session's cookie jar:
 `curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/…"`. Never
-start the backend, Vite, or Postgres by hand when this works.
+start the backend, Vite, or Postgres by hand when this works. Screenshots
+`shot` writes to that folder are removed with the preview.
 
 Take a screenshot of the tab:
 
@@ -87,15 +99,17 @@ Take a screenshot of the tab:
 await tools.browser.screenshot({ tabID })
 ```
 
-Read a page's blocks: each one is a `section.page-block` with its id in
-`data-page-section`, and a class names its type: `text-block` (headings
-are rich text too), `checklist-block`, `table-block`, `canvas-block`,
-`image-section`, `link-section-block`, or `flow-run`. `view-block` marks a
-view of another page's block, shown in a `checklist-block` or
-`table-block` section. See `PageSections.svelte`.
+Read a page's blocks in the tab: each one is a `section.page-block` with
+its id in `data-page-section`, and a class names its type: `text-block`
+(headings are rich text too), `checklist-block`, `table-block`,
+`canvas-block`, `image-section`, `link-section-block`, or `flow-run`. A
+view of another page's block is a `checklist-block` or `table-block`
+section with `view-block` whatever it shows, so the example names it by
+what renders inside: `view(canvas)`, `view(checklist)`, `view(table)`,
+`view(image)`, or `view(text)`. See `PageSections.svelte`.
 
 ```js
-const blocks = (await tools.browser.evaluate({ tabID, script: "return [...document.querySelectorAll('section.page-block[data-page-section]')].map((block) => ({ id: block.dataset.pageSection, type: [...block.classList].find((name) => /-(block|section)$|^flow-run$/.test(name) && !['page-block', 'view-block'].includes(name)), view: block.classList.contains('view-block'), text: block.innerText.slice(0, 60) }))" })).value
+const blocks = (await tools.browser.evaluate({ tabID, script: "const kind = (el) => el.querySelector('.canvas-root') ? 'canvas' : el.querySelector('.checklist') ? 'checklist' : el.querySelector('.table-cell, table') ? 'table' : el.querySelector('img') ? 'image' : 'text'; const own = { 'text-block': 'text', 'checklist-block': 'checklist', 'table-block': 'table', 'canvas-block': 'canvas', 'image-section': 'image', 'link-section-block': 'link', 'flow-run': 'flow' }; return [...document.querySelectorAll('section.page-block[data-page-section]')].map((block) => ({ id: block.dataset.pageSection, type: block.classList.contains('view-block') ? `view(${kind(block)})` : Object.keys(own).filter((name) => block.classList.contains(name)).map((name) => own[name])[0], text: block.innerText.slice(0, 40) }))" })).value
 ```
 
 ### Manual reference (only when the script cannot be used)
