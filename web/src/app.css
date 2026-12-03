@@ -1166,15 +1166,94 @@ button.folder-icon {
   font-size: 12px;
 }
 
+/* FR-SIDEBAR-066–FR-SIDEBAR-072: the sync indicator. The dot is a ring
+   whose hole is closed and whose track has the fill's colour, so it can open
+   into the ring and close again. Registered so these, and the fill, can
+   transition; without @property they change at once. */
+@property --sync-progress {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
+@property --sync-fill {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --sync-track {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: transparent;
+}
+
+@property --sync-hole {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
 .connection-dot {
+  --sync-fill: var(--muted);
+  --sync-track: var(--sync-fill);
+  --sync-hole: 0%;
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--muted);
+  /* FR-SIDEBAR-068: filled clockwise from the top; --sync-progress is set
+     inline from 0 to 1. */
+  background: conic-gradient(
+    var(--sync-fill) calc(var(--sync-progress) * 1turn),
+    var(--sync-track) 0
+  );
+  mask-image: radial-gradient(
+    closest-side,
+    transparent calc(var(--sync-hole) - 0.5px),
+    #000 var(--sync-hole)
+  );
+  /* Colour changes are not motion: they ease whatever the preference. */
+  transition:
+    --sync-track 220ms ease,
+    --sync-fill 220ms ease;
 }
 
 .connection-dot.online {
-  background: var(--good);
+  --sync-fill: var(--good);
+}
+
+/* FR-SIDEBAR-067: one and a half times the dot across, scaled so the
+   footer row does not move; a 2px ring over a faint track. */
+.connection-dot.syncing {
+  --sync-track: color-mix(in srgb, var(--sync-fill) 28%, transparent);
+  --sync-hole: 66.7%;
+  scale: 1.5;
+}
+
+/* FR-SIDEBAR-072: the shape and the fill only move when motion is welcome.
+   The fill eases a little longer than the shape; SYNC_RING_FULL_MS waits
+   for it. */
+@media (prefers-reduced-motion: no-preference) {
+  .connection-dot {
+    transition:
+      scale 220ms ease,
+      --sync-hole 220ms ease,
+      --sync-track 220ms ease,
+      --sync-fill 220ms ease,
+      --sync-progress 300ms ease-out;
+  }
+}
+
+/* Forced colours drop background gradients: keep them, in system colours. */
+@media (forced-colors: active) {
+  .connection-dot {
+    forced-color-adjust: none;
+    --sync-fill: GrayText;
+  }
+
+  .connection-dot.online {
+    --sync-fill: CanvasText;
+  }
 }
 
 .sidebar-action {

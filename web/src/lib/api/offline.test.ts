@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
-import { documentId } from '@/lib/models/ids'
+import { documentId, subjectId } from '@/lib/models/ids'
+import { enqueueMutation, removeMutation } from './workspaceQueue'
 import {
   cacheJson,
   cacheLocalUpdate,
@@ -17,10 +18,14 @@ import {
   listCachedDocumentIds,
   newUpdateKey,
   normalizeOfflinePagePolicy,
+  onUnsentChange,
   pendingDocumentUpdateCount,
   pruneOfflineDocuments,
   pruneSyncedOfflineDocuments,
+  putQueuedBlob,
   queueDocumentMutation,
+  queuePropertyPatch,
+  queueTrashMutation,
   readCachedState,
   readJson,
   readJsonArray,
@@ -29,10 +34,16 @@ import {
   readOfflineDocumentUsage,
   readOfflinePagePolicies,
   readPendingUpdates,
+  readPropertyPatches,
   readRecentOfflineDocuments,
   readRollbackMarker,
+  readTrashMutations,
+  removeDocumentMutation,
   removeJson,
   removePendingUpdates,
+  removePropertyPatch,
+  removeQueuedBlob,
+  removeTrashMutation,
   resetWorkspaceCaches,
   SIGNED_OUT_KEY,
   touchRecentDocument,
@@ -69,6 +80,74 @@ describe('pending document update count', () => {
 
     await removePendingUpdates(id, [key])
     expect(await pendingDocumentUpdateCount()).toBe(before)
+  })
+})
+
+describe('the unsent change notice', () => {
+  // FR-SIDEBAR-073: the sync indicator counts again when a queue changes.
+  it('tells its listeners when a change is queued and when it leaves its queue', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000250')
+    const blob = documentId('0190a000-0000-7000-8000-000000000251')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const heard = vi.fn()
+    const stop = onUnsentChange(heard)
+    try {
+      const key = newUpdateKey()
+      await cacheLocalUpdate(id, key, update)
+      expect(heard).toHaveBeenCalledTimes(1)
+      await removePendingUpdates(id, [key])
+      expect(heard).toHaveBeenCalledTimes(2)
+
+      const upload = newUpdateKey()
+      await putQueuedBlob({
+        key: upload,
+        kind: 'upload',
+        blob,
+        document: id,
+        name: 'Floor plan.png',
+        media_type: 'image/png',
+        size: 1,
+        bytes: new Uint8Array([1]).buffer,
+        owner: null,
+        queuedAt: Date.now(),
+      })
+      expect(heard).toHaveBeenCalledTimes(3)
+      await removeQueuedBlob(upload)
+      expect(heard).toHaveBeenCalledTimes(4)
+
+      queuePropertyPatch(id, { title: 'Plan' })
+      expect(heard).toHaveBeenCalledTimes(5)
+      const patch = readPropertyPatches().find((entry) => entry.id === id)
+      if (patch) removePropertyPatch(patch)
+      expect(heard).toHaveBeenCalledTimes(6)
+
+      queueTrashMutation(id, 'delete')
+      expect(heard).toHaveBeenCalledTimes(7)
+      const trashed = readTrashMutations().find((entry) => entry.id === id)
+      if (trashed) removeTrashMutation(trashed)
+      expect(heard).toHaveBeenCalledTimes(8)
+
+      const relation = enqueueMutation({
+        kind: 'delete_relation',
+        subject_id: subjectId('0190a000-0000-7000-8000-000000000252'),
+        object_type: 'document',
+        object_id: id,
+      })
+      expect(heard).toHaveBeenCalledTimes(9)
+      removeMutation(relation.id)
+      expect(heard).toHaveBeenCalledTimes(10)
+
+      queueDocumentMutation({ kind: 'create', id, properties: {} })
+      expect(heard).toHaveBeenCalledTimes(11)
+      removeDocumentMutation(id)
+      expect(heard).toHaveBeenCalledTimes(12)
+    } finally {
+      stop()
+    }
+    queuePropertyPatch(id, { title: 'Unheard' })
+    expect(heard).toHaveBeenCalledTimes(12)
+    const unheard = readPropertyPatches().find((entry) => entry.id === id)
+    if (unheard) removePropertyPatch(unheard)
   })
 })
 

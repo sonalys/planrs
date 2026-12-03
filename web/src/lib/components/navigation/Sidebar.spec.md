@@ -1,16 +1,20 @@
 # Sidebar Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: sidebar selection, drag-and-drop movement, manual ordering, drop
-feedback, and the empty-folder row layout.
+feedback, the empty-folder row layout, and the footer's sync indicator.
 
 Implemented by: `Sidebar.svelte`, the sidebar orchestration in
 `web/src/lib/app/` (`workspaceTree.svelte.ts`, `sidebarSelection.svelte.ts`,
 `sidebarActions.svelte.ts`, `sidebarDrag.svelte.ts`), `AppSidebar.svelte`, and
-the ordering model in `indexTree.ts` / `folders.ts`.
+the ordering model in `indexTree.ts` / `folders.ts`. The sync indicator:
+`syncProgress.svelte.ts` (dot or ring, and the ring's fill),
+`connection.svelte.ts` (counting unsent changes as they change), the change
+notice in `offline.ts` / `workspaceQueue.ts`, and `.connection-dot` in
+`web/src/app.css`.
 
 Related specs: [indexTree.spec.md](../../models/indexTree.spec.md) (persisted
 page order), [product.spec.md](../../../../../docs/specs/product.spec.md)
@@ -131,6 +135,48 @@ for the folder dialog actions.
   page filter, the system shall list only standalone pages and shall omit
   checklist items and pages created only to back a table row.
 
+### Sync indicator
+
+The indicator sits beside the member's name in the sidebar footer and opens
+the connection popover. "Unsent changes" are the ones the popover counts:
+page edits, image uploads and image references, pages created or moved to or
+from the trash, property changes, and access changes made on this device that
+the server has not stored yet.
+
+- **FR-SIDEBAR-066** With no ring showing (FR-SIDEBAR-067), the indicator
+  shall be a filled dot, in the online colour while connected and in the
+  muted colour while connecting or offline.
+- **FR-SIDEBAR-067** While connected, when unsent changes have been waiting
+  for 400 milliseconds, the indicator shall become a hollow ring one and a
+  half times the dot's diameter.
+- **FR-SIDEBAR-068** The ring shall fill clockwise from the top in proportion
+  to the changes sent since the device last had none waiting, out of those
+  sent plus those still waiting; a change queued while the ring shows shall
+  add to the changes still waiting.
+- **FR-SIDEBAR-069** When the last unsent change is sent while the ring
+  shows, the ring shall fill completely and then shrink back into the filled
+  dot.
+- **FR-SIDEBAR-070** Unsent changes that are all sent within 400 milliseconds
+  of the first of them being queued shall leave the dot unchanged.
+- **FR-SIDEBAR-071** While connecting or offline, the indicator shall be the
+  dot of FR-SIDEBAR-066 whatever is waiting; when the connection returns with
+  changes still waiting, FR-SIDEBAR-067 shall apply from that moment, counting
+  progress from the changes then waiting.
+- **FR-SIDEBAR-072** When the member prefers reduced motion, the indicator
+  shall change between dot and ring, and the ring's fill shall change, without
+  an animated transition.
+- **FR-SIDEBAR-073** The indicator's accessible name shall state the
+  connection state and the number of unsent changes, kept current while the
+  popover is closed, including changes queued or sent by the device's other
+  tabs.
+- **FR-SIDEBAR-074** The connection popover's status shall show a new number
+  of unsent changes once that number has held for one second, so a run of
+  changes is announced once; on opening, the popover shall show the number
+  last counted.
+- **FR-SIDEBAR-075** When the device's storage cannot be read, the indicator,
+  its accessible name, and the popover shall keep what they last showed
+  rather than report that everything is synced.
+
 ## Acceptance criteria
 
 - `web/src/lib/models/indexTree.test.ts` covers `order` parsing, validation, and
@@ -148,6 +194,31 @@ for the folder dialog actions.
   settings are open; verified in the running app.
 - `FR-SIDEBAR-065` — verified in the running app: both buttons measure 24 by
   24 CSS pixels and the row geometry matches the previous layout.
+- `FR-SIDEBAR-066`–`FR-SIDEBAR-071` — `syncProgress.svelte.test.ts` covers the
+  dot, the ring after 400 ms, no ring for changes sent sooner, the fill share
+  with changes queued meanwhile, the full ring before it shrinks, the next run
+  starting empty, a count that is not a number, and the dot while offline
+  with a fresh count on reconnect; its app cases follow a queued image upload
+  from the ring back to the dot, run the watch as an effect through a lost
+  and returned connection, stop counting once the watch is cleaned up, and
+  count again, less often while the count holds, what changed without a
+  notice. `Sidebar.test.ts` covers the dot's connection colour and the ring's
+  class and fill. Verified in the running app: queued changes open the ring,
+  which fills as they are sent and shrinks back into the dot; offline it
+  stays the grey dot, and the ring starts empty once the connection returns.
+- `FR-SIDEBAR-072` — `.connection-dot` in `web/src/app.css` sets its shape and
+  fill transitions only under `prefers-reduced-motion: no-preference`;
+  verified in the running app.
+- `FR-SIDEBAR-073` — `Sidebar.test.ts` covers the indicator's accessible name;
+  `syncProgress.svelte.test.ts` covers the count kept current with the popover
+  closed and every change heard while a count runs, and `offline.test.ts`
+  ("the unsent change notice") covers the notice every queue gives when it
+  changes. The other tabs hear it over a `BroadcastChannel`
+  (`notifyUnsentChange` in `offline.ts`).
+- `FR-SIDEBAR-074` — `syncProgress.svelte.test.ts` ("lets the popover status
+  settle before it changes").
+- `FR-SIDEBAR-075` — `syncProgress.svelte.test.ts` ("keeps what it showed
+  when the device storage cannot be read").
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

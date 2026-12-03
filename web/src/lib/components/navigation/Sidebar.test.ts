@@ -46,6 +46,7 @@ function props(
     indexReady: true,
     isAdmin: false,
     pendingSyncLabel: '',
+    pendingSyncStatus: '',
     publicMode: false,
     renamingFolderId: null,
     renamingPageId: null,
@@ -229,6 +230,41 @@ describe('Sidebar', () => {
     )
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Signing out failed. Try again.',
+    )
+  })
+
+  // FR-SIDEBAR-066
+  it('shows the sync indicator as a dot in the connection colour', async () => {
+    const { container, rerender } = render(Sidebar, props())
+    const dot = container.querySelector('.connection-trigger .connection-dot')
+    expect(dot).toHaveClass('online')
+    expect(dot).not.toHaveClass('syncing')
+
+    await rerender({ connectionOnline: false, connectionLabel: 'Offline' })
+    expect(dot).not.toHaveClass('online')
+  })
+
+  // FR-SIDEBAR-067, FR-SIDEBAR-068
+  it('shows the sync ring filled as far as the changes are sent', () => {
+    const { container } = render(
+      Sidebar,
+      props({ syncRing: true, syncProgress: 0.25 }),
+    )
+    const dot = container.querySelector<HTMLElement>('.connection-dot')
+    expect(dot).toHaveClass('syncing')
+    expect(dot?.style.getPropertyValue('--sync-progress')).toBe('0.25')
+    expect(dot).toHaveAttribute('aria-hidden', 'true')
+  })
+
+  // FR-SIDEBAR-073
+  it('names the connection and the unsent changes on the indicator', () => {
+    const { container } = render(
+      Sidebar,
+      props({ syncRing: true, pendingSyncLabel: '3 changes queued to sync.' }),
+    )
+    expect(container.querySelector('.connection-trigger')).toHaveAttribute(
+      'aria-label',
+      'Connected. 3 changes queued to sync.',
     )
   })
 

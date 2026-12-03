@@ -5,6 +5,7 @@ import {
   forgetDocument,
   onDeviceDataClear,
   onOfflineStorageProblem,
+  onUnsentChange,
   type OfflineStorageProblem,
   pendingDocumentUpdateCount,
   queuedBlobCount,
@@ -42,6 +43,7 @@ import {
   readDeviceOwner,
   replayAllowed,
 } from './session.svelte'
+import { SyncProgress } from './syncProgress.svelte'
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 
 class ConnectionState {
@@ -77,11 +79,18 @@ class ConnectionState {
         ? 'Connecting…'
         : 'Offline',
   )
+  /** FR-SIDEBAR-073, FR-SIDEBAR-075: the unsent changes, as last counted. */
   pendingSyncLabel = $derived.by(() => {
-    if (pendingSyncLoading) return 'Checking pending changes…'
+    if (!pendingSyncLoaded) return 'Checking pending changes…'
     if (pendingSyncCount === 0) return 'Everything is synced.'
     return `${pendingSyncCount} change${pendingSyncCount === 1 ? '' : 's'} queued to sync.`
   })
+  /**
+   * The popover's live status: `pendingSyncLabel` once it has held for
+   * `SYNC_STATUS_SETTLE_MS`, so counting while the member types is not
+   * announced at every change.
+   */
+  pendingSyncStatus = $state('Checking pending changes…')
   workspaceCacheTimer: ReturnType<typeof setTimeout> | null = null
 }
 
@@ -225,8 +234,6 @@ export function syncTransportWithNetwork() {
 
 let pendingSyncCount = $state(0)
 
-let pendingSyncLoading = $state(false)
-
 let pendingSyncLoaded = $state(false)
 
 export function requireOnline(action: string): boolean {
@@ -267,33 +274,148 @@ export async function countUnsentChanges({
   )
 }
 
+/** FR-SIDEBAR-066–FR-SIDEBAR-072: the sync indicator's dot or ring. */
+export const syncProgress = new SyncProgress()
+
 /**
- * The connection popover reads the unsent-change count on demand so watching
- * it does not add background work.
+ * FR-SIDEBAR-068: while changes wait and the connection is up, they are
+ * counted again after this long, doubling up to `SYNC_RECOUNT_MAX_MS` while
+ * the count stays the same. Changes say when they join or leave a queue;
+ * this catches a count that moved without a notice.
  */
-export async function refreshPendingSyncCount(): Promise<void> {
-  if (!pendingSyncLoaded) pendingSyncLoading = true
-  try {
-    pendingSyncCount = await countUnsentChanges()
-    pendingSyncLoaded = true
-  } finally {
-    pendingSyncLoading = false
+export const SYNC_RECOUNT_MS = 300
+export const SYNC_RECOUNT_MAX_MS = 5_000
+
+/**
+ * FR-SIDEBAR-074: how long the popover's status waits for the count to
+ * settle, so a run of counts is announced once.
+ */
+export const SYNC_STATUS_SETTLE_MS = 1_000
+
+let watchingUnsent = false
+let unsentCounting = false
+let unsentCountAgain = false
+let unsentWaiting = 0
+let unsentRecountDelay = SYNC_RECOUNT_MS
+let unsentRecountTimer: ReturnType<typeof setTimeout> | null = null
+let syncStatusTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Count the unsent changes for the indicator, its accessible name, and the
+ * popover (FR-SIDEBAR-073). One count runs at a time; changes heard
+ * meanwhile ask for one more. A count that cannot read the device's storage
+ * changes nothing shown: it is not taken for "nothing waits"
+ * (FR-SIDEBAR-075).
+ */
+async function countUnsentForIndicator(polled = false): Promise<void> {
+  if (unsentCounting) {
+    unsentCountAgain = true
+    return
   }
+  unsentCounting = true
+  const before = unsentWaiting
+  let heard = false
+  try {
+    do {
+      heard ||= unsentCountAgain
+      unsentCountAgain = false
+      const waiting = await countUnsentChanges({ strict: true })
+      const changed = waiting !== unsentWaiting
+      unsentWaiting = waiting
+      pendingSyncCount = waiting
+      if (!pendingSyncLoaded) {
+        pendingSyncLoaded = true
+        showSyncStatusNow()
+      } else if (changed) {
+        settleSyncStatus()
+      }
+      syncProgress.record(waiting)
+    } while (unsentCountAgain)
+  } catch {
+    // Storage that cannot be read leaves what is shown as it was.
+  } finally {
+    unsentCounting = false
+  }
+  // FR-SIDEBAR-068: a poll that finds nothing new waits longer next time;
+  // a change heard or found starts again from the shortest wait.
+  const quiet = polled && !heard && unsentWaiting === before
+  unsentRecountDelay = quiet
+    ? Math.min(unsentRecountDelay * 2, SYNC_RECOUNT_MAX_MS)
+    : SYNC_RECOUNT_MS
+  scheduleIndicatorRecount()
+}
+
+function scheduleIndicatorRecount(): void {
+  if (!watchingUnsent || unsentRecountTimer !== null) return
+  if (unsentWaiting === 0 || !connectionState.connectionOnline) return
+  unsentRecountTimer = setTimeout(() => {
+    unsentRecountTimer = null
+    void countUnsentForIndicator(true)
+  }, unsentRecountDelay)
+}
+
+function stopIndicatorRecount(): void {
+  if (unsentRecountTimer === null) return
+  clearTimeout(unsentRecountTimer)
+  unsentRecountTimer = null
+}
+
+/** The popover's status takes the count's label once it has held a while. */
+function settleSyncStatus(): void {
+  if (syncStatusTimer !== null) clearTimeout(syncStatusTimer)
+  syncStatusTimer = setTimeout(showSyncStatusNow, SYNC_STATUS_SETTLE_MS)
+}
+
+function showSyncStatusNow(): void {
+  if (syncStatusTimer !== null) clearTimeout(syncStatusTimer)
+  syncStatusTimer = null
+  connectionState.pendingSyncStatus = connectionState.pendingSyncLabel
+}
+
+// A cleared device has nothing left to count, and no database to open.
+onDeviceDataClear(() => {
+  stopIndicatorRecount()
+  unsentWaiting = 0
+})
+
+/**
+ * Keep the sync indicator current: count again whenever a queue of unsent
+ * changes changes, and when the connection comes or goes. For an `$effect`,
+ * which runs it again when the connection changes.
+ */
+export function watchSyncProgress(): () => void {
+  const online = connectionState.connectionOnline
+  return untrack(() => {
+    watchingUnsent = true
+    syncProgress.setOnline(online)
+    stopIndicatorRecount()
+    unsentRecountDelay = SYNC_RECOUNT_MS
+    // A change heard counts at once, and polls from the shortest wait again.
+    const stop = onUnsentChange(() => {
+      stopIndicatorRecount()
+      void countUnsentForIndicator()
+    })
+    void countUnsentForIndicator()
+    return () => {
+      watchingUnsent = false
+      stop()
+      stopIndicatorRecount()
+    }
+  })
+}
+
+/** Count the unsent changes again now, for the popover (FR-SIDEBAR-073). */
+export function refreshPendingSyncCount(): Promise<void> {
+  return countUnsentForIndicator()
 }
 
 export function handleConnectionToggle(event: Event): void {
   const details = event.currentTarget as HTMLDetailsElement
   connectionState.connectionMenuOpen = details.open
   if (details.open) {
-    pendingSyncLoaded = false
+    showSyncStatusNow()
     void refreshPendingSyncCount()
   }
-}
-
-export function pollPendingSyncCount() {
-  if (!connectionState.connectionMenuOpen) return
-  const interval = setInterval(() => void refreshPendingSyncCount(), 1_200)
-  return () => clearInterval(interval)
 }
 
 export function scheduleWorkspaceCache() {

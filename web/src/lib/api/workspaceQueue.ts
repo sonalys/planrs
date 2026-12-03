@@ -1,4 +1,11 @@
-import { cacheJson, listJsonKeys, readJson, readJsonArray, removeJson } from './offline'
+import {
+  cacheJson,
+  listJsonKeys,
+  notifyUnsentChange,
+  readJson,
+  readJsonArray,
+  removeJson,
+} from './offline'
 import type { DocumentId, FolderKey, SubjectId } from '@/lib/models/ids'
 import type { AccessGrant, AccessRelation } from '@/lib/models/types'
 
@@ -66,6 +73,7 @@ export function enqueueMutation(mutation: RelationMutation): QueuedMutation {
   }
   queue.push(entry)
   cacheJson(QUEUE_KEY, queue)
+  notifyUnsentChange()
   return entry
 }
 
@@ -74,6 +82,7 @@ export function removeMutation(id: string): void {
     QUEUE_KEY,
     readMutations().filter((entry) => entry.id !== id),
   )
+  notifyUnsentChange()
 }
 
 export function applyRelationMutation(
@@ -175,12 +184,16 @@ export function pruneRelationCaches(
   const queue = readMutations()
   if (!Array.isArray(queue)) {
     cacheJson(QUEUE_KEY, [])
+    notifyUnsentChange()
     return
   }
   const kept = queue.filter(
     (entry) => entry && !relationIsStale(entry.mutation, options),
   )
-  if (kept.length !== queue.length) cacheJson(QUEUE_KEY, kept)
+  if (kept.length !== queue.length) {
+    cacheJson(QUEUE_KEY, kept)
+    notifyUnsentChange()
+  }
 }
 
 function objectRelationsKey(

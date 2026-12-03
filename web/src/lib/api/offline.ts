@@ -131,6 +131,58 @@ function reportStorageProblem(problem: OfflineStorageProblem): void {
   for (const listener of storageProblemListeners) listener(problem)
 }
 
+const unsentChangeListeners = new Set<() => void>()
+
+/** Carries the notice of `notifyUnsentChange` to the device's other tabs. */
+let unsentChangeChannel: BroadcastChannel | null | undefined
+
+function unsentChannel(): BroadcastChannel | null {
+  if (unsentChangeChannel !== undefined) return unsentChangeChannel
+  unsentChangeChannel =
+    typeof BroadcastChannel === 'undefined'
+      ? null
+      : new BroadcastChannel('planrs-unsent-changes')
+  unsentChangeChannel?.addEventListener('message', tellUnsentChangeListeners)
+  return unsentChangeChannel
+}
+
+function tellUnsentChangeListeners(): void {
+  for (const listener of unsentChangeListeners) {
+    try {
+      listener()
+    } catch {
+      // The indicator is advisory; a queue write never fails because of it.
+    }
+  }
+}
+
+/**
+ * FR-SIDEBAR-073: hear when a tab of this device queued, or took off a
+ * queue, a change the server has not stored yet, so the sync indicator
+ * counts them again without polling. Returns a function that stops
+ * listening.
+ */
+export function onUnsentChange(listener: () => void): () => void {
+  unsentChannel()
+  unsentChangeListeners.add(listener)
+  return () => {
+    unsentChangeListeners.delete(listener)
+  }
+}
+
+/**
+ * Tell the listeners of `onUnsentChange`, in this tab and the device's
+ * others; a failing listener stops none.
+ */
+export function notifyUnsentChange(): void {
+  tellUnsentChangeListeners()
+  try {
+    unsentChannel()?.postMessage(null)
+  } catch {
+    // A closed channel only means the other tabs count on their own poll.
+  }
+}
+
 /** Once: every later read and write fails until the page reloads. */
 function markStorageStale(): void {
   if (storageStale) return
@@ -224,13 +276,19 @@ function readRecord<T>(store: string, key: IDBValidKey): Promise<T | null> {
   )
 }
 
+/** The stores whose records are changes the server has not stored yet. */
+const UNSENT_STORES: ReadonlySet<string> = new Set([PENDING, BLOBS])
+
 function putRecord(store: string, value: unknown): Promise<void> {
   return openDatabase().then(
     (db) =>
       new Promise<void>((resolve, reject) => {
         const transaction = db.transaction(store, 'readwrite')
         transaction.objectStore(store).put(value)
-        transaction.oncomplete = () => resolve()
+        transaction.oncomplete = () => {
+          resolve()
+          if (UNSENT_STORES.has(store)) notifyUnsentChange()
+        }
         transaction.onerror = () =>
           reject(transaction.error ?? new Error('Offline write failed'))
         transaction.onabort = () =>
@@ -247,7 +305,10 @@ function deleteRecords(store: string, keys: IDBValidKey[]): Promise<void> {
         const transaction = db.transaction(store, 'readwrite')
         const objectStore = transaction.objectStore(store)
         for (const key of keys) objectStore.delete(key)
-        transaction.oncomplete = () => resolve()
+        transaction.oncomplete = () => {
+          resolve()
+          if (UNSENT_STORES.has(store)) notifyUnsentChange()
+        }
         transaction.onerror = () =>
           reject(transaction.error ?? new Error('Offline delete failed'))
         transaction.onabort = () =>
@@ -611,6 +672,7 @@ export function discardForRollback(id: string, floor: string): Promise<string[]>
         reject(transaction.error ?? new Error('Offline rollback aborted'))
     })
     dropStateMemory(id)
+    if (removed.length > 0) notifyUnsentChange()
     return removed
   })
 }
@@ -667,6 +729,7 @@ export function rollbackToConfirmed(
     )
     dropStateMemory(id)
     stateCache.set(id, result.state)
+    if (result.removed.length > 0) notifyUnsentChange()
     return result
   })
 }
@@ -1394,6 +1457,7 @@ export function queueDocumentMutation(
   queued.push({ ...mutation, queuedAt: Date.now() })
   cacheJson(DOCUMENT_MUTATIONS_KEY, queued)
   unsyncedDocumentSet().add(mutation.id)
+  notifyUnsentChange()
 }
 
 export function readDocumentMutations(): DocumentMutation[] {
@@ -1440,6 +1504,7 @@ export function removeDocumentMutation(id: string): void {
     readDocumentMutations().filter((entry) => entry.id !== id),
   )
   unsyncedDocumentSet().delete(id)
+  notifyUnsentChange()
 }
 
 /** Whether the server does not know this document yet. */
@@ -1490,6 +1555,7 @@ export function queueTrashMutation(
     queued.push({ id, action, queuedAt: Date.now() })
   }
   cacheJson(TRASH_MUTATIONS_KEY, queued)
+  notifyUnsentChange()
 }
 
 export function removeTrashMutation(mutation: TrashMutation): void {
@@ -1500,6 +1566,7 @@ export function removeTrashMutation(mutation: TrashMutation): void {
         !(entry.id === mutation.id && entry.queuedAt === mutation.queuedAt),
     ),
   )
+  notifyUnsentChange()
 }
 
 export function queuePropertyPatch(
@@ -1509,6 +1576,7 @@ export function queuePropertyPatch(
   const patches = readJsonArray<PropertyPatch>(PROPERTY_PATCHES_KEY)
   patches.push({ id, properties, queuedAt: Date.now() })
   cacheJson(PROPERTY_PATCHES_KEY, patches)
+  notifyUnsentChange()
 }
 
 export function readPropertyPatches(): PropertyPatch[] {
@@ -1524,6 +1592,7 @@ export function removePropertyPatch(patch: PropertyPatch): void {
       ),
   )
   cacheJson(PROPERTY_PATCHES_KEY, patches)
+  notifyUnsentChange()
 }
 
 export function isNetworkError(error: unknown): boolean {
