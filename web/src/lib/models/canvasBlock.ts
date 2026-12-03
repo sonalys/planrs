@@ -39,9 +39,18 @@ export const CANVAS_BLOCK_KINDS = [
 ] as const
 export type CanvasBlockKind = (typeof CANVAS_BLOCK_KINDS)[number]
 
+/**
+ * A link object's link (FR-CANVAS-180): a link block's config, whose card
+ * layout may also be `side` explicitly, since without one the object picks
+ * the layout that suits its box.
+ */
+export type CanvasLinkConfig = Omit<LinkBlockConfig, 'layout'> & {
+  layout?: 'stacked' | 'side'
+}
+
 export type CanvasBlockValue =
   | { type: 'image'; image: ImageBlockConfig }
-  | { type: 'link'; link: LinkBlockConfig | null }
+  | { type: 'link'; link: CanvasLinkConfig | null }
   | { type: 'table'; table: TableSectionConfig }
   | { type: 'checklist'; checklist: { $ref: DocumentId } }
   | { type: 'view'; view: ViewBlockConfig | null }
@@ -53,6 +62,21 @@ export const CANVAS_BLOCK_PROPERTY = 'block'
 
 /** FR-CANVAS-175: the height of the top bar, in canvas units. */
 export const CANVAS_BLOCK_BAR_HEIGHT = 28
+
+/**
+ * FR-CANVAS-176: the height of the top bar under a coarse pointer, in canvas
+ * units: a finger needs more to press and drag.
+ */
+export const CANVAS_BLOCK_BAR_HEIGHT_COARSE = 36
+
+/**
+ * The height of a block object's top bar, in canvas units. The bar is drawn
+ * this tall and a point is in the content below it by the same measure, so
+ * what is drawn and what is hit agree (FR-CANVAS-176).
+ */
+export function canvasBlockBarHeight(coarse: boolean): number {
+  return coarse ? CANVAS_BLOCK_BAR_HEIGHT_COARSE : CANVAS_BLOCK_BAR_HEIGHT
+}
 
 /** FR-CANVAS-177: a block object is never resized below this. */
 export const CANVAS_BLOCK_MIN_SIZE = { width: 120, height: 72 } as const
@@ -81,6 +105,40 @@ export const CANVAS_BLOCK_LABELS: Record<CanvasBlockKind, string> = {
   dict: 'Dictionary',
 }
 
+/**
+ * FR-CANVAS-173: where a new block object of a kind goes: its starting size,
+ * centred on `at` (canvas coordinates), on whole canvas units.
+ */
+export function canvasBlockRect(
+  kind: CanvasBlockKind,
+  at: { x: number; y: number },
+): { x: number; y: number; width: number; height: number } {
+  const size = CANVAS_BLOCK_DEFAULT_SIZE[kind]
+  return {
+    x: Math.round(at.x - size.width / 2),
+    y: Math.round(at.y - size.height / 2),
+    width: size.width,
+    height: size.height,
+  }
+}
+
+/**
+ * FR-CANVAS-176: whether a point (canvas coordinates) is in a block object's
+ * content, below its top bar of `barHeight` canvas units.
+ */
+export function inCanvasBlockContent(
+  object: { x: number; y: number; width: number; height: number },
+  point: { x: number; y: number },
+  barHeight: number,
+): boolean {
+  return (
+    point.x >= object.x &&
+    point.x <= object.x + object.width &&
+    point.y >= object.y + Math.min(barHeight, object.height) &&
+    point.y <= object.y + object.height
+  )
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -98,6 +156,7 @@ export function readCanvasBlock(raw: unknown): CanvasBlockValue | null {
         : null
     case 'link':
       return raw.link === null ||
+        raw.link === undefined ||
         (isRecord(raw.link) && typeof raw.link.href === 'string')
         ? ({ type: 'link', link: raw.link ?? null } as CanvasBlockValue)
         : null

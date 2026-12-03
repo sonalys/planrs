@@ -43,6 +43,7 @@ import {
   canWriteReference,
   requirePageWrite,
 } from './access.svelte'
+import { isCanvasSection } from './canvasSections.svelte'
 import { cellSetupState } from './cellSetup.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import { documentSummary } from './documents.svelte'
@@ -532,7 +533,7 @@ function openTable(sectionId: string): TableSectionConfig | null {
   if (tableDataState.tableSection?.id === sectionId) {
     return tableDataState.tableConfig
   }
-  const section = pageSectionsState.pageSections.find(
+  const section = pageSectionsState.pageAndCanvasSections.find(
     (entry) => entry.id === sectionId && entry.type === 'table',
   )
   return section ? (section.table ?? { columns: [], rows: [], cells: {} }) : null
@@ -710,6 +711,12 @@ export function removeTableColumn(
   const section = tableDataState.tableSection
   if (!columnId || !section) return
   if (tableDataState.tableConfig.columns.length <= 1) {
+    // DR-0056: a table object stays on its canvas; the object itself is
+    // taken off the canvas, as any object is.
+    if (isCanvasSection(section.id)) {
+      showWarning('A table needs at least one column.')
+      return
+    }
     requestConfirm({
       title: 'Remove table?',
       message:

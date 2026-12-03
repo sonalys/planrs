@@ -22,6 +22,11 @@ import {
   resolveCanvasObject,
 } from '@/lib/models/canvas'
 import {
+  CANVAS_BLOCK_PROPERTY,
+  type CanvasBlockKind,
+  readCanvasBlock,
+} from '@/lib/models/canvasBlock'
+import {
   checklistDoneState,
   checklistEntryMapping,
   checklistEntryValue,
@@ -293,6 +298,11 @@ interface CanvasPreviewShape extends Rect {
   text: string
   /** An arrow's line; null for every other shape. */
   path: Point[] | null
+  /**
+   * FR-CANVAS-190: the kind of a block object, drawn as a frame with a top
+   * bar and its kind's name; null for every other object.
+   */
+  block: CanvasBlockKind | null
 }
 
 export interface CanvasPreview {
@@ -330,8 +340,14 @@ export async function loadCanvasPreview(
   })
   const outlines = new Map(objects.map((object) => [object.id, object]))
   const shapes = objects.flatMap((object): CanvasPreviewShape[] => {
-    const path = object.shape === 'arrow' ? arrowPath(object, outlines) : null
-    if (object.shape === 'arrow' && !path) return []
+    // FR-CANVAS-190: an object is a block when its `block` value reads as
+    // one, whatever its shape says.
+    const block = readCanvasBlock(
+      known.get(object.id)?.properties[CANVAS_BLOCK_PROPERTY],
+    )
+    const path =
+      !block && object.shape === 'arrow' ? arrowPath(object, outlines) : null
+    if (!block && object.shape === 'arrow' && !path) return []
     return [
       {
         id: object.id,
@@ -345,6 +361,7 @@ export async function loadCanvasPreview(
         outline: object.stroke_style !== 'none',
         text: object.text,
         path,
+        block: block?.type ?? null,
       },
     ]
   })

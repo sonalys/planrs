@@ -16,7 +16,7 @@ import { imageFilesOf } from '@/lib/editor/imageFiles'
 import { imageAltFromName, imageDimension } from '@/lib/models/image'
 import { type DocumentId, newSectionId, tryDocumentId } from '@/lib/models/ids'
 import { linkImageBlob } from '@/lib/models/link'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { ImageBlockConfig, PageSectionEntry } from '@/lib/models/types'
 import { requirePageWrite } from './access.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { touchSelectedDocument } from './documents.svelte'
@@ -250,6 +250,54 @@ async function uploadImages(
     uploaded: results.filter((result) => typeof result !== 'string'),
     errors: results.filter((result) => typeof result === 'string'),
   }
+}
+
+/** An uploaded image for a caller that places it itself (FR-CANVAS-179). */
+export interface UploadedImageFile {
+  file: File
+  /** The image block's value: the blob, its natural size, and its alt. */
+  image: ImageBlockConfig
+  /** Kept on this device to upload later (FR-IMAGE-030). */
+  queued: boolean
+}
+
+/**
+ * FR-CANVAS-179: upload the image files among `files` for `page` as a paste
+ * into the page does (FR-IMAGE-004–FR-IMAGE-008), kept on this device while
+ * the server cannot be reached (FR-IMAGE-030), for a caller that places them
+ * itself. `errors` say why the others were not uploaded.
+ */
+export async function uploadImageFiles(
+  files: readonly File[],
+  page: DocumentId,
+): Promise<{ uploaded: UploadedImageFile[]; errors: string[] }> {
+  const { uploaded, errors } = await uploadImages(files, page)
+  return {
+    uploaded: uploaded.flatMap(({ file, block, queued }) =>
+      block.image ? [{ file, image: block.image, queued }] : [],
+    ),
+    errors,
+  }
+}
+
+/**
+ * FR-IMAGE-007, FR-IMAGE-009: the error naming uploaded images that were not
+ * added: the member `left` the page before they finished uploading, or
+ * `place` (the page, or a canvas on it) could not take them (`refused`).
+ */
+export function imagesNotAddedError(
+  files: readonly File[],
+  reason: 'left' | 'refused',
+  place = 'the page',
+): string {
+  const were = files.length === 1 ? 'was' : 'were'
+  const they = files.length === 1 ? 'it' : 'they'
+  const them = files.length === 1 ? 'it' : 'them'
+  return sentence(
+    reason === 'left'
+      ? `${fileLabels(files)} ${were} not added: you left the page before ${they} finished uploading.`
+      : `${fileLabels(files)} ${were} not added: ${place} could not take ${them}.`,
+  )
 }
 
 /**

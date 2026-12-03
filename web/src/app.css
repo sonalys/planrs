@@ -10427,6 +10427,196 @@ th {
   background: var(--canvas-line);
 }
 
+/* FR-CANVAS-173: the Insert menu, below its button and flipped where it
+   would not fit. It is a popover, so it is in the top layer. */
+.canvas-insert-menu {
+  position: fixed;
+  inset: auto;
+  width: 190px;
+  margin: 0;
+  padding: 4px;
+  overflow: visible;
+  border: 1px solid var(--canvas-line);
+  border-radius: 8px;
+  background: var(--canvas-island);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  color: var(--canvas-ink);
+  font: 13px/1.3 var(--sans);
+}
+
+@supports (position-area: block-end) {
+  .canvas-insert-menu {
+    position-area: block-end span-inline-end;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline;
+    margin-block: 6px;
+  }
+}
+
+/* Without popovers it opens under the toolbar, in the canvas. */
+@supports not selector(:popover-open) {
+  .canvas-insert-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: 3;
+  }
+}
+
+.canvas-insert-items {
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-toolbar .canvas-insert-items button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 8px;
+  border-radius: 5px;
+  text-align: left;
+}
+
+.canvas-toolbar .canvas-insert-items button:hover {
+  background: var(--canvas-island-hover);
+}
+
+.canvas-toolbar .canvas-insert-items button:focus-visible {
+  outline: 2px solid var(--canvas-accent);
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .canvas-toolbar .canvas-insert-items button {
+    min-height: 44px;
+  }
+}
+
+/* FR-CANVAS-175: a block object is a frame: a top bar with its kind and
+   title, and its content below, edge to edge. The border is drawn over the
+   edges, so the bar is exactly `--block-bar` tall, as hit testing counts it
+   (FR-CANVAS-176). */
+.canvas-object.canvas-block-object {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  overflow: hidden;
+  /* The content's own layers (a sticky table header, a column resizer, an
+     open chip editor) stay inside the object, beneath the objects stacked
+     above it; the selection and its handles are drawn after every object. */
+  isolation: isolate;
+  border-radius: 6px;
+  background: var(--canvas-paper);
+  color: var(--canvas-ink);
+  text-align: left;
+}
+
+.canvas-block-object::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: var(--block-border, 0 solid) var(--block-stroke, transparent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+/* With no border the content still stands apart from the sheet. */
+.canvas-block-object.borderless::after {
+  border: 1px solid var(--canvas-line);
+}
+
+.canvas-block-object.sharp {
+  border-radius: 0;
+}
+
+.canvas-block-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: var(--block-bar, 28px);
+  min-width: 0;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--canvas-line);
+  background: var(--block-fill, var(--canvas-island));
+  color: var(--canvas-ink);
+  font: 13px/1 var(--sans);
+  /* The bar is the handle the object is dragged by (FR-CANVAS-176). */
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  pointer-events: auto;
+}
+
+.canvas-surface.dragging .canvas-block-bar,
+.canvas-block-bar:active {
+  cursor: grabbing;
+}
+
+.canvas-root.read-only .canvas-block-bar {
+  cursor: default;
+}
+
+.canvas-block-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--canvas-muted);
+}
+
+.canvas-block-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-block-bar .canvas-text-editor {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0 2px;
+  font: inherit;
+  line-height: calc(var(--block-bar, 28px) - 1px);
+  white-space: nowrap;
+}
+
+.canvas-block-linked {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--canvas-accent);
+  color: #fff;
+}
+
+.canvas-block-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  /* The content takes its own presses, scrolls, and selections. */
+  pointer-events: auto;
+  cursor: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* With another tool, or Space held to pan, the canvas takes the press. */
+.canvas-surface:not([data-tool="select"]) .canvas-block-content,
+.canvas-surface.panning .canvas-block-content {
+  pointer-events: none;
+}
+
 /* The property editor: a title, tabs, then one labelled row per property. */
 .canvas-panel-head {
   display: flex;

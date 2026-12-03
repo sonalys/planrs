@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import { canvasStoredValue } from '@/lib/models/canvas'
+import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
 
 /*
  * Requirements: FR-SYNC-042, NFR-WS-004. The documents an open page links
@@ -39,7 +40,11 @@ vi.mock('@/lib/api/socket', async (importOriginal) => {
 })
 
 const { connectionState } = await import('./connection.svelte')
-const { setOfflinePolicy } = await import('./offline.svelte')
+const { offlineState, setOfflinePolicy, trackOfflineDependencies } =
+  await import('./offline.svelte')
+const { pageDocumentState } = await import('./pageDocument.svelte')
+const { routingState } = await import('./routing.svelte')
+const { tableDataState } = await import('./tableData.svelte')
 
 function stateOf(write: (document: WasmCrdtDocument) => void): Uint8Array {
   const document = new WasmCrdtDocument()
@@ -176,5 +181,56 @@ describe('offline download of a page and what it links to', () => {
       ...rest.map(() => 'state'),
       ...rest.map(() => 'close'),
     ])
+  })
+})
+
+describe('the documents the canvases of a page name', () => {
+  // DR-0056, FR-CANVAS-187: the list of a checklist object and the source
+  // of a view object stay available offline, as those of page blocks do.
+  it('keeps what the block objects of its canvases name', () => {
+    vi.useFakeTimers()
+    try {
+      connectionState.networkOnline = false
+      routingState.selectedId = newDocumentId()
+      const list = newDocumentId()
+      const viewed = newDocumentId()
+      const checklistObject = newDocumentId()
+      const viewObject = newDocumentId()
+      const shape = canvasStoredValue('shape', 'block')
+      tableDataState.tableDocValues = {
+        ...tableDataState.tableDocValues,
+        [checklistObject]: {
+          shape,
+          block: { type: 'checklist', checklist: { $ref: list } },
+        },
+        [viewObject]: {
+          shape,
+          block: {
+            type: 'view',
+            view: { $ref: viewed, block: newSectionId() },
+          },
+        },
+      }
+      pageDocumentState.snapshot = {
+        ...pageDocumentState.snapshot,
+        blocks: [
+          {
+            id: newSectionId(),
+            type: 'canvas',
+            canvas: {
+              objects: [{ $ref: checklistObject }, { $ref: viewObject }],
+            },
+          },
+        ],
+      }
+      const stop = trackOfflineDependencies()
+      vi.advanceTimersByTime(200)
+      stop()
+      expect(offlineState.offlineDependencyIds).toEqual(
+        expect.arrayContaining([list, viewed]),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

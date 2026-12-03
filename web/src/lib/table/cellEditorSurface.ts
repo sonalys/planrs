@@ -225,6 +225,23 @@ export function floatCellEditor(node: HTMLElement, minWidth: number) {
   }
 
   place()
+  // DR-0056: a cell of a table on a canvas moves with the canvas's pan and
+  // zoom, which neither scroll nor resize anything; follow it each frame
+  // while the editor is open.
+  let follow = 0
+  if (cell.closest('[data-canvas-embed]')) {
+    let last = ''
+    const track = () => {
+      const box = cell.getBoundingClientRect()
+      const at = `${box.left} ${box.top} ${box.width} ${box.height}`
+      if (at !== last) {
+        last = at
+        place()
+      }
+      follow = requestAnimationFrame(track)
+    }
+    follow = requestAnimationFrame(track)
+  }
   const observer = new ResizeObserver(schedule)
   observer.observe(node)
   observer.observe(cell)
@@ -241,6 +258,7 @@ export function floatCellEditor(node: HTMLElement, minWidth: number) {
     },
     destroy() {
       if (frame !== 0) cancelAnimationFrame(frame)
+      if (follow !== 0) cancelAnimationFrame(follow)
       observer.disconnect()
       window.removeEventListener('scroll', schedule, true)
       window.removeEventListener('resize', schedule)

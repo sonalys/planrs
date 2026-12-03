@@ -18,8 +18,17 @@ import {
 import { isRichTextEmpty } from '@/lib/editor/richText'
 import type { SerializedFlowSection } from '@/lib/editor/virtualSections'
 import { createDraft, sameRecord } from '@/lib/forms/draft.svelte'
+import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import {
+  CANVAS_BLOCK_PROPERTY,
+  type CanvasBlockValue,
+  canvasBlockStoredValue,
+  readCanvasBlock,
+} from '@/lib/models/canvasBlock'
+import { planCanvasBlockCopy } from '@/lib/models/deepClone'
 import {
   type DocumentId,
+  isDocumentId,
   newDocumentId,
   newSectionId,
   tryDocumentId,
@@ -45,6 +54,11 @@ import {
   requirePageWrite,
 } from './access.svelte'
 import { forgetCanvasState } from './canvas.svelte'
+import {
+  canvasSectionEntry,
+  canvasSectionsState,
+  saveCanvasSection,
+} from './canvasSections.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
 import { cellSetupState } from './cellSetup.svelte'
 import { createChecklistSourceDocument } from './checklistPaste'
@@ -69,7 +83,7 @@ import { routingState } from './routing.svelte'
 import { tableCellsState } from './tableCells.svelte'
 import { tableColumnsState } from './tableColumns.svelte'
 import { stopTableSubscriptions } from './tableData.svelte'
-import { tableRowsState } from './tableRows.svelte'
+import { documentParent, tableRowsState } from './tableRows.svelte'
 
 export type PageSectionKey = string
 
@@ -101,6 +115,17 @@ class PageSectionsState {
         },
       }
     })
+  })
+  /**
+   * DR-0056: the page's blocks, then the virtual sections of the table,
+   * checklist, and view objects on its canvases. What the table and
+   * checklist modules walk; the page itself draws only `pageSections`.
+   */
+  pageAndCanvasSections = $derived.by(() => {
+    const virtual = canvasSectionsState.sections
+    return virtual.length === 0
+      ? this.pageSections
+      : [...this.pageSections, ...virtual]
   })
   isTemplatePage = $derived(
     pageDocumentState.snapshot.shape !== null &&
@@ -135,9 +160,15 @@ export function isReadOnlyView(sectionId: string | null | undefined): boolean {
   return findPageSection(sectionId)?.type === 'view'
 }
 
+/**
+ * The page block `id`, or the virtual section of a table, checklist, or view
+ * object on one of the page's canvases whose document id is `id` (DR-0056).
+ */
 export function findPageSection(id: string): PageSectionEntry | null {
   return (
-    pageSectionsState.pageSections.find((section) => section.id === id) ?? null
+    pageSectionsState.pageSections.find((section) => section.id === id) ??
+    canvasSectionEntry(id)?.section ??
+    null
   )
 }
 
@@ -194,6 +225,9 @@ export function focusAdjacentPageSection(
   direction: -1 | 1,
   blocksOnly = false,
 ): boolean {
+  // DR-0056: a block on a canvas has no neighbouring page block; the caret
+  // stays in it.
+  if (canvasSectionEntry(id)) return false
   return focusAdjacentSection(pageSectionsState.pageSections, id, direction, {
     blocksOnly,
   })
@@ -290,7 +324,13 @@ async function applyPageSectionUpdate(
 
 export function savePageSection(section: PageSectionEntry): Promise<boolean> {
   const index = pageSectionIndex(section.id)
-  if (index < 0) return Promise.resolve(false)
+  if (index < 0) {
+    // DR-0056: a virtual section is stored in its canvas object's `block`
+    // property, as one write and one step of the page's history.
+    return canvasSectionEntry(section.id)
+      ? saveCanvasSection(section)
+      : Promise.resolve(false)
+  }
   const current = pageSectionsState.pageSections[index]
   if (current && sameValue(current, section)) {
     return Promise.resolve(true)
@@ -551,12 +591,43 @@ async function cloneCanvasForPaste(
   const copies = new Map<DocumentId, DocumentId>(
     [...parts.keys()].map((id) => [id, newDocumentId()]),
   )
+  // FR-CANVAS-187: the copy of a table or checklist object gets copies of
+  // the documents that are parts of the original, made in the same batch.
+  // One whose parts cannot be read stays a link to the original, as an
+  // unreadable object does.
+  const blocks = new Map<DocumentId, CanvasBlockValue>()
+  const partOperations: DocumentBatchOperation[] = []
+  const partSources = new Map<DocumentId, string>()
+  for (const [id, document] of parts) {
+    const block = readCanvasBlock(
+      parseSnapshot(document).properties[CANVAS_BLOCK_PROPERTY],
+    )
+    if (block?.type !== 'table' && block?.type !== 'checklist') continue
+    const copyId = copies.get(id) as DocumentId
+    const planned = await planPastedBlockParts(id, copyId, block, pageId)
+    if (!planned) {
+      parts.delete(id)
+      copies.delete(id)
+      continue
+    }
+    if (planned.block !== block) blocks.set(id, planned.block)
+    partOperations.push(...planned.operations)
+    if (planned.block.type !== 'table') continue
+    for (const operation of planned.operations) {
+      partSources.set(operation.id, copyId)
+    }
+  }
+  if (parts.size === 0) return canvas
   const operations = [...parts].map(([id, document]) => {
+    const block = blocks.get(id)
     const changes = {
       source: sectionId,
       ...remappedArrowEnds(parseSnapshot(document).properties, (end) =>
         copies.get(end),
       ),
+      ...(block
+        ? { [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(block) }
+        : {}),
     }
     const updates = Object.entries(changes)
       .map(([name, value]) => document.setProperty(name, JSON.stringify(value)))
@@ -576,13 +647,22 @@ async function cloneCanvasForPaste(
     }
   })
   try {
-    const created = await workspace.applyDocumentBatch(operations)
+    const created = await workspace.applyDocumentBatch([
+      ...operations,
+      ...partOperations,
+    ])
     const ids = new Set(created.map((document) => document.id))
+    const objects = new Set<string>(copies.values())
+    // What each copy is a part of, before its content is read back.
+    const sourceOf = (id: DocumentId): string | undefined =>
+      objects.has(id) ? sectionId : partSources.get(id)
     documentsState.documents = [
-      ...created.map((document) => ({
-        ...document,
-        properties: { ...document.properties, source: sectionId },
-      })),
+      ...created.map((document) => {
+        const source = sourceOf(document.id)
+        return source === undefined
+          ? document
+          : { ...document, properties: { ...document.properties, source } }
+      }),
       ...documentsState.documents.filter((document) => !ids.has(document.id)),
     ]
     return {
@@ -594,6 +674,40 @@ async function cloneCanvasForPaste(
   } catch {
     // The objects could not be copied: the pasted canvas shows the originals.
     return canvas
+  }
+}
+
+/**
+ * FR-CANVAS-187: plan copies of the parts of pasted block object `objectId`
+ * for its copy `copyId` on page `pageId`. Null when the page it is on, or a
+ * part of it, cannot be read.
+ */
+async function planPastedBlockParts(
+  objectId: DocumentId,
+  copyId: DocumentId,
+  block: CanvasBlockValue,
+  pageId: DocumentId,
+): Promise<{
+  block: CanvasBlockValue
+  operations: DocumentBatchOperation[]
+} | null> {
+  try {
+    // The copied canvas may be on another page: its parts are there.
+    const from = await documentParent(objectId)
+    if (!from || !isDocumentId(from)) return null
+    return await planCanvasBlockCopy({
+      objectId,
+      copyId,
+      block,
+      from,
+      to: pageId,
+      placement: { content_type: PAGE_CONTENT_TYPE },
+      state: (id) => readPageState(id).catch(() => null),
+      parentOf: documentParent,
+      newId: newDocumentId,
+    })
+  } catch {
+    return null
   }
 }
 
@@ -756,6 +870,8 @@ export function forgetSectionState(section: PageSectionEntry): void {
 }
 
 export async function removeSection(section: PageSectionEntry): Promise<void> {
+  // DR-0056: a block on a canvas is an object of it, not a page block.
+  if (pageSectionIndex(section.id) < 0 && canvasSectionEntry(section.id)) return
   forgetSectionState(section)
   // Never leave the page with zero sections. Clearing the only text section
   // keeps its id stable; any other final section is replaced with the
@@ -783,6 +899,8 @@ export async function removeSection(section: PageSectionEntry): Promise<void> {
 }
 
 export async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
+  // DR-0056: only a page block; a block on a canvas is not one.
+  if (pageSectionIndex(id) < 0) return
   const section = findPageSection(id)
   if (!section) return
   const index = pageSectionIndex(id)
@@ -810,6 +928,7 @@ export async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
 
 export function confirmRemoveSection(id: PageSectionKey): void {
   if (!requirePageWrite()) return
+  if (pageSectionIndex(id) < 0) return
   const section = findPageSection(id)
   if (!section) return
   if (section.type === 'text' || section.type === 'heading') {

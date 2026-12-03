@@ -1,6 +1,13 @@
 <script lang="ts">
   import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
   import CanvasLinkPanel from '@/lib/components/canvas/CanvasLinkPanel.svelte'
+  import CanvasEmbed from '@/lib/components/canvas/embeds/CanvasEmbed.svelte'
+  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  import {
+    insertCanvasBlock,
+    pasteCanvasImages,
+    pasteCanvasLink,
+  } from '@/lib/app/canvasBlocks.svelte'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
   import { propertyLabel } from '@/lib/models/properties'
   import type { DocumentId } from '@/lib/models/ids'
@@ -75,6 +82,8 @@
   {/if}
 {/snippet}
 
+{#snippet blockContent(ctx: CanvasEmbedContext)}<CanvasEmbed {ctx} />{/snippet}
+
 <CanvasBlock
   sectionId={section.id}
   objects={canvasObjects(section)}
@@ -120,4 +129,11 @@
     ? () => void addSectionAfter(section.id)
     : undefined}
   {linkForm}
+  {blockContent}
+  selectRequest={canvasState.selectRequest?.sectionId === section.id
+    ? canvasState.selectRequest
+    : null}
+  oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
+  onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
+  onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
 />

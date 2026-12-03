@@ -185,6 +185,7 @@ describe('ViewBlockPreview', () => {
       outline: true,
       text: '',
       path: null,
+      block: null,
     }
     vi.mocked(loadCanvasPreview).mockResolvedValue({
       shapes: [
@@ -254,5 +255,62 @@ describe('ViewBlockPreview', () => {
     expect(container.querySelector('.view-block-caption')).toHaveTextContent(
       'Canvas 3 objects',
     )
+  })
+
+  // FR-CANVAS-190
+  it('draws a block object as a frame with a bar naming its kind', async () => {
+    vi.mocked(loadCanvasPreview).mockResolvedValue({
+      shapes: [
+        {
+          id: id(40),
+          shape: 'rectangle',
+          x: 0,
+          y: 0,
+          width: 300,
+          height: 160,
+          fill: 'transparent',
+          stroke: 'ink',
+          outline: true,
+          text: '',
+          path: null,
+          block: 'dict',
+        },
+        {
+          id: id(41),
+          shape: 'rectangle',
+          x: 320,
+          y: 0,
+          width: 100,
+          height: 50,
+          fill: 'transparent',
+          stroke: 'ink',
+          outline: true,
+          text: '',
+          path: null,
+          block: null,
+        },
+      ],
+      bounds: { x: 0, y: 0, width: 420, height: 160 },
+    })
+    const { container } = preview({
+      id: 'cv2' as SectionId,
+      type: 'canvas',
+      canvas: { objects: [{ $ref: id(40) }, { $ref: id(41) }] },
+    })
+
+    await waitFor(() =>
+      expect(container.querySelector('.view-canvas-mini')).not.toBeNull(),
+    )
+    const block = container.querySelector<HTMLElement>('[data-shape="block"]')
+    expect(block).toHaveAttribute('data-block-kind', 'dict')
+    expect(block?.querySelector('.view-canvas-mini-block-bar')).toHaveTextContent(
+      'Dictionary',
+    )
+    // The other object stays a plain rectangle.
+    expect(
+      Array.from(container.querySelectorAll('[data-shape]'), (node) =>
+        node.getAttribute('data-shape'),
+      ),
+    ).toEqual(['block', 'rectangle'])
   })
 })

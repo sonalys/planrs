@@ -4,10 +4,24 @@
   // FR-CANVAS-022: where a canvas is scrolled and zoomed to is kept on the
   // device, for as long as the app stays open.
   const viewports = new Map<string, Viewport>()
+  // FR-CANVAS-173: the last selection request each canvas has taken, so a
+  // canvas shown again does not take it a second time.
+  const takenSelections = new Map<string, number>()
+
+  // FR-CANVAS-173: the Insert menu is a popover where the browser has them,
+  // opened by an invoker command where it has those, and moved through with
+  // a focus group where it has one; otherwise script does each.
+  const POPOVER =
+    typeof HTMLElement !== 'undefined' && 'popover' in HTMLElement.prototype
+  const INVOKERS =
+    typeof HTMLButtonElement !== 'undefined' &&
+    'command' in HTMLButtonElement.prototype
+  const FOCUSGROUP =
+    typeof HTMLElement !== 'undefined' && 'focusGroup' in HTMLElement.prototype
 </script>
 
 <script lang="ts">
-  import { onDestroy, type Snippet, tick, untrack } from 'svelte'
+  import { flushSync, onDestroy, type Snippet, tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
@@ -78,11 +92,26 @@
     withGroups,
     recenter,
     zoomAt,
+    atLeastSize,
   } from '@/lib/models/canvas'
+  import {
+    CANVAS_BLOCK_KINDS,
+    CANVAS_BLOCK_LABELS,
+    CANVAS_BLOCK_MIN_SIZE,
+    type CanvasBlockKind,
+    type CanvasBlockValue,
+    type CanvasEmbedContext,
+    canvasBlockBarHeight,
+    inCanvasBlockContent,
+  } from '@/lib/models/canvasBlock'
   import type { DocumentId, UserId } from '@/lib/models/ids'
+  import { loneLink } from '@/lib/models/link'
   import { propertyEntry } from '@/lib/models/properties'
+  import { htmlIsLoneLink } from '@/lib/editor/clipboardHtml'
+  import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
 
-  type Tool = 'hand' | 'select' | CanvasShape
+  // There is no tool that draws a block object: Insert adds one.
+  type Tool = 'hand' | 'select' | Exclude<CanvasShape, 'block'>
   /** FR-CANVAS-099: where a dragged arrow end would be attached. */
   type Attachment = { id: DocumentId; anchor: CanvasAnchor | null }
   type Draft = Partial<CanvasValues> & { points?: Point[] }
@@ -161,6 +190,24 @@
     values?: CanvasValueContext
     /** FR-CANVAS-131: store an edited typed value of an object's text. */
     onvalue?: (objectId: DocumentId, value: unknown) => void
+    /** FR-CANVAS-175: what a block object's content is drawn with. */
+    blockContent?: Snippet<[CanvasEmbedContext]>
+    /** FR-CANVAS-141, FR-CANVAS-188: drawn in a view on another page. */
+    inView?: boolean
+    /**
+     * FR-CANVAS-173: add a block object of a kind, centred on a canvas point.
+     * Left out where nothing may be added.
+     */
+    oninsert?: (kind: CanvasBlockKind, at: Point) => void
+    /** FR-CANVAS-179: image files pasted or dropped on the canvas, at `at`. */
+    onpastefiles?: (files: File[], at: Point) => void
+    /** FR-CANVAS-180: a lone link pasted on the canvas, at `at`. */
+    onpastelink?: (href: string, at: Point) => void
+    /**
+     * FR-CANVAS-173: objects made elsewhere for this canvas to select, once
+     * they are drawn; each `key` is taken once.
+     */
+    selectRequest?: { ids: DocumentId[]; key: number } | null
   }
 
   type DisplayProps = ComponentProps<typeof PropertyValueDisplay>
@@ -205,7 +252,37 @@
     onvalue,
     nextStyle,
     onstyle,
+    blockContent,
+    inView = false,
+    oninsert,
+    onpastefiles,
+    onpastelink,
+    selectRequest = null,
   }: Props = $props()
+
+  const uid = $props.id()
+  const insertTriggerId = `${uid}-insert`
+  const insertMenuId = `${uid}-insert-menu`
+  /** FR-CANVAS-173: the key of Insert, after "Add an object from a page". */
+  const INSERT_KEY = '8'
+  const BLOCK_ICONS: Record<CanvasBlockKind, IconName> = {
+    image: 'image',
+    link: 'link',
+    table: 'table',
+    checklist: 'checklist',
+    view: 'block-view',
+    list: 'list',
+    dict: 'dict',
+  }
+  // The trigger opens the menu with the browser's own command where it can.
+  const insertTriggerAttributes: Record<string, string> = INVOKERS
+    ? { commandfor: insertMenuId, command: 'toggle-popover' }
+    : POPOVER
+      ? { popovertarget: insertMenuId }
+      : {}
+  const FOCUSGROUP_ATTRIBUTES: Record<string, string> = {
+    focusgroup: 'menu nomemory',
+  }
 
   const TOOLS: Array<{ tool: Tool; label: string; key: string; digit?: string }> =
     [
@@ -320,7 +397,8 @@
         handle: CanvasHandle
         start: Point
         bounds: Rect
-        origins: Array<{ id: DocumentId } & Rect>
+        // FR-CANVAS-177: a block object has a smallest size of its own.
+        origins: Array<{ id: DocumentId; block: boolean } & Rect>
       }
     | { kind: 'height'; startY: number; origin: number }
     | {
@@ -383,6 +461,68 @@
   let viewSent = ''
   // FR-CANVAS-065: the person being followed, by name as presence lists them.
   let following = $state<string | null>(null)
+  // FR-CANVAS-173: the Insert menu, its button, whether it is open, and
+  // whether opening it moves the focus into it (a keyboard open does).
+  let insertMenu = $state<HTMLDivElement | null>(null)
+  let insertTrigger = $state<HTMLButtonElement | null>(null)
+  let insertOpen = $state(false)
+  let insertEnter = false
+  let insertFromKey = false
+  // FR-CANVAS-176: a coarse pointer gets a taller top bar on block objects.
+  let coarse = $state(false)
+  const barHeight = $derived(canvasBlockBarHeight(coarse))
+
+  $effect(() => {
+    const query = window.matchMedia?.('(pointer: coarse)')
+    if (!query) return
+    coarse = query.matches
+    const update = () => (coarse = query.matches)
+    query.addEventListener?.('change', update)
+    return () => query.removeEventListener?.('change', update)
+  })
+
+  // FR-CANVAS-173: select what the app made for this canvas once it is drawn.
+  $effect(() => {
+    const request = selectRequest
+    if (!request || takenSelections.get(sectionId) === request.key) return
+    const drawn = new Set<string>(objects.map((object) => object.id))
+    if (!request.ids.every((id) => drawn.has(id))) return
+    untrack(() => {
+      takenSelections.set(sectionId, request.key)
+      tool = 'select'
+      menu = null
+      selection = withGroups(objects, request.ids)
+    })
+  })
+
+  // FR-CANVAS-173: the menu's state follows the popover's, and a keyboard
+  // open moves the focus to its first item.
+  $effect(() => {
+    const node = insertMenu
+    if (!node) return
+    const toggled = (event: Event) => {
+      const open = (event as Event & { newState?: string }).newState === 'open'
+      insertOpen = open
+      if (!open) return
+      placeInsertMenu()
+      if (insertEnter) insertItems()[0]?.focus({ preventScroll: true })
+      insertEnter = false
+    }
+    node.addEventListener('toggle', toggled)
+    return () => node.removeEventListener('toggle', toggled)
+  })
+
+  // Without popovers, a press outside the open menu closes it.
+  $effect(() => {
+    if (POPOVER || !insertOpen) return
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (insertMenu?.contains(target) || insertTrigger?.contains(target)) return
+      insertOpen = false
+    }
+    window.addEventListener('pointerdown', outside, true)
+    return () => window.removeEventListener('pointerdown', outside, true)
+  })
 
   $effect.pre(() => {
     viewport = viewports.get(sectionId) ?? { x: 0, y: 0, zoom: 1 }
@@ -570,7 +710,11 @@
       ? 'Next object'
       : selected.length > 1
         ? `${selected.length} objects`
-        : (single?.shape ?? '').replace(/^./, (letter) => letter.toUpperCase()),
+        : single?.block
+          ? CANVAS_BLOCK_LABELS[single.block.type]
+          : (single?.shape ?? '').replace(/^./, (letter) =>
+              letter.toUpperCase(),
+            ),
   )
   const onlyArrows = $derived(
     menuOpen ? selectedShapes.length === 0 : tool === 'arrow',
@@ -739,6 +883,121 @@
   }
 
   /**
+   * FR-CANVAS-176: the content of a block object an event is in, when it
+   * goes to the block's own controls: only with the selection tool, and only
+   * where that block is the topmost object and below its top bar, by the
+   * same measure the bar is drawn with.
+   */
+  function blockContentAt(event: {
+    target: EventTarget | null
+    clientX: number
+    clientY: number
+  }): HTMLElement | null {
+    const content =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>('[data-canvas-block-content]')
+        : null
+    if (!content || !surface?.contains(content)) return null
+    if (tool !== 'select' || spaceHeld) return null
+    const point = canvasPoint(event)
+    const hit = objectAt(point)
+    if (!hit || hit.id !== content.dataset.canvasBlockContent) return null
+    return inCanvasBlockContent(hit, point, barHeight) ? content : null
+  }
+
+  /** The block content a focused element is in, if any (FR-CANVAS-189). */
+  function focusedBlockContent(target: EventTarget | null): HTMLElement | null {
+    const content =
+      target instanceof Element
+        ? target.closest<HTMLElement>('[data-canvas-block-content]')
+        : null
+    return content && surface?.contains(content) ? content : null
+  }
+
+  /**
+   * Whether a wheel turn over `target` scrolls something inside the block
+   * content, up to and including the content itself.
+   */
+  function scrollsInside(
+    target: EventTarget | null,
+    content: HTMLElement,
+    event: WheelEvent,
+  ): boolean {
+    for (
+      let node = target instanceof Element ? target : null;
+      node;
+      node = node.parentElement
+    ) {
+      const style = getComputedStyle(node)
+      const down =
+        /(auto|scroll)/.test(style.overflowY) &&
+        ((event.deltaY > 0 &&
+          node.scrollTop + node.clientHeight < node.scrollHeight - 1) ||
+          (event.deltaY < 0 && node.scrollTop > 0))
+      const across =
+        /(auto|scroll)/.test(style.overflowX) &&
+        ((event.deltaX > 0 &&
+          node.scrollLeft + node.clientWidth < node.scrollWidth - 1) ||
+          (event.deltaX < 0 && node.scrollLeft > 0))
+      if (down || across) return true
+      if (node === content) break
+    }
+    return false
+  }
+
+  /** FR-CANVAS-175: what a block object's content is drawn with. */
+  function embedContext(
+    object: CanvasObject,
+    block: CanvasBlockValue,
+  ): CanvasEmbedContext {
+    const link = object.links.text
+    return {
+      sectionId,
+      objectId: object.id,
+      block,
+      text: object.text,
+      ...(object.textValue !== undefined ? { textValue: object.textValue } : {}),
+      ...(link ? { linkedProperty: link.property } : {}),
+      // FR-CANVAS-188: nothing is changed through a view of the canvas.
+      canWrite: canWrite && !inView && !isLocked(object, 'shape'),
+      inView,
+      width: object.width,
+      height: Math.max(0, object.height - Math.min(barHeight, object.height)),
+      zoom: viewport.zoom,
+      selected: selection.includes(object.id),
+    }
+  }
+
+  /**
+   * FR-CANVAS-175: the title in a block object's top bar: its text, or the
+   * kind; a list or dictionary is named by its kind or the property it is
+   * read from.
+   */
+  function blockTitle(object: CanvasObject, block: CanvasBlockValue): string {
+    if (block.type === 'list' || block.type === 'dict') {
+      return object.links.text
+        ? linkLabel(object.links.text)
+        : CANVAS_BLOCK_LABELS[block.type]
+    }
+    return object.text.trim() === ''
+      ? CANVAS_BLOCK_LABELS[block.type]
+      : object.text
+  }
+
+  /** Move the focus to the first control in a block object's content. */
+  function focusBlockContent(id: DocumentId): boolean {
+    const content = surface?.querySelector<HTMLElement>(
+      `[data-canvas-block-content="${CSS.escape(id)}"]`,
+    )
+    const first = content?.querySelector<HTMLElement>(
+      'button:not([disabled]), [href], input:not([disabled]), select, textarea, [contenteditable="true"], [tabindex]:not([tabindex="-1"])',
+    )
+    if (!first) return false
+    first.focus({ preventScroll: true })
+    return true
+  }
+
+  /**
    * FR-CANVAS-099: what an arrow end at a point would be attached to: the
    * connection point within reach, or else the shape under the point.
    * `exclude` is the shape at the arrow's other end.
@@ -869,6 +1128,8 @@
   function handlePointerDown(event: PointerEvent): void {
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
+    // FR-CANVAS-176: a press in a block object's content is its own.
+    if (blockContentAt(event)) return
     flushNudge()
     if (editing) commitEditing()
     menu = null
@@ -1016,6 +1277,7 @@
         bounds: selectionBounds,
         origins: selectedShapes.map((object) => ({
           id: object.id,
+          block: object.shape === 'block',
           x: object.x,
           y: object.y,
           width: object.width,
@@ -1269,7 +1531,11 @@
     )
     const next = { ...drafts }
     for (const origin of active.origins) {
-      next[origin.id] = rounded(scaleRectInto(origin, active.bounds, box))
+      const rect = rounded(scaleRectInto(origin, active.bounds, box))
+      // FR-CANVAS-177: a block object stops at its smallest size.
+      next[origin.id] = origin.block
+        ? atLeastSize(rect, CANVAS_BLOCK_MIN_SIZE, active.handle)
+        : rect
     }
     drafts = next
   }
@@ -1363,6 +1629,8 @@
     if (!canWrite || tool !== 'select') return
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
+    // FR-CANVAS-176: a double click in a block object's content is its own.
+    if (blockContentAt(event)) return
     // FR-CANVAS-092: a double click takes a dot out of the path. The press
     // that started it captured the pointer, so the clicks reach the canvas
     // rather than the dot: the dot is found by where it is.
@@ -1530,6 +1798,8 @@
   }
 
   function handleContextMenu(event: MouseEvent): void {
+    // FR-CANVAS-176: the content of a block object keeps the browser's menu.
+    if (blockContentAt(event)) return
     if (!canWrite) return
     // FR-CANVAS-148: right-clicked on a dot, the menu offers to remove it.
     const dot = dotAt(event)
@@ -1548,6 +1818,12 @@
   }
 
   function startEditing(object: CanvasObject): void {
+    // FR-CANVAS-184: a list or a dictionary is edited in its content.
+    if (object.block?.type === 'list' || object.block?.type === 'dict') {
+      selection = grouped([object.id])
+      focusBlockContent(object.id)
+      return
+    }
     if (!canWrite || isLocked(object, 'text')) return
     selection = [object.id]
     if (object.textValue !== undefined) {
@@ -1720,7 +1996,28 @@
     if (changes.length > 0) onchange(changes)
   }
 
+  /**
+   * FR-CANVAS-189: keys in a block object's content are the content's. An
+   * Escape it leaves alone hands the focus back to the canvas, with that
+   * object selected.
+   */
+  function handleContentKeydown(event: KeyboardEvent, content: HTMLElement): void {
+    if (event.key !== 'Escape' || event.defaultPrevented) return
+    event.preventDefault()
+    event.stopPropagation()
+    const id = content.dataset.canvasBlockContent as DocumentId | undefined
+    tool = 'select'
+    menu = null
+    if (id) selection = grouped([id])
+    surface?.focus({ preventScroll: true })
+  }
+
   function handleKeydown(event: KeyboardEvent): void {
+    const content = focusedBlockContent(event.target)
+    if (content) {
+      handleContentKeydown(event, content)
+      return
+    }
     if (event.target !== surface) return
     const handled = () => {
       event.preventDefault()
@@ -1845,6 +2142,12 @@
       handled()
       return
     }
+    if (key === INSERT_KEY && canWrite && oninsert) {
+      // FR-CANVAS-173: the key of Insert opens its menu, at its first item.
+      openInsertMenu(true)
+      handled()
+      return
+    }
     const match = TOOLS.find((entry) => entry.key === key || entry.digit === key)
     if (match) {
       chooseTool(match.tool)
@@ -1854,6 +2157,212 @@
 
   function handleKeyup(event: KeyboardEvent): void {
     if (event.key === ' ') spaceHeld = false
+  }
+
+  /** FR-CANVAS-175: Enter keeps a block object's title on one line. */
+  function handleTitleKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' && !event.shiftKey) {
+      event.preventDefault()
+      event.stopPropagation()
+      commitEditing(true)
+      return
+    }
+    handleEditorKeydown(event)
+  }
+
+  // FR-CANVAS-173: the Insert menu (the `menu` pattern: a popover after its
+  // button, its items moved through with the arrow keys).
+
+  function insertItems(): HTMLButtonElement[] {
+    return [
+      ...(insertMenu?.querySelectorAll<HTMLButtonElement>(
+        '[data-canvas-insert-kind]',
+      ) ?? []),
+    ]
+  }
+
+  /** Below its button, where the browser cannot anchor it there itself. */
+  function placeInsertMenu(): void {
+    const node = insertMenu
+    const trigger = insertTrigger
+    if (!node || !trigger || !POPOVER) return
+    if (typeof CSS !== 'undefined' && CSS.supports?.('position-area: block-end'))
+      return
+    const at = trigger.getBoundingClientRect()
+    const left = Math.max(
+      8,
+      Math.min(at.left, window.innerWidth - node.offsetWidth - 8),
+    )
+    const below = at.bottom + 6
+    const top =
+      below + node.offsetHeight > window.innerHeight - 8
+        ? Math.max(8, at.top - 6 - node.offsetHeight)
+        : below
+    node.style.left = `${left}px`
+    node.style.top = `${top}px`
+  }
+
+  function setInsertOpen(open: boolean): void {
+    if (!POPOVER) {
+      insertOpen = open
+      if (open && insertEnter) {
+        insertEnter = false
+        // Shown first, so its first item can take the focus.
+        flushSync()
+        insertItems()[0]?.focus({ preventScroll: true })
+      }
+      return
+    }
+    const node = insertMenu as
+      | (HTMLDivElement & { showPopover(options?: unknown): void })
+      | null
+    try {
+      if (open) node?.showPopover({ source: insertTrigger })
+      else node?.hidePopover()
+    } catch {
+      // Already open or already closed.
+    }
+  }
+
+  /** Open the menu from the keyboard: its first item takes the focus. */
+  function openInsertMenu(fromKey: boolean): void {
+    if (!canWrite || !oninsert) return
+    insertEnter = true
+    insertFromKey = fromKey
+    setInsertOpen(true)
+  }
+
+  function closeInsertMenu(refocus: 'surface' | 'trigger' | null): void {
+    setInsertOpen(false)
+    if (refocus === 'surface') surface?.focus({ preventScroll: true })
+    else if (refocus === 'trigger') insertTrigger?.focus({ preventScroll: true })
+  }
+
+  function chooseInsert(kind: CanvasBlockKind): void {
+    closeInsertMenu('surface')
+    // FR-CANVAS-173: centred in the middle of the view. Called while the
+    // click is handled, so an image can still open the file picker.
+    oninsert?.(kind, toCanvasPoint(viewport, viewCenter()))
+  }
+
+  function handleInsertTriggerKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' || event.key === ' ') {
+      // The browser opens it with a click; the click enters it.
+      insertEnter = true
+      insertFromKey = false
+      return
+    }
+    if (event.key !== 'ArrowDown') return
+    event.preventDefault()
+    event.stopPropagation()
+    if (insertOpen) {
+      insertItems()[0]?.focus({ preventScroll: true })
+      return
+    }
+    insertEnter = true
+    insertFromKey = false
+    if (POPOVER) insertTrigger?.click()
+    else setInsertOpen(true)
+  }
+
+  function handleInsertTriggerClick(): void {
+    // The browser toggles the popover itself where it has them.
+    if (POPOVER) return
+    if (!insertOpen) insertFromKey = false
+    setInsertOpen(!insertOpen)
+  }
+
+  function handleInsertKeydown(event: KeyboardEvent): void {
+    const items = insertItems()
+    const current = items.indexOf(document.activeElement as HTMLButtonElement)
+    const roving =
+      event.key === 'Home' ||
+      event.key === 'End' ||
+      (!FOCUSGROUP && (event.key === 'ArrowDown' || event.key === 'ArrowUp'))
+    if (roving && current >= 0) {
+      event.preventDefault()
+      event.stopPropagation()
+      const last = items.length - 1
+      const next =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? last
+            : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) %
+              items.length
+      items[next]?.focus({ preventScroll: true })
+      return
+    }
+    if (event.key === 'Escape') {
+      event.stopPropagation()
+      // A popover closes itself on Escape and gives the focus back.
+      if (POPOVER) return
+      event.preventDefault()
+      closeInsertMenu(insertFromKey ? 'surface' : 'trigger')
+      return
+    }
+    if (event.key === 'Tab' && !POPOVER) setInsertOpen(false)
+  }
+
+  /** Tabbing out of the menu closes it, as every menu does. */
+  function handleInsertFocusout(event: FocusEvent): void {
+    const next = event.relatedTarget as Node | null
+    if (!next || insertMenu?.contains(next) || insertTrigger?.contains(next)) {
+      return
+    }
+    setInsertOpen(false)
+  }
+
+  /** Hover and focus are one item. */
+  function hoverInsertItem(event: PointerEvent): void {
+    const item = event.currentTarget as HTMLButtonElement
+    if (event.pointerType === 'mouse' && document.activeElement !== item) {
+      item.focus({ preventScroll: true })
+    }
+  }
+
+  // FR-CANVAS-179, FR-CANVAS-180: a paste onto the canvas itself (not into
+  // a block object's content, nor while a text is being edited).
+  function handlePaste(event: ClipboardEvent): void {
+    if (event.target !== surface || editing || !canWrite) return
+    const data = event.clipboardData
+    const at = toCanvasPoint(viewport, viewCenter())
+    const files = transferImageFiles(data)
+    if (files.length > 0) {
+      if (!onpastefiles) return
+      event.preventDefault()
+      event.stopPropagation()
+      onpastefiles(files, at)
+      return
+    }
+    const href = loneLink(data?.getData('text/plain') ?? '')
+    if (!href || !onpastelink) return
+    const html = data?.getData('text/html') ?? ''
+    if (html && !htmlIsLoneLink(html, href)) return
+    event.preventDefault()
+    event.stopPropagation()
+    onpastelink(href, at)
+  }
+
+  // FR-CANVAS-179: image files dropped on the canvas go where they land; the
+  // page does not take them as well.
+  function takesDrop(event: DragEvent): boolean {
+    return canWrite && !!onpastefiles && carriesFiles(event.dataTransfer)
+  }
+
+  function handleDragOver(event: DragEvent): void {
+    if (!takesDrop(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+  }
+
+  function handleDrop(event: DragEvent): void {
+    if (!takesDrop(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const files = transferImageFiles(event.dataTransfer)
+    if (files.length > 0) onpastefiles?.(files, canvasPoint(event))
   }
 
   // FR-CANVAS-153: two fingers on the canvas are the canvas's, not the
@@ -1883,10 +2392,15 @@
   // passive, which an element attribute does not do.
   function wheel(node: HTMLElement) {
     const listener = (event: WheelEvent) => {
+      const command = event.ctrlKey || event.metaKey
+      // FR-CANVAS-176: over a block object's content that can scroll that
+      // way, the wheel scrolls it; Ctrl or Meta still zooms everywhere.
+      const content = command ? null : blockContentAt(event)
+      if (content && scrollsInside(event.target, content, event)) return
       // FR-CANVAS-070: a canvas that fills the window zooms with the wheel
       // alone; one in the page leaves the wheel to the page unless Ctrl or
       // Meta is held.
-      if (!expanded && !event.ctrlKey && !event.metaKey) return
+      if (!expanded && !command) return
       // FR-CANVAS-021: zoom about the centre of the view.
       event.preventDefault()
       const factor = Math.exp(-event.deltaY * 0.0015)
@@ -2122,7 +2636,9 @@
         values.stroke_style,
       )}
     {/if}
-  {:else if values.shape === 'rectangle' || values.shape === 'ellipse'}
+  {:else if values.shape === 'rectangle' || values.shape === 'ellipse' || values.shape === 'block'}
+    <!-- FR-CANVAS-175: a block object whose value cannot be read is drawn as
+         a rectangle, so it can still be seen, moved, and removed. -->
     <span
       class="canvas-shape"
       class:ellipse={values.shape === 'ellipse'}
@@ -2231,6 +2747,12 @@
       onkeydown={handleKeydown}
       onkeyup={handleKeyup}
       onblur={() => (spaceHeld = false)}
+      onpaste={handlePaste}
+      ondragover={handleDragOver}
+      ondrop={handleDrop}
+      data-canvas-paste={canWrite && (onpastefiles || onpastelink)
+        ? ''
+        : undefined}
     >
       <div
         class="canvas-world"
@@ -2262,6 +2784,72 @@
                 )}
               </div>
             {/if}
+          {:else if object.shape === 'block' && object.block}
+            <!-- FR-CANVAS-175: a frame with a top bar and the content below
+                 it, edge to edge. The bar is pressed and dragged as any
+                 object is; the content is the block's own (FR-CANVAS-176). -->
+            {@const block = object.block}
+            {@const kind = CANVAS_BLOCK_LABELS[block.type]}
+            {@const title = blockTitle(object, block)}
+            <div
+              class="canvas-object canvas-block-object"
+              class:selected={selection.includes(object.id)}
+              class:sharp={object.corner === 'sharp'}
+              class:borderless={object.stroke_style === 'none'}
+              data-canvas-object={object.id}
+              data-shape="block"
+              data-block={block.type}
+              role="group"
+              aria-label={title === kind ? kind : `${kind}: ${title}`}
+              style:left={`${object.x}px`}
+              style:top={`${object.y}px`}
+              style:width={`${object.width}px`}
+              style:height={`${object.height}px`}
+              style:--block-stroke={canvasPaint(object.stroke, 'stroke')}
+              style:--block-border={object.stroke_style === 'none'
+                ? undefined
+                : `${object.stroke_width}px ${object.stroke_style}`}
+              style:--block-fill={object.fill === 'transparent'
+                ? undefined
+                : canvasPaint(object.fill, 'fill')}
+              style:--block-bar={`${barHeight}px`}
+            >
+              <div class="canvas-block-bar" data-canvas-block-bar={object.id}>
+                <span class="canvas-block-icon" aria-hidden="true">
+                  <Icon name={BLOCK_ICONS[block.type]} size={14} />
+                </span>
+                {#if editing?.id === object.id}
+                  <textarea
+                    class="canvas-text-editor canvas-block-title-editor"
+                    aria-label="Object title"
+                    rows="1"
+                    value={editing?.value ?? ''}
+                    oninput={(event) => {
+                      if (editing) editing.value = event.currentTarget.value
+                    }}
+                    use:focusEditor
+                    onkeydown={handleTitleKeydown}
+                    onblur={() => commitEditing()}
+                  ></textarea>
+                {:else}
+                  <span class="canvas-block-title">{title}</span>
+                {/if}
+                {#if object.links.text}
+                  <span
+                    class="canvas-block-linked"
+                    title="Read from another page"
+                  >
+                    <Icon name="link" size={10} />
+                  </span>
+                {/if}
+              </div>
+              <div
+                class="canvas-block-content"
+                data-canvas-block-content={object.id}
+              >
+                {@render blockContent?.(embedContext(object, block))}
+              </div>
+            </div>
           {:else}
             <div
               class="canvas-object"
@@ -2555,6 +3143,61 @@
           <Icon name="page" size={16} />
           <span class="canvas-tool-key" aria-hidden="true">{ADD_PAGE_KEY}</span>
         </button>
+        {#if oninsert}
+          <!-- FR-CANVAS-173: Insert, and the kinds of block object. -->
+          <button
+            bind:this={insertTrigger}
+            id={insertTriggerId}
+            type="button"
+            class="canvas-tool"
+            class:active={insertOpen}
+            aria-label="Insert"
+            aria-haspopup="menu"
+            aria-expanded={insertOpen}
+            title={`Insert — ${INSERT_KEY}`}
+            data-canvas-insert
+            {...insertTriggerAttributes}
+            onpointerdown={() => {
+              insertEnter = false
+              insertFromKey = false
+            }}
+            onkeydown={handleInsertTriggerKeydown}
+            onclick={handleInsertTriggerClick}
+          >
+            <Icon name="insert" size={16} />
+            <span class="canvas-tool-key" aria-hidden="true">{INSERT_KEY}</span>
+          </button>
+          <div
+            bind:this={insertMenu}
+            id={insertMenuId}
+            class="canvas-insert-menu"
+            popover={POPOVER ? 'auto' : undefined}
+            hidden={!POPOVER && !insertOpen}
+          >
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div
+              class="canvas-insert-items"
+              {...FOCUSGROUP_ATTRIBUTES}
+              role={FOCUSGROUP ? undefined : 'menu'}
+              aria-labelledby={insertTriggerId}
+              onkeydown={handleInsertKeydown}
+              onfocusout={handleInsertFocusout}
+            >
+              {#each CANVAS_BLOCK_KINDS as kind (kind)}
+                <button
+                  type="button"
+                  role={FOCUSGROUP ? undefined : 'menuitem'}
+                  data-canvas-insert-kind={kind}
+                  onpointermove={hoverInsertItem}
+                  onclick={() => chooseInsert(kind)}
+                >
+                  <Icon name={BLOCK_ICONS[kind]} size={16} />
+                  <span>{CANVAS_BLOCK_LABELS[kind]}</span>
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
       {/if}
     </div>
 

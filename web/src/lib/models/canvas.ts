@@ -1,3 +1,8 @@
+import {
+  CANVAS_BLOCK_PROPERTY,
+  type CanvasBlockValue,
+  readCanvasBlock,
+} from './canvasBlock'
 import { tryDocumentId, type DocumentId } from './ids'
 import { propertyEntry, propertyInputValue } from './properties'
 
@@ -8,12 +13,15 @@ import { propertyEntry, propertyInputValue } from './properties'
  * another document.
  */
 
+// `block` is a block object (FR-CANVAS-173, DR-0056): its content is in the
+// document's `block` property. Its outline is a rectangle (FR-CANVAS-178).
 const CANVAS_SHAPES = [
   'rectangle',
   'diamond',
   'ellipse',
   'arrow',
   'text',
+  'block',
 ] as const
 export type CanvasShape = (typeof CANVAS_SHAPES)[number]
 
@@ -85,10 +93,17 @@ export interface CanvasObject extends CanvasValues {
   group: string | null
   /**
    * FR-CANVAS-130: the typed value the text shows when it is linked to a
-   * property that is not plain text, such as a list or a date. `text` then
+   * property that is not plain text, such as a list or a date, or when the
+   * object's own text is a list or a dictionary (FR-CANVAS-184). `text` then
    * holds a plain reading of it.
    */
   textValue?: unknown
+  /**
+   * FR-CANVAS-175: a block object's kind and content. Present only when the
+   * shape is `block`; an object whose value cannot be read is drawn as a
+   * rectangle instead.
+   */
+  block?: CanvasBlockValue | null
 }
 
 /** New values for some canvas properties of one object. */
@@ -476,6 +491,9 @@ export function resolveCanvasObject(
     if (!link) {
       const value = readCanvasValue(property, raw)
       if (value !== null) values[property] = value
+      // FR-CANVAS-184: a list or dictionary of the object's own is shown and
+      // edited as the type it is, as a linked one is.
+      if (property === 'text' && isCollectionValue(raw)) textValue = raw
       if (!writable) locked.push(property)
       continue
     }
@@ -504,6 +522,13 @@ export function resolveCanvasObject(
       values.stroke_style as CanvasValues['stroke_style'],
     )
   }
+  // FR-CANVAS-175: a block object whose value cannot be read is drawn as a
+  // rectangle, so it can still be seen, moved, and removed.
+  const block =
+    values.shape === 'block'
+      ? readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
+      : null
+  if (values.shape === 'block' && !block) values.shape = 'rectangle'
   return {
     ...(values as unknown as CanvasValues),
     id,
@@ -516,7 +541,15 @@ export function resolveCanvasObject(
     points: readPoints(properties.points),
     group: readGroup(properties.group),
     ...(textValue !== undefined ? { textValue } : {}),
+    ...(block ? { block } : {}),
   }
+}
+
+/** Whether a stored value is a typed list or dictionary. */
+function isCollectionValue(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const type = (raw as { type?: unknown }).type
+  return type === 'list' || type === 'dict'
 }
 
 function readGroup(raw: unknown): string | null {
@@ -1328,6 +1361,27 @@ export function resizeRect(
     else bottom = top + height
   }
   return { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/**
+ * FR-CANVAS-177: `rect` made at least `min` in size. The edges the handle
+ * moves give way; the opposite edges stay where they are.
+ */
+export function atLeastSize(
+  rect: Rect,
+  min: { width: number; height: number },
+  handle: CanvasHandle,
+): Rect {
+  const next = { ...rect }
+  if (next.width < min.width) {
+    if (handle.includes('w')) next.x = rect.x + rect.width - min.width
+    next.width = min.width
+  }
+  if (next.height < min.height) {
+    if (handle.includes('n')) next.y = rect.y + rect.height - min.height
+    next.height = min.height
+  }
+  return next
 }
 
 /** Where `rect` lands when the box `from` around it is stretched to `to`. */

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   anchorPoint,
   anchorStoredValue,
+  atLeastSize,
   arrowHead,
   arrowLineStyle,
   arrowPath,
@@ -1086,6 +1087,157 @@ describe('a linked value of every property type', () => {
     )
     expect(reader.textValue).toEqual({ type: 'list', value: ['a'] })
     expect(reader.locked).toContain('text')
+  })
+})
+
+describe('block objects', () => {
+  const tableBlock = { type: 'table', table: { columns: [], rows: [] } }
+  const block = {
+    ...own,
+    shape: { type: 'string', value: 'block' },
+    block: tableBlock,
+  }
+
+  // FR-CANVAS-174, FR-CANVAS-175
+  it('reads the kind and content a block object keeps in its document', () => {
+    const resolved = resolveCanvasObject(object, block, true, () => undefined)
+    expect(resolved.shape).toBe('block')
+    expect(resolved.block).toEqual(tableBlock)
+    expect(resolved).toMatchObject({ x: 10, y: 20, width: 100, height: 50 })
+    // Another shape has no block value, whatever its document holds.
+    const plain = resolveCanvasObject(
+      object,
+      { ...own, block: tableBlock },
+      true,
+      () => undefined,
+    )
+    expect(plain.shape).toBe('ellipse')
+    expect(plain.block).toBeUndefined()
+  })
+
+  // FR-CANVAS-175
+  it('draws a block object whose value cannot be read as a rectangle', () => {
+    for (const raw of [undefined, { type: 'canvas' }, { type: 'image' }]) {
+      const resolved = resolveCanvasObject(
+        object,
+        { ...block, block: raw },
+        true,
+        () => undefined,
+      )
+      expect(resolved.shape).toBe('rectangle')
+      expect(resolved.block).toBeUndefined()
+    }
+  })
+
+  // FR-CANVAS-184
+  it('keeps a list or dictionary of its own as the typed value it is', () => {
+    const tags = { type: 'list', item_type: 'string', value: ['a', 'b'] }
+    const listed = resolveCanvasObject(
+      object,
+      { ...block, block: { type: 'list' }, text: tags },
+      true,
+      () => undefined,
+    )
+    expect(listed.block).toEqual({ type: 'list' })
+    expect(listed.textValue).toEqual(tags)
+    expect(listed.links).toEqual({})
+    expect(listed.locked).not.toContain('text')
+    const fields = { type: 'dict', value: { owner: 'Ana' } }
+    const dict = resolveCanvasObject(
+      object,
+      { ...block, block: { type: 'dict' }, text: fields },
+      true,
+      () => undefined,
+    )
+    expect(dict.textValue).toEqual(fields)
+    // Plain text of its own has no typed value.
+    expect(
+      resolveCanvasObject(object, own, true, () => undefined).textValue,
+    ).toBeUndefined()
+    // A reader sees it, but cannot change it.
+    const reader = resolveCanvasObject(
+      object,
+      { ...block, block: { type: 'list' }, text: tags },
+      false,
+      () => undefined,
+    )
+    expect(reader.textValue).toEqual(tags)
+    expect(reader.locked).toContain('text')
+  })
+
+  // FR-CANVAS-185
+  it('reads a linked list as the typed value of the property it shows', () => {
+    const tags = { type: 'list', item_type: 'string', value: ['x'] }
+    const linked = resolveCanvasObject(
+      object,
+      {
+        ...block,
+        block: { type: 'list' },
+        text: canvasLinkValue({ $ref: page, property: 'tags' }),
+      },
+      true,
+      (id) =>
+        id === page ? { properties: { tags }, writable: true } : undefined,
+    )
+    expect(linked.block).toEqual({ type: 'list' })
+    expect(linked.textValue).toEqual(tags)
+    expect(linked.links.text).toEqual({ $ref: page, property: 'tags' })
+    expect(linked.locked).not.toContain('text')
+  })
+
+  // FR-CANVAS-177
+  it('keeps a resized box at least the smallest size, moving the dragged edges', () => {
+    const min = { width: 120, height: 72 }
+    const box = { x: 100, y: 100, width: 40, height: 30 }
+    // Dragging the bottom right corner: the top left stays.
+    expect(atLeastSize(box, min, 'se')).toEqual({
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 72,
+    })
+    // Dragging the top left corner: the bottom right stays.
+    expect(atLeastSize(box, min, 'nw')).toEqual({
+      x: 20,
+      y: 58,
+      width: 120,
+      height: 72,
+    })
+    // A large enough box is left as it is.
+    const large = { x: 0, y: 0, width: 300, height: 200 }
+    expect(atLeastSize(large, min, 'n')).toEqual(large)
+    // Only the axis that is too small changes.
+    expect(atLeastSize({ x: 0, y: 0, width: 300, height: 10 }, min, 'n')).toEqual(
+      { x: 0, y: -62, width: 300, height: 72 },
+    )
+  })
+
+  // FR-CANVAS-178
+  it('is joined by arrows and hit as a rectangle is', () => {
+    const shapes = new Map([
+      ['a', { shape: 'block' as const, x: 0, y: 0, width: 100, height: 60 }],
+      ['b', { shape: 'rectangle' as const, x: 300, y: 0, width: 100, height: 60 }],
+    ])
+    const blockShape = shapes.get('a')
+    if (!blockShape) throw new Error('no block')
+    const asRectangle = { ...blockShape, shape: 'rectangle' as const }
+    for (const anchor of CANVAS_ANCHORS) {
+      expect(anchorPoint(blockShape, anchor)).toEqual(
+        anchorPoint(asRectangle, anchor),
+      )
+    }
+    expect(arrowPath({ start: 'a', end: 'b', points: [] }, shapes)).toEqual([
+      { x: 100, y: 30 },
+      { x: 300, y: 30 },
+    ])
+    const hit = [{ ...blockShape, id: 'a' }]
+    // A corner of its box is on it, as on a rectangle and unlike an ellipse.
+    expect(canvasObjectAt(hit, { x: 2, y: 2 })?.id).toBe('a')
+    expect(canvasObjectAt(hit, { x: 101, y: 2 })).toBeNull()
+    expect(nearestAnchor(hit, { x: 98, y: 58 }, 8)).toEqual({
+      object: hit[0],
+      anchor: 'se',
+    })
   })
 })
 

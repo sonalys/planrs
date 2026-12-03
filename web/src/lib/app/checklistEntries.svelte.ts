@@ -47,6 +47,7 @@ import {
   setChecklistList,
   writeBlockChecklist,
 } from './blockChecklists.svelte'
+import { isCanvasSection } from './canvasSections.svelte'
 import {
   checklistItemsState,
   removeChecklistItem,
@@ -88,7 +89,9 @@ export function focusAdjacentChecklistEntry(
   sectionId: string,
 ): void {
   focusAdjacentChecklist({
-    sections: pageSectionsState.pageSections,
+    // DR-0056: a checklist on a canvas has no neighbouring page block; the
+    // caret stays in it.
+    sections: isCanvasSection(sectionId) ? [] : pageSectionsState.pageSections,
     sectionId,
     // FR-CHECK-033: a page can hold several checklists and views; walk the
     // entries of the one the key came from, not the page's own checklist.
@@ -151,6 +154,8 @@ async function removeEmptyChecklistBlock(sectionId: string): Promise<void> {
   const section = findPageSection(sectionId)
   // A view shows another page's entries; emptying it is no reason to drop it.
   if (section?.type !== 'checklist') return
+  // DR-0056: a checklist object stays on its canvas when emptied.
+  if (isCanvasSection(sectionId)) return
   if (!requirePageWrite()) return
   // Land in a neighboring block first: this one is about to disappear.
   // Never above the page's blocks (FR-SECTION-110).

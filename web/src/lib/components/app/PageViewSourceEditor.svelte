@@ -1,6 +1,14 @@
 <script lang="ts">
   import ViewSourceEditorPanel from '@/lib/components/table/ViewSourceEditorPanel.svelte'
   import {
+    canvasViewPickerState,
+    canvasViewPickerUnpublished,
+    chooseCanvasViewBlock,
+    chooseCanvasViewPage,
+    closeCanvasViewPicker,
+    saveCanvasViewPicker,
+  } from '@/lib/app/canvasViewObjects.svelte'
+  import {
     chooseViewSourceBlock,
     chooseViewSourcePage,
     closeViewSourceEditor,
@@ -30,5 +38,22 @@
     onChooseBlock={chooseViewSourceBlock}
     onClear={() => void unlinkViewSource()}
     onSave={() => void saveViewSource()}
+  />
+{:else if canvasViewPickerState.picker}
+  {@const picker = canvasViewPickerState.picker}
+  <!-- FR-CANVAS-183: a view object's picker, drawn outside the canvas's
+       scaled world and floated against the object's button. -->
+  <ViewSourceEditorPanel
+    editor={picker.editor}
+    pageOptions={viewSourceState.viewSourcePageOptions}
+    source={picker.editor.docId ? sourceOf(picker.editor.docId) : null}
+    candidates={viewSourceCandidates(picker.editor)}
+    showUnlink={false}
+    unpublished={canvasViewPickerUnpublished(picker)}
+    onclose={() => closeCanvasViewPicker()}
+    onChoosePage={chooseCanvasViewPage}
+    onChooseBlock={chooseCanvasViewBlock}
+    onClear={() => {}}
+    onSave={() => void saveCanvasViewPicker()}
   />
 {/if}

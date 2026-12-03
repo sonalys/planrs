@@ -5,7 +5,8 @@ Status: implemented (2026-12-03)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: the canvas block of a page: a sheet on which a writer places shapes,
-text, and arrows freely. What an object is, where its values are stored, how a
+text, arrows, and block objects (images, links, tables, checklists, views,
+lists, and dictionaries) freely. What an object is, where its values are stored, how a
 value is read from another document, the drawing and selection controls, the
 full-screen view, and the pointers of other people. How a block is placed,
 moved, and removed among the other blocks of a page stays in
@@ -24,6 +25,13 @@ in the page), `web/src/lib/collab/awareness.ts` and
 `web/src/lib/app/pageDocument.svelte.ts` (pointers and selections),
 `PresenceAvatars.svelte` (avatars in full screen), `deepClone.ts` and
 `pageClipboard.ts` (copies), and the `.canvas-*` rules in `web/src/app.css`.
+Block objects (DR-0056): `web/src/lib/models/canvasBlock.ts` (the `block`
+value), `web/src/lib/app/canvasBlocks.svelte.ts` (the Insert menu's kinds),
+`canvasMediaObjects.svelte.ts` (images and links),
+`canvasSections.svelte.ts` (table, checklist, and view objects as sections of
+their own), `canvasViewObjects.svelte.ts` (the view object's picker and new
+lists and dictionaries), and `components/canvas/embeds/` (each kind's
+content).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), [`properties.spec.md`](../../models/properties.spec.md)
@@ -39,7 +47,9 @@ for connection points and right-angled arrows, and
 [DR-0031](../../../../../docs/design/0031-canvas-list-entries.md) for how the
 list of a canvas is merged, and
 [DR-0044](../../../../../docs/design/0044-canvas-named-inks.md) for the
-named inks; they build on
+named inks, and
+[DR-0056](../../../../../docs/design/0056-canvas-block-objects.md) for block
+objects; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
 [DR-0023](../../../../../docs/design/0023-part-ownership.md).
 
@@ -70,7 +80,12 @@ style panel for the selection, and zoom controls in a corner.
   stacking order, and its height are kept in the page document, one entry per
   object (DR-0031).
 - **Object** — one document listed by a canvas, drawn as a rectangle, a
-  diamond, an ellipse, a text, or an arrow.
+  diamond, an ellipse, a text, an arrow, or a block object.
+- **Block object** — an object whose `shape` is `block`: an image, a link,
+  a table, a checklist, a view of another page's block, a list, or a
+  dictionary, kept in its document's `block` property (DR-0056) and drawn as
+  a frame with a top bar (the handle it is selected and moved by) above the
+  block's content.
 - **Canvas property** — one of `shape`, `x`, `y`, `width`, `height`, `text`,
   `fill`, `stroke`, `stroke_width`, `stroke_style`, `corner`, `text_align`,
   and `text_valign`, stored as a property of that name in the object's
@@ -551,6 +566,81 @@ style panel for the selection, and zoom controls in a corner.
   page's top bar shows them; picking one follows that person
   (`FR-CANVAS-065`) instead of opening their card.
 
+### Block objects
+
+- **FR-CANVAS-173** While the viewer is a writer, the canvas toolbar shall
+  offer an Insert button, chosen also by pressing 8 while the canvas has the
+  focus, that opens a menu of Image, Link, Table, Checklist, View, List, and
+  Dictionary; choosing one shall add a block object of that kind in the
+  middle of the view and select it. Image shall first ask for the image files
+  and add nothing when none is chosen.
+- **FR-CANVAS-174** A block object shall be an object of the canvas like any
+  other (`FR-CANVAS-030`): a document that is a part of the canvas, moved,
+  resized, grouped, restacked, styled, linked, duplicated, removed, undone,
+  and shown to other people as the other objects are; its kind and content
+  shall be stored in that document, and each change to them shall be one
+  step of the page's history.
+- **FR-CANVAS-175** The system shall draw a block object as a frame with a
+  top bar showing its kind's icon and its title, and the block's content
+  filling the rest of the frame to its edges, with no space at its sides or
+  bottom.
+- **FR-CANVAS-176** A press, drag, Shift-press, right click, double click,
+  or touch and hold on a block object's top bar shall act as it does on any
+  object (select, move, open the menu, edit the title); a press inside its
+  content shall go to the block's own controls and shall neither select,
+  move, nor pan.
+- **FR-CANVAS-177** When a writer resizes a block object, the system shall
+  lay its content out again in the new box, and shall not make the object
+  smaller than 120 by 72.
+- **FR-CANVAS-178** Arrows and connection points shall treat a block
+  object's outline as a rectangle's (`FR-CANVAS-090`–`FR-CANVAS-099`).
+- **FR-CANVAS-179** An image object shall show its image whole inside the
+  content; when a writer pastes image files while the canvas has the focus,
+  or drops them on the canvas, the system shall add an image object for each
+  at the middle of the view or where they were dropped, uploading them as
+  image blocks are uploaded, also offline (`FR-IMAGE`).
+- **FR-CANVAS-180** A link object shall show the link's preview card
+  (`FR-LINK`); when a writer pastes a lone link while the canvas has the
+  focus, the system shall add a link object for it and ask for its preview.
+  A link object added from the menu shall ask a writer for the address.
+- **FR-CANVAS-181** A table object shall be a table a writer edits in place
+  as a table block (`FR-TABLE`): its cells, rows, and columns; its rows shall
+  be documents that are parts of the object, and its content shall scroll
+  inside the object when it does not fit.
+- **FR-CANVAS-182** A checklist object shall be a checklist a writer edits
+  in place as a checklist block (`FR-CHECK`), scrolling inside the object
+  when it does not fit.
+- **FR-CANVAS-183** A view object shall show one block of another page, read
+  only and following its changes, as a view block does (`FR-SECTION-077`);
+  until its block is chosen it shall offer a writer the view's block picker.
+- **FR-CANVAS-184** A list or dictionary object shall show its own value as
+  a list or dictionary property is shown (chips, or keys and values), and a
+  writer shall edit it in place with the list and dictionary editors
+  (`FR-PROP-035`–`FR-PROP-047`), each change stored as one step of the
+  page's history.
+- **FR-CANVAS-185** When "Add an object from a page" links a list or a
+  dictionary property, the system shall add a list or dictionary object
+  whose value is linked to that property (`FR-CANVAS-052`), shown and edited
+  as in `FR-CANVAS-184`, read only when the viewer cannot write that page.
+- **FR-CANVAS-186** When a block object is taken off a canvas, the system
+  shall move the documents that are parts of it (a table's rows, a
+  checklist's list) to the trash in the same step, and undo shall bring them
+  back.
+- **FR-CANVAS-187** When a block object is duplicated, its canvas is copied
+  and pasted, or its page is duplicated, the copy shall get its own copies of
+  the documents that are parts of it, and shall share the image, the link,
+  and the viewed block with the original.
+- **FR-CANVAS-188** While the viewer cannot write the page, or the canvas is
+  shown in a view on another page, a block object's content shall change
+  nothing: no cell, entry, value, address, or chosen block can be changed
+  from it.
+- **FR-CANVAS-189** While the keyboard focus is inside a block object's
+  content, the canvas's keys shall not act on the canvas; Escape that the
+  content does not use shall return the focus to the canvas with that object
+  selected.
+- **FR-CANVAS-190** The miniature of a canvas in the view's block picker
+  shall draw a block object as a frame with a top bar and its kind's name.
+
 ## Non-functional requirements
 
 - **NFR-CANVAS-001** A drag, resize, or run of arrow keys shall write each
@@ -559,8 +649,12 @@ style panel for the selection, and zoom controls in a corner.
 
 ## Out of scope
 
-- Arrows with a free end, arrow labels, curved paths, free drawing, images,
+- Arrows with a free end, arrow labels, curved paths, free drawing,
   rotation, nested groups, alignment guides, and snapping to the grid.
+  (Images were out of scope until block objects, `FR-CANVAS-179`.)
+- A canvas as a block object, a text or heading block object (an object's
+  text covers it), and a view object of an image or a link (views refuse
+  them, `FR-SECTION-077`).
 - Routing an arrow around objects other than its own two, rounded turns, and
   a choice between straight and right-angled arrows (DR-0034).
 - Moving a whole canvas block by touch-and-hold on the canvas (the block's
@@ -780,3 +874,67 @@ style panel for the selection, and zoom controls in a corner.
   covers the window.
 - `NFR-CANVAS-001` — `CanvasBlock.test.ts` asserts one change request per drag
   and per run of arrow keys.
+- `FR-CANVAS-173` — `CanvasBlock.test.ts` ("block objects") offers the Insert
+  button with key 8 and the seven kinds to a writer only, asks for a kind at
+  the middle of the view, opens the menu with 8, and ignores an 8 typed in a
+  text; `canvasBlocks.svelte.test.ts` sends each kind to its module; running
+  app: each kind added from the menu of the gallery canvas.
+- `FR-CANVAS-174` — `canvasBlock.test.ts` reads and stores every kind's
+  value; `canvas.test.ts` resolves a block object and draws one with an
+  unreadable value as a rectangle; `canvas.svelte.test.ts` creates a block
+  object as one part with `shape` `block`, one history step, and a selection
+  request, and stores a value as one write and one step that undo reverts;
+  `CanvasBlock.test.ts` applies the selection request once; running app: the
+  objects and their content survive a reload.
+- `FR-CANVAS-175`, `FR-CANVAS-177` — `CanvasBlock.test.ts` draws the frame,
+  the bar with the title or the kind's name, and the content with the box
+  below the bar, and stops a resize at 120 by 72; running app: a table and a
+  list fill their frames.
+- `FR-CANVAS-176` — `CanvasBlock.test.ts` selects, moves (one change), edits
+  the title, and opens the menu from the bar, and does nothing on the canvas
+  for a press, double click, or right click in the content;
+  `CanvasBlock.browser.test.ts` drags the bar and presses the content with
+  real input in Chromium, and finds an upper object's bar above a lower
+  object's raised content.
+- `FR-CANVAS-178` — `canvas.test.ts` places the connection points of a block
+  object, routes an arrow to it, and hit-tests it as a rectangle.
+- `FR-CANVAS-179`, `FR-CANVAS-180` — `canvasMediaObjects.test.ts` sizes and
+  cascades images, ignores other files, uploads offline, checks addresses,
+  and asks for a preview with the object's document;
+  `CanvasImageEmbed.test.ts` and `CanvasLinkEmbed.test.ts` draw the image and
+  the card and the writer's address field; `CanvasBlock.test.ts` hands pasted
+  and dropped files and a pasted link to the app; running app: an address
+  typed into a link object shows its preview.
+- `FR-CANVAS-181`, `FR-CANVAS-182` — `canvasSections.svelte.test.ts` makes
+  table and checklist objects sections of their own, routes their saves to
+  the object, makes a canvas table's new row a part of the object, and syncs
+  a canvas checklist's list; `CanvasTableEmbed.test.ts` and
+  `CanvasChecklistEmbed.test.ts` offer a writer the table's and the
+  checklist's controls; running app: a cell edited in a canvas table is kept
+  after a reload.
+- `FR-CANVAS-183` — `canvasSections.svelte.test.ts` keys a viewed table by
+  the view object's id; `viewSource.test.ts` holds a view object's source
+  page; `canvasViewObjects.test.ts` opens, saves, and refuses the picker's
+  choices; `CanvasViewEmbed.test.ts` draws each viewed kind and offers the
+  picker to a writer only; running app: the picker opens from a new view
+  object.
+- `FR-CANVAS-184`, `FR-CANVAS-185` — `CanvasValueEmbed.test.ts` shows and
+  edits own and linked lists and dictionaries with one store per change and
+  locks a linked value the viewer cannot write; `canvas.svelte.test.ts` stores
+  an own and a linked value and adds a list object from a page's list
+  property; running app: items added to a list object.
+- `FR-CANVAS-186` — `canvas.svelte.test.ts` trashes a table object's rows and
+  a checklist object's list with it and restores them on undo and redo;
+  `canvasSections.svelte.test.ts` lists the parts.
+- `FR-CANVAS-187` — `canvas.svelte.test.ts` (duplicate), `deepClone.test.ts`
+  (page duplication), and `pageClipboard.test.ts` (paste) copy a table
+  object's rows and a checklist object's list and share the rest.
+- `FR-CANVAS-188` — `CanvasBlock.test.ts` hands `canWrite` false to the
+  content of a reader, a view, and a locked object; each embed's test draws
+  it read-only.
+- `FR-CANVAS-189` — `CanvasBlock.test.ts` ignores Delete, Backspace, a tool
+  letter, the arrows, Enter, and Ctrl+A inside the content, and returns the
+  focus and the selection on an Escape the content does not use.
+- `FR-CANVAS-190` — `viewPreviews.test.ts` reads a block object for the
+  miniature and `ViewBlockPreview.test.ts` draws it as a frame with its
+  kind's name.
