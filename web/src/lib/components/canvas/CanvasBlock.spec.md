@@ -147,6 +147,11 @@ style panel for the selection, and zoom controls in a corner.
   canvas, and shall select a tool when the viewer presses its letter (`H`,
   `V`, `R`, `D`, `O`, `A`, `T`) or its number (`1`–`6`, selection first)
   while the canvas has the focus; Escape shall return to the selection tool.
+- **FR-CANVAS-169** Each button of the canvas toolbar shall show, beneath its
+  icon, the key that chooses it: the number of each tool that has one, H for
+  the hand, and 7 for "Add an object from a page".
+- **FR-CANVAS-170** When a writer presses 7 while the canvas has the focus,
+  the system shall do what "Add an object from a page" does.
 - **FR-CANVAS-021** When the viewer turns the wheel with Ctrl or Meta held, or
   uses the zoom buttons, the system shall zoom between 10% and 400%, keeping
   the point at the centre of the view in place; the zoom value button shall
@@ -631,6 +636,9 @@ style panel for the selection, and zoom controls in a corner.
   new object from a page with the next object's style and that background;
   `canvas.svelte.test.ts` creates the object with them when the form is
   confirmed; running app: two objects added from a page get two colours.
+- `FR-CANVAS-169`, `FR-CANVAS-170` — `CanvasBlock.test.ts` reads the key
+  beneath every toolbar button, asks for an object from a page when a writer
+  presses 7, and does nothing for a reader's 7; running app: the toolbar.
 - `FR-CANVAS-145`, `FR-CANVAS-167` — `canvas.test.ts` (`readCanvasStyle`)
   reads a remembered style and replaces every look the panel does not offer
   with its default; `CanvasBlock.test.ts` offers the style it is given, uses

@@ -212,6 +212,8 @@
       { tool: 'arrow', label: 'Arrow', key: 'a', digit: '5' },
       { tool: 'text', label: 'Text', key: 't', digit: '6' },
     ]
+  /** FR-CANVAS-170: the key of "Add an object from a page", after the tools. */
+  const ADD_PAGE_KEY = '7'
   const LAYERS: Array<{ move: CanvasLayerMove; label: string; glyph: string }> =
     [
       { move: 'back', label: 'Send to back', glyph: '⤓' },
@@ -1825,6 +1827,12 @@
       return
     }
     const key = event.key.toLowerCase()
+    if (key === ADD_PAGE_KEY && canWrite) {
+      // FR-CANVAS-170: the key of "Add an object from a page".
+      addFromPage()
+      handled()
+      return
+    }
     const match = TOOLS.find((entry) => entry.key === key || entry.digit === key)
     if (match) {
       chooseTool(match.tool)
@@ -2515,11 +2523,10 @@
             onclick={() => chooseTool(entry.tool)}
           >
             <Icon name={entry.tool === 'select' ? 'pointer' : entry.tool} />
-            {#if entry.digit}
-              <span class="canvas-tool-key" aria-hidden="true">
-                {entry.digit}
-              </span>
-            {/if}
+            <!-- FR-CANVAS-169: the key that chooses it; the hand has no number. -->
+            <span class="canvas-tool-key" aria-hidden="true">
+              {entry.digit ?? entry.key.toUpperCase()}
+            </span>
           </button>
         {/if}
       {/each}
@@ -2529,11 +2536,12 @@
           type="button"
           class="canvas-tool"
           aria-label="Add an object from a page"
-          title="Add an object from a page"
+          title={`Add an object from a page — ${ADD_PAGE_KEY}`}
           data-canvas-add-page
           onclick={addFromPage}
         >
           <Icon name="page" size={16} />
+          <span class="canvas-tool-key" aria-hidden="true">{ADD_PAGE_KEY}</span>
         </button>
       {/if}
     </div>

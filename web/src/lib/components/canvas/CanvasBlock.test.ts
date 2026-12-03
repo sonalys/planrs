@@ -393,6 +393,36 @@ describe('CanvasBlock', () => {
     expect(tool('Selection')).toBe('true')
   })
 
+  // FR-CANVAS-169, FR-CANVAS-170
+  it('shows the key of every toolbar button beneath it', async () => {
+    const { surface, onlink } = setup()
+    const toolbar = screen.getByRole('toolbar', { name: 'Canvas tools' })
+    const keys = within(toolbar)
+      .getAllByRole('button')
+      .map((button) => [
+        button.getAttribute('aria-label'),
+        button.querySelector('.canvas-tool-key')?.textContent?.trim(),
+      ])
+    expect(keys).toEqual([
+      ['Hand (panning tool)', 'H'],
+      ['Selection', '1'],
+      ['Rectangle', '2'],
+      ['Diamond', '3'],
+      ['Ellipse', '4'],
+      ['Arrow', '5'],
+      ['Text', '6'],
+      ['Add an object from a page', '7'],
+    ])
+    await fireEvent.keyDown(surface, { key: '7' })
+    expect(onlink).toHaveBeenCalledWith(
+      null,
+      'text',
+      expect.stringContaining('data-canvas-add-page'),
+      expect.anything(),
+      expect.anything(),
+    )
+  })
+
   // FR-CANVAS-025, FR-CANVAS-030
   it('makes an object from a drag with a shape tool, then selects it', async () => {
     const { drag, oncreate, selectedIds, rerender } = setup()
@@ -1621,8 +1651,16 @@ describe('CanvasBlock', () => {
 
   // FR-CANVAS-004
   it('lets a reader look and select but not change anything', async () => {
-    const { pointer, surface, container, onchange, onremove, oncreate, selectedIds } =
-      setup({ canWrite: false })
+    const {
+      pointer,
+      surface,
+      container,
+      onchange,
+      onremove,
+      oncreate,
+      onlink,
+      selectedIds,
+    } = setup({ canWrite: false })
     expect(screen.queryByRole('button', { name: 'Rectangle' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Hand (panning tool)' })).toBeTruthy()
     await pointer('pointerdown', 150, 130)
@@ -1634,6 +1672,8 @@ describe('CanvasBlock', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     await fireEvent.keyDown(surface, { key: 'Delete' })
     await fireEvent.keyDown(surface, { key: 'r' })
+    // FR-CANVAS-170: a reader's 7 asks for no object from a page.
+    await fireEvent.keyDown(surface, { key: '7' })
     await fireEvent(
       surface,
       new MouseEvent('dblclick', { bubbles: true, clientX: 20, clientY: 300 }),
@@ -1641,6 +1681,7 @@ describe('CanvasBlock', () => {
     expect(onchange).not.toHaveBeenCalled()
     expect(onremove).not.toHaveBeenCalled()
     expect(oncreate).not.toHaveBeenCalled()
+    expect(onlink).not.toHaveBeenCalled()
   })
 
   // FR-CANVAS-055
