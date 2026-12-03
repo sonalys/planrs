@@ -1319,9 +1319,9 @@ impl CrdtSnapshot {
 pub fn update_id(update: &[u8]) -> Result<String, CrdtError> {
     // Read without the Yrs decoder: these may be bytes from a connection
     // nobody is signed in on (NFR-RELIABILITY-022).
-    let skim =
-        update_skim::skim(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
-    Ok(update_skim::id_of(&skim).unwrap_or_else(|| update_hash_id(update)))
+    let ranges =
+        update_skim::ranges(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+    Ok(update_skim::id_of(&ranges).unwrap_or_else(|| update_hash_id(update)))
 }
 
 /// A client's update: read and bounded before the Yrs decoder saw it
@@ -2649,7 +2649,9 @@ mod tests {
             decode_update(&deep),
             Err(CrdtError::InvalidUpdate(_))
         ));
-        assert!(update_id(&deep).is_err());
+        // Naming it keeps nothing per item, so it does not count the depth
+        // of types: the refusal names the update by its clocks.
+        assert!(update_id(&deep).is_ok());
     }
 
     // NFR-RELIABILITY-022

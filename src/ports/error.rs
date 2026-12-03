@@ -149,6 +149,7 @@ mod tests {
             RepositoryError::LastAdministrator,
             RepositoryError::IdentityTaken,
             RepositoryError::InvalidUpdate("truncated".to_string()),
+            RepositoryError::DocumentTooLarge,
             RepositoryError::MissingPredecessors,
             RepositoryError::InvalidCommand("shape 'task' is not defined".to_string()),
         ] {

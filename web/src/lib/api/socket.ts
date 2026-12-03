@@ -274,6 +274,18 @@ export function setReplayEnabled(enabled: boolean): void {
   replayEnabled = enabled
 }
 
+/**
+ * Whether an update adds and deletes nothing: no bytes, or the encoding of
+ * an update with no items and no deletions, which the shared core returns
+ * for a write that changes nothing (NFR-RELIABILITY-021).
+ */
+export function addsNothing(update: Uint8Array): boolean {
+  return (
+    update.length === 0 ||
+    (update.length === 2 && update[0] === 0 && update[1] === 0)
+  )
+}
+
 function modeKey(mode: SubscriptionMode): string {
   switch (mode.kind) {
     case 'stream':
@@ -456,6 +468,8 @@ class DocumentHub {
    * is read again by its next subscription.
    */
   private readonly recordsRead = new Set<string>()
+  /** Documents whose stored updates are being read for a held update. */
+  private readonly readingRecords = new Set<string>()
   private readonly sectionValues = new Map<
     string,
     Map<string, { present: boolean; value: unknown }>
@@ -789,7 +803,7 @@ class DocumentHub {
     update: Uint8Array,
     key: string,
   ): UpdateSend {
-    if (update.length === 0) return 'held'
+    if (addsNothing(update)) return 'held'
     if (this.refuseOversize(documentId, update, key)) return 'refused'
     // Kept pending locally; replayed once the creation has been.
     if (isUnsyncedDocument(documentId)) return 'offline'
@@ -805,7 +819,12 @@ class DocumentHub {
     // document. Held, and sent oldest first by the document's next replay,
     // while the device's stored updates are unread, while a refused one
     // waits to be sent again, or while stored updates may not be sent.
-    if (!this.recordsRead.has(documentId)) return 'held'
+    if (!this.recordsRead.has(documentId)) {
+      // No replay may be on its way (a rollback can take the place of the
+      // state that would have started one): read them now, and send.
+      this.readRecords(socket, documentId)
+      return 'held'
+    }
     const older = this.unsent(documentId).filter(
       ([candidate]) => candidate.localeCompare(key) < 0,
     )
@@ -818,6 +837,19 @@ class DocumentHub {
       }
     }
     return this.transmit(socket, documentId, update, key)
+  }
+
+  /**
+   * FR-SYNC-043: read the device's stored updates of the document, once at
+   * a time, and send what is unanswered, oldest first.
+   */
+  private readRecords(socket: DocumentSocket, documentId: string): void {
+    if (this.readingRecords.has(documentId)) return
+    this.readingRecords.add(documentId)
+    void socket
+      .hubReplayHeld()
+      .catch(() => undefined)
+      .finally(() => this.readingRecords.delete(documentId))
   }
 
   /**
@@ -845,7 +877,7 @@ class DocumentHub {
     if (!known) return []
     const inFlight = new Set((this.acks.get(documentId) ?? []).map((entry) => entry.key))
     return [...known]
-      .filter(([key, update]) => update.length > 0 && !inFlight.has(key))
+      .filter(([key, update]) => !addsNothing(update) && !inFlight.has(key))
       .toSorted(([left], [right]) => left.localeCompare(right))
   }
 
@@ -2526,7 +2558,7 @@ export class DocumentSocket {
     options: { requires?: readonly string[] } = {},
   ): string | null {
     // Empty, or read-only: nothing to store.
-    if (update.length === 0) return null
+    if (addsNothing(update)) return null
     if (this.handlers.canWrite && !this.handlers.canWrite()) return null
     // The server dropped the document: nothing written now can be stored.
     if (this.dropped) return null
@@ -3005,6 +3037,19 @@ export class DocumentSocket {
     if (this.closedByUser || this.mode.kind === 'sections') return
     if (!this.subscribed || !this.hasInitialState()) return
     this.sendPending(await readPendingUpdates(this.documentId))
+  }
+
+  /**
+   * FR-SYNC-043: an update of this document waits for the device's stored
+   * ones to be read. Read them and send what is unanswered, oldest first.
+   */
+  async hubReplayHeld(): Promise<void> {
+    if (this.closedByUser || this.mode.kind === 'sections') return
+    const all = await readPendingUpdates(this.documentId)
+    if (this.closedByUser) return
+    // Nothing of this document was replayed since its records were let go.
+    pendingFlushUntil.delete(this.documentId)
+    this.sendPending(all)
   }
 
   private sendPending(all: PendingUpdate[]): void {

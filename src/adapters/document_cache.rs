@@ -31,6 +31,11 @@ use crate::{
     },
 };
 
+/// How many bytes a document's encoded state can grow by for each byte of
+/// a change: a two-byte deletion can split an item into three, and each new
+/// item's header names two neighbours by client and clock.
+const SPLIT_GROWTH: usize = 32;
+
 /// How many documents the cache holds by default.
 pub const DEFAULT_CAPACITY: usize = 256;
 /// How often dirty documents are written back by default.
@@ -105,8 +110,8 @@ pub(crate) struct WriteBack<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WroteBack {
     /// Stored as the snapshot of every event through `event_id`, all of
-    /// which the document now holds.
-    Stored { event_id: i64 },
+    /// which the document now holds; the snapshot is `state_bytes` long.
+    Stored { event_id: i64, state_bytes: usize },
     /// Another snapshot than the one the document was built on is stored:
     /// someone else wrote it back. Nothing but the modification time was
     /// written.
@@ -641,7 +646,10 @@ impl<S: DocumentStore> DocumentCache<S> {
             match made {
                 Made::Changed(applied) => {
                     // FR-COLLAB-022: a state no subscriber could be sent is
-                    // not stored. Its size is at most what it was plus the
+                    // not stored. An item a change adds takes its bytes; a
+                    // deletion of a few bytes can split one item in three,
+                    // each with a header of its own. So the state is at
+                    // most what it was plus `SPLIT_GROWTH` times the
                     // change; it is measured only when that crosses the
                     // limit, or was never known.
                     let limit = self.inner.max_state_bytes;
@@ -651,7 +659,9 @@ impl<S: DocumentStore> DocumentCache<S> {
                     let measure = |entry: &Entry| entry.document.encode_state().len();
                     let mut size = known.map_or_else(
                         || measure(&entry),
-                        |before| before.saturating_add(applied.delta.len()),
+                        |before| {
+                            before.saturating_add(applied.delta.len().saturating_mul(SPLIT_GROWTH))
+                        },
                     );
                     if known.is_some() && size > limit {
                         size = measure(&entry);
@@ -739,7 +749,12 @@ impl<S: DocumentStore> DocumentCache<S> {
             })
             .await?;
         match wrote {
-            WroteBack::Stored { event_id } => {
+            WroteBack::Stored {
+                event_id,
+                state_bytes,
+            } => {
+                // Measured for the snapshot: no need to measure it again.
+                entry.state_bytes = Some(state_bytes);
                 entry.snapshot_event_id = event_id;
                 entry.last_event_id = entry.last_event_id.max(event_id);
                 entry.tail.clear();
@@ -1145,7 +1160,10 @@ mod tests {
             }
             row.snapshot = write.document.encode_state();
             row.snapshot_event_id = event_id;
-            Ok(WroteBack::Stored { event_id })
+            Ok(WroteBack::Stored {
+                event_id,
+                state_bytes: row.snapshot.len(),
+            })
         }
     }
 

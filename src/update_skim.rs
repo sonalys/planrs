@@ -53,7 +53,7 @@ impl std::fmt::Display for SkimError {
 pub struct Skim {
     /// For each client, its lowest clock and the end of its highest block,
     /// over the items and garbage-collected ranges the update adds (skipped
-    /// ranges do not count): the ranges `Y.parseUpdateMeta` reports.
+    /// ranges do not count).
     pub ranges: Ranges,
     /// How deep the shared types the update adds nest among themselves: 0
     /// when it adds none, 1 when none of them holds another.
@@ -172,6 +172,11 @@ impl<'a> Reader<'a> {
         }
         let mut len: u32 = 6;
         loop {
+            // Yrs shifts by `len`; past 63 that overflows, and panics where
+            // overflow is checked.
+            if len >= 64 {
+                return Err(SkimError::Malformed);
+            }
             let byte = self.u8()?;
             len += 7;
             if byte < 0b1000_0000 {
@@ -248,6 +253,18 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The ranges of `update`, after every check but the depth of the shared
+/// types it adds: what naming an update needs (FR-COLLAB-018). It keeps
+/// nothing per item, so it is safe on bytes nobody has vouched for yet.
+///
+/// # Errors
+///
+/// [`SkimError`] when the bytes are not an update the product could have
+/// written, or nest a value too deep.
+pub fn ranges(update: &[u8]) -> Result<Ranges, SkimError> {
+    Ok(read(update, None)?.0)
+}
+
 /// Reads `update` and checks it; see the module documentation.
 ///
 /// # Errors
@@ -285,10 +302,16 @@ fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<(Ranges, usiz
     };
     let mut ranges = Ranges::new();
     let mut types = 0usize;
+    let mut sections = std::collections::BTreeSet::new();
     let clients = reader.var_u32()?;
     for _ in 0..clients {
         let blocks = reader.var_u32()?;
         let client = reader.var_u64()?;
+        // An update lists a client once. Listed twice, its blocks could
+        // overlap, and Yrs would integrate one clock twice.
+        if !sections.insert(client) {
+            return Err(SkimError::Malformed);
+        }
         let mut clock = reader.var_u32()?;
         for _ in 0..blocks {
             let info = reader.u8()?;
@@ -521,12 +544,12 @@ fn new_type_depth(items: &[Item], created: &[usize]) -> Result<u32, SkimError> {
 /// The id of an update (FR-COLLAB-018): `client:from-to` for each client in
 /// ascending order, joined by commas; `None` when it adds no items.
 #[must_use]
-pub fn id_of(skim: &Skim) -> Option<String> {
-    if skim.ranges.is_empty() {
+pub fn id_of(ranges: &Ranges) -> Option<String> {
+    if ranges.is_empty() {
         return None;
     }
     Some(
-        skim.ranges
+        ranges
             .iter()
             .map(|(client, (from, to))| format!("{client}:{from}-{to}"))
             .collect::<Vec<_>>()
@@ -664,8 +687,9 @@ mod tests {
         // Two types in the array's map, one in the fragment's paragraph.
         assert_eq!(skim(&first).unwrap().new_type_depth, 2);
         assert_eq!(skim(&second).unwrap().new_type_depth, 0);
-        assert_eq!(id_of(&skim(&[0, 0]).unwrap()), None);
-        assert_eq!(id_of(&skim(&early).unwrap()).as_deref(), Some("3:0-3"));
+        assert_eq!(id_of(&ranges(&[0, 0]).unwrap()), None);
+        assert_eq!(id_of(&ranges(&early).unwrap()).as_deref(), Some("3:0-3"));
+        assert_eq!(ranges(&first).unwrap(), skim(&first).unwrap().ranges);
     }
 
     // NFR-RELIABILITY-022
@@ -781,6 +805,39 @@ mod tests {
         ] {
             assert_eq!(skim(broken), Err(SkimError::Malformed), "{broken:?}");
         }
+        // One client listed twice: the second block would be integrated
+        // over the first.
+        assert_eq!(
+            skim(&[
+                2,
+                1,
+                1,
+                0,
+                CONTENT_ANY,
+                1,
+                1,
+                b'r',
+                1,
+                126,
+                1,
+                1,
+                0,
+                CONTENT_ANY,
+                1,
+                1,
+                b'r',
+                1,
+                126,
+                0
+            ]),
+            Err(SkimError::Malformed)
+        );
+        // An integer of more bytes than a 64-bit one has: Yrs would shift
+        // past its width reading it.
+        let mut long_integer = vec![1, 1, 1, 0, CONTENT_ANY, 1, 1, b'r', 1, 125];
+        long_integer.extend([0x80; 10]);
+        long_integer.extend([0, 0]);
+        assert_eq!(skim(&long_integer), Err(SkimError::Malformed));
         // A string that is not UTF-8.
         assert_eq!(
             skim(&[1, 1, 1, 0, CONTENT_STRING, 1, 1, b'r', 2, 0xc3, 0x28, 0]),

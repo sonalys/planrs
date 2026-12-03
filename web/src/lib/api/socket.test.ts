@@ -2435,6 +2435,45 @@ describe('update answers', () => {
       await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
     })
 
+    // FR-SYNC-043: a held update does not depend on a replay that may never
+    // come (a rollback can take the place of the state that starts one):
+    // holding it reads the device's stored updates, and sends them all.
+    it('reads the stored updates itself when an update is held for them', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000348')
+      const stored = copyOf(stateA())
+      const first = stored.setProperty('one', '1')
+      await cacheLocalUpdate(id, newUpdateKey(), first)
+      const socket = open(new DocumentSocket(id, { kind: 'stream' }, holder().handlers))
+      const transport = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
+
+      const made = stored.setProperty('two', '2')
+      expect(socket.sendUpdate(made)).not.toBeNull()
+      // No state of the document arrives; they go all the same, in order.
+      await vi.waitFor(() =>
+        expect(sentOf(transport, id)).toEqual(bytes(first, made)),
+      )
+      // A second held update while the read is under way starts no other.
+      ack(transport, id)
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // NFR-RELIABILITY-021: a write that changes nothing is not an update.
+    it('stores and sends nothing for an update that adds nothing', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000349')
+      const { socket, transport, doc } = await streamWithStateA(id)
+      const first = doc.setProperty('one', '1')
+      expect(socket.sendUpdate(first)).not.toBeNull()
+      const again = doc.setProperty('one', '1')
+      expect([...again]).toEqual([0, 0])
+      expect(socket.sendUpdate(again)).toBeNull()
+      expect(socket.sendUpdate(new Uint8Array())).toBeNull()
+      expect(sentOf(transport, id)).toEqual(bytes(first))
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
     // FR-SYNC-043: another tab's update shown here, which that tab could not
     // send, goes before a later update of this tab.
     it("sends another tab's older unanswered update before this tab's", async () => {

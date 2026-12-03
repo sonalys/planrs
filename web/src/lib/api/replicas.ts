@@ -8,6 +8,7 @@ import {
   setDocumentMutationContent,
 } from './offline'
 import {
+  addsNothing,
   DOCUMENT_UNAVAILABLE,
   DocumentSocket,
   updateOutcome,
@@ -223,7 +224,8 @@ function perform(
   const result = change(doc)
   const updates = (
     result === undefined ? [] : Array.isArray(result) ? result : [result]
-  ).filter((update) => update.length > 0)
+    // A write that changes nothing is stored already.
+  ).filter((update) => !addsNothing(update))
   if (updates.length === 0) {
     return { key: null, outcome: Promise.resolve('stored') }
   }

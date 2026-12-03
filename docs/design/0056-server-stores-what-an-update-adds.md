@@ -58,8 +58,8 @@ Yrs authors warn against.
   release build had no overflow checks.
 
 The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
-(`FR-COLLAB-018`, `FR-COLLAB-020`–`022`, `NFR-RELIABILITY-002`,
-`NFR-RELIABILITY-015`–`018`).
+(`FR-COLLAB-018`, `FR-COLLAB-020`–`022`, `FR-SYNC-043`,
+`NFR-RELIABILITY-002`, `NFR-RELIABILITY-015`–`024`).
 
 ## Decision
 
@@ -116,12 +116,17 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   parents and through the siblings an item is placed beside. After the
   update is applied, the depth of the types it attached to, which the
   commit lists with their ancestors, is added: more than 100 in all is
-  refused and the copy let go of. Every recursion Yrs and the validation
-  make is therefore bounded by those two limits. The update id comes from
-  the same reading, so naming an update no longer decodes it, and the
-  ranges the reader found must equal the ones the Yrs decoder then finds, or
-  the update is refused: the checks hold only if both read the same update.
-  State the server stored itself is decoded without the reader.
+  refused and the copy let go of. The recursion Yrs and the validation make
+  over values and shared types is therefore bounded by those two limits
+  (embedded values and formats travel as JSON text, which `serde_json`
+  bounds at 128). A client listed twice in one update is refused, since Yrs
+  would integrate the same clock twice. The update id comes from the same
+  reading, without the pass that lists every item, so naming an update no
+  longer decodes it and keeps nothing per item for bytes nobody vouched for;
+  the ranges the reader found must equal the ones the Yrs decoder then
+  finds, or the update is refused: the checks hold only if both read the
+  same update. State the server stored itself is decoded without the
+  reader.
 - **A failing library is one refused update.** Decoding and applying a
   client's update run under `catch_unwind`. A panic refuses the update
   finally; the transaction and the copy it held are left behind, never
@@ -131,9 +136,11 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
 - **A document stays sendable.** The server refuses finally an update or a
   command that would make the document's state larger than the largest
   update it can send. The cache keeps an upper bound of each cached
-  document's size (the size last measured plus the changes stored since)
-  and encodes the document to measure it only when that bound crosses the
-  limit.
+  document's size: the size last measured (a read's encoding, or the
+  snapshot a write-back stored) plus 32 times the bytes of the changes
+  stored since, because a deletion of two bytes can split one item into
+  three, each with a header of its own. It encodes the document to measure
+  it only when that bound crosses the limit.
 - **The listing projection follows the properties.** The JSONB projection
   of a document's properties is rebuilt and written only when a change
   touched the `properties` root, a value nested in a property included;
@@ -150,7 +157,8 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   update refused for now waits for its retry, or before the device owner is
   confirmed; the next replay sends everything, oldest first, from the hub's
   own list of unanswered updates, so an update whose record is still being
-  written is not skipped. The page flushes typing it was still coalescing
+  written is not skipped. Holding an update for unread stored ones starts
+  the read itself, so it never waits on a replay that does not come. The page flushes typing it was still coalescing
   before it sends a structural change made after it.
 
 ## Consequences
@@ -234,8 +242,11 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   before taking the document out, no append for a no-op), WebSocket
   commands applied to the cached document, the size check.
 - `src/controller/ws_session.rs`, `src/controller/ws_protocol.rs`,
-  `src/controller/error.rs` — the answer to a no-op and the retryable
+  `src/ports/error.rs` — the answer to a no-op and the retryable
   classification of missing predecessors.
+- `web/src/lib/api/socket.ts` (`DocumentHub.sendUpdate`, `sendUnanswered`,
+  `DocumentSocket.sendPending`), `web/src/lib/app/pageDocument.svelte.ts`
+  (`sendPageUpdate`) — unanswered updates sent oldest first.
 - `src/crdt.rs`, `src/adapters/document_cache.rs`, and
   `src/controller/tests.rs` tests tagged with the requirement IDs above —
   evidence.

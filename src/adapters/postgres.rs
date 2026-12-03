@@ -568,13 +568,14 @@ impl DocumentStore for PgDocumentStore {
                     ))?;
             }
         }
+        let state = write.document.encode_state();
         sqlx::query(
             "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
              updated_at = GREATEST(updated_at, COALESCE($4, updated_at)) \
              WHERE id = $1",
         )
         .bind(write.id.as_uuid())
-        .bind(write.document.encode_state())
+        .bind(&state)
         .bind(event_id)
         .bind(write.newest_update_at)
         .execute(&mut *transaction)
@@ -584,7 +585,10 @@ impl DocumentStore for PgDocumentStore {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        Ok(WroteBack::Stored { event_id })
+        Ok(WroteBack::Stored {
+            event_id,
+            state_bytes: state.len(),
+        })
     }
 }
 
