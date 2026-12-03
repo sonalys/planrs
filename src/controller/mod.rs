@@ -32,3 +32,5 @@ mod oidc_tests;
 mod roles_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ws_test_client;

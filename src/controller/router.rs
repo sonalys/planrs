@@ -2,7 +2,7 @@
 
 use super::awareness::AwarenessOwners;
 use super::blobs::{download_blob, reference_blob, upload_blob};
-use super::events::{AccessEvent, AwarenessEvent};
+use super::events::{AccessEvent, AwarenessEvent, PublishedUpdate};
 use super::graphql::execute_graphql;
 use super::hub::Topics;
 use super::invitations::{
@@ -17,7 +17,7 @@ use super::setup::{create_initial_admin, setup_status};
 use super::users::{create_user, delete_user, list_users, update_user};
 use super::ws_session::websocket;
 use crate::{
-    ports::repository::{DocumentId, DocumentUpdate},
+    ports::repository::DocumentId,
     ports::{self},
 };
 use axum::{
@@ -141,7 +141,7 @@ async fn no_store(request: Request, next: Next) -> Response {
 
 pub(super) struct AppState {
     pub(super) dependencies: Dependencies,
-    pub(super) updates: Topics<DocumentId, DocumentUpdate>,
+    pub(super) updates: Topics<DocumentId, Arc<PublishedUpdate>>,
     pub(super) awareness: Topics<DocumentId, AwarenessEvent>,
     /// Which connection publishes each awareness client (DR-0036).
     pub(super) awareness_owners: AwarenessOwners,

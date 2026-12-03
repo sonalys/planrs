@@ -4,10 +4,17 @@
 use super::access::effective_relations_for;
 use super::error::HandlerError;
 use super::router::AppState;
-use super::ws_protocol::WsSubscriptionMode;
+use super::ws_protocol::{
+    FrameWriter, WsServerMessage, WsSubscriptionMode, awareness_frame, frames_with_update,
+};
 use crate::{
     auth::Role,
     ports::repository::{DocumentId, DocumentUpdate, SubjectId, UserId},
+};
+use bytes::Bytes;
+use std::{
+    ops::Deref,
+    sync::{Arc, OnceLock},
 };
 use tokio::sync::broadcast;
 
@@ -31,15 +38,72 @@ pub(super) enum AccessEvent {
 
 #[derive(Clone)]
 pub(super) enum AwarenessEvent {
-    Update(String),
+    /// The frame that relays an awareness update, encoded once for every
+    /// subscriber (NFR-WS-002).
+    Update(Bytes),
     Request,
+}
+
+/// A stored update as it is relayed to a document's subscribers. Its frames
+/// for `stream` and `document` subscribers are encoded by the first
+/// subscriber that sends them and shared by the rest (NFR-WS-002).
+pub(super) struct PublishedUpdate {
+    document_id: DocumentId,
+    event: DocumentUpdate,
+    stream: OnceLock<Result<Vec<Bytes>, String>>,
+    document: OnceLock<Result<Vec<Bytes>, String>>,
+}
+
+impl PublishedUpdate {
+    pub(super) fn new(document_id: DocumentId, event: DocumentUpdate) -> Self {
+        Self {
+            document_id,
+            event,
+            stream: OnceLock::new(),
+            document: OnceLock::new(),
+        }
+    }
+
+    /// The update alone.
+    pub(super) fn stream_frames(&self) -> Result<Vec<Bytes>, String> {
+        self.stream
+            .get_or_init(|| {
+                frames_with_update(FrameWriter::new(), self.document_id, &self.event.update)
+            })
+            .clone()
+    }
+
+    /// The `document_event` with its update (FR-WS-009).
+    pub(super) fn document_frames(&self) -> Result<Vec<Bytes>, String> {
+        self.document
+            .get_or_init(|| {
+                let mut head = FrameWriter::new();
+                head.message(&WsServerMessage::DocumentEvent {
+                    document_id: self.document_id,
+                    id: self.event.id,
+                    actor_id: Some(self.event.actor_id),
+                    created_at: Some(self.event.created_at.to_rfc3339()),
+                    resync: false,
+                })?;
+                frames_with_update(head, self.document_id, &self.event.update)
+            })
+            .clone()
+    }
+}
+
+impl Deref for PublishedUpdate {
+    type Target = DocumentUpdate;
+
+    fn deref(&self) -> &DocumentUpdate {
+        &self.event
+    }
 }
 
 pub(super) enum HubEvent {
     Update {
         document_id: DocumentId,
         mode: WsSubscriptionMode,
-        event: DocumentUpdate,
+        event: Arc<PublishedUpdate>,
     },
     Awareness {
         document_id: DocumentId,
@@ -60,12 +124,15 @@ pub(super) enum HubEvent {
 pub(super) fn subscribe_updates(
     state: &AppState,
     document_id: DocumentId,
-) -> broadcast::Receiver<DocumentUpdate> {
+) -> broadcast::Receiver<Arc<PublishedUpdate>> {
     state.updates.subscribe(document_id)
 }
 
 pub(super) fn publish_update(state: &AppState, document_id: DocumentId, update: DocumentUpdate) {
-    state.updates.publish(&document_id, update);
+    state.updates.publish(
+        &document_id,
+        Arc::new(PublishedUpdate::new(document_id, update)),
+    );
 }
 
 pub(super) fn access_subject_key(subject_id: &SubjectId) -> String {
@@ -181,7 +248,7 @@ pub(super) fn publish_awareness(
     state: &AppState,
     session_id: &str,
     document_id: DocumentId,
-    update: String,
+    update: &[u8],
 ) {
     state
         .awareness_owners
@@ -210,14 +277,62 @@ pub(super) fn release_all_awareness(state: &AppState, session_id: &str) {
         });
 }
 
-fn relay_awareness(state: &AppState, document_id: DocumentId, update: String) {
-    state
-        .awareness
-        .publish(&document_id, AwarenessEvent::Update(update));
+/// Encodes the relay frame once and hands it to every subscriber
+/// (NFR-WS-002).
+fn relay_awareness(state: &AppState, document_id: DocumentId, update: &[u8]) {
+    match awareness_frame(document_id, update) {
+        Ok(frame) => state
+            .awareness
+            .publish(&document_id, AwarenessEvent::Update(frame)),
+        Err(error) => tracing::warn!(%document_id, %error, "Awareness update not relayed"),
+    }
 }
 
 pub(super) fn publish_awareness_request(state: &AppState, document_id: DocumentId) {
     state
         .awareness
         .publish(&document_id, AwarenessEvent::Request);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // NFR-WS-002
+    #[test]
+    fn relay_frames_are_encoded_once() {
+        let document_id = DocumentId::new();
+        let published = PublishedUpdate::new(
+            document_id,
+            DocumentUpdate {
+                id: 3,
+                actor_id: UserId::new(),
+                created_at: chrono::Utc::now(),
+                update: vec![1, 2, 3],
+                section_changes: Vec::new(),
+            },
+        );
+        for frames in [
+            [published.stream_frames(), published.stream_frames()],
+            [published.document_frames(), published.document_frames()],
+        ] {
+            let [first, second] = frames.map(Result::unwrap);
+            // The second subscriber shares the first one's bytes.
+            assert_eq!(first[0].as_ptr(), second[0].as_ptr());
+        }
+
+        let state = crate::controller::tests::test_state();
+        let mut subscribers = [
+            subscribe_awareness(&state, document_id),
+            subscribe_awareness(&state, document_id),
+        ];
+        relay_awareness(&state, document_id, &[1, 2, 3]);
+        let frames = subscribers
+            .each_mut()
+            .map(|subscriber| match subscriber.try_recv() {
+                Ok(AwarenessEvent::Update(frame)) => frame,
+                _ => panic!("an awareness frame is relayed"),
+            });
+        assert_eq!(frames[0].as_ptr(), frames[1].as_ptr());
+    }
 }

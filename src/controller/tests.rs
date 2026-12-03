@@ -65,9 +65,9 @@ use super::documents::{
 };
 use super::error::{HandlerError, INTERNAL_ERROR_MESSAGE, ServiceError};
 use super::events::{
-    AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
-    publish_subject_relations, publish_update, subscribe_access_events, subscribe_awareness,
-    subscribe_updates,
+    AccessEvent, AwarenessEvent, HubEvent, PublishedUpdate, access_document_key,
+    access_subject_key, publish_subject_relations, publish_update, subscribe_access_events,
+    subscribe_awareness, subscribe_updates,
 };
 use super::graphql::{GraphqlRequest, execute_graphql};
 use super::invitations::{
@@ -85,13 +85,15 @@ use super::users::{
 };
 use super::workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend};
 use super::ws_protocol::{
-    DOCUMENT_ID_BYTES, UpdateAssembler, UpdateRefusal, WS_CHUNK_MAGIC, WS_CHUNK_SIZE,
+    ClientItem, UpdateAssembler, UpdateRefusal, WIRE_VERSION, WS_CHUNK_MAGIC, WS_CHUNK_SIZE,
     WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
+    testing::{ServerItem, client_frame, decode_server_frame},
 };
 use super::ws_session::{
-    Subscription, initial_section_values, persist_update, process_ws_message,
-    spawn_subscription_task, text_message_span, ws_event_span, ws_message_span,
+    Subscription, initial_section_values, message_span, persist_update, process_ws_message,
+    spawn_subscription_task, ws_event_span, ws_message_span,
 };
+use super::ws_test_client::{ClientSocket, connect};
 use crate::{
     auth::{AccessLevel, Role},
     crdt::{CrdtDocument, SectionType, SetSection},
@@ -165,7 +167,7 @@ use planrs_api::ObjectId;
 use serde_json::json;
 use tokio::{net::TcpListener, time::timeout};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async,
+    connect_async,
     tungstenite::{Message as ClientMessage, client::IntoClientRequest},
 };
 use yrs::{
@@ -174,7 +176,8 @@ use yrs::{
     updates::{decoder::Decode, encoder::Encode},
 };
 
-type ClientSocket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+/// The 16-byte document id that starts a test's binary message.
+const DOCUMENT_ID_BYTES: usize = 16;
 
 #[test]
 fn websocket_message_spans_are_explicit_roots() {
@@ -295,13 +298,16 @@ fn websocket_event_spans_skip_cheap_relay_events() {
     let update = HubEvent::Update {
         document_id,
         mode: WsSubscriptionMode::Stream,
-        event: DocumentUpdate {
-            id: 1,
-            actor_id: UserId::new(),
-            created_at: chrono::Utc::now(),
-            update: Vec::new(),
-            section_changes: Vec::new(),
-        },
+        event: Arc::new(PublishedUpdate::new(
+            document_id,
+            DocumentUpdate {
+                id: 1,
+                actor_id: UserId::new(),
+                created_at: chrono::Utc::now(),
+                update: Vec::new(),
+                section_changes: Vec::new(),
+            },
+        )),
     };
     assert!(ws_event_span("session-id", None, &update).is_none());
     assert!(
@@ -337,29 +343,30 @@ fn websocket_event_spans_skip_cheap_relay_events() {
         )
         .is_some()
     );
-    assert!(WsClientMessage::AwarenessRequest { document_id: None }.is_awareness());
+    let document_id = DocumentId::new();
+    assert!(WsClientMessage::AwarenessRequest { document_id }.is_awareness());
     assert!(
         !WsClientMessage::GetSection {
-            document_id: None,
+            document_id,
             section: "tree".to_string(),
         }
         .is_awareness()
     );
     assert!(
-        text_message_span(
+        message_span(
             "session-id",
             None,
-            &WsClientMessage::AwarenessRequest { document_id: None },
+            &WsClientMessage::AwarenessRequest { document_id },
             2
         )
         .is_none()
     );
     assert!(
-        text_message_span(
+        message_span(
             "session-id",
             None,
             &WsClientMessage::GetSection {
-                document_id: None,
+                document_id,
                 section: "tree".to_string(),
             },
             2
@@ -369,12 +376,7 @@ fn websocket_event_spans_skip_cheap_relay_events() {
 }
 
 async fn connect_client(url: &str, session_token: &str) -> ClientSocket {
-    let mut request = url.into_client_request().unwrap();
-    request
-        .headers_mut()
-        .insert(COOKIE, format!("session={session_token}").parse().unwrap());
-    let (socket, _) = connect_async(request).await.unwrap();
-    socket
+    connect(url, Some(session_token)).await
 }
 
 async fn send_json(socket: &mut ClientSocket, message: Value) {
@@ -497,7 +499,7 @@ pub(super) fn test_blob_store() -> Arc<FilesystemBlobStore> {
     ))
 }
 
-fn test_state() -> Arc<AppState> {
+pub(super) fn test_state() -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
     let documents = Arc::new(InMemoryDocumentRepository::default());
     // Role levels written through the users fake reach access checks.
@@ -619,8 +621,7 @@ impl TestServer {
     }
 
     async fn connect_anonymous(&self) -> ClientSocket {
-        let (socket, _) = connect_async(self.url.as_str()).await.unwrap();
-        socket
+        connect(&self.url, None).await
     }
 
     async fn snapshot_section(&self, id: DocumentId, section: &str) -> Option<Value> {
@@ -766,6 +767,12 @@ async fn graphql_call(
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
 
+/// A command in its serde shape, addressed to `document_id`.
+fn command(document_id: DocumentId, mut request: Value) -> WsClientMessage {
+    request["document_id"] = json!(document_id);
+    serde_json::from_value(request).unwrap()
+}
+
 async fn seed_page_shape(state: &AppState, document_id: DocumentId, title: &str) {
     let actor = UserId::new();
     for request in [
@@ -780,7 +787,7 @@ async fn seed_page_shape(state: &AppState, document_id: DocumentId, title: &str)
         }),
     ]
     .into_iter()
-    .map(|request| serde_json::from_value(request).unwrap())
+    .map(|request| command(document_id, request))
     {
         process_ws_message(state, "session", document_id, request, Some(actor), true)
             .await
@@ -3681,7 +3688,7 @@ async fn cloning_preserves_source_author_and_direct_relations() {
             "operation": { "section": "scratch", "value": "copied" }
         }),
     ] {
-        let message = serde_json::from_value(request).unwrap();
+        let message = command(source.id, request);
         process_ws_message(&state, "session", source.id, message, Some(author_id), true)
             .await
             .unwrap();
@@ -3998,21 +4005,25 @@ async fn trashed_documents_are_read_only_but_visitable() {
         AccessLevel::Write
     );
 
-    let message = serde_json::from_value(serde_json::json!({
-        "type": "define_shape",
-        "name": "page",
-        "sections": { "title": "string" }
-    }))
-    .unwrap();
+    let message = command(
+        page.id,
+        serde_json::json!({
+            "type": "define_shape",
+            "name": "page",
+            "sections": { "title": "string" }
+        }),
+    );
     let author = UserId::new();
     process_ws_message(&state, "session", page.id, message, Some(author), true)
         .await
         .unwrap();
-    let message = serde_json::from_value(serde_json::json!({
-        "type": "set_section",
-        "operation": { "section": "title", "value": "hello" }
-    }))
-    .unwrap();
+    let message = command(
+        page.id,
+        serde_json::json!({
+            "type": "set_section",
+            "operation": { "section": "title", "value": "hello" }
+        }),
+    );
     let editor = UserId::new();
     process_ws_message(&state, "session", page.id, message, Some(editor), true)
         .await
@@ -4130,7 +4141,7 @@ async fn websocket_commands_are_persisted_as_incremental_updates() {
         "sections": { "title": "string" }
     });
     {
-        let message = serde_json::from_value(request).unwrap();
+        let message = command(document.id, request);
         assert!(matches!(
             process_ws_message(
                 &state,
@@ -4145,14 +4156,16 @@ async fn websocket_commands_are_persisted_as_incremental_updates() {
         ));
     }
 
-    let message = serde_json::from_value(serde_json::json!({
-        "type": "set_section",
-        "operation": {
-            "section": "title",
-            "value": "hello"
-        }
-    }))
-    .unwrap();
+    let message = command(
+        document.id,
+        serde_json::json!({
+            "type": "set_section",
+            "operation": {
+                "section": "title",
+                "value": "hello"
+            }
+        }),
+    );
     assert!(matches!(
         process_ws_message(
             &state,
@@ -4166,11 +4179,13 @@ async fn websocket_commands_are_persisted_as_incremental_updates() {
         Ok(WsReply::BroadcastUpdate)
     ));
 
-    let message = serde_json::from_value(serde_json::json!({
-        "type": "get_section",
-        "section": "title"
-    }))
-    .unwrap();
+    let message = command(
+        document.id,
+        serde_json::json!({
+            "type": "get_section",
+            "section": "title"
+        }),
+    );
     let Ok(WsReply::Direct(WsServerMessage::Section { value, .. })) = process_ws_message(
         &state,
         "session",
@@ -4208,11 +4223,13 @@ async fn websocket_awareness_updates_are_relayed() {
         .unwrap();
     let mut receiver = subscribe_awareness(&state, document.id);
 
-    let message = serde_json::from_value(serde_json::json!({
-        "type": "awareness",
-        "update": "AQIDBA=="
-    }))
-    .unwrap();
+    let message = command(
+        document.id,
+        serde_json::json!({
+            "type": "awareness",
+            "update": "AQIDBA=="
+        }),
+    );
     process_ws_message(
         &state,
         "session",
@@ -4224,12 +4241,22 @@ async fn websocket_awareness_updates_are_relayed() {
     .await
     .unwrap();
     let event = receiver.recv().await.unwrap();
-    let AwarenessEvent::Update(update) = event else {
+    let AwarenessEvent::Update(frame) = event else {
         panic!("expected an awareness update");
     };
-    assert_eq!(update, "AQIDBA==");
+    // FR-WS-006: relayed as the raw bytes it arrived as.
+    assert_eq!(
+        decode_server_frame(&frame).unwrap(),
+        [ServerItem::Awareness {
+            document_id: document.id,
+            update: bytes::Bytes::from_static(&[1, 2, 3, 4]),
+        }]
+    );
 
-    let request = serde_json::from_value(serde_json::json!({"type": "awareness_request"})).unwrap();
+    let request = command(
+        document.id,
+        serde_json::json!({"type": "awareness_request"}),
+    );
     process_ws_message(
         &state,
         "session",
@@ -4612,7 +4639,7 @@ async fn websocket_subscriptions_emit_document_and_selected_section_events() {
             }
         }),
     ] {
-        let message = serde_json::from_value(request).unwrap();
+        let message = command(document.id, request);
         process_ws_message(
             &state,
             "session",
@@ -7223,4 +7250,210 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
         allowed["data"]["objectRelations"][0]["relation"],
         json!("viewer")
     );
+}
+
+/// Every message of the next frame the server sends.
+async fn next_frame(socket: &mut ClientSocket) -> Vec<ServerItem> {
+    loop {
+        let message = timeout(Duration::from_secs(5), socket.raw().next())
+            .await
+            .expect("websocket frame timed out")
+            .expect("websocket closed")
+            .expect("websocket error");
+        match message {
+            ClientMessage::Binary(frame) => return decode_server_frame(&frame).unwrap(),
+            ClientMessage::Ping(_) | ClientMessage::Pong(_) | ClientMessage::Frame(_) => {}
+            other => panic!("expected a binary frame, got {other:?}"),
+        }
+    }
+}
+
+fn message_types(items: &[ServerItem]) -> Vec<String> {
+    items
+        .iter()
+        .map(|item| match item {
+            ServerItem::Update { .. } => "update".to_string(),
+            ServerItem::Awareness { .. } => "awareness".to_string(),
+            ServerItem::Message(message) => serde_json::to_value(message).unwrap()["type"]
+                .as_str()
+                .unwrap()
+                .to_string(),
+        })
+        .collect()
+}
+
+// FR-WS-002
+#[tokio::test]
+async fn websocket_with_another_wire_version_is_closed() {
+    let server = TestServer::start().await;
+    let (_, token) = server.session("alice", "member").await;
+    for url in [
+        server.url.clone(),
+        format!("{}?wire={}", server.url, WIRE_VERSION + 1),
+        format!("{}?wire=latest", server.url),
+    ] {
+        let mut request = url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert(COOKIE, format!("session={token}").parse().unwrap());
+        let (mut socket, _) = connect_async(request).await.unwrap();
+        // Nothing comes before the close, not even the access snapshot.
+        match timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+        {
+            Some(Ok(ClientMessage::Close(Some(frame)))) => {
+                assert_eq!(u16::from(frame.code), 4426, "{url}");
+            }
+            other => panic!("expected a 4426 close for {url}, got {other:?}"),
+        }
+    }
+}
+
+// FR-WS-005
+#[tokio::test]
+async fn malformed_frames_get_an_error_and_keep_the_connection() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _state = subscribe_stream(&mut socket, page.id).await;
+
+    // A message with an unknown tag, followed by one that is skipped.
+    let mut unknown = vec![99];
+    unknown.extend_from_slice(page.id.as_bytes());
+    unknown.extend_from_slice(&client_frame(&ClientItem::Message(
+        WsClientMessage::AwarenessRequest {
+            document_id: page.id,
+        },
+    )));
+    for frame in [
+        ClientMessage::Text(json!({ "type": "awareness_request" }).to_string().into()),
+        ClientMessage::Binary(unknown.into()),
+        ClientMessage::Binary(vec![1, 2, 3].into()),
+    ] {
+        socket.raw().send(frame).await.unwrap();
+        let error = expect_error(&mut socket).await;
+        assert!(error.get("document_id").is_none(), "{error}");
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Invalid message"),
+            "{error}"
+        );
+    }
+
+    // The connection and its subscription are still open.
+    let update = queued_title_update(&server.state, page.id, "Still here").await;
+    send_binary_frame(&mut socket, page.id, &update).await;
+    assert_eq!(
+        next_update_answer(&mut socket).await["type"],
+        json!("update_ack")
+    );
+}
+
+// FR-WS-008, FR-WS-009, FR-WS-010
+#[tokio::test]
+async fn subscription_replies_and_relays_share_frames() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    process_ws_message(
+        &server.state,
+        "session",
+        page.id,
+        command(
+            page.id,
+            json!({
+                "type": "define_shape",
+                "name": "page",
+                "sections": { "title": "string", "subtitle": "string" }
+            }),
+        ),
+        Some(bob_id),
+        true,
+    )
+    .await
+    .unwrap();
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut stream = server.connect(&bob_token).await;
+    let mut document = server.connect(&bob_token).await;
+    let mut sections = server.connect(&bob_token).await;
+    let modes = [
+        json!({ "kind": "stream" }),
+        json!({ "kind": "document" }),
+        json!({ "kind": "sections", "sections": ["title", "subtitle"] }),
+    ];
+    let expected = [
+        vec!["subscribed", "update"],
+        vec!["subscribed", "update"],
+        vec!["subscribed", "section_event", "section_event"],
+    ];
+    for ((socket, mode), expected) in [&mut stream, &mut document, &mut sections]
+        .into_iter()
+        .zip(modes)
+        .zip(expected)
+    {
+        consume_initial_access(socket).await;
+        send_json(
+            socket,
+            json!({ "type": "subscribe", "document_id": page.id, "mode": mode }),
+        )
+        .await;
+        // FR-WS-008: the acknowledgement and the first state or values.
+        assert_eq!(message_types(&next_frame(socket).await), expected);
+    }
+
+    // One update that changes both sections.
+    let mut loaded = server
+        .state
+        .dependencies
+        .document_repository
+        .load_document(page.id)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = loaded.document.state_vector();
+    for (section, value) in [("title", "New title"), ("subtitle", "New subtitle")] {
+        loaded
+            .document
+            .set_section(&SetSection {
+                section: section.into(),
+                value: json!(value),
+            })
+            .unwrap();
+    }
+    let update = loaded.document.encode_state_since(&before);
+    send_binary_frame(&mut stream, page.id, &update).await;
+
+    // FR-WS-009: the event travels with its update.
+    let frame = next_frame(&mut document).await;
+    assert_eq!(message_types(&frame), ["document_event", "update"]);
+    assert!(matches!(&frame[1], ServerItem::Update { payload, .. } if payload[..] == update[..]));
+    // FR-WS-010: both section events in one frame.
+    let frame = next_frame(&mut sections).await;
+    assert_eq!(message_types(&frame), ["section_event", "section_event"]);
 }

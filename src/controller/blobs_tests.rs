@@ -38,7 +38,7 @@ use axum::{
     },
     response::Response,
 };
-use futures_util::{SinkExt, StreamExt, stream};
+use futures_util::stream;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -47,10 +47,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::{net::TcpListener, time::timeout};
-use tokio_tungstenite::{
-    connect_async,
-    tungstenite::{Message as ClientMessage, client::IntoClientRequest},
-};
+use tokio_tungstenite::tungstenite::Message as ClientMessage;
 use uuid::Uuid;
 
 /// A workspace with a temporary blob store, driven through the router.
@@ -1520,13 +1517,8 @@ async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
     let address = listener.local_addr().unwrap();
     let app = workspace.app.clone();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    let mut request = format!("ws://{address}/api/ws")
-        .into_client_request()
-        .unwrap();
-    request
-        .headers_mut()
-        .insert(COOKIE, format!("session={}", alice.token).parse().unwrap());
-    let (mut socket, _) = connect_async(request).await.unwrap();
+    let mut socket =
+        super::ws_test_client::connect(&format!("ws://{address}/api/ws"), Some(&alice.token)).await;
     let mut send = async |message: Value| {
         socket
             .send(ClientMessage::Text(message.to_string().into()))

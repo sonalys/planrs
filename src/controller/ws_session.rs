@@ -7,17 +7,18 @@ use super::access::{
 };
 use super::error::HandlerError;
 use super::events::{
-    AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
-    publish_awareness, publish_awareness_request, publish_document_access_change, publish_update,
-    release_all_awareness, release_awareness, subscribe_access_events, subscribe_awareness,
-    subscribe_updates,
+    AccessEvent, AwarenessEvent, HubEvent, PublishedUpdate, access_document_key,
+    access_subject_key, publish_awareness, publish_awareness_request,
+    publish_document_access_change, publish_update, release_all_awareness, release_awareness,
+    subscribe_access_events, subscribe_awareness, subscribe_updates,
 };
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
-    DOCUMENT_ID_BYTES, UpdateAssembler, UpdateRefusal, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE,
-    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
-    section_event, send_doc_update, send_error, send_update_rejected, send_ws_message,
+    ClientItem, FrameWriter, MAX_CLIENT_FRAME, UpdateAssembler, UpdateRefusal,
+    WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION, WsClientMessage, WsReply, WsServerMessage,
+    WsSubscriptionMode, assemble_update, client_messages, ends_update, frames_with_update,
+    section_event, send_error, send_frame, send_frames, send_update_rejected, send_ws_message,
 };
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta},
@@ -28,11 +29,12 @@ use crate::{
 };
 use axum::{
     extract::{
-        Extension, State,
+        Extension, RawQuery, State,
         ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade},
     },
     response::{IntoResponse, Response},
 };
+use bytes::Bytes;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -92,8 +94,23 @@ pub(super) async fn websocket(
     user: Option<Extension<AuthenticatedUser>>,
     session: Option<Extension<SessionHash>>,
     ended: Option<Extension<EndedSession>>,
+    RawQuery(query): RawQuery,
     ws: WebSocketUpgrade,
 ) -> Response {
+    // FR-WS-002: a browser that speaks another layout reads nothing and is
+    // told to load the server's version (FR-WS-003).
+    if wire_version(query.as_deref()) != Some(WIRE_VERSION) {
+        return ws
+            .on_upgrade(|mut socket| async move {
+                let _ = socket
+                    .send(Message::Close(Some(CloseFrame {
+                        code: WIRE_MISMATCH_CLOSE_CODE,
+                        reason: "wire version mismatch".into(),
+                    })))
+                    .await;
+            })
+            .into_response();
+    }
     if ended.is_some() {
         // The cookie's session ended: say so and serve nothing as the
         // public user (FR-AUTH-017).
@@ -111,10 +128,18 @@ pub(super) async fn websocket(
     let principal = AccessPrincipal::from_extension(user.as_ref());
     let actor_id = user.as_ref().map(|Extension(user)| user.user_id);
     let session = session.map(|Extension(session)| session);
-    ws.max_message_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
-        .max_frame_size(DOCUMENT_ID_BYTES + WS_CHUNK_SIZE + WS_CHUNK_HEADER_SIZE)
+    ws.max_message_size(MAX_CLIENT_FRAME)
+        .max_frame_size(MAX_CLIENT_FRAME)
         .on_upgrade(move |socket| websocket_session(socket, state, principal, actor_id, session))
         .into_response()
+}
+
+/// The wire version the browser named in `?wire=`, if any (FR-WS-001).
+fn wire_version(query: Option<&str>) -> Option<u32> {
+    query?
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("wire="))
+        .and_then(|version| version.parse().ok())
 }
 
 #[tracing::instrument(
@@ -317,23 +342,16 @@ async fn run_websocket_session(
             incoming = socket.recv() => {
                 let Some(incoming) = incoming else { break Ok(()) };
                 match incoming {
-                    Ok(Message::Text(text)) => {
-                        let mut session = WsSession {
-                            session_id,
-                            state: &state,
-                            principal: &principal,
-                            actor_id,
-                            events_tx: &events_tx,
-                            subscriptions: &mut subscriptions,
-                            assemblers: &mut assemblers,
-                        };
-                        let keep_open = session.handle_text(&mut socket, text.as_str()).await;
-                        if !keep_open {
+                    // FR-WS-005: every message is binary (FR-WS-004).
+                    Ok(Message::Text(_)) => {
+                        if send_error(&mut socket, None, "Invalid message: text frames are not supported".to_string())
+                            .await
+                            .is_err()
+                        {
                             break Ok(());
                         }
                     }
                     Ok(Message::Binary(frame)) => {
-                        let span = ws_message_span(session_id, actor_id, "binary", frame.len());
                         let mut session = WsSession {
                             session_id,
                             state: &state,
@@ -343,10 +361,7 @@ async fn run_websocket_session(
                             subscriptions: &mut subscriptions,
                             assemblers: &mut assemblers,
                         };
-                        let keep_open = session
-                            .handle_binary(&mut socket, &frame[..])
-                            .instrument(span)
-                            .await;
+                        let keep_open = session.handle_frame(&mut socket, frame).await;
                         if !keep_open {
                             break Ok(());
                         }
@@ -423,13 +438,13 @@ pub(super) fn ws_message_span(
     )
 }
 
-pub(super) fn text_message_span(
+pub(super) fn message_span(
     session_id: &str,
     actor_id: Option<UserId>,
     message: &WsClientMessage,
     bytes: usize,
 ) -> Option<tracing::Span> {
-    (!message.is_awareness()).then(|| ws_message_span(session_id, actor_id, "text", bytes))
+    (!message.is_awareness()).then(|| ws_message_span(session_id, actor_id, "message", bytes))
 }
 
 pub(super) fn ws_event_span(
@@ -468,22 +483,48 @@ impl WsSession<'_> {
         }
     }
 
-    async fn handle_text(&mut self, socket: &mut WebSocket, text: &str) -> bool {
-        let message: WsClientMessage = match serde_json::from_str(text) {
-            Ok(message) => message,
-            Err(error) => {
-                return send_error(socket, None, format!("Invalid message: {error}"))
-                    .await
-                    .is_ok();
+    /// Handles the messages of one frame in order (FR-WS-004). A message
+    /// that cannot be read is answered with an error, and the rest of the
+    /// frame is skipped (FR-WS-005).
+    async fn handle_frame(&mut self, socket: &mut WebSocket, frame: Bytes) -> bool {
+        for item in client_messages(frame) {
+            let keep_open = match item {
+                Err(error) => {
+                    return send_error(socket, None, format!("Invalid message: {error}"))
+                        .await
+                        .is_ok();
+                }
+                Ok((
+                    ClientItem::Update {
+                        document_id,
+                        payload,
+                    },
+                    bytes,
+                )) => {
+                    let span = ws_message_span(self.session_id, self.actor_id, "update", bytes);
+                    self.handle_update(socket, document_id, &payload)
+                        .instrument(span)
+                        .await
+                }
+                Ok((ClientItem::Message(message), bytes)) => {
+                    match message_span(self.session_id, self.actor_id, &message, bytes) {
+                        Some(span) => {
+                            self.dispatch_message(socket, message)
+                                .instrument(span)
+                                .await
+                        }
+                        None => self.dispatch_message(socket, message).await,
+                    }
+                }
+            };
+            if !keep_open {
+                return false;
             }
-        };
-        match text_message_span(self.session_id, self.actor_id, &message, text.len()) {
-            Some(span) => self.dispatch_text(socket, message).instrument(span).await,
-            None => self.dispatch_text(socket, message).await,
         }
+        true
     }
 
-    async fn dispatch_text(&mut self, socket: &mut WebSocket, message: WsClientMessage) -> bool {
+    async fn dispatch_message(&mut self, socket: &mut WebSocket, message: WsClientMessage) -> bool {
         match message {
             WsClientMessage::Subscribe { document_id, mode } => {
                 if let Err(error) = activate_subscription(
@@ -524,9 +565,13 @@ impl WsSession<'_> {
                     command,
                 )
                 .await
-                    && send_error(socket, command_document_id, error.into_client_message())
-                        .await
-                        .is_err()
+                    && send_error(
+                        socket,
+                        Some(command_document_id),
+                        error.into_client_message(),
+                    )
+                    .await
+                    .is_err()
                 {
                     return false;
                 }
@@ -535,29 +580,16 @@ impl WsSession<'_> {
         true
     }
 
-    async fn handle_binary(&mut self, socket: &mut WebSocket, frame: &[u8]) -> bool {
-        if frame.len() < DOCUMENT_ID_BYTES {
-            return send_error(
-                socket,
-                None,
-                "Missing document id in binary frame".to_string(),
-            )
-            .await
-            .is_ok();
-        }
-        let document_id = match Uuid::from_slice(&frame[..DOCUMENT_ID_BYTES]) {
-            Ok(document_id) => DocumentId::from(document_id),
-            Err(error) => {
-                return send_error(socket, None, format!("Invalid document id: {error}"))
-                    .await
-                    .is_ok();
-            }
-        };
-        let payload = &frame[DOCUMENT_ID_BYTES..];
+    async fn handle_update(
+        &mut self,
+        socket: &mut WebSocket,
+        document_id: DocumentId,
+        payload: &[u8],
+    ) -> bool {
         // FR-COLLAB-018: every update gets exactly one answer, in order,
         // naming it by its update id. A chunked transfer is collected to its
         // last chunk, also when it will be refused, so that the answer can
-        // name it; one that breaks off is answered on its last frame, with
+        // name it; one that breaks off is answered on its last chunk, with
         // no id, since no complete update arrived.
         let update = match assemble_update(self.assemblers, document_id, payload) {
             Ok(None) => return true,
@@ -796,33 +828,30 @@ async fn activate_subscription(
             },
         );
     }
-    send_ws_message(
-        socket,
-        &WsServerMessage::Subscribed {
-            document_id,
-            scope: mode.scope().to_string(),
-            last_event_id: loaded.last_event_id,
-            sections: match &mode {
-                WsSubscriptionMode::Sections { sections } => Some(sections.clone()),
-                _ => None,
-            },
+    // FR-WS-008: the acknowledgement travels with the first state or the
+    // section values.
+    let mut head = FrameWriter::new();
+    head.message(&WsServerMessage::Subscribed {
+        document_id,
+        scope: mode.scope(),
+        last_event_id: loaded.last_event_id,
+        sections: match &mode {
+            WsSubscriptionMode::Sections { sections } => Some(sections.clone()),
+            _ => None,
         },
-    )
-    .await?;
-    match &mode {
+    })?;
+    let frames = match &mode {
         WsSubscriptionMode::Stream | WsSubscriptionMode::Document => {
-            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+            frames_with_update(head, document_id, &loaded.document.encode_state())?
         }
         WsSubscriptionMode::Sections { sections } => {
             for change in initial_section_values(&loaded.document, sections)? {
-                send_ws_message(
-                    socket,
-                    &section_event(document_id, loaded.last_event_id, change),
-                )
-                .await?;
+                head.message(&section_event(document_id, loaded.last_event_id, change))?;
             }
+            vec![head.finish()]
         }
-    }
+    };
+    send_frames(socket, frames).await?;
     Ok(())
 }
 
@@ -831,7 +860,7 @@ pub(super) fn spawn_subscription_task(
     document_id: DocumentId,
     mode: WsSubscriptionMode,
     after_event_id: i64,
-    mut updates: broadcast::Receiver<DocumentUpdate>,
+    mut updates: broadcast::Receiver<Arc<PublishedUpdate>>,
     mut awareness: broadcast::Receiver<AwarenessEvent>,
     mut access: broadcast::Receiver<AccessEvent>,
 ) -> tokio::task::JoinHandle<()> {
@@ -943,34 +972,33 @@ async fn resync(
         .load_document(document_id)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    match mode {
+    let mut head = FrameWriter::new();
+    let frames = match mode {
         WsSubscriptionMode::Stream => {
-            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+            frames_with_update(head, document_id, &loaded.document.encode_state())?
         }
         WsSubscriptionMode::Document => {
-            send_ws_message(
-                socket,
-                &WsServerMessage::DocumentEvent {
-                    document_id,
-                    id: loaded.last_event_id,
-                    actor_id: None,
-                    created_at: None,
-                    resync: true,
-                },
-            )
-            .await?;
-            send_doc_update(socket, document_id, &loaded.document.encode_state()).await?;
+            head.message(&WsServerMessage::DocumentEvent {
+                document_id,
+                id: loaded.last_event_id,
+                actor_id: None,
+                created_at: None,
+                resync: true,
+            })?;
+            frames_with_update(head, document_id, &loaded.document.encode_state())?
         }
         WsSubscriptionMode::Sections { sections } => {
             for change in initial_section_values(&loaded.document, &sections)? {
-                send_ws_message(
-                    socket,
-                    &section_event(document_id, loaded.last_event_id, change),
-                )
-                .await?;
+                head.message(&section_event(document_id, loaded.last_event_id, change))?;
+            }
+            if head.is_empty() {
+                Vec::new()
+            } else {
+                vec![head.finish()]
             }
         }
-    }
+    };
+    send_frames(socket, frames).await?;
     Ok(loaded.last_event_id)
 }
 
@@ -981,46 +1009,36 @@ async fn relay_hub_event(socket: &mut WebSocket, event: HubEvent) -> Result<(), 
             mode,
             event,
         } => match mode {
-            WsSubscriptionMode::Stream => {
-                Ok(send_doc_update(socket, document_id, &event.update).await?)
-            }
+            // NFR-WS-002: encoded once, by the first subscriber to send it.
+            WsSubscriptionMode::Stream => Ok(send_frames(socket, event.stream_frames()?).await?),
+            // FR-WS-009: the event travels with its update.
             WsSubscriptionMode::Document => {
-                send_ws_message(
-                    socket,
-                    &WsServerMessage::DocumentEvent {
-                        document_id,
-                        id: event.id,
-                        actor_id: Some(event.actor_id.to_string()),
-                        created_at: Some(event.created_at.to_rfc3339()),
-                        resync: false,
-                    },
-                )
-                .await?;
-                Ok(send_doc_update(socket, document_id, &event.update).await?)
+                Ok(send_frames(socket, event.document_frames()?).await?)
             }
+            // FR-WS-010: one frame for the section events of one update.
             WsSubscriptionMode::Sections { sections } => {
+                let mut writer = FrameWriter::new();
                 for change in event
                     .section_changes
-                    .into_iter()
+                    .iter()
                     .filter(|change| sections.contains(&change.section))
                 {
-                    send_ws_message(socket, &section_event(document_id, event.id, change)).await?;
+                    writer.section_event(
+                        document_id,
+                        event.id,
+                        &change.section,
+                        change.value.as_ref(),
+                    )?;
+                }
+                if !writer.is_empty() {
+                    send_frame(socket, writer.finish()).await?;
                 }
                 Ok(())
             }
         },
         HubEvent::Awareness { document_id, event } => match event {
-            AwarenessEvent::Update(update) => {
-                send_ws_message(
-                    socket,
-                    &WsServerMessage::Awareness {
-                        document_id,
-                        update,
-                    },
-                )
-                .await?;
-                Ok(())
-            }
+            // NFR-WS-002: the same frame for every subscriber.
+            AwarenessEvent::Update(frame) => Ok(send_frame(socket, frame).await?),
             AwarenessEvent::Request => Ok(send_ws_message(
                 socket,
                 &WsServerMessage::AwarenessRequest { document_id },
@@ -1042,9 +1060,7 @@ async fn handle_ws_command(
     actor_id: Option<UserId>,
     message: WsClientMessage,
 ) -> Result<(), HandlerError> {
-    let document_id = message
-        .document_id()
-        .ok_or_else(|| "Message is missing document_id".to_string())?;
+    let document_id = message.document_id();
     if !subscriptions
         .values()
         .any(|subscription| subscription.document_id == document_id)
@@ -1131,18 +1147,18 @@ async fn apply_access_relations(
             revoked.push(key.clone());
         }
     }
+    let mut writer = FrameWriter::new();
     for key in revoked {
         if let Some(subscription) = subscriptions.remove(&key) {
             subscription.task.abort();
-            send_error(
-                socket,
-                Some(subscription.document_id),
-                "Document not found".to_string(),
-            )
-            .await?;
+            writer.message(&WsServerMessage::Error {
+                document_id: Some(subscription.document_id),
+                message: "Document not found".to_string(),
+            })?;
         }
     }
-    send_ws_message(socket, &WsServerMessage::AccessChanged { relations }).await
+    writer.message(&WsServerMessage::AccessChanged { relations })?;
+    send_frame(socket, writer.finish()).await
 }
 
 /// Re-evaluates the subscriptions for one document after its folder, parent,
@@ -1239,7 +1255,7 @@ pub(super) async fn process_ws_message(
         return Err("Forbidden".to_string().into());
     }
     if let WsClientMessage::Awareness { update, .. } = message {
-        publish_awareness(state, session_id, document_id, update);
+        publish_awareness(state, session_id, document_id, &update);
         return Ok(WsReply::NoChange);
     }
     if matches!(&message, WsClientMessage::AwarenessRequest { .. }) {

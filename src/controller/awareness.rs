@@ -7,7 +7,6 @@
 //! it last, never the state (`NFR-PRESENCE-001`).
 
 use crate::ports::repository::DocumentId;
-use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
 use std::{
     collections::HashMap,
     sync::{Mutex, MutexGuard, PoisonError},
@@ -58,10 +57,10 @@ impl AwarenessOwners {
         &self,
         document_id: DocumentId,
         session_id: &str,
-        update: String,
-        relay: impl FnOnce(String),
+        update: &[u8],
+        relay: impl FnOnce(&[u8]),
     ) {
-        let entries = decode(&update);
+        let entries = decode(update);
         let mut documents = self.lock();
         if let Some(entries) = entries {
             let clients = documents.entry(document_id).or_default();
@@ -79,7 +78,7 @@ impl AwarenessOwners {
         &self,
         document_id: DocumentId,
         session_id: &str,
-        relay: impl FnOnce(String),
+        relay: impl FnOnce(&[u8]),
     ) {
         let mut documents = self.lock();
         let Some(clients) = documents.get_mut(&document_id) else {
@@ -90,16 +89,16 @@ impl AwarenessOwners {
             documents.remove(&document_id);
         }
         if !removed.is_empty() {
-            relay(encode_removal(&removed));
+            relay(&encode_removal(&removed));
         }
     }
 
     /// [`Self::release`] for every document `session_id` published to.
-    pub(super) fn release_all(&self, session_id: &str, mut relay: impl FnMut(DocumentId, String)) {
+    pub(super) fn release_all(&self, session_id: &str, mut relay: impl FnMut(DocumentId, &[u8])) {
         self.lock().retain(|document_id, clients| {
             let removed = take_owned(clients, session_id);
             if !removed.is_empty() {
-                relay(*document_id, encode_removal(&removed));
+                relay(*document_id, &encode_removal(&removed));
             }
             !clients.is_empty()
         });
@@ -140,11 +139,9 @@ fn take_owned(clients: &mut Clients, session_id: &str) -> Vec<(u64, u64)> {
         .collect()
 }
 
-/// Reads the entries of a base64 awareness update, or `None` when it is not
-/// one.
-fn decode(update: &str) -> Option<Vec<Entry>> {
-    let bytes = BASE64.decode(update).ok()?;
-    let mut cursor = Cursor::new(&bytes);
+/// Reads the entries of an awareness update, or `None` when it is not one.
+fn decode(update: &[u8]) -> Option<Vec<Entry>> {
+    let mut cursor = Cursor::new(update);
     let count: usize = cursor.read_var().ok()?;
     // `count` comes from the client: grow with the entries actually read.
     let mut entries = Vec::new();
@@ -161,10 +158,10 @@ fn decode(update: &str) -> Option<Vec<Entry>> {
     Some(entries)
 }
 
-/// The base64 awareness update that removes each `(client id, clock)`.
-/// Yjs removes a client's state on an entry with the clock it already holds
-/// and the state `null`.
-fn encode_removal(removed: &[(u64, u64)]) -> String {
+/// The awareness update that removes each `(client id, clock)`. Yjs removes
+/// a client's state on an entry with the clock it already holds and the
+/// state `null`.
+fn encode_removal(removed: &[(u64, u64)]) -> Vec<u8> {
     let mut bytes = Vec::new();
     bytes.write_var(removed.len());
     for &(client_id, clock) in removed {
@@ -172,14 +169,14 @@ fn encode_removal(removed: &[(u64, u64)]) -> String {
         bytes.write_var(clock);
         bytes.write_string(REMOVED_STATE);
     }
-    BASE64.encode(bytes)
+    bytes
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn update(entries: &[(u64, u64, &str)]) -> String {
+    fn update(entries: &[(u64, u64, &str)]) -> Vec<u8> {
         let mut bytes = Vec::new();
         bytes.write_var(entries.len());
         for &(client_id, clock, state) in entries {
@@ -187,12 +184,12 @@ mod tests {
             bytes.write_var(clock);
             bytes.write_string(state);
         }
-        BASE64.encode(bytes)
+        bytes
     }
 
-    fn released(owners: &AwarenessOwners, document_id: DocumentId, session: &str) -> Vec<String> {
+    fn released(owners: &AwarenessOwners, document_id: DocumentId, session: &str) -> Vec<Vec<u8>> {
         let mut relayed = Vec::new();
-        owners.release(document_id, session, |update| relayed.push(update));
+        owners.release(document_id, session, |update| relayed.push(update.to_vec()));
         relayed
     }
 
@@ -201,10 +198,10 @@ mod tests {
     fn a_malformed_update_is_relayed_but_not_tracked() {
         let owners = AwarenessOwners::default();
         let document_id = DocumentId::new();
-        for malformed in ["not base64!", "AQIDBA==", ""] {
+        for malformed in [&b"not an update"[..], &[1, 2, 3, 4], &[]] {
             let mut relayed = None;
-            owners.publish(document_id, "a", malformed.to_string(), |update| {
-                relayed = Some(update);
+            owners.publish(document_id, "a", malformed, |update| {
+                relayed = Some(update.to_vec());
             });
             assert_eq!(relayed.as_deref(), Some(malformed));
         }
@@ -216,10 +213,10 @@ mod tests {
     fn only_the_owning_connection_forgets_or_releases_a_client() {
         let owners = AwarenessOwners::default();
         let document_id = DocumentId::new();
-        owners.publish(document_id, "a", update(&[(42, 3, "{}")]), drop);
+        owners.publish(document_id, "a", &update(&[(42, 3, "{}")]), |_| {});
 
         // Another connection passing on a timeout does not take the client.
-        owners.publish(document_id, "b", update(&[(42, 3, "null")]), drop);
+        owners.publish(document_id, "b", &update(&[(42, 3, "null")]), |_| {});
         assert!(released(&owners, document_id, "b").is_empty());
         assert_eq!(
             released(&owners, document_id, "a"),
@@ -228,8 +225,8 @@ mod tests {
         assert_eq!(owners.len(), 0);
 
         // The owner's own removal forgets the client.
-        owners.publish(document_id, "a", update(&[(42, 4, "{}")]), drop);
-        owners.publish(document_id, "a", update(&[(42, 5, "null")]), drop);
+        owners.publish(document_id, "a", &update(&[(42, 4, "{}")]), |_| {});
+        owners.publish(document_id, "a", &update(&[(42, 5, "null")]), |_| {});
         assert!(released(&owners, document_id, "a").is_empty());
         assert_eq!(owners.len(), 0);
     }
@@ -240,13 +237,13 @@ mod tests {
         let owners = AwarenessOwners::default();
         let first = DocumentId::new();
         let second = DocumentId::new();
-        owners.publish(first, "a", update(&[(1, 1, "{}")]), drop);
-        owners.publish(second, "a", update(&[(2, 7, "{}")]), drop);
-        owners.publish(second, "b", update(&[(3, 1, "{}")]), drop);
+        owners.publish(first, "a", &update(&[(1, 1, "{}")]), |_| {});
+        owners.publish(second, "a", &update(&[(2, 7, "{}")]), |_| {});
+        owners.publish(second, "b", &update(&[(3, 1, "{}")]), |_| {});
 
         let mut relayed = Vec::new();
         owners.release_all("a", |document_id, update| {
-            relayed.push((document_id, update));
+            relayed.push((document_id, update.to_vec()));
         });
         relayed.sort_by_key(|(document_id, _)| *document_id == second);
         assert_eq!(
