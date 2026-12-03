@@ -2383,6 +2383,29 @@ describe('messages sent together', () => {
     expect(transport.sent.length).toBe(before + 2)
   })
 
+  // FR-WS-013: a message that cannot be encoded fails the step that made
+  // it, not the other messages of that step.
+  it('sends the rest of a step when one of its messages cannot be encoded', async () => {
+    const transport = await connected()
+    const before = transport.sent.length
+    const good = [newDocumentId(), newDocumentId()]
+    open(new DocumentSocket(good[0], { kind: 'stream' }, {}))
+    const broken = new DocumentSocket(
+      'not-a-document-id' as typeof good[0],
+      { kind: 'stream' },
+      {},
+    )
+    expect(() => open(broken)).toThrow(/Invalid document id/)
+    open(new DocumentSocket(good[1], { kind: 'stream' }, {}))
+    await vi.waitFor(() => expect(transport.sent.length).toBe(before + 1))
+    expect(
+      frameMessages(transport.sent.at(-1)).map((message) => message.document_id),
+    ).toEqual(good)
+    // The writer's shared buffer was not left in use by the failure.
+    open(new DocumentSocket(newDocumentId(), { kind: 'stream' }, {}))
+    await vi.waitFor(() => expect(transport.sent.length).toBe(before + 2))
+  })
+
   // FR-WS-013: messages held for a connection that ended are not sent on
   // the next one; it subscribes everything afresh, in one frame.
   it('resubscribes every subscription in one frame after a reconnect', async () => {

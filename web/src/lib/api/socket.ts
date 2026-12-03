@@ -32,6 +32,7 @@ import {
   type ClientMessage,
   type DocumentEventMessage,
   decodeServerFrame,
+  encodeClientMessage,
   sendClientMessage,
   sendClientMessages,
   type SectionEventMessage,
@@ -1447,6 +1448,10 @@ class DocumentHub {
       this.outbox = []
       this.outboxSocket = ws
     }
+    // Encoded now as well (about 0.1 µs), so a message that cannot be
+    // encoded fails its caller here instead of the step's other messages
+    // when they are sent.
+    encodeClientMessage(message)
     this.outbox.push(message)
     if (this.outboxQueued) return
     this.outboxQueued = true

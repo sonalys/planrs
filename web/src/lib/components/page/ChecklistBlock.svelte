@@ -388,8 +388,47 @@
     })
   }
 
+  /** What a row last showed, so an update writes only what changed. */
+  interface ShownRow {
+    item: ChecklistItemState
+    writable: boolean
+    reorderable: boolean
+    dragging: boolean
+    labelName: string
+    checkbox: HTMLInputElement | null
+  }
+  const shownRows = new WeakMap<HTMLLIElement, ShownRow>()
+
   function updateRowElement(li: HTMLLIElement, item: ChecklistItemState): void {
     const writable = itemEditable(item)
+    const dragging = dragKey === item.key
+    const shown = shownRows.get(li)
+    // FR-CHECK-062: every row is updated whenever any row changes; one
+    // that shows the same item as before is left alone, but for a box a
+    // click toggled ahead of its entry.
+    if (
+      shown?.item === item &&
+      shown.writable === writable &&
+      shown.reorderable === latest.reorderable &&
+      shown.dragging === dragging &&
+      shown.labelName === labelName
+    ) {
+      if (shown.checkbox && shown.checkbox.checked !== item.done) {
+        shown.checkbox.checked = item.done
+      }
+      return
+    }
+    const checkbox = li.querySelector<HTMLInputElement>(
+      ':scope > label > input[type="checkbox"]',
+    )
+    shownRows.set(li, {
+      item,
+      writable,
+      reorderable: latest.reorderable,
+      dragging,
+      labelName,
+      checkbox,
+    })
     li.dataset.checklistTarget = item.targetId
     li.dataset.indent = String(item.indent)
     if (writable && latest.reorderable) li.dataset.touchDrag = 'hold'
@@ -397,11 +436,8 @@
     li.dataset.checked = String(item.done)
     li.classList.toggle('done', item.done)
     li.classList.toggle('redacted', isRedacted(item))
-    li.classList.toggle('dragging', dragKey === item.key)
+    li.classList.toggle('dragging', dragging)
     li.title = isRedacted(item) ? REDACTED_REASON : item.error ?? ''
-    const checkbox = li.querySelector<HTMLInputElement>(
-      ':scope > label > input[type="checkbox"]',
-    )
     if (checkbox) {
       checkbox.checked = item.done
       checkbox.disabled = !writable
@@ -412,9 +448,12 @@
     }
   }
 
-  function updateRowState(state: ChecklistRowState, item: ChecklistItemState) {
+  function updateRowState(
+    state: ChecklistRowState,
+    item: ChecklistItemState,
+    index: number,
+  ) {
     if (state.item !== item) state.item = item
-    const index = latest.items.indexOf(item)
     if (state.index !== index) state.index = index
     if (state.canWriteSource !== latest.canWriteSource) {
       state.canWriteSource = latest.canWriteSource
@@ -584,7 +623,7 @@
       } else {
         updateRowElement(li, item)
         const state = rowStates.get(item.key)
-        if (state) updateRowState(state, item)
+        if (state) updateRowState(state, item, index)
       }
       children.push(li)
     })
@@ -604,12 +643,12 @@
   }
 
   function syncRows(): void {
-    for (const item of items) {
+    items.forEach((item, index) => {
       const li = rowElements.get(item.key)
       if (li) updateRowElement(li, item)
       const state = rowStates.get(item.key)
-      if (state) updateRowState(state, item)
-    }
+      if (state) updateRowState(state, item, index)
+    })
     updateSlots()
   }
 

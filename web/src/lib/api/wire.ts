@@ -395,7 +395,12 @@ export function encodeClientMessage(
   message: ClientMessage,
 ): Uint8Array<ArrayBuffer> {
   const w = new FrameWriter(capacityOf(message))
-  writeClientMessage(w, message)
+  try {
+    writeClientMessage(w, message)
+  } catch (error) {
+    w.discard()
+    throw error
+  }
   return w.finish()
 }
 
@@ -409,7 +414,12 @@ export function sendClientMessage(
   message: ClientMessage,
 ): void {
   const w = new FrameWriter(capacityOf(message))
-  writeClientMessage(w, message)
+  try {
+    writeClientMessage(w, message)
+  } catch (error) {
+    w.discard()
+    throw error
+  }
   w.sendTo(socket)
 }
 
@@ -425,10 +435,16 @@ export function sendClientMessages(
 ): void {
   if (messages.length === 0) return
   const w = new FrameWriter(Math.min(limit, 64 * messages.length))
-  for (const message of messages) {
-    const start = w.length
-    writeClientMessage(w, message)
-    if (start > 0 && w.length > limit) w.sendPrefixTo(socket, start)
+  try {
+    for (const message of messages) {
+      const start = w.length
+      writeClientMessage(w, message)
+      if (start > 0 && w.length > limit) w.sendPrefixTo(socket, start)
+    }
+  } catch (error) {
+    // The shared buffer goes back for the next frame.
+    w.discard()
+    throw error
   }
   w.sendTo(socket)
 }

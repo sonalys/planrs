@@ -109,6 +109,7 @@ function checklistAccessTargets(): DocumentId[] {
 function accessDocumentMetas(
   source: DocumentSummary[] = documentsState.documents,
   extra: DocumentMetaJson[] = [],
+  checklists = true,
 ): DocumentMetaJson[] {
   const metas = new Map<string, DocumentMetaJson>()
   for (const document of source) {
@@ -123,7 +124,7 @@ function accessDocumentMetas(
       ),
     )
   }
-  for (const id of checklistAccessTargets()) {
+  for (const id of checklists ? checklistAccessTargets() : []) {
     metas.set(
       id,
       documentMeta(id, {
@@ -168,7 +169,18 @@ export function createAccessControl(
 // serializes every document, so share one model per change of its inputs
 // instead of building one per row: with a few hundred pages the per-row
 // builds froze the page for seconds after each edit.
-const folderAccessControl = $derived.by(() => createAccessControl())
+//
+// NFR-WS-004: the places checklist entries are given are left out. They name
+// no folder, so no folder decision depends on them, and tracking them rebuilt
+// this model every time a checklist's rows changed: once per entry while a
+// page of hundreds of entries opened.
+const folderAccessControl = $derived.by(() =>
+  createDocumentAccessControl(
+    authState.session?.role ?? (authState.publicMode ? 'public' : 'member'),
+    accessState.accessRelations,
+    accessDocumentMetas(undefined, [], false),
+  ),
+)
 
 export function rebuildAccessControl(): void {
   invalidateReferenceAccess()

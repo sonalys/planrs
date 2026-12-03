@@ -325,10 +325,19 @@ export class FrameWriter {
     this.str(text)
   }
 
+  private released = false
+
   private release(): void {
+    if (this.released) return
+    this.released = true
     if (!this.shared) return
     if (this.buffer.length <= SCRATCH_LIMIT) scratch = this.buffer
     scratchInUse = false
+  }
+
+  /** Gives up the frame without sending it, as after a message failed. */
+  discard(): void {
+    this.release()
   }
 
   /** How many bytes the frame holds so far. */

@@ -126,18 +126,37 @@ function blockChecklistMaps(key: string): {
 }
 
 const refreshesQueued = new Set<string>()
+let refreshScheduled = false
+
+/** The next frame of the screen; a timer where frames do not run. */
+function nextFrame(run: () => void): void {
+  if (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible'
+  ) {
+    requestAnimationFrame(() => run())
+  } else {
+    setTimeout(run, 16)
+  }
+}
 
 /**
- * Recompute a block's rows once for every value that arrives in one step:
- * an open page's entries all arrive in one frame (NFR-WS-004), and rebuilding
- * every row for each of them would cost the square of the entries.
+ * FR-CHECK-062: recompute a block's rows once per frame of the screen for
+ * every entry value that arrived meanwhile. Values arrive in bursts on their
+ * own tasks (a frame of the server's answers, or one read of the device's
+ * copy per entry when the server is slow to answer), and rebuilding every
+ * row for each of them drew the entries one by one.
  */
 function queueBlockChecklistRefresh(key: string): void {
-  if (refreshesQueued.has(key)) return
   refreshesQueued.add(key)
-  queueMicrotask(() => {
-    refreshesQueued.delete(key)
-    refreshBlockChecklistItems(key)
+  if (refreshScheduled) return
+  refreshScheduled = true
+  nextFrame(() => {
+    refreshScheduled = false
+    const keys = [...refreshesQueued]
+    refreshesQueued.clear()
+    for (const queued of keys) refreshBlockChecklistItems(queued)
   })
 }
 
