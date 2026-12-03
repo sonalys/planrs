@@ -804,6 +804,29 @@ export function followViewport(
   }
 }
 
+/**
+ * FR-CANVAS-194: the viewport of a view of a size that shows `bounds` at its
+ * centre, zooming out (never in) until they fit inside `margin` pixels of
+ * each edge, within the zoom limits.
+ */
+export function revealViewport(
+  viewport: Viewport,
+  bounds: Rect,
+  size: { width: number; height: number },
+  margin = 32,
+): Viewport {
+  const fit = Math.min(
+    Math.max(1, size.width - margin * 2) / Math.max(1, bounds.width),
+    Math.max(1, size.height - margin * 2) / Math.max(1, bounds.height),
+  )
+  const zoom = clampZoom(Math.min(viewport.zoom, fit))
+  return {
+    zoom,
+    x: size.width / 2 - (bounds.x + bounds.width / 2) * zoom,
+    y: size.height / 2 - (bounds.y + bounds.height / 2) * zoom,
+  }
+}
+
 /** The next zoom level a zoom button moves to, in steps of ten percent. */
 export function stepZoom(zoom: number, direction: 1 | -1): number {
   const steps = Math.round(zoom * 10)

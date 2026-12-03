@@ -121,12 +121,14 @@ class CanvasState {
   /**
    * FR-CANVAS-173, FR-CANVAS-174: objects made outside the canvas's own
    * tools (a block object) that the canvas selects once. `key` tells one
-   * request from the next.
+   * request from the next. FR-CANVAS-194: `reveal` also centres the view on
+   * them and gives the canvas the focus.
    */
   selectRequest = $state<{
     sectionId: string
     ids: DocumentId[]
     key: number
+    reveal?: boolean
   } | null>(null)
   linkDocOptions = $derived.by(() => {
     const editor = this.linkEditor
@@ -1378,6 +1380,15 @@ export function forgetCanvasState(sectionId: string): void {
 // ---------------------------------------------------------------------------
 
 let selectKey = 0
+
+/**
+ * FR-CANVAS-194: the canvas selects these objects once they are drawn,
+ * centres its view on them, and takes the focus.
+ */
+export function revealCanvasObjects(sectionId: string, ids: DocumentId[]): void {
+  selectKey += 1
+  canvasState.selectRequest = { sectionId, ids, key: selectKey, reveal: true }
+}
 
 /**
  * FR-CANVAS-185: where a block object added from a page goes. `at` is the

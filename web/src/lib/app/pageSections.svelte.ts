@@ -41,6 +41,7 @@ import type {
   PageSectionEntry,
   TableSectionConfig,
 } from '@/lib/models/types'
+import { parseCanvasFocusKey } from '@/lib/navigation/canvasFocusKey'
 import { focusTextSection } from '@/lib/navigation/focusNavigation'
 import {
   focusAdjacentPageSection as focusAdjacentSection,
@@ -205,6 +206,9 @@ export function isPageSectionKey(key: string): boolean {
 }
 
 export function isFocusKeyAllowed(key: string): boolean {
+  // FR-CANVAS-193: objects of a canvas block of this page.
+  const canvas = parseCanvasFocusKey(key)
+  if (canvas) return isPageSectionKey(canvas.sectionId)
   return (
     key === 'title' ||
     key.startsWith('toc:') ||

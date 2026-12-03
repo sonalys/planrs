@@ -47,6 +47,7 @@
     reportCanvasSelection,
     reportCanvasView,
   } from '@/lib/app/pageDocument.svelte'
+  import { reportCanvasRouteSelection } from '@/lib/app/presence.svelte'
   import { openUserProfile } from '@/lib/app/routing.svelte'
   import {
     addSectionAfter,
@@ -123,7 +124,10 @@
     void unlinkCanvasProperty(section.id, objectId, property)}
   onpointer={(point) =>
     reportCanvasPointer(point ? { block: section.id, ...point } : null)}
-  onselection={(ids) => reportCanvasSelection(section.id, ids)}
+  onselection={(ids) => {
+    reportCanvasSelection(section.id, ids)
+    reportCanvasRouteSelection(section.id, ids)
+  }}
   onexit={(direction, sideways) =>
     focusAdjacentPageSection(section.id, direction, sideways)}
   onblockend={() => focusBlockEnd(section.id)}

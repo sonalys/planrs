@@ -960,6 +960,25 @@ style panel for the selection, and zoom controls in a corner.
 - `FR-CANVAS-189` — `CanvasBlock.test.ts` ignores Delete, Backspace, a tool
   letter, the arrows, Enter, and Ctrl+A inside the content, and returns the
   focus and the selection on an Escape the content does not use.
+- `FR-CANVAS-191` — `CanvasBlock.test.ts` renames a list object from a
+  double click on its bar and a table object from the Rename item, cancels
+  with Escape, writes nothing for an unchanged name, and offers neither to a
+  reader; `canvas.test.ts` reads a list's or dictionary's name apart from its
+  value; `canvas.svelte.test.ts` stores the name as one write and one step
+  that undo reverts, refuses a reader, and copies it on duplicate.
+- `FR-CANVAS-192` — `CanvasLinkEmbed.test.ts` opens the edit form holding
+  the address, saves a new address once, closes on the same address, Cancel,
+  and Escape without a write, shows the error for a bad address, and offers
+  no edit to a reader or a view; `canvasMediaObjects.test.ts` replaces the
+  link and its preview, keeps the layout, and asks for the new preview.
+- `FR-CANVAS-193`, `FR-CANVAS-194` — `canvasFocusKey.test.ts` writes and
+  reads the key for one and several objects and refuses malformed keys;
+  `router.test.ts` round-trips it through the address;
+  `presence.canvas.test.ts` names the selection while the canvas has the
+  focus and the block once nothing is selected, asks the canvas to show only
+  the objects it still lists, and shows the block when none is left;
+  `CanvasBlock.test.ts` reports the selection and centres, zooms out to fit
+  (never in), selects, and focuses on a reveal request.
 - `FR-CANVAS-190` — `viewPreviews.test.ts` reads a block object for the
   miniature and `ViewBlockPreview.test.ts` draws it as a frame with its
   kind's name.

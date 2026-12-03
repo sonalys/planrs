@@ -20,6 +20,11 @@ import {
   shouldClearSectionFocus,
   tableCellPositionFromTarget,
 } from '@/lib/navigation/focusNavigation'
+import type { DocumentId } from '@/lib/models/ids'
+import {
+  canvasFocusKey,
+  parseCanvasFocusKey,
+} from '@/lib/navigation/canvasFocusKey'
 import {
   pageHeadingForFocusKey,
   TOC_FOCUS_PREFIX,
@@ -29,8 +34,9 @@ import {
   parseTableCellFocusKey,
   tableCellFocusKey,
 } from '@/lib/table/tableCells'
+import { revealCanvasObjects } from './canvas.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
-import { pageSectionsState } from './pageSections.svelte'
+import { findPageSection, pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
 
 class PresenceState {
@@ -44,6 +50,78 @@ class PresenceState {
 export const presenceState = new PresenceState()
 
 let suppressFocusClearUntil = 0
+
+/** FR-CANVAS-193: what each canvas block of the open page has selected. */
+const canvasSelections = new Map<string, DocumentId[]>()
+
+/**
+ * FR-CANVAS-193: the route key for a key naming a canvas block names the
+ * objects selected on it, so focusing the canvas keeps them in the URL.
+ */
+function canvasRouteKey(key: string | null): string | null {
+  if (key === null) return null
+  const ids = canvasSelections.get(key)
+  return ids ? canvasFocusKey(key, ids) : key
+}
+
+/**
+ * FR-CANVAS-193: a canvas block reports its selection. While the URL names
+ * this canvas, or the canvas has the focus, the anchor names the selected
+ * objects, or the block once nothing is selected.
+ */
+export function reportCanvasRouteSelection(
+  sectionId: string,
+  ids: readonly DocumentId[],
+): void {
+  if (ids.length > 0) canvasSelections.set(sectionId, [...ids])
+  else canvasSelections.delete(sectionId)
+  const current = routingState.focusedSectionKey
+  const active = document.activeElement
+  const owns =
+    current === sectionId ||
+    parseCanvasFocusKey(current)?.sectionId === sectionId ||
+    (active instanceof Element &&
+      active.closest(`[data-page-section="${CSS.escape(sectionId)}"]`) !==
+        null)
+  if (!owns) return
+  routingState.focusedSectionKey = canvasFocusKey(sectionId, ids)
+}
+
+/**
+ * FR-CANVAS-194: show the objects a canvas key names. Objects the canvas no
+ * longer lists are left out; with none left the key falls back to the block.
+ */
+function restoreCanvasFocus(
+  key: string,
+  canvas: { sectionId: string; ids: DocumentId[] },
+  attempt: number,
+  focusEditor: boolean,
+): void {
+  const section = findPageSection(canvas.sectionId)
+  const element = document.querySelector<HTMLElement>(
+    `[data-page-section="${CSS.escape(canvas.sectionId)}"]`,
+  )
+  if (!section || !element) {
+    if (attempt < 40) {
+      setTimeout(() => restoreFocusKey(key, attempt + 1, focusEditor), 50)
+    }
+    return
+  }
+  const listed = new Set<string>(
+    (section.canvas?.objects ?? []).map((entry) => entry.$ref),
+  )
+  const ids = canvas.ids.filter((id) => listed.has(id))
+  if (section.type !== 'canvas' || ids.length === 0) {
+    routingState.focusedSectionKey = canvas.sectionId
+    restoreFocusKey(canvas.sectionId, 0, focusEditor)
+    return
+  }
+  scrollToTarget(element)
+  flashTarget(element)
+  // The canvas selects them, centres its view and takes the focus once
+  // they are drawn.
+  revealCanvasObjects(canvas.sectionId, ids)
+}
 
 /**
  * Resolve the table cell behind a focus target. The identity is built from
@@ -78,6 +156,11 @@ export function restoreFocusKey(
         }),
       )
     }
+    return
+  }
+  const canvas = parseCanvasFocusKey(key)
+  if (canvas) {
+    restoreCanvasFocus(key, canvas, attempt, focusEditor)
     return
   }
   if (key.startsWith(TOC_FOCUS_PREFIX)) {
@@ -205,7 +288,9 @@ export function publishActiveTextAwareness(): void {
     key = focusKeyFromSelection()
   }
   if (key !== null) {
-    routingState.focusedSectionKey = routeFocusKeyFromTarget(active) ?? key
+    routingState.focusedSectionKey = canvasRouteKey(
+      routeFocusKeyFromTarget(active) ?? key,
+    )
     publishCollabFocus(key)
   }
   publishCollabCellFocus(cellFocusKeyFromTarget(active))
@@ -221,7 +306,7 @@ export function handleSectionFocusIn(event: FocusEvent): void {
   ) {
     key = focusKeyFromSelection()
   }
-  const routeKey = routeFocusKeyFromTarget(event.target) ?? key
+  const routeKey = canvasRouteKey(routeFocusKeyFromTarget(event.target) ?? key)
   const cellPosition = tableCellPositionFromTarget(event.target, true)
   if (cellPosition) {
     routingState.focusedSectionKey = tableCellFocusKey(
@@ -242,8 +327,10 @@ export function syncFlowSectionFocus(): void {
     return
   }
   const key = focusKeyFromSelection()
-  if (!key || key === routingState.focusedSectionKey) return
-  routingState.focusedSectionKey = key
+  if (!key) return
+  const routeKey = canvasRouteKey(key)
+  if (routeKey === routingState.focusedSectionKey) return
+  routingState.focusedSectionKey = routeKey
   publishCollabFocus(key)
 }
 

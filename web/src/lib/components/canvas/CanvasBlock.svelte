@@ -93,6 +93,7 @@
     viewOf,
     withGroups,
     recenter,
+    revealViewport,
     zoomAt,
     atLeastSize,
   } from '@/lib/models/canvas'
@@ -212,9 +213,11 @@
     onpastelink?: (href: string, at: Point) => void
     /**
      * FR-CANVAS-173: objects made elsewhere for this canvas to select, once
-     * they are drawn; each `key` is taken once.
+     * they are drawn; each `key` is taken once. FR-CANVAS-194: `reveal`
+     * centres the view on them, zooming out until they fit, and focuses the
+     * canvas; it leaves out objects that are not drawn once loading is done.
      */
-    selectRequest?: { ids: DocumentId[]; key: number } | null
+    selectRequest?: { ids: DocumentId[]; key: number; reveal?: boolean } | null
   }
 
   type DisplayProps = ComponentProps<typeof PropertyValueDisplay>
@@ -494,14 +497,38 @@
     const request = selectRequest
     if (!request || takenSelections.get(sectionId) === request.key) return
     const drawn = new Set<string>(objects.map((object) => object.id))
-    if (!request.ids.every((id) => drawn.has(id))) return
+    // FR-CANVAS-194: a link waits for the objects it names, but not for one
+    // that never comes, and centres them once the view has a size.
+    const ready = request.ids.every((id) => drawn.has(id))
+    if (!ready && !(request.reveal && !loading)) return
+    if (request.reveal && (viewSize.width === 0 || viewSize.height === 0)) {
+      return
+    }
     untrack(() => {
       takenSelections.set(sectionId, request.key)
       tool = 'select'
       menu = null
-      selection = withGroups(objects, request.ids)
+      selection = withGroups(
+        objects,
+        request.ids.filter((id) => drawn.has(id)),
+      )
+      if (request.reveal) revealSelection()
     })
   })
+
+  /**
+   * FR-CANVAS-194: centre the view on the selection, zooming out until it
+   * fits, and focus the canvas. The selection is reported first, so the
+   * focus keeps it in the address (FR-CANVAS-193).
+   */
+  function revealSelection(): void {
+    const ids = [...selection]
+    reportedSelection = ids.join(',')
+    onselection?.(ids)
+    const bounds = boundsOf(selectedShapes.length > 0 ? selectedShapes : selected)
+    if (bounds) moveView(revealViewport(viewport, bounds, viewSize))
+    surface?.focus({ preventScroll: true })
+  }
 
   // FR-CANVAS-173: the menu's state follows the popover's, and a keyboard
   // open moves the focus to its first item.

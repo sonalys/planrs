@@ -1933,6 +1933,76 @@ describe('CanvasBlock', () => {
     expect(onselection).toHaveBeenLastCalledWith([])
   })
 
+  // FR-CANVAS-193
+  it('reports one or several selected objects, in selection order, to name them in the address', async () => {
+    const { pointer, onselection } = setup()
+    await pointer('pointerdown', 350, 130)
+    await pointer('pointerup', 350, 130)
+    expect(onselection).toHaveBeenLastCalledWith([second])
+    await pointer('pointerdown', 150, 130, { shiftKey: true })
+    await pointer('pointerup', 150, 130, { shiftKey: true })
+    expect(onselection).toHaveBeenLastCalledWith([second, first])
+    await pointer('pointerdown', 600, 380)
+    await pointer('pointerup', 600, 380)
+    expect(onselection).toHaveBeenLastCalledWith([])
+  })
+
+  // FR-CANVAS-194
+  it('centres the view on a linked selection, zooming out to fit but never in, and focuses the canvas', async () => {
+    // jsdom lays nothing out: give the surface a size.
+    const width = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const height = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+    const missing = documentId('0190a000-0000-7000-8000-00000000d0ff')
+    try {
+      // Two small objects: centred at 100%, which they fit at twice over.
+      const small = setup({
+        selectRequest: { ids: [second, first], key: 1, reveal: true },
+      })
+      const world = (container: HTMLElement) =>
+        container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+      await tick()
+      // The canvas holds a selection in its list order (FR-CANVAS-110).
+      expect(small.onselection).toHaveBeenLastCalledWith([first, second])
+      expect(world(small.container)).toBe('translate(150px, 70px) scale(1)')
+      expect(document.activeElement).toBe(small.surface)
+      small.unmount()
+      // One wider than the view: zoomed out until it fits inside the margin.
+      // An object the canvas does not draw once loaded is left out.
+      const wide = setup({
+        objects: [shape(first, { x: 0, y: 0, width: 1472, height: 100 })],
+        selectRequest: { ids: [first, missing], key: 1, reveal: true },
+      })
+      await tick()
+      expect(wide.onselection).toHaveBeenLastCalledWith([first])
+      expect(world(wide.container)).toBe('translate(32px, 175px) scale(0.5)')
+      expect(document.activeElement).toBe(wide.surface)
+      wide.unmount()
+      // While the canvas is still loading, it waits for every object.
+      const waiting = setup({
+        loading: true,
+        selectRequest: { ids: [first, missing], key: 1, reveal: true },
+      })
+      await tick()
+      expect(waiting.onselection).not.toHaveBeenCalled()
+      // jsdom writes `translate(0px)` for 0, 0.
+      expect(world(waiting.container)).toBe('translate(0px) scale(1)')
+      await waiting.rerender({
+        loading: false,
+        objects: [shape(first), shape(missing, { x: 300 })],
+      })
+      await tick()
+      expect(waiting.onselection).toHaveBeenLastCalledWith([first, missing])
+      expect(document.activeElement).toBe(waiting.surface)
+    } finally {
+      width.mockRestore()
+      height.mockRestore()
+    }
+  })
+
   // FR-CANVAS-063
   it('outlines what other people have selected in their colours', async () => {
     const arrow = documentId('0190a000-0000-7000-8000-00000000d009')

@@ -8,7 +8,7 @@ Scope: the hash route shape, the focused place the URL names while the user
 works in a page, the browser tab title, and where the top bar sits. Breadcrumb and folder navigation behavior is still a gap (see
 the gap register); this spec covers the route itself.
 
-Implemented by: `router.ts`, `focusNavigation.ts`, and the route-sync effect
+Implemented by: `router.ts`, `focusNavigation.ts`, `canvasFocusKey.ts`, and the route-sync effect
 (`syncRouteHash` in `web/src/lib/app/routing.svelte.ts`); the top bar's place
 in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
 `web/src/app.css`.
@@ -84,6 +84,12 @@ bar's pointer events during a page drag (`FR-NAV-006`).
 focus that already matches the URL does not touch history. Checklist entries
 report their entry key for presence, while `routeFocusKeyFromTarget` maps that
 key to the containing `[data-page-section]` for the URL.
+
+A canvas selection's key is `canvas:<block>|<object>,<object>…`
+(`canvasFocusKey.ts`): `PageCanvas.svelte` sets it as the selection changes,
+the focus handlers in `presence.svelte.ts` keep it while the canvas has the
+focus, and `restoreFocusKey` asks the canvas to reveal and select the objects
+it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
 
 ## Acceptance criteria
 
