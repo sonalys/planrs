@@ -1,7 +1,9 @@
 # DR-0051: Local replicas: edits show at once, every update gets one durable answer, and a final refusal rolls the device back to the server
 
 Status: accepted (2026-12-02); amends DR-0004 (acknowledgements), DR-0005
-(CRDT replay), and DR-0022 (refused and failed creations)
+(CRDT replay), and DR-0022 (refused and failed creations); amended by
+DR-0056 (2026-12-03): an update with missing predecessors is refused with
+`retry: true`, and a replay is acknowledged without being stored
 
 ## Context
 

@@ -9,7 +9,7 @@ pub(super) use super::ws_messages::{
     ClientMessage as WsClientMessage, ServerMessage as WsServerMessage,
     SubscriptionMode as WsSubscriptionMode, WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION,
 };
-use crate::ports::repository::{DocumentId, DocumentSectionChange};
+use crate::ports::repository::{DocumentId, DocumentSectionChange, RepositoryError};
 use axum::extract::ws::{Message, WebSocket};
 use bytes::Bytes;
 use futures_util::SinkExt;
@@ -325,9 +325,16 @@ impl UpdateRefusal {
     /// A failed access check or store. An error the caller caused (the
     /// document is gone or in the trash, the update cannot be applied) is
     /// final; any other is logged, shown as a generic message, and may be
-    /// retried.
+    /// retried. An update that depends on changes the server does not have
+    /// is the caller's, so it is not logged, but it may be stored once they
+    /// arrive (FR-COLLAB-021).
     pub(super) fn from_error(error: HandlerError) -> Self {
-        let retry = matches!(&error, HandlerError::Repository(error) if !error.is_caller_error());
+        let retry = matches!(
+            &error,
+            HandlerError::Repository(error)
+                if !error.is_caller_error()
+                    || matches!(error, RepositoryError::MissingPredecessors)
+        );
         Self {
             message: error.into_client_message(),
             retry,

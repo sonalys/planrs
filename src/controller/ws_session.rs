@@ -24,8 +24,8 @@ use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta},
     crdt::{CrdtDocument, PROPERTIES_SECTION},
     ports::repository::{
-        DocumentId, DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
-        RepositoryResult, UserId,
+        DocumentId, DocumentSectionChange, DocumentSummary, LoadedDocument, RepositoryResult,
+        UpdateOutcome, UserId,
     },
 };
 use axum::{
@@ -758,7 +758,8 @@ impl WsSession<'_> {
         }
     }
 
-    /// Stores a complete update and returns its event id.
+    /// Stores a complete update and returns the event that holds it: its own,
+    /// or the newest one when it added nothing (FR-COLLAB-020).
     async fn store_update(
         &mut self,
         document_id: DocumentId,
@@ -787,10 +788,10 @@ impl WsSession<'_> {
                 Err(error) => return Err(UpdateRefusal::from_error(error.into())),
             },
         };
-        let event = persist_update(self.state, document_id, actor_id, update)
+        let outcome = persist_update(self.state, document_id, actor_id, update)
             .await
             .map_err(UpdateRefusal::from_error)?;
-        Ok(event.id)
+        Ok(outcome.event_id())
     }
 
     async fn handle_event(&mut self, socket: &mut WebSocket, event: HubEvent) -> bool {
@@ -1624,14 +1625,18 @@ pub(super) async fn process_ws_message(
         return Ok(WsReply::NoChange);
     }
     let update = loaded.document.encode_state_since(&before);
-    persist_update(
+    let outcome = persist_update(
         state,
         document_id,
         actor_id.ok_or_else(|| "Authentication required".to_string())?,
         &update,
     )
     .await?;
-    Ok(WsReply::BroadcastUpdate)
+    Ok(match outcome {
+        UpdateOutcome::Stored(_) => WsReply::BroadcastUpdate,
+        // The stored document already held the change (FR-COLLAB-020).
+        UpdateOutcome::Unchanged { .. } => WsReply::NoChange,
+    })
 }
 
 #[tracing::instrument(
@@ -1644,13 +1649,18 @@ pub(super) async fn persist_update(
     document_id: DocumentId,
     actor_id: UserId,
     update: &[u8],
-) -> Result<DocumentUpdate, HandlerError> {
-    let event = state
+) -> Result<UpdateOutcome, HandlerError> {
+    let outcome = state
         .dependencies
         .document_repository
         .append_update(document_id, actor_id, update)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
+    // FR-COLLAB-020: an update that added nothing was not stored, so there
+    // is nothing to relay or audit.
+    let UpdateOutcome::Stored(event) = &outcome else {
+        return Ok(outcome);
+    };
     let metadata_sections = event
         .section_changes
         .iter()
@@ -1674,7 +1684,7 @@ pub(super) async fn persist_update(
     // the CRDT, so an update cannot change it; the paths that change it
     // publish the change themselves.
     publish_update(state, document_id, event.clone());
-    Ok(event)
+    Ok(outcome)
 }
 
 #[cfg(test)]

@@ -29,6 +29,11 @@ pub enum RepositoryError {
     /// A client-supplied CRDT update does not decode or apply.
     #[error("Invalid document update: {0}")]
     InvalidUpdate(String),
+    /// A client-supplied CRDT update builds on changes the stored document
+    /// does not have. Nothing was stored; the client may send it again once
+    /// it has sent what it depends on (`FR-COLLAB-021`).
+    #[error("The update depends on changes the server does not have")]
+    MissingPredecessors,
     /// Stored data failed to decode; a bug or corruption, never the caller's
     /// fault.
     #[error("{context}")]
@@ -75,7 +80,18 @@ impl RepositoryError {
                 | Self::LastAdministrator
                 | Self::IdentityTaken
                 | Self::InvalidUpdate(_)
+                | Self::MissingPredecessors
         )
+    }
+
+    /// The error for a client-supplied update the document refused: one
+    /// missing its predecessors keeps its own variant (`FR-COLLAB-021`),
+    /// any other is invalid.
+    pub fn from_update_error(error: crate::crdt::CrdtError) -> Self {
+        match error {
+            crate::crdt::CrdtError::MissingPredecessors => Self::MissingPredecessors,
+            error => Self::InvalidUpdate(error.to_string()),
+        }
     }
 }
 
@@ -121,8 +137,25 @@ mod tests {
             RepositoryError::LastAdministrator,
             RepositoryError::IdentityTaken,
             RepositoryError::InvalidUpdate("truncated".to_string()),
+            RepositoryError::MissingPredecessors,
         ] {
             assert!(error.is_caller_error());
         }
+    }
+
+    // FR-COLLAB-021: an update missing its predecessors is told apart from
+    // an invalid one.
+    #[test]
+    fn a_refused_update_keeps_why_it_was_refused() {
+        assert!(matches!(
+            RepositoryError::from_update_error(crate::crdt::CrdtError::MissingPredecessors),
+            RepositoryError::MissingPredecessors
+        ));
+        assert!(matches!(
+            RepositoryError::from_update_error(crate::crdt::CrdtError::InvalidUpdate(
+                "truncated".to_string()
+            )),
+            RepositoryError::InvalidUpdate(message) if message.contains("truncated")
+        ));
     }
 }

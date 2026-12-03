@@ -349,12 +349,18 @@ pub trait DocumentRepository: Sync + Send {
         }
         Ok(summaries)
     }
+    /// Applies a client's update to the document and appends what it added
+    /// to the log; `None` when the document does not exist. An update that
+    /// adds nothing is stored nowhere and answered with the newest event
+    /// (`FR-COLLAB-020`). One that builds on changes the document lacks fails
+    /// with [`RepositoryError::MissingPredecessors`], storing nothing
+    /// (`FR-COLLAB-021`).
     async fn append_update(
         &self,
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> RepositoryResult<Option<DocumentUpdate>>;
+    ) -> RepositoryResult<Option<UpdateOutcome>>;
     async fn list_updates(
         &self,
         id: DocumentId,
@@ -565,12 +571,19 @@ pub fn plan_batch_document(
     };
     let mut document = CrdtDocument::restore(&planned.state, &[])
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-    let delta = document
-        .apply_update_and_encode_delta(update)
+    // An update that builds on changes the new document lacks can never
+    // apply to it, so it is refused like any other invalid update.
+    let Some(delta) = crate::crdt::decode_update(update)
+        .and_then(|decoded| document.apply_update_and_encode_delta(decoded))
         .map_err(|error| DocumentBatchError::InvalidUpdate {
             index,
             message: error.to_string(),
-        })?;
+        })?
+    else {
+        // It adds nothing, so there is nothing to store: the entry is
+        // created as if it had no update (`FR-COLLAB-020`).
+        return Ok(planned);
+    };
     if let Some(projected) = document
         .get_properties()
         .ok()
@@ -631,6 +644,36 @@ pub struct DocumentUpdate {
     pub created_at: DateTime<Utc>,
     pub update: Vec<u8>,
     pub section_changes: Vec<DocumentSectionChange>,
+}
+
+/// What [`DocumentRepository::append_update`] did with an update.
+#[derive(Clone, Debug)]
+pub enum UpdateOutcome {
+    /// The update added to the document; this event holds what it added.
+    Stored(DocumentUpdate),
+    /// The document already held everything the update carries, so nothing
+    /// was stored (`FR-COLLAB-020`). `last_event_id` is the document's
+    /// newest event.
+    Unchanged { last_event_id: i64 },
+}
+
+impl UpdateOutcome {
+    /// The event that holds the update: the stored one, or the newest event
+    /// of a document that already held it.
+    pub fn event_id(&self) -> i64 {
+        match self {
+            Self::Stored(event) => event.id,
+            Self::Unchanged { last_event_id } => *last_event_id,
+        }
+    }
+
+    /// The stored event, if the update added anything.
+    pub fn stored(self) -> Option<DocumentUpdate> {
+        match self {
+            Self::Stored(event) => Some(event),
+            Self::Unchanged { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -4694,7 +4694,9 @@ async fn websocket_subscriptions_emit_document_and_selected_section_events() {
     let update = loaded.document.encode_state_since(&before);
     let event = persist_update(&state, document.id, UserId::new(), &update)
         .await
-        .unwrap();
+        .unwrap()
+        .stored()
+        .expect("stored");
     assert_eq!(event.section_changes.len(), 1);
     assert_eq!(event.section_changes[0].section, "displayName");
     assert_eq!(
@@ -5306,6 +5308,168 @@ async fn update_rejected_says_whether_to_retry() {
     assert!(ends_update(&[1, 2, 3]));
     assert!(!ends_update(&chunk_frame(transfer, 0, 2, total, &[])));
     assert!(ends_update(&chunk_frame(transfer, 1, 2, total, &[])));
+}
+
+/// The ids of a document's stored events, newest first.
+async fn stored_event_ids(state: &AppState, document_id: DocumentId) -> Vec<i64> {
+    state
+        .dependencies
+        .document_repository
+        .list_updates(document_id, None, 100)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.id)
+        .collect()
+}
+
+// FR-COLLAB-020
+#[tokio::test]
+async fn a_replayed_update_is_acknowledged_without_being_stored_or_relayed() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (carol_id, carol_token) = server.session("carol", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    for (user_id, relation) in [(bob_id, "editor"), (carol_id, "viewer")] {
+        server
+            .grant(
+                &SubjectId::user(user_id),
+                "document",
+                &page.id.to_string(),
+                relation,
+            )
+            .await;
+    }
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _state = subscribe_stream(&mut socket, page.id).await;
+    let mut watcher = server.connect(&carol_token).await;
+    consume_initial_access(&mut watcher).await;
+    let _state = subscribe_stream(&mut watcher, page.id).await;
+
+    let (first, second) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    for update in [&first, &second] {
+        send_binary_frame(&mut socket, page.id, update).await;
+        let answer = next_update_answer(&mut socket).await;
+        assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    }
+    let stored = stored_event_ids(&server.state, page.id).await;
+
+    // The first update again, as a client that missed its acknowledgement
+    // sends it: acknowledged by its own id with the document's newest
+    // event, and stored nowhere.
+    send_binary_frame(&mut socket, page.id, &first).await;
+    assert_eq!(
+        next_update_answer(&mut socket).await,
+        json!({
+            "type": "update_ack",
+            "document_id": page.id,
+            "update_id": update_id_of(&first),
+            "id": stored[0]
+        })
+    );
+    assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Two"))
+    );
+
+    // The other subscriber was sent each stored update and nothing for the
+    // replay: the update stored after it is the next frame it receives.
+    let marker = queued_title_update(&server.state, page.id, "Three").await;
+    send_binary_frame(&mut socket, page.id, &marker).await;
+    let answer = next_update_answer(&mut socket).await;
+    assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    let mut relayed = server
+        .state
+        .dependencies
+        .document_repository
+        .list_updates(page.id, None, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    relayed.reverse();
+    assert_eq!(relayed.len(), 3);
+    assert_eq!(json!(relayed[2].id), answer["id"]);
+    for event in relayed {
+        let frame = receive_binary(&mut watcher).await;
+        assert_eq!(
+            frame[..DOCUMENT_ID_BYTES],
+            *page.id.as_uuid().as_bytes(),
+            "event {}",
+            event.id
+        );
+        assert_eq!(
+            frame[DOCUMENT_ID_BYTES..],
+            event.update,
+            "event {}",
+            event.id
+        );
+    }
+}
+
+// FR-COLLAB-021
+#[tokio::test]
+async fn an_update_missing_its_predecessors_is_rejected_for_now() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _state = subscribe_stream(&mut socket, page.id).await;
+    let stored = stored_event_ids(&server.state, page.id).await;
+
+    // The second of two edits arrives without the first.
+    let (first, second) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    send_binary_frame(&mut socket, page.id, &second).await;
+    assert_eq!(
+        expect_update_rejected(&mut socket).await,
+        json!({
+            "type": "update_rejected",
+            "document_id": page.id,
+            "update_id": update_id_of(&second),
+            "message": "The update depends on changes the server does not have",
+            "retry": true
+        })
+    );
+    assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+    assert!(
+        UpdateRefusal::from_error(RepositoryError::MissingPredecessors.into()).retry,
+        "it may be stored once what it depends on arrives"
+    );
+
+    // Sent again after what it depends on, it is stored.
+    for update in [&first, &second] {
+        send_binary_frame(&mut socket, page.id, update).await;
+        let answer = next_update_answer(&mut socket).await;
+        assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+        assert_eq!(answer["update_id"], update_id_of(update));
+    }
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Two"))
+    );
 }
 
 #[tokio::test]

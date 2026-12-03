@@ -325,6 +325,8 @@ async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
                 .await
                 .unwrap()
                 .unwrap()
+                .stored()
+                .expect("stored")
                 .id;
         }
         assert!(
@@ -453,7 +455,9 @@ async fn two_servers_appending_at_once_lose_no_update() {
             .append_update(id, author, &edit_of(&state, "title", json!("Seed")))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stored()
+            .expect("stored");
         assert!(second.id > first_event_id);
         first.commit().await.unwrap();
 
@@ -477,7 +481,9 @@ async fn two_servers_appending_at_once_lose_no_update() {
             .append_update(id, author, &refreshed)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stored()
+            .expect("stored");
         assert!(third.id > second.id);
         assert_eq!(other.flush_documents().await.failed, 0);
         assert_eq!(database.document_row(id).await, (third.id, true));
@@ -562,7 +568,13 @@ async fn an_update_behind_a_write_back_marks_the_snapshot_behind_again() {
         });
         database.wait_until_blocked_by(write_back_pid).await;
         write_back.commit().await.unwrap();
-        let event = update.await.unwrap().unwrap().unwrap();
+        let event = update
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap()
+            .stored()
+            .expect("stored");
 
         assert_eq!(
             database.document_row(id).await,
@@ -597,7 +609,9 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
             .append_update(id, author, &first_update(&[("title", json!("Listed"))]))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stored()
+            .expect("stored");
         let summary = database
             .repository
             .get_document_summary(id)
@@ -629,7 +643,9 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
             .append_update(id, author, &edit_of(&state, "title", json!("Listed")))
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stored()
+            .expect("stored");
         assert!(second.id > first.id);
         assert_eq!(
             database.row_version(id).await,
@@ -785,7 +801,9 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
             .append_update(id, actor, &edit)
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stored()
+            .expect("stored");
         assert!(!database.document_row(id).await.1, "the tail is in the log");
         let current = database.state(id).await;
 

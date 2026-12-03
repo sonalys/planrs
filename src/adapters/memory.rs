@@ -21,8 +21,8 @@ use crate::{
         DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
         InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
         RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
-        User, UserDocumentActivity, UserId, UserProfile, UserRepository, UserSummary,
-        clone_properties, plan_batch_document,
+        UpdateOutcome, User, UserDocumentActivity, UserId, UserProfile, UserRepository,
+        UserSummary, clone_properties, plan_batch_document,
     },
 };
 
@@ -1151,7 +1151,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> RepositoryResult<Option<DocumentUpdate>> {
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);
@@ -1167,9 +1167,18 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect::<Vec<_>>();
         let mut crdt = CrdtDocument::restore(&document.snapshot, &updates)
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-        let delta = crdt
-            .apply_update_and_encode_delta(update)
-            .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?;
+        let Some(delta) = crate::crdt::decode_update(update)
+            .and_then(|decoded| crdt.apply_update_and_encode_delta(decoded))
+            .map_err(RepositoryError::from_update_error)?
+        else {
+            // The document already holds all of it: no event, no activity
+            // (`FR-COLLAB-020`).
+            let last_event_id = document
+                .events
+                .last()
+                .map_or(document.snapshot_event_id, |event| event.id);
+            return Ok(Some(UpdateOutcome::Unchanged { last_event_id }));
+        };
         let section_changes = crdt
             .take_section_changes()
             .into_iter()
@@ -1212,7 +1221,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
         document.updated_at = event.created_at;
         document.snapshot = crdt.encode_state();
         document.snapshot_event_id = event.id;
-        Ok(Some(event))
+        Ok(Some(UpdateOutcome::Stored(event)))
     }
 
     async fn list_updates(
@@ -1826,7 +1835,9 @@ mod tests {
             .append_update(summary.id, actor_id(), &client.encode_state())
             .await
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stored()
+            .expect("stored");
         let loaded = repository.load_document(summary.id).await.unwrap().unwrap();
 
         assert_eq!(loaded.last_event_id, event.id);
@@ -2282,6 +2293,82 @@ mod tests {
             .unwrap();
         assert_eq!(clone_activity.author_id, Some(first));
         assert_eq!(clone_activity.last_editor_id, Some(first));
+    }
+
+    // FR-COLLAB-020: an update the document already holds is answered with
+    // the newest event and recorded nowhere: no event, no activity, and the
+    // last editor stays who they were.
+    #[tokio::test]
+    async fn a_replayed_update_records_no_event_activity_or_editor() {
+        let repository = InMemoryDocumentRepository::default();
+        let editor = actor_id();
+        let other = actor_id();
+        let document = repository
+            .create_document(&json!({"content_type": "page", "folder": "projects"}))
+            .await
+            .unwrap();
+        let mut client = CrdtDocument::new();
+        client.set_property("title", &json!("Once")).unwrap();
+        let update = client.encode_state();
+        let stored = repository
+            .append_update(document.id, editor, &update)
+            .await
+            .unwrap()
+            .unwrap()
+            .stored()
+            .expect("stored");
+        let before = repository
+            .get_document_activity(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(before.last_editor_id, Some(editor));
+
+        let replayed = repository
+            .append_update(document.id, other, &update)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(replayed, UpdateOutcome::Unchanged { last_event_id } if last_event_id == stored.id),
+            "{replayed:?}"
+        );
+        assert_eq!(replayed.event_id(), stored.id);
+
+        let events = repository
+            .list_updates(document.id, None, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(events.len(), 1, "nothing was appended");
+        assert_eq!(events[0].id, stored.id);
+        let after = repository
+            .get_document_activity(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(after.author_id, Some(editor));
+        assert_eq!(after.last_editor_id, Some(editor));
+        assert_eq!(after.last_editor_at, before.last_editor_at);
+        let activity = repository
+            .list_user_activity(editor, None, 10)
+            .await
+            .unwrap();
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[0].activity_count, 1);
+        assert!(
+            repository
+                .list_user_activity(other, None, 10)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let loaded = repository
+            .load_document(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.last_event_id, stored.id);
     }
 
     // Same contract as `sessions_resolve_expire_and_are_revoked` in

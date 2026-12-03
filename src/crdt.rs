@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
 use chrono::{DateTime, NaiveDate};
 #[cfg(not(target_arch = "wasm32"))]
-use std::{collections::BTreeSet, sync::Mutex};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,7 +14,7 @@ use serde_json::Value;
 use yrs::types::Event;
 use yrs::{
     Any, Array, ArrayRef, DeepObservable, Doc, In, Map, MapRef, ReadTxn, StateVector, Transact,
-    Update, types::ToJson, updates::decoder::Decode,
+    Update, WriteTxn, types::ToJson, updates::decoder::Decode,
 };
 
 const SHAPE_DEFINITION: &str = "definition";
@@ -35,9 +35,11 @@ pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "pare
 /// no separate section map or order index to keep in sync.
 pub const PAGE_BLOCKS_ROOT: &str = "page_blocks";
 
+/// The v1 encoding of an update that adds and deletes nothing.
+const EMPTY_UPDATE: [u8; 2] = [0, 0];
+
 /// Locks a mutex whose data stays consistent even if a holder panicked: the
-/// guarded sets are only ever inserted into or drained.
-#[cfg(not(target_arch = "wasm32"))]
+/// guarded collections are only ever appended to, truncated, or drained.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
@@ -353,6 +355,11 @@ pub enum CrdtError {
     },
     #[error("invalid CRDT update: {0}")]
     InvalidUpdate(String),
+    /// The update builds on changes the document does not have: it skips
+    /// clocks of a client, deletes items the document never received, or
+    /// its items refer to such items (FR-COLLAB-021).
+    #[error("update depends on changes the document does not have")]
+    MissingPredecessors,
     #[error("invalid CRDT snapshot: {0}")]
     InvalidSnapshot(String),
     #[error("failed to serialize CRDT data: {0}")]
@@ -372,6 +379,56 @@ pub struct CrdtDocument {
     structure_changed: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
+    /// Records local edits as the updates their transactions made. Off
+    /// unless [`CrdtDocument::enable_update_recording`] turns it on, so the
+    /// server never pays for it.
+    update_recorder: Option<UpdateRecorder>,
+}
+
+/// Records the update each committed transaction on a document makes: the
+/// items it added and only the deletions it made (NFR-RELIABILITY-015).
+/// Encoding the state since a state vector instead would carry every
+/// deletion the document holds, since a delete set has no clock.
+#[derive(Clone, Default)]
+struct UpdateRecorder {
+    updates: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl UpdateRecorder {
+    const KEY: &'static str = "update_recorder";
+
+    /// Records every transaction committed on `doc` from now on.
+    fn subscribe(&self, doc: &Doc) {
+        let updates = self.updates.clone();
+        // A transaction that changes nothing raises no update, so opening
+        // one only to subscribe records nothing.
+        doc.transact_mut()
+            .observe_update_v1(Self::KEY, move |_txn, event| {
+                lock(&updates).push(event.update.clone());
+            });
+    }
+
+    fn len(&self) -> usize {
+        lock(&self.updates).len()
+    }
+
+    fn truncate(&self, len: usize) {
+        lock(&self.updates).truncate(len);
+    }
+
+    fn clear(&self) {
+        lock(&self.updates).clear();
+    }
+
+    /// The recorded updates merged into one, or the empty update when
+    /// nothing was recorded. Recording starts over.
+    fn take(&self) -> Result<Vec<u8>, CrdtError> {
+        let updates = std::mem::take(&mut *lock(&self.updates));
+        if updates.is_empty() {
+            return Ok(EMPTY_UPDATE.to_vec());
+        }
+        yrs::merge_updates_v1(&updates).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
+    }
 }
 
 impl Default for CrdtDocument {
@@ -439,7 +496,26 @@ impl CrdtDocument {
             structure_changed,
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
+            update_recorder: None,
         }
+    }
+
+    /// A document holding `state`, applied without validation. `state` is a
+    /// document's own encoded state, so it integrates as it did there,
+    /// pending data included.
+    fn rebuild(state: &[u8]) -> Self {
+        let mut document = Self::new();
+        let applied = document.apply_update_unchecked(state);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = applied {
+            tracing::error!(%error, "could not rebuild a document from its own state");
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = applied;
+        document.structure_changed.store(false, Ordering::Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
+        document.take_section_changes();
+        document
     }
 
     #[cfg_attr(
@@ -460,8 +536,49 @@ impl CrdtDocument {
                 document.apply_update_unchecked(update)?;
             }
         }
+        // Data Yrs parked for missing predecessors is not part of the
+        // document: it cannot be validated, and every later encoded state
+        // would carry it. A state stored before updates were checked may
+        // still hold some; drop it (NFR-RELIABILITY-017).
+        if document.doc.transact().has_missing_updates() {
+            let pruned = document.doc.transact_mut().prune_pending();
+            #[cfg(not(target_arch = "wasm32"))]
+            tracing::warn!(
+                parked_from = ?pruned.map(|update| update.state_vector_lower()),
+                "restored document held updates with missing predecessors; dropped them"
+            );
+            #[cfg(target_arch = "wasm32")]
+            let _ = pruned;
+        }
         document.validate()?;
         Ok(document)
+    }
+
+    /// Starts recording local edits: from now on, the update each committed
+    /// transaction makes is kept until [`Self::take_recorded_update`] (NFR-RELIABILITY-015).
+    /// Doing it again changes nothing.
+    pub fn enable_update_recording(&mut self) {
+        if self.update_recorder.is_none() {
+            let recorder = UpdateRecorder::default();
+            recorder.subscribe(&self.doc);
+            self.update_recorder = Some(recorder);
+        }
+    }
+
+    /// The updates recorded since recording started or was last taken or
+    /// cleared, merged into one: the items those transactions added and only
+    /// the deletions they made. The empty update when nothing was recorded.
+    pub fn take_recorded_update(&mut self) -> Result<Vec<u8>, CrdtError> {
+        self.update_recorder
+            .as_ref()
+            .map_or_else(|| Ok(EMPTY_UPDATE.to_vec()), UpdateRecorder::take)
+    }
+
+    /// Forgets the updates recorded so far, as after applying remote state.
+    pub fn clear_recorded_updates(&mut self) {
+        if let Some(recorder) = &self.update_recorder {
+            recorder.clear();
+        }
     }
 
     pub fn define_shape(
@@ -773,29 +890,83 @@ impl CrdtDocument {
             .collect()
     }
 
+    /// Refuses, before anything is applied, an update that skips changes
+    /// this document does not have (FR-COLLAB-021): its items start past a
+    /// client's clock or leave a gap in it, or it deletes items beyond what
+    /// the document and the update itself hold. An item whose origin is
+    /// another client's missing item only shows once applied.
     #[cfg(not(target_arch = "wasm32"))]
-    #[tracing::instrument(
-        name = "crdt.apply_update_delta",
-        skip_all,
-        fields(bytes = update_bytes.len())
+    pub(crate) fn check_update(&self, update: &Update) -> Result<(), CrdtError> {
+        let known = self.state_vector();
+        // A client's clock once the update's items are integrated. Items
+        // and garbage-collected ranges count; skipped ranges do not.
+        let mut reached: BTreeMap<u64, u32> = BTreeMap::new();
+        for (client, ranges) in update.insertions(true).iter() {
+            let mut ranges = ranges.iter().cloned().collect::<Vec<_>>();
+            ranges.sort_unstable_by_key(|range| range.start);
+            let mut clock = known.get(client);
+            for range in ranges {
+                if range.start > clock {
+                    return Err(CrdtError::MissingPredecessors);
+                }
+                clock = clock.max(range.end);
+            }
+            reached.insert(client.get(), clock);
+        }
+        for (client, ranges) in update.delete_set().iter() {
+            let clock = reached
+                .get(&client.get())
+                .copied()
+                .unwrap_or_else(|| known.get(client));
+            if ranges.iter().any(|range| range.end > clock) {
+                return Err(CrdtError::MissingPredecessors);
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a client's update and returns what it added to this document:
+    /// `None` when it added nothing (FR-COLLAB-020), otherwise the update its
+    /// transaction made, carrying only its own deletions
+    /// (NFR-RELIABILITY-015).
+    ///
+    /// # Errors
+    ///
+    /// [`CrdtError::MissingPredecessors`] when the update builds on changes
+    /// the document does not have. Caught before applying when it skips
+    /// clocks; after applying, leaving this document changed, when an item's
+    /// origin is missing. Validation errors also leave it changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tracing::instrument(name = "crdt.apply_update_delta", skip_all)]
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "exclusive access is the contract"
     )]
     pub(crate) fn apply_update_and_encode_delta(
         &mut self,
-        update_bytes: &[u8],
-    ) -> Result<Vec<u8>, CrdtError> {
+        update: Update,
+    ) -> Result<Option<Vec<u8>>, CrdtError> {
         self.take_section_changes();
+        self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
-        let before = self.state_vector();
-        let had_missing_updates = self.doc.transact().has_missing_updates();
         self.structure_changed.store(false, Ordering::Relaxed);
-        self.apply_update_unchecked(update_bytes)?;
+        let delta = {
+            let mut txn = self.doc.transact_mut();
+            txn.apply_update(update)
+                .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+            // Committing runs the observers and squashes the transaction's
+            // blocks and deletions; it happens once, so the drop below does
+            // not commit again. The update it encodes is the one an update
+            // observer receives.
+            txn.commit();
+            let added = !txn.delete_set().is_empty() || txn.after_state() != txn.before_state();
+            added.then(|| txn.encode_update_v1())
+        };
         // An update that depends on changes this document has never seen
         // cannot be integrated or validated. Yrs would park it and carry it
         // in every later encoded state, so refuse it instead of storing it.
-        if !had_missing_updates && self.doc.transact().has_missing_updates() {
-            return Err(CrdtError::InvalidUpdate(
-                "update depends on changes the document does not have".to_string(),
-            ));
+        if self.doc.transact().has_missing_updates() {
+            return Err(CrdtError::MissingPredecessors);
         }
         // Rich-text fragments live in their own roots, so a typing update
         // leaves every structural root untouched. Skip the full JSON snapshot
@@ -809,11 +980,7 @@ impl CrdtDocument {
                 return Err(CrdtError::ShapeConflict(shape.name.clone()));
             }
         }
-        let after = self.state_vector();
-        if before == after {
-            return Ok(update_bytes.to_vec());
-        }
-        Ok(self.encode_state_since(&before))
+        Ok(delta)
     }
 
     #[cfg_attr(
@@ -826,6 +993,7 @@ impl CrdtDocument {
         // caller's document intact.
         let backup = self.encode_state();
         let before_shape = self.shape_snapshot()?;
+        let recorded_count = self.update_recorder.as_ref().map(UpdateRecorder::len);
         self.structure_changed.store(false, Ordering::Relaxed);
         let result = (|| {
             self.apply_update_unchecked(update_bytes)?;
@@ -843,7 +1011,20 @@ impl CrdtDocument {
         #[cfg(not(target_arch = "wasm32"))]
         self.take_section_changes();
         if let Err(error) = result {
-            *self = Self::restore(&backup, &[])?;
+            // A refused update leaves the document as it was. The backup is
+            // its own state, so it needs no validation; rebuilding never
+            // fails, and parked data stays parked as before.
+            let recorder = self.update_recorder.take();
+            *self = Self::rebuild(&backup);
+            if let Some(recorder) = recorder {
+                // The refused update is not a local edit: forget it, and
+                // record the rebuilt document's later edits.
+                if let Some(recorded_count) = recorded_count {
+                    recorder.truncate(recorded_count);
+                }
+                recorder.subscribe(&self.doc);
+                self.update_recorder = Some(recorder);
+            }
             return Err(error);
         }
         Ok(())
@@ -865,8 +1046,7 @@ impl CrdtDocument {
         reason = "exclusive access is the contract"
     )]
     fn apply_update_unchecked(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
-        let update = Update::decode_v1(update_bytes)
-            .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+        let update = decode_update(update_bytes)?;
         self.doc
             .transact_mut()
             .apply_update(update)
@@ -960,6 +1140,15 @@ pub fn update_id(update: &[u8]) -> Result<String, CrdtError> {
         .join(","))
 }
 
+/// Decodes a v1 update.
+///
+/// # Errors
+///
+/// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update.
+pub(crate) fn decode_update(update: &[u8]) -> Result<Update, CrdtError> {
+    Update::decode_v1(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
+}
+
 /// The id of an update named by its content: `h:` and the first 16 lowercase
 /// hex digits of the SHA-256 of its bytes. Used for an update that adds no
 /// items, and for bytes that are not an update at all.
@@ -982,29 +1171,27 @@ fn any_to_json(value: Any) -> Result<Value, CrdtError> {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::{CrdtDocument, SetSection, StateVector};
+    use super::{CrdtDocument, SetSection};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
     pub struct WasmCrdtDocument {
         document: CrdtDocument,
-        update_cursor: StateVector,
     }
 
     #[wasm_bindgen]
     impl WasmCrdtDocument {
         #[wasm_bindgen(constructor)]
         pub fn new() -> Self {
-            Self {
-                document: CrdtDocument::new(),
-                update_cursor: StateVector::default(),
-            }
+            let mut document = CrdtDocument::new();
+            document.enable_update_recording();
+            Self { document }
         }
 
-        fn take_update(&mut self) -> Vec<u8> {
-            let update = self.document.encode_state_since(&self.update_cursor);
-            self.update_cursor = self.document.state_vector();
-            update
+        /// The local edits since the last call: the items they added and
+        /// only the deletions they made (NFR-RELIABILITY-015).
+        fn take_update(&mut self) -> Result<Vec<u8>, JsValue> {
+            self.document.take_recorded_update().map_err(js_error)
         }
 
         #[wasm_bindgen(js_name = defineShape)]
@@ -1017,7 +1204,7 @@ mod wasm {
             self.document
                 .define_shape(name.to_string(), sections)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setSection)]
@@ -1027,7 +1214,7 @@ mod wasm {
                 value: serde_json::from_str(value_json).map_err(js_error)?,
             };
             self.document.set_section(&operation).map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setProperty)]
@@ -1035,13 +1222,13 @@ mod wasm {
             self.document
                 .set_property(name, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = removeProperty)]
         pub fn remove_property(&mut self, name: &str) -> Result<Vec<u8>, JsValue> {
             self.document.remove_property(name).map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setPageBlocks)]
@@ -1049,7 +1236,7 @@ mod wasm {
             self.document
                 .set_page_blocks(&serde_json::from_str(blocks_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setPageBlock)]
@@ -1057,7 +1244,7 @@ mod wasm {
             self.document
                 .set_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = insertPageBlock)]
@@ -1069,26 +1256,26 @@ mod wasm {
             self.document
                 .insert_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = removePageBlock)]
         pub fn remove_page_block(&mut self, index: u32) -> Result<Vec<u8>, JsValue> {
             self.document.remove_page_block(index).map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = applyUpdate)]
         pub fn apply_update(&mut self, update: &[u8]) -> Result<(), JsValue> {
             self.document.apply_update(update).map_err(js_error)?;
-            self.update_cursor = self.document.state_vector();
+            self.document.clear_recorded_updates();
             Ok(())
         }
 
         #[wasm_bindgen(js_name = loadSnapshot)]
         pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), JsValue> {
             self.document.apply_update(snapshot).map_err(js_error)?;
-            self.update_cursor = self.document.state_vector();
+            self.document.clear_recorded_updates();
             Ok(())
         }
 
@@ -1531,7 +1718,7 @@ mod tests {
             yrs::ArrayPrelim::default(),
         );
         let insert = peer.transact().encode_state_as_update_v1(&before);
-        server.apply_update_and_encode_delta(&insert).unwrap();
+        apply_delta(&mut server, &insert).unwrap();
 
         // Pushing an embedded object into it is not, and raises no event on
         // the `sections` map itself.
@@ -1542,14 +1729,340 @@ mod tests {
         );
         let push = peer.transact().encode_state_as_update_v1(&before);
         assert!(matches!(
-            server.apply_update_and_encode_delta(&push),
+            apply_delta(&mut server, &push),
             Err(CrdtError::InvalidValue { .. })
         ));
     }
 
-    // Requirement: the server stores only updates it can integrate. An update
-    // whose predecessors are missing would be parked by Yrs and carried,
-    // unvalidated, in every later state.
+    /// Applies update bytes as the server does and returns the delta.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_delta(server: &mut CrdtDocument, update: &[u8]) -> Result<Option<Vec<u8>>, CrdtError> {
+        server.apply_update_and_encode_delta(decode_update(update)?)
+    }
+
+    /// The clock ranges of an id set per client, merged and in order, so
+    /// sets built differently compare equal.
+    fn id_ranges(set: &yrs::IdSet) -> BTreeMap<u64, Vec<std::ops::Range<u32>>> {
+        set.iter()
+            .map(|(client, ranges)| {
+                let mut sorted = ranges.iter().cloned().collect::<Vec<_>>();
+                sorted.sort_unstable_by_key(|range| range.start);
+                let mut merged: Vec<std::ops::Range<u32>> = Vec::new();
+                for range in sorted {
+                    match merged.last_mut() {
+                        Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                        _ => merged.push(range),
+                    }
+                }
+                (client.get(), merged)
+            })
+            .filter(|(_, ranges)| !ranges.is_empty())
+            .collect()
+    }
+
+    type Held = (
+        StateVector,
+        BTreeMap<u64, Vec<std::ops::Range<u32>>>,
+        CrdtSnapshot,
+    );
+
+    /// What a document holds, comparable across documents: the entries of a
+    /// JSON map inside an encoded state are in no fixed order.
+    fn held(document: &CrdtDocument) -> Held {
+        (
+            document.state_vector(),
+            id_ranges(
+                decode_update(&document.encode_state())
+                    .unwrap()
+                    .delete_set(),
+            ),
+            document.snapshot().unwrap(),
+        )
+    }
+
+    // NFR-RELIABILITY-015: the stored delta is the update the client's
+    // update made on the server: the items it added and only its own
+    // deletions, however many deletions the document already holds.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delta_carries_only_the_deletions_its_update_made() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        text.push(&mut peer.transact_mut(), &"x".repeat(200));
+        for index in (0..100).rev() {
+            text.remove_range(&mut peer.transact_mut(), index * 2, 1);
+        }
+        let history = peer
+            .transact()
+            .encode_state_as_update_v1(&server.state_vector());
+        apply_delta(&mut server, &history).unwrap().unwrap();
+
+        // An insert, sent as the state since the client's last one: its
+        // bytes carry every deletion the document holds.
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), "tail");
+        let insert = peer.transact().encode_state_as_update_v1(&before);
+        assert!(!decode_update(&insert).unwrap().delete_set().is_empty());
+        let delta = apply_delta(&mut server, &insert).unwrap().unwrap();
+        assert!(decode_update(&delta).unwrap().delete_set().is_empty());
+        assert!(
+            delta.len() <= insert.len(),
+            "{} > {}",
+            delta.len(),
+            insert.len()
+        );
+
+        // An insert and a deletion in one transaction: the delta carries
+        // exactly that deletion.
+        let before = peer.transact().state_vector();
+        let own = {
+            let mut txn = peer.transact_mut();
+            text.push(&mut txn, "more");
+            text.remove_range(&mut txn, 0, 1);
+            txn.commit();
+            txn.encode_update_v1()
+        };
+        let both = peer.transact().encode_state_as_update_v1(&before);
+        let delta = apply_delta(&mut server, &both).unwrap().unwrap();
+        let deleted = id_ranges(decode_update(&delta).unwrap().delete_set());
+        assert_eq!(
+            deleted,
+            id_ranges(decode_update(&own).unwrap().delete_set())
+        );
+        assert_eq!(deleted.values().map(Vec::len).sum::<usize>(), 1);
+        assert_eq!(server.state_vector(), peer.transact().state_vector());
+    }
+
+    // FR-COLLAB-020: an update that adds nothing the document lacks, a
+    // replay or the empty update, is a no-op: there is nothing to store.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_update_that_adds_nothing_is_a_no_op() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), "hello");
+        text.remove_range(&mut peer.transact_mut(), 0, 1);
+        let update = peer.transact().encode_state_as_update_v1(&before);
+        assert!(apply_delta(&mut server, &update).unwrap().is_some());
+
+        let state = server.encode_state();
+        let vector = server.state_vector();
+        assert_eq!(apply_delta(&mut server, &update), Ok(None));
+        assert_eq!(apply_delta(&mut server, &EMPTY_UPDATE), Ok(None));
+        assert_eq!(server.state_vector(), vector);
+        assert_eq!(server.encode_state(), state);
+    }
+
+    // FR-COLLAB-021, NFR-RELIABILITY-016: an update that skips changes the
+    // document does not have is refused before it is applied, leaving the
+    // document untouched: items past a client's clock, or deletions of
+    // items the document never received. Deleting its own items is no gap.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_update_that_skips_clocks_is_refused_without_changing_the_document() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        text.push(&mut peer.transact_mut(), "first");
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), " second");
+        let gapped = peer.transact().encode_state_as_update_v1(&before);
+        let before = peer.transact().state_vector();
+        text.remove_range(&mut peer.transact_mut(), 0, 2);
+        let unknown_deletion = peer.transact().encode_state_as_update_v1(&before);
+
+        let state = server.encode_state();
+        let vector = server.state_vector();
+        for update in [&gapped, &unknown_deletion] {
+            assert_eq!(
+                server.check_update(&decode_update(update).unwrap()),
+                Err(CrdtError::MissingPredecessors)
+            );
+            assert_eq!(
+                apply_delta(&mut server, update),
+                Err(CrdtError::MissingPredecessors)
+            );
+            assert_eq!(server.state_vector(), vector);
+            assert_eq!(server.encode_state(), state);
+        }
+
+        let (other, _) = raw_peer(&server);
+        let text = other.get_or_insert_text("body");
+        let before = other.transact().state_vector();
+        {
+            let mut txn = other.transact_mut();
+            text.push(&mut txn, "abc");
+            text.remove_range(&mut txn, 1, 1);
+        }
+        let self_contained = other.transact().encode_state_as_update_v1(&before);
+        assert_eq!(
+            server.check_update(&decode_update(&self_contained).unwrap()),
+            Ok(())
+        );
+        assert!(apply_delta(&mut server, &self_contained).unwrap().is_some());
+    }
+
+    // FR-COLLAB-021, NFR-RELIABILITY-016: an update whose items build on
+    // another client's item the document lacks skips no clock of its own;
+    // it is refused once applied.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_update_built_on_another_clients_missing_item_is_refused() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (author, _) = raw_peer(&server);
+        let (editor, _) = raw_peer(&server);
+        author
+            .get_or_insert_text("body")
+            .push(&mut author.transact_mut(), "first");
+        let typed = author
+            .transact()
+            .encode_state_as_update_v1(&server.state_vector());
+        editor
+            .transact_mut()
+            .apply_update(Update::decode_v1(&typed).unwrap())
+            .unwrap();
+        let before = editor.transact().state_vector();
+        editor
+            .get_or_insert_text("body")
+            .push(&mut editor.transact_mut(), " second");
+        let built_on =
+            decode_update(&editor.transact().encode_state_as_update_v1(&before)).unwrap();
+
+        assert_eq!(server.check_update(&built_on), Ok(()));
+        assert_eq!(
+            server.apply_update_and_encode_delta(built_on),
+            Err(CrdtError::MissingPredecessors)
+        );
+    }
+
+    // NFR-RELIABILITY-017: a stored state may still carry data parked for
+    // missing predecessors. Restoring drops it, so the document holds no
+    // missing updates, and a later gapped update is still refused.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn restoring_drops_updates_parked_for_missing_predecessors() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let base = server.encode_state();
+        let base_held = held(&server);
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        text.push(&mut peer.transact_mut(), "first");
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), " second");
+        let gapped = peer.transact().encode_state_as_update_v1(&before);
+        server.apply_update_unchecked(&gapped).unwrap();
+        assert!(server.doc.transact().has_missing_updates());
+
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), " third");
+        let later = peer.transact().encode_state_as_update_v1(&before);
+        for mut restored in [
+            CrdtDocument::restore(&server.encode_state(), &[]).unwrap(),
+            CrdtDocument::restore(&base, std::slice::from_ref(&gapped)).unwrap(),
+        ] {
+            assert!(!restored.doc.transact().has_missing_updates());
+            assert_eq!(restored.state_vector(), server.state_vector());
+            assert_eq!(held(&restored), base_held);
+            assert_eq!(
+                apply_delta(&mut restored, &later),
+                Err(CrdtError::MissingPredecessors)
+            );
+        }
+    }
+
+    // NFR-RELIABILITY-015: recorded local edits carry only the deletions
+    // they made, not the document's earlier ones, and bring a peer holding
+    // the earlier state to the same state.
+    #[test]
+    fn recorded_edits_carry_only_their_own_deletions() {
+        let mut source = CrdtDocument::new();
+        source
+            .set_page_blocks(&json!([
+                { "id": "a", "type": "text", "value": "a" },
+                { "id": "b", "type": "text", "value": "b" },
+                { "id": "c", "type": "text", "value": "c" },
+                { "id": "d", "type": "text", "value": "d" }
+            ]))
+            .unwrap();
+        source.remove_page_block(1).unwrap();
+        source.remove_page_block(2).unwrap();
+        assert!(
+            !decode_update(&source.encode_state())
+                .unwrap()
+                .delete_set()
+                .is_empty()
+        );
+        let mut peer = CrdtDocument::restore(&source.encode_state(), &[]).unwrap();
+
+        source.enable_update_recording();
+        assert_eq!(source.take_recorded_update().unwrap(), EMPTY_UPDATE);
+        source
+            .insert_page_block(1, &json!({ "id": "x", "type": "text", "value": "x" }))
+            .unwrap();
+        source.remove_page_block(1).unwrap();
+        let taken = source.take_recorded_update().unwrap();
+        let decoded = decode_update(&taken).unwrap();
+        let deleted = id_ranges(decoded.delete_set());
+        assert!(!deleted.is_empty());
+        assert_eq!(deleted, id_ranges(&decoded.insertions(true)));
+        assert_eq!(source.take_recorded_update().unwrap(), EMPTY_UPDATE);
+
+        peer.apply_update(&taken).unwrap();
+        assert_eq!(held(&peer), held(&source));
+    }
+
+    // A refused update leaves the document as it was (E7), and leaves the
+    // recorded edits as they were: it is no local edit. Later edits are
+    // still recorded.
+    #[test]
+    fn a_refused_update_leaves_the_document_and_its_recorded_edits() {
+        let mut document = note_document();
+        let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        document.enable_update_recording();
+        document
+            .set_section(&SetSection {
+                section: "title".into(),
+                value: json!("first"),
+            })
+            .unwrap();
+
+        // A peer overwrites the title with a value of the wrong type.
+        let (writer, sections) = raw_peer(&document);
+        let before = writer.transact().state_vector();
+        sections.insert(&mut writer.transact_mut(), "title", true);
+        let invalid = writer.transact().encode_state_as_update_v1(&before);
+        let state = held(&document);
+        assert!(matches!(
+            document.apply_update(&invalid),
+            Err(CrdtError::InvalidValue { .. })
+        ));
+        assert_eq!(held(&document), state);
+
+        document.set_property("status", &json!("draft")).unwrap();
+        let taken = document.take_recorded_update().unwrap();
+        let inserted = id_ranges(&decode_update(&taken).unwrap().insertions(true));
+        assert!(!inserted.contains_key(&writer.client_id().get()));
+        peer.apply_update(&taken).unwrap();
+        assert_eq!(held(&peer), held(&document));
+        assert_eq!(peer.get_properties().unwrap()["status"], json!("draft"));
+    }
+
+    // FR-COLLAB-021: the server stores only updates it can integrate. An
+    // update whose predecessors are missing would be parked by Yrs and
+    // carried, unvalidated, in every later state.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn an_update_with_missing_predecessors_is_refused() {
@@ -1564,10 +2077,10 @@ mod tests {
         text.push(&mut peer.transact_mut(), " second");
         let gapped = peer.transact().encode_state_as_update_v1(&before);
 
-        assert!(matches!(
-            server.apply_update_and_encode_delta(&gapped),
-            Err(CrdtError::InvalidUpdate(_))
-        ));
+        assert_eq!(
+            apply_delta(&mut server, &gapped),
+            Err(CrdtError::MissingPredecessors)
+        );
     }
 
     // Requirement: a `view` section renders a list of referenced documents. It

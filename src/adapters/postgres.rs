@@ -28,8 +28,8 @@ use crate::{
         DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository, DocumentSummary,
         DocumentUpdate, Invitation, InvitationId, InvitationRepository, LoadedDocument,
         OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult, RoleDeletion,
-        RoleSummary, SessionRepository, SubjectId, User, UserDocumentActivity, UserId, UserProfile,
-        UserRepository, UserSummary, clone_properties, plan_batch_document,
+        RoleSummary, SessionRepository, SubjectId, UpdateOutcome, User, UserDocumentActivity,
+        UserId, UserProfile, UserRepository, UserSummary, clone_properties, plan_batch_document,
     },
 };
 
@@ -1934,7 +1934,7 @@ impl DocumentRepository for PostgresRepository {
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> RepositoryResult<Option<DocumentUpdate>> {
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
         self.documents.append_update(id, actor_id, update).await
     }
 

@@ -23,11 +23,13 @@ use chrono::{DateTime, Utc};
 use serde_json::{Map, Value};
 use tracing::Instrument;
 
+use yrs::Update;
+
 use crate::{
-    crdt::{CrdtDocument, crdt_properties},
+    crdt::{CrdtDocument, crdt_properties, decode_update},
     ports::repository::{
         DocumentId, DocumentSectionChange, DocumentUpdate, LoadedDocument, RepositoryError,
-        RepositoryResult, UserId,
+        RepositoryResult, UpdateOutcome, UserId,
     },
 };
 
@@ -262,10 +264,15 @@ struct Applied {
     properties: Option<Map<String, Value>>,
 }
 
-fn apply(document: &mut CrdtDocument, update: &[u8]) -> RepositoryResult<Applied> {
-    let delta = document
+/// Applies a checked `update`; `None` when it added nothing
+/// (`FR-COLLAB-020`), which leaves `document` as it was.
+fn apply(document: &mut CrdtDocument, update: Update) -> RepositoryResult<Option<Applied>> {
+    let Some(delta) = document
         .apply_update_and_encode_delta(update)
-        .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?;
+        .map_err(RepositoryError::from_update_error)?
+    else {
+        return Ok(None);
+    };
     let section_changes = document
         .take_section_changes()
         .into_iter()
@@ -283,11 +290,11 @@ fn apply(document: &mut CrdtDocument, update: &[u8]) -> RepositoryResult<Applied
         .get_properties()
         .ok()
         .and_then(|properties| crdt_properties(&Value::Object(properties)));
-    Ok(Applied {
+    Ok(Some(Applied {
         delta,
         section_changes,
         properties,
-    })
+    }))
 }
 
 /// A copy of a cached document and the newest event it holds. The caller may
@@ -460,21 +467,24 @@ impl<S: DocumentStore> DocumentCache<S> {
         Ok(loaded)
     }
 
-    /// Applies `update` and appends it to the store's log. On any failure
-    /// after the update was applied in memory the cached state is dropped,
-    /// so memory never holds an update the log lacks.
+    /// Applies `update` and appends what it added to the store's log. On any
+    /// failure after the update was applied in memory the cached state is
+    /// dropped, so memory never holds an update the log lacks. An update
+    /// refused before applying (`NFR-RELIABILITY-016`) or that adds nothing
+    /// (`FR-COLLAB-020`) leaves the cached state where it is.
     pub(crate) async fn append_update(
         &self,
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> RepositoryResult<Option<DocumentUpdate>> {
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
         let slot = self.touch(id);
         let result = async {
             let mut guard = slot.entry.lock().await;
             let mut reloaded = false;
             loop {
-                // A failed or refused attempt leaves the slot empty.
+                // A failed or refused attempt leaves the slot empty once the
+                // update was applied in memory.
                 match self.append_once(&mut guard, id, actor_id, update).await? {
                     Ok(event) => return Ok(event),
                     Err(Appended::Missing) => return Ok(None),
@@ -503,17 +513,35 @@ impl<S: DocumentStore> DocumentCache<S> {
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> RepositoryResult<Result<Option<DocumentUpdate>, Appended>> {
-        if self.fill(guard, id).await?.is_none() {
-            return Ok(Ok(None));
-        }
-        // Out of the slot until the log holds the update: an error, a
-        // refusal, a panic, or a dropped future leaves the slot empty rather
-        // than holding a change the log lacks.
-        let Some(mut entry) = guard.take() else {
+    ) -> RepositoryResult<Result<Option<UpdateOutcome>, Appended>> {
+        let Some(entry) = self.fill(guard, id).await? else {
             return Ok(Ok(None));
         };
-        let applied = apply(&mut entry.document, update)?;
+        // A decoded update is not `Send`: it must not live across an await.
+        let (mut entry, applied) = {
+            // Refused before anything is applied, the update leaves the
+            // cached document in its slot (`NFR-RELIABILITY-016`,
+            // `FR-COLLAB-021`).
+            let update = decode_update(update).map_err(RepositoryError::from_update_error)?;
+            entry
+                .document
+                .check_update(&update)
+                .map_err(RepositoryError::from_update_error)?;
+            // Out of the slot until the log holds the update: an error, a
+            // refusal, a panic, or a dropped future leaves the slot empty
+            // rather than holding a change the log lacks.
+            let Some(mut entry) = guard.take() else {
+                return Ok(Ok(None));
+            };
+            let Some(applied) = apply(&mut entry.document, update)? else {
+                // The document already held all of it: nothing to store,
+                // and the entry goes back as it was (`FR-COLLAB-020`).
+                let last_event_id = entry.last_event_id;
+                *guard = Some(entry);
+                return Ok(Ok(Some(UpdateOutcome::Unchanged { last_event_id })));
+            };
+            (entry, applied)
+        };
         let appended = self
             .inner
             .store
@@ -538,13 +566,13 @@ impl<S: DocumentStore> DocumentCache<S> {
         entry.dirty = true;
         entry.newest_update_at = Some(created_at);
         *guard = Some(entry);
-        Ok(Ok(Some(DocumentUpdate {
+        Ok(Ok(Some(UpdateOutcome::Stored(DocumentUpdate {
             id: event_id,
             actor_id,
             created_at,
             update: applied.delta,
             section_changes: applied.section_changes,
-        })))
+        }))))
     }
 
     /// Writes back the entry in `guard` if it is dirty. An entry whose
@@ -1012,6 +1040,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+            .stored()
+            .expect("stored")
             .id
     }
 
@@ -1207,7 +1237,9 @@ mod tests {
             .expect("the update finishes")
             .unwrap()
             .unwrap()
-            .unwrap();
+            .unwrap()
+            .stored()
+            .expect("stored");
 
         let after = cache.load_many(&ids).await.unwrap();
         assert_eq!(after[&id].as_ref().unwrap().last_event_id, event.id);
@@ -1624,9 +1656,59 @@ mod tests {
         task.abort();
     }
 
-    // NFR-RELIABILITY-002: a refused update leaves no trace in memory.
+    /// An update that writes a structural key into the CRDT properties, as
+    /// only a peer bypassing the validating API can: it decodes and passes
+    /// `check_update`, and is refused once applied.
+    fn structural_edit(state: &CrdtDocument) -> Vec<u8> {
+        use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
+        let peer = yrs::Doc::new();
+        let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_SECTION);
+        peer.transact_mut()
+            .apply_update(Update::decode_v1(&state.encode_state()).unwrap())
+            .unwrap();
+        let before = peer.transact().state_vector();
+        properties.insert(&mut peer.transact_mut(), "content_type", "folder");
+        peer.transact().encode_state_as_update_v1(&before)
+    }
+
+    /// Two updates one client made in a row, each on top of the last.
+    fn consecutive_edits(state: &CrdtDocument) -> (Vec<u8>, Vec<u8>) {
+        let mut client = CrdtDocument::restore(&state.encode_state(), &[]).unwrap();
+        let before = client.state_vector();
+        client.set_property("title", &json!("First")).unwrap();
+        let first = client.encode_state_since(&before);
+        let before = client.state_vector();
+        client.set_property("title", &json!("Second")).unwrap();
+        (first, client.encode_state_since(&before))
+    }
+
+    // NFR-RELIABILITY-002: a refused update leaves no trace in memory. One
+    // refused after it was applied takes the cached state with it, so the
+    // next use reads the store again.
     #[tokio::test]
     async fn a_refused_update_leaves_the_cached_state_as_stored() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "title", json!("Stored")).await;
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let error = cache
+            .append_update(id, UserId::new(), &structural_edit(&loaded.document))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::InvalidUpdate(_)),
+            "{error:?}"
+        );
+        assert_eq!(loads(&cache), 1);
+        assert_eq!(property(&cache, id, "title").await, Some(json!("Stored")));
+        assert_eq!(loads(&cache), 2, "the applied copy was let go");
+        assert_eq!(cache.store().tables().log.len(), 1);
+    }
+
+    // NFR-RELIABILITY-016: bytes that are not an update are refused before
+    // anything is applied, so the cached document stays in memory.
+    #[tokio::test]
+    async fn undecodable_bytes_keep_the_cached_document() {
         let cache = cache(4);
         let id = create(&cache);
         set(&cache, id, "title", json!("Stored")).await;
@@ -1639,6 +1721,83 @@ mod tests {
             "{error:?}"
         );
         assert_eq!(property(&cache, id, "title").await, Some(json!("Stored")));
+        assert_eq!(loads(&cache), 1, "the cached document was kept");
+        assert_eq!(cache.store().tables().log.len(), 1);
+    }
+
+    // FR-COLLAB-021, NFR-RELIABILITY-016: an update that skips a change of
+    // its client is refused as missing predecessors before it is applied:
+    // nothing is stored and the cached document stays in memory.
+    #[tokio::test]
+    async fn an_update_missing_its_predecessors_is_refused_and_keeps_the_cache() {
+        let cache = cache(4);
+        let id = create(&cache);
+        set(&cache, id, "status", json!("Stored")).await;
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let (first, second) = consecutive_edits(&loaded.document);
+
+        let error = cache
+            .append_update(id, UserId::new(), &second)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::MissingPredecessors),
+            "{error:?}"
+        );
+        assert_eq!(cache.store().tables().log.len(), 1);
+        assert_eq!(property(&cache, id, "title").await, None);
+        assert_eq!(loads(&cache), 1, "the cached document was kept");
+
+        // Once what it depends on arrives, it is stored.
+        for update in [first, second] {
+            let outcome = cache
+                .append_update(id, UserId::new(), &update)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(outcome, UpdateOutcome::Stored(_)), "{outcome:?}");
+        }
+        assert_eq!(property(&cache, id, "title").await, Some(json!("Second")));
+        assert_eq!(loads(&cache), 1);
+    }
+
+    // FR-COLLAB-020: an update the document already holds is answered with
+    // the newest event and stored nowhere: no event in the log, and nothing
+    // for the cache to write back.
+    #[tokio::test]
+    async fn a_replayed_update_is_answered_without_storing_anything() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let update = edit(&loaded.document, "title", &json!("Once"));
+        let stored = cache
+            .append_update(id, UserId::new(), &update)
+            .await
+            .unwrap()
+            .unwrap()
+            .stored()
+            .expect("stored");
+        assert_eq!(cache.flush().await.written, 1);
+
+        let replayed = cache
+            .append_update(id, UserId::new(), &update)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(replayed, UpdateOutcome::Unchanged { last_event_id } if last_event_id == stored.id),
+            "{replayed:?}"
+        );
+        assert_eq!(replayed.event_id(), stored.id);
+        assert_eq!(cache.store().tables().log.len(), 1, "nothing was appended");
+        assert_eq!(
+            cache.flush().await,
+            Flushed::default(),
+            "nothing to write back"
+        );
+        assert_eq!(write_backs(&cache), vec![id]);
+        assert_eq!(property(&cache, id, "title").await, Some(json!("Once")));
+        assert_eq!(loads(&cache), 1);
     }
 
     #[tokio::test]
