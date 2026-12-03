@@ -585,6 +585,172 @@ describe('CanvasBlock', () => {
     expect(outline?.style.border).toContain('dashed')
   })
 
+  // FR-CANVAS-158
+  it('draws a shape with no border as its background alone', async () => {
+    const { properties, onchange, container, rerender } = setup()
+    await properties(150, 130)
+    await fireEvent.click(screen.getByRole('button', { name: 'No border' }))
+    expect(onchange).toHaveBeenCalledWith([
+      { id: first, values: { stroke_style: 'none' } },
+    ])
+    await rerender({
+      objects: [
+        shape(first, { stroke_style: 'none', fill: 'yellow' }),
+        shape(second, {
+          x: 300,
+          shape: 'diamond',
+          stroke_style: 'none',
+          fill: 'green',
+        }),
+      ],
+    })
+    expect(
+      screen.getByRole('button', { name: 'No border', pressed: true }),
+    ).toBeTruthy()
+    const art = (id: DocumentId) =>
+      Array.from(
+        container
+          .querySelector(`[data-canvas-object="${id}"]`)
+          ?.querySelectorAll<HTMLElement>('.canvas-shape, .canvas-line') ?? [],
+      )
+    const [box] = art(first)
+    expect(box?.style.borderStyle).toBe('none')
+    expect(box?.getAttribute('style')).not.toContain('var(--ink-ink-stroke)')
+    expect(box?.style.background).toContain('var(--ink-yellow-fill)')
+    // A diamond keeps its background and draws none of its four sides.
+    const diamond = art(second)
+    expect(diamond).toHaveLength(1)
+    expect(diamond[0]?.classList.contains('canvas-line')).toBe(false)
+    expect(diamond[0]?.style.background).toContain('var(--ink-green-fill)')
+  })
+
+  // FR-CANVAS-159
+  it('keeps the line of an arrow when no border is chosen', async () => {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d0a4')
+    const { properties, pointer, drag, onchange, oncreate, surface } = setup({
+      objects: [
+        shape(first),
+        shape(second, { x: 300, y: 100 }),
+        shape(arrow, { shape: 'arrow', start: first, end: second }),
+      ],
+    })
+    // An arrow alone is offered no None.
+    await properties(250, 130)
+    expect(screen.getByRole('group', { name: 'Object properties' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'No border' })).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Solid border', pressed: true }),
+    ).toBeTruthy()
+    // None for a selection with an arrow leaves the arrow's border alone.
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await properties(150, 130)
+    await fireEvent.click(screen.getByRole('button', { name: 'No border' }))
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: first, values: { stroke_style: 'none' } },
+      { id: second, values: { stroke_style: 'none' } },
+    ])
+    // The next object's border is now None; a new arrow still gets a line.
+    await pointer('pointerdown', 20, 400)
+    await pointer('pointerup', 20, 400)
+    await fireEvent.keyDown(surface, { key: 'a' })
+    expect(screen.queryByRole('button', { name: 'No border' })).toBeNull()
+    expect(
+      screen.getByRole('button', { name: 'Solid border', pressed: true }),
+    ).toBeTruthy()
+    await drag([150, 130], [350, 130])
+    expect(oncreate).toHaveBeenCalledWith(
+      expect.objectContaining({ shape: 'arrow', stroke_style: 'solid' }),
+    )
+  })
+
+  // FR-CANVAS-160
+  it('shows each border and corner choice as an icon of its own', async () => {
+    const { properties } = setup()
+    await properties(150, 130)
+    const names = [
+      'No border',
+      'Solid border',
+      'Dashed border',
+      'Dotted border',
+      'Rounded corners',
+      'Straight corners',
+    ]
+    const icons = names.map(
+      (name) =>
+        screen.getByRole('button', { name }).querySelector('svg')?.innerHTML,
+    )
+    for (const icon of icons) expect(icon).toBeTruthy()
+    expect(new Set(icons).size).toBe(names.length)
+  })
+
+  // FR-CANVAS-083, FR-CANVAS-161
+  it('starts a text centred on the click, or aligned as the panel says', async () => {
+    const { pointer, oncreate, surface } = setup()
+    await fireEvent.keyDown(surface, { key: 't' })
+    await pointer('pointerdown', 400, 300)
+    await pointer('pointerup', 400, 300)
+    // One line is 28 high; the box is 120 wide around the click.
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        shape: 'text',
+        x: 340,
+        y: 286,
+        width: 120,
+        height: 28,
+        text_align: 'center',
+        text_valign: 'middle',
+      }),
+    )
+    await fireEvent.keyDown(surface, { key: 't' })
+    await fireEvent.click(screen.getByRole('tab', { name: 'Text' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Align text left' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Align text top' }))
+    await pointer('pointerdown', 400, 300)
+    await pointer('pointerup', 400, 300)
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        shape: 'text',
+        x: 400,
+        y: 300,
+        text_align: 'left',
+        text_valign: 'top',
+      }),
+    )
+  })
+
+  // FR-CANVAS-161
+  it('keeps the centre of a text when its box fits the typed text', async () => {
+    const { surface, onchange, container } = setup({
+      objects: [
+        shape(first, {
+          shape: 'text',
+          x: 100,
+          y: 100,
+          width: 120,
+          height: 28,
+          text: '',
+        }),
+      ],
+    })
+    await fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 110 }),
+    )
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '.canvas-text-editor',
+    )
+    if (!editor) throw new Error('no text editor')
+    await fireEvent.input(editor, { target: { value: 'Hi' } })
+    await fireEvent.keyDown(editor, { key: 'Escape' })
+    const values = onchange.mock.calls.at(-1)?.[0]?.[0]?.values ?? {}
+    expect(values.text).toBe('Hi')
+    expect(values.width).toBeLessThan(120)
+    expect((values.x ?? 0) + (values.width ?? 0) / 2).toBe(160)
+    // One line still: the height and the top stay.
+    expect(values).not.toHaveProperty('y')
+  })
+
   // FR-CANVAS-035, FR-CANVAS-145, FR-CANVAS-146
   it('offers the style of the next object while a drawing tool is chosen', async () => {
     const { drag, oncreate, onchange } = setup()

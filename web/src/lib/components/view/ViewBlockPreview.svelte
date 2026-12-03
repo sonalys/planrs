@@ -280,7 +280,8 @@
                   ? undefined
                   : canvasPaint(shape.fill, 'fill')}
                 style:border-color={shape.shape === 'text' ||
-                shape.shape === 'diamond'
+                shape.shape === 'diamond' ||
+                !shape.outline
                   ? undefined
                   : canvasPaint(shape.stroke, 'stroke')}
               ></span>

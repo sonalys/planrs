@@ -10320,10 +10320,12 @@ th {
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
 }
 
+/* Four 28px choices (the border's) fit beside the name on one line, also
+   when the panel shows a scroll bar. */
 .canvas-field {
   display: grid;
   flex-shrink: 0;
-  grid-template-columns: 76px 1fr;
+  grid-template-columns: 72px 1fr;
   align-items: center;
   gap: 8px;
   min-height: 28px;
@@ -10348,30 +10350,11 @@ th {
   font-size: 11px;
 }
 
+/* FR-CANVAS-160: the border and corner choices are icons (`icons.ts`); the
+   text alignments are drawn here. */
 .canvas-choice span {
   width: 14px;
   height: 12px;
-  border-radius: 0;
-  background: none;
-}
-
-.canvas-choice[data-choice^="stroke_style"] span {
-  height: 0;
-  border-top: 2px solid currentColor;
-}
-.canvas-choice[data-choice="stroke_style:dashed"] span {
-  border-top-style: dashed;
-}
-.canvas-choice[data-choice="stroke_style:dotted"] span {
-  border-top-style: dotted;
-}
-
-.canvas-choice[data-choice^="corner"] span {
-  border-top: 2px solid currentColor;
-  border-left: 2px solid currentColor;
-}
-.canvas-choice[data-choice="corner:round"] span {
-  border-top-left-radius: 7px;
 }
 
 /* Three bars of text, pushed to one side or one edge. */
@@ -10481,7 +10464,7 @@ th {
 .canvas-width {
   display: grid;
   place-items: center;
-  width: 32px;
+  width: 28px;
   height: 26px;
   padding: 0;
   border-radius: 5px;
@@ -10492,9 +10475,14 @@ th {
   background: var(--canvas-accent-soft) !important;
 }
 
+/* A bar as thick as the stroke width it chooses. Only the width buttons: on
+   a choice a filled bar would paint over the picture of the choice. */
 .canvas-width span {
   display: block;
   width: 14px;
+}
+
+.canvas-width:not(.canvas-choice) span {
   border-radius: 2px;
   background: currentColor;
 }

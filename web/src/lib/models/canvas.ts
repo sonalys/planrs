@@ -44,16 +44,17 @@ export interface CanvasValues {
   fill: CanvasInk | 'transparent'
   stroke: CanvasInk
   stroke_width: number
-  stroke_style: 'solid' | 'dashed' | 'dotted'
+  /** FR-CANVAS-158: `none` draws no outline around a shape. */
+  stroke_style: 'none' | 'solid' | 'dashed' | 'dotted'
   corner: 'round' | 'sharp'
   text_align: 'left' | 'center' | 'right'
   text_valign: 'top' | 'middle' | 'bottom'
 }
 
 /** The values each canvas property with a fixed set of choices may take. */
-export const CANVAS_CHOICES = {
+const CANVAS_CHOICES = {
   shape: CANVAS_SHAPES,
-  stroke_style: ['solid', 'dashed', 'dotted'],
+  stroke_style: ['none', 'solid', 'dashed', 'dotted'],
   corner: ['round', 'sharp'],
   text_align: ['left', 'center', 'right'],
   text_valign: ['top', 'middle', 'bottom'],
@@ -431,10 +432,11 @@ export function resolveCanvasObject(
       locked.push(property)
     }
   }
-  // A text reads from its corner unless it was aligned on purpose.
-  if (values.shape === 'text') {
-    if (properties.text_align === undefined) values.text_align = 'left'
-    if (properties.text_valign === undefined) values.text_valign = 'top'
+  // FR-CANVAS-159: an arrow always has a line.
+  if (values.shape === 'arrow') {
+    values.stroke_style = arrowLineStyle(
+      values.stroke_style as CanvasValues['stroke_style'],
+    )
   }
   return {
     ...(values as unknown as CanvasValues),
@@ -1316,6 +1318,37 @@ export function reorderCanvasObjects<T>(
 /** A value rounded so a stored coordinate stays short. */
 export function roundCanvas(value: number): number {
   return Math.round(value * 100) / 100
+}
+
+/**
+ * FR-CANVAS-159: the line an arrow is drawn with for a border style; an
+ * arrow without a line would be a head alone, so None is drawn solid.
+ */
+export function arrowLineStyle(
+  style: CanvasValues['stroke_style'],
+): Exclude<CanvasValues['stroke_style'], 'none'> {
+  return style === 'none' ? 'solid' : style
+}
+
+/**
+ * FR-CANVAS-161: a box of a new size that keeps the point its text is
+ * aligned to where it was: the left, centre, or right of the box across, and
+ * its top, middle, or bottom down. A box of no size is that point itself.
+ */
+export function fitTextBox(
+  box: Rect,
+  size: { width: number; height: number },
+  align: CanvasValues['text_align'],
+  valign: CanvasValues['text_valign'],
+): Rect {
+  const across = { left: 0, center: 0.5, right: 1 }[align]
+  const down = { top: 0, middle: 0.5, bottom: 1 }[valign]
+  return {
+    x: box.x + (box.width - size.width) * across,
+    y: box.y + (box.height - size.height) * down,
+    width: size.width,
+    height: size.height,
+  }
 }
 
 // The list of a canvas (DR-0031)

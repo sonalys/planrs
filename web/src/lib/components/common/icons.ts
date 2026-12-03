@@ -598,6 +598,63 @@ const iconDefinitions = {
     strokeWidth: 1.5,
     shapes: [{ type: 'path', d: 'M4.5 6V4.5h11V6M10 4.5v11m-2 0h4' }],
   },
+  // Canvas border and corner choices (FR-CANVAS-160): each draws what the
+  // choice does, on a 20 unit grid. Dashes are bars, dots are round.
+  'border-none': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 1.6,
+    shapes: [
+      { type: 'circle', cx: 10, cy: 10, r: 6.5 },
+      { type: 'path', d: 'M5.4 14.6l9.2-9.2' },
+    ],
+  },
+  'border-solid': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 2,
+    strokeLinecap: 'butt',
+    shapes: [{ type: 'path', d: 'M1.5 10h17' }],
+  },
+  'border-dashed': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 2,
+    strokeLinecap: 'butt',
+    shapes: [{ type: 'path', d: 'M1.5 10h4m2.5 0h4m2.5 0h4' }],
+  },
+  'border-dotted': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    fill: 'currentColor',
+    stroke: 'none',
+    shapes: [
+      { type: 'circle', cx: 2.5, cy: 10, r: 1.1 },
+      { type: 'circle', cx: 6.25, cy: 10, r: 1.1 },
+      { type: 'circle', cx: 10, cy: 10, r: 1.1 },
+      { type: 'circle', cx: 13.75, cy: 10, r: 1.1 },
+      { type: 'circle', cx: 17.5, cy: 10, r: 1.1 },
+    ],
+  },
+  'corner-round': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 2,
+    shapes: [{ type: 'path', d: 'M4 16v-5a6 6 0 0 1 6-6h6' }],
+  },
+  'corner-sharp': {
+    viewBox: '0 0 20 20',
+    width: 18,
+    height: 18,
+    strokeWidth: 2,
+    strokeLinejoin: 'miter',
+    shapes: [{ type: 'path', d: 'M4 16V5h12' }],
+  },
   expand: {
     viewBox: '0 0 20 20',
     width: 16,

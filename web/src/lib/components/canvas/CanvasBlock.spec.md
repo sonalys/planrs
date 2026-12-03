@@ -1,6 +1,6 @@
 # Canvas Block Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -244,10 +244,29 @@ style panel for the selection, and zoom controls in a corner.
   outline of the object, or the line of the arrow, solid, dashed, or dotted.
 - **FR-CANVAS-082** When a writer chooses corners, the system shall draw a
   rectangle with rounded or with straight corners.
+- **FR-CANVAS-158** The border choices shall also offer None, and when a
+  writer chooses None for a rectangle, a diamond, or an ellipse, the system
+  shall draw no outline around it and still draw its background and text.
+- **FR-CANVAS-159** An arrow shall always be drawn with a line: the border
+  choices shall not offer None while they apply only to arrows, None chosen
+  for a selection shall leave the border of its arrows as it was, an arrow
+  drawn while the next object's border is None shall get a solid line, and the
+  system shall draw an arrow whose stored border is None as solid.
+- **FR-CANVAS-160** Each border, corner, and text alignment choice shall show
+  a picture of what it does: a solid, a dashed, and a dotted line with visibly
+  different marks, a crossed-out circle for None, a rounded and a square
+  corner drawn as an outline, and lines of text at the side or edge the
+  choice aligns to.
 - **FR-CANVAS-083** When a writer chooses a text alignment, the system shall
   place the object's text at the left, centre, or right and at the top,
-  middle, or bottom of the object; a shape shall start centred both ways and a
-  text object at the top left.
+  middle, or bottom of the object; a shape and a text object shall both start
+  centred both ways, and an object that stores no alignment shall be drawn
+  centred both ways. (A text object formerly started at the top left.)
+- **FR-CANVAS-161** When a writer creates a text object, the system shall give
+  it the text alignment chosen in the style panel and place it so that the
+  point its text is aligned to is where the writer clicked; when the object's
+  box fits itself to its text after an edit, the system shall keep that point
+  in place, so the text does not move.
 - **FR-CANVAS-074** When the canvas view changes size, as when it expands to
   full screen, returns to the page, or the page gets wider or narrower, the
   system shall keep the point at the centre of the view at the centre,
@@ -561,8 +580,25 @@ style panel for the selection, and zoom controls in a corner.
   shape creates a document under the page that survives a reload; deleting it
   and undoing restores it; undo reverts a move, a style, and a link.
 - `FR-CANVAS-081`–`FR-CANVAS-083` — `canvas.test.ts` reads and stores the
-  values; `CanvasBlock.test.ts` sets them from the editor and asserts how the
-  object is drawn.
+  values and draws a text with no stored alignment centred; `CanvasBlock.test.ts`
+  sets them from the editor and asserts how the object is drawn.
+- `FR-CANVAS-158`, `FR-CANVAS-159` — `canvas.test.ts` reads a stored None
+  border and reads it as solid on an arrow; `CanvasBlock.test.ts` chooses None
+  for a rectangle and a diamond and finds no outline but the background,
+  offers no None for arrows alone, leaves an arrow's border alone when None is
+  applied to a mixed selection, draws a new arrow solid while the next
+  object's border is None, and `ViewBlockPreview.test.ts` draws a miniature
+  without the outline; running app: a rectangle with a background and no
+  border.
+- `FR-CANVAS-160` — `CanvasBlock.test.ts` finds an icon of its own for every
+  border and corner choice; `CanvasBlock.browser.test.ts` measures in
+  Chromium that the dashed and dotted icons have gaps, that the solid one has
+  none, and that the corner icons are outlines, not filled; running app: the
+  style panel in both schemes.
+- `FR-CANVAS-161` — `canvas.test.ts` (`fitTextBox`) keeps the aligned point of
+  a box for every alignment; `CanvasBlock.test.ts` creates a text centred on
+  the click with the panel's alignment and keeps its centre when the box fits
+  its text; running app: a typed text stays where it was typed.
 - `FR-CANVAS-143`, `FR-CANVAS-073`, `FR-CANVAS-071` — `CanvasBlock.test.ts`
   draws a shape's stroke, text, and background, and an arrow, in their inks'
   colour variables; `canvas.test.ts` (`canvasPaint`) names the variables;

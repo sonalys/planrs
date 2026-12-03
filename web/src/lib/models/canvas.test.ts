@@ -3,6 +3,7 @@ import {
   anchorPoint,
   anchorStoredValue,
   arrowHead,
+  arrowLineStyle,
   arrowPath,
   arrowRoute,
   CANVAS_ANCHORS,
@@ -21,6 +22,7 @@ import {
   canvasStoredValue,
   diamondClipPaths,
   distanceToPath,
+  fitTextBox,
   isPlainTextValue,
   pathSegments,
   pointsStoredValue,
@@ -461,17 +463,63 @@ describe('canvas object looks', () => {
       text_align: 'right',
       text_valign: 'bottom',
     })
-    // A text reads from its corner unless it was aligned.
+    // A text with no stored alignment is centred both ways, as a shape is.
     const text = resolveCanvasObject(
       object,
       { ...own, shape: { type: 'string', value: 'text' } },
       true,
       () => undefined,
     )
-    expect(text).toMatchObject({ text_align: 'left', text_valign: 'top' })
+    expect(text).toMatchObject({ text_align: 'center', text_valign: 'middle' })
     expect(
       readCanvasValue('stroke_style', { type: 'string', value: 'wavy' }),
     ).toBeNull()
+  })
+
+  // FR-CANVAS-158, FR-CANVAS-159
+  it('reads no border for a shape, and a solid line for an arrow', () => {
+    const none = { type: 'string', value: 'none' }
+    expect(readCanvasValue('stroke_style', none)).toBe('none')
+    expect(canvasStoredValue('stroke_style', 'none')).toEqual(none)
+    expect(
+      resolveCanvasObject(object, { ...own, stroke_style: none }, true, () =>
+        undefined,
+      ).stroke_style,
+    ).toBe('none')
+    const arrow = resolveCanvasObject(
+      object,
+      { ...own, shape: { type: 'string', value: 'arrow' }, stroke_style: none },
+      true,
+      () => undefined,
+    )
+    expect(arrow.stroke_style).toBe('solid')
+    expect(arrowLineStyle('none')).toBe('solid')
+    expect(arrowLineStyle('dotted')).toBe('dotted')
+  })
+
+  // FR-CANVAS-161
+  it('fits a box to its text, keeping the point the text is aligned to', () => {
+    const box = { x: 100, y: 100, width: 120, height: 28 }
+    const size = { width: 60, height: 48 }
+    expect(fitTextBox(box, size, 'left', 'top')).toEqual({
+      x: 100,
+      y: 100,
+      ...size,
+    })
+    expect(fitTextBox(box, size, 'center', 'middle')).toEqual({
+      x: 130,
+      y: 90,
+      ...size,
+    })
+    expect(fitTextBox(box, size, 'right', 'bottom')).toEqual({
+      x: 160,
+      y: 80,
+      ...size,
+    })
+    // A box of no size is the aligned point: a new text centred on a click.
+    expect(
+      fitTextBox({ x: 50, y: 40, width: 0, height: 0 }, size, 'center', 'middle'),
+    ).toEqual({ x: 20, y: 16, ...size })
   })
 })
 
