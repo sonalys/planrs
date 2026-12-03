@@ -289,7 +289,7 @@ impl AccessLevel {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccessRelation {
     pub subject_id: SubjectId,
     pub object_type: String,

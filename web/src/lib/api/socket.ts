@@ -28,6 +28,43 @@ import {
 } from './offline'
 import { reportSessionEnded } from './sessionEnd'
 import { initWasm, isWasmLoaded, updateId as computeUpdateId } from './wasm'
+import {
+  type ClientMessage,
+  type DocumentEventMessage,
+  decodeServerFrame,
+  sendClientMessage,
+  type SectionEventMessage,
+  type SectionMessage,
+  type ServerMessage,
+  type SubscribedMessage,
+  type SubscriptionMode,
+  type UpdateAckMessage,
+  type UpdateRejectedMessage,
+  WIRE_MISMATCH_CLOSE_CODE,
+  WIRE_VERSION,
+} from './wire'
+
+export type {
+  DocumentEventMessage,
+  SectionEventMessage,
+  SectionMessage,
+  SubscribedMessage,
+  SubscriptionMode,
+}
+
+/**
+ * A command a subscriber sends about its document; the hub adds the
+ * document. Updates, awareness, and subscriptions go through the hub's own
+ * paths, which track their answers.
+ */
+export type DocumentCommand = Extract<
+  ClientMessage,
+  { type: 'get_section' | 'set_section' | 'define_shape' }
+> extends infer Message
+  ? Message extends ClientMessage
+    ? Omit<Message, 'document_id'>
+    : never
+  : never
 
 export type SocketStatus =
   | 'connecting'
@@ -36,121 +73,10 @@ export type SocketStatus =
   | 'error'
   | 'offline'
 
-export type SubscriptionMode =
-  | { kind: 'stream' }
-  | { kind: 'document' }
-  | { kind: 'sections'; sections: string[] }
-
-export interface LogEntry {
-  at: number
-  direction: 'in' | 'out' | 'info' | 'error'
-  text: string
-}
-
-export interface DocumentEventMessage {
-  type: 'document_event'
-  document_id: string
-  id: number
-  actor_id?: string
-  /** Server timestamp of the persisted update; absent on a resync event. */
-  created_at?: string
-  resync: boolean
-}
-
-export interface SectionEventMessage {
-  type: 'section_event'
-  document_id: string
-  id: number
-  section: string
-  present: boolean
-  value?: unknown
-}
-
-export interface SectionMessage {
-  type: 'section'
-  document_id: string
-  section: string
-  present: boolean
-  value?: unknown
-}
-
-export interface SubscribedMessage {
-  type: 'subscribed'
-  document_id: string
-  scope: string
-  last_event_id: number
-  sections?: string[]
-}
-
-/**
- * FR-COLLAB-018: the answer to a binary update the server stored, naming it
- * by its update id (`updateId`).
- */
-interface UpdateAckMessage {
-  type: 'update_ack'
-  document_id: string
-  update_id: string
-  id: number
-}
-
-/**
- * FR-COLLAB-018: the answer to a binary update the server did not store.
- * `retry` is false only when the server will never store it as sent.
- * `update_id` is null only when no complete update reached the server: a
- * chunked transfer that broke off, or one over the size limit.
- */
-interface UpdateRejectedMessage {
-  type: 'update_rejected'
-  document_id: string
-  update_id: string | null
-  message: string
-  retry: boolean
-}
-
-interface AwarenessMessage {
-  type: 'awareness'
-  document_id: string
-  update: string
-}
-
-interface AwarenessRequestMessage {
-  type: 'awareness_request'
-  document_id: string
-}
-
-/**
- * Authoritative relation snapshot for this connection. Sent on connect and
- * whenever an admin changes a grant; it keeps the local WASM auth model in
- * sync without polling.
- */
-interface AccessChangedMessage {
-  type: 'access_changed'
-  relations: AccessRelation[]
-}
-
-interface ErrorMessage {
-  type: 'error'
-  document_id?: string
-  message: string
-}
-
-type ServerMessage =
-  | DocumentEventMessage
-  | SectionEventMessage
-  | SectionMessage
-  | SubscribedMessage
-  | UpdateAckMessage
-  | UpdateRejectedMessage
-  | AwarenessMessage
-  | AwarenessRequestMessage
-  | AccessChangedMessage
-  | ErrorMessage
-
 export interface SocketHandlers {
   /** Optional write gate for subscriptions that must never replay updates. */
   canWrite?: () => boolean
   onStatus?: (status: SocketStatus, detail?: string) => void
-  onLog?: (entry: LogEntry) => void
   onInitial?: (state: Uint8Array) => void
   onUpdate?: (update: Uint8Array, event: DocumentEventMessage | null) => void
   /**
@@ -175,7 +101,6 @@ interface Waiter<T> {
   timer: ReturnType<typeof setTimeout>
 }
 
-const DOCUMENT_ID_BYTES = 16
 const OFFLINE_GRACE_MS = 1_200
 /**
  * Section subscribers power reference labels, checklists, and table cells.
@@ -188,6 +113,36 @@ const RECONNECT_MAX_MS = 15_000
 /** The server closes the transport with this code when the session ended. */
 const SESSION_ENDED_CLOSE_CODE = 4401
 const SESSION_ENDED_DETAIL = 'session ended'
+
+const WIRE_MISMATCH_DETAIL = 'app update required'
+/** FR-WS-003: when this tab last reloaded for a wire version mismatch. */
+const WIRE_RELOAD_KEY = 'planrs.wireReloadAt'
+const WIRE_RELOAD_WINDOW_MS = 60_000
+
+let reloadApp: () => void = () => location.reload()
+
+/** Tests replace the reload a wire version mismatch makes. */
+export function setAppReload(reload: () => void): void {
+  reloadApp = reload
+}
+
+/**
+ * FR-WS-003: reload to load the version the server speaks, unless this tab
+ * already did in the last minute; then it stays offline instead of
+ * reloading in a loop.
+ */
+function reloadForWireMismatch(): void {
+  try {
+    const last = Number(sessionStorage.getItem(WIRE_RELOAD_KEY))
+    if (Date.now() - last < WIRE_RELOAD_WINDOW_MS) return
+    sessionStorage.setItem(WIRE_RELOAD_KEY, String(Date.now()))
+  } catch {
+    // Without session storage the next page could not tell it reloaded
+    // already, and could reload in a loop: stay offline instead.
+    return
+  }
+  reloadApp()
+}
 
 /** Avoid replaying the same pending queue from several sockets at once. */
 const pendingFlushUntil = new Map<string, number>()
@@ -307,48 +262,6 @@ export function setReplayEnabled(enabled: boolean): void {
   replayEnabled = enabled
 }
 
-function encodeBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunkSize = 0x8000
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(
-      ...bytes.subarray(offset, offset + chunkSize),
-    )
-  }
-  return btoa(binary)
-}
-
-function decodeBase64(value: string): Uint8Array {
-  const binary = atob(value)
-  const bytes = new Uint8Array(binary.length)
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index)
-  }
-  return bytes
-}
-
-function documentIdBytes(id: string): Uint8Array {
-  const compact = id.replaceAll('-', '')
-  if (compact.length !== 32) {
-    throw new Error(`Invalid document id: ${id}`)
-  }
-  const bytes = new Uint8Array(DOCUMENT_ID_BYTES)
-  for (let index = 0; index < DOCUMENT_ID_BYTES; index += 1) {
-    bytes[index] = Number.parseInt(compact.slice(index * 2, index * 2 + 2), 16)
-  }
-  return bytes
-}
-
-function documentIdFromBytes(bytes: Uint8Array): string {
-  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join(
-    '',
-  )
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(
-    16,
-    20,
-  )}-${hex.slice(20)}`
-}
-
 function modeKey(mode: SubscriptionMode): string {
   switch (mode.kind) {
     case 'stream':
@@ -364,23 +277,6 @@ function groupKey(documentId: string, mode: SubscriptionMode): string {
   return `${documentId}|${modeKey(mode)}`
 }
 
-function modePayload(mode: SubscriptionMode): Record<string, unknown> {
-  switch (mode.kind) {
-    case 'stream':
-      return { kind: 'stream' }
-    case 'document':
-      return { kind: 'document' }
-    case 'sections':
-      return { kind: 'sections', sections: mode.sections }
-  }
-}
-
-function valueSummary(value: unknown): string {
-  if (value === undefined) return '—'
-  const text = JSON.stringify(value) ?? String(value)
-  return text.length > 80 ? `${text.slice(0, 80)}…` : text
-}
-
 function snapshotSection(
   snapshot: { sections: Record<string, unknown>; properties: Record<string, unknown> },
   section: string,
@@ -391,37 +287,6 @@ function snapshotSection(
   return {
     present: Object.hasOwn(snapshot.sections, section),
     value: snapshot.sections[section],
-  }
-}
-
-function serverSummary(message: ServerMessage): string {
-  switch (message.type) {
-    case 'document_event':
-      return `document_event #${message.id}${message.resync ? ' resync' : ''}`
-    case 'section_event':
-      return `section_event #${message.id} ${message.section}=${
-        message.present ? valueSummary(message.value) : 'removed'
-      }`
-    case 'section':
-      return `section ${message.section}=${
-        message.present ? valueSummary(message.value) : 'absent'
-      }`
-    case 'subscribed':
-      return `subscribed ${message.scope}`
-    case 'update_ack':
-      return `update_ack #${message.id} ${message.update_id}`
-    case 'update_rejected':
-      return `update_rejected ${message.update_id ?? '(no id)'}${
-        message.retry ? ' (retry)' : ''
-      }: ${message.message}`
-    case 'awareness':
-      return `awareness ${message.update.length} B`
-    case 'awareness_request':
-      return 'awareness_request'
-    case 'access_changed':
-      return `access_changed ${message.relations.length} relations`
-    case 'error':
-      return `error: ${message.message}`
   }
 }
 
@@ -564,6 +429,11 @@ class DocumentHub {
    * `reconnect` (FR-SESSION-011).
    */
   private sessionEnded = false
+  /**
+   * FR-WS-003: the server speaks another wire version. Nothing reconnects
+   * until the app is reloaded.
+   */
+  private wireMismatch = false
   private readonly onlineHandler = () => this.reconnectNow()
   private readonly connectionHandlers = new Set<
     (status: SocketStatus, detail: string) => void
@@ -813,7 +683,7 @@ class DocumentHub {
       this.dropReplica(documentId)
     }
     if (this.ws?.readyState === WebSocket.OPEN && group.serverSubscribed) {
-      this.sendJson({ type: 'unsubscribe', document_id: documentId, mode: modePayload(mode) })
+      this.sendMessage({ type: 'unsubscribe', document_id: documentId, mode })
     }
     const remaining = [...this.groups.values()].filter(
       (candidate) => candidate.documentId === documentId,
@@ -830,8 +700,8 @@ class DocumentHub {
     }
   }
 
-  sendCommand(documentId: string, message: Record<string, unknown>): void {
-    this.sendJson({ ...message, document_id: documentId })
+  sendCommand(documentId: string, command: DocumentCommand): void {
+    this.sendMessage({ ...command, document_id: documentId } as ClientMessage)
   }
 
   sendUpdate(
@@ -1284,18 +1154,15 @@ class DocumentHub {
     this.emitSnapshotSections(documentId, snapshot, source, false)
   }
 
+  /** FR-WS-006: the awareness bytes as they are, in a frame of their own. */
   sendAwareness(documentId: string, update: Uint8Array): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
-    this.sendJson({
-      type: 'awareness',
-      document_id: documentId,
-      update: encodeBase64(update),
-    })
+    this.sendMessage({ type: 'awareness', document_id: documentId, update })
   }
 
   requestAwareness(documentId: string): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
-    this.sendJson({ type: 'awareness_request', document_id: documentId })
+    this.sendMessage({ type: 'awareness_request', document_id: documentId })
   }
 
   private ensureSocket(): void {
@@ -1305,6 +1172,10 @@ class DocumentHub {
     if (this.sessionEnded) {
       // Subscribers read the local cache until the member signs in again.
       this.markOffline(SESSION_ENDED_DETAIL)
+      return
+    }
+    if (this.wireMismatch) {
+      this.markOffline(WIRE_MISMATCH_DETAIL)
       return
     }
     if (typeof window !== 'undefined') {
@@ -1317,11 +1188,13 @@ class DocumentHub {
     }
     this.connecting = true
     this.setConnectionStatus('connecting')
-    const protocol = location.protocol === 'https:' ? 'wss' : 'ws'
-    const url = `${protocol}://${location.host}/api/ws`
+    // FR-WS-001: the wire version this build speaks.
+    const url = new URL('/api/ws', location.href)
+    url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    url.searchParams.set('wire', String(WIRE_VERSION))
     let ws: WebSocket
     try {
-      ws = new WebSocket(url)
+      ws = new WebSocket(url.href)
     } catch {
       this.connecting = false
       this.markOffline()
@@ -1376,6 +1249,18 @@ class DocumentHub {
         )
         this.markOffline(SESSION_ENDED_DETAIL)
         reportSessionEnded()
+        return
+      }
+      if (event.code === WIRE_MISMATCH_CLOSE_CODE) {
+        // FR-WS-003: this build cannot talk to the server; reconnecting
+        // would be refused again.
+        this.wireMismatch = true
+        this.clearReconnect()
+        this.forEachSocket((socket) =>
+          socket.hubStatus('closed', WIRE_MISMATCH_DETAIL),
+        )
+        this.markOffline(WIRE_MISMATCH_DETAIL)
+        reloadForWireMismatch()
         return
       }
       const detail = event.reason || `code ${event.code}`
@@ -1475,48 +1360,33 @@ class DocumentHub {
     // told about yet, and that would close its sockets for good. They run on
     // the local copy until the creation is replayed.
     if (isUnsyncedDocument(group.documentId)) return
-    this.sendJson({
+    this.sendMessage({
       type: 'subscribe',
       document_id: group.documentId,
-      mode: modePayload(group.mode),
+      mode: group.mode,
     })
     group.serverSubscribed = true
     group.unanswered += 1
   }
 
-  private sendJson(message: Record<string, unknown>): void {
+  /** One message in a frame of its own (FR-WS-004). */
+  private sendMessage(message: ClientMessage): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
-    const text = JSON.stringify(message)
-    ws.send(text)
-    this.forEachSocket((socket) =>
-      socket.hubLog('out', text.length > 240 ? `${text.slice(0, 240)}…` : text),
-    )
+    sendClientMessage(ws, message)
   }
 
+  /** FR-WS-007: in `YRSCHNK1` chunks when it is over one chunk. */
   private sendBinary(documentId: string, update: Uint8Array): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
-    const prefix = documentIdBytes(documentId)
-    const frames = chunkFrames(update)
-    for (const frame of frames) {
-      const payload = new Uint8Array(prefix.length + frame.length)
-      payload.set(prefix, 0)
-      payload.set(frame, prefix.length)
-      ws.send(payload.buffer)
+    for (const payload of chunkFrames(update)) {
+      sendClientMessage(ws, { type: 'update', document_id: documentId, payload })
     }
-    this.forEachSocket((socket) =>
-      socket.hubLog(
-        'out',
-        `binary Yrs update ${update.length} B${
-          frames.length > 1 ? ` in ${frames.length} YRSCHNK1 frames` : ''
-        }`,
-      ),
-    )
   }
 
   private applyReplica(documentId: string, update: Uint8Array): void {
@@ -1557,27 +1427,38 @@ class DocumentHub {
   }
 
   private handleMessage(event: MessageEvent): void {
-    if (typeof event.data === 'string') {
-      this.handleText(event.data)
-      return
-    }
-    let frame: Uint8Array
-    if (event.data instanceof ArrayBuffer) {
-      frame = new Uint8Array(event.data)
-    } else {
+    if (!(event.data instanceof ArrayBuffer)) {
       this.forEachSocket((socket) =>
         socket.hubError('Unexpected WebSocket frame type'),
       )
       return
     }
-    if (frame.length < DOCUMENT_ID_BYTES) {
-      this.forEachSocket((socket) =>
-        socket.hubError('Binary frame is missing its document id'),
-      )
+    let messages: ServerMessage[]
+    try {
+      messages = decodeServerFrame(new Uint8Array(event.data))
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      this.forEachSocket((socket) => socket.hubError(message))
       return
     }
-    const documentId = documentIdFromBytes(frame.subarray(0, DOCUMENT_ID_BYTES))
-    const payload = frame.subarray(DOCUMENT_ID_BYTES)
+    // FR-WS-004: in the order the frame holds them. A subscriber that fails
+    // on one message must not cost the others, which share its frame (an
+    // acknowledgement and the state it announces, FR-WS-008).
+    for (const message of messages) {
+      try {
+        if (message.type === 'update') {
+          this.handleUpdate(message.document_id, message.payload)
+        } else {
+          this.handleServerMessage(message)
+        }
+      } catch (error) {
+        console.error(`Could not handle a ${message.type} message`, error)
+      }
+    }
+  }
+
+  /** An `update` message: a whole update, or one chunk of one. */
+  private handleUpdate(documentId: string, payload: Uint8Array): void {
     let assembler = this.assemblers.get(documentId)
     if (!assembler) {
       assembler = new ChunkAssembler()
@@ -1596,12 +1477,7 @@ class DocumentHub {
       }
       return
     }
-    if (!update) {
-      this.forEachSocket((socket) =>
-        socket.hubLog('in', `YRSCHNK1 frame ${payload.length} B`),
-      )
-      return
-    }
+    if (!update) return
     // FR-SYNC-037: the state the rollback asked for is installed in place of
     // what the subscribers hold; updates that follow it wait until it is.
     const rollback = this.rollbacks.get(documentId)
@@ -1681,22 +1557,9 @@ class DocumentHub {
     if (this.hasLiveReplica(documentId)) this.projectSections(documentId)
   }
 
-  private handleText(text: string): void {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(text)
-    } catch {
-      this.forEachSocket((socket) => socket.hubError('Server sent invalid JSON'))
-      return
-    }
-    if (!parsed || typeof parsed !== 'object' || !('type' in parsed)) {
-      this.forEachSocket((socket) =>
-        socket.hubError('Server sent a message without a type'),
-      )
-      return
-    }
-    const message = parsed as ServerMessage
-    this.forEachSocket((socket) => socket.hubLog('in', serverSummary(message)))
+  private handleServerMessage(
+    message: Exclude<ServerMessage, { type: 'update' }>,
+  ): void {
     switch (message.type) {
       case 'subscribed': {
         const answered = [...this.groups.values()].find(
@@ -1843,15 +1706,10 @@ class DocumentHub {
       // The ack is the durable answer: settled now, before any rollback
       // still finishing could take the update for a discarded one.
       settleOutcome(entry.key, 'stored')
-      void removePendingUpdates(documentId, [entry.key])
-        .catch((error) => {
-          entry.socket.hubLog(
-            'error',
-            `could not clear a synced update: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          )
-        })
+      void removePendingUpdates(documentId, [entry.key]).catch(() => {
+        // A record left behind is sent again on replay and answered again:
+        // applying an update twice changes nothing.
+      })
       // The document syncs again: a later retry starts from the first wait.
       const retry = this.retries.get(documentId)
       if (retry && !retry.timer) this.retries.delete(documentId)
@@ -1868,10 +1726,6 @@ class DocumentHub {
     // The document's subscriptions stay open either way.
     const entry = this.takeAnswered(documentId, message.update_id)
     if (!entry) return
-    entry.socket.hubLog(
-      'error',
-      `update not saved${message.retry ? ', sent again later' : ''}: ${message.message}`,
-    )
     // Already discarded by a rollback: nothing is left to keep or undo.
     if (this.discardedInFlight.delete(entry.key)) {
       settleOutcome(entry.key, 'refused')
@@ -2035,17 +1889,7 @@ class DocumentHub {
         if (!existing && notify) this.notifyRefused(documentId, message, refused)
         return refused
       },
-      (error) => {
-        this.forEachSocket((socket) =>
-          socket.hubLog(
-            'error',
-            `could not discard refused updates: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          ),
-        )
-        return refused
-      },
+      () => refused,
     )
   }
 
@@ -2088,17 +1932,7 @@ class DocumentHub {
         this.replayRemaining(documentId)
         return refused
       },
-      (error) => {
-        this.forEachSocket((socket) =>
-          socket.hubLog(
-            'error',
-            `could not discard refused updates: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          ),
-        )
-        return refused
-      },
+      () => refused,
     )
   }
 
@@ -2245,15 +2079,8 @@ class DocumentHub {
       const floor = rollback.floor
       try {
         state = (await rebuildDocumentState(documentId, serverState)).state
-      } catch (error) {
-        this.forEachSocket((socket) =>
-          socket.hubLog(
-            'error',
-            `could not rebuild the document: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          ),
-        )
+      } catch {
+        // The server's state stands without the device's remaining updates.
       }
       // An earlier update was refused meanwhile: discard from it too.
       if (this.rollbacks.get(documentId)?.floor === floor) break
@@ -2465,24 +2292,21 @@ export class DocumentSocket {
     this.failWaiters(new Error('WebSocket closed by client'))
   }
 
-  send(message: Record<string, unknown>): void {
+  send(command: DocumentCommand): void {
     if (!this.subscribed) {
       throw new Error('Subscription is not ready')
     }
-    hub.sendCommand(this.documentId, message)
-    this.log('out', 'command sent')
+    hub.sendCommand(this.documentId, command)
   }
 
   sendAwareness(update: Uint8Array): void {
     if (!this.subscribed) return
     hub.sendAwareness(this.documentId, update)
-    this.log('out', `awareness ${update.length} B`)
   }
 
   requestAwareness(): void {
     if (!this.subscribed) return
     hub.requestAwareness(this.documentId)
-    this.log('out', 'awareness_request')
   }
 
   /**
@@ -2497,25 +2321,14 @@ export class DocumentSocket {
     update: Uint8Array,
     options: { requires?: readonly string[] } = {},
   ): string | null {
-    if (update.length === 0) {
-      this.log('info', 'local update was empty; nothing sent')
-      return null
-    }
-    if (this.handlers.canWrite && !this.handlers.canWrite()) {
-      this.log('info', 'local update ignored: read-only subscription')
-      return null
-    }
+    // Empty, or read-only: nothing to store.
+    if (update.length === 0) return null
+    if (this.handlers.canWrite && !this.handlers.canWrite()) return null
     // The server dropped the document: nothing written now can be stored.
-    if (this.dropped) {
-      this.log('info', 'local update ignored: the document is no longer available')
-      return null
-    }
+    if (this.dropped) return null
     // FR-SYNC-037: an edit made while the document is being rebuilt from
     // the server is discarded with the refused one (DR-0051).
-    if (hub.discardsWrites(this.documentId)) {
-      this.log('info', 'local update discarded: the document is being rolled back')
-      return null
-    }
+    if (hub.discardsWrites(this.documentId)) return null
     const key = newUpdateKey()
     localKeys.set(key, this.documentId)
     const requires = options.requires?.filter((id) => id !== this.documentId)
@@ -2524,15 +2337,7 @@ export class DocumentSocket {
       key,
       update,
       requires,
-    ).catch((error) => {
-      this.log(
-        'error',
-        `could not cache local update: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
-      return null
-    })
+    ).catch(() => null)
     hub.noteUnacked(this.documentId, [{ key, update }])
     hub.localUpdate(this, this.documentId, update, cached)
     const sent = hub.sendUpdate(this, this.documentId, update, key)
@@ -2810,13 +2615,8 @@ export class DocumentSocket {
     if (!this.hasInitialState()) return
     const event = this.pendingEvents.shift() ?? null
     this.handlers.onUpdate?.(update, event)
-    void cacheDocumentUpdate(this.documentId, update).catch((error) => {
-      this.log(
-        'error',
-        `could not cache server update: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
+    void cacheDocumentUpdate(this.documentId, update).catch(() => {
+      // The cached copy catches up from the next state the server sends.
     })
   }
 
@@ -2841,17 +2641,13 @@ export class DocumentSocket {
     this.handlers.onSection?.(message)
   }
 
-  hubAwareness(base64: string): void {
+  hubAwareness(update: Uint8Array): void {
     if (this.closedByUser) return
     try {
-      this.handlers.onAwareness?.(decodeBase64(base64))
-    } catch (error) {
-      this.log(
-        'error',
-        `invalid awareness update: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
+      this.handlers.onAwareness?.(update)
+    } catch {
+      // An awareness update that cannot be applied is presence lost, not
+      // document content.
     }
   }
 
@@ -2863,11 +2659,6 @@ export class DocumentSocket {
   hubError(message: string): void {
     if (this.closedByUser) return
     this.handlers.onError?.(message)
-  }
-
-  hubLog(direction: LogEntry['direction'], text: string): void {
-    if (this.closedByUser) return
-    this.handlers.onLog?.({ at: Date.now(), direction, text })
   }
 
   private async useOfflineState(): Promise<void> {
@@ -2929,13 +2720,8 @@ export class DocumentSocket {
       hub.stateInstalled(this.documentId)
       // FR-SYNC-037: what a rollback keeps on top of the confirmed state.
       hub.noteUnacked(this.documentId, pending)
-    } catch (error) {
-      this.log(
-        'error',
-        `could not merge the server state: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      )
+    } catch {
+      // Without the device copy, the server's state is installed as it is.
     }
     // A rollback replaced the state meanwhile (FR-SYNC-037).
     if (generation !== this.resetGeneration) return
@@ -3068,9 +2854,6 @@ export class DocumentSocket {
     }
   }
 
-  private log(direction: LogEntry['direction'], text: string): void {
-    this.handlers.onLog?.({ at: Date.now(), direction, text })
-  }
 }
 
 /**

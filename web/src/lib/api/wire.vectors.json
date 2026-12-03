@@ -1,0 +1,347 @@
+{
+  "client": [
+    {
+      "hex": "01019ad6c14f3e7a109b2c5d1e8f7a6b4004000000010203fa",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "payload": "AQID+g==",
+        "type": "update"
+      },
+      "name": "update"
+    },
+    {
+      "hex": "02019ad6c14f3e7a109b2c5d1e8f7a6b400800000001aa09046e756c6c",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "type": "awareness",
+        "update": "AaoJBG51bGw="
+      },
+      "name": "awareness"
+    },
+    {
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4000",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "mode": {
+          "kind": "stream"
+        },
+        "type": "subscribe"
+      },
+      "name": "subscribe_stream"
+    },
+    {
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4001",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "mode": {
+          "kind": "document"
+        },
+        "type": "subscribe"
+      },
+      "name": "subscribe_document"
+    },
+    {
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002020000000a00000070726f7065727469657307000000636865636b6564",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "mode": {
+          "kind": "sections",
+          "sections": [
+            "properties",
+            "checked"
+          ]
+        },
+        "type": "subscribe"
+      },
+      "name": "subscribe_sections"
+    },
+    {
+      "hex": "04019ad6c14f3e7a109b2c5d1e8f7a6b40020100000009000000c39c6ec3af636f6465",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "mode": {
+          "kind": "sections",
+          "sections": [
+            "Ünïcode"
+          ]
+        },
+        "type": "unsubscribe"
+      },
+      "name": "unsubscribe_sections"
+    },
+    {
+      "hex": "05019ad6c14f3e7a109b2c5d1e8f7a6b40",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "type": "awareness_request"
+      },
+      "name": "awareness_request"
+    },
+    {
+      "hex": "06019ad6c14f3e7a109b2c5d1e8f7a6b4007000000636865636b6564",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "section": "checked",
+        "type": "get_section"
+      },
+      "name": "get_section"
+    },
+    {
+      "hex": "07019ad6c14f3e7a109b2c5d1e8f7a6b400a00000070726f70657274696573220000007b22646f6e65223a66616c73652c227469746c65223a22436166c3a920e29895227d",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "operation": {
+          "section": "properties",
+          "value": {
+            "done": false,
+            "title": "Café ☕"
+          }
+        },
+        "type": "set_section"
+      },
+      "name": "set_section"
+    },
+    {
+      "hex": "08019ad6c14f3e7a109b2c5d1e8f7a6b40040000007461736b150000007b22636865636b6564223a22626f6f6c65616e227d",
+      "message": {
+        "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+        "name": "task",
+        "sections": {
+          "checked": "boolean"
+        },
+        "type": "define_shape"
+      },
+      "name": "define_shape"
+    }
+  ],
+  "server": [
+    {
+      "hex": "01019ad6c14f3e7a109b2c5d1e8f7a6b4004000000010203fa",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "payload": "AQID+g==",
+          "type": "update"
+        }
+      ],
+      "name": "update"
+    },
+    {
+      "hex": "02019ad6c14f3e7a109b2c5d1e8f7a6b400800000001aa09046e756c6c",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "type": "awareness",
+          "update": "AaoJBG51bGw="
+        }
+      ],
+      "name": "awareness"
+    },
+    {
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400055bc0000000000000001019ad6c14f3e7a109b2c5d1e8f7a6b40020000000000",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "last_event_id": 48213,
+          "scope": "stream",
+          "type": "subscribed"
+        },
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "payload": "AAA=",
+          "type": "update"
+        }
+      ],
+      "name": "subscribed_stream_with_state"
+    },
+    {
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002000000000000000001020000000a00000070726f7065727469657307000000636865636b6564",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "last_event_id": 0,
+          "scope": "sections",
+          "sections": [
+            "properties",
+            "checked"
+          ],
+          "type": "subscribed"
+        }
+      ],
+      "name": "subscribed_sections"
+    },
+    {
+      "hex": "04019ad6c14f3e7a109b2c5d1e8f7a6b40ffffffffffff1f0001019ad6c10000700080000000000000aa0120000000323032362d31322d30335431303a31353a34322e3132333435362b30303a303000",
+      "messages": [
+        {
+          "actor_id": "019ad6c1-0000-7000-8000-0000000000aa",
+          "created_at": "2026-12-03T10:15:42.123456+00:00",
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "id": 9007199254740991,
+          "resync": false,
+          "type": "document_event"
+        }
+      ],
+      "name": "document_event"
+    },
+    {
+      "hex": "04019ad6c14f3e7a109b2c5d1e8f7a6b400700000000000000000001",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "id": 7,
+          "resync": true,
+          "type": "document_event"
+        }
+      ],
+      "name": "document_event_resync"
+    },
+    {
+      "hex": "05019ad6c14f3e7a109b2c5d1e8f7a6b4057bc0000000000000a00000070726f7065727469657301012a0000007b22646f6e65223a747275652c226e223a2d312e352c227469746c65223a22436166c3a920e29895227d",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "id": 48215,
+          "present": true,
+          "section": "properties",
+          "type": "section_event",
+          "value": {
+            "done": true,
+            "n": -1.5,
+            "title": "Café ☕"
+          }
+        }
+      ],
+      "name": "section_event"
+    },
+    {
+      "hex": "05019ad6c14f3e7a109b2c5d1e8f7a6b4058bc00000000000007000000636865636b65640000",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "id": 48216,
+          "present": false,
+          "section": "checked",
+          "type": "section_event"
+        }
+      ],
+      "name": "section_event_absent"
+    },
+    {
+      "hex": "06019ad6c14f3e7a109b2c5d1e8f7a6b4007000000636865636b65640101040000006e756c6c",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "present": true,
+          "section": "checked",
+          "type": "section",
+          "value": null
+        }
+      ],
+      "name": "section"
+    },
+    {
+      "hex": "07019ad6c14f3e7a109b2c5d1e8f7a6b4012000000313233343536373839303a3831322d38343555bc000000000000",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "id": 48213,
+          "type": "update_ack",
+          "update_id": "1234567890:812-845"
+        }
+      ],
+      "name": "update_ack"
+    },
+    {
+      "hex": "08019ad6c14f3e7a109b2c5d1e8f7a6b400112000000683a3031323334353637383961626364656609000000466f7262696464656e00",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "message": "Forbidden",
+          "retry": false,
+          "type": "update_rejected",
+          "update_id": "h:0123456789abcdef"
+        }
+      ],
+      "name": "update_rejected"
+    },
+    {
+      "hex": "08019ad6c14f3e7a109b2c5d1e8f7a6b400016000000496e76616c696420597273206368756e6b2073697a6501",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "message": "Invalid Yrs chunk size",
+          "retry": true,
+          "type": "update_rejected",
+          "update_id": null
+        }
+      ],
+      "name": "update_rejected_without_id"
+    },
+    {
+      "hex": "09019ad6c14f3e7a109b2c5d1e8f7a6b40",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "type": "awareness_request"
+        }
+      ],
+      "name": "awareness_request"
+    },
+    {
+      "hex": "0a020000002400000030313961643663312d303030302d373030302d383030302d30303030303030303030616108000000646f63756d656e742400000030313961643663312d346633652d376131302d396232632d35643165386637613662343006000000656469746f720b000000726f6c653a6d656d62657206000000666f6c64657209000000776f726b737061636506000000766965776572",
+      "messages": [
+        {
+          "relations": [
+            {
+              "object_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+              "object_type": "document",
+              "relation": "editor",
+              "subject_id": "019ad6c1-0000-7000-8000-0000000000aa"
+            },
+            {
+              "object_id": "workspace",
+              "object_type": "folder",
+              "relation": "viewer",
+              "subject_id": "role:member"
+            }
+          ],
+          "type": "access_changed"
+        }
+      ],
+      "name": "access_changed"
+    },
+    {
+      "hex": "0a00000000",
+      "messages": [
+        {
+          "relations": [],
+          "type": "access_changed"
+        }
+      ],
+      "name": "access_changed_empty"
+    },
+    {
+      "hex": "0b01019ad6c14f3e7a109b2c5d1e8f7a6b4012000000446f63756d656e74206e6f7420666f756e64",
+      "messages": [
+        {
+          "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
+          "message": "Document not found",
+          "type": "error"
+        }
+      ],
+      "name": "error"
+    },
+    {
+      "hex": "0b0027000000496e76616c6964206d6573736167653a20746865206d65737361676520656e6473206561726c79",
+      "messages": [
+        {
+          "message": "Invalid message: the message ends early",
+          "type": "error"
+        }
+      ],
+      "name": "error_without_document"
+    }
+  ],
+  "version": 1
+}

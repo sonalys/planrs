@@ -44,7 +44,7 @@ members or public links.
 | Access control | `FR-ACCESS` | this spec; engine contract in [`crates/authz/README.md`](../../crates/authz/README.md) | accepted |
 | Sharing documents and folders | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` | [`ShareDialog.spec.md`](../../web/src/lib/components/auth/ShareDialog.spec.md), [`relations.spec.md`](../../src/controller/relations.spec.md), [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
 | Sidebar navigation and ordering | `FR-SIDEBAR`, `FR-INDEX` | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md), [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | implemented |
-| Real-time collaboration | `FR-COLLAB` | this spec; protocol details pending | accepted |
+| Real-time collaboration | `FR-COLLAB`, `FR-WS` | this spec; frame protocol in [`websocket.spec.md`](../../src/controller/websocket.spec.md) | accepted |
 | Presence and text carets | `FR-PRESENCE` | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) | implemented |
 | Offline reads and queued writes | `FR-SYNC`, `FR-REL` | this spec; [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | implemented |
 | Table row drag ordering | `FR-TABLE` | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | implemented |

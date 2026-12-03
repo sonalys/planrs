@@ -28,7 +28,7 @@ endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
-	web-browser-test web-storybook web-cache check verify lsp-check
+	web-browser-test web-storybook web-cache wire wire-check check verify lsp-check
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -106,7 +106,13 @@ web-browser-test: ## Run menu z-index and hit-testing tests in Chromium
 web-storybook: ## Build the static Storybook site
 	cd web && bun run build:storybook
 
-check: spec-check fmt-check clippy machete test web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
+wire: ## Write the WebSocket wire codecs from src/controller/websocket.protocol
+	bun scripts/wire-codegen.mjs
+
+wire-check: ## Fail when the generated WebSocket wire codecs are out of date
+	bun scripts/wire-codegen.mjs --check
+
+check: spec-check fmt-check clippy machete test wire-check web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
 
 lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
 	bash scripts/setup-agent-lsp.sh

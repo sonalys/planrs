@@ -36,6 +36,7 @@ Agent workflows for top-down and bottom-up questions live in
 | `FR-TRASH` | Soft delete, restore, retention | [`product.spec.md`](product.spec.md) |
 | `FR-ACCESS` | Relations, ownership, inheritance, admin grants | [`product.spec.md`](product.spec.md) |
 | `FR-COLLAB` | WebSocket, subscriptions, write gating, awareness | [`product.spec.md`](product.spec.md) |
+| `FR-WS`, `NFR-WS` | WebSocket wire version check, binary frame layout, chunking, messages sharing a frame | [`websocket.spec.md`](../../src/controller/websocket.spec.md) |
 | `FR-PRESENCE` | Presence, carets, and touch text activation | [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md) |
 | `FR-SYNC` | IndexedDB cache, offline parity, CRDT convergence | [`product.spec.md`](product.spec.md) |
 | `FR-API` | Single origin, migrations, configuration | [`product.spec.md`](product.spec.md) |
@@ -69,7 +70,7 @@ Agent workflows for top-down and bottom-up questions live in
 | `NFR-CANVAS` | One write per canvas gesture | [`CanvasBlock.spec.md`](../../web/src/lib/components/canvas/CanvasBlock.spec.md) |
 
 Reserved for gap specs (do not reuse for another area): `FR-TABLE`,
-`FR-WS`, `FR-OFFLINE`, `FR-SEARCH`,
+`FR-OFFLINE`, `FR-SEARCH`,
 `FR-AUTHZ`, `FR-STORE`. Each prefix has one primary
 owner; a capability row may reference related prefixes. `FR-OFFLINE` is
 reserved for storage and cleanup detail that refines `FR-SYNC`, and `FR-WS`
@@ -88,6 +89,7 @@ owns frame/acknowledgement protocol only while broad socket behavior stays in
 | [`UserProfile.spec.md`](../../web/src/lib/components/auth/UserProfile.spec.md) | Member profile, and changing your own username and password from it | `FR-PROFILE` | implemented | `UserProfile.svelte`, `AccountSettings.svelte`, `SettingsPage.svelte`, `Sidebar.svelte`, `members.svelte.ts`, `auth.svelte.ts`, `App.svelte` | `UserProfile.test.ts`, `AccountSettings.test.ts`, `SettingsPage.test.ts`, `Sidebar.test.ts`; running-app check listed in the spec |
 | [`accessibility.spec.md`](../../web/src/lib/components/common/accessibility.spec.md) | App shell accessibility | `FR-ASSISTIVE` | implemented | `modalDialog.ts`, `ConfirmDialog.svelte`, `ShareDialog.svelte`, `SetupScreen.svelte`, `InvitationScreen.svelte`, `authForm.ts`, `app.css` | `ConfirmDialog.test.ts`, `ShareDialog.test.ts`, `AuthScreens.test.ts`; running-app checks listed in the spec |
 | [`Sidebar.spec.md`](../../web/src/lib/components/navigation/Sidebar.spec.md) | Sidebar interaction | `FR-SIDEBAR` | implemented | `Sidebar.svelte`, `AppSidebar.svelte`, `workspaceTree.svelte.ts`, `sidebarSelection.svelte.ts`, `sidebarActions.svelte.ts`, `sidebarDrag.svelte.ts`, `indexTree.ts` | `folders.test.ts`, `indexTree.test.ts`, browser sidebar suites |
+| [`websocket.spec.md`](../../src/controller/websocket.spec.md) | WebSocket frame protocol: the wire version check on connect and the reload on a mismatch, binary frames in both directions, raw update and awareness bytes, chunking, and messages that share a frame | `FR-WS`, `NFR-WS` | implemented | `src/controller/websocket.protocol` and `scripts/wire-codegen.mjs` (generating `ws_messages.rs`, `web/src/lib/api/wire.ts`, `web/src/test/wireCodec.ts`), `src/controller/ws_codec.rs`, `ws_protocol.rs`, `ws_session.rs`, `events.rs`, `awareness.rs`; `web/src/lib/api/wireRuntime.ts`, `socket.ts`, `chunks.ts` | `src/controller/ws_protocol.rs` vector test, `src/controller/events.rs`, router WebSocket tests in `src/controller/tests.rs`; `wire.test.ts`, `socket.test.ts`, `socketReconnect.test.ts`; `make wire-check` |
 | [`workspaceSocket.spec.md`](../../web/src/lib/api/workspaceSocket.spec.md) | Relation transport and offline queue | `FR-REL` | implemented | `workspaceSocket.ts`, `workspaceCore.ts`, `graphql.ts`, `workspaceQueue.ts` | `workspaceSocket.test.ts`, router relation tests, local GraphQL tests |
 | [`indexTree.spec.md`](../../web/src/lib/models/indexTree.spec.md) | Workspace-index ordering | `FR-INDEX` | implemented | `indexTree.ts`, `folders.ts` | `indexTree.test.ts`, `folders.test.ts` |
 | [`router.spec.md`](../../web/src/lib/navigation/router.spec.md) | Hash routes, focused-place URL sync, and tab title | `FR-NAV` | implemented | `router.ts`, `focusNavigation.ts`, `routing.svelte.ts` | `router.test.ts`, `focusNavigation.browser.test.ts` |
@@ -114,6 +116,7 @@ owning spec has the exact requirement IDs.
 | Code area | Owning spec | Design record |
 | --- | --- | --- |
 | `src/controller/` (one module per concern, see DR-0033; routes in `router.rs`, tests in `tests.rs`) | product (`FR-WORKSPACE`, `FR-AUTH`, `FR-MEMBER`, `FR-DOC`, `FR-TRASH`, `FR-COLLAB`, `FR-API`), relations (`FR-GRAPHQL`) | DR-0003, DR-0004, DR-0006, DR-0008, DR-0033 |
+| `src/controller/websocket.protocol`, `scripts/wire-codegen.mjs`, `src/controller/ws_messages.rs`, `src/controller/ws_codec.rs`, `src/controller/ws_protocol.rs`, `src/controller/ws_session.rs`, `src/controller/events.rs`, `src/controller/awareness.rs`, `web/src/lib/api/wire.ts`, `web/src/lib/api/wireRuntime.ts`, `web/src/lib/api/wire.vectors.json`, `web/src/test/wireCodec.ts`, `web/src/lib/api/chunks.ts` | WebSocket frame protocol (`FR-WS`, `NFR-WS`) in [`websocket.spec.md`](../../src/controller/websocket.spec.md); product (`FR-COLLAB`) | DR-0004, DR-0036, DR-0052 |
 | `src/controller/onboarding.rs`, `src/controller/setup.rs`, `src/seed.rs` | product (`FR-WORKSPACE`, `FR-MEMBER`) | DR-0003, DR-0035 |
 | `src/controller/roles.rs`, `src/controller/roles_tests.rs`, `migrations/202612020002_role_levels.sql`, `web/src/lib/components/auth/RoleManager.svelte` | roles and role levels: product (`FR-WORKSPACE-006`, `FR-MEMBER-007`–`011`, `FR-ACCESS-005`) | DR-0003, DR-0039 |
 | `src/oidc.rs`, `src/controller/oidc.rs`, `src/controller/oidc_tests.rs`, `migrations/202612020001_user_identities.sql`, `web/src/lib/app/sso.ts`, `web/src/lib/components/auth/SignInScreen.svelte` | single sign-on (`FR-OIDC`, `NFR-OIDC`) in [`oidc.spec.md`](../../src/controller/oidc.spec.md); product (`FR-AUTH`, `FR-MEMBER`, `FR-API`) | DR-0038 |
@@ -141,7 +144,7 @@ owning spec has the exact requirement IDs.
 | `web/src/lib/app/pageProperties.svelte.ts`, `references.svelte.ts`, `tableCells.svelte.ts`, `tableRows.svelte.ts`, `tableColumns.svelte.ts`, `tableData.svelte.ts`, `cellSetup.svelte.ts` | properties and table cell values (`FR-PROP`) in [`properties.spec.md`](../../web/src/lib/models/properties.spec.md); tables (`FR-TABLE`, including a column type change in `tableColumns.svelte.ts`) in [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | DR-0011, DR-0023, DR-0043 |
 | `web/src/lib/components/common/modalDialog.ts`, `ConfirmDialog.svelte`, `web/src/lib/components/auth/SetupScreen.svelte`, `InvitationScreen.svelte`, `authForm.ts` | modal dialogs and signed-out forms (`FR-ASSISTIVE`) in [`accessibility.spec.md`](../../web/src/lib/components/common/accessibility.spec.md) | — |
 | `web/src/lib/models/properties.ts`, `compoundValues.ts`, `referenceAccess.ts`, `web/src/lib/components/page/PageProperties.svelte`, `PropertyValueEditor.svelte`, `ListValueEditor.svelte`, `DictValueEditor.svelte`, `PropertyValueDisplay.svelte`, `ReferenceValuePicker.svelte` | properties and typed values (`FR-PROP`) in [`properties.spec.md`](../../web/src/lib/models/properties.spec.md); product (`FR-ACCESS`) | DR-0002, DR-0003, DR-0011 |
-| `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts`, `replicas.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`) | DR-0004, DR-0005, DR-0008, DR-0051 |
+| `web/src/lib/api/workspaceSocket.ts`, `workspaceQueue.ts`, `workspaceCore.ts`, `graphql.ts`, `offline.ts`, `socket.ts`, `replicas.ts` | relation transport (`FR-REL`), product (`FR-SYNC`, `FR-COLLAB`), frame protocol (`FR-WS`) | DR-0004, DR-0005, DR-0008, DR-0051, DR-0052 |
 | `web/src/lib/api/offlineLinks.ts`, `web/public/sw.js` | product (`FR-SYNC`) | DR-0005 |
 | `web/scripts/check-unsafe-json.mjs` | product (`FR-SYNC`) | DR-0005 |
 | `web/src/lib/models/indexTree.ts`, `folders.ts` | index ordering (`FR-INDEX`), sidebar (`FR-SIDEBAR`) | DR-0002, DR-0009 |
@@ -171,7 +174,6 @@ permanent substitute.
 | --- | --- | --- |
 | Editor content beyond empty-section Backspace, slash commands, rich text | `web/src/lib/components/editor/*.test.ts`, `web/src/lib/editor/*.test.ts`, `web/src/lib/models/pageFlow.test.ts` | extend `web/src/lib/components/editor/RichTextEditor.spec.md` (`FR-EDITOR`) |
 | Tables, local and linked views | `web/src/lib/components/table/*.test.ts`, `web/src/lib/table/` tests | extend `web/src/lib/components/table/TableBlock.spec.md` (`FR-TABLE`) for editing, cell bindings, and linked views; typed property values are covered by [`properties.spec.md`](../../web/src/lib/models/properties.spec.md) (`FR-PROP`) |
-| WebSocket protocol details | Router WebSocket tests, `web/src/lib/api/socket.test.ts` | `src/controller/websocket.spec.md` (`FR-WS`) |
 | Offline storage and service worker | `web/src/lib/api/offline.test.ts`, `offlineLinks.test.ts`, `web/public/sw.js` | `web/src/lib/api/offline.spec.md` (`FR-OFFLINE`) |
 | Routing, breadcrumb, folder navigation | `web/src/lib/navigation/*.test.ts`, `Breadcrumb.test.ts` | extend `web/src/lib/navigation/router.spec.md` (`FR-NAV`) for breadcrumb and folder behavior |
 | Search, pickers, mentions | `SearchPicker.test.ts`, `ReferencePicker` tests | `web/src/lib/components/common/SearchPicker.spec.md` (`FR-SEARCH`) |

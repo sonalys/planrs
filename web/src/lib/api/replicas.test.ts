@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
+import {
+  sentCommands,
+  sentUpdates,
+  serverFrameEvent,
+  updateFrameEvent,
+} from '@/test/wireFrames'
 import { documentId } from '@/lib/models/ids'
 
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
@@ -60,7 +66,7 @@ class FakeWebSocket {
 
   readyState = FakeWebSocket.CONNECTING
   binaryType = 'blob'
-  readonly sent: Array<string | ArrayBuffer> = []
+  readonly sent: unknown[] = []
   onopen: ((event: Event) => void) | null = null
   onmessage: ((event: MessageEvent) => void) | null = null
   onerror: ((event: Event) => void) | null = null
@@ -75,8 +81,9 @@ class FakeWebSocket {
     })
   }
 
-  send(data: string | ArrayBuffer): void {
-    this.sent.push(data)
+  /** A copy, as `WebSocket.send` takes one: the view it gets is reused. */
+  send(data: unknown): void {
+    this.sent.push(data instanceof Uint8Array ? data.slice() : data)
   }
 
   close(): void {
@@ -85,26 +92,22 @@ class FakeWebSocket {
     this.onclose?.(new CloseEvent('close', { code: 1000, reason: 'client closed' }))
   }
 
-  receiveJSON(message: unknown): void {
-    this.onmessage?.(new MessageEvent('message', { data: JSON.stringify(message) }))
+  receiveJSON(message: { type: string } & Record<string, unknown>): void {
+    this.onmessage?.(serverFrameEvent(message))
   }
 
   receiveBinary(frame: ArrayBuffer): void {
-    this.onmessage?.(new MessageEvent('message', { data: frame }))
+    this.onmessage?.(updateFrameEvent(frame))
   }
 
   subscribes(id: string): number {
-    return this.sent
-      .filter((message): message is string => typeof message === 'string')
-      .map((message) => JSON.parse(message) as Record<string, unknown>)
-      .filter((message) => message.type === 'subscribe' && message.document_id === id)
-      .length
+    return sentCommands(this.sent).filter(
+      (message) => message.type === 'subscribe' && message.document_id === id,
+    ).length
   }
 
   binaryFrames(): Uint8Array[] {
-    return this.sent
-      .filter((message): message is ArrayBuffer => message instanceof ArrayBuffer)
-      .map((message) => new Uint8Array(message))
+    return sentUpdates(this.sent)
   }
 
   private readonly answered = new Map<string, number>()

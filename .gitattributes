@@ -1,0 +1,6 @@
+# Written by scripts/wire-codegen.mjs from src/controller/websocket.protocol
+# (DR-0052): folded in diffs; review the protocol instead.
+src/controller/ws_messages.rs linguist-generated=true
+web/src/lib/api/wire.ts linguist-generated=true
+web/src/test/wireCodec.ts linguist-generated=true
+web/src/lib/api/wire.vectors.json linguist-generated=true

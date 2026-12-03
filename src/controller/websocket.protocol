@@ -1,0 +1,135 @@
+# The WebSocket wire protocol (FR-WS, DR-0052): the one definition of every
+# message, its tag, and its fields. `scripts/wire-codegen.mjs` writes the
+# Rust and TypeScript codecs from it:
+#
+#   src/controller/ws_messages.rs   server: reads browser messages, writes its own
+#   web/src/lib/api/wire.ts         browser: reads server messages, writes its own
+#   web/src/test/wireCodec.ts       tests: the other direction of each side
+#
+# After a change: raise `version` if the layout changed, run `make wire`, then
+# regenerate the shared vectors with
+# `UPDATE_WIRE_VECTORS=1 scripts/cargo test -p planrs wire_vectors`.
+#
+# Field types and their layout (little-endian, no padding):
+#
+#   u8 bool u32 i64     1, 1, 4, 8 bytes; an i64 stays within ±2^53
+#   id<T>               16 bytes, a UUID; T is the Rust id type
+#   str, str<T>         u32 byte length, then UTF-8; T parses the text (Rust)
+#   bytes               u32 length, then the bytes
+#   json, json<T>       a str holding JSON text; T is the Rust value type
+#   opt<X>              u8 0 or 1, then X; absent when 0
+#   nullable<X>         as opt<X>, but null when 0
+#   list<X>             u32 count, then each X
+#   a named type        an enum is one u8; a union is a u8 tag, then that
+#                       variant's fields; a struct is its fields in order
+#
+# A message is its u8 tag, then its fields in order. A frame holds one or
+# more messages.
+
+version 1
+
+# The server closes a connection that speaks another wire version with this
+# code (FR-WS-002); the browser reloads (FR-WS-003).
+const WIRE_MISMATCH_CLOSE_CODE: u16 = 4426
+
+import rust "crate::crdt::SectionType"
+import rust "crate::ports::repository::{DocumentId, ObjectId, SubjectId, UserId}"
+import rust "std::collections::BTreeMap"
+import ts "type { AccessRelation } from '@/lib/models/types'"
+
+# What a subscription follows.
+enum Scope {
+  0 stream
+  1 document
+  2 sections
+}
+
+# How a subscriber follows a document.
+union SubscriptionMode tag kind {
+  0 stream
+  1 document
+  # The named sections of the document, as values.
+  2 sections (sections: list<str>)
+}
+
+# One relation of an access snapshot.
+struct AccessRelation rust crate::auth::AccessRelation ts AccessRelation (
+  subject_id: str<SubjectId>,
+  object_type: str,
+  object_id: str<ObjectId>,
+  relation: str,
+)
+
+# A section value to write.
+struct SetSection rust crate::crdt::SetSection (
+  section: str,
+  value: json,
+)
+
+# Browser to server.
+client ClientMessage {
+  # A Yrs update, or one `YRSCHNK1` chunk of one.
+  1 update (document_id: id<DocumentId>, payload: bytes)
+  # A Yjs awareness update.
+  2 awareness (document_id: id<DocumentId>, update: bytes)
+  3 subscribe (document_id: id<DocumentId>, mode: SubscriptionMode)
+  4 unsubscribe (document_id: id<DocumentId>, mode: SubscriptionMode)
+  5 awareness_request (document_id: id<DocumentId>)
+  6 get_section (document_id: id<DocumentId>, section: str)
+  7 set_section (document_id: id<DocumentId>, operation: SetSection)
+  # Section name to section type.
+  8 define_shape (
+    document_id: id<DocumentId>,
+    name: str,
+    sections: json<BTreeMap<String, SectionType>>,
+  )
+}
+
+# Server to browser.
+server ServerMessage {
+  # A Yrs update, or one `YRSCHNK1` chunk of one.
+  1 update (document_id: id<DocumentId>, payload: bytes)
+  # A Yjs awareness update.
+  2 awareness (document_id: id<DocumentId>, update: bytes)
+  # A subscription is in place; its first state or section values follow.
+  3 subscribed (
+    document_id: id<DocumentId>,
+    scope: Scope,
+    last_event_id: i64,
+    sections: opt<list<str>>,
+  )
+  # A stored update, announced to `document` subscribers before it.
+  4 document_event (
+    document_id: id<DocumentId>,
+    id: i64,
+    actor_id: opt<id<UserId>>,
+    # RFC 3339; absent on a resync.
+    created_at: opt<str>,
+    resync: bool,
+  )
+  # A section's value after a stored update; no value when it is absent.
+  5 section_event (
+    document_id: id<DocumentId>,
+    id: i64,
+    section: str,
+    present: bool,
+    value: opt<json>,
+  )
+  # The answer to `get_section`.
+  6 section (document_id: id<DocumentId>, section: str, present: bool, value: opt<json>)
+  # FR-COLLAB-018: the server stored the update `update_id`.
+  7 update_ack (document_id: id<DocumentId>, update_id: str, id: i64)
+  # FR-COLLAB-018: the server did not store the update. `retry` is false
+  # only when it never will as sent; `update_id` is null only when no
+  # complete update arrived.
+  8 update_rejected (
+    document_id: id<DocumentId>,
+    update_id: nullable<str>,
+    message: str,
+    retry: bool,
+  )
+  9 awareness_request (document_id: id<DocumentId>)
+  # The connection's relations, on connect and after every grant change.
+  10 access_changed (relations: list<AccessRelation>)
+  11 error (document_id: opt<id<DocumentId>>, message: str)
+}

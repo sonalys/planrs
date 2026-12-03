@@ -1,12 +1,18 @@
-//! The WebSocket wire format: JSON messages, and binary frames that carry
-//! Yrs updates, chunked when they are large.
+//! The WebSocket wire format (FR-WS, DR-0052) as connections use it:
+//! frames of the messages generated into `ws_messages.rs` from
+//! `websocket.protocol`, Yrs updates over 256 KiB in chunks, and sending.
 
 use super::error::HandlerError;
-use crate::{
-    crdt::{SectionType, SetSection},
-    ports::repository::{DocumentId, DocumentSectionChange},
+use super::ws_codec::{Reader, Writer};
+use super::ws_messages::{self, Scope};
+pub(super) use super::ws_messages::{
+    ClientMessage as WsClientMessage, ServerMessage as WsServerMessage,
+    SubscriptionMode as WsSubscriptionMode, WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION,
 };
+use crate::ports::repository::{DocumentId, DocumentSectionChange};
 use axum::extract::ws::{Message, WebSocket};
+use bytes::Bytes;
+use futures_util::SinkExt;
 use serde_json::Value;
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -19,55 +25,24 @@ const MAX_WS_UPDATE_SIZE: usize = 256 * 1024 * 1024;
 
 pub(super) const WS_CHUNK_MAGIC: &[u8; 8] = b"YRSCHNK1";
 
-#[derive(serde::Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum WsClientMessage {
-    Subscribe {
-        document_id: DocumentId,
-        mode: WsSubscriptionMode,
-    },
-    Unsubscribe {
-        document_id: DocumentId,
-        mode: WsSubscriptionMode,
-    },
-    DefineShape {
-        #[serde(default)]
-        document_id: Option<DocumentId>,
-        name: String,
-        sections: HashMap<String, SectionType>,
-    },
-    SetSection {
-        #[serde(default)]
-        document_id: Option<DocumentId>,
-        operation: SetSection,
-    },
-    GetSection {
-        #[serde(default)]
-        document_id: Option<DocumentId>,
-        section: String,
-    },
-    Awareness {
-        #[serde(default)]
-        document_id: Option<DocumentId>,
-        update: String,
-    },
-    AwarenessRequest {
-        #[serde(default)]
-        document_id: Option<DocumentId>,
-    },
-}
+/// Tag, document id, and length of an `update` message.
+const UPDATE_MESSAGE_HEAD: usize = 1 + 16 + 4;
+
+/// The largest frame the server reads: one message carrying a full chunk.
+pub(super) const MAX_CLIENT_FRAME: usize =
+    UPDATE_MESSAGE_HEAD + WS_CHUNK_HEADER_SIZE + WS_CHUNK_SIZE;
 
 impl WsClientMessage {
-    pub(super) fn document_id(&self) -> Option<DocumentId> {
+    pub(super) fn document_id(&self) -> DocumentId {
         match self {
-            Self::Subscribe { document_id, .. } | Self::Unsubscribe { document_id, .. } => {
-                Some(*document_id)
-            }
-            Self::DefineShape { document_id, .. }
-            | Self::SetSection { document_id, .. }
-            | Self::GetSection { document_id, .. }
+            Self::Update { document_id, .. }
             | Self::Awareness { document_id, .. }
-            | Self::AwarenessRequest { document_id } => *document_id,
+            | Self::Subscribe { document_id, .. }
+            | Self::Unsubscribe { document_id, .. }
+            | Self::AwarenessRequest { document_id }
+            | Self::GetSection { document_id, .. }
+            | Self::SetSection { document_id, .. }
+            | Self::DefineShape { document_id, .. } => *document_id,
         }
     }
 
@@ -76,20 +51,12 @@ impl WsClientMessage {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(super) enum WsSubscriptionMode {
-    Stream,
-    Document,
-    Sections { sections: Vec<String> },
-}
-
 impl WsSubscriptionMode {
-    pub(super) fn scope(&self) -> &'static str {
+    pub(super) fn scope(&self) -> Scope {
         match self {
-            Self::Stream => "stream",
-            Self::Document => "document",
-            Self::Sections { .. } => "sections",
+            Self::Stream => Scope::Stream,
+            Self::Document => Scope::Document,
+            Self::Sections { .. } => Scope::Sections,
         }
     }
 
@@ -98,84 +65,11 @@ impl WsSubscriptionMode {
     }
 }
 
-#[derive(Clone, serde::Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub(super) enum WsServerMessage {
-    Section {
-        document_id: DocumentId,
-        section: String,
-        present: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        value: Option<Value>,
-    },
-    Subscribed {
-        document_id: DocumentId,
-        scope: String,
-        last_event_id: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        sections: Option<Vec<String>>,
-    },
-    DocumentEvent {
-        document_id: DocumentId,
-        id: i64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        actor_id: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        created_at: Option<String>,
-        resync: bool,
-    },
-    SectionEvent {
-        document_id: DocumentId,
-        id: i64,
-        section: String,
-        present: bool,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        value: Option<Value>,
-    },
-    /// The answer to a binary update the server stored (FR-COLLAB-018),
-    /// naming it by its update id (`crate::crdt::update_id`).
-    UpdateAck {
-        document_id: DocumentId,
-        update_id: String,
-        id: i64,
-    },
-    /// The answer to a binary update the server did not store
-    /// (FR-COLLAB-018). `retry` is false only when the server will never
-    /// store that update as sent. `update_id` is null only when no complete
-    /// update arrived to compute it from: a transfer that broke off or was
-    /// over the size limit.
-    UpdateRejected {
-        document_id: DocumentId,
-        update_id: Option<String>,
-        message: String,
-        retry: bool,
-    },
-    Awareness {
-        document_id: DocumentId,
-        update: String,
-    },
-    AwarenessRequest {
-        document_id: DocumentId,
-    },
-    /// Authoritative relation snapshot for this connection's subject. Sent
-    /// once on connect and again whenever an admin changes a grant.
-    AccessChanged {
-        relations: Vec<crate::auth::AccessRelation>,
-    },
-    Error {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        document_id: Option<DocumentId>,
-        message: String,
-    },
-}
-
 pub(super) enum WsReply {
     BroadcastUpdate,
     Direct(WsServerMessage),
     NoChange,
 }
-
-pub(super) const DOCUMENT_ID_BYTES: usize = 16;
 
 pub(super) fn section_event(
     document_id: DocumentId,
@@ -191,11 +85,93 @@ pub(super) fn section_event(
     }
 }
 
-pub(super) async fn send_doc_update(
-    socket: &mut WebSocket,
+/// Builds one frame of messages to the browser (FR-WS-004).
+pub(super) struct FrameWriter {
+    writer: Writer,
+}
+
+impl FrameWriter {
+    pub(super) fn new() -> Self {
+        Self {
+            writer: Writer::new(),
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.writer.is_empty()
+    }
+
+    pub(super) fn finish(self) -> Bytes {
+        self.writer.finish()
+    }
+
+    pub(super) fn message(&mut self, message: &WsServerMessage) -> Result<(), String> {
+        message.write(&mut self.writer)
+    }
+
+    pub(super) fn update(&mut self, document_id: DocumentId, payload: &[u8]) -> Result<(), String> {
+        self.writer.reserve(UPDATE_MESSAGE_HEAD + payload.len());
+        ws_messages::write_update(&mut self.writer, &document_id, payload)
+    }
+
+    pub(super) fn awareness(
+        &mut self,
+        document_id: DocumentId,
+        update: &[u8],
+    ) -> Result<(), String> {
+        self.writer.reserve(UPDATE_MESSAGE_HEAD + update.len());
+        ws_messages::write_awareness(&mut self.writer, &document_id, update)
+    }
+
+    /// A `section_event` from borrowed parts, so a relay need not copy the
+    /// value.
+    pub(super) fn section_event(
+        &mut self,
+        document_id: DocumentId,
+        id: i64,
+        section: &str,
+        value: Option<&Value>,
+    ) -> Result<(), String> {
+        ws_messages::write_section_event(
+            &mut self.writer,
+            &document_id,
+            id,
+            section,
+            value.is_some(),
+            value,
+        )
+    }
+
+    /// One chunk of a transfer, as an `update` message (FR-WS-007).
+    fn chunk(
+        &mut self,
+        document_id: DocumentId,
+        transfer_id: &Uuid,
+        index: u32,
+        chunk_count: u32,
+        total_len: u64,
+        chunk: &[u8],
+    ) -> Result<(), String> {
+        let mut payload = Vec::with_capacity(WS_CHUNK_HEADER_SIZE + chunk.len());
+        payload.extend_from_slice(WS_CHUNK_MAGIC);
+        payload.extend_from_slice(transfer_id.as_bytes());
+        payload.extend_from_slice(&index.to_be_bytes());
+        payload.extend_from_slice(&chunk_count.to_be_bytes());
+        payload.extend_from_slice(&total_len.to_be_bytes());
+        payload.extend_from_slice(chunk);
+        self.update(document_id, &payload)
+    }
+}
+
+/// The frames that carry `update` after the messages already in `head`: the
+/// whole update in `head`'s frame when it fits in one chunk; otherwise its
+/// first chunk there and every later chunk in a frame of its own
+/// (FR-WS-007, FR-WS-008, FR-WS-009).
+pub(super) fn frames_with_update(
+    mut head: FrameWriter,
     document_id: DocumentId,
     update: &[u8],
-) -> Result<(), String> {
+) -> Result<Vec<Bytes>, String> {
     if update.len() > MAX_WS_UPDATE_SIZE {
         return Err(format!(
             "Yrs update exceeds the {} MiB transfer limit",
@@ -203,38 +179,65 @@ pub(super) async fn send_doc_update(
         ));
     }
     if update.len() <= WS_CHUNK_SIZE {
-        let mut frame = Vec::with_capacity(DOCUMENT_ID_BYTES + update.len());
-        frame.extend_from_slice(document_id.as_bytes());
-        frame.extend_from_slice(update);
-        return socket
-            .send(Message::Binary(frame.into()))
-            .await
-            .map_err(|error| error.to_string());
+        head.update(document_id, update)?;
+        return Ok(vec![head.finish()]);
     }
-
     let transfer_id = Uuid::now_v7();
-    let chunks = update.len().div_ceil(WS_CHUNK_SIZE);
-    let chunk_count = u32::try_from(chunks).map_err(|error| error.to_string())?;
+    let chunk_count =
+        u32::try_from(update.len().div_ceil(WS_CHUNK_SIZE)).map_err(|error| error.to_string())?;
     let total_len = u64::try_from(update.len()).map_err(|error| error.to_string())?;
-    for (index, chunk) in update.chunks(WS_CHUNK_SIZE).enumerate() {
-        let mut frame = Vec::with_capacity(DOCUMENT_ID_BYTES + WS_CHUNK_HEADER_SIZE + chunk.len());
-        frame.extend_from_slice(document_id.as_bytes());
-        frame.extend_from_slice(WS_CHUNK_MAGIC);
-        frame.extend_from_slice(transfer_id.as_bytes());
-        frame.extend_from_slice(
-            &u32::try_from(index)
-                .map_err(|error| error.to_string())?
-                .to_be_bytes(),
-        );
-        frame.extend_from_slice(&chunk_count.to_be_bytes());
-        frame.extend_from_slice(&total_len.to_be_bytes());
-        frame.extend_from_slice(chunk);
-        socket
-            .send(Message::Binary(frame.into()))
-            .await
-            .map_err(|error| error.to_string())?;
+    let mut frames = Vec::with_capacity(chunk_count as usize);
+    let mut writer = head;
+    for (index, chunk) in (0u32..).zip(update.chunks(WS_CHUNK_SIZE)) {
+        writer.chunk(
+            document_id,
+            &transfer_id,
+            index,
+            chunk_count,
+            total_len,
+            chunk,
+        )?;
+        frames.push(std::mem::replace(&mut writer, FrameWriter::new()).finish());
     }
-    Ok(())
+    Ok(frames)
+}
+
+/// The frame of one awareness update, the same for every subscriber.
+pub(super) fn awareness_frame(document_id: DocumentId, update: &[u8]) -> Result<Bytes, String> {
+    let mut writer = FrameWriter::new();
+    writer.awareness(document_id, update)?;
+    Ok(writer.finish())
+}
+
+/// Reads the messages of a frame from the browser in order. Stops after the
+/// first message it cannot read (FR-WS-005).
+pub(super) struct ClientMessages {
+    frame: Bytes,
+    at: usize,
+}
+
+pub(super) fn client_messages(frame: Bytes) -> ClientMessages {
+    ClientMessages { frame, at: 0 }
+}
+
+impl Iterator for ClientMessages {
+    /// The message and the bytes it took.
+    type Item = Result<(WsClientMessage, usize), String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.at >= self.frame.len() {
+            return None;
+        }
+        let start = self.at;
+        let mut reader = Reader::starting_at(&self.frame, start);
+        let message = WsClientMessage::read(&mut reader);
+        self.at = if message.is_ok() {
+            reader.offset()
+        } else {
+            self.frame.len()
+        };
+        Some(message.map(|message| (message, self.at - start)))
+    }
 }
 
 /// Why the server did not store a binary update, as the client is told in
@@ -284,12 +287,12 @@ impl UpdateRefusal {
     }
 }
 
-/// True when the client sends no further frame of this update after this
+/// True when the client sends no further chunk of this update after this
 /// one: an unchunked update, the last chunk of a transfer, or a chunk whose
 /// header announces no later chunk. A refused update is answered on this
-/// frame, so a chunked transfer gets one answer, not one per chunk.
-pub(super) fn ends_update(frame: &[u8]) -> bool {
-    let Some(chunk) = frame.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
+/// message, so a chunked transfer gets one answer, not one per chunk.
+pub(super) fn ends_update(payload: &[u8]) -> bool {
+    let Some(chunk) = payload.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
         return true;
     };
     ChunkHeader::split(chunk)
@@ -323,26 +326,26 @@ impl UpdateAssembler {
             .map_or(0, |pending| pending.bytes.len())
     }
 
-    /// Adds a frame's payload. `Ok(None)` while a chunked transfer awaits
-    /// more chunks. An error ends the transfer; it is final only when the
-    /// update is over the size limit, since every other break says nothing
-    /// about the update itself.
-    pub(super) fn push(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, UpdateRefusal> {
-        let result = self.push_chunk(frame);
+    /// Adds an `update` message's payload. `Ok(None)` while a chunked
+    /// transfer awaits more chunks. An error ends the transfer; it is final
+    /// only when the update is over the size limit, since every other break
+    /// says nothing about the update itself.
+    pub(super) fn push(&mut self, payload: &[u8]) -> Result<Option<Vec<u8>>, UpdateRefusal> {
+        let result = self.push_chunk(payload);
         if result.is_err() {
             self.pending = None;
         }
         result
     }
 
-    pub(super) fn push_chunk(&mut self, frame: &[u8]) -> Result<Option<Vec<u8>>, UpdateRefusal> {
-        let Some(chunk) = frame.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
+    pub(super) fn push_chunk(&mut self, payload: &[u8]) -> Result<Option<Vec<u8>>, UpdateRefusal> {
+        let Some(chunk) = payload.strip_prefix(WS_CHUNK_MAGIC.as_slice()) else {
             if self.pending.is_some() {
                 return Err(UpdateRefusal::for_now(
                     "Received an unchunked update during a chunked transfer",
                 ));
             }
-            return Ok(Some(frame.to_vec()));
+            return Ok(Some(payload.to_vec()));
         };
         let Some((header, payload)) = ChunkHeader::split(chunk) else {
             return Err(UpdateRefusal::for_now("Incomplete Yrs chunk header"));
@@ -417,10 +420,10 @@ impl UpdateAssembler {
     }
 }
 
-/// Adds a binary frame's payload to its document's transfer on one
+/// Adds an `update` message's payload to its document's transfer on one
 /// connection (FR-COLLAB-018). `Ok(None)` while a chunked transfer awaits
 /// more chunks. A document has an entry only while a chunked transfer of it
-/// is in progress, so frames naming any number of documents leave nothing
+/// is in progress, so messages naming any number of documents leave nothing
 /// behind; and the bytes held of transfers in progress stay within
 /// `MAX_WS_BUFFERED`.
 pub(super) fn assemble_update(
@@ -443,8 +446,8 @@ pub(super) fn assemble_update(
     result
 }
 
-/// The fields of a chunk frame between the magic and the payload: transfer
-/// id, chunk index, chunk count, and total length, big-endian.
+/// The fields of a chunk between the magic and the payload: transfer id,
+/// chunk index, chunk count, and total length, big-endian.
 struct ChunkHeader {
     id: DocumentId,
     index: u32,
@@ -470,6 +473,37 @@ impl ChunkHeader {
             payload,
         ))
     }
+}
+
+/// Sends one frame.
+pub(super) async fn send_frame(socket: &mut WebSocket, frame: Bytes) -> Result<(), String> {
+    socket
+        .send(Message::Binary(frame))
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Sends frames in order and flushes once, after the last.
+pub(super) async fn send_frames(
+    socket: &mut WebSocket,
+    frames: impl IntoIterator<Item = Bytes>,
+) -> Result<(), String> {
+    for frame in frames {
+        socket
+            .feed(Message::Binary(frame))
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    socket.flush().await.map_err(|error| error.to_string())
+}
+
+pub(super) async fn send_ws_message(
+    socket: &mut WebSocket,
+    message: &WsServerMessage,
+) -> Result<(), String> {
+    let mut writer = FrameWriter::new();
+    writer.message(message)?;
+    send_frame(socket, writer.finish()).await
 }
 
 pub(super) async fn send_error(
@@ -505,13 +539,389 @@ pub(super) async fn send_update_rejected(
     .await
 }
 
-pub(super) async fn send_ws_message(
-    socket: &mut WebSocket,
-    message: &WsServerMessage,
-) -> Result<(), String> {
-    let json = serde_json::to_string(message).map_err(|error| error.to_string())?;
-    socket
-        .send(Message::Text(json.into()))
-        .await
-        .map_err(|error| error.to_string())
+#[cfg(test)]
+pub(super) mod testing {
+    //! The browser's side of the codec, for tests that speak to the server
+    //! as the browser does.
+
+    use super::{Reader, Writer, WsClientMessage, WsServerMessage};
+    use bytes::Bytes;
+
+    /// Every message of a frame from the server.
+    pub(in crate::controller) fn decode_server_frame(
+        frame: &Bytes,
+    ) -> Result<Vec<WsServerMessage>, String> {
+        let mut reader = Reader::new(frame);
+        let mut messages = Vec::new();
+        while !reader.done() {
+            messages.push(WsServerMessage::read(&mut reader)?);
+        }
+        Ok(messages)
+    }
+
+    /// One browser message in a frame of its own.
+    pub(in crate::controller) fn client_frame(message: &WsClientMessage) -> Bytes {
+        let mut writer = Writer::new();
+        message.write(&mut writer).unwrap();
+        writer.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::testing::{client_frame, decode_server_frame};
+    use super::*;
+    use crate::auth::AccessRelation;
+    use crate::ports::repository::{ObjectId, SubjectId, UserId};
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    const DOCUMENT: &str = "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40";
+    const ACTOR: &str = "019ad6c1-0000-7000-8000-0000000000aa";
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().fold(String::new(), |mut text, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+    }
+
+    fn document() -> DocumentId {
+        DocumentId::parse(DOCUMENT).unwrap()
+    }
+
+    fn server_vectors() -> Vec<(&'static str, Vec<WsServerMessage>)> {
+        let document_id = document();
+        vec![
+            (
+                "update",
+                vec![WsServerMessage::Update {
+                    document_id,
+                    payload: Bytes::from_static(&[1, 2, 3, 250]),
+                }],
+            ),
+            (
+                "awareness",
+                vec![WsServerMessage::Awareness {
+                    document_id,
+                    update: Bytes::from_static(&[1, 170, 9, 4, 110, 117, 108, 108]),
+                }],
+            ),
+            (
+                "subscribed_stream_with_state",
+                vec![
+                    WsServerMessage::Subscribed {
+                        document_id,
+                        scope: Scope::Stream,
+                        last_event_id: 48_213,
+                        sections: None,
+                    },
+                    WsServerMessage::Update {
+                        document_id,
+                        payload: Bytes::from_static(&[0, 0]),
+                    },
+                ],
+            ),
+            (
+                "subscribed_sections",
+                vec![WsServerMessage::Subscribed {
+                    document_id,
+                    scope: Scope::Sections,
+                    last_event_id: 0,
+                    sections: Some(vec!["properties".into(), "checked".into()]),
+                }],
+            ),
+            (
+                "document_event",
+                vec![WsServerMessage::DocumentEvent {
+                    document_id,
+                    id: 9_007_199_254_740_991,
+                    actor_id: Some(UserId::parse(ACTOR).unwrap()),
+                    created_at: Some("2026-12-03T10:15:42.123456+00:00".into()),
+                    resync: false,
+                }],
+            ),
+            (
+                "document_event_resync",
+                vec![WsServerMessage::DocumentEvent {
+                    document_id,
+                    id: 7,
+                    actor_id: None,
+                    created_at: None,
+                    resync: true,
+                }],
+            ),
+            (
+                "section_event",
+                vec![WsServerMessage::SectionEvent {
+                    document_id,
+                    id: 48_215,
+                    section: "properties".into(),
+                    present: true,
+                    value: Some(json!({ "title": "Café ☕", "done": true, "n": -1.5 })),
+                }],
+            ),
+            (
+                "section_event_absent",
+                vec![WsServerMessage::SectionEvent {
+                    document_id,
+                    id: 48_216,
+                    section: "checked".into(),
+                    present: false,
+                    value: None,
+                }],
+            ),
+            (
+                "section",
+                vec![WsServerMessage::Section {
+                    document_id,
+                    section: "checked".into(),
+                    present: true,
+                    value: Some(json!(null)),
+                }],
+            ),
+            (
+                "update_ack",
+                vec![WsServerMessage::UpdateAck {
+                    document_id,
+                    update_id: "1234567890:812-845".into(),
+                    id: 48_213,
+                }],
+            ),
+            (
+                "update_rejected",
+                vec![WsServerMessage::UpdateRejected {
+                    document_id,
+                    update_id: Some("h:0123456789abcdef".into()),
+                    message: "Forbidden".into(),
+                    retry: false,
+                }],
+            ),
+            (
+                "update_rejected_without_id",
+                vec![WsServerMessage::UpdateRejected {
+                    document_id,
+                    update_id: None,
+                    message: "Invalid Yrs chunk size".into(),
+                    retry: true,
+                }],
+            ),
+            (
+                "awareness_request",
+                vec![WsServerMessage::AwarenessRequest { document_id }],
+            ),
+            (
+                "access_changed",
+                vec![WsServerMessage::AccessChanged {
+                    relations: vec![
+                        AccessRelation {
+                            subject_id: SubjectId::user(UserId::parse(ACTOR).unwrap()),
+                            object_type: "document".into(),
+                            object_id: ObjectId::parse(DOCUMENT),
+                            relation: "editor".into(),
+                        },
+                        AccessRelation {
+                            subject_id: SubjectId::parse("role:member").unwrap(),
+                            object_type: "folder".into(),
+                            object_id: ObjectId::parse("workspace"),
+                            relation: "viewer".into(),
+                        },
+                    ],
+                }],
+            ),
+            (
+                "access_changed_empty",
+                vec![WsServerMessage::AccessChanged {
+                    relations: Vec::new(),
+                }],
+            ),
+            (
+                "error",
+                vec![WsServerMessage::Error {
+                    document_id: Some(document_id),
+                    message: "Document not found".into(),
+                }],
+            ),
+            (
+                "error_without_document",
+                vec![WsServerMessage::Error {
+                    document_id: None,
+                    message: "Invalid message: the message ends early".into(),
+                }],
+            ),
+        ]
+    }
+
+    /// Browser messages in their serde shape, as the browser's code builds
+    /// them, with bytes in base64.
+    fn client_vectors() -> Vec<(&'static str, Value)> {
+        vec![
+            (
+                "update",
+                json!({ "type": "update", "document_id": DOCUMENT, "payload": "AQID+g==" }),
+            ),
+            (
+                "awareness",
+                json!({ "type": "awareness", "document_id": DOCUMENT, "update": "AaoJBG51bGw=" }),
+            ),
+            (
+                "subscribe_stream",
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "stream" } }),
+            ),
+            (
+                "subscribe_document",
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "document" } }),
+            ),
+            (
+                "subscribe_sections",
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "sections", "sections": ["properties", "checked"] } }),
+            ),
+            (
+                "unsubscribe_sections",
+                json!({ "type": "unsubscribe", "document_id": DOCUMENT, "mode": { "kind": "sections", "sections": ["Ünïcode"] } }),
+            ),
+            (
+                "awareness_request",
+                json!({ "type": "awareness_request", "document_id": DOCUMENT }),
+            ),
+            (
+                "get_section",
+                json!({ "type": "get_section", "document_id": DOCUMENT, "section": "checked" }),
+            ),
+            (
+                "set_section",
+                json!({ "type": "set_section", "document_id": DOCUMENT, "operation": { "section": "properties", "value": { "title": "Café ☕", "done": false } } }),
+            ),
+            (
+                "define_shape",
+                json!({ "type": "define_shape", "document_id": DOCUMENT, "name": "task", "sections": { "checked": "boolean" } }),
+            ),
+        ]
+    }
+
+    fn vectors() -> Value {
+        let server = server_vectors()
+            .into_iter()
+            .map(|(name, messages)| {
+                let mut writer = FrameWriter::new();
+                for message in &messages {
+                    writer.message(message).unwrap();
+                }
+                let frame = writer.finish();
+                // The tests' decoder reads back what was written.
+                assert_eq!(decode_server_frame(&frame).unwrap(), messages, "{name}");
+                json!({ "name": name, "hex": hex(&frame), "messages": messages })
+            })
+            .collect::<Vec<_>>();
+        let client = client_vectors()
+            .into_iter()
+            .map(|(name, json)| {
+                let message: WsClientMessage = serde_json::from_value(json.clone()).unwrap();
+                let frame = client_frame(&message);
+                // The server reads back what the browser wrote.
+                let read = client_messages(frame.clone())
+                    .map(|message| message.unwrap().0)
+                    .collect::<Vec<_>>();
+                assert_eq!(read, vec![message], "{name}");
+                json!({ "name": name, "hex": hex(&frame), "message": json })
+            })
+            .collect::<Vec<_>>();
+        json!({ "version": WIRE_VERSION, "server": server, "client": client })
+    }
+
+    // FR-WS-004, FR-WS-006, NFR-WS-001
+    #[test]
+    fn wire_vectors_match_the_shared_file() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web/src/lib/api/wire.vectors.json");
+        let generated = vectors();
+        let committed = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        if std::env::var_os("UPDATE_WIRE_VECTORS").is_some() {
+            if let Some(committed) = &committed {
+                assert!(
+                    committed == &generated || committed["version"] != json!(WIRE_VERSION),
+                    "the wire layout changed: raise `version` in websocket.protocol first"
+                );
+            }
+            let text = serde_json::to_string_pretty(&generated).unwrap();
+            std::fs::write(&path, text + "\n").unwrap();
+            return;
+        }
+        assert_eq!(
+            committed.as_ref(),
+            Some(&generated),
+            "{} is out of date; regenerate it with UPDATE_WIRE_VECTORS=1",
+            path.display()
+        );
+    }
+
+    // FR-WS-005
+    #[test]
+    fn a_frame_is_read_until_its_first_unreadable_message() {
+        let document_id = document();
+        let request = client_frame(&WsClientMessage::AwarenessRequest { document_id });
+        // A message with an unknown tag between two readable ones: the one
+        // after it is not read.
+        let mut frame = request.to_vec();
+        frame.push(99);
+        frame.extend_from_slice(document_id.as_bytes());
+        frame.extend_from_slice(&request);
+        let read = client_messages(Bytes::from(frame)).collect::<Vec<_>>();
+        assert_eq!(read.len(), 2);
+        assert!(matches!(
+            &read[0],
+            Ok((WsClientMessage::AwarenessRequest { .. }, 17))
+        ));
+        assert!(read[1].is_err());
+
+        // An update that announces more bytes than the frame holds, a
+        // reserved tag, and a message cut short.
+        let mut overrun = vec![1];
+        overrun.extend_from_slice(document_id.as_bytes());
+        overrun.extend_from_slice(&10u32.to_le_bytes());
+        overrun.extend_from_slice(&[1, 2]);
+        let mut reserved = vec![0];
+        reserved.extend_from_slice(document_id.as_bytes());
+        for frame in [overrun, reserved, request[..9].to_vec()] {
+            let read = client_messages(Bytes::from(frame)).collect::<Vec<_>>();
+            assert!(matches!(read.as_slice(), [Err(_)]), "{read:?}");
+        }
+    }
+
+    // FR-WS-007, FR-WS-008
+    #[test]
+    fn an_update_over_one_chunk_starts_in_the_head_frame() {
+        let document_id = document();
+        let update = vec![7u8; WS_CHUNK_SIZE * 2 + 3];
+        let mut head = FrameWriter::new();
+        head.message(&WsServerMessage::AwarenessRequest { document_id })
+            .unwrap();
+        let frames = frames_with_update(head, document_id, &update).unwrap();
+        assert_eq!(frames.len(), 3);
+        let first = decode_server_frame(&frames[0]).unwrap();
+        assert_eq!(first.len(), 2);
+        assert!(matches!(first[0], WsServerMessage::AwarenessRequest { .. }));
+        let mut assembler = UpdateAssembler::default();
+        let mut whole = None;
+        for frame in &frames {
+            let messages = decode_server_frame(frame).unwrap();
+            let Some(WsServerMessage::Update { payload, .. }) = messages.last() else {
+                panic!("each frame ends with a chunk");
+            };
+            whole = assembler.push(payload).unwrap();
+        }
+        assert_eq!(whole, Some(update));
+
+        let small = frames_with_update(FrameWriter::new(), document_id, &[1, 2, 3]).unwrap();
+        assert_eq!(
+            decode_server_frame(&small[0]).unwrap(),
+            vec![WsServerMessage::Update {
+                document_id,
+                payload: Bytes::from_static(&[1, 2, 3]),
+            }]
+        );
+    }
 }

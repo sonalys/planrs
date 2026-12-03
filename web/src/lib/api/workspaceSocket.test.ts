@@ -1,4 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  sentCommands,
+  sentUpdates,
+  serverFrameEvent,
+  updateFrameEvent,
+} from '@/test/wireFrames'
 import { documentId, folderKey, userId } from '@/lib/models/ids'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import {
@@ -1041,14 +1047,13 @@ class OrderWebSocket {
     })
   }
 
-  send(data: string | ArrayBuffer): void {
-    if (typeof data !== 'string') {
+  send(data: unknown): void {
+    if (sentUpdates([data]).length > 0) {
       OrderWebSocket.onBinary()
       return
     }
-    const message = JSON.parse(data) as { type?: string; document_id?: string }
-    if (message.type === 'subscribe' && message.document_id) {
-      this.subscribed.push(message.document_id)
+    for (const message of sentCommands([data])) {
+      if (message.type === 'subscribe') this.subscribed.push(String(message.document_id))
     }
   }
 
@@ -1058,8 +1063,10 @@ class OrderWebSocket {
     this.onclose?.(new CloseEvent('close', { code: 1000 }))
   }
 
-  receive(data: string | ArrayBuffer): void {
-    this.onmessage?.(new MessageEvent('message', { data }))
+  receive(data: ArrayBuffer | ({ type: string } & Record<string, unknown>)): void {
+    this.onmessage?.(
+      data instanceof ArrayBuffer ? updateFrameEvent(data) : serverFrameEvent(data),
+    )
   }
 }
 
@@ -1133,14 +1140,12 @@ describe('replaying after the connection returns', () => {
         expect(OrderWebSocket.last?.subscribed).toEqual([page]),
       )
       const transport = OrderWebSocket.last
-      transport?.receive(
-        JSON.stringify({
-          type: 'subscribed',
-          document_id: page,
-          scope: 'stream',
-          last_event_id: 0,
-        }),
-      )
+      transport?.receive({
+        type: 'subscribed',
+        document_id: page,
+        scope: 'stream',
+        last_event_id: 0,
+      })
       transport?.receive(frameFor(page, edit.initial))
       await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
       await new Promise((resolve) => setTimeout(resolve, 25))

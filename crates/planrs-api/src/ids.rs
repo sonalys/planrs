@@ -189,6 +189,12 @@ impl FromStr for SubjectId {
     }
 }
 
+impl AsRef<str> for SubjectId {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 impl Serialize for SubjectId {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
@@ -251,6 +257,20 @@ impl From<&str> for ObjectId {
 impl fmt::Display for ObjectId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
+    }
+}
+
+impl FromStr for ObjectId {
+    type Err = std::convert::Infallible;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Ok(Self::from(value))
+    }
+}
+
+impl AsRef<str> for ObjectId {
+    fn as_ref(&self) -> &str {
+        &self.0
     }
 }
 
