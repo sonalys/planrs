@@ -21,6 +21,7 @@
   import {
     tableCellDisplayValueFrom,
     tableCellRedacted,
+    tableCellUnavailableOffline,
     tableFeatureSet,
   } from '@/lib/app/tableCells.svelte'
   import {
@@ -45,6 +46,7 @@
 {#if column}
   {@const cellValue = tableCellDisplayValueFrom(config, row.$ref, column)}
   {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
+  {@const cellOffline = tableCellUnavailableOffline(config, row.$ref, column)}
   {@const cellReference = tableCellReferenceDisplay(
     config,
     row.$ref,
@@ -91,6 +93,7 @@
         users={pagePropertiesState.propertyUserOptions}
         referenceValues={referencesState.referenceValues}
         redacted={cellRedacted}
+        unavailableOffline={cellOffline}
         referenceTarget={cellReference?.$ref ?? null}
         referenceProperty={cellReference?.path}
         referenceAccess={referenceDisplayAccess}

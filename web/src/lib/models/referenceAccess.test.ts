@@ -33,36 +33,45 @@ describe('referenceVisibility', () => {
   it('requests an unknown target online but keeps it hidden until resolved', () => {
     expect(
       referenceVisibility('unknown', { denied: false, online: true }),
-    ).toEqual({ visible: false, request: true })
+    ).toEqual({ visible: false, request: true, offline: false })
   })
 
-  it('fails closed offline for an unknown target', () => {
+  // FR-ACCESS-012: hidden, but as not available offline, not redacted.
+  it('fails closed offline for an unknown target, as not available offline', () => {
     expect(
       referenceVisibility('unknown', { denied: false, online: false }),
-    ).toEqual({ visible: false, request: false })
+    ).toEqual({ visible: false, request: false, offline: true })
   })
 
   it('hides a server denial even when the local snapshot still says readable', () => {
     expect(
       referenceVisibility('readable', { denied: true, online: true }),
-    ).toEqual({ visible: false, request: false })
+    ).toEqual({ visible: false, request: false, offline: false })
     expect(
       referenceVisibility('unknown', { denied: true, online: true }),
-    ).toEqual({ visible: false, request: false })
+    ).toEqual({ visible: false, request: false, offline: false })
+    // FR-ACCESS-014: a denial stays a denial offline.
+    expect(
+      referenceVisibility('unknown', { denied: true, online: false }),
+    ).toEqual({ visible: false, request: false, offline: false })
   })
 
   it('hides unreadable targets', () => {
     expect(
       referenceVisibility('unreadable', { denied: false, online: true }),
-    ).toEqual({ visible: false, request: false })
+    ).toEqual({ visible: false, request: false, offline: false })
+    // FR-ACCESS-014: the local model saying no is a denial offline too.
+    expect(
+      referenceVisibility('unreadable', { denied: false, online: false }),
+    ).toEqual({ visible: false, request: false, offline: false })
   })
 
   it('shows readable targets and keeps the WASM-unavailable fallback', () => {
     expect(
       referenceVisibility('readable', { denied: false, online: false }),
-    ).toEqual({ visible: true, request: false })
+    ).toEqual({ visible: true, request: false, offline: false })
     expect(
       referenceVisibility('unavailable', { denied: false, online: false }),
-    ).toEqual({ visible: true, request: false })
+    ).toEqual({ visible: true, request: false, offline: false })
   })
 })

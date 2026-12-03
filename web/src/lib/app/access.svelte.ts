@@ -20,6 +20,7 @@ import { type DocumentId, isUuidFolderPath } from '@/lib/models/ids'
 import {
   referenceAccessKind,
   type ReferenceAccessKind,
+  type ReferenceVisibility,
   referenceVisibility,
 } from '@/lib/models/referenceAccess'
 import { LINK_UNAVAILABLE } from '@/lib/models/references'
@@ -185,6 +186,16 @@ const folderAccessControl = $derived.by(() =>
 export function rebuildAccessControl(): void {
   invalidateReferenceAccess()
   accessState.accessControl = createAccessControl()
+  syncReferenceTargets()
+}
+
+/**
+ * Decide again every reference and linked-checklist entry not yet resolved:
+ * one redacted by an older access model, or shown as not available offline
+ * (FR-ACCESS-012). Runs when the access model is rebuilt and when the
+ * connection returns (FR-ACCESS-015), whichever comes first.
+ */
+export function syncReferenceTargets(): void {
   if (pageDocumentState.snapshot.shape) {
     syncReferenceValueSubscriptions()
     syncReferences()
@@ -496,7 +507,7 @@ export function canReadReference(
 export function referenceVisible(
   id: DocumentId,
   access: ReferenceAccessKind,
-): { visible: boolean; request: boolean } {
+): ReferenceVisibility {
   return referenceVisibility(access, {
     denied: accessState.deniedReferenceIds[id] === true,
     online: connectionState.networkOnline,
@@ -521,9 +532,10 @@ export function ensureReferenceMetadata(id: DocumentId): void {
   if (pendingDocumentRequests.has(id)) return
   if ((failedDocumentRequests.get(id) ?? 0) > Date.now()) return
   pendingDocumentRequests.add(id)
+  let askAgain = false
   void workspace
-    .getDocument(id)
-    .then((document) => {
+    .lookupDocument(id)
+    .then(({ document, fromServer }) => {
       if (document && document.id === id && document.deleted_at == null) {
         accessState.hydratedDocuments = {
           ...accessState.hydratedDocuments,
@@ -531,6 +543,15 @@ export function ensureReferenceMetadata(id: DocumentId): void {
         }
         failedDocumentRequests.delete(id)
         rebuildAccessControl()
+        return
+      }
+      // FR-ACCESS-011: a request that found the network gone is answered
+      // from the device's copy, which not knowing the page is no denial,
+      // even when the connection is back by the time that answer comes.
+      // Remember none; the page is asked for again once the connection is
+      // back (FR-ACCESS-015), or at once if it already is.
+      if (!fromServer) {
+        askAgain = connectionState.networkOnline
         return
       }
       accessState.deniedReferenceIds = {
@@ -549,7 +570,10 @@ export function ensureReferenceMetadata(id: DocumentId): void {
       // a short backoff instead.
       failedDocumentRequests.set(id, Date.now() + 30_000)
     })
-    .finally(() => pendingDocumentRequests.delete(id))
+    .finally(() => {
+      pendingDocumentRequests.delete(id)
+      if (askAgain) ensureReferenceMetadata(id)
+    })
 }
 
 /**
@@ -559,12 +583,38 @@ export function ensureReferenceMetadata(id: DocumentId): void {
  */
 export function referenceDisplayAccess(
   id: DocumentId,
-): 'readable' | 'unreadable' | 'unknown' {
+): 'readable' | 'unreadable' | 'unknown' | 'offline' {
   const access = referenceAccess(id)
-  const { visible, request } = referenceVisible(id, access)
+  const { visible, request, offline } = referenceVisible(id, access)
   if (request) ensureReferenceMetadata(id)
   if (visible) return 'readable'
+  // FR-ACCESS-012: unknown while offline is not available offline.
+  if (offline) return 'offline'
   return access === 'unknown' ? 'unknown' : 'unreadable'
+}
+
+/**
+ * FR-ACCESS-012: whether a target is hidden only because the device is
+ * offline and knows nothing of it, so it shows as not available offline
+ * instead of redacted.
+ */
+export function referenceOfflineUnavailable(id: DocumentId): boolean {
+  return referenceVisible(id, referenceAccess(id)).offline
+}
+
+/**
+ * FR-ACCESS-012: whether a reference target may be read, as
+ * `canReadReference` decides, and when not, whether it is hidden only
+ * because the device is offline and knows nothing of it (`offline`, shown
+ * as not available offline) or as a denial (`unreadable`, redacted).
+ */
+export function referenceReadState(
+  id: DocumentId,
+  parentId?: DocumentId,
+): 'readable' | 'offline' | 'unreadable' {
+  const access = referenceAccess(id, parentId)
+  if (access === 'readable' || access === 'unavailable') return 'readable'
+  return referenceVisible(id, access).offline ? 'offline' : 'unreadable'
 }
 
 /**

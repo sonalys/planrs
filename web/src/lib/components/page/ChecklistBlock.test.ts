@@ -4,7 +4,12 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AwarenessBlockSelection } from '@/lib/collab/awareness'
 import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/checklist'
 import { newDocumentId } from '@/lib/models/ids'
-import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+import {
+  OFFLINE_REASON,
+  OFFLINE_REFERENCE,
+  REDACTED_REASON,
+  REDACTED_REFERENCE,
+} from '@/lib/models/references'
 import ChecklistBlock from './ChecklistBlock.svelte'
 
 /*
@@ -607,6 +612,23 @@ describe('ChecklistBlock', () => {
     )
     expect(skeleton).toBeInTheDocument()
     expect(skeleton).toHaveClass('skeleton')
+    expect(
+      screen.queryByRole('textbox', { name: 'Checklist item' }),
+    ).not.toBeInTheDocument()
+  })
+
+  // FR-CHECK-064: an entry with no copy on the device while offline shows
+  // as not available offline: visible text, no placeholder, no redaction.
+  it('shows an entry not available offline instead of a skeleton', () => {
+    setup({ items: [item({ label: '', loaded: false, offline: true })] })
+
+    const label = screen.getByText(OFFLINE_REFERENCE)
+    expect(label).toHaveClass('offline-checklist-label')
+    expect(label).toHaveAttribute('title', OFFLINE_REASON)
+    expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
+    expect(
+      document.querySelector('.check-row .check-label-editor .rich-text-loading'),
+    ).not.toBeInTheDocument()
     expect(
       screen.queryByRole('textbox', { name: 'Checklist item' }),
     ).not.toBeInTheDocument()

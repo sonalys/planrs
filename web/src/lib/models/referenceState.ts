@@ -14,6 +14,11 @@ export interface ReferenceState {
   eventId?: number
   error?: string
   redacted?: boolean
+  /**
+   * FR-ACCESS-012: hidden only because the device is offline and knows
+   * nothing of the target; resolved again once the connection returns.
+   */
+  offline?: boolean
 }
 
 type ReferencePlace = Pick<

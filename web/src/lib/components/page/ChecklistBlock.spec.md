@@ -15,9 +15,11 @@ a duplicated page copies.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), [DR-0002](../../../../../docs/design/README.md) for
-the CRDT document model, and
+the CRDT document model,
 [DR-0023](../../../../../docs/design/0023-part-ownership.md) for
-which checklist an entry belongs to.
+which checklist an entry belongs to, and
+[DR-0054](../../../../../docs/design/0054-redaction-means-denial.md) for why
+a lost connection does not redact an entry.
 
 ## Context
 
@@ -169,6 +171,16 @@ remain references.
   block is shown, the system shall draw the rows that changed together, at
   most once per frame of the screen, instead of rebuilding every row for
   each entry that arrived.
+- **FR-CHECK-063** When the connection to the server closes, is lost, or is
+  slow to answer while an entry shows its label and checked state, the
+  system shall keep showing them.
+- **FR-CHECK-064** When an entry's page cannot be read and the entry has
+  nothing to show, the system shall show the entry as not available offline
+  while the connection is offline (`FR-ACCESS-012`) and as loading while it
+  is online, until the server answers.
+- **FR-CHECK-065** The system shall redact a checklist entry only when the
+  server refuses the entry's page, the server ends the entry's subscription
+  because the page is unavailable, or the device's access model denies it.
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
@@ -454,6 +466,36 @@ remain references.
   arriving one after another build the block's rows once; a checklist reads
   its entries from their subscriptions (`NFR-WS-004`). Verified in the
   running app on a 300-entry checklist (DR-0053).
+- `FR-CHECK-063` — `blockChecklists.svelte.test.ts` ("checklist entries
+  without a connection"): a connection closed as by a server restart leaves
+  every shown label in place. DR-0054.
+- `FR-CHECK-064` — `blockChecklists.svelte.test.ts`: offline, an entry whose
+  first read times out or is not cached is neither loaded nor redacted and is
+  marked not available offline, and once back online it stays not loaded
+  until its subscription answers and then shows its label; online, an entry
+  the server is slow to answer stays not loaded, neither offline nor
+  redacted (`readBlockChecklistItemValues` and `shownOffline` in
+  `blockChecklists.svelte.ts`). `linkedChecklist.svelte.test.ts`: the same
+  for a linked checklist, judged by the entry's subscription; values that
+  arrive clear the offline state, and the connection returning resolves the
+  entry again (`linkedChecklist.svelte.ts`). Page checklist entries follow
+  the same rule (`awaitChecklistEntry` in `references.svelte.ts`).
+  `ChecklistBlock.test.ts`: an entry not available offline shows
+  "[Not available offline]" with its reason as a tooltip, with no loading
+  placeholder, redaction, or label editor (`checklistViewItems` in
+  `checklistView.ts`, `ChecklistRowContent.svelte`,
+  `.offline-checklist-label` in `app.css`). An entry without a loaded label
+  is left out of a copied selection, as an entry still loading is, so a copy
+  carries neither the placeholder nor a blank entry. DR-0054.
+- `FR-CHECK-065` — `blockChecklists.svelte.test.ts`: a subscription the
+  server ends as unavailable or answers `forbidden` redacts that entry alone,
+  and a block built from entries it has no subscriptions for redacts only
+  the refused one (`entryRefused`, using `isDocumentRefused` in `socket.ts`).
+  `linkedChecklist.svelte.test.ts`: a refused linked entry is redacted, and
+  one the device's access model denies is redacted without subscribing.
+  `referenceAccessBatch.test.ts`: offline, an entry the member can read under
+  the saved offline access snapshot is not redacted by the device's access
+  model, and one under a page never shared with them is. DR-0054.
 - `FR-CHECK-058` — `checklistEntries.test.ts` marks an entry while its write
   is held open and finds it marked at once with every row still shown, and
   still so once the write and the entry's reread are done; a write that

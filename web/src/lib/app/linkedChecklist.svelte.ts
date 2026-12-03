@@ -1,5 +1,9 @@
 import { withDocumentSocket } from '@/lib/api/documentSockets'
-import { DocumentSocket } from '@/lib/api/socket'
+import {
+  DOCUMENT_UNAVAILABLE,
+  DocumentSocket,
+  isDocumentRefused,
+} from '@/lib/api/socket'
 import { errorText } from '@/lib/api/wasm'
 import { richTextToPlainText } from '@/lib/editor/richText'
 import {
@@ -18,7 +22,7 @@ import {
   checklistSourceCanWrite,
 } from './access.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
-import { workspace } from './connection.svelte'
+import { connectionState, workspace } from './connection.svelte'
 import { documentsState, PAGE_CONTENT_TYPE } from './documents.svelte'
 import { noticesState, showWarning } from './notices.svelte'
 import { applySectionValues, pageDocumentState } from './pageDocument.svelte'
@@ -48,6 +52,11 @@ class LinkedChecklistState {
     Record<DocumentId, Record<string, unknown>>
   >({})
   linkedChecklistItemRedacted = $state<Record<DocumentId, boolean>>({})
+  /**
+   * FR-CHECK-064: entries whose subscription went unanswered while the
+   * network is offline; shown as not available offline.
+   */
+  linkedChecklistItemOffline = $state<Record<DocumentId, boolean>>({})
   checklistMigrationPage = $state<DocumentId | null>(null)
 }
 
@@ -56,6 +65,9 @@ export const linkedChecklistState = new LinkedChecklistState()
 let linkedChecklistSocket: DocumentSocket | null = null
 
 const linkedChecklistItemSockets = new Map<DocumentId, DocumentSocket>()
+
+/** FR-CHECK-064: how long an entry's subscription may take to answer. */
+const ENTRY_ANSWER_MS = 15_000
 
 export async function createChecklistDocument(
   label: string,
@@ -122,6 +134,18 @@ function stopLinkedChecklist(): void {
   linkedChecklistState.linkedChecklistAnnotations = []
   linkedChecklistState.linkedChecklistItemValues = {}
   linkedChecklistState.linkedChecklistItemRedacted = {}
+  linkedChecklistState.linkedChecklistItemOffline = {}
+}
+
+/** FR-CHECK-064: mark or clear an entry as not available offline. */
+function setLinkedChecklistItemOffline(id: DocumentId, offline: boolean): void {
+  if ((linkedChecklistState.linkedChecklistItemOffline[id] === true) === offline) {
+    return
+  }
+  const next = { ...linkedChecklistState.linkedChecklistItemOffline }
+  if (offline) next[id] = true
+  else delete next[id]
+  linkedChecklistState.linkedChecklistItemOffline = next
 }
 
 export function syncLinkedChecklistItemSockets(
@@ -138,25 +162,28 @@ export function syncLinkedChecklistItemSockets(
     const redacted = { ...linkedChecklistState.linkedChecklistItemRedacted }
     delete redacted[id]
     linkedChecklistState.linkedChecklistItemRedacted = redacted
+    setLinkedChecklistItemOffline(id, false)
   }
+  const parent =
+    linkedChecklistState.checklistSourceId || routingState.selectedId || undefined
   for (const id of active) {
-    if (linkedChecklistItemSockets.has(id)) continue
-    if (
-      !canReadReference(
-        id,
-        linkedChecklistState.checklistSourceId ||
-          routingState.selectedId ||
-          undefined,
-      )
-    ) {
-      linkedChecklistState.linkedChecklistItemRedacted = {
-        ...linkedChecklistState.linkedChecklistItemRedacted,
-        [id]: true,
+    const existing = linkedChecklistItemSockets.get(id)
+    if (existing) {
+      // FR-CHECK-064: an entry not available offline keeps its subscription
+      // while the network is offline. Back online, or denied by the local
+      // access model meanwhile, it is resolved again.
+      if (
+        linkedChecklistState.linkedChecklistItemOffline[id] !== true ||
+        (!connectionState.networkOnline && canReadReference(id, parent))
+      ) {
+        continue
       }
-      linkedChecklistState.linkedChecklistItemValues = {
-        ...linkedChecklistState.linkedChecklistItemValues,
-        [id]: {},
-      }
+      existing.close()
+      linkedChecklistItemSockets.delete(id)
+      setLinkedChecklistItemOffline(id, false)
+    }
+    if (!canReadReference(id, parent)) {
+      redactLinkedChecklistItem(id)
       continue
     }
     const paths = new Set<string>()
@@ -167,6 +194,12 @@ export function syncLinkedChecklistItemSockets(
       if (mapping.done !== '') paths.add(mapping.done)
     }
     const sections = ['properties', ...paths]
+    // FR-CHECK-065: the server refused the entry's document. Its socket stays
+    // in the map, so the next sync does not subscribe to it again.
+    const refuse = () => {
+      if (linkedChecklistItemSockets.get(id) !== socket) return
+      redactLinkedChecklistItem(id)
+    }
     const socket = new DocumentSocket(
       id,
       { kind: 'sections', sections },
@@ -179,12 +212,69 @@ export function syncLinkedChecklistItemSockets(
           else delete current[event.section]
           values[id] = current
           linkedChecklistState.linkedChecklistItemValues = values
+          setLinkedChecklistItemOffline(id, false)
+        },
+        onError(message) {
+          if (isDocumentRefused(message)) refuse()
+        },
+        onStatus(status, detail) {
+          // A closed connection is not a refusal: the subscription comes back
+          // with the connection. Only the server dropping the document is.
+          if (status === 'closed' && detail === DOCUMENT_UNAVAILABLE) refuse()
         },
       },
     )
     linkedChecklistItemSockets.set(id, socket)
     socket.connect()
+    awaitLinkedChecklistItem(id, socket, refuse)
   }
+}
+
+/** FR-CHECK-065: show an entry as redacted, with no values. */
+function redactLinkedChecklistItem(id: DocumentId): void {
+  linkedChecklistState.linkedChecklistItemRedacted = {
+    ...linkedChecklistState.linkedChecklistItemRedacted,
+    [id]: true,
+  }
+  linkedChecklistState.linkedChecklistItemValues = {
+    ...linkedChecklistState.linkedChecklistItemValues,
+    [id]: {},
+  }
+  setLinkedChecklistItemOffline(id, false)
+}
+
+/**
+ * FR-CHECK-064, FR-CHECK-065: an entry the local access model lets the viewer
+ * read is judged by its subscription's first answer. The server refusing it
+ * redacts it. No answer while the network is offline (the device has no copy
+ * of it) shows it as not available offline. No answer yet while online keeps
+ * it loading, and it waits again. A value that arrives later clears it
+ * (`onSectionEvent`).
+ */
+function awaitLinkedChecklistItem(
+  id: DocumentId,
+  socket: DocumentSocket,
+  refuse: () => void,
+): void {
+  socket.waitForInitial(ENTRY_ANSWER_MS).catch((error: unknown) => {
+    if (linkedChecklistItemSockets.get(id) !== socket) return
+    if (
+      linkedChecklistState.linkedChecklistItemRedacted[id] === true ||
+      linkedChecklistState.linkedChecklistItemOffline[id] === true
+    ) {
+      return
+    }
+    if (isDocumentRefused(errorText(error))) {
+      refuse()
+      return
+    }
+    if (linkedChecklistState.linkedChecklistItemValues[id] !== undefined) return
+    if (!connectionState.networkOnline) {
+      setLinkedChecklistItemOffline(id, true)
+      return
+    }
+    awaitLinkedChecklistItem(id, socket, refuse)
+  })
 }
 
 function connectLinkedChecklist(

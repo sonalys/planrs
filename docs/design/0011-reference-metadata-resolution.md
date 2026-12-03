@@ -1,6 +1,9 @@
 # DR-0011: On-demand reference metadata resolution
 
-Status: accepted (2026-11-29)
+Status: accepted (2026-11-29); the offline rule for unknown targets is
+superseded by DR-0054 (2026-12-03): offline, a target the device does not
+know shows as not available offline instead of redacted, and a lookup
+answered from the device's own copy is not remembered as a denial
 
 ## Context
 

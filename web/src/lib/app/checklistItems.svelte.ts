@@ -140,6 +140,8 @@ let localChecklistItems = $derived.by(() =>
           )),
       done: state?.redacted ? false : checklistDoneState(done),
       loaded: values !== undefined || state?.redacted === true,
+      // FR-ACCESS-012: not available offline, not redacted.
+      ...(state?.offline && values === undefined ? { offline: true } : {}),
       status: state?.status ?? ('connecting' as const),
       error: state?.error,
     }
@@ -152,6 +154,11 @@ let linkedChecklistItems = $derived(
       linkedChecklistState.linkedChecklistItemValues[annotation.$ref]
     const redacted =
       linkedChecklistState.linkedChecklistItemRedacted[annotation.$ref] === true
+    // FR-ACCESS-012: not available offline, not redacted.
+    const offline =
+      !redacted &&
+      values === undefined &&
+      linkedChecklistState.linkedChecklistItemOffline[annotation.$ref] === true
     const mapping = checklistEntryMapping(annotation)
     const label = checklistEntryValue(values, mapping.label)
     const done = checklistEntryValue(values, mapping.done)
@@ -171,6 +178,7 @@ let linkedChecklistItems = $derived(
           )),
       done: redacted ? false : checklistDoneState(done),
       loaded: values !== undefined || redacted,
+      ...(offline ? { offline: true } : {}),
       status: values ? ('live' as const) : ('connecting' as const),
       error: undefined,
     }

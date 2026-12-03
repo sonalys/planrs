@@ -6,7 +6,11 @@ import {
   type ReplicaWrite,
 } from '@/lib/api/replicas'
 import { isUnsyncedDocument } from '@/lib/api/offline'
-import { DocumentSocket } from '@/lib/api/socket'
+import {
+  DOCUMENT_UNAVAILABLE,
+  DocumentSocket,
+  isDocumentRefused,
+} from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   checklistEntryMapping,
@@ -22,6 +26,7 @@ import {
   type ReferenceAnnotation,
 } from '@/lib/models/types'
 import { canReadReference } from './access.svelte'
+import { connectionState } from './connection.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
 import {
   linkedChecklistState,
@@ -111,6 +116,7 @@ function blockChecklist(sourceId: DocumentId, section: string) {
 function blockChecklistMaps(key: string): {
   values: Map<DocumentId, Record<string, unknown>>
   redacted: Set<DocumentId>
+  unanswered: Set<DocumentId>
 } {
   let values = blockChecklistItemValues.get(key)
   if (!values) {
@@ -122,7 +128,22 @@ function blockChecklistMaps(key: string): {
     redacted = new Set()
     blockChecklistItemRedacted.set(key, redacted)
   }
-  return { values, redacted }
+  let unanswered = blockChecklistItemUnanswered.get(key)
+  if (!unanswered) {
+    unanswered = new Set()
+    blockChecklistItemUnanswered.set(key, unanswered)
+  }
+  return { values, redacted, unanswered }
+}
+
+/**
+ * FR-CHECK-065: whether a failed read of an entry is the server refusing its
+ * document (gone, in the trash, or not readable). A connection that is down
+ * or slow to answer, or an entry this device has no copy of offline, is not:
+ * the entry waits for its subscription instead of being redacted.
+ */
+function entryRefused(error: unknown): boolean {
+  return isDocumentRefused(errorText(error))
 }
 
 const refreshesQueued = new Set<string>()
@@ -170,17 +191,45 @@ function queueBlockChecklistRefresh(key: string): void {
   })
 }
 
+const NONE: ReadonlySet<DocumentId> = new Set()
+
+/**
+ * FR-CHECK-064: the unanswered entries to show as not available offline. Only
+ * while the network is offline: an entry the server is slow to answer, or
+ * that waits for a dropped connection to come back, shows as not loaded.
+ */
+function shownOffline(unanswered: ReadonlySet<DocumentId>): ReadonlySet<DocumentId> {
+  return connectionState.networkOnline ? NONE : unanswered
+}
+
+/**
+ * FR-CHECK-064: rebuild the rows of every block with unanswered entries when
+ * the network goes offline or comes back, so they switch between not
+ * available offline and not loaded. An effect: it tracks the network state.
+ */
+export function refreshBlockChecklistsOnNetworkChange(): void {
+  void connectionState.networkOnline
+  untrack(() => {
+    for (const key of Object.keys(blockChecklistsState.blockChecklists)) {
+      if ((blockChecklistItemUnanswered.get(key)?.size ?? 0) > 0) {
+        refreshBlockChecklistItems(key)
+      }
+    }
+  })
+}
+
 /** Recompute a view's rows from the item values already received. */
 function refreshBlockChecklistItems(key: string): void {
   const state = blockChecklistsState.blockChecklists[key]
   if (!state) return
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, unanswered } = blockChecklistMaps(key)
   const items = checklistViewItems(
     state.sectionId,
     state.annotations,
     values,
     redacted,
     pagePropertiesState.propertyDocumentOptions,
+    shownOffline(unanswered),
   )
   blockChecklistsState.blockChecklists = {
     ...blockChecklistsState.blockChecklists,
@@ -198,7 +247,7 @@ function syncBlockChecklistItemSockets(
   sourceId: DocumentId,
   annotations: ReferenceAnnotation[],
 ): void {
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, unanswered } = blockChecklistMaps(key)
   let sockets = blockChecklistItemSockets.get(key)
   if (!sockets) {
     sockets = new Map()
@@ -211,6 +260,7 @@ function syncBlockChecklistItemSockets(
     sockets.delete(id)
     values.delete(id)
     redacted.delete(id)
+    unanswered.delete(id)
   }
   for (const annotation of annotations) {
     const id = annotation.$ref
@@ -227,6 +277,15 @@ function syncBlockChecklistItemSockets(
       if (mapping.label !== '') paths.add(mapping.label)
       if (mapping.done !== '') paths.add(mapping.done)
     }
+    // FR-CHECK-065: the server refused the entry's document. Its socket stays
+    // in the map, so the next sync does not subscribe to it again.
+    const refuse = () => {
+      if (blockChecklistItemSockets.get(key)?.get(id) !== socket) return
+      redacted.add(id)
+      unanswered.delete(id)
+      values.set(id, {})
+      queueBlockChecklistRefresh(key)
+    }
     const socket = new DocumentSocket(
       id,
       { kind: 'sections', sections: ['properties', ...paths] },
@@ -238,7 +297,17 @@ function syncBlockChecklistItemSockets(
           else delete current[event.section]
           values.set(id, current)
           redacted.delete(id)
+          unanswered.delete(id)
           queueBlockChecklistRefresh(key)
+        },
+        onError(message) {
+          if (entryRefused(message)) refuse()
+        },
+        onStatus(status, detail) {
+          // A closed connection is not a refusal: the entry keeps what it
+          // shows, and its subscription comes back with the connection. Only
+          // the server dropping the document closes it for good.
+          if (status === 'closed' && detail === DOCUMENT_UNAVAILABLE) refuse()
         },
       },
     )
@@ -316,7 +385,7 @@ async function readBlockChecklistItemValues(
   key: string,
   annotations: ReferenceAnnotation[],
 ): Promise<void> {
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, unanswered } = blockChecklistMaps(key)
   await Promise.all(
     annotations.map(async (annotation) => {
       if (values.has(annotation.$ref) || redacted.has(annotation.$ref)) {
@@ -329,13 +398,21 @@ async function readBlockChecklistItemValues(
       if (socket) {
         try {
           await socket.waitForInitial(15_000)
-        } catch {
-          // Unreadable, gone, or not cached offline: as a failed read. An
-          // entry removed meanwhile is no longer the block's concern.
+        } catch (error) {
+          // An entry removed meanwhile is no longer the block's concern.
           if (blockChecklistItemSockets.get(key)?.get(annotation.$ref) !== socket) {
             return
           }
           if (values.has(annotation.$ref)) return
+          // FR-CHECK-065: only the server refusing the entry redacts it. Not
+          // cached offline, or no answer in time, leaves it unanswered: not
+          // available offline while the network is offline, not loaded
+          // otherwise. Its subscription fills it in once the connection
+          // returns.
+          if (!entryRefused(error)) {
+            unanswered.add(annotation.$ref)
+            return
+          }
           redacted.add(annotation.$ref)
           values.set(annotation.$ref, {})
         }
@@ -351,7 +428,14 @@ async function readBlockChecklistItemValues(
           properties: itemSnapshot.properties,
         })
         redacted.delete(annotation.$ref)
-      } catch {
+        unanswered.delete(annotation.$ref)
+      } catch (error) {
+        // FR-CHECK-065: as above; the entry's subscription, opened when the
+        // block is synced, fills in an entry left unanswered here.
+        if (!entryRefused(error)) {
+          unanswered.add(annotation.$ref)
+          return
+        }
         redacted.add(annotation.$ref)
         values.set(annotation.$ref, {})
       }
@@ -371,6 +455,7 @@ function stopBlockChecklist(key: string): void {
   }
   blockChecklistItemValues.delete(key)
   blockChecklistItemRedacted.delete(key)
+  blockChecklistItemUnanswered.delete(key)
   if (key in blockChecklistsState.blockChecklists) {
     const next = { ...blockChecklistsState.blockChecklists }
     delete next[key]
@@ -400,13 +485,14 @@ export async function buildBlockChecklistItems(
   key: string,
 ): Promise<ChecklistItemState[]> {
   await readBlockChecklistItemValues(key, annotations)
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, unanswered } = blockChecklistMaps(key)
   return checklistViewItems(
     sectionId,
     annotations,
     values,
     redacted,
     pagePropertiesState.propertyDocumentOptions,
+    shownOffline(unanswered),
   )
 }
 
@@ -540,7 +626,7 @@ export async function refreshBlockChecklist(
     await loadBlockChecklist(sectionId, state.sourceId, state.section)
     return
   }
-  const { values, redacted } = blockChecklistMaps(key)
+  const { values, redacted, unanswered } = blockChecklistMaps(key)
   await Promise.all(
     entryIds.map(async (id) => {
       try {
@@ -552,6 +638,7 @@ export async function refreshBlockChecklist(
           properties: itemSnapshot.properties,
         })
         redacted.delete(id)
+        unanswered.delete(id)
       } catch {
         // Keep what is shown; the entry's subscription brings changes.
       }
@@ -776,6 +863,14 @@ const blockChecklistItemValues = new Map<
 >()
 
 const blockChecklistItemRedacted = new Map<string, Set<DocumentId>>()
+
+/**
+ * FR-CHECK-064: entries whose first read got no answer (the connection is
+ * down or did not answer in time) while the device holds no copy of them.
+ * They show as not available offline while the network is offline, and as
+ * not loaded otherwise; their subscription fills them in.
+ */
+const blockChecklistItemUnanswered = new Map<string, Set<DocumentId>>()
 
 export function syncBlockChecklists() {
   const page = routingState.selectedId

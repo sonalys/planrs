@@ -165,6 +165,16 @@ const DEVICE_REPLAY_CONCURRENCY = 3
 export const DOCUMENT_UNAVAILABLE = 'The document is no longer available'
 
 /**
+ * FR-CHECK-065: whether an error refuses a document for good. That is the
+ * server's answer that it is not readable or gone, or the hub dropping the
+ * document after one (`DOCUMENT_UNAVAILABLE`). A connection that is down or
+ * slow to answer, or a page not cached offline, is not.
+ */
+export function isDocumentRefused(message: string): boolean {
+  return message === DOCUMENT_UNAVAILABLE || /forbidden|not found/i.test(message)
+}
+
+/**
  * The durable answer this tab saw for a local update (DR-0051): `stored` on
  * `update_ack`; `refused` on a final `update_rejected`, or when a rollback
  * discarded the update (FR-SYNC-037, FR-SYNC-038).
@@ -1753,7 +1763,7 @@ class DocumentHub {
         const sockets = message.document_id
           ? this.socketsForDocument(message.document_id)
           : [...this.sockets()];
-        const fatal = /forbidden|not found/i.test(message.message)
+        const fatal = isDocumentRefused(message.message)
         // FR-SYNC-040: the answer to a subscribe still waiting for one; any
         // other error with a document answers a command.
         const subscription = message.document_id

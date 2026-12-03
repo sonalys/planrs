@@ -7,6 +7,7 @@ import {
   referenceAccess,
   referenceVisible,
 } from '@/lib/app/access.svelte'
+import { connectionState } from '@/lib/app/connection.svelte'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import {
   arrowPath,
@@ -29,6 +30,7 @@ import {
 import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/link'
 import { propertyEntry, propertyValueAtPath } from '@/lib/models/properties'
+import { OFFLINE_REFERENCE } from '@/lib/models/references'
 import {
   type CanvasSectionConfig,
   isReferenceAnnotation,
@@ -73,17 +75,26 @@ async function readDocumentValues(
 }
 
 /**
- * Whether a preview may read a document. Only a checklist's list is read as a
- * part of the page it belongs to. An entry, a row's cell, or a canvas object
- * can point at any page, so it is judged by its own metadata, never with the
- * source page as a made-up parent; an unknown one is asked for and stays
- * hidden until the answer comes (as table cells are, `syncTableData`).
+ * Whether a preview may read a document. A checklist's list is read as a part
+ * of the page it belongs to, and its entries as a part of the list. A row's
+ * cell or a canvas object can point at any page, so it is judged by its own
+ * metadata, never with the source page as a made-up parent; an unknown one is
+ * asked for and stays hidden until the answer comes (as table cells are,
+ * `syncTableData`).
  */
-function previewReadable(id: DocumentId, parentId?: DocumentId): boolean {
-  if (parentId) return canReadReference(id, parentId)
-  const { visible, request } = referenceVisible(id, referenceAccess(id))
+function previewAccess(
+  id: DocumentId,
+  parentId?: DocumentId,
+): 'readable' | 'offline' | 'hidden' {
+  if (parentId) return canReadReference(id, parentId) ? 'readable' : 'hidden'
+  const { visible, request, offline } = referenceVisible(id, referenceAccess(id))
   if (request) ensureReferenceMetadata(id)
-  return visible
+  // FR-ACCESS-012: unknown while offline is not available offline.
+  return visible ? 'readable' : offline ? 'offline' : 'hidden'
+}
+
+function previewReadable(id: DocumentId, parentId?: DocumentId): boolean {
+  return previewAccess(id, parentId) === 'readable'
 }
 
 /**
@@ -192,13 +203,23 @@ export async function loadChecklistPreview(
     ? raw.filter(isReferenceAnnotation)
     : []
   const shown = annotations.slice(0, CHECKLIST_PREVIEW_ENTRIES)
+  // An entry is judged under its list, as a linked checklist judges it
+  // (`syncBlockChecklistItemSockets`).
   const values = await Promise.all(
-    shown.map((annotation) => previewDocument(annotation.$ref)),
+    shown.map((annotation) => previewDocument(annotation.$ref, listId)),
   )
   const entries = shown.flatMap((annotation, index) => {
     const entry = values[index]
-    // An entry the viewer cannot read is left out of the preview.
-    if (!entry) return []
+    if (!entry) {
+      // FR-ACCESS-012: one readable under its list that the device holds no
+      // copy of while offline says it is not available offline.
+      // FR-ACCESS-014: one the local model denies under its list, or any
+      // unread one while online, is left out of the preview.
+      return !connectionState.networkOnline &&
+        canReadReference(annotation.$ref, listId)
+        ? [{ id: annotation.$ref, label: OFFLINE_REFERENCE, done: false }]
+        : []
+    }
     const record = { ...entry.sections, properties: entry.properties }
     const mapping = checklistEntryMapping(annotation)
     const label = checklistLabelValue(
@@ -251,9 +272,12 @@ export async function loadTablePreview(
     rows: cells.map((row) =>
       row.map((cell) => {
         const values = cell ? read.get(cell.$ref) : null
-        return values
-          ? previewValueText(propertyValueAtPath(values.properties, cell.path))
-          : ''
+        if (values && cell) {
+          return previewValueText(propertyValueAtPath(values.properties, cell.path))
+        }
+        // FR-ACCESS-012
+        const id = cell ? tryDocumentId(cell.$ref) : null
+        return id && previewAccess(id) === 'offline' ? OFFLINE_REFERENCE : ''
       }),
     ),
   }

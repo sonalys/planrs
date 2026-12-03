@@ -57,6 +57,7 @@
     tableCellDraftInvalid,
     tableCellEditorValue,
     tableCellRedacted,
+    tableCellUnavailableOffline,
     tableCellSaveTarget,
     tableCellDisplayValueFrom,
     tableCellSaves,
@@ -86,6 +87,7 @@
   {@const cellValue = tableCellValueFrom(config, row.$ref, column)}
   {@const cellShownValue = tableCellDisplayValueFrom(config, row.$ref, column)}
   {@const cellRedacted = tableCellRedacted(config, row.$ref, column)}
+  {@const cellOffline = tableCellUnavailableOffline(config, row.$ref, column)}
   {@const cellReference = tableCellReferenceDisplay(
     config,
     row.$ref,
@@ -182,6 +184,7 @@
         users={pagePropertiesState.propertyUserOptions}
         referenceValues={referencesState.referenceValues}
         redacted={cellRedacted}
+        unavailableOffline={cellOffline}
         referenceTarget={cellReference?.$ref ?? null}
         referenceProperty={cellReference?.path}
         referenceAccess={referenceDisplayAccess}

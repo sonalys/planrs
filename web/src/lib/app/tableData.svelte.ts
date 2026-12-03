@@ -1,4 +1,8 @@
-import { DOCUMENT_UNAVAILABLE, DocumentSocket } from '@/lib/api/socket'
+import {
+  DOCUMENT_UNAVAILABLE,
+  DocumentSocket,
+  isDocumentRefused,
+} from '@/lib/api/socket'
 import type { DocumentId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 import {
@@ -17,6 +21,11 @@ import { viewSourceBlock, viewSourceState } from './viewSources.svelte'
 class TableDataState {
   tableDocValues = $state<Record<DocumentId, Record<string, unknown>>>({})
   tableDocRedacted = $state<Record<DocumentId, boolean>>({})
+  /**
+   * FR-ACCESS-012: documents hidden only because the device is offline and
+   * knows nothing of them; their cells show as not available offline.
+   */
+  tableDocOffline = $state<Record<DocumentId, boolean>>({})
   /**
    * DR-0037: the tables the open page's views show, by view block id, with
    * where their pages are in being read.
@@ -123,7 +132,8 @@ export function stopTableSubscriptions(): void {
   if (
     tableDocSockets.size === 0 &&
     Object.keys(tableDataState.tableDocValues).length === 0 &&
-    Object.keys(tableDataState.tableDocRedacted).length === 0
+    Object.keys(tableDataState.tableDocRedacted).length === 0 &&
+    Object.keys(tableDataState.tableDocOffline).length === 0
   ) {
     return
   }
@@ -131,6 +141,16 @@ export function stopTableSubscriptions(): void {
   tableDocSockets.clear()
   tableDataState.tableDocValues = {}
   tableDataState.tableDocRedacted = {}
+  tableDataState.tableDocOffline = {}
+}
+
+/** FR-ACCESS-012: mark or clear a document as not available offline. */
+function setTableDocOffline(id: DocumentId, offline: boolean): void {
+  if ((tableDataState.tableDocOffline[id] === true) === offline) return
+  const next = { ...tableDataState.tableDocOffline }
+  if (offline) next[id] = true
+  else delete next[id]
+  tableDataState.tableDocOffline = next
 }
 
 function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
@@ -153,17 +173,19 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
     const redacted = { ...tableDataState.tableDocRedacted }
     delete redacted[id]
     tableDataState.tableDocRedacted = redacted
+    setTableDocOffline(id, false)
   }
   for (const id of required) {
     // Resolve against the real metadata, not the current page as a synthetic
     // parent: until the server confirms the page, the cell must stay hidden
     // instead of opening a subscription the local snapshot cannot vouch for.
     const access = referenceAccess(id)
-    const { visible, request } = referenceVisible(id, access)
+    const { visible, request, offline } = referenceVisible(id, access)
     // The local snapshot may not know the page yet; resolve its metadata
     // before subscribing. The cell stays redacted until the server confirms
     // the page, so an unknown id never renders cached content.
     if (request) ensureReferenceMetadata(id)
+    setTableDocOffline(id, offline)
     if (!visible) {
       const existing = tableDocSockets.get(id)
       if (existing) {
@@ -172,6 +194,16 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
         const values = { ...tableDataState.tableDocValues }
         delete values[id]
         tableDataState.tableDocValues = values
+      }
+      // FR-ACCESS-012: unknown while offline is hidden as not available
+      // offline, not redacted; it is resolved when the connection returns.
+      if (offline) {
+        if (tableDataState.tableDocRedacted[id]) {
+          const redacted = { ...tableDataState.tableDocRedacted }
+          delete redacted[id]
+          tableDataState.tableDocRedacted = redacted
+        }
+        continue
       }
       if (!tableDataState.tableDocRedacted[id]) {
         tableDataState.tableDocRedacted = {
@@ -212,7 +244,7 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
         onError(message) {
           // The local snapshot could resolve the cell but the server denied
           // it (or the page is gone): hide the values and redact the cell.
-          if (!/forbidden|not found/i.test(message)) return
+          if (!isDocumentRefused(message)) return
           const active = tableDocSockets.get(id)
           if (active) {
             active.close()

@@ -4,7 +4,12 @@ import type { ComponentProps } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
 import { documentId, userId } from '@/lib/models/ids'
-import { REDACTED_REASON, REDACTED_REFERENCE } from '@/lib/models/references'
+import {
+  OFFLINE_REASON,
+  OFFLINE_REFERENCE,
+  REDACTED_REASON,
+  REDACTED_REFERENCE,
+} from '@/lib/models/references'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*
@@ -353,6 +358,53 @@ describe('RichTextEditor', () => {
     })
     expect(onchange.mock.calls.at(-1)?.[0]).toContain(REDACTED_REFERENCE)
     expect(onchange.mock.calls.at(-1)?.[0]).not.toContain('Secret title')
+  })
+
+  // FR-ACCESS-012, FR-ACCESS-013: a reference not available offline shows
+  // the placeholder, hides the stored label, never stores the placeholder in
+  // the page, and marks it so a copy leaves it out; back online the label
+  // returns.
+  it('shows a reference not available offline without storing the placeholder', async () => {
+    const referenceId = documentId('0190a000-0000-7000-8000-000000000099')
+    const onchange = vi.fn()
+    const value = `<p>See <span data-doc-ref="${referenceId}" data-doc-property="title" class="document-reference">Stored title</span></p>`
+    const rendered = render(RichTextEditor, {
+      value,
+      referenceValues: { [`${referenceId}||title`]: OFFLINE_REFERENCE },
+      onchange,
+    })
+    const editor = rendered.container.querySelector<HTMLElement>(
+      '[role="textbox"][aria-label="Rich text"]',
+    )
+    if (!editor) throw new Error('editor not found')
+
+    await waitFor(() => {
+      expect(editor).toHaveTextContent(OFFLINE_REFERENCE)
+    })
+    expect(editor).not.toHaveTextContent('Stored title')
+    expect(editor).not.toHaveTextContent(REDACTED_REFERENCE)
+    const reference = editor.querySelector(`[data-doc-ref="${referenceId}"]`)
+    expect(reference).toHaveClass('reference-offline')
+    expect(reference).not.toHaveClass('reference-redacted')
+    expect(reference).toHaveAttribute('title', OFFLINE_REASON)
+    expect(
+      reference?.querySelector('[data-offline-placeholder]')?.textContent,
+    ).toBe(OFFLINE_REFERENCE)
+    for (const [html] of onchange.mock.calls) {
+      expect(html).not.toContain(OFFLINE_REFERENCE)
+    }
+
+    // The connection returns and the target resolves.
+    await rendered.rerender({
+      value,
+      referenceValues: { [`${referenceId}||title`]: 'Stored title' },
+      onchange,
+    })
+    await waitFor(() => {
+      expect(editor).toHaveTextContent('Stored title')
+    })
+    expect(editor).not.toHaveTextContent(OFFLINE_REFERENCE)
+    expect(editor.querySelector('[data-offline-placeholder]')).toBeNull()
   })
 
   it('keeps two sessions on the same page in sync and updates their references', async () => {

@@ -75,6 +75,32 @@ beforeEach(() => {
   vi.mocked(workspaceCoreRelations).mockResolvedValue([])
 })
 
+describe('WorkspaceClient document lookups', () => {
+  // FR-ACCESS-011: a null from the device's copy is not the server's answer,
+  // even when nothing marked the device offline before it came.
+  it('says whether the server or the device copy answered', async () => {
+    const client = new WorkspaceClient({ isOnline: () => true })
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({ document: null })
+    await expect(client.lookupDocument(doc)).resolves.toEqual({
+      document: null,
+      fromServer: true,
+    })
+
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(client.lookupDocument(doc)).resolves.toEqual({
+      document: null,
+      fromServer: false,
+    })
+
+    const offline = new WorkspaceClient({ isOnline: () => false })
+    await expect(offline.lookupDocument(doc)).resolves.toEqual({
+      document: null,
+      fromServer: false,
+    })
+    expect(graphqlRequest).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('WorkspaceClient object relations', () => {
   // FR-REL-016
   it('caches the server snapshot so offline share dialogs keep their data', async () => {

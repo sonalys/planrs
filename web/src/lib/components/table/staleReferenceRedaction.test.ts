@@ -2,7 +2,11 @@ import { render, screen } from '@testing-library/svelte'
 import { describe, expect, it, vi } from 'vitest'
 import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
 import { documentId, newColumnId } from '@/lib/models/ids'
-import { REDACTED_REFERENCE } from '@/lib/models/references'
+import {
+  OFFLINE_REASON,
+  OFFLINE_REFERENCE,
+  REDACTED_REFERENCE,
+} from '@/lib/models/references'
 import {
   referenceAccessKind,
   referenceVisibility,
@@ -95,6 +99,7 @@ describe('table reference redaction with a stale document list', () => {
       kind: 'unknown',
       visible: false,
       request: true,
+      offline: false,
     })
 
     render(
@@ -115,6 +120,7 @@ describe('table reference redaction with a stale document list', () => {
       kind: 'readable',
       visible: true,
       request: false,
+      offline: false,
     })
 
     const config = linkedCellConfig('owner')
@@ -166,23 +172,79 @@ describe('table reference redaction with a stale document list', () => {
     expect(screen.getByRole('link', { name: 'Roadmap' })).toBeInTheDocument()
   })
 
-  it('redacts an unknown target while offline', () => {
+  // FR-ACCESS-012: hidden, but as not available offline, never redacted; the
+  // value is not rendered.
+  it('shows an unknown target while offline as not available offline', () => {
     const pending = staleTarget(false)
     expect(pending).toEqual({
       kind: 'unknown',
       visible: false,
       request: false,
+      offline: true,
     })
 
-    render(
-      PropertyValueDisplay,
-      {
-        ...linkedCellProps(linkedCellConfig('owner'), pending.visible),
-        referenceAccess: () => 'unknown',
-      },
-    )
+    render(PropertyValueDisplay, {
+      ...linkedCellProps(linkedCellConfig('owner'), pending.visible),
+      unavailableOffline: pending.offline,
+      referenceAccess: () => 'offline',
+    })
 
+    expect(screen.getByText(OFFLINE_REFERENCE)).toHaveAttribute('title', OFFLINE_REASON)
+    expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
+    expect(screen.queryByText('Alice')).not.toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  // FR-ACCESS-012: a reference value whose target is unknown offline.
+  it('shows a reference value unknown offline as not available offline', () => {
+    render(PropertyValueDisplay, {
+      value: { type: 'reference', value: { $ref: LINKED_PAGE } },
+      documents: [{ id: LINKED_PAGE, title: 'Roadmap' }],
+      referenceAccess: () => 'offline',
+      onOpenDocument: vi.fn(),
+    })
+
+    expect(screen.getByText(OFFLINE_REFERENCE)).toBeInTheDocument()
+    expect(screen.queryByText(REDACTED_REFERENCE)).not.toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  // FR-ACCESS-012, FR-ACCESS-007: back online, the target is resolved on
+  // demand; it shows once the server confirms it, and is redacted only when
+  // the server denies it.
+  it('resolves the target once the connection returns', async () => {
+    const config = linkedCellConfig('owner')
+    const offline = render(PropertyValueDisplay, {
+      ...linkedCellProps(config, false),
+      unavailableOffline: true,
+      referenceAccess: () => 'offline',
+    })
+    expect(screen.getByText(OFFLINE_REFERENCE)).toBeInTheDocument()
+
+    // Back online and still unknown: asked for, hidden until it is answered.
+    const back = staleTarget(true)
+    expect(back.request).toBe(true)
+    expect(back.offline).toBe(false)
+
+    // The server confirms the page.
+    await offline.rerender({
+      ...linkedCellProps(config, true),
+      unavailableOffline: false,
+      referenceAccess: () => 'readable',
+    })
+    expect(screen.queryByText(OFFLINE_REFERENCE)).not.toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Alice' })).toBeInTheDocument()
+
+    // The server denies it instead.
+    const denied = staleTarget(true, true)
+    expect(denied.offline).toBe(false)
+    await offline.rerender({
+      ...linkedCellProps(config, denied.visible),
+      unavailableOffline: denied.offline,
+      referenceAccess: () => 'unknown',
+    })
     expect(screen.getByText(REDACTED_REFERENCE)).toBeInTheDocument()
+    expect(screen.queryByText(OFFLINE_REFERENCE)).not.toBeInTheDocument()
   })
 
   it('redacts a target the server denied', () => {
@@ -191,6 +253,7 @@ describe('table reference redaction with a stale document list', () => {
       kind: 'unknown',
       visible: false,
       request: false,
+      offline: false,
     })
 
     render(PropertyValueDisplay, {
