@@ -247,6 +247,82 @@ function caretRect(point: SelectionPoint): DOMRect {
   return new DOMRect(box.left, box.top, 0, box.height)
 }
 
+/** Every box a caret at `point` may be drawn in, in reading order. */
+function caretRects(point: SelectionPoint): DOMRect[] {
+  const range = document.createRange()
+  try {
+    range.setStart(point.node, point.offset)
+    range.collapse(true)
+  } catch {
+    return []
+  }
+  return [...range.getClientRects()].filter((rect) => rect.height > 0)
+}
+
+/** Two boxes are on one line when each spans the other's middle. */
+function sameLine(a: DOMRect, b: DOMRect): boolean {
+  const middleA = (a.top + a.bottom) / 2
+  const middleB = (b.top + b.bottom) / 2
+  return middleA > b.top && middleA < b.bottom && middleB > a.top && middleB < a.bottom
+}
+
+/** The block of text a point's line belongs to. */
+const LINE_BLOCK_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, pre, .rich-text-content'
+
+/**
+ * The position before the spaces and tabs just before `point`, in the same
+ * block of text and outside references and mentions; null when no space or
+ * tab is there.
+ */
+function beforeSpaces(point: SelectionPoint): SelectionPoint | null {
+  if (!(point.node instanceof Text)) return null
+  const block = point.node.parentElement?.closest(LINE_BLOCK_SELECTOR)
+  const nodes = block ? textNodes(block as HTMLElement) : [point.node]
+  let index = nodes.indexOf(point.node)
+  if (index < 0) return null
+  let offset = point.offset
+  let found: SelectionPoint | null = null
+  for (;;) {
+    const node = nodes[index]
+    if (!node) break
+    if (offset > 0) {
+      const character = node.data.charAt(offset - 1)
+      if (character !== ' ' && character !== '\t') break
+      offset -= 1
+      found = { node, offset }
+      continue
+    }
+    const previous = nodes[index - 1]
+    if (!previous || previous.parentElement?.closest(ATOM_SELECTOR)) break
+    index -= 1
+    offset = previous.length
+  }
+  return found
+}
+
+/**
+ * FR-SECTION-116: the end of a line as a caret position drawn on that line
+ * alone.
+ *
+ * A line that wraps after a space ends, in the document, where the next line
+ * starts: after that space. A caret there may be drawn at the end of the one
+ * line or at the start of the next, as the browser chooses, and Chromium
+ * draws a caret a script places there at the start of the next line. Before
+ * the spaces the line ends with is the same end of the line, drawn only
+ * there. A point drawn on one line only, or with no space before it, is
+ * returned as it is.
+ */
+export function lineEndOnItsLine(point: SelectionPoint): SelectionPoint {
+  const [line, ...others] = caretRects(point)
+  if (!line || others.every((rect) => sameLine(rect, line))) return point
+  const before = beforeSpaces(point)
+  if (!before) return point
+  const drawn = caretRects(before)
+  return drawn.length > 0 && drawn.every((rect) => sameLine(rect, line))
+    ? before
+    : point
+}
+
 function lineHeightOf(element: Element, fallback: number): number {
   const value = Number.parseFloat(getComputedStyle(element).lineHeight)
   return Number.isFinite(value) && value > 0 ? value : fallback || 20

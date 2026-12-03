@@ -58,6 +58,7 @@
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { focusSectionTarget } from '@/lib/navigation/focusNavigation'
   import {
+    lineEndOnItsLine,
     lineSelectionPoint,
     resolveSelectionPoint,
     selectionPointNear,
@@ -1545,7 +1546,14 @@
       if (!row || !label || !bridge.contains(row)) return
       stops = [label]
     }
-    const point = selectionPointNear(stops, event.clientX, event.clientY)
+    const near = selectionPointNear(stops, event.clientX, event.clientY)
+    // FR-SECTION-116: from the right of a line that wraps, its end, drawn at
+    // the end of that line and not at the start of the next.
+    const nearCaret = near ? caretRangeRect(near) : null
+    const point =
+      near && nearCaret && event.clientX > nearCaret.left
+        ? lineEndOnItsLine(near)
+        : near
     const editor = (
       point?.node instanceof Element ? point.node : point?.node.parentElement
     )?.closest<HTMLElement>('.rich-text-content')
@@ -1633,8 +1641,12 @@
       pressedBesideBlock = true
       deactivatePageSelectionBridge(true)
       caret.focus({ preventScroll: true })
-      // The caret is the bar beside the block, not a text caret anywhere.
-      window.getSelection()?.removeAllRanges()
+      // FR-SECTION-097: the caret is the browser's own, drawn where the
+      // selection is: collapsed inside the position beside the block, and
+      // nowhere else. Focus puts it there, but only when focus moves; a
+      // selection cleared here stays cleared in some Chromium builds, which
+      // leaves the position focused and no caret drawn (FR-SECTION-115).
+      showBlockCaret(caret)
       // FR-SECTION-071: a drag from here selects from the position after the
       // block (or before it, FR-SECTION-090), between it and its neighbor,
       // to the pointer.

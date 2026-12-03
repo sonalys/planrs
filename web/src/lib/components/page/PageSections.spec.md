@@ -169,6 +169,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   that line: at its start from the left of its text, at its end from the
   right. The selection shall not be left in the chrome of a block, where no
   editor holds it.
+- **FR-SECTION-116** When a writer presses the mouse right of a line of page
+  text that wraps onto the next line (`FR-SECTION-070`), the system shall
+  show the caret at the end of the line pressed beside, never at the start
+  of the line below it.
 - **FR-SECTION-072** When a writer presses the mouse on the bare box of a
   checklist row, between and around its checkbox, label, and buttons, the
   system shall place the caret in that row's entry: at its start from the
@@ -191,6 +195,11 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   applies instead and the caret goes to the end of that line. The browser's
   own text caret shall never be shown inside an opaque block's frame. A press
   with a finger or a pen is left to the browser.
+- **FR-SECTION-115** When a press places the caret after or before an opaque
+  block (`FR-SECTION-083`, `FR-SECTION-090`), the system shall show that
+  caret beside the block (`FR-SECTION-050`, `FR-SECTION-089`) as soon as the
+  press is taken, for a press anywhere in the blank space beside the block
+  at its height, near the block or far from it, in every supported browser.
 - **FR-SECTION-071** When a writer drags from a press under `FR-SECTION-070`,
   `FR-SECTION-072`, or `FR-SECTION-083`, the system shall select from that
   caret (for `FR-SECTION-083`, the position after the block) to the pointer,
@@ -717,6 +726,15 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   row's checkbox label; the checkbox and the row's buttons still take their
   own presses (`placeCaretBesideContent` in `PageSections.svelte`,
   `PLACE_CARET_EVENT` in `richTextSelection.ts`).
+- `FR-SECTION-116` — `PageSections.selection.browser.test.ts` ("caret at the
+  end of a wrapped line") wraps a paragraph in a narrow column and presses
+  with a real mouse in the right margin beside every line but the last; it
+  asserts the caret is collapsed after the line's last word, before the space
+  the line wraps at, and that every box the caret may be drawn in is on the
+  pressed line, and that a typed key goes on that word. Without the change
+  the caret was after the space, also the start of the next line, where
+  Chromium 152 drew it (`lineEndOnItsLine` in `selectionStops.ts`,
+  `placeCaretBesideContent` in `PageSections.svelte`).
 - `FR-SECTION-072` — `PageSections.selection.browser.test.ts` presses the
   strip between the checkbox and the label of a row whose editor last had
   its caret at its end, and asserts the entry has focus and a typed key
@@ -744,6 +762,21 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   `CanvasText` under forced colors, still 2px wide (`placeCaretBesideBlock` in
   `PageSections.svelte`, `.block-end-caret` in `app.css`). Running-app
   check: the undo shortcut after that Backspace restores the block.
+- `FR-SECTION-115` — `PageSections.selection.browser.test.ts` ("shows the
+  caret after a block from the press itself") widens the right margin to
+  320px and presses with a real mouse 16px right of a table, a view, a
+  canvas, a narrow image, and an empty checklist, and 10px from the margin's
+  far edge; when the page has handled each press (a `mousedown` listener on
+  the window after the page's own), it asserts the caret after the block has
+  focus and holds the only, collapsed selection, so the browser draws its
+  caret there without putting back a selection by itself. Headless Chromium
+  puts a cleared selection back before the button is let go and so hid the
+  defect; Chromium 152 in the OpenCode desktop app does not, and showed no
+  caret after any press beside a block but one on the caret's own bar
+  (`placeCaretBesideBlock` in `PageSections.svelte`, `showBlockCaret` in
+  `blockCaret.ts`). Running-app check (that Chromium, 1306px wide, All
+  features page): presses far right of the link, the views, the table, and
+  the canvas each focus the caret after the block with the selection in it.
 - `FR-SECTION-089`–`FR-SECTION-096` — `PageSections.selection.browser.test.ts`
   (`PageSections caret before a block`) presses with a real mouse in the
   frame left of a centred image and asserts the caret before it has focus
