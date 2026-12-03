@@ -86,7 +86,10 @@ server and WASM core, signs in (creating the administrator on a fresh
 database), and adds the demo content. It is an OpenCode task the user can
 close; closing or killing it, or `bash scripts/agent-env.sh down`, removes
 everything it started, including this checkout's files in
-`/tmp/opencode/deployments`. Only a failed `up` leaves its logs there, to
+`/tmp/opencode/deployments`. A task that ends while an agent is working (an
+error such as `Shell.NotFoundError` from the shell tool) was closed by the
+user: the agent does not start it again unless asked (see `AGENTS.md`, "See
+the running app"). Only a failed `up` leaves its logs there, to
 be read; its `failed: <step>` line names the step. `--page` ignores case and
 a page's leading icon; an unknown title prints the titles there are.
 `up --empty` skips the demo, `up --fresh` discards a container left behind

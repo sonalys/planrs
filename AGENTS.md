@@ -223,6 +223,11 @@ when its task is closed. A read-only look needs no worktree of its own.
 blocks without a browser. For API checks, use the session's cookie jar:
 `curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/..."`. Leave
 the task running when you finish; it is an OpenCode task the user closes.
+If the `up` task ends while you are working (its background result is an
+error such as `Shell.NotFoundError`, or it reports `stopped`, and the
+preview no longer answers), the user stopped it on purpose: do not run `up`
+again on your own. Tell them the preview is down and that you will start it
+again when they ask, and carry on with work that needs no preview.
 Run `bash scripts/agent-env.sh down` only when asked, or after merging when
 you remove the worktree the preview runs from (see "Merging: verify
 once"); a preview cannot outlive its checkout. For a workspace

@@ -2720,9 +2720,11 @@ tr.property-editing td {
 }
 
 /* The caret position after a block: Backspace there removes the block. It
-   stands just past the block's content, as tall as the block, and blinks like
-   a text caret while it has focus. The caret before a block (FR-SECTION-089)
-   is the same bar on the other side, where Delete removes the block. */
+   stands just past the block's content, as tall as the block. The caret
+   before a block (FR-SECTION-089) is the same on the other side, where Delete
+   removes the block. Each is an empty editing host, so with focus it shows
+   the browser's own caret (FR-SECTION-097), which blinks as the caret in text
+   does; blockCaret.ts sizes its font so that caret is the block's height. */
 .block-end-caret,
 .block-start-caret {
   position: absolute;
@@ -2730,11 +2732,23 @@ tr.property-editing td {
   bottom: 0;
   left: calc(100% + 3px);
   width: 2px;
+  margin: 0;
   padding: 0;
   border: 0;
   border-radius: 1px;
+  /* A browser that widens a tall caret (Firefox on Linux, in proportion to
+     its height) shows no more of it than the 2px the bar has always had.
+     Firefox paints the caret where an element's own overflow clip does not
+     reach, so the clip path, which cuts everything the element paints,
+     does it. */
+  overflow: clip;
+  clip-path: inset(0);
+  white-space: pre;
   background: transparent;
+  /* The caret takes this color, as the caret in the page's text does. */
+  color: var(--text);
   cursor: text;
+  outline: none;
 }
 
 .block-start-caret {
@@ -2742,36 +2756,19 @@ tr.property-editing td {
   left: auto;
 }
 
-.block-end-caret:focus,
-.block-end-caret:hover,
-.block-start-caret:focus,
-.block-start-caret:hover {
+/* Hovering shows where a press puts the caret. */
+.block-end-caret:hover:not(:focus),
+.block-start-caret:hover:not(:focus) {
   background: var(--text);
-  outline: none;
 }
 
-/* FR-SECTION-050: forced colors repaint the background, so the bar is drawn
-   as a border in the system text color instead, as wide as before. */
+/* FR-SECTION-050: forced colors repaint the background, so the hover bar is
+   drawn as a border in the system text color instead, as wide as before. */
 @media (forced-colors: active) {
-  .block-end-caret:focus,
-  .block-end-caret:hover,
-  .block-start-caret:focus,
-  .block-start-caret:hover {
+  .block-end-caret:hover:not(:focus),
+  .block-start-caret:hover:not(:focus) {
     width: 0;
     border-inline-start: 2px solid CanvasText;
-  }
-}
-
-@keyframes block-end-caret-blink {
-  50% {
-    opacity: 0;
-  }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .block-end-caret:focus,
-  .block-start-caret:focus {
-    animation: block-end-caret-blink 1.06s steps(1) infinite;
   }
 }
 

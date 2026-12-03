@@ -28,6 +28,15 @@ const heading: PageSectionEntry = {
   value: 'Hello',
 }
 
+/** An opaque block: it has a caret position after it (FR-SECTION-010). */
+const tableBlock: PageSectionEntry = {
+  id: trySectionId(
+    '0190a000-0000-7000-8000-000000000502',
+  ) as PageSectionEntry['id'],
+  type: 'table',
+  table: { columns: [], rows: [], cells: {} },
+}
+
 const commands = SECTION_COMMANDS.slice(0, 3)
 
 function renderHarness(
@@ -65,7 +74,11 @@ describe('PageSections command menu binding', () => {
 
   it('deletes a block from the trailing caret with Backspace', async () => {
     const onRemoveBlockEnd = vi.fn()
-    renderHarness(0, { onRemoveBlockEnd })
+    renderHarness(0, {
+      onRemoveBlockEnd,
+      sections: [tableBlock],
+      newSectionAfterKey: null,
+    })
     const caret = await waitFor(() => {
       const element = document.querySelector('.block-end-caret')
       if (!element) throw new Error('Missing block end caret')
@@ -73,13 +86,17 @@ describe('PageSections command menu binding', () => {
     })
     ;(caret as HTMLElement).focus()
     await fireEvent.keyDown(caret, { key: 'Backspace' })
-    expect(onRemoveBlockEnd).toHaveBeenCalledWith(heading.id)
+    expect(onRemoveBlockEnd).toHaveBeenCalledWith(tableBlock.id)
   })
 
   // FR-SECTION-028
   it('treats arrow keys on the trailing block caret as caret moves', async () => {
     const onRemoveBlockEnd = vi.fn()
-    renderHarness(0, { onRemoveBlockEnd })
+    renderHarness(0, {
+      onRemoveBlockEnd,
+      sections: [tableBlock],
+      newSectionAfterKey: null,
+    })
     const caret = await waitFor(() => {
       const element = document.querySelector<HTMLElement>('.block-end-caret')
       if (!element) throw new Error('Missing block end caret')
@@ -103,7 +120,12 @@ describe('PageSections command menu binding', () => {
   it('adds a block below when Enter is pressed on the trailing block caret', async () => {
     const onAddSectionAfter = vi.fn()
     const onRemoveBlockEnd = vi.fn()
-    renderHarness(0, { onAddSectionAfter, onRemoveBlockEnd })
+    renderHarness(0, {
+      onAddSectionAfter,
+      onRemoveBlockEnd,
+      sections: [tableBlock],
+      newSectionAfterKey: null,
+    })
     const caret = await waitFor(() => {
       const element = document.querySelector<HTMLElement>('.block-end-caret')
       if (!element) throw new Error('Missing block end caret')
@@ -113,19 +135,42 @@ describe('PageSections command menu binding', () => {
 
     await fireEvent.keyDown(caret, { key: 'Enter' })
 
-    expect(onAddSectionAfter).toHaveBeenCalledWith(heading.id)
+    expect(onAddSectionAfter).toHaveBeenCalledWith(tableBlock.id)
     expect(onRemoveBlockEnd).not.toHaveBeenCalled()
   })
 
   // FR-SECTION-025
   it('keeps the trailing block caret out of the Tab order', async () => {
-    renderHarness(0)
+    renderHarness(0, { sections: [tableBlock], newSectionAfterKey: null })
     await waitFor(() =>
       expect(document.querySelector('.block-end-caret')).not.toBeNull(),
     )
     for (const caret of document.querySelectorAll('.block-end-caret')) {
       expect(caret).toHaveAttribute('tabindex', '-1')
     }
+  })
+
+  // FR-SECTION-098
+  it('gives only an opaque block a caret position after it', async () => {
+    const text: PageSectionEntry = {
+      id: trySectionId(
+        '0190a000-0000-7000-8000-000000000503',
+      ) as PageSectionEntry['id'],
+      type: 'text',
+      value: '<p>Plain text</p>',
+    }
+    renderHarness(0, { sections: [heading, text, tableBlock] })
+    await waitFor(() =>
+      expect(
+        document.querySelector(`[data-block-end="${tableBlock.id}"]`),
+      ).not.toBeNull(),
+    )
+
+    expect(
+      document.querySelector(`[data-block-end="${heading.id}"]`),
+    ).toBeNull()
+    expect(document.querySelector(`[data-block-end="${text.id}"]`)).toBeNull()
+    expect(document.querySelectorAll('.block-end-caret')).toHaveLength(1)
   })
 
   // FR-SECTION-015

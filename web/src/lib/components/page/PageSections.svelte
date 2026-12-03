@@ -48,6 +48,13 @@
   import type { ColumnId, SectionId, TableRowKey } from '@/lib/models/ids'
   import { pageFlowRuns } from '@/lib/models/pageFlow'
   import type { PageReference } from '@/lib/models/references'
+  import {
+    clearBlockCaret,
+    hideBlockCaret,
+    isBlockCaret,
+    refuseBlockCaretInput,
+    showBlockCaret,
+  } from '@/lib/navigation/blockCaret'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { focusSectionTarget } from '@/lib/navigation/focusNavigation'
   import {
@@ -1999,7 +2006,7 @@
         const contents = document.createElement('div')
         contents.append(selection.getRangeAt(0).cloneContents())
         for (const control of contents.querySelectorAll(
-          'button:not([data-user-id]), input, .rich-text-toolbar, .heading-level-menu, .page-section-draft-host, .page-section-dropzone-host, [aria-hidden="true"], .document-reference-tooltip',
+          'button:not([data-user-id]), input, .rich-text-toolbar, .heading-level-menu, .page-section-draft-host, .page-section-dropzone-host, [aria-hidden="true"], .document-reference-tooltip, [data-block-end], [data-block-start]',
         )) control.remove()
         for (const element of contents.querySelectorAll(
           '[data-section-id], [data-section-widget], [data-page-section], [data-focus-key], [contenteditable]',
@@ -2041,6 +2048,9 @@
 
   /** Whether a focused element takes a paste of text itself. */
   function takesTextPaste(element: Element): boolean {
+    // A caret position beside a block is editable only to show the caret; a
+    // paste there is the page's (FR-SECTION-089).
+    if (isBlockCaret(element)) return false
     if (element instanceof HTMLElement && element.isContentEditable) return true
     if (element instanceof HTMLTextAreaElement) return true
     return (
@@ -3498,13 +3508,27 @@
 {/snippet}
 
 {#snippet blockEndCaret(sectionId: PageSectionKey)}
-  {#if pageCanWrite}
-    <button
-      type="button"
+  <!-- FR-SECTION-098: only an opaque block has a caret position after it; the
+       end of a text or heading block is a position in its own text. -->
+  {#if pageCanWrite && isOpaqueSection(pageSections.find((entry) => entry.id === sectionId))}
+    <!-- FR-SECTION-050, FR-SECTION-097: an empty editing host, so the caret
+         shown here is the browser's own and blinks as the caret in text does
+         (blockCaret.ts). Nothing is ever typed into it. -->
+    <div
       class="block-end-caret"
+      role="textbox"
+      aria-multiline="false"
+      contenteditable="true"
+      inputmode="none"
+      spellcheck="false"
       tabindex="-1"
       data-block-end={sectionId}
-      aria-label="Place caret after block"
+      aria-label="After block"
+      onfocus={(event) => showBlockCaret(event.currentTarget)}
+      onblur={(event) => hideBlockCaret(event.currentTarget)}
+      onbeforeinput={refuseBlockCaretInput}
+      oninput={(event) => clearBlockCaret(event.currentTarget, event)}
+      oncompositionend={(event) => clearBlockCaret(event.currentTarget, event)}
       onkeydown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey) return
         if (event.key === 'Home' || event.key === 'End') {
@@ -3544,23 +3568,32 @@
         }
         onRemoveBlockEnd(sectionId)
       }}
-    ></button>
+    ></div>
   {/if}
 {/snippet}
 
 {#snippet blockStartCaret(sectionId: PageSectionKey)}
   {#if pageCanWrite}
-    <!-- FR-SECTION-089: the caret position before a block. It is a caret,
-         not a text caret anywhere, so no DOM selection stays behind it. -->
-    <button
-      type="button"
+    <!-- FR-SECTION-089, FR-SECTION-097: the caret position before a block,
+         shown as the caret after a block is. The only selection while it has
+         focus is the collapsed one inside it, where the caret is drawn. -->
+    <div
       class="block-start-caret"
+      role="textbox"
+      aria-multiline="false"
+      contenteditable="true"
+      inputmode="none"
+      spellcheck="false"
       tabindex="-1"
       data-block-start={sectionId}
-      aria-label="Place caret before block"
-      onfocus={() => window.getSelection()?.removeAllRanges()}
+      aria-label="Before block"
+      onfocus={(event) => showBlockCaret(event.currentTarget)}
+      onblur={(event) => hideBlockCaret(event.currentTarget)}
+      onbeforeinput={refuseBlockCaretInput}
+      oninput={(event) => clearBlockCaret(event.currentTarget, event)}
+      oncompositionend={(event) => clearBlockCaret(event.currentTarget, event)}
       onkeydown={(event) => blockStartKeydown(event, sectionId)}
-    ></button>
+    ></div>
   {/if}
 {/snippet}
 
@@ -3861,7 +3894,6 @@
         </div>
       </div>
     {@render pageSectionArrangeChrome(section.id)}
-      {@render blockEndCaret(section.id)}
     </section>
   {:else}
     <section
@@ -3940,7 +3972,6 @@
       </div>
       </div>
     {@render pageSectionArrangeChrome(section.id)}
-      {@render blockEndCaret(section.id)}
     </section>
   {/if}
       {#if !pageReorderMode}{@render sectionDraft(section.id)}{/if}
