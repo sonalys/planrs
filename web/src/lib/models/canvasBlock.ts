@@ -74,7 +74,7 @@ export function canvasImageFit(block: { fit?: unknown }): CanvasImageFit {
  * least this tall for its width shows the card's image on top; a wider one
  * shows it beside the text.
  */
-export const CANVAS_LINK_STACKED_RATIO = 0.7
+const CANVAS_LINK_STACKED_RATIO = 0.7
 
 /**
  * FR-CANVAS-180: the card layout a link object shows: the one stored, or
