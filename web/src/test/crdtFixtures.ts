@@ -1,28 +1,11 @@
-import { parseIndexTree, type IndexTree, PROJECTS_FOLDER_KEY } from '@/lib/models/indexTree'
-import { WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-
-const INDEX_SHAPE = { title: 'string', tree: 'string', scratch: 'string' }
-
-function indexTree(name: string): IndexTree {
-  return {
-    nodes: [
-      {
-        name: 'Workspace',
-        icon: '🏠',
-        filter: { folder: WORKSPACE_FOLDER_KEY },
-        children: [
-          {
-            name,
-            icon: '🚀',
-            filter: { folder: PROJECTS_FOLDER_KEY },
-            children: [],
-          },
-        ],
-      },
-    ],
-  }
-}
+import { readIndex, seedIndex, updateFolder } from '@/lib/collab/indexDocument'
+import {
+  type IndexTree,
+  readIndexTree,
+  workspaceFolderOf,
+} from '@/lib/models/indexTree'
+import type { Snapshot } from '@/lib/models/types'
 
 /**
  * Builds the index document before and after a folder rename. `update` is the
@@ -34,21 +17,20 @@ export async function indexStateWithFolder(
 ): Promise<{ initial: Uint8Array; update: Uint8Array; renamed: Uint8Array }> {
   await initWasm()
   const document = new WasmCrdtDocument()
-  document.defineShape('workspace-index', JSON.stringify(INDEX_SHAPE))
-  document.setSection('title', JSON.stringify('planrs'))
-  document.setSection(
-    'tree',
-    JSON.stringify(JSON.stringify(indexTree(before), null, 2)),
-  )
-  document.setSection('scratch', JSON.stringify(''))
+  seedIndex(document)
+  // The Projects folder, by name: its id is generated.
+  const projects = workspaceFolderOf(readIndex(document).nodes)?.children?.find(
+    (node) => node.name === 'Projects',
+  )?.id
+  if (!projects) throw new Error('the seeded index has no Projects folder')
+  updateFolder(document, projects, { name: before })
   const initial = document.encodeState()
-  const update = document.setSection(
-    'tree',
-    JSON.stringify(JSON.stringify(indexTree(after), null, 2)),
-  )
+  const [update] = updateFolder(document, projects, { name: after })
+  if (!update) throw new Error('the rename changed nothing')
   return { initial, update, renamed: document.encodeState() }
 }
 
-export function indexTreeOf(value: unknown): IndexTree {
-  return parseIndexTree(JSON.stringify(value))
+/** The folder tree a snapshot of the index document holds. */
+export function indexTreeOf(snapshot: Snapshot): IndexTree {
+  return readIndexTree(snapshot.blocks, snapshot.parents, [])
 }

@@ -57,7 +57,7 @@ describe('update ids', () => {
     })
     Y.applyUpdate(right, Y.mergeUpdates([typed, more]))
     const other = yjsUpdate(right, () =>
-      right.getArray('list:page-block-order').insert(0, ['1', '2', '3']),
+      right.getArray('list:display-order').insert(0, ['1', '2', '3']),
     )
     const merged = Y.mergeUpdates([typed, more, other])
     // A gap between this client's two runs: Yjs writes a skip between them.

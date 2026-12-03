@@ -107,7 +107,9 @@ class FakeWebSocket {
   }
 
   /** Several messages in one frame (FR-WS-004). */
-  receiveFrame(...messages: Array<{ type: string } & Record<string, unknown>>): void {
+  receiveFrame(
+    ...messages: Array<{ type: string } & Record<string, unknown>>
+  ): void {
     this.onmessage?.(serverFrameEvent(...messages))
   }
 
@@ -160,7 +162,9 @@ function binaryFrame(id: string, update: Uint8Array): ArrayBuffer {
 }
 
 async function openedSocket(): Promise<FakeWebSocket> {
-  await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+  await vi.waitFor(() =>
+    expect(FakeWebSocket.instances.length).toBeGreaterThan(0),
+  )
   const socket = FakeWebSocket.instances.at(-1)
   if (!socket) throw new Error('WebSocket was not created')
   await vi.waitFor(() => expect(socket.readyState).toBe(FakeWebSocket.OPEN))
@@ -171,9 +175,9 @@ async function subscriptions(
   socket: FakeWebSocket,
 ): Promise<Array<Record<string, unknown>>> {
   await vi.waitFor(() => {
-    expect(socket.jsonMessages().some((message) => message.type === 'subscribe')).toBe(
-      true,
-    )
+    expect(
+      socket.jsonMessages().some((message) => message.type === 'subscribe'),
+    ).toBe(true)
   })
   return socket.jsonMessages().filter((message) => message.type === 'subscribe')
 }
@@ -259,7 +263,6 @@ describe('document sockets', () => {
         state_vector: new Uint8Array(),
       },
     ])
-
   })
 
   it('receives reference label values from the subscribed section', async () => {
@@ -352,7 +355,9 @@ describe('document sockets', () => {
     })
     transport.receiveBinary(binaryFrame(indexId, rename.initial))
     await vi.waitFor(() => expect(initialStates).toHaveLength(1))
-    expect(folderName(await snapshotFromState(initialStates[0]))).toBe('Projects')
+    expect(folderName(await snapshotFromState(initialStates[0]))).toBe(
+      'Projects',
+    )
 
     transport.receiveBinary(binaryFrame(indexId, rename.renamed))
     await vi.waitFor(() => expect(updates).toHaveLength(1))
@@ -365,11 +370,8 @@ describe('document sockets', () => {
     expect(folderName(merged)).toBe('Programs')
     expect(structureOf(replica)).toBe(structureOf(merged))
 
-    const before = resolveFolderTree(
-      indexTreeOf(JSON.parse(replica.sections.tree as string)).nodes,
-      [],
-    )
-    const afterTree = indexTreeOf(JSON.parse(merged.sections.tree as string))
+    const before = resolveFolderTree(indexTreeOf(replica).nodes, [])
+    const afterTree = indexTreeOf(merged)
     const renamed = renameResolvedFolders(afterTree.nodes, before.folders)
     expect(renamed[0]?.children?.[0]?.name).toBe('Programs')
     expect(renamed[0]?.children?.[0]?.pages).toEqual(
@@ -384,15 +386,19 @@ describe('document sockets', () => {
     const events: Array<{ actor_id?: string; created_at?: string } | null> = []
     let initialized = 0
     open(
-      new DocumentSocket(target, { kind: 'document' }, {
-        canWrite: () => true,
-        onInitial() {
-          initialized += 1
+      new DocumentSocket(
+        target,
+        { kind: 'document' },
+        {
+          canWrite: () => true,
+          onInitial() {
+            initialized += 1
+          },
+          onUpdate(_update, event) {
+            events.push(event)
+          },
         },
-        onUpdate(_update, event) {
-          events.push(event)
-        },
-      }),
+      ),
     )
 
     const transport = await openedSocket()
@@ -437,15 +443,19 @@ describe('document sockets', () => {
     const initials: Uint8Array[] = []
     const updates: Uint8Array[] = []
     open(
-      new DocumentSocket(target, { kind: 'document' }, {
-        canWrite: () => true,
-        onInitial(state) {
-          initials.push(state)
+      new DocumentSocket(
+        target,
+        { kind: 'document' },
+        {
+          canWrite: () => true,
+          onInitial(state) {
+            initials.push(state)
+          },
+          onUpdate(update) {
+            updates.push(update)
+          },
         },
-        onUpdate(update) {
-          updates.push(update)
-        },
-      }),
+      ),
     )
 
     const transport = await openedSocket()
@@ -495,11 +505,15 @@ describe('document sockets', () => {
     // to the subscription that just ended.
     const updates: Uint8Array[] = []
     const second = open(
-      new DocumentSocket(target, { kind: 'stream' }, {
-        onUpdate(update) {
-          updates.push(update)
+      new DocumentSocket(
+        target,
+        { kind: 'stream' },
+        {
+          onUpdate(update) {
+            updates.push(update)
+          },
         },
-      }),
+      ),
     )
     const state = second.waitForInitial()
     await vi.waitFor(() =>
@@ -524,26 +538,27 @@ describe('document sockets', () => {
     // The update alone is not a document: it has no shape and no title.
     for (const bytes of [await state, await joined]) {
       const snapshot = await snapshotFromState(bytes)
-      expect(snapshot.shape?.name).toBe('workspace-index')
-      expect(snapshot.sections.title).toBe('planrs')
+      expect(snapshot.properties.title).toBe('planrs')
       expect(folderName(snapshot)).toBe('Programs')
     }
     expect(updates).toEqual([])
     // Nor did it replace what this device keeps of the document.
     const cached = await readCachedState(target)
     if (!cached) throw new Error('the document is not cached')
-    expect((await snapshotFromState(cached)).shape?.name).toBe(
-      'workspace-index',
-    )
+    expect((await snapshotFromState(cached)).properties.title).toBe('planrs')
   })
 
   it('sends folder rename updates as binary index document updates', async () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000206')
     const rename = await indexStateWithFolder('Projects', 'Programs')
     const socket = open(
-      new DocumentSocket(indexId, { kind: 'stream' }, {
-        canWrite: () => true,
-      }),
+      new DocumentSocket(
+        indexId,
+        { kind: 'stream' },
+        {
+          canWrite: () => true,
+        },
+      ),
     )
 
     const transport = await openedSocket()
@@ -654,7 +669,12 @@ describe('document sockets', () => {
     const state = Y.encodeStateAsUpdate(doc)
     // The acknowledgement and the first state share a frame (FR-WS-008).
     transport.receiveFrame(
-      { type: 'subscribed', document_id: target, scope: 'document', last_event_id: 1 },
+      {
+        type: 'subscribed',
+        document_id: target,
+        scope: 'document',
+        last_event_id: 1,
+      },
       { type: 'update', document_id: target, payload: state },
     )
     await vi.waitFor(() => expect(states).toHaveLength(1))
@@ -663,7 +683,11 @@ describe('document sockets', () => {
     doc.getMap('map:properties').set('title', 'Second')
     transport.receiveFrame(
       { type: 'document_event', document_id: target, id: 2, resync: false },
-      { type: 'update', document_id: target, payload: Y.encodeStateAsUpdate(doc, before) },
+      {
+        type: 'update',
+        document_id: target,
+        payload: Y.encodeStateAsUpdate(doc, before),
+      },
     )
     await vi.waitFor(() => expect(events).toEqual([2]))
   })
@@ -700,7 +724,9 @@ describe('document sockets', () => {
     const truncated = new Uint8Array(frame.length + 3)
     truncated.set(frame)
     truncated.set([7, 1, 2], frame.length)
-    transport.onmessage?.(new MessageEvent('message', { data: truncated.buffer }))
+    transport.onmessage?.(
+      new MessageEvent('message', { data: truncated.buffer }),
+    )
     await vi.waitFor(() => expect(errors).toHaveLength(1))
     expect(subscribed).toEqual([])
   })
@@ -729,8 +755,17 @@ describe('document sockets', () => {
     const doc = new Y.Doc()
     doc.getMap('map:properties').set('title', 'State')
     transport.receiveFrame(
-      { type: 'subscribed', document_id: target, scope: 'stream', last_event_id: 1 },
-      { type: 'update', document_id: target, payload: Y.encodeStateAsUpdate(doc) },
+      {
+        type: 'subscribed',
+        document_id: target,
+        scope: 'stream',
+        last_event_id: 1,
+      },
+      {
+        type: 'update',
+        document_id: target,
+        payload: Y.encodeStateAsUpdate(doc),
+      },
     )
     await vi.waitFor(() => expect(states).toHaveLength(1))
     expect(failure).toHaveBeenCalledOnce()
@@ -777,10 +812,14 @@ describe('document sockets', () => {
     const rename = await indexStateWithFolder('Projects', 'Programs')
     await cacheLocalUpdate(id, newUpdateKey(), rename.update)
     const socket = open(
-      new DocumentSocket(id, { kind: 'stream' }, {
-        canWrite: () => true,
-        onStatus: (status) => statuses.push(status),
-      }),
+      new DocumentSocket(
+        id,
+        { kind: 'stream' },
+        {
+          canWrite: () => true,
+          onStatus: (status) => statuses.push(status),
+        },
+      ),
     )
     const transport = await openedSocket()
     await subscriptions(transport)
@@ -857,9 +896,13 @@ describe('document sockets', () => {
     await cacheLocalUpdate(indexId, newUpdateKey(), rename.update)
 
     open(
-      new DocumentSocket(indexId, { kind: 'stream' }, {
-        canWrite: () => true,
-      }),
+      new DocumentSocket(
+        indexId,
+        { kind: 'stream' },
+        {
+          canWrite: () => true,
+        },
+      ),
     )
 
     const transport = await openedSocket()
@@ -888,9 +931,13 @@ describe('document sockets', () => {
     // The transport carries whichever account signed in last; nothing of the
     // owner's is sent before that account is confirmed.
     const socket = open(
-      new DocumentSocket(indexId, { kind: 'stream' }, {
-        canWrite: () => true,
-      }),
+      new DocumentSocket(
+        indexId,
+        { kind: 'stream' },
+        {
+          canWrite: () => true,
+        },
+      ),
     )
     const transport = await openedSocket()
     await subscriptions(transport)
@@ -918,8 +965,9 @@ describe('document sockets', () => {
   function subscribesFor(transport: FakeWebSocket, id: string): number {
     return transport
       .jsonMessages()
-      .filter((message) => message.type === 'subscribe' && message.document_id === id)
-      .length
+      .filter(
+        (message) => message.type === 'subscribe' && message.document_id === id,
+      ).length
   }
 
   // FR-SYNC-041, FR-SYNC-037: an edit held on the device is sent when the
@@ -936,16 +984,20 @@ describe('document sockets', () => {
     // The client reconnects with a pending edit from when it had write
     // access, but the socket now reports the authoritative read-only grant.
     const socket = open(
-      new DocumentSocket(indexId, { kind: 'stream' }, {
-        canWrite: () => false,
-        onInitial(state) {
-          shown = state
+      new DocumentSocket(
+        indexId,
+        { kind: 'stream' },
+        {
+          canWrite: () => false,
+          onInitial(state) {
+            shown = state
+          },
+          onReset(state) {
+            shown = state
+            resets += 1
+          },
         },
-        onReset(state) {
-          shown = state
-          resets += 1
-        },
-      }),
+      ),
     )
     const transport = await openedSocket()
     await subscriptions(transport)
@@ -976,7 +1028,9 @@ describe('document sockets', () => {
     // from the confirmed state this tab holds.
     expect(resets).toBe(1)
     expect(await updateOutcome(key)).toBe('refused')
-    await vi.waitFor(async () => expect(await readPendingUpdates(indexId)).toEqual([]))
+    await vi.waitFor(async () =>
+      expect(await readPendingUpdates(indexId)).toEqual([]),
+    )
     if (!shown) throw new Error('nothing was shown')
     expect(folderName(await snapshotFromState(shown))).toBe('Projects')
     expect(transport.binaryFrames()).toHaveLength(1)
@@ -994,15 +1048,19 @@ describe('document sockets', () => {
     const stop = onUpdatesRefused((event) => refused.push(event.message))
     let resets = 0
     const socket = open(
-      new DocumentSocket(indexId, { kind: 'stream' }, {
-        canWrite: () => true,
-        onStatus(status, detail) {
-          statuses.push(`${status}:${detail ?? ''}`)
+      new DocumentSocket(
+        indexId,
+        { kind: 'stream' },
+        {
+          canWrite: () => true,
+          onStatus(status, detail) {
+            statuses.push(`${status}:${detail ?? ''}`)
+          },
+          onReset() {
+            resets += 1
+          },
         },
-        onReset() {
-          resets += 1
-        },
-      }),
+      ),
     )
     try {
       const transport = await openedSocket()
@@ -1042,9 +1100,13 @@ describe('document sockets', () => {
     const indexId = documentId('0190a000-0000-7000-8000-000000000207')
     const rename = await indexStateWithFolder('Projects', 'Programs')
     const socket = open(
-      new DocumentSocket(indexId, { kind: 'stream' }, {
-        canWrite: () => false,
-      }),
+      new DocumentSocket(
+        indexId,
+        { kind: 'stream' },
+        {
+          canWrite: () => false,
+        },
+      ),
     )
 
     const transport = await openedSocket()
@@ -1064,21 +1126,22 @@ describe('document sockets', () => {
   })
 })
 
-function folderName(snapshot: Awaited<ReturnType<typeof snapshotFromState>>): string {
-  const raw = snapshot.sections.tree
-  if (typeof raw !== 'string') return ''
-  return indexTreeOf(JSON.parse(raw)).nodes[0]?.children?.[0]?.name ?? ''
+function folderName(
+  snapshot: Awaited<ReturnType<typeof snapshotFromState>>,
+): string {
+  return indexTreeOf(snapshot).nodes[0]?.children?.[0]?.name ?? ''
 }
 
 function structureOf(
   snapshot: Awaited<ReturnType<typeof snapshotFromState>>,
 ): string {
-  const raw = snapshot.sections.tree
-  if (typeof raw !== 'string') return ''
-  return treeStructureKey(indexTreeOf(JSON.parse(raw)).nodes)
+  return treeStructureKey(indexTreeOf(snapshot).nodes)
 }
 
-async function mergeStates(left: Uint8Array, right: Uint8Array): Promise<Uint8Array> {
+async function mergeStates(
+  left: Uint8Array,
+  right: Uint8Array,
+): Promise<Uint8Array> {
   const { WasmCrdtDocument } = await import('./wasm')
   const document = new WasmCrdtDocument()
   document.loadSnapshot(left)
@@ -1132,7 +1195,10 @@ describe('update answers', () => {
   function stateA(): Uint8Array {
     const document = new WasmCrdtDocument()
     document.setPageBlocks(
-      JSON.stringify([block(FIRST_BLOCK, 'First'), block(SECOND_BLOCK, 'Second')]),
+      JSON.stringify([
+        block(FIRST_BLOCK, 'First'),
+        block(SECOND_BLOCK, 'Second'),
+      ]),
     )
     document.setProperty('title', JSON.stringify('A'))
     return document.encodeState()
@@ -1149,9 +1215,12 @@ describe('update answers', () => {
     const snapshot = parseSnapshot(document)
     return {
       properties: snapshot.properties,
-      blocks: ((snapshot.blocks ?? []) as unknown as Array<{ id: string; value: string }>).map(
-        (entry) => `${entry.id.slice(-2)}:${entry.value}`,
-      ),
+      blocks: (
+        (snapshot.blocks ?? []) as unknown as Array<{
+          id: string
+          value: string
+        }>
+      ).map((entry) => `${entry.id.slice(-2)}:${entry.value}`),
     }
   }
 
@@ -1201,8 +1270,9 @@ describe('update answers', () => {
   function subscribeCount(transport: FakeWebSocket, id: string): number {
     return transport
       .jsonMessages()
-      .filter((message) => message.type === 'subscribe' && message.document_id === id)
-      .length
+      .filter(
+        (message) => message.type === 'subscribe' && message.document_id === id,
+      ).length
   }
 
   /**
@@ -1225,17 +1295,26 @@ describe('update answers', () => {
   }
 
   /** The state vector each subscription of the document named, in order. */
-  function sentStateVectors(transport: FakeWebSocket, id: string): Uint8Array[] {
+  function sentStateVectors(
+    transport: FakeWebSocket,
+    id: string,
+  ): Uint8Array[] {
     return transport
       .jsonMessages()
-      .filter((message) => message.type === 'subscribe' && message.document_id === id)
+      .filter(
+        (message) => message.type === 'subscribe' && message.document_id === id,
+      )
       .map((message) => message.state_vector as Uint8Array)
   }
 
   let eventId = 100
 
   /** An update another member made, as the server relays it. */
-  function relay(transport: FakeWebSocket, id: string, update: Uint8Array): void {
+  function relay(
+    transport: FakeWebSocket,
+    id: string,
+    update: Uint8Array,
+  ): void {
     eventId += 1
     transport.receiveJSON({
       type: 'document_event',
@@ -1282,14 +1361,18 @@ describe('update answers', () => {
     if (!key) throw new Error('nothing was stored')
     return Promise.race([
       updateOutcome(key),
-      new Promise<'pending'>((resolve) => setTimeout(() => resolve('pending'), 20)),
+      new Promise<'pending'>((resolve) =>
+        setTimeout(() => resolve('pending'), 20),
+      ),
     ])
   }
 
   /** A stream socket holding state A, subscribed on the fake server. */
   async function streamWithStateA(id: ReturnType<typeof documentId>) {
     const writer = holder()
-    const socket = open(new DocumentSocket(id, { kind: 'stream' }, writer.handlers))
+    const socket = open(
+      new DocumentSocket(id, { kind: 'stream' }, writer.handlers),
+    )
     const transport = await openedSocket()
     await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
     acknowledge(transport, id, 'stream')
@@ -1310,8 +1393,12 @@ describe('update answers', () => {
       doc.setProperty('two', '2'),
       doc.setProperty('three', '3'),
     ]
-    const [first, second, third] = updates.map((update) => socket.sendUpdate(update))
-    const [firstId, secondId, thirdId] = updates.map((update) => updateId(update))
+    const [first, second, third] = updates.map((update) =>
+      socket.sendUpdate(update),
+    )
+    const [firstId, secondId, thirdId] = updates.map((update) =>
+      updateId(update),
+    )
     expect(new Set([firstId, secondId, thirdId]).size).toBe(3)
     expect(transport.binaryFrames()).toHaveLength(3)
     await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(3))
@@ -1402,7 +1489,9 @@ describe('update answers', () => {
     next.receiveBinary(binaryFrame(id, stateA()))
 
     await vi.waitFor(() => expect(next.binaryFrames()).toHaveLength(1))
-    expect([...(next.binaryFrames()[0]?.subarray(16) ?? [])]).toEqual([...update])
+    expect([...(next.binaryFrames()[0]?.subarray(16) ?? [])]).toEqual([
+      ...update,
+    ])
     ack(next, id)
     expect(await updateOutcome(key ?? '')).toBe('stored')
     await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
@@ -1424,7 +1513,9 @@ describe('update answers', () => {
     vi.useRealTimers()
 
     await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(2))
-    expect([...(transport.binaryFrames()[1]?.subarray(16) ?? [])]).toEqual([...update])
+    expect([...(transport.binaryFrames()[1]?.subarray(16) ?? [])]).toEqual([
+      ...update,
+    ])
     // Nothing was undone: no new subscription, no reset, the edit shown.
     expect(subscribeCount(transport, id)).toBe(1)
     expect(writer.state.resets).toBe(0)
@@ -1464,13 +1555,19 @@ describe('update answers', () => {
     const writer = holder()
     const page = holder()
     const sections: unknown[] = []
-    const writing = open(new DocumentSocket(id, { kind: 'stream' }, writer.handlers))
+    const writing = open(
+      new DocumentSocket(id, { kind: 'stream' }, writer.handlers),
+    )
     open(new DocumentSocket(id, { kind: 'document' }, page.handlers))
     open(
-      new DocumentSocket(id, { kind: 'sections', sections: ['properties'] }, {
-        canWrite: () => false,
-        onSectionEvent: (event) => sections.push(event.value),
-      }),
+      new DocumentSocket(
+        id,
+        { kind: 'sections', sections: ['properties'] },
+        {
+          canWrite: () => false,
+          onSectionEvent: (event) => sections.push(event.value),
+        },
+      ),
     )
     const transport = await openedSocket()
     await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(3))
@@ -1507,7 +1604,12 @@ describe('update answers', () => {
     const C = Y.mergeUpdates([
       remote.setProperty('remote', '"C"'),
       ...(options.sameList
-        ? [remote.insertPageBlock(1, JSON.stringify(block(REMOTE_BLOCK, 'Remote')))]
+        ? [
+            remote.insertPageBlock(
+              1,
+              JSON.stringify(block(REMOTE_BLOCK, 'Remote')),
+            ),
+          ]
         : []),
     ])
     server.applyUpdate(C)
@@ -1590,39 +1692,54 @@ describe('update answers', () => {
 
   // FR-SYNC-037
   it('rolls back an update refused after a remote update arrived, keeping the remote one', async () => {
-    await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000304'), {})
+    await rejectAfterRemote(
+      documentId('0190a000-0000-7000-8000-000000000304'),
+      {},
+    )
   })
 
   // FR-SYNC-037
   it('rolls back a refused update that interleaved with a remote one in the same list', async () => {
-    await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000305'), {
-      sameList: true,
-    })
+    await rejectAfterRemote(
+      documentId('0190a000-0000-7000-8000-000000000305'),
+      {
+        sameList: true,
+      },
+    )
   })
 
   // FR-SYNC-037
   it('discards a later update made on top of the refused one and keeps an earlier stored one', async () => {
-    await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000306'), {
-      before: true,
-      sameList: true,
-    })
+    await rejectAfterRemote(
+      documentId('0190a000-0000-7000-8000-000000000306'),
+      {
+        before: true,
+        sameList: true,
+      },
+    )
   })
 
   // FR-SYNC-037
   it('applies a remote update that arrives after the refusal as usual', async () => {
-    await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000307'), {
-      after: true,
-    })
+    await rejectAfterRemote(
+      documentId('0190a000-0000-7000-8000-000000000307'),
+      {
+        after: true,
+      },
+    )
   })
 
   // FR-SYNC-037
   it('is not changed by the server relaying the remote update again after the reset', async () => {
-    await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000308'), {
-      sameList: true,
-      before: true,
-      after: true,
-      echo: true,
-    })
+    await rejectAfterRemote(
+      documentId('0190a000-0000-7000-8000-000000000308'),
+      {
+        sameList: true,
+        before: true,
+        after: true,
+        echo: true,
+      },
+    )
   })
 
   // FR-SYNC-035, FR-SYNC-037, FR-SYNC-041: the device made B on top of A, another member
@@ -1648,7 +1765,9 @@ describe('update answers', () => {
 
     // While B waits for its answer the page shows A + B + C...
     await vi.waitFor(() => expect(page.state.doc).not.toBeNull())
-    expect(contentOf(page.state.doc as WasmCrdtDocument).properties).toMatchObject({
+    expect(
+      contentOf(page.state.doc as WasmCrdtDocument).properties,
+    ).toMatchObject({
       local: 'B',
       remote: 'C',
     })
@@ -1682,7 +1801,9 @@ describe('update answers', () => {
     expect(contentOf(writer.state.doc ?? doc).properties.remote).toBe('C')
     socket.sendUpdate((writer.state.doc ?? doc).setProperty('next', '1'))
     expect(transport.binaryFrames()).toHaveLength(2)
-    expect(writer.state.statuses).not.toContain(`closed:${DOCUMENT_UNAVAILABLE}`)
+    expect(writer.state.statuses).not.toContain(
+      `closed:${DOCUMENT_UNAVAILABLE}`,
+    )
   })
 
   // FR-SYNC-040
@@ -1701,9 +1822,14 @@ describe('update answers', () => {
     const statuses: string[] = []
     open(new DocumentSocket(kept, { kind: 'stream' }, {}))
     const dropped = open(
-      new DocumentSocket(id, { kind: 'stream' }, {
-        onStatus: (status, detail) => statuses.push(`${status}:${detail ?? ''}`),
-      }),
+      new DocumentSocket(
+        id,
+        { kind: 'stream' },
+        {
+          onStatus: (status, detail) =>
+            statuses.push(`${status}:${detail ?? ''}`),
+        },
+      ),
     )
     const transport = await openedSocket()
     await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
@@ -1763,12 +1889,17 @@ describe('update answers', () => {
   })
 
   /** The document's record as the database holds it. */
-  function storedRecord(id: string): Promise<Record<string, unknown> | undefined> {
+  function storedRecord(
+    id: string,
+  ): Promise<Record<string, unknown> | undefined> {
     return new Promise((resolve, reject) => {
       const request = indexedDB.open('planrs-offline')
       request.onsuccess = () => {
         const db = request.result
-        const get = db.transaction('documents', 'readonly').objectStore('documents').get(id)
+        const get = db
+          .transaction('documents', 'readonly')
+          .objectStore('documents')
+          .get(id)
         get.onsuccess = () => {
           db.close()
           resolve(get.result as Record<string, unknown> | undefined)
@@ -1808,7 +1939,8 @@ describe('update answers', () => {
     await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
     const stored = await storedRecord(id)
     expect(stored?.rolledBackFrom).toBeUndefined()
-    if (!ArrayBuffer.isView(stored?.state)) throw new Error('the copy is not stored')
+    if (!ArrayBuffer.isView(stored?.state))
+      throw new Error('the copy is not stored')
     expect(contentOf(copyOf(stored.state as Uint8Array))).toEqual(expected)
 
     // The tab closes; the next session shows the right copy offline.
@@ -1831,7 +1963,9 @@ describe('update answers', () => {
     await streamWithStateA(documentId('0190a000-0000-7000-8000-00000000032f'))
     const transport = FakeWebSocket.instances.at(-1) as FakeWebSocket
     const writer = holder()
-    const socket = open(new DocumentSocket(id, { kind: 'stream' }, writer.handlers))
+    const socket = open(
+      new DocumentSocket(id, { kind: 'stream' }, writer.handlers),
+    )
     await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
     acknowledge(transport, id, 'stream')
     transport.receiveBinary(binaryFrame(id, stateA()))
@@ -1863,7 +1997,11 @@ describe('update answers', () => {
     next.setReplayEnabled(true)
     expect(await nextOffline.readCachedState(id)).toBeNull()
     const later = holder()
-    const reopened = new next.DocumentSocket(id, { kind: 'stream' }, later.handlers)
+    const reopened = new next.DocumentSocket(
+      id,
+      { kind: 'stream' },
+      later.handlers,
+    )
     reopened.connect()
     try {
       const nextTransport = await openedSocket()
@@ -1899,7 +2037,11 @@ describe('update answers', () => {
     const other = await import('./socket')
     other.setReplayEnabled(true)
     const seen = holder()
-    const otherSocket = new other.DocumentSocket(id, { kind: 'stream' }, seen.handlers)
+    const otherSocket = new other.DocumentSocket(
+      id,
+      { kind: 'stream' },
+      seen.handlers,
+    )
     otherSocket.connect()
     try {
       const otherTransport = await openedSocket()
@@ -1912,12 +2054,17 @@ describe('update answers', () => {
       // Written in the first tab, naming a document still being made: held,
       // and shown in the other tab through the channel between them.
       queueDocumentMutation({ kind: 'create', id: created, properties: {} })
-      const key = first.socket.sendUpdate(first.doc.setProperty('local', '"B"'), {
-        requires: [created],
-      })
+      const key = first.socket.sendUpdate(
+        first.doc.setProperty('local', '"B"'),
+        {
+          requires: [created],
+        },
+      )
       expect(first.transport.binaryFrames()).toHaveLength(0)
       await vi.waitFor(() =>
-        expect(contentOf(seen.state.doc ?? first.doc).properties.local).toBe('B'),
+        expect(contentOf(seen.state.doc ?? first.doc).properties.local).toBe(
+          'B',
+        ),
       )
 
       // The server refuses the creation: the write goes, in both tabs.
@@ -1928,12 +2075,16 @@ describe('update answers', () => {
       acknowledge(otherTransport, id, 'stream')
       otherTransport.receiveBinary(binaryFrame(id, stateA()))
       await vi.waitFor(() => expect(seen.state.resets).toBe(1))
-      expect(contentOf(seen.state.doc ?? first.doc).properties.local).toBeUndefined()
+      expect(
+        contentOf(seen.state.doc ?? first.doc).properties.local,
+      ).toBeUndefined()
 
       // This tab holds the confirmed state: reset at once, nothing asked.
       expect(first.writer.state.resets).toBe(1)
       expect(subscribeCount(first.transport, id)).toBe(1)
-      expect(contentOf(first.writer.state.doc ?? first.doc).properties.local).toBeUndefined()
+      expect(
+        contentOf(first.writer.state.doc ?? first.doc).properties.local,
+      ).toBeUndefined()
     } finally {
       removeDocumentMutation(created)
       otherSocket.close()
@@ -2034,13 +2185,19 @@ describe('update answers', () => {
     // The second tab opens the document later.
     expect(await tab2Offline.readCachedState(id)).not.toBeNull()
     const seen = holder()
-    const reopened = new tab2.DocumentSocket(id, { kind: 'stream' }, seen.handlers)
+    const reopened = new tab2.DocumentSocket(
+      id,
+      { kind: 'stream' },
+      seen.handlers,
+    )
     reopened.connect()
     try {
       const tab2Transport = await openedSocket()
       await vi.waitFor(() => expect(subscribeCount(tab2Transport, id)).toBe(1))
       // Nothing is written to it there until a state of it is installed.
-      expect(reopened.sendUpdate(copyOf(stateA()).setProperty('early', '1'))).toBeNull()
+      expect(
+        reopened.sendUpdate(copyOf(stateA()).setProperty('early', '1')),
+      ).toBeNull()
       acknowledge(tab2Transport, id, 'stream')
       tab2Transport.receiveBinary(binaryFrame(id, stateA()))
 
@@ -2087,7 +2244,9 @@ describe('update answers', () => {
       expect(shown.kept).toBe('U')
       expect(shown.local).toBeUndefined()
       const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
-      expect(contentOf(copyOf(await joined.waitForInitial())).properties.kept).toBe('U')
+      expect(
+        contentOf(copyOf(await joined.waitForInitial())).properties.kept,
+      ).toBe('U')
     } finally {
       peer.close()
     }
@@ -2173,7 +2332,10 @@ describe('update answers', () => {
   function sentFor(transport: FakeWebSocket, id: string): boolean {
     return transport
       .binaryFrames()
-      .some((frame) => [...frame.subarray(0, 16)].join() === [...documentIdBytes(id)].join())
+      .some(
+        (frame) =>
+          [...frame.subarray(0, 16)].join() === [...documentIdBytes(id)].join(),
+      )
   }
 
   // FR-SYNC-035, FR-SYNC-037
@@ -2212,7 +2374,8 @@ describe('update answers', () => {
           .binaryFrames()
           .some(
             (frame) =>
-              [...frame.subarray(0, 16)].join() === [...documentIdBytes(waiting)].join(),
+              [...frame.subarray(0, 16)].join() ===
+              [...documentIdBytes(waiting)].join(),
           ),
       ).toBe(true),
     )
@@ -2248,14 +2411,22 @@ describe('update answers', () => {
     const writer = holder()
     const page = holder()
     const titles: unknown[] = []
-    const writing = open(new DocumentSocket(id, { kind: 'stream' }, writer.handlers))
+    const writing = open(
+      new DocumentSocket(id, { kind: 'stream' }, writer.handlers),
+    )
     open(new DocumentSocket(id, { kind: 'document' }, page.handlers))
     open(
-      new DocumentSocket(id, { kind: 'sections', sections: ['properties'] }, {
-        canWrite: () => false,
-        onSectionEvent: (event) =>
-          titles.push((event.value as Record<string, unknown> | undefined)?.title),
-      }),
+      new DocumentSocket(
+        id,
+        { kind: 'sections', sections: ['properties'] },
+        {
+          canWrite: () => false,
+          onSectionEvent: (event) =>
+            titles.push(
+              (event.value as Record<string, unknown> | undefined)?.title,
+            ),
+        },
+      ),
     )
     const transport = await openedSocket()
     await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(3))
@@ -2281,7 +2452,9 @@ describe('update answers', () => {
     const update = doc.setProperty('title', '"Renamed here"')
     writing.sendUpdate(update)
     // The page has it before the server answered or echoed anything.
-    expect(contentOf(page.state.doc ?? doc).properties.title).toBe('Renamed here')
+    expect(contentOf(page.state.doc ?? doc).properties.title).toBe(
+      'Renamed here',
+    )
     expect(page.state.events).toEqual([null])
     await vi.waitFor(() => expect(titles.at(-1)).toBe('Renamed here'))
 
@@ -2300,7 +2473,9 @@ describe('update answers', () => {
     // The echo keeps the announced event, which the local copy did not use.
     transport.receiveBinary(binaryFrame(id, update))
     expect(page.state.events).toEqual([null, echoed])
-    expect(contentOf(page.state.doc ?? doc).properties.title).toBe('Renamed here')
+    expect(contentOf(page.state.doc ?? doc).properties.title).toBe(
+      'Renamed here',
+    )
     ack(transport, id)
   })
 
@@ -2346,7 +2521,9 @@ describe('update answers', () => {
       const second = doc.setProperty('two', '2')
       socket.sendUpdate(first)
       socket.sendUpdate(second)
-      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(2))
+      await vi.waitFor(async () =>
+        expect(await pendingKeys(id)).toHaveLength(2),
+      )
       transport.close()
 
       await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), {
@@ -2380,7 +2557,9 @@ describe('update answers', () => {
       const second = doc.setProperty('two', '2')
       socket.sendUpdate(first)
       socket.sendUpdate(second)
-      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(2))
+      await vi.waitFor(async () =>
+        expect(await pendingKeys(id)).toHaveLength(2),
+      )
       transport.close()
 
       await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), {
@@ -2413,7 +2592,9 @@ describe('update answers', () => {
       const { socket, transport, doc } = await streamWithStateA(id)
       const first = doc.setProperty('one', '1')
       socket.sendUpdate(first)
-      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(1))
+      await vi.waitFor(async () =>
+        expect(await pendingKeys(id)).toHaveLength(1),
+      )
 
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       reject(transport, id, true)
@@ -2441,7 +2622,9 @@ describe('update answers', () => {
       const second = stored.setProperty('two', '2')
       await cacheLocalUpdate(id, newUpdateKey(), first)
       await cacheLocalUpdate(id, newUpdateKey(), second)
-      const socket = open(new DocumentSocket(id, { kind: 'stream' }, holder().handlers))
+      const socket = open(
+        new DocumentSocket(id, { kind: 'stream' }, holder().handlers),
+      )
       const transport = await openedSocket()
       await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
 
@@ -2468,7 +2651,9 @@ describe('update answers', () => {
       const stored = copyOf(stateA())
       const first = stored.setProperty('one', '1')
       await cacheLocalUpdate(id, newUpdateKey(), first)
-      const socket = open(new DocumentSocket(id, { kind: 'stream' }, holder().handlers))
+      const socket = open(
+        new DocumentSocket(id, { kind: 'stream' }, holder().handlers),
+      )
       const transport = await openedSocket()
       await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
 
@@ -2508,11 +2693,17 @@ describe('update answers', () => {
       const tab2 = await import('./socket')
       tab2.setReplayEnabled(true)
       const seen = holder()
-      const other = new tab2.DocumentSocket(id, { kind: 'stream' }, seen.handlers)
+      const other = new tab2.DocumentSocket(
+        id,
+        { kind: 'stream' },
+        seen.handlers,
+      )
       other.connect()
       try {
         const otherTransport = await openedSocket()
-        await vi.waitFor(() => expect(subscribeCount(otherTransport, id)).toBe(1))
+        await vi.waitFor(() =>
+          expect(subscribeCount(otherTransport, id)).toBe(1),
+        )
         acknowledge(otherTransport, id, 'stream')
         otherTransport.receiveBinary(binaryFrame(id, stateA()))
         await vi.waitFor(() => expect(seen.state.doc).not.toBeNull())
@@ -2539,7 +2730,9 @@ describe('update answers', () => {
       const { socket, transport, doc } = await streamWithStateA(id)
       const first = doc.setProperty('one', '1')
       socket.sendUpdate(first)
-      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(1))
+      await vi.waitFor(async () =>
+        expect(await pendingKeys(id)).toHaveLength(1),
+      )
       // Refused for now: the next update is held until the replay.
       reject(transport, id, true)
       await new Promise((resolve) => setTimeout(resolve, 10))
@@ -2607,7 +2800,9 @@ describe('update answers', () => {
       const { transport, server, L, vector } = await reconnectedHolder(id)
 
       // The first subscription held nothing.
-      expect(sentStateVectors(transport, id).map((sent) => sent.length)).toEqual([0])
+      expect(
+        sentStateVectors(transport, id).map((sent) => sent.length),
+      ).toEqual([0])
       expect(Y.decodeStateVector(vector)).toEqual(
         Y.decodeStateVector(Y.encodeStateVector(server)),
       )
@@ -2625,57 +2820,70 @@ describe('update answers', () => {
       { chunked: false, since: true },
       { chunked: true, since: true },
       { chunked: true, since: false },
-    ])('completes a state sent since what it holds (%o)', async ({ chunked, since }) => {
-      const id = documentId(
-        `0190a000-0000-7000-8000-00000000036${chunked ? (since ? 2 : 3) : 1}`,
-      )
-      const { next, writer, doc, server, remote, L, vector } = await reconnectedHolder(id)
-      // Another member wrote while the connection was down.
-      const during = chunked ? 'D'.repeat(300_000) : 'D'
-      Y.applyUpdate(server, remote.setProperty('during', JSON.stringify(during)))
-      const state = since
-        ? Y.encodeStateAsUpdate(server, vector)
-        : Y.encodeStateAsUpdate(server)
-      if (since) {
-        expect(state.length).toBeLessThan(Y.encodeStateAsUpdate(server).length)
-      }
-      const frames = chunkFrames(state)
-      expect(frames.length > 1).toBe(chunked)
+    ])(
+      'completes a state sent since what it holds (%o)',
+      async ({ chunked, since }) => {
+        const id = documentId(
+          `0190a000-0000-7000-8000-00000000036${chunked ? (since ? 2 : 3) : 1}`,
+        )
+        const { next, writer, doc, server, remote, L, vector } =
+          await reconnectedHolder(id)
+        // Another member wrote while the connection was down.
+        const during = chunked ? 'D'.repeat(300_000) : 'D'
+        Y.applyUpdate(
+          server,
+          remote.setProperty('during', JSON.stringify(during)),
+        )
+        const state = since
+          ? Y.encodeStateAsUpdate(server, vector)
+          : Y.encodeStateAsUpdate(server)
+        if (since) {
+          expect(state.length).toBeLessThan(
+            Y.encodeStateAsUpdate(server).length,
+          )
+        }
+        const frames = chunkFrames(state)
+        expect(frames.length > 1).toBe(chunked)
 
-      acknowledge(next, id, 'stream', since)
-      for (const frame of frames) next.receiveBinary(binaryFrame(id, frame))
+        acknowledge(next, id, 'stream', since)
+        for (const frame of frames) next.receiveBinary(binaryFrame(id, frame))
 
-      const expected = { ...STORED, during }
-      await vi.waitFor(() =>
-        expect(contentOf(writer.state.doc ?? doc).properties).toMatchObject({
-          ...expected,
-          local: 'L',
-        }),
-      )
-      // The unanswered update goes again on the new connection.
-      await vi.waitFor(() => expect(next.binaryFrames()).toHaveLength(1))
-      expect([...(next.binaryFrames()[0]?.subarray(16) ?? [])]).toEqual([...L])
-      // The device's copy and a subscriber that joins hold the whole document.
-      const blocks = contentOf(copyOf(Y.encodeStateAsUpdate(server))).blocks
-      expect(blocks).toHaveLength(2)
-      await vi.waitFor(async () => {
-        const copy = await readCachedState(id)
-        if (!copy) throw new Error('no copy')
-        const content = contentOf(copyOf(copy))
+        const expected = { ...STORED, during }
+        await vi.waitFor(() =>
+          expect(contentOf(writer.state.doc ?? doc).properties).toMatchObject({
+            ...expected,
+            local: 'L',
+          }),
+        )
+        // The unanswered update goes again on the new connection.
+        await vi.waitFor(() => expect(next.binaryFrames()).toHaveLength(1))
+        expect([...(next.binaryFrames()[0]?.subarray(16) ?? [])]).toEqual([
+          ...L,
+        ])
+        // The device's copy and a subscriber that joins hold the whole document.
+        const blocks = contentOf(copyOf(Y.encodeStateAsUpdate(server))).blocks
+        expect(blocks).toHaveLength(2)
+        await vi.waitFor(async () => {
+          const copy = await readCachedState(id)
+          if (!copy) throw new Error('no copy')
+          const content = contentOf(copyOf(copy))
+          expect(content.properties).toMatchObject(expected)
+          expect(content.blocks).toEqual(blocks)
+        })
+        const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
+        const content = contentOf(copyOf(await joined.waitForInitial()))
         expect(content.properties).toMatchObject(expected)
         expect(content.blocks).toEqual(blocks)
-      })
-      const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
-      const content = contentOf(copyOf(await joined.waitForInitial()))
-      expect(content.properties).toMatchObject(expected)
-      expect(content.blocks).toEqual(blocks)
-    })
+      },
+    )
 
     // FR-COLLAB-023
     it('asks for the whole state when it holds no copy to complete one with', async () => {
       const id = documentId('0190a000-0000-7000-8000-000000000364')
       const writer = holder()
-      const socket = open(new DocumentSocket(id, { kind: 'stream' }, writer.handlers))
+      const socket = open(
+        new DocumentSocket(id, { kind: 'stream' }, writer.handlers),
+      )
       const transport = await openedSocket()
       await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
       const whole = copyOf(stateA())
@@ -2685,7 +2893,9 @@ describe('update answers', () => {
       transport.receiveBinary(binaryFrame(id, rest))
 
       await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
-      expect(sentStateVectors(transport, id).map((sent) => sent.length)).toEqual([0, 0])
+      expect(
+        sentStateVectors(transport, id).map((sent) => sent.length),
+      ).toEqual([0, 0])
       expect(socket.hasInitialState()).toBe(false)
       expect(writer.state.doc).toBeNull()
 
@@ -2710,7 +2920,9 @@ describe('update answers', () => {
 
       await vi.waitFor(() => expect(subscribeCount(next, id)).toBe(2))
       expect(sentStateVectors(next, id)[1]).toEqual(new Uint8Array())
-      expect(contentOf(writer.state.doc ?? doc).properties.extra).toBeUndefined()
+      expect(
+        contentOf(writer.state.doc ?? doc).properties.extra,
+      ).toBeUndefined()
 
       acknowledge(next, id, 'stream')
       next.receiveBinary(binaryFrame(id, other.encodeState()))
@@ -2726,7 +2938,9 @@ describe('update answers', () => {
     it('names nothing for a sections subscription', async () => {
       const id = documentId('0190a000-0000-7000-8000-000000000366')
       const { transport } = await streamWithStateA(id)
-      open(new DocumentSocket(id, { kind: 'sections', sections: ['title'] }, {}))
+      open(
+        new DocumentSocket(id, { kind: 'sections', sections: ['title'] }, {}),
+      )
       await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
 
       transport.close()
@@ -2739,7 +2953,10 @@ describe('update answers', () => {
       const named = (sent: FakeWebSocket) =>
         sent
           .jsonMessages()
-          .filter((message) => message.type === 'subscribe' && message.document_id === id)
+          .filter(
+            (message) =>
+              message.type === 'subscribe' && message.document_id === id,
+          )
           .map((message) => ({
             kind: (message.mode as { kind: string }).kind,
             named: (message.state_vector as Uint8Array).length > 0,
@@ -2764,9 +2981,9 @@ describe('update answers', () => {
       try {
         peer.postMessage({ documentId: id, rollback: newUpdateKey() })
         await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
-        expect(sentStateVectors(transport, id).map((sent) => sent.length)).toEqual([
-          0, 0,
-        ])
+        expect(
+          sentStateVectors(transport, id).map((sent) => sent.length),
+        ).toEqual([0, 0])
         acknowledge(transport, id, 'stream')
         transport.receiveBinary(binaryFrame(id, A))
         await vi.waitFor(() => expect(writer.state.resets).toBe(1))
@@ -2851,7 +3068,9 @@ describe('messages sent together', () => {
     )
     await vi.waitFor(() =>
       expect(
-        transport.jsonMessages().filter((message) => message.type === 'subscribe'),
+        transport
+          .jsonMessages()
+          .filter((message) => message.type === 'subscribe'),
       ).toHaveLength(51),
     )
     const before = transport.sent.length
@@ -2859,7 +3078,9 @@ describe('messages sent together', () => {
     await vi.waitFor(() => expect(transport.sent.length).toBe(before + 1))
     const messages = frameMessages(transport.sent.at(-1))
     expect(messages).toHaveLength(50)
-    expect(messages.every((message) => message.type === 'unsubscribe')).toBe(true)
+    expect(messages.every((message) => message.type === 'unsubscribe')).toBe(
+      true,
+    )
   })
 
   // FR-WS-014: a message that goes at once never overtakes one made before
@@ -2873,9 +3094,9 @@ describe('messages sent together', () => {
     expect(frameMessages(transport.sent[before]).map((m) => m.type)).toEqual([
       'subscribe',
     ])
-    expect(frameMessages(transport.sent[before + 1]).map((m) => m.type)).toEqual([
-      'awareness',
-    ])
+    expect(
+      frameMessages(transport.sent[before + 1]).map((m) => m.type),
+    ).toEqual(['awareness'])
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(transport.sent.length).toBe(before + 2)
   })
@@ -2888,7 +3109,7 @@ describe('messages sent together', () => {
     const good = [newDocumentId(), newDocumentId()]
     open(new DocumentSocket(good[0], { kind: 'stream' }, {}))
     const broken = new DocumentSocket(
-      'not-a-document-id' as typeof good[0],
+      'not-a-document-id' as (typeof good)[0],
       { kind: 'stream' },
       {},
     )
@@ -2896,7 +3117,9 @@ describe('messages sent together', () => {
     open(new DocumentSocket(good[1], { kind: 'stream' }, {}))
     await vi.waitFor(() => expect(transport.sent.length).toBe(before + 1))
     expect(
-      frameMessages(transport.sent.at(-1)).map((message) => message.document_id),
+      frameMessages(transport.sent.at(-1)).map(
+        (message) => message.document_id,
+      ),
     ).toEqual(good)
     // The writer's shared buffer was not left in use by the failure.
     open(new DocumentSocket(newDocumentId(), { kind: 'stream' }, {}))
@@ -2911,12 +3134,16 @@ describe('messages sent together', () => {
       open(new DocumentSocket(newDocumentId(), { kind: 'stream' }, {}))
     }
     transport.close()
-    const next = await vi.waitFor(() => {
-      const latest = FakeWebSocket.instances.at(-1)
-      if (!latest || latest === transport) throw new Error('no new socket yet')
-      expect(latest.readyState).toBe(FakeWebSocket.OPEN)
-      return latest
-    }, { timeout: 5_000 })
+    const next = await vi.waitFor(
+      () => {
+        const latest = FakeWebSocket.instances.at(-1)
+        if (!latest || latest === transport)
+          throw new Error('no new socket yet')
+        expect(latest.readyState).toBe(FakeWebSocket.OPEN)
+        return latest
+      },
+      { timeout: 5_000 },
+    )
     await vi.waitFor(() => expect(next.sent.length).toBeGreaterThan(0))
     const messages = frameMessages(next.sent[0])
     expect(messages).toHaveLength(21)

@@ -1,6 +1,6 @@
 # Demo workspace seed Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Scope: how the client recognises an empty workspace, who may fill it with the
 demo content, what they and everyone else see, and which documents and access
@@ -9,7 +9,8 @@ tags, tables, checklists, a canvas, read-only sharing, and reference redaction
 together.
 
 Implemented by: `web/src/lib/models/demoWorkspace.ts` (`planDemoWorkspace`,
-`withDemoFolders`, `isWorkspaceEmpty`, `addDemoContent`),
+`findDemoFolders`, `isWorkspaceEmpty`, `addDemoContent`),
+`web/src/lib/collab/indexDocument.ts` (`addWorkspaceFolders`),
 `web/src/lib/app/workspaceSeed.svelte.ts` (`workspaceSeedState`,
 `seedDemoWorkspace`), `web/src/lib/app/workspaceIndex.svelte.ts`
 (`WorkspaceIndexMissingError`), `web/src/lib/app/workspaceLoad.ts`,
@@ -138,8 +139,10 @@ access relations it installs.
   server immediately before writing and stop without writing when a live page
   exists or the listing came from the device cache; it shall
   create every seeded document in one all-or-nothing request, and shall first
-  add any of the Workspace, Projects, and Resources folders missing from the
-  index, so no seeded page is left outside the tree.
+  find the folders named Projects and Resources directly inside the Workspace
+  folder, adding either one that is missing there in one index update, and
+  place the pages in the folders found, so no seeded page is left outside
+  the tree.
 
 ## Out of scope
 
@@ -155,8 +158,11 @@ access relations it installs.
 - `FR-SEED-001`–`FR-SEED-003`, `NFR-SEED-001` (one batch, parts after their
   parent, folders) — `web/src/lib/models/demoWorkspace.test.ts` decodes the
   planned batch, counts the seeded page documents and their parts (lists,
-  entries, canvas objects), checks part order and placement, the public folder grant and the direct viewer grants, and
-  that `withDemoFolders` restores missing folders without touching others.
+  entries, canvas objects), checks part order and placement, the public folder grant and the direct viewer grants;
+  `demoWorkspace.test.ts` ("finds Projects and Resources inside the
+  Workspace folder, or null") and `web/src/lib/collab/indexDocument.test.ts`
+  ("adds inside the Workspace folder only the named folders it lacks, in one
+  update") check how the demo's folders are found and added.
 - `FR-SEED-004`–`FR-SEED-007` — `demoWorkspace.test.ts` asserts the gallery's
   three view blocks, its one local checklist, local table rows and cells,
   `Tags` and `Related pages` properties, and the private reference.

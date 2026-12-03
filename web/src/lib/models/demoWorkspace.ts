@@ -4,24 +4,16 @@ import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import type { CanvasValues } from './canvas'
 import { checklistDoneProperty } from './checklist'
 import {
-  folderKey,
   newColumnId,
   newDocumentId,
   newSectionId,
   roleSubject,
   WORKSPACE_FOLDER_KEY,
   type DocumentId,
+  type FolderKey,
   type UserId,
 } from './ids'
-import {
-  cloneTree,
-  collectFolderKeys,
-  DEFAULT_INDEX_TREE_TEXT,
-  type IndexNode,
-  type IndexTree,
-  PROJECTS_FOLDER_KEY,
-  RESOURCES_FOLDER_KEY,
-} from './indexTree'
+import { type IndexTree, workspaceChildKey } from './indexTree'
 import { pageNameWithIcon } from './pageModel'
 import type { SectionType } from './types'
 
@@ -38,6 +30,26 @@ export interface DemoWorkspaceOptions {
   pageContentType: string
   /** The sections a page document declares. */
   pageShape: Record<string, SectionType>
+}
+
+/**
+ * The folders the demo places pages in: the Projects and Resources folders
+ * directly inside the Workspace folder, by key. Their ids and keys are
+ * generated, so they are found in the index, not known up front.
+ */
+export interface DemoFolders {
+  projects: FolderKey
+  resources: FolderKey
+}
+
+/**
+ * The demo's folders in `tree`: the folders named Projects and Resources
+ * directly inside the Workspace folder; null while either is missing.
+ */
+export function findDemoFolders(tree: IndexTree): DemoFolders | null {
+  const projects = workspaceChildKey(tree, 'Projects')
+  const resources = workspaceChildKey(tree, 'Resources')
+  return projects && resources ? { projects, resources } : null
 }
 
 export interface DemoWorkspacePlan {
@@ -90,8 +102,6 @@ interface CanvasObjectSpec {
   style?: Record<string, string>
 }
 
-const PROJECTS_FOLDER = folderKey(PROJECTS_FOLDER_KEY)
-const RESOURCES_FOLDER = folderKey(RESOURCES_FOLDER_KEY)
 const DOCS_URL = 'https://github.com/sonalys/planrs'
 /** The title of a seeded checklist block's list document. */
 const CHECKLIST_LIST_TITLE = '📋 Checklist'
@@ -313,6 +323,7 @@ class DemoPlanner {
 /** Plan the whole demo workspace (FR-SEED-001–FR-SEED-008, FR-SEED-017, FR-SEED-018). */
 export function planDemoWorkspace(
   options: DemoWorkspaceOptions,
+  folders: DemoFolders,
 ): DemoWorkspacePlan {
   const planner = new DemoPlanner(options)
   const ownerId = options.owner.id
@@ -346,7 +357,7 @@ export function planDemoWorkspace(
 
   planner.page({
     id: launch,
-    folder: PROJECTS_FOLDER,
+    folder: folders.projects,
     title: 'Launch checklist',
     icon: '🚀',
     blocks: [
@@ -371,13 +382,13 @@ export function planDemoWorkspace(
 
   planner.page({
     id: tour,
-    folder: PROJECTS_FOLDER,
+    folder: folders.projects,
     title: 'Feature tour',
     icon: '🧭',
     blocks: [
       heading(2, 'A tour of the page model'),
       text(
-        `<p>Every block is an opaque entry of the <code>map:page-blocks</code> map, placed by the <code>list:page-block-order</code> list. This page links to the ${reference(launch, '🚀 Launch checklist')}.</p>`,
+        `<p>Every block is an opaque entry of the <code>map:blocks</code> map, placed by the <code>list:display-order</code> list. This page links to the ${reference(launch, '🚀 Launch checklist')}.</p>`,
       ),
       heading(2, 'Views and checklists'),
       text(
@@ -418,7 +429,7 @@ export function planDemoWorkspace(
 
   planner.page({
     id: project,
-    folder: PROJECTS_FOLDER,
+    folder: folders.projects,
     title: 'Project hub',
     icon: '📚',
     blocks: [
@@ -456,7 +467,7 @@ export function planDemoWorkspace(
   }
   planner.page({
     id: tracker,
-    folder: PROJECTS_FOLDER,
+    folder: folders.projects,
     title: 'Release tracker',
     icon: '📊',
     blocks: [
@@ -478,7 +489,7 @@ export function planDemoWorkspace(
 
   planner.page({
     id: shared,
-    folder: RESOURCES_FOLDER,
+    folder: folders.resources,
     title: 'Shared resources',
     icon: '🌐',
     blocks: [
@@ -531,7 +542,7 @@ export function planDemoWorkspace(
   // The gallery views this page's introduction, checklist, and table.
   planner.page({
     id: readOnlyChecklist,
-    folder: RESOURCES_FOLDER,
+    folder: folders.resources,
     title: 'Read-only checklist',
     icon: '🔒',
     blocks: [
@@ -559,7 +570,7 @@ export function planDemoWorkspace(
 
   planner.page({
     id: readOnlyEntry,
-    folder: RESOURCES_FOLDER,
+    folder: folders.resources,
     title: 'Read-only table entry',
     icon: '🔒',
     blocks: [
@@ -576,7 +587,7 @@ export function planDemoWorkspace(
 
   planner.page({
     id: privateNotes,
-    folder: PROJECTS_FOLDER,
+    folder: folders.projects,
     title: 'Private notes',
     icon: '🔐',
     blocks: [
@@ -658,7 +669,7 @@ export function planDemoWorkspace(
 
   planner.page({
     id: gallery,
-    folder: RESOURCES_FOLDER,
+    folder: folders.resources,
     title: 'All features',
     icon: '🧪',
     blocks: [
@@ -767,7 +778,7 @@ export function planDemoWorkspace(
       kind: 'set_relation',
       subject_id: '*',
       object_type: 'folder',
-      object_id: RESOURCES_FOLDER,
+      object_id: folders.resources,
       relation: 'viewer',
     },
   ]
@@ -810,8 +821,11 @@ export function isWorkspaceEmpty(input: WorkspaceEmptinessInput): boolean {
 export interface DemoSeedPort {
   /** A fresh listing of the live page documents. */
   listPages(): Promise<readonly unknown[]>
-  /** Add any demo folder the index lacks (`withDemoFolders`). */
-  ensureFolders(): Promise<void>
+  /**
+   * The folders to place the demo pages in (`findDemoFolders`), adding
+   * either one the Workspace folder lacks.
+   */
+  ensureFolders(): Promise<DemoFolders>
   applyDocumentBatch(
     operations: readonly DocumentBatchOperation[],
   ): Promise<unknown>
@@ -839,8 +853,8 @@ export async function addDemoContent(
   options: DemoWorkspaceOptions,
 ): Promise<DemoSeedOutcome> {
   if ((await port.listPages()).length > 0) return { kind: 'not-empty' }
-  await port.ensureFolders()
-  const plan = planDemoWorkspace(options)
+  const folders = await port.ensureFolders()
+  const plan = planDemoWorkspace(options, folders)
   await port.applyDocumentBatch(plan.operations)
   let sharingError: unknown = null
   try {
@@ -849,40 +863,4 @@ export async function addDemoContent(
     sharingError = error
   }
   return { kind: 'seeded', welcomeId: plan.welcomeId, sharingError }
-}
-
-function findFolderNode(nodes: IndexNode[], key: string): IndexNode | null {
-  for (const node of nodes) {
-    if (node.filter.folder === key) return node
-    const found = findFolderNode(node.children ?? [], key)
-    if (found) return found
-  }
-  return null
-}
-
-/**
- * NFR-SEED-001: the index with the Workspace, Projects, and Resources folders
- * the demo places pages in, adding only the ones that are missing. A seeded
- * page outside the tree would be an orphan.
- */
-export function withDemoFolders(tree: IndexTree): {
-  tree: IndexTree
-  changed: boolean
-} {
-  const next = cloneTree(tree)
-  const present = new Set(collectFolderKeys(next.nodes))
-  const [defaultRoot] = (JSON.parse(DEFAULT_INDEX_TREE_TEXT) as IndexTree).nodes
-  let changed = false
-  let root = findFolderNode(next.nodes, WORKSPACE_FOLDER_KEY)
-  if (!root) {
-    root = { ...defaultRoot, children: [] }
-    next.nodes.unshift(root)
-    changed = true
-  }
-  for (const child of defaultRoot.children ?? []) {
-    if (present.has(child.filter.folder)) continue
-    root.children = [...(root.children ?? []), { ...child, children: [] }]
-    changed = true
-  }
-  return { tree: next, changed }
 }

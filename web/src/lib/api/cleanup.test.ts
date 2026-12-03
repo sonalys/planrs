@@ -1,7 +1,12 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import { forgetUserLocalData, pruneWorkspaceCaches } from './cleanup'
-import { documentId, folderKey, userId, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+import {
+  documentId,
+  folderKey,
+  userId,
+  WORKSPACE_FOLDER_KEY,
+} from '@/lib/models/ids'
 import {
   cacheJson,
   cacheLocalUpdate,
@@ -33,9 +38,7 @@ import type { AccessRelation } from '@/lib/models/types'
  */
 
 const WORKSPACE = WORKSPACE_FOLDER_KEY
-const PROJECTS = folderKey(
-  `${WORKSPACE}/0190a000-0000-7000-8000-000000000002`,
-)
+const PROJECTS = folderKey(`${WORKSPACE}/0190a000-0000-7000-8000-000000000002`)
 
 function waitForStateFlush(): Promise<void> {
   // publishState coalesces IndexedDB writes behind a 600ms timer.
@@ -159,12 +162,23 @@ describe('pruneWorkspaceCaches', () => {
     cacheObjectRelations('document', staleId, [
       relation(activeUser, 'document', staleId),
     ])
+    // FR-ACCESS-016: the member's role in the workspace is a relation to
+    // neither a page nor a folder; it stays, or an administrator is no
+    // administrator after the next reload.
+    const workspaceRole = {
+      subject_id: activeUser,
+      object_type: 'system',
+      object_id: 'workspace',
+      relation: 'admin',
+    }
     cacheJson('accessRelations', [
       relation(activeUser, 'document', keepId, 'owner'),
       relation(activeUser, 'document', staleId),
       relation(activeUser, 'folder', PROJECTS),
       relation(activeUser, 'folder', removedFolder),
       relation(removedUser, 'document', keepId, 'editor'),
+      workspaceRole,
+      { ...workspaceRole, subject_id: removedUser },
     ])
 
     await pruneWorkspaceCaches({
@@ -185,6 +199,7 @@ describe('pruneWorkspaceCaches', () => {
     expect(readJson('accessRelations', [])).toEqual([
       relation(activeUser, 'document', keepId, 'owner'),
       relation(activeUser, 'folder', PROJECTS),
+      workspaceRole,
     ])
   })
 
@@ -290,7 +305,10 @@ describe('forgetUserLocalData', () => {
     const keepId = documentId('0190a000-0000-7000-8000-000000000451')
     const removedUser = userId('0190a000-0000-7000-8000-000000000452')
     const activeUser = userId('0190a000-0000-7000-8000-000000000453')
-    cacheJson(`profileActivity:${removedUser}`, { items: [], next_cursor: null })
+    cacheJson(`profileActivity:${removedUser}`, {
+      items: [],
+      next_cursor: null,
+    })
     cacheJson(`profileDocuments:${removedUser}`, {
       items: [],
       next_cursor: null,

@@ -1,6 +1,7 @@
 import { ApiError } from '@/lib/api/client'
 import { isNetworkError } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
+import { forgetPages } from '@/lib/collab/indexDocument'
 import type { DocumentId } from '@/lib/models/ids'
 import type { DocumentSummary } from '@/lib/models/types'
 import { handleUnauthorized } from './auth.svelte'
@@ -20,7 +21,11 @@ import { settingsState } from './settings.svelte'
 import { folderDisplayName } from './share.svelte'
 import { confirmTrashPage, sidebarActionsState } from './sidebarActions.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
-import { resolvePageTree } from './workspaceIndex.svelte'
+import {
+  indexConnected,
+  resolvePageTree,
+  writeIndex,
+} from './workspaceIndex.svelte'
 
 class TrashState {
   trashOpen = $state(false)
@@ -166,6 +171,13 @@ export async function deletePageIds(ids: DocumentId[]): Promise<void> {
           lastError = errorText(error)
         }
       }
+    }
+    // FR-INDEX-021: pages in the trash leave the page order. The trash
+    // stands whether or not the index takes this write.
+    if (deleted.length > 0 && indexConnected()) {
+      await writeIndex((document) => forgetPages(document, deleted)).catch(
+        () => false,
+      )
     }
     if (routingState.selectedId && deleted.includes(routingState.selectedId))
       closeSelectedPage()

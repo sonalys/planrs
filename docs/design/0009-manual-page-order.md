@@ -1,6 +1,8 @@
 # DR-0009: Manual page order in the workspace index
 
-Status: accepted (2026-11-28)
+Status: accepted (2026-11-28); where the order is stored is superseded by
+DR-0060 (2026-12-03): a list of page ids of the index document, not an
+`order` array on each folder node of one JSON tree
 
 ## Context
 

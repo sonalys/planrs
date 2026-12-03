@@ -23,6 +23,7 @@ function summary(id: string) {
 function folder(overrides: Partial<ResolvedFolder> = {}): ResolvedFolder {
   return {
     id: 'workspace',
+    blockId: 'workspace',
     name: 'Workspace',
     icon: '🏠',
     depth: 0,

@@ -65,24 +65,31 @@ const RELATIONS: AccessRelation[] = [
   },
 ]
 
+/** A fixture folder's block id; any id works, these reuse the key's end. */
+const blockIdOf = (key: string) => key.slice(key.lastIndexOf('/') + 1)
+
 const TREE: IndexNode[] = [
   {
+    id: ROOT_FOLDER,
     name: 'Workspace',
     icon: '🏠',
     filter: { folder: ROOT_FOLDER },
     children: [
       {
+        id: blockIdOf(PUBLIC_FOLDER),
         name: 'Public',
         icon: '🌐',
         filter: { folder: PUBLIC_FOLDER },
         children: [],
       },
       {
+        id: blockIdOf(RESTRICTED_FOLDER),
         name: 'Restricted',
         icon: '🔒',
         filter: { folder: RESTRICTED_FOLDER },
         children: [
           {
+            id: blockIdOf(RESTRICTED_CHILD_FOLDER),
             name: 'Restricted child',
             filter: { folder: RESTRICTED_CHILD_FOLDER },
             children: [],
@@ -101,23 +108,106 @@ describe('resolved folder tree visibility', () => {
     const third = documentId('0190a000-0000-7000-8000-000000000413')
     const tree: IndexNode[] = [
       {
+        id: ROOT_FOLDER,
         name: 'Workspace',
         filter: { folder: ROOT_FOLDER },
-        order: [second, first],
         children: [],
       },
     ]
     const pages = [
-      { ...page(first, 'First', ROOT_FOLDER), updated_at: '2026-01-03T00:00:00Z' },
-      { ...page(second, 'Second', ROOT_FOLDER), updated_at: '2026-01-02T00:00:00Z' },
-      { ...page(third, 'Third', ROOT_FOLDER), updated_at: '2026-01-01T00:00:00Z' },
+      {
+        ...page(first, 'First', ROOT_FOLDER),
+        updated_at: '2026-01-03T00:00:00Z',
+      },
+      {
+        ...page(second, 'Second', ROOT_FOLDER),
+        updated_at: '2026-01-02T00:00:00Z',
+      },
+      {
+        ...page(third, 'Third', ROOT_FOLDER),
+        updated_at: '2026-01-01T00:00:00Z',
+      },
     ]
-    const { folders } = resolveFolderTree(tree, pages)
+    const { folders } = resolveFolderTree(tree, pages, [second, first])
     expect(folders[0]?.pages.map((entry) => entry.id)).toEqual([
       second,
       first,
       third,
     ])
+    // Without a page order, a folder's pages follow by recency alone.
+    expect(
+      resolveFolderTree(tree, pages).folders[0]?.pages.map((entry) => entry.id),
+    ).toEqual([first, second, third])
+  })
+
+  // FR-INDEX-006, FR-INDEX-007, FR-INDEX-008
+  it('ranks each folder pages by the one page order, then by recency', () => {
+    const ids = [1, 2, 3, 4, 5].map((index) =>
+      documentId(`0190a000-0000-7000-8000-00000000041${index}`),
+    )
+    const stale = documentId('0190a000-0000-7000-8000-000000000419')
+    const tree: IndexNode[] = [
+      {
+        id: ROOT_FOLDER,
+        name: 'Workspace',
+        filter: { folder: ROOT_FOLDER },
+        children: [
+          {
+            id: blockIdOf(PUBLIC_FOLDER),
+            name: 'Public',
+            filter: { folder: PUBLIC_FOLDER },
+            children: [],
+          },
+        ],
+      },
+    ]
+    const at = (day: number) => `2026-01-0${day}T00:00:00Z`
+    const pages = [
+      { ...page(ids[0], 'One', ROOT_FOLDER), updated_at: at(5) },
+      { ...page(ids[1], 'Two', ROOT_FOLDER), updated_at: at(1) },
+      { ...page(ids[2], 'Three', ROOT_FOLDER), updated_at: at(3) },
+      { ...page(ids[3], 'Four', PUBLIC_FOLDER), updated_at: at(1) },
+      { ...page(ids[4], 'Five', PUBLIC_FOLDER), updated_at: at(2) },
+    ]
+    const pageOrder = [ids[3], stale, ids[1], ids[0], ids[1]]
+    const { folders } = resolveFolderTree(tree, pages, pageOrder)
+    expect(folders[0]?.pages.map((entry) => entry.id)).toEqual([
+      ids[1],
+      ids[0],
+      ids[2],
+    ])
+    expect(folders[0]?.children[0]?.pages.map((entry) => entry.id)).toEqual([
+      ids[3],
+      ids[4],
+    ])
+  })
+
+  // FR-INDEX-019
+  it('names each resolved folder by its block id beside its path', () => {
+    const tree: IndexNode[] = [
+      {
+        id: ROOT_FOLDER,
+        name: 'Workspace',
+        filter: { folder: ROOT_FOLDER },
+        children: [
+          {
+            id: 'child-block',
+            name: 'Public',
+            filter: { folder: PUBLIC_FOLDER },
+          },
+        ],
+      },
+    ]
+    const { folders } = resolveFolderTree(tree, [], [])
+    expect(folders[0]).toMatchObject({ id: '0', blockId: ROOT_FOLDER })
+    expect(folders[0]?.children[0]).toMatchObject({
+      id: '0.0',
+      blockId: 'child-block',
+    })
+    expect(resolveFolderTree(TREE, []).folders[0]?.children[1]).toMatchObject({
+      id: '0.1',
+      blockId: blockIdOf(RESTRICTED_FOLDER),
+    })
   })
 
   it('shows only documents the session may read', async () => {
@@ -204,7 +294,13 @@ describe('resolved folder tree visibility', () => {
 
   it('lists only standalone pages in a synthetic public folder', () => {
     const tree: IndexNode[] = [
-      { name: 'Shared pages', icon: '🌐', filter: {}, children: [] },
+      {
+        id: 'shared-pages',
+        name: 'Shared pages',
+        icon: '🌐',
+        filter: {},
+        children: [],
+      },
     ]
     const parent = page(PUBLIC_PAGE, 'Shared page', '')
     const item = {
@@ -301,38 +397,68 @@ describe('resolved folder tree visibility', () => {
 })
 
 describe('sidebar folder operations', () => {
-  it.todo('creates a sub-folder and derives a unique filter key from the parent')
+  it.todo(
+    'creates a sub-folder and derives a unique filter key from the parent',
+  )
   it.todo('renames a folder inline and on double-click, cancelling on blur')
   it.todo('changes a folder icon from its context menu')
-  it.todo('drags a page onto a folder and clears filter keys that no longer apply')
+  it.todo(
+    'drags a page onto a folder and clears filter keys that no longer apply',
+  )
   it.todo('drags a folder onto another folder and nests its subtree and pages')
   it.todo('drops a folder on the Pages header to move it to the top level')
-  it.todo('moves a multi-selection together and treats a folder drop into its descendant as a no-op')
-  it.todo('deletes a folder subtree, trashing pages that match no folder filter')
+  it.todo(
+    'moves a multi-selection together and treats a folder drop into its descendant as a no-op',
+  )
+  it.todo(
+    'deletes a folder subtree, trashing pages that match no folder filter',
+  )
   it.todo('hides Delete folder for the last root folder')
-  it.todo('writes folder changes through the index tree so other tabs update live')
+  it.todo(
+    'writes folder changes through the index tree so other tabs update live',
+  )
 })
 
 describe('sidebar selection and bulk actions', () => {
-  it.todo('toggles with Ctrl/Cmd+click, selects a range with Shift+click, and selects all with Ctrl/Cmd+A')
-  it.todo('keeps Ctrl/Cmd+A inside the sidebar tree instead of selecting the page body')
-  it.todo('moves selected pages to Trash, deletes selected folders, duplicates the selection, or clears it')
-  it.todo('duplicates a folder subtree and pages into a sibling with a new filter key')
-  it.todo('drags multiple selected items together onto a folder or the Pages header')
-  it.todo('uses an in-app confirmation dialog instead of the native browser prompt')
+  it.todo(
+    'toggles with Ctrl/Cmd+click, selects a range with Shift+click, and selects all with Ctrl/Cmd+A',
+  )
+  it.todo(
+    'keeps Ctrl/Cmd+A inside the sidebar tree instead of selecting the page body',
+  )
+  it.todo(
+    'moves selected pages to Trash, deletes selected folders, duplicates the selection, or clears it',
+  )
+  it.todo(
+    'duplicates a folder subtree and pages into a sibling with a new filter key',
+  )
+  it.todo(
+    'drags multiple selected items together onto a folder or the Pages header',
+  )
+  it.todo(
+    'uses an in-app confirmation dialog instead of the native browser prompt',
+  )
 })
 
 describe('sidebar search and trash', () => {
-  it.todo('filters the page tree fuzzily by page title and folder name as you type')
-  it.todo('keeps parent folders visible and only considers pages the session can read')
+  it.todo(
+    'filters the page tree fuzzily by page title and folder name as you type',
+  )
+  it.todo(
+    'keeps parent folders visible and only considers pages the session can read',
+  )
   it.todo('searches the local tree, cache, and auth model so it works offline')
-  it.todo('groups trashed pages by folder, shows the deletion time, and offers one-click restore')
+  it.todo(
+    'groups trashed pages by folder, shows the deletion time, and offers one-click restore',
+  )
   it.todo('opens trashed pages read-only from the trash panel')
   it.todo('permanently purges trashed pages 30 days after deletion')
 })
 
 describe('workspace shell', () => {
-  it.todo('resizes the desktop sidebar between 200 and 520 px and restores the stored width')
+  it.todo(
+    'resizes the desktop sidebar between 200 and 520 px and restores the stored width',
+  )
   it.todo('resets the sidebar width to 260 px on double-click or Home')
   it.todo('turns the sidebar into an off-canvas drawer below 860 px')
   it.todo('restores the last route from localStorage and moves through history')
@@ -345,6 +471,7 @@ describe('collapsible sidebar folders', () => {
   const rootPage = page(NESTED_PAGE, 'Root page', ROOT_FOLDER)
   const child: ResolvedFolder = {
     id: '0.0',
+    blockId: blockIdOf(PUBLIC_FOLDER),
     name: 'Public',
     icon: '🌐',
     depth: 1,
@@ -354,6 +481,7 @@ describe('collapsible sidebar folders', () => {
   }
   const root: ResolvedFolder = {
     id: '0',
+    blockId: ROOT_FOLDER,
     name: 'Workspace',
     icon: '🏠',
     depth: 0,
@@ -380,9 +508,9 @@ describe('collapsible sidebar folders', () => {
   })
 
   it('hides the pages and child folders of a collapsed folder', () => {
-    expect(labels(buildSidebarRows([root], null, true, new Set(['0'])))).toEqual(
-      ['folder:Workspace'],
-    )
+    expect(
+      labels(buildSidebarRows([root], null, true, new Set(['0']))),
+    ).toEqual(['folder:Workspace'])
   })
 
   it('collapses a nested folder without hiding its siblings', () => {
@@ -401,11 +529,6 @@ describe('collapsible sidebar folders', () => {
     const rows = buildSidebarRows([root], null, true, new Set(['0']), true)
     expect(
       rows.map((row) => `${row.kind}:${row.hidden ? 'hidden' : 'shown'}`),
-    ).toEqual([
-      'folder:shown',
-      'page:hidden',
-      'folder:hidden',
-      'page:hidden',
-    ])
+    ).toEqual(['folder:shown', 'page:hidden', 'folder:hidden', 'page:hidden'])
   })
 })

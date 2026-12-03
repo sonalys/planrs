@@ -1,5 +1,6 @@
 import { readPageState } from '@/lib/api/documentSockets'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import { addFolders, type NewFolder } from '@/lib/collab/indexDocument'
 import { planDeepClone } from '@/lib/models/deepClone'
 import {
   copyFolderFilter,
@@ -8,12 +9,7 @@ import {
   topLevelFolderIds,
 } from '@/lib/models/folders'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
-import {
-  cloneTree,
-  findNodeAtPath,
-  type IndexNode,
-  nextFolderKey,
-} from '@/lib/models/indexTree'
+import { newFolderBlock } from '@/lib/models/indexTree'
 import { canCreateFolderKey } from './access.svelte'
 import { authState } from './auth.svelte'
 import { workspace } from './connection.svelte'
@@ -26,8 +22,8 @@ import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { documentParent } from './tableRows.svelte'
 import {
   resolvePageTree,
-  saveTree,
   workspaceIndexState,
+  writeIndex,
 } from './workspaceIndex.svelte'
 
 /**
@@ -163,35 +159,33 @@ export async function duplicatePages(ids: DocumentId[]): Promise<void> {
   }
 }
 
+/**
+ * Copies a folder's pages and the folders inside it, and collects the new
+ * folders' blocks in `added`, each after the folder it goes in, for one
+ * write to the index.
+ */
 async function cloneFolderSubtree(
   source: ResolvedFolder,
-  parentArray: IndexNode[],
-  parentFilter: Record<string, string>,
+  parent: { blockId: string | null; filter: Record<string, string> },
   name: string,
+  added: NewFolder[],
 ): Promise<boolean> {
-  const key = nextFolderKey(parentFilter)
-  const children: IndexNode[] = []
-  const node: IndexNode = {
-    name,
-    icon: source.icon,
-    filter: { folder: key },
-    children,
-  }
-  parentArray.push(node)
+  const block = newFolderBlock(parent.filter, name, source.icon)
+  added.push({ block, parent: parent.blockId })
   let imagesShared = true
   for (const page of source.pages) {
     const shared = await duplicatePage(
       page.id,
-      copyFolderFilter(source.filter, node.filter),
+      copyFolderFilter(source.filter, block.filter),
     )
     if (!shared) imagesShared = false
   }
   for (const child of source.children) {
     const shared = await cloneFolderSubtree(
       child,
-      children,
-      node.filter,
+      { blockId: block.id, filter: block.filter },
       child.name,
+      added,
     )
     if (!shared) imagesShared = false
   }
@@ -204,30 +198,28 @@ export async function duplicateFolders(folderIds: string[]): Promise<void> {
   sidebarActionsState.bulkBusy = true
   noticesState.editorError = ''
   try {
-    const tree = cloneTree(workspaceIndexState.indexTree)
+    const added: NewFolder[] = []
     let copied = 0
     let imagesShared = true
     for (const id of ids) {
       const source = findFolderById(workspaceIndexState.pageTree, id)
       if (!source) continue
+      // FR-INDEX-019: the copy goes last in the folder the person saw the
+      // source in, named by its block id; at the top level without one.
       const parentPath = id.includes('.')
         ? id.slice(0, id.lastIndexOf('.'))
         : ''
-      const parentNode = parentPath
-        ? findNodeAtPath(tree.nodes, parentPath)
+      const parentFolder = parentPath
+        ? findFolderById(workspaceIndexState.pageTree, parentPath)
         : null
-      let parentArray: IndexNode[]
-      if (parentNode) {
-        parentNode.children = parentNode.children ?? []
-        parentArray = parentNode.children
-      } else {
-        parentArray = tree.nodes
-      }
+      const parent = parentFolder?.blockId
+        ? { blockId: parentFolder.blockId, filter: parentFolder.filter }
+        : { blockId: null, filter: {} }
       const shared = await cloneFolderSubtree(
         source,
-        parentArray,
-        parentNode?.filter ?? {},
+        parent,
         `${source.name} copy`,
+        added,
       )
       if (!shared) imagesShared = false
       copied += 1
@@ -235,7 +227,7 @@ export async function duplicateFolders(folderIds: string[]): Promise<void> {
     if (copied === 0) return
     sidebarSelectionState.selectedFolderIds = []
     sidebarSelectionState.folderSelectionAnchorId = null
-    await saveTree(tree)
+    await writeIndex((document) => addFolders(document, added))
     showDuplicated(
       `Duplicated ${copied} folder${copied === 1 ? '' : 's'}.`,
       imagesShared,

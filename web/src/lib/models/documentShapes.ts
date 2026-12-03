@@ -18,10 +18,3 @@ export const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
 
 /** The content type of the single workspace index document. */
 export const INDEX_CONTENT_TYPE = 'workspace-index'
-
-/** The sections the workspace index declares. */
-export const INDEX_TEMPLATE_SECTIONS: Record<string, SectionType> = {
-  title: 'string',
-  tree: 'string',
-  scratch: 'string',
-}

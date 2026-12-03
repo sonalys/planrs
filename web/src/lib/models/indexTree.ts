@@ -11,63 +11,50 @@ import {
 import { normalizeFolderIcon } from './pageModel'
 
 export interface IndexNode {
+  /** The id of the folder's block in the index document (DR-0060). */
+  id: string
   name: string
   icon?: string
   filter: Record<string, string>
-  /** Manual page order inside this folder; unlisted pages follow by recency. */
-  order?: DocumentId[]
   children?: IndexNode[]
 }
 
 export interface IndexTree {
   nodes: IndexNode[]
+  /**
+   * The manual page order of every folder: the page ids of
+   * `list:page-order`, each once (FR-INDEX-006).
+   */
+  pageOrder: DocumentId[]
 }
 
-export const PROJECTS_FOLDER_KEY = `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-000000000002`
-export const RESOURCES_FOLDER_KEY = `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-000000000003`
-
-const DEFAULT_INDEX_TREE: IndexTree = {
-  nodes: [
-    {
-      name: 'Workspace',
-      icon: '🏠',
-      filter: { folder: WORKSPACE_FOLDER_KEY },
-      children: [
-        {
-          name: 'Projects',
-          icon: '🚀',
-          filter: { folder: PROJECTS_FOLDER_KEY },
-          children: [],
-        },
-        {
-          name: 'Resources',
-          icon: '🌐',
-          filter: { folder: RESOURCES_FOLDER_KEY },
-          children: [],
-        },
-      ],
-    },
-  ],
+/** A folder as a block of the index document (FR-INDEX-011). */
+export interface FolderBlock {
+  /** The block's own id, generated (DR-0060); not derived from the key. */
+  id: string
+  type: 'folder'
+  name: string
+  icon?: string
+  filter: Record<string, string>
 }
 
-export const DEFAULT_INDEX_TREE_TEXT = JSON.stringify(
-  DEFAULT_INDEX_TREE,
-  null,
-  2,
-)
-
-export function cloneTree(tree: IndexTree): IndexTree {
-  return JSON.parse(JSON.stringify(tree)) as IndexTree
+/**
+ * FR-INDEX-004: a signature of what decides where pages go: each folder's
+ * id and filter, how folders nest and are ordered, and the page order. A
+ * rename or a new icon leaves it as it is.
+ */
+export function treeStructureKey(tree: IndexTree | IndexNode[]): string {
+  const nodes = Array.isArray(tree) ? tree : tree.nodes
+  const pageOrder = Array.isArray(tree) ? [] : tree.pageOrder
+  return JSON.stringify({ nodes: nodesStructure(nodes), pageOrder })
 }
 
-export function treeStructureKey(nodes: IndexNode[]): string {
-  return JSON.stringify(
-    nodes.map((node) => ({
-      filter: node.filter,
-      order: node.order ?? [],
-      children: treeStructureKey(node.children ?? []),
-    })),
-  )
+function nodesStructure(nodes: IndexNode[]): unknown[] {
+  return nodes.map((node) => ({
+    id: node.id,
+    filter: node.filter,
+    children: nodesStructure(node.children ?? []),
+  }))
 }
 
 export function renameResolvedFolders(
@@ -86,38 +73,15 @@ export function renameResolvedFolders(
   })
 }
 
-export function findParentNode(
-  nodes: IndexNode[],
-  path: string,
-): { parentArray: IndexNode[]; index: number; node: IndexNode } | null {
-  const parts = path.split('.').map(Number)
-  const [head, ...rest] = parts
-  if (!Number.isInteger(head) || head < 0 || head >= nodes.length) {
-    return null
-  }
-  if (rest.length === 0) {
-    return { parentArray: nodes, index: head, node: nodes[head] }
-  }
-  return findParentNode(nodes[head].children ?? [], rest.join('.'))
+/** A folder with the folders inside it: an index node or a resolved folder. */
+interface FolderWithChildren {
+  filter: Record<string, string>
+  children?: readonly FolderWithChildren[]
 }
 
-export function findNodeAtPath(
-  nodes: IndexNode[],
-  path: string,
-): IndexNode | null {
-  return findParentNode(nodes, path)?.node ?? null
-}
-
-export function removeNodeAtPath(
-  nodes: IndexNode[],
-  path: string,
-): IndexNode | null {
-  const found = findParentNode(nodes, path)
-  if (!found) return null
-  return found.parentArray.splice(found.index, 1)[0] ?? null
-}
-
-export function collectFolderKeys(nodes: IndexNode[]): string[] {
+export function collectFolderKeys(
+  nodes: readonly FolderWithChildren[],
+): string[] {
   const keys: string[] = []
   for (const node of nodes) {
     const key = node.filter.folder
@@ -136,14 +100,30 @@ export function nextFolderKey(parentFilter: Record<string, string>): string {
   return `${parentKey}/${uuidv7()}`
 }
 
-function parseIndexNode(value: unknown, path: string): IndexNode {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error(`${path} must be an object`)
+/**
+ * The block of a new folder inside the folder with `parentFilter`
+ * (FR-INDEX-011): a new key under the parent's, and a generated id of its
+ * own (DR-0060).
+ */
+export function newFolderBlock(
+  parentFilter: Record<string, string>,
+  name: string,
+  icon: string,
+): FolderBlock {
+  return {
+    id: uuidv7(),
+    type: 'folder',
+    name,
+    icon,
+    filter: { folder: nextFolderKey(parentFilter) },
   }
-  const node = value as Record<string, unknown>
-  const name = typeof node.name === 'string' ? node.name.trim() : ''
-  if (name === '') throw new Error(`${path}.name must not be empty`)
-  const rawFilter = node.filter
+}
+
+/** A folder's filter, or an error naming what makes it unusable. */
+function parseFolderFilter(
+  rawFilter: unknown,
+  path: string,
+): Record<string, string> {
   if (!rawFilter || typeof rawFilter !== 'object' || Array.isArray(rawFilter)) {
     throw new Error(`${path}.filter must be an object`)
   }
@@ -166,52 +146,12 @@ function parseIndexNode(value: unknown, path: string): IndexNode {
   if (Object.keys(filter).length === 0) {
     throw new Error(`${path}.filter must have at least one property`)
   }
-  let children: IndexNode[] = []
-  if (node.children !== undefined) {
-    if (!Array.isArray(node.children)) {
-      throw new Error(`${path}.children must be an array`)
-    }
-    children = node.children.map((child, index) =>
-      parseIndexNode(child, `${path}.children[${index}]`),
-    )
-  }
-  let order: DocumentId[] | undefined
-  if (node.order !== undefined) {
-    if (!Array.isArray(node.order)) {
-      throw new Error(`${path}.order must be an array`)
-    }
-    order = node.order.map((value, index) => {
-      if (!isDocumentId(value)) {
-        throw new Error(`${path}.order[${index}] must be a document id`)
-      }
-      return value
-    })
-  }
-  const icon = normalizeFolderIcon(node.icon)
-  return { name, icon, filter, order, children }
-}
-
-export function parseIndexTree(raw: string): IndexTree {
-  const value = JSON.parse(raw) as unknown
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
-    throw new Error('Index tree must be a JSON object')
-  }
-  const nodesValue = (value as Record<string, unknown>).nodes
-  if (!Array.isArray(nodesValue)) {
-    throw new Error('Index tree must have a nodes array')
-  }
-  const nodes = nodesValue.map((node, index) =>
-    parseIndexNode(node, `nodes[${index}]`),
-  )
-  if (nodes.length === 0) {
-    throw new Error('Index tree must have at least one folder')
-  }
-  return { nodes }
+  return filter
 }
 
 /** Folder keys covered by removed subtrees, minus keys still present in the tree. */
 export function removedFolderKeys(
-  removed: IndexNode[],
+  removed: readonly FolderWithChildren[],
   tree: IndexTree,
 ): FolderKey[] {
   const remaining = new Set(collectFolderKeys(tree.nodes))
@@ -219,4 +159,184 @@ export function removedFolderKeys(
     .filter((key) => !remaining.has(key))
     .map((key) => tryFolderKey(key))
     .filter((key): key is FolderKey => key !== null)
+}
+
+/** A folder block as the tree shows it, before its children are found. */
+interface ReadFolder {
+  id: string
+  name: string
+  icon: string
+  filter: Record<string, string>
+}
+
+/** FR-INDEX-011, FR-INDEX-015: a usable folder block, or null to skip it. */
+function readFolderBlock(value: unknown): ReadFolder | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const block = value as Record<string, unknown>
+  if (block.type !== 'folder') return null
+  const id = typeof block.id === 'string' ? block.id : ''
+  const name = typeof block.name === 'string' ? block.name.trim() : ''
+  if (id === '' || name === '') return null
+  let filter: Record<string, string>
+  try {
+    filter = parseFolderFilter(block.filter, id)
+  } catch {
+    return null
+  }
+  return { id, name, icon: normalizeFolderIcon(block.icon), filter }
+}
+
+/**
+ * The folder tree of the index document (DR-0060): `blocks` are the blocks
+ * the document shows, in display order; `parents` says which folder each
+ * lies in; `pageOrder` is the manual page order. Whatever merging leaves is
+ * read without an error: a block that is not a usable folder is skipped
+ * (FR-INDEX-015), a folder whose parent is not a shown folder is at the top
+ * (FR-INDEX-012), siblings keep display order (FR-INDEX-013), a loop of
+ * parents is opened at its smallest id (FR-INDEX-014), and each page id
+ * counts once, at its first place (FR-INDEX-006).
+ */
+export function readIndexTree(
+  blocks: readonly unknown[] | null | undefined,
+  parents: Readonly<Record<string, unknown>> | null | undefined,
+  pageOrder: readonly unknown[],
+): IndexTree {
+  const folders = new Map<string, ReadFolder>()
+  for (const value of blocks ?? []) {
+    const folder = readFolderBlock(value)
+    if (folder && !folders.has(folder.id)) folders.set(folder.id, folder)
+  }
+  const parentOf = new Map<string, string>()
+  for (const id of folders.keys()) {
+    const parent = parents?.[id]
+    if (typeof parent === 'string' && parent !== id && folders.has(parent)) {
+      parentOf.set(id, parent)
+    }
+  }
+  for (const start of [...parentOf.keys()].sort()) {
+    let at = parentOf.get(start)
+    for (
+      let steps = 0;
+      at !== undefined && at !== start && steps < parentOf.size;
+      steps += 1
+    ) {
+      at = parentOf.get(at)
+    }
+    if (at === start) parentOf.delete(start)
+  }
+  const childrenOf = new Map<string | null, ReadFolder[]>()
+  for (const folder of folders.values()) {
+    const parent = parentOf.get(folder.id) ?? null
+    const siblings = childrenOf.get(parent)
+    if (siblings) siblings.push(folder)
+    else childrenOf.set(parent, [folder])
+  }
+  const build = (parent: string | null): IndexNode[] =>
+    (childrenOf.get(parent) ?? []).map((folder) => ({
+      ...folder,
+      children: build(folder.id),
+    }))
+  return { nodes: build(null), pageOrder: uniqueDocumentIds(pageOrder) }
+}
+
+function uniqueDocumentIds(values: readonly unknown[]): DocumentId[] {
+  const ids = new Set<DocumentId>()
+  for (const value of values) {
+    if (isDocumentId(value)) ids.add(value)
+  }
+  return [...ids]
+}
+
+/**
+ * FR-INDEX-018: the folders a new index holds inside its Workspace folder,
+ * in order; each gets a generated id and key.
+ */
+export const SEEDED_FOLDERS: ReadonlyArray<{ name: string; icon: string }> = [
+  { name: 'Projects', icon: '🚀' },
+  { name: 'Resources', icon: '🌐' },
+]
+
+/**
+ * The Workspace folder: the one under the workspace's fixed root key,
+ * wherever the tree shows it; null when it shows none.
+ */
+export function workspaceFolderOf(
+  nodes: readonly IndexNode[],
+): IndexNode | null {
+  for (const node of nodes) {
+    if (node.filter.folder === WORKSPACE_FOLDER_KEY) return node
+    const inside = workspaceFolderOf(node.children ?? [])
+    if (inside) return inside
+  }
+  return null
+}
+
+/**
+ * The key of the first folder named `name` directly inside the Workspace
+ * folder, or null when there is none.
+ */
+export function workspaceChildKey(
+  tree: IndexTree,
+  name: string,
+): FolderKey | null {
+  const child = workspaceFolderOf(tree.nodes)?.children?.find(
+    (node) => node.name === name,
+  )
+  return child ? tryFolderKey(child.filter.folder) : null
+}
+
+/** The dotted path (`0.1`) at which the tree shows a folder, or null. */
+export function pathOfFolder(nodes: IndexNode[], id: string): string | null {
+  for (const [index, node] of nodes.entries()) {
+    if (node.id === id) return `${index}`
+    const inside = pathOfFolder(node.children ?? [], id)
+    if (inside !== null) return `${index}.${inside}`
+  }
+  return null
+}
+
+/** Where pages go in the page order: these ids, before `before` or last. */
+export interface PageOrderPlacement {
+  ids: DocumentId[]
+  before: DocumentId | null
+}
+
+/**
+ * FR-INDEX-021: what to write to the page order to show `moving` before or
+ * after `target` among a folder's pages. `folderPages` are the folder's
+ * pages as shown: those the page order lists, then the rest. A drop among
+ * listed pages places the moved pages before the next listed page, or last
+ * after the last one. A drop among the rest also lists the pages shown above
+ * the drop point, then the moved pages, last. No other entry is written.
+ * Null when `target` is not one of the folder's other pages.
+ */
+export function pageOrderPlacement(
+  folderPages: readonly DocumentId[],
+  pageOrder: readonly DocumentId[],
+  moving: readonly DocumentId[],
+  target: DocumentId,
+  after: boolean,
+): PageOrderPlacement | null {
+  const movingSet = new Set(moving)
+  const remaining = folderPages.filter((id) => !movingSet.has(id))
+  const targetIndex = remaining.indexOf(target)
+  if (targetIndex < 0 || moving.length === 0) return null
+  const drop = targetIndex + (after ? 1 : 0)
+  const ids = [
+    ...folderPages.filter((id) => movingSet.has(id)),
+    ...[...movingSet].filter((id) => !folderPages.includes(id)),
+  ]
+  const listed = new Set(pageOrder)
+  const listedCount = remaining.filter((id) => listed.has(id)).length
+  if (drop <= listedCount) {
+    const next = remaining[drop]
+    return {
+      ids,
+      before: next !== undefined && listed.has(next) ? next : null,
+    }
+  }
+  return {
+    ids: [...remaining.slice(listedCount, drop), ...ids],
+    before: null,
+  }
 }

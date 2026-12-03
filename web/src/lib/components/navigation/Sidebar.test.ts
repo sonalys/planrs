@@ -16,6 +16,7 @@ import { tryDocumentId, userId } from '@/lib/models/ids'
 function folder(overrides: Partial<ResolvedFolder> = {}): ResolvedFolder {
   return {
     id: 'workspace',
+    blockId: 'workspace',
     name: 'Workspace',
     icon: '🏠',
     depth: 0,
@@ -170,9 +171,9 @@ describe('Sidebar', () => {
       'src',
       'https://images.example.test/alice.png',
     )
-    expect(container.querySelector('.sidebar-user-name')?.textContent?.trim()).toBe(
-      'Alice Liddell',
-    )
+    expect(
+      container.querySelector('.sidebar-user-name')?.textContent?.trim(),
+    ).toBe('Alice Liddell')
   })
 
   // FR-PROFILE-061
@@ -210,7 +211,9 @@ describe('Sidebar', () => {
     const button = screen.getByRole('button', { name: 'Sign out' })
     expect(button).toBeEnabled()
     expect(button).toHaveAttribute('aria-disabled', 'true')
-    expect(button).toHaveAccessibleDescription('Signing out needs a connection.')
+    expect(button).toHaveAccessibleDescription(
+      'Signing out needs a connection.',
+    )
     button.focus()
     expect(button).toHaveFocus()
     await userEvent.click(button)
@@ -222,12 +225,14 @@ describe('Sidebar', () => {
   it('shows the sign-out progress and its failure', () => {
     render(
       Sidebar,
-      props({ signingOut: true, signOutError: 'Signing out failed. Try again.' }),
+      props({
+        signingOut: true,
+        signOutError: 'Signing out failed. Try again.',
+      }),
     )
-    expect(screen.getByRole('button', { name: 'Signing out…' })).toHaveAttribute(
-      'aria-disabled',
-      'true',
-    )
+    expect(
+      screen.getByRole('button', { name: 'Signing out…' }),
+    ).toHaveAttribute('aria-disabled', 'true')
     expect(screen.getByRole('alert')).toHaveTextContent(
       'Signing out failed. Try again.',
     )
@@ -273,7 +278,10 @@ describe('Sidebar', () => {
     const first = tryDocumentId('0190a000-0000-7000-8000-000000000021')
     const second = tryDocumentId('0190a000-0000-7000-8000-000000000022')
     if (!first || !second) throw new Error('invalid test ids')
-    const titles: Record<string, string> = { [first]: 'First', [second]: 'Second' }
+    const titles: Record<string, string> = {
+      [first]: 'First',
+      [second]: 'Second',
+    }
     const row = (id: typeof first) => ({
       kind: 'page' as const,
       id,
@@ -459,10 +467,7 @@ describe('Sidebar keyboard', () => {
     mockNarrow(false)
     const handlePageClick = vi.fn()
     const toggleFolderCollapsed = vi.fn()
-    render(
-      Sidebar,
-      keyboardProps({ handlePageClick, toggleFolderCollapsed }),
-    )
+    render(Sidebar, keyboardProps({ handlePageClick, toggleFolderCollapsed }))
     pageText()
     const projectsRow = screen.getByRole('button', { name: 'Folder Projects' })
     const archiveRow = screen.getByRole('button', { name: 'Folder Archive' })

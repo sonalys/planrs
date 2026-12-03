@@ -45,8 +45,6 @@ use tokio::sync::broadcast;
 use tracing::Instrument;
 use uuid::Uuid;
 
-const INDEX_TREE_SECTION: &str = "tree";
-
 /// The most `subscribe` messages answered as one batch (FR-WS-015,
 /// NFR-WS-005). A longer run of them in one frame is answered a batch at a
 /// time, in order, each batch's answers sent before the next batch is read,
@@ -1689,7 +1687,7 @@ pub(super) async fn persist_update(
         .append_update(document_id, actor_id, update)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    Ok(publish_outcome(state, document_id, actor_id, outcome))
+    Ok(publish_outcome(state, document_id, outcome))
 }
 
 /// What became of a change: stored, and relayed as its subscribers share
@@ -1741,42 +1739,19 @@ async fn persist_command(
         .apply_command(document_id, actor_id, command)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    Ok(publish_outcome(state, document_id, actor_id, outcome))
+    Ok(publish_outcome(state, document_id, outcome))
 }
 
-/// Audits and relays a stored change; one that changed nothing is neither.
-fn publish_outcome(
-    state: &AppState,
-    document_id: DocumentId,
-    actor_id: UserId,
-    outcome: UpdateOutcome,
-) -> Persisted {
+/// Relays a stored change; one that changed nothing is not relayed.
+fn publish_outcome(state: &AppState, document_id: DocumentId, outcome: UpdateOutcome) -> Persisted {
     // FR-COLLAB-020: an update that added nothing was not stored, so there
-    // is nothing to relay or audit.
+    // is nothing to relay.
     let event = match outcome {
         UpdateOutcome::Stored(event) => event,
         UpdateOutcome::Unchanged { last_event_id } => {
             return Persisted::Unchanged { last_event_id };
         }
     };
-    let metadata_sections = event
-        .section_changes
-        .iter()
-        .filter(|change| {
-            change.section == PROPERTIES_SECTION || change.section == INDEX_TREE_SECTION
-        })
-        .map(|change| change.section.as_str())
-        .collect::<Vec<_>>();
-    if !metadata_sections.is_empty() {
-        tracing::info!(
-            target: "audit",
-            event = "document.metadata_changed",
-            actor_id = %actor_id,
-            document_id = %document_id,
-            sections = %metadata_sections.join(","),
-            "Document metadata changed"
-        );
-    }
     // FR-COLLAB-019: no access check follows. What access depends on (the
     // content type, folder, parent, and a blob's referrers) is kept out of
     // the CRDT, so an update cannot change it; the paths that change it

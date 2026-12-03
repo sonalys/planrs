@@ -64,15 +64,18 @@ export async function loadPublicWorkspace(): Promise<void> {
   workspaceIndexState.treeError = ''
   workspaceIndexState.indexTitle = 'planrs'
   workspaceIndexState.indexReady = true
+  // A synthetic folder: no index document holds it.
   workspaceIndexState.indexTree = {
     nodes: [
       {
+        id: 'shared-pages',
         name: 'Shared pages',
         icon: '🌐',
         filter: {},
         children: [],
       },
     ],
+    pageOrder: [],
   }
   await resolvePageTree(true)
 }
@@ -264,7 +267,7 @@ export function resetDeviceStateForSetup(): void {
   documentsState.documentDeletedAt = {}
   workspaceIndexState.indexId = null
   workspaceIndexState.indexTitle = 'planrs'
-  workspaceIndexState.indexTree = { nodes: [] }
+  workspaceIndexState.indexTree = { nodes: [], pageOrder: [] }
   workspaceIndexState.indexSnapshot = null
   workspaceIndexState.indexReady = false
   workspaceIndexState.indexMissing = false

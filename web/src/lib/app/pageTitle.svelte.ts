@@ -1,6 +1,7 @@
+import { updateFolder } from '@/lib/collab/indexDocument'
 import { createDraft } from '@/lib/forms/draft.svelte'
+import { findFolderById } from '@/lib/models/folders'
 import type { DocumentId } from '@/lib/models/ids'
-import { cloneTree, findNodeAtPath } from '@/lib/models/indexTree'
 import { pageNameWithIcon } from '@/lib/models/pageModel'
 import { committedTitle } from '@/lib/models/pageTitle'
 import { accessState, canWriteLocally } from './access.svelte'
@@ -13,7 +14,7 @@ import {
   savePageProperties,
 } from './pageProperties.svelte'
 import { routingState } from './routing.svelte'
-import { saveTree, workspaceIndexState } from './workspaceIndex.svelte'
+import { workspaceIndexState, writeIndex } from './workspaceIndex.svelte'
 import { renamePage } from './workspaceTree.svelte'
 
 class PageTitleState {
@@ -107,11 +108,13 @@ async function setPageIcon(id: DocumentId, emoji: string): Promise<void> {
 
 async function setFolderIcon(folderId: string, emoji: string): Promise<void> {
   if (!authState.isAdmin) return
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  const node = findNodeAtPath(tree.nodes, folderId)
-  if (!node || node.icon === emoji) return
-  node.icon = emoji
-  await saveTree(tree)
+  // FR-INDEX-019: the folder the person saw, named by its block id.
+  const folder = findFolderById(workspaceIndexState.pageTree, folderId)
+  if (!folder?.blockId || folder.icon === emoji) return
+  const blockId = folder.blockId
+  await writeIndex((document) =>
+    updateFolder(document, blockId, { icon: emoji }),
+  )
 }
 
 export async function chooseEmoji(emoji: string): Promise<void> {

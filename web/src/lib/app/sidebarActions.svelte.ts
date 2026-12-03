@@ -1,20 +1,18 @@
 import { errorText } from '@/lib/api/wasm'
 import { forgetObjectRelationsCache } from '@/lib/api/workspaceQueue'
 import {
+  forgetPages,
+  moveFolders,
+  removeFolders,
+} from '@/lib/collab/indexDocument'
+import {
   findFolderById,
+  flattenFolders,
   type ResolvedFolder,
-  sortPathsDescending,
   topLevelFolderIds,
 } from '@/lib/models/folders'
 import type { DocumentId, FolderKey } from '@/lib/models/ids'
-import {
-  cloneTree,
-  findNodeAtPath,
-  findParentNode,
-  type IndexNode,
-  removedFolderKeys,
-  removeNodeAtPath,
-} from '@/lib/models/indexTree'
+import { removedFolderKeys } from '@/lib/models/indexTree'
 import { authState } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { requestConfirm } from './dialogs.svelte'
@@ -26,9 +24,10 @@ import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { deletePageIds, trashPageById, trashPagesByIds } from './trash.svelte'
 import {
   cleanupOrphanedPages,
+  indexConnected,
   resolvePageTree,
-  saveTree,
   workspaceIndexState,
+  writeIndex,
 } from './workspaceIndex.svelte'
 
 class SidebarActionsState {
@@ -134,10 +133,20 @@ export function confirmDeleteSelection(): void {
   })
 }
 
+/** A folder the sidebar shows, with the id of its block. */
+export type ShownFolder = ResolvedFolder & { blockId: string }
+
 /**
- * Folder keys covered by removed subtrees, minus any key still present in
- * the saved tree. Duplicated filters elsewhere in the tree keep their key.
+ * FR-INDEX-019: the folders the sidebar shows at these paths (the tree the
+ * person acted on), in tree order, each with the block id writes name it by.
  */
+export function shownFoldersAt(paths: readonly string[]): ShownFolder[] {
+  const wanted = new Set(paths)
+  return flattenFolders(workspaceIndexState.pageTree).filter(
+    (folder): folder is ShownFolder =>
+      wanted.has(folder.id) && typeof folder.blockId === 'string',
+  )
+}
 
 /**
  * Remove server relation rows and local relation caches for folders that no
@@ -172,12 +181,18 @@ async function deleteFolder(folder: ResolvedFolder): Promise<void> {
     noticesState.editorError = 'At least one folder is required'
     return
   }
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  const removed = removeNodeAtPath(tree.nodes, folder.id)
-  if (!removed) return
-  const removedKeys = removedFolderKeys([removed], tree)
-  const saved = await saveTree(tree)
+  const blockId = folder.blockId
+  if (!blockId) return
+  // The folder and every folder inside it, by block id (FR-INDEX-016).
+  const saved = await writeIndex((document) =>
+    removeFolders(document, [blockId]),
+  )
   if (saved) {
+    // Keys of the removed folders that no folder left in the index has.
+    const removedKeys = removedFolderKeys(
+      [folder],
+      workspaceIndexState.indexTree,
+    )
     showNotice(`Folder "${folder.name}" deleted.`)
     await cleanupOrphanedPages(new Set(workspaceIndexState.resolvedPageIds))
     void cleanupRemovedFolderRelations(removedKeys)
@@ -187,17 +202,20 @@ async function deleteFolder(folder: ResolvedFolder): Promise<void> {
 async function deleteFolders(folderIds: string[]): Promise<void> {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  const removed: IndexNode[] = []
-  for (const id of sortPathsDescending(ids)) {
-    const node = removeNodeAtPath(tree.nodes, id)
-    if (node) removed.push(node)
-  }
-  const removedKeys = removedFolderKeys(removed, tree)
+  const removed = shownFoldersAt(ids)
   sidebarSelectionState.selectedFolderIds = []
   sidebarSelectionState.folderSelectionAnchorId = null
-  const saved = await saveTree(tree)
+  const saved = await writeIndex((document) =>
+    removeFolders(
+      document,
+      removed.map((folder) => folder.blockId),
+    ),
+  )
   if (saved) {
+    const removedKeys = removedFolderKeys(
+      removed,
+      workspaceIndexState.indexTree,
+    )
     showNotice(
       `Deleted ${ids.length} folder${
         ids.length === 1 ? '' : 's'
@@ -215,6 +233,11 @@ export async function movePagesToFolder(
   if (pageIds.length === 0 || Object.keys(target.filter).length === 0) return
   sidebarActionsState.bulkBusy = true
   noticesState.editorError = ''
+  // FR-INDEX-021: a page that leaves its folder leaves the page order, so it
+  // is ranked by recency in the target (FR-INDEX-007).
+  const leaving = pageIds.filter(
+    (pageId) => workspaceIndexState.pageFolderMap[pageId] !== target.id,
+  )
   try {
     for (const pageId of pageIds) {
       const sourceFilter =
@@ -228,6 +251,10 @@ export async function movePagesToFolder(
       }
       Object.assign(updates, target.filter)
       await updateDocumentProperties(pageId, updates)
+    }
+    // The move stands whether or not the index takes this write.
+    if (leaving.length > 0 && indexConnected()) {
+      await writeIndex((document) => forgetPages(document, leaving))
     }
     routingState.selectedFolderId = target.id
     sidebarSelectionState.selectedPageIds = []
@@ -254,19 +281,16 @@ export async function moveFoldersToFolder(
   if (ids.some((id) => targetId === id || targetId.startsWith(`${id}.`))) {
     return
   }
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  const targetNode = findNodeAtPath(tree.nodes, targetId)
-  if (!targetNode) return
-  targetNode.children = targetNode.children ?? []
-  for (const id of sortPathsDescending(ids)) {
-    const sourceFound = findParentNode(tree.nodes, id)
-    if (!sourceFound) continue
-    const sourceNode = sourceFound.parentArray.splice(sourceFound.index, 1)[0]
-    if (sourceNode) targetNode.children.push(sourceNode)
-  }
+  const target = findFolderById(workspaceIndexState.pageTree, targetId)
+  if (!target?.blockId) return
+  const targetBlockId = target.blockId
+  const moving = shownFoldersAt(ids).map((folder) => folder.blockId)
   sidebarSelectionState.selectedFolderIds = []
   sidebarSelectionState.folderSelectionAnchorId = null
-  const saved = await saveTree(tree)
+  // Each goes last inside the target (FR-INDEX-016).
+  const saved = await writeIndex((document) =>
+    moveFolders(document, moving, targetBlockId, null),
+  )
   if (saved) {
     showNotice(`Moved ${ids.length} folder${ids.length === 1 ? '' : 's'}.`)
   }
@@ -275,20 +299,17 @@ export async function moveFoldersToFolder(
 export async function moveFoldersToRoot(folderIds: string[]): Promise<void> {
   const ids = topLevelFolderIds(folderIds)
   if (ids.length === 0) return
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  let moved = 0
-  for (const id of sortPathsDescending(ids)) {
-    const found = findParentNode(tree.nodes, id)
-    if (!found || found.parentArray === tree.nodes) continue
-    const sourceNode = found.parentArray.splice(found.index, 1)[0]
-    if (!sourceNode) continue
-    tree.nodes.push(sourceNode)
-    moved += 1
-  }
+  // A folder at the top level already stays where it is.
+  const moving = shownFoldersAt(ids.filter((id) => id.includes('.'))).map(
+    (folder) => folder.blockId,
+  )
+  const moved = moving.length
   if (moved === 0) return
   sidebarSelectionState.selectedFolderIds = []
   sidebarSelectionState.folderSelectionAnchorId = null
-  const saved = await saveTree(tree)
+  const saved = await writeIndex((document) =>
+    moveFolders(document, moving, null, null),
+  )
   if (saved) {
     showNotice(
       `Moved ${moved} folder${moved === 1 ? '' : 's'} to the top level.`,
