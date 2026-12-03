@@ -327,7 +327,17 @@
       direction: -1 | 1,
       sectionId: string,
     ) => void
-    focusAdjacentPageSection: (id: string, direction: -1 | 1) => boolean
+    /**
+     * The block before or after `id`; above the first block, the page title
+     * or the properties table (FR-SECTION-109) unless `blocksOnly` is set
+     * for a block that is about to be removed (FR-SECTION-110) or a sideways
+     * move (FR-SECTION-111).
+     */
+    focusAdjacentPageSection: (
+      id: string,
+      direction: -1 | 1,
+      blocksOnly?: boolean,
+    ) => boolean
     handleChecklistDraftEnter: (
       sectionId: string,
       html: string,
@@ -2159,8 +2169,9 @@
     range.setStartBefore(frame)
     range.setEndAfter(frame)
     // Land in a neighboring block first: this one is about to disappear.
-    if (!focusAdjacentPageSection(sectionId, 1)) {
-      focusAdjacentPageSection(sectionId, -1)
+    // Never above the page's blocks (FR-SECTION-110).
+    if (!focusAdjacentPageSection(sectionId, 1, true)) {
+      focusAdjacentPageSection(sectionId, -1, true)
     }
     const undo = handle.cutPageRange(range)
     if (undo) registerPageCutUndo(undo)
@@ -2231,8 +2242,9 @@
       event.stopPropagation()
       // Left is the caret position before the block (FR-SECTION-089); up is
       // the block above.
+      // Left stays among the blocks (FR-SECTION-111).
       if (event.key === 'ArrowUp' || !focusBlockStart(sectionId)) {
-        focusAdjacentPageSection(sectionId, -1)
+        focusAdjacentPageSection(sectionId, -1, event.key === 'ArrowLeft')
       }
       return
     }
@@ -2796,15 +2808,16 @@
   }
 
   /** Step from the caret target after a block into the block's last field. */
-  function focusBlockLastControl(sectionId: string): void {
+  function focusBlockLastControl(sectionId: string, sideways: boolean): void {
     const fields = document.querySelectorAll<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus)`,
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)`,
     )
     const last = fields[fields.length - 1]
     // A block with no field of its own is stepped over; an image block
     // takes focus itself (FR-IMAGE-028).
     if (last) last.focus()
-    else focusAdjacentPageSection(sectionId, -1)
+    // Left stays among the blocks (FR-SECTION-111).
+    else focusAdjacentPageSection(sectionId, -1, sideways)
   }
 
   /** Whether a block is an opaque widget, with carets before and after it. */
@@ -2847,7 +2860,7 @@
    */
   function focusBlockFirstControl(sectionId: string): void {
     const first = document.querySelector<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus)`,
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)`,
     )
     if (first) focusSectionTarget(first, 1)
     else focusBlockEndOf(sectionId)
@@ -2891,11 +2904,12 @@
     // Land in a neighboring block first: this one is about to disappear.
     const landedAfter =
       (isOpaqueSection(next) && focusBlockStart(next?.id ?? '')) ||
-      focusAdjacentPageSection(sectionId, 1)
+      focusAdjacentPageSection(sectionId, 1, true)
     if (!landedAfter) {
       const landedBefore =
         isOpaqueSection(previous) && focusBlockEndOf(previous?.id ?? '')
-      if (!landedBefore) focusAdjacentPageSection(sectionId, -1)
+      // Never above the page's blocks (FR-SECTION-110).
+      if (!landedBefore) focusAdjacentPageSection(sectionId, -1, true)
     }
     onRemoveBlockEnd(sectionId)
   }
@@ -2925,7 +2939,13 @@
         handled()
         const index = pageSections.findIndex((entry) => entry.id === sectionId)
         const previous = index > 0 ? pageSections[index - 1] : undefined
-        if (!previous) return
+        // Before the first block, ArrowLeft stays and ArrowUp goes up into
+        // the page title or the properties table (FR-SECTION-092,
+        // FR-SECTION-109).
+        if (!previous) {
+          if (event.key === 'ArrowUp') focusAdjacentPageSection(sectionId, -1)
+          return
+        }
         if (
           event.key === 'ArrowLeft' &&
           isOpaqueSection(previous) &&
@@ -3555,7 +3575,7 @@
         if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
           event.preventDefault()
           event.stopPropagation()
-          focusBlockLastControl(sectionId)
+          focusBlockLastControl(sectionId, event.key === 'ArrowLeft')
           return
         }
         if (event.key !== 'Backspace' && event.key !== 'Delete') return
@@ -3563,8 +3583,9 @@
         event.stopPropagation()
         // Land in a neighboring block first: this one is about to disappear.
         // The caret sat just before the next block, so that is where it stays.
-        if (!focusAdjacentPageSection(sectionId, 1)) {
-          focusAdjacentPageSection(sectionId, -1)
+        // Never above the page's blocks (FR-SECTION-110).
+        if (!focusAdjacentPageSection(sectionId, 1, true)) {
+          focusAdjacentPageSection(sectionId, -1, true)
         }
         onRemoveBlockEnd(sectionId)
       }}

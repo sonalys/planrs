@@ -295,8 +295,8 @@
         itemKey: item.key,
         direction,
       }),
-    focusAdjacentPageSection: (id, direction) =>
-      focusAdjacentPageSection(sections, id, direction),
+    focusAdjacentPageSection: (id, direction, blocksOnly) =>
+      focusAdjacentPageSection(sections, id, direction, { blocksOnly }),
     handleChecklistDraftEnter: () => undefined,
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},
@@ -344,8 +344,10 @@
     onheight={() => {}}
     onlink={() => {}}
     onunlink={() => {}}
-    onexit={(direction) =>
-      focusAdjacentPageSection(sections, section.id, direction)}
+    onexit={(direction, sideways) =>
+      focusAdjacentPageSection(sections, section.id, direction, {
+        blocksOnly: sideways,
+      })}
     onblockend={() => focusBlockEnd(section.id)}
     onenter={pageCanWrite ? () => onAddSectionAfter?.(section.id) : undefined}
   />

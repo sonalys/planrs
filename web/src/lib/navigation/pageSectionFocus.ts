@@ -5,6 +5,22 @@ import {
   focusSectionTarget,
   scrollToTarget,
 } from './focusNavigation'
+import {
+  focusPageHeaderEnd,
+  focusPageHeaderStop,
+  pageHeaderStops,
+} from './pageHeaderFocus'
+
+export interface AdjacentSectionOptions {
+  /**
+   * Land in a neighbouring block only: a block that is about to be removed
+   * (FR-SECTION-110) and a sideways move (FR-SECTION-111) never send the
+   * caret up into the page title or the properties table.
+   */
+  blocksOnly?: boolean
+  /** The caret column to keep; the focused element's caret when omitted. */
+  columnX?: number | null
+}
 
 /**
  * Move focus from one page section into its neighbor.
@@ -12,21 +28,32 @@ import {
  * The neighbor can be its own editor (a checklist or a standalone heading), or
  * a virtual section inside the shared flow editor. In both cases the caret keeps
  * its horizontal position so crossing a section boundary feels like an ordinary
- * line move.
+ * line move. Above the page's first block the neighbor is the last stop above
+ * the blocks: the page properties table's last row, or the page title
+ * (FR-SECTION-109).
  */
 export function focusAdjacentPageSection(
   sections: readonly PageSectionEntry[],
   id: string,
   direction: -1 | 1,
+  options: AdjacentSectionOptions = {},
 ): boolean {
+  const columnX =
+    options.columnX === undefined ? caretColumnX() : options.columnX
   const index = sections.findIndex((section) => section.id === id)
+  if (
+    direction < 0 &&
+    index === 0 &&
+    !options.blocksOnly
+  ) {
+    return focusPageHeaderEnd(columnX)
+  }
   const next = sections[index + direction]
   if (!next) return false
   const wrapper = document.querySelector<HTMLElement>(
     `[data-page-section="${CSS.escape(next.id)}"]`,
   )
   if (!wrapper) return false
-  const columnX = caretColumnX()
   // Only an inline text/heading section is a ProseMirror section node. An
   // opaque section (checklist, table, view) lives inside the same root but
   // owns its own editable widgets, so focus goes to its first or last control.
@@ -48,7 +75,8 @@ export function focusAdjacentPageSection(
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
   const candidates = [
     ...content.querySelectorAll<HTMLElement>(
-      '.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus',
+      // A writer's column headers come first in a table (FR-TABLE-091).
+      '.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus',
     ),
   ]
   const target =
@@ -67,6 +95,38 @@ export function focusAdjacentPageSection(
   scrollToTarget(wrapper)
   focusSectionTarget(target, direction, columnX)
   return true
+}
+
+/**
+ * Arrow-key move from a stop above the page's blocks (FR-SECTION-108,
+ * FR-PROP-072, FR-PROP-073): to the next or previous stop, or past the last
+ * one into the page's first block. Returns false when nothing took focus, so
+ * the key keeps its own behavior.
+ */
+export function moveFromPageHeader(
+  sections: readonly PageSectionEntry[],
+  from: HTMLElement,
+  direction: -1 | 1,
+): boolean {
+  const stops = pageHeaderStops(from)
+  // A field of the new-property row moves as the row its name field stands
+  // for (FR-PROP-077).
+  const index = stops.findIndex(
+    (stop) => stop === from || stop.closest('tr')?.contains(from) === true,
+  )
+  if (index < 0) return false
+  // Only a text field has a caret column to keep; a focused row has none.
+  const columnX =
+    from instanceof HTMLInputElement && from === document.activeElement
+      ? caretColumnX()
+      : null
+  const next = stops[index + direction]
+  if (next) {
+    focusPageHeaderStop(next, direction, columnX)
+    return true
+  }
+  if (direction < 0) return false
+  return focusAdjacentPageSection(sections, '', 1, { columnX })
 }
 
 interface ChecklistFocusItem {

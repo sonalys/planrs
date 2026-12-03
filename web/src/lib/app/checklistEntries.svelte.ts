@@ -153,8 +153,9 @@ async function removeEmptyChecklistBlock(sectionId: string): Promise<void> {
   if (section?.type !== 'checklist') return
   if (!requirePageWrite()) return
   // Land in a neighboring block first: this one is about to disappear.
-  if (!focusAdjacentPageSection(sectionId, -1)) {
-    focusAdjacentPageSection(sectionId, 1)
+  // Never above the page's blocks (FR-SECTION-110).
+  if (!focusAdjacentPageSection(sectionId, -1, true)) {
+    focusAdjacentPageSection(sectionId, 1, true)
   }
   await removeBlockAtEnd(sectionId)
 }

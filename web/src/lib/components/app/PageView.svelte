@@ -42,6 +42,7 @@
   } from '@/lib/app/pageProperties.svelte'
   import {
     focusFirstPageSection,
+    moveFromPageHeader,
     pageSectionsState,
   } from '@/lib/app/pageSections.svelte'
   import {
@@ -85,6 +86,7 @@
       onchange={handleTitleValue}
       oncommit={saveTitle}
       onenter={focusFirstPageSection}
+      onarrowdown={(input) => moveFromPageHeader(input, 1)}
       onfocus={() => (pageTitleState.titleEditing = true)}
       oniconclick={openPageIconPicker}
     />
@@ -144,6 +146,7 @@
         {addPageProperty}
         linkPreviewPending={(name) =>
           linkPreviewPending(linkPreviewKey(pageId, name))}
+        onarrow={moveFromPageHeader}
       />
     {/if}
 

@@ -1926,8 +1926,30 @@ button.folder-icon {
 }
 
 .page-properties tbody tr:hover td,
-.page-properties tbody tr:focus-within td {
+.page-properties tbody tr:focus-within:not(:focus) td,
+.page-properties tbody tr:focus-visible td {
   background: color-mix(in srgb, var(--bg) 65%, transparent);
+}
+
+/* A row the arrow keys moved to is marked whole (FR-PROP-074). The ring is
+   drawn inside the row so the neighbouring rows' borders do not cover it. A
+   row a press focused is not marked: the press opens it or reads it. */
+.page-properties tbody tr[data-property-row]:focus {
+  outline: none;
+}
+
+.page-properties tbody tr[data-property-row]:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* The 44px top bar lies over the page's scroller (FR-NAV-005). A stop the
+   arrow keys move to above the page's blocks is brought into view below the
+   bar, not under it (FR-PROP-072). */
+.page-title-input,
+.page-properties tbody tr,
+.page-properties [data-property-stop] {
+  scroll-margin-top: 52px;
 }
 
 .page-properties tbody tr.property-row-target td {

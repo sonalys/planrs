@@ -105,6 +105,49 @@ describe('PageTitle', () => {
     expect(input).not.toHaveFocus()
   })
 
+  // FR-SECTION-108
+  it('hands ArrowDown to what is below, and leaves the key alone when nothing took it', () => {
+    let moved = true
+    const onarrowdown = vi.fn(() => moved)
+    render(PageTitle, {
+      value: '📄 Hello',
+      editable: true,
+      onchange: vi.fn(),
+      oncommit: vi.fn(),
+      onfocus: vi.fn(),
+      oniconclick: vi.fn(),
+      onarrowdown,
+    })
+    const input = screen.getByRole('textbox', { name: 'Page title' })
+    const press = (init: KeyboardEventInit): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'ArrowDown',
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      })
+      input.dispatchEvent(event)
+      return event
+    }
+
+    expect(press({}).defaultPrevented).toBe(true)
+    expect(onarrowdown).toHaveBeenCalledWith(input)
+
+    moved = false
+    expect(press({}).defaultPrevented).toBe(false)
+
+    // A modifier (selection, word moves) keeps the key in the title.
+    onarrowdown.mockClear()
+    press({ shiftKey: true })
+    press({ altKey: true })
+    expect(onarrowdown).not.toHaveBeenCalled()
+
+    // So does selected text, which the key collapses first, as in a heading.
+    ;(input as HTMLInputElement).setSelectionRange(0, 3)
+    press({})
+    expect(onarrowdown).not.toHaveBeenCalled()
+  })
+
   it('disables the icon button for read-only pages', async () => {
     const { oniconclick } = setup('📄 Hello', false)
     const button = screen.getByRole('button', { name: 'Change page icon' })

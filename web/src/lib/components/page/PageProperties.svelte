@@ -60,6 +60,12 @@
     addPageProperty: () => Promise<void>
     /** Whether the `url` property `name` is waiting for its preview (FR-PROP-068). */
     linkPreviewPending?: (name: string) => boolean
+    /**
+     * An arrow key on a row of the table (FR-PROP-072, FR-PROP-073): move
+     * from `from` to the next or previous row, the page title, or the page's
+     * first block. Returns whether focus moved.
+     */
+    onarrow?: (from: HTMLElement, direction: -1 | 1) => boolean
   }
 
   let {
@@ -91,6 +97,7 @@
     startPropertyEdit,
     addPageProperty,
     linkPreviewPending,
+    onarrow,
   }: Props = $props()
 
   let section = $state<HTMLElement | null>(null)
@@ -170,6 +177,83 @@
     }
     handlePropertyRowFocusOut(event, name)
   }
+
+  /** ArrowUp or ArrowDown without a modifier, as a row move; else null. */
+  function arrowDirection(event: KeyboardEvent): -1 | 1 | null {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return null
+    }
+    if (event.key === 'ArrowUp') return -1
+    if (event.key === 'ArrowDown') return 1
+    return null
+  }
+
+  /**
+   * ArrowUp or ArrowDown in a field of the new-property row moves on from the
+   * row, as from any other row (FR-PROP-072, FR-PROP-077). Leaving it adds a
+   * drafted property, as leaving the row does (FR-PROP-011).
+   */
+  function leaveNewRow(event: KeyboardEvent): void {
+    const direction = arrowDirection(event)
+    if (direction === null) return
+    const field = event.currentTarget as HTMLInputElement
+    // A selection in a text field collapses first, as in a heading. A
+    // checkbox has none to collapse.
+    if (field.type === 'text' && field.selectionStart !== field.selectionEnd) {
+      return
+    }
+    if (onarrow?.(field, direction)) {
+      event.preventDefault()
+    }
+  }
+
+  function handleRowKeydown(event: KeyboardEvent, name: string): void {
+    if (editingProperty === name && event.key === 'Escape') {
+      event.preventDefault()
+      void closePropertyEdit(name)
+      return
+    }
+    const row = event.currentTarget as HTMLElement
+    const target = event.target
+    // Only the row itself and its edit control move between rows; the
+    // fields of an open row keep their arrow keys (FR-PROP-076).
+    const onRow = target === row
+    const onEditControl =
+      target instanceof Element &&
+      target.matches('.property-row-edit') &&
+      row.contains(target)
+    if (!onRow && !onEditControl) return
+    const direction = arrowDirection(event)
+    if (direction !== null) {
+      // FR-PROP-072, FR-PROP-073. With nowhere to go the key is left alone,
+      // so the page can still scroll.
+      if (onarrow?.(row, direction)) event.preventDefault()
+      return
+    }
+    if (
+      onRow &&
+      event.key === 'Enter' &&
+      !event.repeat &&
+      !event.isComposing &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      pageCanWrite &&
+      editingProperty !== name
+    ) {
+      // FR-PROP-075: Enter opens the row, as a press on its value does.
+      event.preventDefault()
+      void startPropertyEdit(name)
+    }
+  }
 </script>
 
 <section
@@ -203,23 +287,22 @@
       <tbody>
         {#each properties as [name, value] (name)}
           {@const entry = propertyEntry(value)}
-          <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+          <!-- The row is an arrow-key stop, not a Tab stop (FR-PROP-072);
+               Enter opens it for a writer (FR-PROP-075). -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <tr
             data-property-row={name}
+            data-property-stop
+            tabindex="-1"
+            aria-keyshortcuts={pageCanWrite && editingProperty !== name
+              ? 'Enter'
+              : undefined}
             class:property-editing={editingProperty === name}
             class:property-row-editable={pageCanWrite &&
               editingProperty !== name}
             onclick={(event) => beginPropertyRowEdit(event, name)}
             onfocusout={(event) => handleRowFocusOut(event, name)}
-            onkeydown={(event) => {
-              if (
-                editingProperty === name &&
-                event.key === 'Escape'
-              ) {
-                event.preventDefault()
-                void closePropertyEdit(name)
-              }
-            }}
+            onkeydown={(event) => handleRowKeydown(event, name)}
           >
             <td data-property-name-cell>
               {#if editingProperty === name && pageCanWrite}
@@ -359,9 +442,11 @@
         {#if pageCanWrite}
           <tr class="new-property-row" onfocusout={handleNewPropertyFocusOut}>
             <td>
+              <!-- A writer's last row of the table (FR-PROP-072). -->
               <input
                 bind:this={newNameInput}
                 bind:value={newPropertyName}
+                data-property-stop
                 size="1"
                 placeholder="Name"
                 aria-label="New property name"
@@ -374,7 +459,9 @@
                   if (event.key === 'Enter') {
                     event.preventDefault()
                     void addDraftProperty(true)
+                    return
                   }
+                  leaveNewRow(event)
                 }}
               />
               {#if draftProblem?.field === 'name'}
@@ -459,7 +546,11 @@
                       if (event.key === 'Enter') {
                         event.preventDefault()
                         void addDraftProperty(true)
+                        return
                       }
+                      // Nor for the arrows: they move between rows
+                      // (FR-PROP-077).
+                      leaveNewRow(event)
                     }}
                   />
                 </label>
@@ -501,7 +592,11 @@
                     if (event.key === 'Enter') {
                       event.preventDefault()
                       void addDraftProperty(true)
+                      return
                     }
+                    // A date field steps its value with the arrows; a text
+                    // value moves between rows as the name does (FR-PROP-077).
+                    if (newPropertyType !== 'date') leaveNewRow(event)
                   }}
                 />
               {/if}

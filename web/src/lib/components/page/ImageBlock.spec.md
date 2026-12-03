@@ -276,8 +276,9 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   `FR-SECTION-050`), ArrowDown to the start of the next block, or to the
   position after the block when it is the page's last block
   (`FR-SECTION-029`), ArrowLeft to the position before the block
-  (`FR-SECTION-089`), and ArrowUp to the end of the block above, keeping
-  focus on the image when there is none. (ArrowLeft formerly moved to the
+  (`FR-SECTION-089`), and ArrowUp to the end of the block above, or, on the
+  page's first block, to the page properties table or the page title
+  (`FR-SECTION-109`). (ArrowLeft formerly moved to the
   end of the block above too; `FR-SECTION-089` supersedes that.) Home and
   End shall move to the positions before and after the block
   (`FR-SECTION-091`). Enter shall add an

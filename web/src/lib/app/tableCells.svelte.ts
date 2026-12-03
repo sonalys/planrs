@@ -78,7 +78,11 @@ import {
 import { noticesState, showError, showWarning } from './notices.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { focusAdjacentPageSection } from './pageSections.svelte'
-import { moveTableColumn, tableColumnsState } from './tableColumns.svelte'
+import {
+  focusTableColumnHeader,
+  moveTableColumn,
+  tableColumnsState,
+} from './tableColumns.svelte'
 import { saveTableConfig, tableDataState } from './tableData.svelte'
 import {
   isTableRowDraftEmpty,
@@ -527,6 +531,11 @@ function moveTableCellFocus(
     return
   }
   if (direction === 'up') {
+    // FR-TABLE-088: above the first row is the column's header, for a
+    // writer; a reader's header is no control, so the key leaves the block.
+    if (accessState.pageCanWrite && focusTableColumnHeader(column.id, sectionId)) {
+      return
+    }
     if (sectionId) focusAdjacentPageSection(sectionId, -1)
     return
   }

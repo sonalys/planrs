@@ -135,8 +135,13 @@
     onpointer?: (point: Point | null) => void
     /** FR-CANVAS-062: the objects this viewer has selected, as they change. */
     onselection?: (ids: DocumentId[]) => void
-    /** Leave the canvas for the block above (-1) or below (1). */
-    onexit?: (direction: -1 | 1) => boolean | void
+    /**
+     * Leave the canvas for the block above (-1) or below (1). A `sideways`
+     * move (ArrowLeft) stays among the page's blocks; ArrowUp from the first
+     * block goes on to the title or the properties table (FR-SECTION-109,
+     * FR-SECTION-111).
+     */
+    onexit?: (direction: -1 | 1, sideways?: boolean) => boolean | void
     /**
      * FR-CANVAS-155: put the caret after the block (FR-SECTION-010); false
      * when the viewer has no such position.
@@ -1767,7 +1772,7 @@
           // FR-CANVAS-155: right is the caret position after the block, left
           // the end of the block above; with neither the canvas keeps focus.
           if (event.key === 'ArrowRight') onblockend?.()
-          else onexit?.(-1)
+          else onexit?.(-1, true)
           handled()
           return
         }

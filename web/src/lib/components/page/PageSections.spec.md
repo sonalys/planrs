@@ -22,7 +22,10 @@ contents panel is `PageToc.svelte`, which reads the page headings through
 `noteContentsState` in `web/src/lib/app/layout.svelte.ts` closes the sidebar
 drawer when the contents opens, and `.main:has(.page-toc.open)` in
 `web/src/app.css` holds the page still under the open drawer on a narrow
-screen.
+screen. The arrow keys between the page title, the page properties table,
+and the first block are `PageTitle.svelte`, `focusAdjacentPageSection` and
+`moveFromPageHeader` in `web/src/lib/navigation/pageSectionFocus.ts`, and
+`web/src/lib/navigation/pageHeaderFocus.ts`.
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
 for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
@@ -207,6 +210,26 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   page title with its placeholder text selected, so typing replaces it.
 - **FR-SECTION-023** When a writer presses Enter in the page title, the system
   shall save the title and move the caret to the first block of the page.
+- **FR-SECTION-108** When a member presses ArrowDown without a modifier in the
+  page title with no text selected, the system shall move focus to the first
+  row of the page properties table while that table is expanded
+  (`FR-PROP-072`), and otherwise to the first block of the page, keeping the
+  caret's horizontal position when it lands in text.
+- **FR-SECTION-109** When a member presses ArrowUp without a modifier at the
+  top of the page's first block (on the first line of a text or heading
+  block, in the first field or the first entry of an opaque block, on a
+  focused image or canvas, or with the caret before that block), the system
+  shall move focus to the last row of the page properties table while that
+  table is expanded, and otherwise to the page title, keeping the caret's
+  horizontal position when it lands in a text field.
+- **FR-SECTION-110** When the system moves the caret off a block that is
+  being removed (`FR-SECTION-094`, `FR-CHECK-037`, removing a whole block),
+  it shall move it to a neighbouring block only, never to the page title or
+  the page properties table.
+- **FR-SECTION-111** ArrowLeft in the page's first block (at the start of its
+  text, on a focused image or canvas, or with the caret before or after that
+  block) shall never move focus to the page title or the page properties
+  table.
 - **FR-SECTION-024** When a writer inserts a table block with a section
   command, the system shall move focus to the table's first cell.
 - **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
@@ -279,7 +302,8 @@ between them as they move a text caret.
   ArrowUp shall move it to the end of the block above (the last field of an
   opaque block), and ArrowLeft likewise, except that after an opaque block
   above it shall move the caret after that block. Before the page's first
-  block, ArrowLeft and ArrowUp shall leave the caret where it is.
+  block, ArrowLeft shall leave the caret where it is and ArrowUp shall move
+  focus above the page's blocks (`FR-SECTION-109`).
 - **FR-SECTION-093** When a writer presses ArrowRight or Delete with the
   caret at the end of a text or heading block that is followed by an opaque
   block, the system shall move the caret to the position before that block,
@@ -717,8 +741,8 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   Enter asks for a text block above it (`FR-SECTION-096`). Backspace there
   removes an empty text block above and keeps the caret; Backspace and
   ArrowLeft after a canvas above move after it, and before the first block
-  ArrowLeft, ArrowUp, and Backspace keep still (`FR-SECTION-095`,
-  `FR-SECTION-092`). Delete at the end of the text above steps before the
+  ArrowLeft and Backspace keep still while ArrowUp moves to the page title
+  (`FR-SECTION-095`, `FR-SECTION-092`, `FR-SECTION-109`). Delete at the end of the text above steps before the
   image, the next Delete removes it, and the caret goes on at the start of
   the text below (`FR-SECTION-093`, `FR-SECTION-094`). The same file presses
   in the left margin beside a table, a canvas, an image, and an empty
@@ -838,6 +862,39 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - `FR-SECTION-023` — `PageTitle.test.ts` presses Enter and asserts the commit,
   the hand-off callback, and that the title lost focus; the running app types a
   title, presses Enter, and types into the first block.
+- `FR-SECTION-108` — `PageTitle.test.ts` presses ArrowDown and expects the
+  hand-off, the key kept when nothing below takes focus, and no hand-off
+  with Shift or Alt or with text selected; `pageSectionFocus.browser.test.ts` moves from the title
+  into the first block with the caret column kept while the table is
+  collapsed (`moveFromPageHeader`); `propertyTable.browser.test.ts` presses
+  ArrowDown in the title and lands on the table's first row.
+- `FR-SECTION-109` — `pageSectionFocus.browser.test.ts` goes up from the
+  first block into the title with the caret column kept, into the last row of
+  an expanded table for a writer and a reader, and not from any later block;
+  `PageSections.selection.browser.test.ts` presses ArrowUp on the first line
+  of the first block and before the first block and expects the title
+  focused. Verified in the running app (Chromium): from the first line of a
+  heading, the first entry of a checklist, the first cell of a table, and the
+  caret before a checklist that is the page's first block, ArrowUp lands in
+  the new-property name field, then each row, then the title, and ArrowDown
+  walks back into the same place; with the table collapsed the title and the
+  first block meet directly, keeping the caret column; a row the keys reach
+  near the top of the page stays below the top bar. A first image or canvas
+  leaves through the same `focusAdjacentPageSection`.
+- `FR-SECTION-111` — `PageSections.selection.browser.test.ts` presses
+  ArrowLeft on a canvas that is the page's first block and from the caret
+  after it and expects the canvas to keep the focus, then ArrowUp and expects
+  the title; `CanvasBlock.test.ts` expects ArrowLeft to ask for a sideways
+  exit; an image's ArrowLeft and the caret after a block pass `blocksOnly`
+  in `PageSections.svelte`.
+- `FR-SECTION-110` — `PageSections.selection.browser.test.ts` presses Delete
+  before the page's only block with a title on the page and expects the
+  block removed and the title not focused;
+  `pageSectionFocus.browser.test.ts` asks for the block
+  above the first one with `blocksOnly` and expects nothing focused above the
+  blocks; the removal paths in `PageSections.svelte` (`removeWholeBlock`,
+  `deleteAfterBlockStart`, Backspace or Delete after a block) and
+  `removeEmptyChecklistBlock` in `checklistEntries.svelte.ts` pass it.
 - `FR-SECTION-024` — verified in the running app: after `/table` the active
   element is the first table cell (`insertBuiltInBlockAfter` in `sectionCommands.svelte.ts`).
 - `FR-SECTION-025` — `PageSections.test.ts` asserts `tabindex="-1"` on every

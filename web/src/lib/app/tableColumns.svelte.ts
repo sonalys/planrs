@@ -18,6 +18,10 @@ import type {
   TableColumnConfig,
   TableSectionConfig,
 } from '@/lib/models/types'
+import {
+  focusBlockEnd,
+  focusTableCell,
+} from '@/lib/navigation/focusNavigation'
 import { requestColumnWidthReset } from '@/lib/table/columnResize.svelte'
 import {
   type TableColumnRewrite,
@@ -43,7 +47,11 @@ import { cellSetupState } from './cellSetup.svelte'
 import { requestConfirm } from './dialogs.svelte'
 import { documentSummary } from './documents.svelte'
 import { showWarning } from './notices.svelte'
-import { pageSectionsState, removeSection } from './pageSections.svelte'
+import {
+  focusAdjacentPageSection,
+  pageSectionsState,
+  removeSection,
+} from './pageSections.svelte'
 import { tableCellsState } from './tableCells.svelte'
 import { saveTableConfig, tableDataState } from './tableData.svelte'
 import { refocusInTable, tableRowSource } from './tableRows.svelte'
@@ -246,11 +254,73 @@ export function handleTableColumnHeaderKeydown(
     )
     return
   }
-  // Down opens the menu on its first action, as Enter and Space do.
-  if (event.key !== 'ArrowDown') return
-  event.preventDefault()
-  if (tableColumnsState.tableColumnMenu?.columnId === columnId) return
-  toggleTableColumnMenu(event.currentTarget as HTMLElement, columnId, true)
+  if (event.isComposing) return
+  const columns = tableDataState.tableConfig.columns
+  const index = columns.findIndex((entry) => entry.id === columnId)
+  const column = columns[index]
+  if (!column) return
+  const sectionId = (event.currentTarget as HTMLElement).closest<HTMLElement>(
+    '[data-page-section]',
+  )?.dataset.pageSection
+  switch (event.key) {
+    case 'Enter': {
+      // FR-TABLE-090: Enter edits the column; Space and a press still open
+      // its menu (FR-TABLE-049).
+      event.preventDefault()
+      if (event.repeat || !accessState.pageCanWrite) return
+      tableColumnsState.tableColumnMenu = null
+      if (tableColumnsState.tableColumnEditor?.columnId !== columnId) {
+        openEditTableColumn(column)
+      }
+      return
+    }
+    case 'ArrowLeft':
+    case 'ArrowRight': {
+      // FR-TABLE-089: across the header row, stopping at its ends.
+      event.preventDefault()
+      const next = columns[index + (event.key === 'ArrowLeft' ? -1 : 1)]
+      if (next) focusTableColumnHeader(next.id, sectionId)
+      return
+    }
+    case 'ArrowDown': {
+      // FR-TABLE-089: down into the column's first cell; a table without
+      // rows is left as from its last row (FR-SECTION-029).
+      event.preventDefault()
+      const first = tableDataState.tableConfig.rows[0]
+      if (first) {
+        focusTableCell(first.$ref, columnId, sectionId)
+      } else if (sectionId && !focusAdjacentPageSection(sectionId, 1)) {
+        focusBlockEnd(sectionId)
+      }
+      return
+    }
+    case 'ArrowUp':
+      // FR-TABLE-089: the header is the table's top; up leaves the block.
+      event.preventDefault()
+      if (sectionId) focusAdjacentPageSection(sectionId, -1)
+      return
+  }
+}
+
+/**
+ * Focus a column's header control in the table block `sectionId` (the first
+ * one on the page without it). Returns false when the column shows none, as
+ * for a reader (FR-TABLE-055).
+ */
+export function focusTableColumnHeader(
+  columnId: ColumnId,
+  sectionId?: string | null,
+): boolean {
+  const header = tableColumnHeaderSelector(columnId)
+  const element = document.querySelector<HTMLElement>(
+    sectionId
+      ? `[data-page-section="${CSS.escape(sectionId)}"] ${header}`
+      : header,
+  )
+  if (!element) return false
+  element.focus()
+  element.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  return true
 }
 
 export function tableColumnEditorUnpublished(
