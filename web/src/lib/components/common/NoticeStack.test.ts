@@ -84,7 +84,11 @@ describe('NoticeStack', () => {
     await settle()
 
     expect(items()).toHaveLength(1)
-    expect(within(items()[0]).getByText('×3')).toBeInTheDocument()
+    expect(within(items()[0]).getByText('×3')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    )
+    expect(items()[0]).toHaveTextContent('reported 3 times')
   })
 
   // FR-NOTICE-013, FR-NOTICE-014
@@ -165,6 +169,36 @@ describe('NoticeStack', () => {
     expect(document.activeElement).toBe(title)
   })
 
+  // FR-NOTICE-018
+  it('hands focus on when the limit pushes the focused notice out', async () => {
+    render(NoticeStackHarness)
+    for (const n of [1, 2, 3, 4]) showNotice(`notice ${n}`)
+    await settle()
+    dismissButtons()[0].focus()
+
+    showNotice('notice 5')
+    await settle()
+
+    expect(items()[0]).toHaveTextContent('notice 2')
+    expect(document.activeElement).toBe(dismissButtons()[0])
+  })
+
+  // FR-NOTICE-018
+  it('hands focus on when editorError is cleared', async () => {
+    render(NoticeStackHarness)
+    noticesState.editorError = 'Could not save the page.'
+    showNotice('Saved.')
+    await settle()
+    dismissButtons()[0].focus()
+
+    noticesState.editorError = ''
+    await settle()
+
+    expect(items()).toHaveLength(1)
+    expect(document.activeElement).toBe(dismissButtons()[0])
+    expect(items()[0]).toHaveTextContent('Saved.')
+  })
+
   // FR-NOTICE-011, FR-NOTICE-013
   it('holds the timers while focus is inside the stack', async () => {
     render(NoticeStackHarness)
@@ -201,6 +235,17 @@ describe('NoticeStack', () => {
     vi.advanceTimersByTime(NOTICE_DURATION_MS)
     await settle()
     expect(items()).toHaveLength(0)
+
+    // Leaving the window lets the timers run too.
+    showNotice('Saved again.')
+    await settle()
+    await fireEvent.pointerOver(items()[0])
+    expect(region()).toHaveAttribute('data-held')
+    await fireEvent.pointerOut(document.documentElement, {
+      relatedTarget: null,
+    })
+    await settle()
+    expect(region()).not.toHaveAttribute('data-held')
   })
 
   // FR-NOTICE-016

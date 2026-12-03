@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, tick } from 'svelte'
+  import { onDestroy } from 'svelte'
   import {
     dismissNotice,
     holdNotices,
@@ -77,11 +77,49 @@
   let focusInside = false
   // FR-NOTICE-018: where focus was before it entered the stack.
   let returnFocus: HTMLElement | null = null
+  // Read before each update: the notice that held focus, and the order the
+  // notices were shown in.
+  let focusedBefore: string | null = null
+  let orderBefore: string[] = []
 
   // FR-NOTICE-011: timers wait while the pointer or focus is on a notice.
   function syncHold(): void {
     if (pointerInside || focusInside) holdNotices()
     else releaseNotices()
+  }
+
+  // Only focus the browser shows a ring for holds the timers: a click on
+  // Dismiss focuses a button too, and that must not keep the other notices
+  // after the pointer has left.
+  function holdsFocus(element: Element | null): boolean {
+    if (!element || !stack?.contains(element)) return false
+    try {
+      return element.matches(':focus-visible')
+    } catch {
+      return true
+    }
+  }
+
+  function noticeKey(element: Element | null): string | null {
+    return (
+      element?.closest<HTMLElement>('.notice-item')?.dataset.key ?? null
+    )
+  }
+
+  function shownKeys(): string[] {
+    return [
+      ...(stack?.querySelectorAll<HTMLElement>(
+        '.notice-item:not([data-leaving])',
+      ) ?? []),
+    ].map((notice) => notice.dataset.key ?? '')
+  }
+
+  function dismissButton(key: string): HTMLButtonElement | null {
+    return (
+      stack?.querySelector<HTMLButtonElement>(
+        `.notice-item[data-key="${key}"]:not([data-leaving]) .notice-dismiss`,
+      ) ?? null
+    )
   }
 
   function onWindowPointerOver(event: PointerEvent): void {
@@ -102,7 +140,7 @@
     if (from instanceof HTMLElement && !stack?.contains(from)) {
       returnFocus = from
     }
-    focusInside = true
+    focusInside = holdsFocus(event.target as Element)
     syncHold()
   }
 
@@ -112,35 +150,52 @@
     syncHold()
   }
 
-  // A notice removed while it held focus takes the focus with it without a
-  // focusout in some browsers, so the hold is checked again after each change.
-  $effect(() => {
-    void items.length
-    void tick().then(() => {
-      const inside = !!stack?.contains(document.activeElement)
-      if (inside === focusInside) return
-      focusInside = inside
-      syncHold()
-    })
-  })
-
-  async function dismiss(item: Item, event: MouseEvent): Promise<void> {
-    const notice = (event.currentTarget as HTMLElement).closest('li')
-    const hadFocus = !!notice?.contains(document.activeElement)
-    const remaining = items.filter((other) => !other.leaving)
-    const at = remaining.indexOf(item)
-    const next = remaining[at + 1] ?? remaining[at - 1]
-    item.dismiss()
-    if (!hadFocus) return
-    await tick()
-    const button = next
-      ? stack?.querySelector<HTMLButtonElement>(
-          `[data-key="${next.key}"] .notice-dismiss`,
-        )
-      : null
+  /*
+   * FR-NOTICE-018: a notice that held focus and left, by its Dismiss button,
+   * its timer, the limit, or being cleared, hands focus to the notice that
+   * takes its place, or back to where it came from. A repeat that moved it
+   * gives it focus back, as moving an element drops its focus.
+   */
+  function keepFocus(): void {
+    const key = focusedBefore
+    focusedBefore = null
+    if (!key || !stack) return
+    const active = document.activeElement
+    const dropped = !active || active === document.body
+    const still = dismissButton(key)
+    if (still) {
+      if (dropped) still.focus()
+      return
+    }
+    if (!dropped && !active?.closest('.notice-item[data-leaving]')) return
+    const at = orderBefore.indexOf(key)
+    const shown = new Set(shownKeys())
+    const next = [
+      ...orderBefore.slice(at + 1),
+      ...orderBefore.slice(0, at).reverse(),
+    ].find((other) => shown.has(other))
+    const button = next ? dismissButton(next) : null
     if (button) button.focus()
     else if (returnFocus?.isConnected) returnFocus.focus()
   }
+
+  $effect.pre(() => {
+    void items
+    const active = document.activeElement
+    focusedBefore = stack?.contains(active) ? noticeKey(active) : null
+    orderBefore = shownKeys()
+  })
+
+  $effect(() => {
+    void items
+    keepFocus()
+    // A notice removed while it held focus may take the focus without a
+    // focusout, so the hold is checked again after each change.
+    const inside = holdsFocus(document.activeElement)
+    if (inside === focusInside) return
+    focusInside = inside
+    syncHold()
+  })
 
   // FR-NOTICE-007: the top layer keeps the stack above the page and its
   // floating toolbars. Without it the stack is still fixed above the page.
@@ -195,14 +250,15 @@
           <span class="notice-tone">{TONE_LABEL[item.tone]}:</span>
           {item.message}
           {#if item.count > 1}
-            <span class="notice-count">×{item.count}</span>
+            <span class="notice-count" aria-hidden="true">×{item.count}</span>
+            <span class="notice-tone">, reported {item.count} times</span>
           {/if}
         </p>
         <button
           type="button"
           class="icon-button borderless notice-dismiss"
           aria-label="Dismiss"
-          onclick={(event) => void dismiss(item, event)}
+          onclick={item.dismiss}
         >
           {#if item.timed}
             <!-- FR-NOTICE-013: restarts with the timer when a repeat comes. -->

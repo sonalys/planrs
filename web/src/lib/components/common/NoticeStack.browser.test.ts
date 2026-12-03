@@ -1,6 +1,6 @@
 import { render, screen, waitFor, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { cdp, page } from 'vitest/browser'
+import { cdp, page, userEvent } from 'vitest/browser'
 import {
   clearNotices,
   dismissNotice,
@@ -32,6 +32,15 @@ async function noticeItems(count: number): Promise<HTMLElement[]> {
     expect(within(region).getAllByRole('listitem')).toHaveLength(count),
   )
   return within(region).getAllByRole('listitem')
+}
+
+/** The notices on screen now, without the ones leaving. */
+function noticeItemsNow(): HTMLElement[] {
+  return [
+    ...document.querySelectorAll<HTMLElement>(
+      '.notice-item:not([data-leaving])',
+    ),
+  ]
 }
 
 /** The notices once their entry transitions have finished. */
@@ -195,5 +204,44 @@ describe('NoticeStack in a browser', () => {
     await waitFor(() => expect(countdown.playState).toBe('paused'))
     releaseNotices()
     await waitFor(() => expect(countdown.playState).toBe('running'))
+  })
+
+  // FR-NOTICE-018
+  it('keeps focus on a notice a repeat moves to the bottom', async () => {
+    await page.viewport(1024, 768)
+    render(NoticeStackHarness)
+    showWarning('Could not copy.')
+    showNotice('Saved.')
+    const [warning] = await settledItems(2)
+    const button = warning.querySelector('.notice-dismiss') as HTMLElement
+    button.focus()
+
+    showWarning('Could not copy.')
+    const [, moved] = await noticeItems(2)
+
+    expect(moved).toBe(warning)
+    await waitFor(() => expect(document.activeElement).toBe(button))
+  })
+
+  // FR-NOTICE-011
+  it('lets the timers run after a click on Dismiss once the pointer leaves', async () => {
+    await page.viewport(1024, 768)
+    render(NoticeStackHarness)
+    const outside = document.createElement('div')
+    outside.style.cssText =
+      'position:fixed;top:0;left:0;width:200px;height:200px'
+    document.body.append(outside)
+    showNotice('first')
+    showNotice('second')
+    const [first] = await settledItems(2)
+    const region = screen.getByRole('region', { name: 'Notifications' })
+
+    await userEvent.click(first.querySelector('.notice-dismiss') as HTMLElement)
+    await waitFor(() => expect(noticeItemsNow()).toHaveLength(1))
+    expect(region.contains(document.activeElement)).toBe(true)
+    await userEvent.hover(outside)
+
+    await waitFor(() => expect(region).not.toHaveAttribute('data-held'))
+    outside.remove()
   })
 })

@@ -88,9 +88,11 @@ and popovers.
   error 5 seconds after it was shown, each on a timer of its own.
 - **FR-NOTICE-010** The system shall give every notice a Dismiss button that
   removes that notice only.
-- **FR-NOTICE-011** While the pointer is over the notice stack or focus is
-  inside it, the system shall pause every notice's timer, and when both have
-  left, resume each timer with the time it had left.
+- **FR-NOTICE-011** While the pointer is over the notice stack or keyboard
+  focus (focus the browser shows a focus ring for) is inside it, the system
+  shall pause every notice's timer, and when both have left, resume each timer
+  with the time it had left. Focus a pointer click left on a Dismiss button
+  shall not keep the timers paused.
 - **FR-NOTICE-012** When the member opens another page, the system shall remove
   every notice except the startup error.
 - **FR-NOTICE-013** While a notice has a timer, the system shall show the time
@@ -108,10 +110,12 @@ and popovers.
   announce its message once to assistive technology, without the Dismiss
   button's name, and shall announce errors ahead of other speech.
 - **FR-NOTICE-017** The system shall not move focus when a notice is shown.
-- **FR-NOTICE-018** When the member dismisses the notice that holds focus, the
-  system shall move focus to the Dismiss button of the notice that takes its
-  place, or, when no notice is left, back to where focus was before it entered
-  the stack, if that element is still on the page.
+- **FR-NOTICE-018** When the notice that holds focus leaves, whether it was
+  dismissed, its time ran out, a newer notice pushed it out, or it was cleared,
+  the system shall move focus to the Dismiss button of the notice that takes
+  its place, or, when no notice is left, back to where focus was before it
+  entered the stack, if that element is still on the page. When a repeat moves
+  the notice that holds focus, the system shall keep focus on it.
 
 ## Out of scope
 
@@ -121,6 +125,8 @@ and popovers.
   closes; the dialog's behavior is in
   [accessibility.spec.md](accessibility.spec.md).
 - A history of dismissed notices.
+- Announcing a notice raised while a modal dialog is open in a browser without
+  `ariaNotify`: the live regions behind the dialog are inert until it closes.
 
 ## Acceptance criteria
 
@@ -136,15 +142,18 @@ and popovers.
   one list item per notice in order, the tone text, the repeat count, a ring on
   every notice but the startup error that restarts with the timer and is marked
   paused while the timers are, Dismiss removing one notice and clearing the
-  startup error through its binding, holding timers on hover and focus, the
-  live-region fallback, focus staying put when a notice appears, and focus
-  moving to the next notice or back after a dismissal.
+  startup error through its binding, holding timers on hover (until the pointer
+  leaves the window) and keyboard focus, the live-region fallback, focus
+  staying put when a notice appears, and focus moving to the next notice or
+  back after a dismissal, after the limit pushes out the focused notice, and
+  after `editorError` is cleared.
 - `FR-NOTICE-004`, `FR-NOTICE-006`–`FR-NOTICE-008`, `FR-NOTICE-013` —
   `web/src/lib/components/common/NoticeStack.browser.test.ts` renders the stack
   in a real browser and checks the bottom right corner, the surface against
   the app's popover tokens, distinct tone icons and colours, wrapping at 320
   pixels wide, the top layer,
-  the entry and exit transitions with and without reduced motion, and the ring
-  emptying and standing still while paused.
+  the entry and exit transitions with and without reduced motion, the ring
+  emptying and standing still while paused, focus kept on a notice a repeat
+  moves, and a pointer click on Dismiss not keeping the timers paused.
 - Running app: report a duplicate, a warning, and two errors in a row, and see
   them stack, repeat, pause with their rings on hover, and leave one by one.

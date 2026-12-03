@@ -702,7 +702,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     properties: {},
     blocks: null,
   }
-  // FR-NOTICE-013: notices about the previous page go with it.
+  // FR-NOTICE-012: notices about the previous page go with it.
   clearNotices()
   pageTitleState.titleDraft.value = ''
   pageTitleState.titleEditing = false
