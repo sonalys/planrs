@@ -110,10 +110,15 @@ web-browser-test: ## Run menu z-index and hit-testing tests in Chromium
 web-storybook: ## Build the static Storybook site
 	cd web && bun run build:storybook
 
+# The codecs are formatted with the web application's Biome, so a checkout
+# that has run no web command yet installs the web dependencies first, as
+# the web scripts do for themselves.
 wire: ## Write the WebSocket wire codecs from src/controller/websocket.protocol
+	@test -d web/node_modules || (cd web && bun install --frozen-lockfile)
 	bun scripts/wire-codegen.mjs
 
 wire-check: ## Fail when the generated WebSocket wire codecs are out of date
+	@test -d web/node_modules || (cd web && bun install --frozen-lockfile)
 	bun scripts/wire-codegen.mjs --check
 
 check: spec-check install-test fmt-check clippy machete test wire-check web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
