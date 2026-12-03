@@ -4,6 +4,7 @@ import {
   isWorkspaceEmpty,
   withDemoFolders,
 } from '@/lib/models/demoWorkspace'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { refreshAccessRelations } from './access.svelte'
 import { authState } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
@@ -13,7 +14,6 @@ import {
   PAGE_CONTENT_TYPE,
 } from './documents.svelte'
 import { showNotice } from './notices.svelte'
-import { PAGE_TEMPLATE_SECTIONS } from './pageCreate.svelte'
 import { pushRoute, routingState, selectPage } from './routing.svelte'
 import {
   resolvePageTree,

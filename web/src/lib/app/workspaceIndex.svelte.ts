@@ -9,6 +9,10 @@ import {
 import { DocumentSocket } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
+  INDEX_CONTENT_TYPE,
+  INDEX_TEMPLATE_SECTIONS,
+} from '@/lib/models/documentShapes'
+import {
   findFolderById,
   firstFolderWithFilter,
   firstPageInTree,
@@ -23,7 +27,7 @@ import {
   renameResolvedFolders,
   treeStructureKey,
 } from '@/lib/models/indexTree'
-import type { DocumentSummary, SectionType, Snapshot } from '@/lib/models/types'
+import type { DocumentSummary, Snapshot } from '@/lib/models/types'
 import { cacheRoute } from '@/lib/navigation/router'
 import { sameValue } from '@/lib/utils/equality'
 import { authState } from './auth.svelte'
@@ -48,14 +52,6 @@ import { confirmAccountAfterReconnect, replayAllowed } from './session.svelte'
 import { settingsState } from './settings.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { loadTrash } from './trash.svelte'
-
-const INDEX_CONTENT_TYPE = 'workspace-index'
-
-const INDEX_TEMPLATE_SECTIONS: Record<string, SectionType> = {
-  title: 'string',
-  tree: 'string',
-  scratch: 'string',
-}
 
 class WorkspaceIndexState {
   indexId = $state<DocumentId | null>(

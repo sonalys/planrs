@@ -54,25 +54,68 @@ config afterwards; `git status` must stay clean.
 
 ## Run the real app
 
-The backend serves the API and WebSocket; Vite serves the UI with HMR.
+Three calls give a signed-in tab on a page of the demo workspace:
 
-**Fast path.** `scripts/agent-env.sh` does every step below for this
-checkout: its own Postgres container, ports, loopback host, server build,
-WASM core, backend, and Vite.
+1. Shell tool with `background: true`, `workdir` at the checkout root, and
+   no `timeout` (a timeout stops it): `bash scripts/agent-env.sh up`
+2. Shell tool: `bash scripts/agent-env.sh wait --page "Feature tour"`, or
+   without `--page` for the welcome page. It prints `ready <url> (env:
+   <file>)` and `browser: <snippet>`.
+3. `execute`: paste the snippet. It returns
+   `{ tabID, login, shown, signedIn, title, blocks }` for a signed-in tab
+   on that page.
 
-```sh
-bash scripts/agent-env.sh up      # launch as a background shell job; stays up
-bash scripts/agent-env.sh wait    # blocks, then: ready http://127.0.x.y:<port>/ (env: <file>)
-bash scripts/agent-env.sh down    # or kill the job; removes everything it started
+When the session has no `tools.browser` (a `general` subagent, for
+example), replace step 3 with
+`bash scripts/agent-env.sh shot --page "Feature tour"` and read the PNG it
+names with the read tool. It prints
+`screenshot <path> (<title>, <width>x<height>)` once the page's content is
+on screen; `--full` captures the whole page, `--width`/`--height` set the
+viewport (1280x900), and `--out FILE` picks the file. It replaces any
+hand-written Playwright. `bash scripts/agent-env.sh blocks --page
+"Feature tour"` prints the page's blocks from the stored document, such as
+`blocks: text×10, checklist, view(canvas)`.
+
+`up` is safe to run at any time without checking anything first: it reuses
+this checkout's preview when one is running (and then prints what `wait`
+prints), picks free ports and a loopback host of its own, builds the
+server and WASM core, signs in (creating the administrator on a fresh
+database), and adds the demo content. It is an OpenCode task the user can
+close; closing or killing it, or `bash scripts/agent-env.sh down`, removes
+everything it started, including this checkout's files in
+`/tmp/opencode/deployments`. Only a failed `up` leaves its logs there, to
+be read; its `failed: <step>` line names the step. `--page` ignores case and
+a page's leading icon; an unknown title prints the titles there are.
+`up --empty` skips the demo, `up --fresh` discards a container left behind
+(by a reboot, say), and `up --rebuild` regenerates the WASM core. For API
+checks, use the session's cookie jar:
+`curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/…"`. Never
+start the backend, Vite, or Postgres by hand when this works. Screenshots
+`shot` writes to that folder are removed with the preview.
+
+Take a screenshot of the tab:
+
+```js
+await tools.browser.screenshot({ tabID })
 ```
 
-Stopping removes the database container, so a new start begins at the
-setup screen (step 6); only a killed supervisor's container is reused, and
-`up --fresh` discards it. `up --rebuild` regenerates the WASM core. Ports,
-PIDs, and log paths are in the env file; `status` prints `running <url>`,
-`starting`, or `stopped`. On failure it prints `failed: <step>` and the end
-of that step's log. `make preview` and `make preview-down` run the same
-commands. The steps below are the reference for what it does.
+Read a page's blocks in the tab: each one is a `section.page-block` with
+its id in `data-page-section`, and a class names its type: `text-block`
+(headings are rich text too), `checklist-block`, `table-block`,
+`canvas-block`, `image-section`, `link-section-block`, or `flow-run`. A
+view of another page's block is a `checklist-block` or `table-block`
+section with `view-block` whatever it shows, so the example names it by
+what renders inside: `view(canvas)`, `view(checklist)`, `view(table)`,
+`view(image)`, or `view(text)`. See `PageSections.svelte`.
+
+```js
+const blocks = (await tools.browser.evaluate({ tabID, script: "const kind = (el) => el.querySelector('.canvas-root') ? 'canvas' : el.querySelector('.checklist') ? 'checklist' : el.querySelector('.table-cell, table') ? 'table' : el.querySelector('img') ? 'image' : 'text'; const own = { 'text-block': 'text', 'checklist-block': 'checklist', 'table-block': 'table', 'canvas-block': 'canvas', 'image-section': 'image', 'link-section-block': 'link', 'flow-run': 'flow' }; return [...document.querySelectorAll('section.page-block[data-page-section]')].map((block) => ({ id: block.dataset.pageSection, type: block.classList.contains('view-block') ? `view(${kind(block)})` : Object.keys(own).filter((name) => block.classList.contains(name)).map((name) => own[name])[0], text: block.innerText.slice(0, 40) }))" })).value
+```
+
+### Manual reference (only when the script cannot be used)
+
+The backend serves the API and WebSocket; Vite serves the UI with HMR.
+These are the steps `scripts/agent-env.sh` automates.
 
 1. **Session-owned Postgres container.** Start a container of your own, named
    after your worktree, on a free port, and record it in your env file:

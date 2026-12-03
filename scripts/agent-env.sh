@@ -1,32 +1,60 @@
 #!/usr/bin/env bash
-# A session-owned preview of this checkout in one command: a Postgres
-# container of its own, this checkout's server binary and WASM core, and
-# Vite on a loopback address of its own. It automates "Run the real app" in
-# docs/agents/frontend-browser-testing.md.
+# A signed-in preview of this checkout in three calls: a Postgres container
+# of its own, this checkout's server binary and WASM core, Vite on a
+# loopback address of its own, an administrator, and the demo content. It
+# automates "Run the real app" in docs/agents/frontend-browser-testing.md.
 #
-#   scripts/agent-env.sh up [--fresh] [--rebuild]   (the default)
-#   scripts/agent-env.sh wait [--timeout SECONDS]
+#   scripts/agent-env.sh up [--empty] [--fresh] [--rebuild]   (the default)
+#   scripts/agent-env.sh wait [--page TITLE] [--timeout SECONDS]
+#   scripts/agent-env.sh shot [--page TITLE] [--out FILE] [--width N]
+#                             [--height N] [--full]
+#   scripts/agent-env.sh blocks [--page TITLE]
 #   scripts/agent-env.sh status
 #   scripts/agent-env.sh down
 #
-# `up` is a foreground supervisor: launch it as a background job. It prints
-# one line, `ready <url> (env: <file>)`, or `failed: <step>` and the end of
-# that step's log, and stays up until it is signalled. On exit it stops the
-# backend, Vite, and the Postgres container it started, and removes its env
-# file. `--fresh` starts with an empty database; `--rebuild` regenerates the
-# WASM core even when it looks current.
+# 1. `up` is a foreground supervisor, safe to run at any time without
+#    checking anything first. Launch it with the OpenCode shell tool's
+#    `background: true`, `workdir` at the checkout root, and no `timeout` (a
+#    timeout stops it); it then shows as a background task the user can
+#    close. It builds and starts everything on free ports, signs in
+#    (creating the administrator on a fresh database), and adds the demo
+#    content unless `--empty`. It prints `ready <url> (env: <file>)` and how
+#    to stop it, or `failed: <step>` and the end of that step's log. When a
+#    preview of this checkout is already running, it starts nothing and
+#    prints what `wait` prints.
+# 2. `wait` blocks until the preview is ready and prints two lines:
+#    `ready <url> (env: <file>)` and `browser: <snippet>`, a Code Mode
+#    snippet that opens a signed-in tab on the welcome page, or on the page
+#    `--page` names (case and a leading icon do not matter).
+# 3. Paste the snippet into `execute`; it returns the tab's id.
 #
-# `wait` blocks until the supervisor is ready and prints the same line; `up`
-# does the same when a supervisor for this checkout is already running.
-# `status` prints `running <url>`, `starting`, or `stopped`. `down` stops the
-# supervisor, or cleans up after one that was killed.
+# Without the in-app browser tools, `shot` replaces step 3: it opens the
+# page in headless Chromium (the repo's Playwright), signed in with this
+# preview's session, waits for its content, and prints `screenshot <path>
+# (<title>, <w>x<h>)`, by default for a PNG in /tmp/opencode/deployments.
+# `blocks` prints a page's blocks from the stored document, for example
+# `blocks: text×10, checklist, view(canvas)`. Both fail at once when no
+# preview is running.
 #
-# Everything is recorded in /tmp/opencode/deployments/<checkout>.env, and only
-# what that file records, verified by its command line, is ever stopped.
+# Closing the task, killing it, or `down` removes everything it started:
+# the backend, Vite, the container, and this checkout's files in
+# /tmp/opencode/deployments (env file, credentials, cookie jar, logs,
+# screenshots, and the server binary). A detached reaper finishes the cleanup when the
+# supervisor is killed before it can. Only a failed `up` leaves its logs, to
+# be read; the next `up` overwrites them. Each start therefore begins with an
+# empty database; `--fresh` also discards a container left behind (by a
+# reboot, say). `--rebuild` regenerates the WASM core even when it looks
+# current. `status` prints `running <url>`, `starting`, `stopping`, or
+# `stopped`.
+#
+# Only what the env file records, verified by its command line, is ever
+# stopped.
 
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+script=$root/scripts/$(basename "${BASH_SOURCE[0]}")
+caller_dir=$PWD
 cd "$root"
 
 name=$(basename "$root")
@@ -40,13 +68,30 @@ env_file=$deploy/$name.env
 container=$name-pg
 backend_bin=$deploy/$name.planrs
 supervisor_log=$deploy/$name.agent-env.log
+reaper_log=$deploy/$name.reaper.log
+# Written by the session step; they only open this database.
+credentials_file=$deploy/$name.credentials
+cookie_jar=$deploy/$name.cookies
 pg_log=$deploy/$name.pg.log
 install_log=$deploy/$name.install.log
 build_server_log=$deploy/$name.build-server.log
 build_wasm_log=$deploy/$name.build-wasm.log
 backend_log=$deploy/$name.backend.log
 vite_log=$deploy/$name.vite.log
+session_log=$deploy/$name.session.log
+shot_log=$deploy/$name.shot.log
+preview_logs=("$supervisor_log" "$reaper_log" "$pg_log" "$install_log"
+  "$build_server_log" "$build_wasm_log" "$backend_log" "$vite_log"
+  "$session_log" "$shot_log")
 wasm=web/src/wasm/planrs_bg.wasm
+
+# The session logic (web/scripts/agent-session.ts), run by bun with the
+# app's tsconfig so its `@/` imports resolve. The preview is on loopback; a
+# proxy from the environment must not see it.
+session_cmd=(env -C "$root/web"
+  -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY
+  bun --tsconfig-override=./tsconfig.app.json run ./scripts/agent-session.ts
+  --credentials "$credentials_file" --cookies "$cookie_jar" --log "$session_log")
 
 docker=docker
 command -v docker >/dev/null 2>&1 || docker=podman
@@ -64,6 +109,8 @@ say() {
 }
 
 fail() { # step [log]
+  # Teardown keeps the logs of a failure, to be read.
+  failed=1
   {
     printf 'failed: %s\n' "$1"
     if [[ -n ${2:-} && -s $2 ]]; then
@@ -91,12 +138,17 @@ read_env() {
 
 state=starting app_port='' web_port='' db_port='' web_host='' web_url=''
 database_url='' pg_container='' backend_pid='' vite_pid=''
+supervisor_start='' reaper_pid='' step='' step_pid=''
 
 write_env() {
   local tmp=$env_file.tmp.$$
   cat >"$tmp" <<EOF
 STATE=$state
 SUPERVISOR_PID=$$
+SUPERVISOR_START=$supervisor_start
+REAPER_PID=$reaper_pid
+STEP=$step
+STEP_PID=$step_pid
 WORKTREE=$root
 APP_PORT=$app_port
 WEB_PORT=$web_port
@@ -109,6 +161,7 @@ BACKEND_BIN=$backend_bin
 BACKEND_PID=$backend_pid
 VITE_PID=$vite_pid
 SUPERVISOR_LOG=$supervisor_log
+REAPER_LOG=$reaper_log
 PG_LOG=$pg_log
 INSTALL_LOG=$install_log
 BUILD_SERVER_LOG=$build_server_log
@@ -129,12 +182,32 @@ cmdline() {
   tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null || true
 }
 
-# A supervisor of this checkout: this script, running in this checkout.
-is_supervisor() { # pid
-  local pid=${1:-}
+# The start time of live (not zombie) process $1, in clock ticks since boot;
+# with $1 it tells a process from a later one that reuses its pid.
+start_of() { # pid
+  local line
+  local -a f
+  [[ ${1:-} =~ ^[0-9]+$ ]] || return 1
+  { read -r line <"/proc/$1/stat"; } 2>/dev/null || return 1
+  read -ra f <<<"${line##*)}"
+  [[ ${f[0]} != Z ]] || return 1
+  echo "${f[19]}"
+}
+
+# A supervisor of this checkout: this script, running in this checkout, and
+# the very process that started at $2 when that is recorded.
+is_supervisor() { # pid [start]
+  local pid=${1:-} start=${2:-}
   [[ $pid =~ ^[0-9]+$ && $pid != "$$" && -d /proc/$pid ]] || return 1
+  if [[ -n $start && $(start_of "$pid" || true) != "$start" ]]; then
+    return 1
+  fi
   [[ $(readlink "/proc/$pid/cwd" 2>/dev/null) == "$root" ]] || return 1
   [[ $(cmdline "$pid") == *agent-env.sh* ]]
+}
+
+live_supervisor() {
+  is_supervisor "${E[SUPERVISOR_PID]:-}" "${E[SUPERVISOR_START]:-}"
 }
 
 # The pids still running (not zombies) in group $1, or pid $1 alone.
@@ -154,10 +227,11 @@ live_pids() { # pid group
   done
 }
 
-# Stop the process group led by $1, or the single process $1 when it leads
-# none, and only when one of its processes has $2 on its command line.
-stop_owned() { # pid marker
-  local pid=${1:-} marker=${2:-} group=1 p owned='' own_pgid
+# The kill target for $1: `-$1` for the process group it leads, or `$1`
+# alone when it leads none. Prints nothing unless one of those processes is
+# alive and has $2 on its command line, so a reused pid is never signalled.
+owned_target() { # pid marker
+  local pid=${1:-} marker=${2:-} group=1 p own_pgid
   [[ $pid =~ ^[0-9]+$ ]] && ((pid > 1)) || return 0
   [[ -n $marker ]] || return 0
   own_pgid=$(ps -o pgid= -p $$ | tr -d ' ')
@@ -167,31 +241,93 @@ stop_owned() { # pid marker
   fi
   for p in $(live_pids "$pid" "$group"); do
     if [[ $(cmdline "$p") == *"$marker"* ]]; then
-      owned=1
-      break
+      echo "${group:+-}$pid"
+      return 0
     fi
   done
-  [[ -n $owned ]] || return 0
-  local target=$pid
-  [[ -z $group ]] || target=-$pid
-  kill -TERM -- "$target" 2>/dev/null || true
-  for _ in {1..50}; do
-    [[ -n $(live_pids "$pid" "$group") ]] || return 0
+}
+
+any_live() { # target...
+  local t
+  for t; do
+    if [[ $t == -* ]]; then
+      [[ -z $(live_pids "${t#-}" 1) ]] || return 0
+    else
+      [[ -z $(live_pids "$t" '') ]] || return 0
+    fi
+  done
+  return 1
+}
+
+# TERM every target at once; KILL what is left after three seconds.
+stop_targets() { # target...
+  (($#)) || return 0
+  kill -TERM -- "$@" 2>/dev/null || true
+  for _ in {1..30}; do
+    any_live "$@" || return 0
     sleep 0.1
   done
-  kill -KILL -- "$target" 2>/dev/null || true
+  kill -KILL -- "$@" 2>/dev/null || true
 }
 
+step_marker() { # step
+  case ${1:-} in
+    install) echo "bun install" ;;
+    wasm) echo "build:wasm" ;;
+    server) echo "session-build.sh" ;;
+    session) echo "agent-session.ts" ;;
+  esac
+}
+
+# This checkout's files in the deployments folder, removed on a clean stop:
+# nothing there then looks like a preview that is still running.
+forget_preview() {
+  rm -f "$env_file" "$credentials_file" "$cookie_jar" "$backend_bin" \
+    "${preview_logs[@]}" "$deploy/$name".*.png
+}
+
+# Remove this checkout's container, and confirm it is gone: a removal that
+# a killed supervisor started may still be in flight. The session
+# credentials and cookies go with the database they open.
 remove_container() {
-  "$docker" rm -f -v "$container" >/dev/null 2>&1 8<&- || true
+  rm -f "$credentials_file" "$cookie_jar"
+  for _ in {1..10}; do
+    "$docker" rm -f -v "$container" >/dev/null 2>&1 8<&- || true
+    "$docker" container inspect "$container" >/dev/null 2>&1 8<&- || return 0
+    sleep 0.5
+  done
 }
 
-# Stop what an env file records whose supervisor is gone.
+# Stop the processes an env file records, all at once.
 stop_recorded() {
+  local targets=() t
   if [[ -n ${E[WEB_PORT]:-} ]]; then
-    stop_owned "${E[VITE_PID]:-}" "--port ${E[WEB_PORT]}"
+    t=$(owned_target "${E[VITE_PID]:-}" "--port ${E[WEB_PORT]}")
+    [[ -z $t ]] || targets+=("$t")
   fi
-  stop_owned "${E[BACKEND_PID]:-}" "${E[BACKEND_BIN]:-$backend_bin}"
+  t=$(owned_target "${E[BACKEND_PID]:-}" "${E[BACKEND_BIN]:-$backend_bin}")
+  [[ -z $t ]] || targets+=("$t")
+  t=$(owned_target "${E[STEP_PID]:-}" "$(step_marker "${E[STEP]:-}")")
+  [[ -z $t ]] || targets+=("$t")
+  stop_targets "${targets[@]}"
+}
+
+# Remove everything an env file records whose supervisor is gone: its
+# processes, this checkout's container, and this checkout's files.
+clean_recorded() {
+  # Processes first: the backend writes back to the database as it stops.
+  stop_recorded
+  if [[ ${E[PG_CONTAINER]:-} == "$container" ]]; then
+    remove_container
+  fi
+  forget_preview
+}
+
+# Hold the lock every checkout takes to claim a preview or clean one up.
+lock_deploy() {
+  mkdir -p "$deploy"
+  exec 8<"$deploy"
+  flock 8
 }
 
 # --- Ports and hosts --------------------------------------------------------
@@ -245,15 +381,15 @@ pick_host() {
 
 # --- Waiting ----------------------------------------------------------------
 
-# Block until this checkout's supervisor is ready. A supervisor that does not
-# appear within the grace period, or exits first, is reported.
+# Block until this checkout's supervisor is ready, with its env file read.
+# A supervisor that does not appear within the grace period, or exits first,
+# is reported.
 wait_ready() { # timeout [seen]
   local deadline=$((SECONDS + $1)) grace=$((SECONDS + 15)) seen=${2:-}
   while :; do
-    if read_env && is_supervisor "${E[SUPERVISOR_PID]:-}"; then
+    if read_env && live_supervisor; then
       seen=1
       if [[ ${E[STATE]:-} == ready ]]; then
-        ready_line "${E[WEB_URL]}"
         return 0
       fi
     elif [[ -n $seen ]]; then
@@ -275,38 +411,132 @@ wait_ready() { # timeout [seen]
   done
 }
 
+# The two lines of a ready preview: its URL, and a browser snippet that
+# opens a signed-in tab on the welcome page, or on the page titled $1. The
+# page is looked up through the API with the session's cookie jar.
+print_ready() { # [page]
+  local args=() browser
+  if [[ -n ${1:-} ]]; then
+    args+=(--page "$1")
+  fi
+  browser=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --browser-only "${args[@]}") ||
+    return 1
+  ready_line "${E[WEB_URL]}"
+  printf '%s\n' "$browser"
+}
+
 # --- Supervisor -------------------------------------------------------------
 
-fg_pid='' fg_marker='' pg_owned='' torn_down=''
+pg_owned='' torn_down='' signalled='' failed=''
 
+# Stop the processes at once, then the container, so the cleanup fits a
+# short grace period. The container removal runs in a session of its own,
+# so a SIGKILL to this process group does not cut it short; the reaper
+# covers the rest.
 teardown() {
   [[ -z $torn_down ]] || return 0
   torn_down=1
-  trap '' INT TERM HUP
-  stop_owned "$fg_pid" "$fg_marker"
-  if [[ -n $web_port ]]; then
-    stop_owned "$vite_pid" "--port $web_port"
+  trap '' INT TERM HUP PIPE
+  # The task output is read by people: no job notices such as "Killed".
+  exec 2>/dev/null
+  local rm_pid='' targets=() t
+  # An `up` that comes now waits for this one to end, then starts afresh.
+  if read_env && [[ ${E[SUPERVISOR_PID]:-} == "$$" ]]; then
+    state=stopping
+    write_env
   fi
-  stop_owned "$backend_pid" "$backend_bin"
+  t=$(owned_target "$step_pid" "$(step_marker "$step")")
+  [[ -z $t ]] || targets+=("$t")
+  if [[ -n $web_port ]]; then
+    t=$(owned_target "$vite_pid" "--port $web_port")
+    [[ -z $t ]] || targets+=("$t")
+  fi
+  t=$(owned_target "$backend_pid" "$backend_bin")
+  [[ -z $t ]] || targets+=("$t")
+  # The backend writes the documents it holds back to Postgres as it stops,
+  # so the database goes only after it: removed first, the write would hang
+  # until the KILL.
+  stop_targets "${targets[@]}"
   if [[ -n $pg_owned ]]; then
+    rm -f "$credentials_file" "$cookie_jar"
+    setsid "$docker" rm -f -v "$container" >/dev/null 2>&1 </dev/null &
+    rm_pid=$!
+    wait "$rm_pid" || true
     remove_container
   fi
   if read_env && [[ ${E[SUPERVISOR_PID]:-} == "$$" ]]; then
-    rm -f "$env_file"
+    if [[ -n $failed ]]; then
+      # Keep the logs of the failure; the next `up` overwrites them.
+      rm -f "$env_file" "$backend_bin" "$deploy/$name".*.png
+      [[ -s $reaper_log ]] || rm -f "$reaper_log"
+    else
+      forget_preview
+    fi
+  fi
+  if [[ -n $signalled ]]; then
+    printf 'stopped\n' 2>/dev/null || true
   fi
 }
 
 # Run a build step in a process group of its own, so a signal to the
-# supervisor stops it at once.
-run_step() { # log marker command...
-  local log=$1 status=0
-  fg_marker=$2
+# supervisor stops it at once, and record it for the reaper.
+run_step() { # step log command...
+  local log=$2 status=0
+  step=$1
   shift 2
   setsid "$@" >"$log" 2>&1 </dev/null &
-  fg_pid=$!
-  wait "$fg_pid" || status=$?
-  fg_pid=''
+  step_pid=$!
+  write_env
+  wait "$step_pid" || status=$?
+  step='' step_pid=''
+  write_env
   return "$status"
+}
+
+# Start Postgres, reusing a container left behind when it still starts and
+# replacing it when it does not (its port may be taken by now).
+start_postgres() {
+  : >"$pg_log"
+  if "$docker" container inspect "$container" >/dev/null 2>&1; then
+    if "$docker" start "$container" >>"$pg_log" 2>&1; then
+      return 0
+    fi
+    remove_container
+    load_claimed
+    claimed+=$app_port$'\n'$web_port$'\n'
+    pick_port $((5432 + slug)) db_port
+    database_url=postgres://planrs:planrs@127.0.0.1:$db_port/planrs
+    write_env
+  fi
+  "$docker" run -d --name "$container" \
+    --label "planrs.agent-env=$root" \
+    -e POSTGRES_USER=planrs -e POSTGRES_PASSWORD=planrs -e POSTGRES_DB=planrs \
+    -p "127.0.0.1:$db_port:5432" postgres:19-alpine >>"$pg_log" 2>&1 ||
+    fail "postgres" "$pg_log"
+}
+
+# The supervisor's backstop, detached from the task: a new session, not a
+# child of the supervisor, so neither a signal to the task's process group
+# nor `wait -n` reaches it. Once the supervisor is gone, it removes whatever
+# the env file still records for it, which is nothing when teardown ran.
+start_reaper() {
+  reaper_pid=$(
+    setsid bash "$script" __reap "$$" "$supervisor_start" \
+      </dev/null >"$reaper_log" 2>&1 8<&- &
+    echo $!
+  )
+}
+
+cmd_reap() { # supervisor-pid supervisor-start
+  local sup=${1:?} start=${2:?}
+  while [[ $(start_of "$sup" || true) == "$start" ]]; do
+    sleep 0.5
+  done
+  lock_deploy
+  read_env || return 0
+  [[ ${E[SUPERVISOR_PID]:-} == "$sup" && ${E[SUPERVISOR_START]:-} == "$start" ]] || return 0
+  echo "$(date -Is) supervisor $sup exited before its teardown finished; cleaning up"
+  clean_recorded
 }
 
 running() { # pid
@@ -321,11 +551,12 @@ wasm_stale() {
 }
 
 cmd_up() {
-  local fresh='' rebuild=''
+  local fresh='' rebuild='' empty='' args=("$@")
   while (($#)); do
     case $1 in
       --fresh) fresh=1 ;;
       --rebuild) rebuild=1 ;;
+      --empty) empty=1 ;;
       -h | --help)
         usage
         return 0
@@ -338,20 +569,31 @@ cmd_up() {
     shift
   done
 
-  mkdir -p "$deploy"
-
   # Claim this checkout's preview and its ports under one lock shared by
   # every checkout, so two starts cannot pick the same port.
-  exec 8<"$deploy"
-  flock 8
+  lock_deploy
   if read_env; then
-    if is_supervisor "${E[SUPERVISOR_PID]:-}"; then
+    if live_supervisor && [[ ${E[STATE]:-} == stopping ]]; then
+      # A preview on its way out: start this one once it is gone.
+      exec 8<&-
+      for _ in {1..600}; do
+        live_supervisor || break
+        sleep 0.1
+        read_env || break
+      done
+      if read_env && live_supervisor; then
+        echo "failed: the running preview did not stop" >&2
+        return 1
+      fi
+      exec bash "$script" up "${args[@]}"
+    fi
+    if live_supervisor; then
       exec 8<&-
       if [[ -n $fresh ]]; then
         echo "failed: a preview is already running; run 'bash scripts/agent-env.sh down' first" >&2
         return 1
       fi
-      wait_ready 1200 1
+      wait_ready 1200 1 && print_ready
       return
     fi
     if [[ -z ${E[SUPERVISOR_PID]:-} ]]; then
@@ -359,8 +601,9 @@ cmd_up() {
       echo "failed: $env_file records a preview started by hand; stop it first (bash scripts/agent-env.sh down)" >&2
       return 1
     fi
-    # A supervisor that was killed: stop what it left running, but keep its
-    # container so the database survives unless --fresh asks otherwise.
+    # Leftovers of a supervisor whose reaper did not run (it was killed
+    # too): stop its processes, and keep its container for reuse unless
+    # --fresh asks otherwise.
     stop_recorded
     rm -f "$env_file"
   fi
@@ -385,38 +628,34 @@ cmd_up() {
   web_url=http://$web_host:$web_port/
   database_url=postgres://planrs:planrs@127.0.0.1:$db_port/planrs
   pg_container=$container
+  supervisor_start=$(start_of $$)
+  # Logs a failed start left behind would read as this one's.
+  rm -f "${preview_logs[@]}"
   : >"$supervisor_log"
   write_env
 
-  # TERM is how `down` asks for a stop, so that ends cleanly.
+  # Closing the OpenCode task, `down`, and Ctrl-C all ask for a stop, so
+  # each ends cleanly after teardown.
   trap teardown EXIT
-  trap 'exit 129' HUP
-  trap 'exit 130' INT
-  trap 'exit 0' TERM
+  trap 'signalled=1; exit 0' HUP TERM
+  trap 'signalled=1; exit 130' INT
   exec 8<&-
+  start_reaper
+  write_env
 
   # Postgres initializes while the builds run.
   pg_owned=1
-  : >"$pg_log"
-  if "$docker" container inspect "$container" >/dev/null 2>&1; then
-    "$docker" start "$container" >>"$pg_log" 2>&1 || fail "postgres" "$pg_log"
-  else
-    "$docker" run -d --name "$container" \
-      --label "planrs.agent-env=$root" \
-      -e POSTGRES_USER=planrs -e POSTGRES_PASSWORD=planrs -e POSTGRES_DB=planrs \
-      -p "127.0.0.1:$db_port:5432" postgres:19-alpine >>"$pg_log" 2>&1 ||
-      fail "postgres" "$pg_log"
-  fi
+  start_postgres
 
   if [[ ! -d web/node_modules ]]; then
-    run_step "$install_log" "bun install" \
+    run_step install "$install_log" \
       bun install --cwd web --frozen-lockfile || fail "bun install" "$install_log"
   fi
   if [[ -n $rebuild ]] || wasm_stale; then
-    run_step "$build_wasm_log" "build:wasm" \
+    run_step wasm "$build_wasm_log" \
       bun run --cwd web build:wasm || fail "wasm build" "$build_wasm_log"
   fi
-  run_step "$build_server_log" "session-build.sh" \
+  run_step server "$build_server_log" \
     bash scripts/session-build.sh server "$backend_bin" || fail "server build" "$build_server_log"
   [[ $(tail -n1 "$build_server_log") == "$backend_bin" && -x $backend_bin ]] ||
     fail "server build" "$build_server_log"
@@ -465,12 +704,22 @@ cmd_up() {
   done
   [[ -n $ok ]] || fail "vite" "$vite_log"
 
+  # Sign in, creating the administrator on a fresh database, and add the
+  # demo content, so `wait` can hand out a signed-in tab.
+  local session_args=(--url "$web_url")
+  if [[ -z $empty ]]; then
+    session_args+=(--demo)
+  fi
+  run_step session /dev/null "${session_cmd[@]}" "${session_args[@]}" ||
+    fail "session" "$session_log"
+
   state=ready
   write_env
   # A reader that went away must not end the preview. Set only now: an
   # ignored signal is inherited by the servers started above otherwise.
   trap '' PIPE
   say "$(ready_line "$web_url")"
+  say "close this task, or run 'bash scripts/agent-env.sh down', to stop it"
 
   # Serve until signalled; a server that exits ends the preview.
   while :; do
@@ -481,11 +730,15 @@ cmd_up() {
 }
 
 cmd_wait() {
-  local timeout=1200
+  local timeout=1200 page=''
   while (($#)); do
     case $1 in
       --timeout)
         timeout=${2:?--timeout needs seconds}
+        shift
+        ;;
+      --page)
+        page=${2:?--page needs a title}
         shift
         ;;
       *)
@@ -495,16 +748,96 @@ cmd_wait() {
     esac
     shift
   done
-  wait_ready "$timeout"
+  wait_ready "$timeout" && print_ready "$page"
+}
+
+# A ready preview of this checkout, with its env file read: wait for one
+# that is starting, and fail at once when none is running.
+require_ready() {
+  if read_env && live_supervisor; then
+    wait_ready 1200 1
+    return
+  fi
+  echo "failed: no preview running; start it with bash scripts/agent-env.sh up" >&2
+  return 1
+}
+
+cmd_shot() {
+  local page=() out='' width=1280 height=900 full='' target
+  while (($#)); do
+    case $1 in
+      --page)
+        page=(--page "${2:?--page needs a title}")
+        shift
+        ;;
+      --out)
+        out=${2:?--out needs a file}
+        shift
+        ;;
+      --width)
+        width=${2:?--width needs pixels}
+        shift
+        ;;
+      --height)
+        height=${2:?--height needs pixels}
+        shift
+        ;;
+      --full) full=1 ;;
+      *)
+        echo "failed: unknown option $1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+  if [[ ! $width =~ ^[1-9][0-9]*$ || ! $height =~ ^[1-9][0-9]*$ ]]; then
+    echo "failed: --width and --height take pixels" >&2
+    return 2
+  fi
+  require_ready || return 1
+  target=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --target-json "${page[@]}") ||
+    return 1
+  if [[ -z $out ]]; then
+    out=$deploy/$name.$(sed -n 's/.*"slug":"\([^"]*\)".*/\1/p' <<<"$target").png
+  elif [[ $out != /* ]]; then
+    out=$caller_dir/$out
+  fi
+  SHOT_TARGET=$target SHOT_OUT=$out SHOT_WIDTH=$width SHOT_HEIGHT=$height \
+    SHOT_FULL=$full env -C "$root/web" \
+    -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY \
+    node ./scripts/agent-shot.mjs 2>"$shot_log" || {
+    echo "failed: screenshot" >&2
+    tail -n 20 "$shot_log" >&2
+    return 1
+  }
+}
+
+cmd_blocks() {
+  local page=()
+  while (($#)); do
+    case $1 in
+      --page)
+        page=(--page "${2:?--page needs a title}")
+        shift
+        ;;
+      *)
+        echo "failed: unknown option $1" >&2
+        return 2
+        ;;
+    esac
+    shift
+  done
+  require_ready || return 1
+  "${session_cmd[@]}" --url "${E[WEB_URL]}" --blocks "${page[@]}"
 }
 
 cmd_status() {
-  if read_env && is_supervisor "${E[SUPERVISOR_PID]:-}"; then
+  if read_env && live_supervisor; then
     if [[ ${E[STATE]:-} == ready ]]; then
       echo "running ${E[WEB_URL]}"
       return 0
     fi
-    echo starting
+    echo "${E[STATE]:-starting}"
     return 1
   fi
   echo stopped
@@ -513,24 +846,22 @@ cmd_status() {
 
 cmd_down() {
   read_env || return 0
-  local sup=${E[SUPERVISOR_PID]:-}
-  if is_supervisor "$sup"; then
+  local sup=${E[SUPERVISOR_PID]:-} start=${E[SUPERVISOR_START]:-}
+  if is_supervisor "$sup" "$start"; then
     kill -TERM "$sup" 2>/dev/null || true
     for _ in {1..600}; do
-      is_supervisor "$sup" || break
+      is_supervisor "$sup" "$start" || break
       sleep 0.1
     done
-    if is_supervisor "$sup"; then
+    if is_supervisor "$sup" "$start"; then
       kill -KILL "$sup" 2>/dev/null || true
     fi
   fi
-  # Whatever a killed supervisor, or a preview started by hand, left behind.
-  if read_env; then
-    stop_recorded
-    if [[ ${E[PG_CONTAINER]:-} == "$container" ]]; then
-      remove_container
-    fi
-    rm -f "$env_file"
+  # Whatever a killed supervisor, or a preview started by hand, left behind,
+  # unless its reaper got there first.
+  lock_deploy
+  if read_env && ! live_supervisor; then
+    clean_recorded
   fi
 }
 
@@ -540,8 +871,11 @@ case $cmd in
   up) cmd_up "$@" ;;
   --fresh | --rebuild) cmd_up "$cmd" "$@" ;;
   wait) cmd_wait "$@" ;;
+  shot) cmd_shot "$@" ;;
+  blocks) cmd_blocks "$@" ;;
   status) cmd_status ;;
   down) cmd_down ;;
+  __reap) cmd_reap "$@" ;;
   -h | --help | help) usage ;;
   *)
     usage >&2

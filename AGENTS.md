@@ -14,6 +14,7 @@ changing behavior, then load only the documents a task needs.
 | Why the system is built this way | [`docs/design/README.md`](docs/design/README.md) |
 | Documentation map and conventions | [`docs/README.md`](docs/README.md) |
 | Commands and local gate | [`README.md`](README.md), [`Makefile`](Makefile) |
+| See the running app (screenshot, browser or API check) | [See the running app](#see-the-running-app) below: three calls, no checks first |
 
 Feature specs are co-located with the code they govern as `*.spec.md`. Do not
 move them into `docs/`; the index links to them.
@@ -195,6 +196,38 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
   it only for Rust, build/CI config, or test-only edits. When delegating
   frontend work, tell the subagent to load the skill and pass the guide IDs.
 
+## See the running app
+
+To look at the app (a screenshot, a browser check, an API call), make
+exactly these three calls. Do not check status, ports, processes,
+containers, or `/tmp/opencode/deployments` first, and do not read the
+scripts: `up` reuses this checkout's preview when one is running, picks free
+ports, signs in, adds the demo content, and removes everything it started
+when its task is closed. A read-only look needs no worktree of its own.
+
+1. Shell tool with `background: true`, `workdir` at the checkout root, and
+   no `timeout` (a timeout stops it): `bash scripts/agent-env.sh up`
+2. Shell tool: `bash scripts/agent-env.sh wait --page "Feature tour"`, or
+   without `--page` for the welcome page. It prints `ready <url>` and
+   `browser: <snippet>`.
+3. `execute`: paste the snippet. It returns the id of a signed-in tab on
+   that page; then `tools.browser.screenshot({ tabID })`, `snapshot`, or
+   `evaluate`. Without `tools.browser` (a `general` subagent, for example),
+   run `bash scripts/agent-env.sh shot --page "Feature tour"` instead and
+   read the PNG it prints (`--full` for the whole page). Do not write
+   Playwright for this.
+
+`bash scripts/agent-env.sh blocks --page "Feature tour"` lists a page's
+blocks without a browser. For API checks, use the session's cookie jar:
+`curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/..."`. Leave
+the task running when you finish; it is an OpenCode task the user closes.
+Run `bash scripts/agent-env.sh down` only when asked. For a workspace
+without the demo content, use `bash scripts/agent-env.sh up --empty` as
+step 1.
+Never start the backend, Vite, or Postgres by hand when this works; the
+browser-testing guide covers screenshots, reading a page's blocks, and the
+manual steps.
+
 ## Working efficiently
 
 - Use the in-app `browser` tools for interactive checks; do not launch Chromium
@@ -218,7 +251,8 @@ Example: *"I am changing outbox replay in `workspaceQueue.ts`."* → index row
 
 Several agents work on this repository on the same machine at once, each in
 its own worktree. Anything one of them starts is invisible to the others
-unless it is kept apart.
+unless it is kept apart. A preview started as in "See the running app"
+already follows every rule below; they apply to anything else you start.
 
 - **Builds.** A target directory shared by worktrees mixes their builds:
   Cargo reuses another worktree's artifacts when yours are older, so tests
@@ -242,10 +276,6 @@ unless it is kept apart.
   container, and port in `/tmp/opencode/deployments/<worktree>.env`, and stop
   only those. Report a server or container that no env file claims instead
   of stopping it.
-
-The browser-testing guide has the full recipe under "Run the real app".
-Start a preview with `bash scripts/agent-env.sh up` as a background job and
-`bash scripts/agent-env.sh wait` for its URL; stop it with `down`.
 
 ## Definition of done
 
