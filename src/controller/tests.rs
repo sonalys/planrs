@@ -109,8 +109,8 @@ use crate::{
     seed::WORKSPACE_FOLDER,
 };
 use planrs_api::{
-    DeleteRelationInput, DocumentFilter, DocumentsQuery, SetRelationInput, WorkspaceBackend,
-    WorkspaceError,
+    DeleteRelationInput, DocumentFilter, DocumentsQuery, SetRelationInput, UserPageQuery,
+    WorkspaceBackend, WorkspaceError,
 };
 use uuid::Uuid;
 
@@ -7308,6 +7308,145 @@ async fn document_ownership_can_be_transferred_but_not_removed() {
         document_access(&state, &target, &document).await.unwrap(),
         AccessLevel::Write
     );
+}
+
+/// Stores an update, as `actor`, that registers `member` among the members
+/// the document tags.
+async fn tag_member(state: &AppState, id: DocumentId, actor: UserId, member: UserId) {
+    let loaded = state
+        .dependencies
+        .document_repository
+        .load_document(id)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = loaded.document().state_vector();
+    let mut document = CrdtDocument::restore(&loaded.document().encode_state(), &[]).unwrap();
+    document.set_mention(&member.to_string()).unwrap();
+    state
+        .dependencies
+        .document_repository
+        .append_update(id, actor, &document.encode_state_since(&before))
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+// FR-COLLAB-031, FR-PROFILE-005: the documents that tag a member are
+// listed most recently tagged first, only those the caller may read and
+// that are not in trash, a page at a time; GraphQL serves the same list.
+#[tokio::test]
+async fn a_profile_lists_the_documents_that_tag_a_member_and_the_caller_may_read() {
+    let state = test_state();
+    grant_admin_relations(&state).await;
+    let member_id = UserId::new();
+    let tagged = UserId::new();
+    let member = member_principal(member_id);
+    let page = |folder: &str, title: &str| json!({ "content_type": "page", "folder": folder, "title": title });
+    let repository = &state.dependencies.document_repository;
+    let first = repository
+        .create_document(&page(READABLE_FOLDER, "First"))
+        .await
+        .unwrap();
+    let hidden = repository
+        .create_document(&page(HIDDEN_FOLDER, "Hidden"))
+        .await
+        .unwrap();
+    let trashed = repository
+        .create_document(&page(READABLE_FOLDER, "Trashed"))
+        .await
+        .unwrap();
+    let latest = repository
+        .create_document(&page(READABLE_FOLDER, "Latest"))
+        .await
+        .unwrap();
+    let untagged = repository
+        .create_document(&page(READABLE_FOLDER, "Untagged"))
+        .await
+        .unwrap();
+    for document in [&first, &hidden, &trashed, &latest] {
+        tag_member(&state, document.id, member_id, tagged).await;
+    }
+    // Another member tagged elsewhere is not listed for this one.
+    tag_member(&state, untagged.id, member_id, UserId::new()).await;
+    repository
+        .delete_document(trashed.id, member_id)
+        .await
+        .unwrap();
+    state
+        .dependencies
+        .access_repository
+        .set_relation(
+            &SubjectId::user(member_id),
+            "folder",
+            READABLE_FOLDER,
+            "viewer",
+        )
+        .await
+        .unwrap();
+    let backend = ServerWorkspaceBackend {
+        state: &state,
+        principal: &member,
+    };
+    let query = |before: Option<String>, limit: u32| UserPageQuery {
+        user_id: tagged,
+        before,
+        limit: Some(limit),
+    };
+
+    let all = backend.user_mentions(query(None, 50)).await.unwrap();
+    assert_eq!(
+        all.items
+            .iter()
+            .map(|entry| entry.document.id)
+            .collect::<Vec<_>>(),
+        [latest.id, first.id]
+    );
+    assert!(all.next_cursor.is_none());
+
+    let one = backend.user_mentions(query(None, 1)).await.unwrap();
+    assert_eq!(one.items.len(), 1);
+    assert_eq!(one.items[0].document.id, latest.id);
+    let rest = backend
+        .user_mentions(query(one.next_cursor.clone(), 1))
+        .await
+        .unwrap();
+    assert_eq!(rest.items[0].document.id, first.id);
+    assert!(matches!(
+        backend
+            .user_mentions(query(Some("not a cursor".into()), 1))
+            .await,
+        Err(WorkspaceError::Invalid { .. })
+    ));
+
+    let response = execute_graphql(
+        State(state.clone()),
+        Some(Extension(AuthenticatedUser {
+            user_id: member_id,
+            username: "member".to_string(),
+            role: "member".to_string(),
+        })),
+        Json(GraphqlRequest {
+            query: format!(
+                "{{ userMentions(userId: \"{tagged}\", limit: 10) {{ items {{ document {{ id }} mentionedAt }} nextCursor }} }}"
+            ),
+            variables: None,
+            operation_name: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    let items = body["data"]["userMentions"]["items"].as_array().unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item["document"]["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>(),
+        [latest.id.to_string(), first.id.to_string()]
+    );
+    assert!(items[0]["mentionedAt"].as_str().is_some());
 }
 
 #[tokio::test]

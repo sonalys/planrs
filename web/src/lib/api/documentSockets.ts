@@ -174,6 +174,10 @@ async function write(
       }
     }
     await action(document, pageSocket)
+    // FR-COLLAB-032: the members the document tags follow what the write
+    // left in it; nothing is sent when they already do.
+    const reconciled = document.reconcileMentions()
+    if (!addsNothing(reconciled)) pageSocket.sendUpdate(reconciled)
     if (barrierSection) await pageSocket.requestSection(barrierSection)
   } catch (error) {
     // The action may have edited the copy and not sent the edit.

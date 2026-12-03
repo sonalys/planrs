@@ -38,6 +38,7 @@ export const wasmcrdtdocument_moveInList: (a: number, b: number, c: number, d: n
 export const wasmcrdtdocument_new: () => number;
 export const wasmcrdtdocument_patchBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+export const wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
 export const wasmcrdtdocument_references: (a: number, b: number) => void;
 export const wasmcrdtdocument_removeBlock: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_removeBlockTrees: (a: number, b: number, c: number, d: number) => void;

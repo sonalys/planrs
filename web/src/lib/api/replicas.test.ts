@@ -304,6 +304,25 @@ describe('replicas', () => {
     expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([key])
   })
 
+  // FR-COLLAB-032
+  it('registers the members a write leaves the document mentioning, in the same update', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000040f')
+    const { replica, transport } = await loaded(id)
+    const member = '0190a000-0000-7000-8000-0000000004aa'
+
+    await replica.write((doc) =>
+      doc.setProperty('owner', JSON.stringify({ type: 'user', value: { $user: member } })),
+    )
+
+    expect(JSON.parse(replica.current()?.mentions() ?? '[]')).toEqual([member])
+    // One update carries the write and the register.
+    expect(transport.binaryFrames()).toHaveLength(1)
+
+    // Taking the value out takes the member out.
+    await replica.write((doc) => doc.removeProperty('owner'))
+    expect(JSON.parse(replica.current()?.mentions() ?? '[]')).toEqual([])
+  })
+
   // FR-SYNC-037
   it('reports stored on an ack and refused on a final refusal', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000402')

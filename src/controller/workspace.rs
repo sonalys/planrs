@@ -8,11 +8,12 @@ use super::access::{
 use super::error::{HandlerError, client_message};
 use super::events::publish_subject_relations;
 use super::router::AppState;
-use crate::ports::repository::{DocumentId, DocumentSummary, UserId};
+use crate::ports::repository::{DocumentId, DocumentMention, DocumentSummary, UserId};
 use planrs_api::{
     AccessRelation as ApiAccessRelation, DeleteRelationInput,
     DocumentSummary as ApiDocumentSummary, DocumentsQuery, Page as ApiPage, SetRelationInput,
-    UserActivityEntry as ApiUserActivityEntry, UserPageQuery, WorkspaceBackend, WorkspaceError,
+    UserActivityEntry as ApiUserActivityEntry, UserMentionEntry as ApiUserMentionEntry,
+    UserPageQuery, WorkspaceBackend, WorkspaceError,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -342,7 +343,7 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         &self,
         query: UserPageQuery,
     ) -> Result<ApiPage<ApiDocumentSummary>, WorkspaceError> {
-        let before = parse_created_document_cursor(query.before.as_deref())
+        let before = parse_document_time_cursor(query.before.as_deref())
             .map_err(|()| workspace_invalid("Invalid document cursor"))?;
         let mut scan = PageScan::new(page_size(query.limit), before);
         loop {
@@ -367,6 +368,51 @@ impl WorkspaceBackend for ServerWorkspaceBackend<'_> {
         Ok(ApiPage {
             items: documents.into_iter().map(api_document_summary).collect(),
             next_cursor: next.map(|(created_at, id)| format!("{}|{id}", created_at.to_rfc3339())),
+        })
+    }
+
+    async fn user_mentions(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<ApiPage<ApiUserMentionEntry>, WorkspaceError> {
+        let before = parse_document_time_cursor(query.before.as_deref())
+            .map_err(|()| workspace_invalid("Invalid mention cursor"))?;
+        let mut scan = PageScan::new(page_size(query.limit), before);
+        loop {
+            let mut rows = self
+                .state
+                .dependencies
+                .document_repository
+                .list_documents_mentioning(query.user_id, scan.before(), scan.batch())
+                .await
+                .map_err(workspace_backend_error)?;
+            let fetched = rows.len();
+            let position = |entry: &DocumentMention| (entry.mentioned_at, entry.document.id);
+            let scanned_to = rows.last().map(position);
+            // FR-PROFILE-005: only what the caller may read is listed.
+            let documents = rows.iter().map(|entry| entry.document.clone()).collect();
+            let readable = filter_readable_documents(self.state, self.principal, documents)
+                .await
+                .map_err(workspace_backend_error)?
+                .into_iter()
+                .map(|document| document.id)
+                .collect::<HashSet<_>>();
+            rows.retain(|entry| readable.contains(&entry.document.id));
+            if scan.absorb(fetched, scanned_to, rows, position) {
+                break;
+            }
+        }
+        let (mentions, next) = scan.finish();
+        Ok(ApiPage {
+            items: mentions
+                .into_iter()
+                .map(|entry| ApiUserMentionEntry {
+                    document: api_document_summary(entry.document),
+                    mentioned_at: entry.mentioned_at.to_rfc3339(),
+                })
+                .collect(),
+            next_cursor: next
+                .map(|(mentioned_at, id)| format!("{}|{id}", mentioned_at.to_rfc3339())),
         })
     }
 
@@ -583,7 +629,9 @@ pub(super) fn page_size(requested: Option<u32>) -> u32 {
         .clamp(1, MAX_PAGE_SIZE)
 }
 
-fn parse_created_document_cursor(
+/// A cursor that names a document and a time it is listed by (when it was
+/// created, or when it tagged a member): `<rfc3339>|<document id>`.
+fn parse_document_time_cursor(
     cursor: Option<&str>,
 ) -> Result<Option<(chrono::DateTime<chrono::Utc>, DocumentId)>, ()> {
     let Some(cursor) = cursor else {

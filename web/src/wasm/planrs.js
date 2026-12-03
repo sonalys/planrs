@@ -684,6 +684,30 @@ export class WasmCrdtDocument {
         }
     }
     /**
+     * Brings the register of the members this document tags in line
+     * with the members it mentions (FR-COLLAB-032); the update is empty
+     * when the register already was.
+     * @returns {Uint8Array}
+     */
+    reconcileMentions() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            wasm.wasmcrdtdocument_reconcileMentions(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export3(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
      * The register of the documents this one depends on, as a JSON
      * object from the target's id to `all` or `properties`.
      * @returns {string}

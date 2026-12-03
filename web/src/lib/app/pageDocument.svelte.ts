@@ -7,6 +7,7 @@ import {
 import * as Y from 'yjs'
 import { cacheJson, forgetSyncedDocument } from '@/lib/api/offline'
 import {
+  addsNothing,
   type DocumentEventMessage,
   DocumentSocket,
   type SocketStatus,
@@ -136,6 +137,74 @@ let loadedToken = -1
 
 let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
 
+/**
+ * FR-COLLAB-032: how long after the last local change the open page's
+ * register of the members it tags is brought in line with its mentions.
+ * Typing is not scanned keystroke by keystroke; closing the page does it at
+ * once.
+ */
+export const MENTION_RECONCILE_DELAY = 300
+
+let mentionReconcile: {
+  timer: ReturnType<typeof setTimeout>
+  token: number
+} | null = null
+
+/** The reconcile is writing: its own update schedules no other. */
+let reconcilingMentions = false
+
+function scheduleMentionReconcile(token: number): void {
+  if (reconcilingMentions) return
+  if (mentionReconcile) clearTimeout(mentionReconcile.timer)
+  mentionReconcile = {
+    token,
+    timer: setTimeout(() => {
+      mentionReconcile = null
+      reconcilePageMentions(token)
+    }, MENTION_RECONCILE_DELAY),
+  }
+}
+
+/** Forget a reconcile still waiting: the edits it was for are gone. */
+function cancelMentionReconcile(): void {
+  if (!mentionReconcile) return
+  clearTimeout(mentionReconcile.timer)
+  mentionReconcile = null
+}
+
+/** Run a reconcile still waiting now, while the page is still open. */
+export function flushMentionReconcile(): void {
+  const pending = mentionReconcile
+  if (!pending) return
+  cancelMentionReconcile()
+  reconcilePageMentions(pending.token)
+}
+
+/**
+ * FR-COLLAB-032: register the members the open page mentions and take out
+ * the ones it no longer does, through the core, and send that like any
+ * other write of the page; nothing is written when the register is in line.
+ */
+function reconcilePageMentions(token: number): void {
+  if (token !== connectToken || !accessState.pageCanWrite) return
+  const crdt = pageDocumentState.crdt
+  if (!crdt) return
+  let update: Uint8Array
+  try {
+    update = crdt.reconcileMentions()
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+    return
+  }
+  if (addsNothing(update)) return
+  reconcilingMentions = true
+  try {
+    sendPageUpdate(update)
+  } finally {
+    reconcilingMentions = false
+  }
+}
+
 // A rollback's state that arrived while the page was still being installed.
 let pendingReset: { token: number; state: Uint8Array } | null = null
 
@@ -154,6 +223,8 @@ function resetPage(
   if (token !== connectToken) return
   for (const batcher of collabUpdateBatchers.values()) batcher.dispose()
   collabUpdateBatchers.clear()
+  // The edits a waiting reconcile was for went with the refused one.
+  cancelMentionReconcile()
   // Typing kept as drafts or waiting to be saved came after the refused
   // edit too; saving it on blur would write discarded text back.
   if (pageTitleState.titleSaveTimer) {
@@ -630,6 +701,7 @@ function createCollaboration(
         noticesState.editorError = errorText(error)
       }
       queueCollabUpdate(update, pageSocket, token)
+      scheduleMentionReconcile(token)
       // The block list changed along with the text (an action recorded in the
       // editor's history, or its undo or redo): show it, and send it at once.
       if (
@@ -673,6 +745,8 @@ function createCollaboration(
 }
 
 export async function connectDocument(id: DocumentId): Promise<void> {
+  // FR-COLLAB-032: the page being left registers whom it mentions first.
+  flushMentionReconcile()
   destroyCollaboration()
   const previousId = routingState.selectedId
   const token = ++connectToken
@@ -905,9 +979,12 @@ export function sendPageUpdate(update: Uint8Array): void {
   socket?.sendUpdate(update)
   if (pageDocumentState.collabDoc)
     Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
+  // FR-COLLAB-032: a property or a block may name a member.
+  if (!addsNothing(update)) scheduleMentionReconcile(connectToken)
 }
 
 export function closeSelectedPage(): void {
+  flushMentionReconcile()
   destroyCollaboration()
   const closedId = routingState.selectedId
   pageDocumentState.socket?.close()

@@ -38,6 +38,13 @@ pub struct UserActivityEntry {
     pub activity_count: i64,
 }
 
+/// A document that tags a member, and when it registered them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserMentionEntry {
+    pub document: DocumentSummary,
+    pub mentioned_at: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Page<T> {
     pub items: Vec<T>,
@@ -131,6 +138,12 @@ pub trait WorkspaceBackend: Send + Sync {
         &self,
         query: UserPageQuery,
     ) -> Result<Page<DocumentSummary>, WorkspaceError>;
+    /// The documents that tag the member and that the caller may read, most
+    /// recently tagged first.
+    async fn user_mentions(
+        &self,
+        query: UserPageQuery,
+    ) -> Result<Page<UserMentionEntry>, WorkspaceError>;
     async fn set_relation(&self, input: SetRelationInput) -> Result<(), WorkspaceError>;
     async fn delete_relation(&self, input: DeleteRelationInput) -> Result<(), WorkspaceError>;
 }

@@ -18,11 +18,12 @@ use crate::{
     ports::repository::{
         AccessRelation, AccessRepository, ClientOwners, DocumentActivity, DocumentBatchEntry,
         DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId,
-        DocumentRepository, DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation,
-        InvitationId, InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
-        RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
-        UpdateOutcome, User, UserDocumentActivity, UserId, UserProfile, UserRepository,
-        UserSummary, claim_clients, clone_properties, plan_batch_document,
+        DocumentMention, DocumentRepository, DocumentSectionChange, DocumentSummary,
+        DocumentUpdate, Invitation, InvitationId, InvitationRepository, LoadedDocument,
+        OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult, RoleDeletion,
+        RoleSummary, SessionRepository, SubjectId, UpdateOutcome, User, UserDocumentActivity,
+        UserId, UserProfile, UserRepository, UserSummary, claim_clients, clone_properties,
+        plan_batch_document, tagged_members,
     },
 };
 
@@ -906,6 +907,22 @@ struct MemoryDocument {
     live: Option<CrdtDocument>,
     /// Who writes under each CRDT client id (`FR-COLLAB-024`).
     clients: ClientOwners,
+    /// The members the document tags, each with when the change that
+    /// registered them was stored, like `document_mentions` in PostgreSQL
+    /// (`FR-COLLAB-031`).
+    mentions: BTreeMap<UserId, DateTime<Utc>>,
+}
+
+/// Whom `document` tags, each since `now` unless `before` already had them.
+fn mentions_since(
+    document: &CrdtDocument,
+    before: &BTreeMap<UserId, DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> BTreeMap<UserId, DateTime<Utc>> {
+    tagged_members(document)
+        .into_iter()
+        .map(|member| (member, before.get(&member).copied().unwrap_or(now)))
+        .collect()
 }
 
 impl MemoryDocument {
@@ -1048,6 +1065,8 @@ impl InMemoryDocumentRepository {
             update: delta,
             section_changes,
         };
+        // FR-COLLAB-031: who the document tags once the change is stored.
+        document.mentions = mentions_since(crdt, &document.mentions, event.created_at);
         document.events.push(event.clone());
         document.author_id.get_or_insert(actor_id);
         document.updated_at = event.created_at;
@@ -1083,6 +1102,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 author_id: None,
                 live: None,
                 clients: ClientOwners::new(),
+                mentions: BTreeMap::new(),
             },
         );
         Ok(DocumentSummary {
@@ -1130,9 +1150,14 @@ impl DocumentRepository for InMemoryDocumentRepository {
         } else {
             None
         };
+        // FR-COLLAB-031: a copy tags whom its source tags.
+        let copied = CrdtDocument::restore(&state, &[])
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        let mentions = mentions_since(&copied, &BTreeMap::new(), now);
         self.documents.lock().await.insert(
             id,
             MemoryDocument {
+                mentions,
                 snapshot: state,
                 snapshot_event_id: event.as_ref().map_or(0, |event| event.id),
                 events: event.into_iter().collect(),
@@ -1446,6 +1471,33 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 .created_at
                 .cmp(&left.created_at)
                 .then_with(|| right.id.cmp(&left.id))
+        });
+        results.truncate(row_limit(limit));
+        Ok(results)
+    }
+
+    async fn list_documents_mentioning(
+        &self,
+        member: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DocumentMention>> {
+        let documents = self.documents.lock().await;
+        let mut results = documents
+            .iter()
+            .filter(|(_, document)| document.deleted_at.is_none())
+            .filter_map(|(id, document)| {
+                let mentioned_at = *document.mentions.get(&member)?;
+                before
+                    .is_none_or(|before| (mentioned_at, *id) < before)
+                    .then(|| DocumentMention {
+                        document: document.summary(*id),
+                        mentioned_at,
+                    })
+            })
+            .collect::<Vec<_>>();
+        results.sort_by(|left, right| {
+            (right.mentioned_at, right.document.id).cmp(&(left.mentioned_at, left.document.id))
         });
         results.truncate(row_limit(limit));
         Ok(results)
@@ -1837,6 +1889,11 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     author_id: plan.author_id,
                     live: None,
                     clients: plan.clients,
+                    mentions: plan
+                        .mentions
+                        .iter()
+                        .map(|member| (*member, updated_at))
+                        .collect(),
                 },
             );
             for (subject_id, relation) in &entry.relations {

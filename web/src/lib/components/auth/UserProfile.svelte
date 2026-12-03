@@ -1,7 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-  import type { DocumentSummary, UserActivityEntry } from '@/lib/models/types'
+  import type {
+    DocumentSummary,
+    UserActivityEntry,
+    UserMentionEntry,
+  } from '@/lib/models/types'
   import type { AccountControls } from '@/lib/models/users'
   import type { WorkspaceSocket } from '@/lib/api/workspaceSocket'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
@@ -16,7 +20,10 @@
     /** The account's picture (FR-PROFILE-061). */
     avatarUrl?: string | null
     color?: string
-    workspace: Pick<WorkspaceSocket, 'userActivity' | 'userDocuments'>
+    workspace: Pick<
+      WorkspaceSocket,
+      'userActivity' | 'userDocuments' | 'userMentions'
+    >
     onOpenDocument: (id: DocumentId) => void
     /** Present only on the signed-in user's own profile. */
     account?: AccountControls | null
@@ -47,6 +54,12 @@
   let loadingMoreCreated = $state(false)
   let activityError = $state('')
   let createdError = $state('')
+  // FR-PROFILE-005: the documents that tag this member.
+  let mentions = $state.raw<UserMentionEntry[]>([])
+  let mentionsCursor = $state<string | null>(null)
+  let loadingMentions = $state(true)
+  let loadingMoreMentions = $state(false)
+  let mentionsError = $state('')
   let destroyed = false
 
   function errorText(error: unknown): string {
@@ -129,9 +142,29 @@
     }
   }
 
+  async function loadMentions(cursor: string | null, append: boolean): Promise<void> {
+    if (append) loadingMoreMentions = true
+    else loadingMentions = true
+    mentionsError = ''
+    try {
+      const page = await workspace.userMentions(userId, cursor, 20)
+      if (destroyed) return
+      mentions = append ? [...mentions, ...page.items] : page.items
+      mentionsCursor = page.next_cursor
+    } catch (error) {
+      if (!destroyed) mentionsError = errorText(error)
+    } finally {
+      if (!destroyed) {
+        loadingMentions = false
+        loadingMoreMentions = false
+      }
+    }
+  }
+
   onMount(() => {
     void loadActivity(null, false)
     void loadCreated(null, false)
+    void loadMentions(null, false)
     return () => {
       destroyed = true
     }
@@ -159,8 +192,8 @@
       {/if}
       <p class="muted small">
         {account
-          ? 'Your account, your recent edits, and the pages you created.'
-          : 'Recent edits and pages this member created.'}
+          ? 'Your account, your recent edits, the pages you created, and where you are tagged.'
+          : 'Recent edits, pages this member created, and where they are tagged.'}
       </p>
     </div>
   </header>
@@ -203,7 +236,7 @@
             : 'No recent edits by this member.'}
         </p>
       {:else}
-        <ul class="profile-list">
+        <ul class="profile-list" role="list">
           {#each activity as entry (entry.document.id)}
             <li>
               <button
@@ -263,7 +296,7 @@
             : 'No pages created by this member.'}
         </p>
       {:else}
-        <ul class="profile-list">
+        <ul class="profile-list" role="list">
           {#each created as document (document.id)}
             <li>
               <button
@@ -290,6 +323,68 @@
             onclick={() => void loadCreated(createdCursor, true)}
           >
             {loadingMoreCreated ? 'Loading…' : 'Load more pages'}
+          </button>
+        {/if}
+      {/if}
+    </section>
+
+    <section class="profile-panel" aria-labelledby="user-mentions-title">
+      <header class="profile-panel-head">
+        <h2 id="user-mentions-title">Tagged in</h2>
+        {#if mentions.length > 0}
+          <span class="profile-count">{mentions.length}</span>
+        {/if}
+      </header>
+      {#if loadingMentions}
+        <p class="muted small">Loading pages…</p>
+      {:else if mentionsError}
+        <div class="profile-error">
+          <p class="error small">{mentionsError}</p>
+          <button
+            type="button"
+            class="secondary small"
+            onclick={() => void loadMentions(null, false)}
+          >
+            Retry
+          </button>
+        </div>
+      {:else if mentions.length === 0}
+        <p class="profile-empty muted">
+          {account
+            ? 'No pages you can read tag you yet.'
+            : 'No pages you can read tag this member.'}
+        </p>
+      {:else}
+        <!-- `list-style: none` drops list semantics in Safari: role restores them. -->
+        <ul class="profile-list" role="list">
+          {#each mentions as entry (entry.document.id)}
+            <li>
+              <button
+                type="button"
+                class="profile-entry"
+                onclick={() => onOpenDocument(entry.document.id)}
+              >
+                <span class="profile-entry-title">{documentTitle(entry.document)}</span>
+                <span class="profile-entry-meta">Tagged</span>
+                <time
+                  class="profile-entry-time"
+                  datetime={entry.mentioned_at}
+                  title={absoluteTime(entry.mentioned_at)}
+                >
+                  {relativeTime(entry.mentioned_at)}
+                </time>
+              </button>
+            </li>
+          {/each}
+        </ul>
+        {#if mentionsCursor}
+          <button
+            type="button"
+            class="secondary small profile-more"
+            disabled={loadingMoreMentions}
+            onclick={() => void loadMentions(mentionsCursor, true)}
+          >
+            {loadingMoreMentions ? 'Loading…' : 'Load more tagged pages'}
           </button>
         {/if}
       {/if}
@@ -363,6 +458,11 @@
 
   .profile-panel {
     min-width: 0;
+  }
+
+  /* Recent activity runs down the left; the shorter lists stack on the right. */
+  .profile-panel:first-child {
+    grid-row: span 2;
   }
 
   .profile-panel-head {
@@ -475,6 +575,10 @@
     .user-profile-grid {
       grid-template-columns: minmax(0, 1fr);
       gap: 24px;
+    }
+
+    .profile-panel:first-child {
+      grid-row: auto;
     }
   }
 </style>

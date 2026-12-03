@@ -1,6 +1,6 @@
 # Member Profile Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -11,7 +11,10 @@ profile route shape are out of scope.
 
 Implemented by: `UserProfile.svelte`, `AccountSettings.svelte`,
 `SettingsPage.svelte`, `Sidebar.svelte`, `MemberAvatar.svelte`, `users.ts`, and the profile orchestration in
-`web/src/lib/app/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`.
+`web/src/lib/app/members.svelte.ts`, `auth.svelte.ts`, and `App.svelte`; the
+tagged list by `userMentions` in `web/src/lib/api/workspaceSocket.ts` (the
+server's `userMentions` online, the device's `mentions` store in `offline.ts`
+offline) and `user_mentions` in `src/controller/workspace.rs` (DR-0061).
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-MEMBER-001` lets a user update their own profile),
@@ -40,8 +43,16 @@ pictures from single sign-on),
 - **FR-PROFILE-001** When a member opens a profile, the system shall show that
   member's name and two lists: the pages they recently edited and the pages
   they created.
-- **FR-PROFILE-002** When a member activates an entry in either list, the
-  system shall open that page.
+- **FR-PROFILE-002** When a member activates an entry in any list of a
+  profile, the system shall open that page.
+- **FR-PROFILE-005** When a member opens a profile, the system shall also
+  list the documents that tag the profile's member, most recently tagged
+  first, leaving out documents in trash and documents the viewing member may
+  not read, and shall show when each tagged them.
+- **FR-PROFILE-006** While the device is offline, the tagged list shall show
+  the documents the device holds that tag the profile's member and that the
+  viewing member may read, most recently tagged first as the device saw them,
+  and shall say there are none rather than fail when it holds none.
 - **FR-PROFILE-003** When a list has more entries than were loaded, the system
   shall offer a control that appends the next entries to that list.
 - **FR-PROFILE-004** When the signed-in user activates their name in the
@@ -147,6 +158,14 @@ pictures from single sign-on),
   `saveLocalAuth` stores the offline verifier for `FR-PROFILE-034`.
 - Field naming and focus after an invalid submit follow the signed-out form
   rules in `FR-ASSISTIVE-009` and `FR-ASSISTIVE-010`.
+- The tagged list (`FR-PROFILE-005`) reads the register of the members each
+  document tags, which the device that changes a document keeps in line with
+  its mentions (`FR-COLLAB-032`). The server lists from `document_mentions`
+  (`FR-COLLAB-031`) and filters by what the viewer may read; offline, the
+  device lists from its own store (`FR-SYNC-044`), keeping only documents
+  whose summaries it holds for the signed-in member. Online the server is
+  always asked; the device's store answers only when offline or when the
+  server cannot be reached (DR-0061).
 
 ## Out of scope
 
@@ -165,6 +184,16 @@ pictures from single sign-on),
   `FR-PROFILE-023` — `UserProfile.test.ts` renders a profile with both lists,
   opens an entry, appends a further page of entries, and asserts the account
   section appears only on the own profile and follows a rename.
+- `FR-PROFILE-005`, `FR-PROFILE-006` — `UserProfile.test.ts` lists the pages
+  that tag the member with when, opens one, appends the next page, says none
+  tag them, and retries after a failure;
+  `a_profile_lists_the_documents_that_tag_a_member_and_the_caller_may_read`
+  in `src/controller/tests.rs` lists only readable documents not in trash,
+  newest first, a page at a time, also over GraphQL; the `FR-PROFILE-006`
+  case of `workspaceSocket.test.ts` lists offline from the device's store,
+  only documents whose summaries the device holds and not in trash, and asks
+  the server while online; verified in the running app: a member mentioned on
+  a page shows the page under **Tagged in** on their profile.
 - `FR-PROFILE-010`, `FR-PROFILE-011` — `users.test.ts` asserts `isOwnProfile`
   is true only when the profile's member is the signed-in user.
 - `FR-PROFILE-004` — `Sidebar.test.ts` activates the footer name and asserts

@@ -26,13 +26,18 @@ use crate::{
     ports::repository::{
         AccessRelation, AccessRepository, ClientOwners, DocumentActivity, DocumentBatchEntry,
         DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId,
-        DocumentRepository, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
-        InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
+        DocumentMention, DocumentRepository, DocumentSummary, DocumentUpdate, Invitation,
+        InvitationId, InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
         RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
         UpdateOutcome, User, UserDocumentActivity, UserId, UserProfile, UserRepository,
-        UserSummary, clone_properties, plan_batch_document,
+        UserSummary, clone_properties, plan_batch_document, tagged_members,
     },
 };
+
+/// Members' ids as PostgreSQL binds a `uuid[]`.
+fn member_uuids(members: &[UserId]) -> Vec<Uuid> {
+    members.iter().map(UserId::as_uuid).collect()
+}
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 /// The partial unique index that keeps active usernames distinct
@@ -314,6 +319,12 @@ macro_rules! projected_properties {
 /// the ones the row records, read as the row is locked for the update: a
 /// client another server process claimed meanwhile stays its first
 /// owner's.
+///
+/// When the change touched the register of the members the document tags,
+/// `$8` is every member it tags now (`FR-COLLAB-031`): the members it no
+/// longer tags are deleted, and the new ones recorded with the event's
+/// time; a member still tagged keeps when it was first. A null `$8` leaves
+/// the members as they are.
 const APPEND_UPDATE: &str = concat!(
     "WITH live AS ( \
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
@@ -336,6 +347,16 @@ const APPEND_UPDATE: &str = concat!(
              last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
              last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
              activity_count = user_document_activity.activity_count + 1 \
+     ), \
+     untagged AS ( \
+         DELETE FROM document_mentions \
+         WHERE document_id = $1 AND $8::uuid[] IS NOT NULL \
+           AND user_id <> ALL ($8::uuid[]) AND EXISTS (SELECT 1 FROM event) \
+     ), \
+     tagged AS ( \
+         INSERT INTO document_mentions (document_id, user_id, mentioned_at) \
+         SELECT $1, member, event.created_at FROM event, unnest($8::uuid[]) AS member \
+         ON CONFLICT (document_id, user_id) DO NOTHING \
      ), \
      row_update AS ( \
          UPDATE documents SET state_current = false, \
@@ -485,6 +506,9 @@ impl DocumentStore for PgDocumentStore {
                     append.claims.iter().map(|(client, owner)| (client, owner)),
                 ))
             }))
+            // FR-COLLAB-031: who the document tags, when the change touched
+            // the register; null leaves the stored members.
+            .bind(append.mentions.map(member_uuids))
             .fetch_optional(&self.pool)
             .await
             .map_err(RepositoryError::storage(
@@ -1839,6 +1863,21 @@ impl DocumentRepository for PostgresRepository {
             .await
             .map_err(RepositoryError::storage("Failed to update the clone author activity"))?;
         }
+        // FR-COLLAB-031: a copy tags whom its source tags.
+        let mentions = tagged_members(loaded.document());
+        if !mentions.is_empty() {
+            sqlx::query(
+                "INSERT INTO document_mentions (document_id, user_id, mentioned_at) \
+                 SELECT $1, member, now() FROM unnest($2::uuid[]) AS member",
+            )
+            .bind(id.as_uuid())
+            .bind(member_uuids(&mentions))
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to record whom the cloned document tags",
+            ))?;
+        }
 
         transaction
             .commit()
@@ -2142,6 +2181,48 @@ impl DocumentRepository for PostgresRepository {
             .into_iter()
             .map(|row| document_summary_from_row(&row))
             .collect::<RepositoryResult<Vec<_>>>()?)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn list_documents_mentioning(
+        &self,
+        member: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DocumentMention>> {
+        let (before_mentioned_at, before_id) = match before {
+            Some((mentioned_at, id)) => (Some(mentioned_at), Some(id.as_uuid())),
+            None => (None, None),
+        };
+        let rows = sqlx::query(
+            "SELECT document.id, document.created_at, document.updated_at, document.deleted_at, \
+                    document.deleted_by, document.properties, mention.mentioned_at \
+             FROM document_mentions mention \
+             JOIN documents document ON document.id = mention.document_id \
+             WHERE mention.user_id = $1 \
+               AND ($2::timestamptz IS NULL \
+                    OR (mention.mentioned_at, mention.document_id) < ($2::timestamptz, $3::uuid)) \
+               AND document.deleted_at IS NULL \
+             ORDER BY mention.mentioned_at DESC, mention.document_id DESC LIMIT $4",
+        )
+        .bind(member.as_uuid())
+        .bind(before_mentioned_at)
+        .bind(before_id)
+        .bind(limit)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to list documents that tag a member",
+        ))?;
+
+        rows.iter()
+            .map(|row| {
+                Ok(DocumentMention {
+                    document: document_summary_from_row(row)?,
+                    mentioned_at: column(row, "mentioned_at")?,
+                })
+            })
+            .collect()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2700,6 +2781,7 @@ struct BatchRows {
     updates: BinaryCopy,
     activity: BinaryCopy,
     relations: BinaryCopy,
+    mentions: BinaryCopy,
     summaries: Vec<DocumentSummary>,
 }
 
@@ -2715,6 +2797,9 @@ const COPY_USER_DOCUMENT_ACTIVITY: &str = "COPY user_document_activity \
      FROM STDIN WITH (FORMAT binary)";
 const COPY_ACCESS_RELATIONS: &str = "COPY access_relations \
      (subject_id, object_type, object_id, relation, created_at) \
+     FROM STDIN WITH (FORMAT binary)";
+const COPY_DOCUMENT_MENTIONS: &str = "COPY document_mentions \
+     (document_id, user_id, mentioned_at) \
      FROM STDIN WITH (FORMAT binary)";
 
 /// Every row of a batch with its final values, so nothing is updated after
@@ -2738,6 +2823,7 @@ fn batch_rows(
         updates: BinaryCopy::new(5),
         activity: BinaryCopy::new(5),
         relations: BinaryCopy::new(5),
+        mentions: BinaryCopy::new(3),
         summaries: Vec::with_capacity(entries.len()),
     };
     let mut event_ids = event_ids.iter().copied();
@@ -2798,6 +2884,14 @@ fn batch_rows(
             None => document.null()?,
         }
         .jsonb(&client_owners_json(&plan.clients))?;
+        // FR-COLLAB-031: whom the new document tags, as of its last write.
+        for member in &plan.mentions {
+            rows.mentions
+                .row()?
+                .uuid(id)?
+                .uuid(member.as_uuid())?
+                .timestamptz(updated_at)?;
+        }
 
         let object_id = entry.id.to_string();
         let mut granted: Vec<(&SubjectId, &str)> = Vec::with_capacity(entry.relations.len());
@@ -3012,6 +3106,11 @@ impl DocumentBatchWriter for PostgresRepository {
             .await
             .map_err(RepositoryError::storage(
                 "Failed to set the batch access relations",
+            ))?;
+        copy_batch_rows(&mut transaction, COPY_DOCUMENT_MENTIONS, rows.mentions)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to record whom the batch documents tag",
             ))?;
 
         transaction
@@ -3234,6 +3333,7 @@ mod tests {
                 events: Vec::new(),
                 updated: false,
                 clients: ClientOwners::new(),
+                mentions: Vec::new(),
             },
             PlannedDocument {
                 state: vec![1, 0, 92, 10],
@@ -3243,6 +3343,7 @@ mod tests {
                 updated: true,
                 // The entry's writer, and the server.
                 clients: ClientOwners::from([(7, Some(actor)), (9, None)]),
+                mentions: vec![author, actor],
             },
             PlannedDocument {
                 state: vec![3],
@@ -3251,6 +3352,7 @@ mod tests {
                 events: vec![(actor, vec![3]), (actor, vec![4])],
                 updated: true,
                 clients: ClientOwners::new(),
+                mentions: Vec::new(),
             },
         ];
         let ids = entries
@@ -3363,6 +3465,16 @@ mod tests {
                 created.clone(),
             ])
         );
+        // document_id, user_id, mentioned_at: FR-COLLAB-031, as of the
+        // document's last write.
+        assert_eq!(
+            decode(&rows.mentions.finish().unwrap()),
+            [author, actor].map(|member| vec![
+                uuid(ids[1]),
+                uuid(member.as_uuid()),
+                field(|copy| copy.timestamptz(edited_at)),
+            ])
+        );
 
         assert_eq!(
             rows.summaries
@@ -3418,6 +3530,7 @@ mod tests {
             events: vec![(actor, vec![1]), (actor, vec![2])],
             updated: true,
             clients: ClientOwners::new(),
+            mentions: Vec::new(),
         }];
         let now = Utc::now();
         assert!(batch_rows(&[entry(&[])], planned, &[1], now, now).is_err());
