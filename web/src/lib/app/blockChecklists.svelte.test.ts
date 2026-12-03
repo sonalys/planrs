@@ -232,8 +232,8 @@ describe('opening a checklist block', () => {
 })
 
 /*
- * FR-CHECK-063: a connection that is down, or slow to answer, is not a
- * denial. An entry whose first answer does not come, and that the device
+ * FR-CHECK-063–FR-CHECK-065: a connection that is down, or slow to answer,
+ * is not a denial. An entry whose first answer does not come, and that the device
  * holds no copy of, shows as not available offline while the network is
  * offline and as not loaded otherwise; it is filled in when the connection
  * returns. Only the server refusing the entry's document redacts it.
@@ -247,7 +247,7 @@ describe('checklist entries without a connection', () => {
     connectionState.networkOnline = true
   })
 
-  // FR-CHECK-063
+  // FR-CHECK-064, FR-CHECK-065
   it('shows an entry unanswered offline as not available offline, and resolves it once back', async () => {
     const [timedOut, notCached, refused, answered, deniedLater] = Array.from(
       { length: 5 },
@@ -304,7 +304,7 @@ describe('checklist entries without a connection', () => {
     expect(rowsOf(list).some((row) => row.offline)).toBe(false)
   })
 
-  // FR-CHECK-063
+  // FR-CHECK-064
   it('leaves an entry the server is slow to answer online not loaded, not offline or redacted', async () => {
     const slow = newDocumentId()
     const list = storeList([slow])
@@ -327,7 +327,7 @@ describe('checklist entries without a connection', () => {
     expect(rowOf(list, slow)?.offline).toBe(true)
   })
 
-  // FR-CHECK-063
+  // FR-CHECK-063, FR-CHECK-065
   it('keeps shown entries through a closed connection and redacts a refused one', async () => {
     const entries = Array.from({ length: 3 }, () => newDocumentId())
     const list = storeList(entries)
@@ -365,7 +365,7 @@ describe('checklist entries without a connection', () => {
     expect(rowOf(list, kept)?.label).toBe('Entry 3')
   })
 
-  // FR-CHECK-063
+  // FR-CHECK-064, FR-CHECK-065
   it('does not redact an entry whose state cannot be read offline', async () => {
     const [notCached, refused] = [newDocumentId(), newDocumentId()]
     readFailures.set(notCached, new Error('This page is not cached for offline use'))

@@ -6,7 +6,11 @@ import {
   type ReplicaWrite,
 } from '@/lib/api/replicas'
 import { isUnsyncedDocument } from '@/lib/api/offline'
-import { DOCUMENT_UNAVAILABLE, DocumentSocket } from '@/lib/api/socket'
+import {
+  DOCUMENT_UNAVAILABLE,
+  DocumentSocket,
+  isDocumentRefused,
+} from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   checklistEntryMapping,
@@ -133,14 +137,13 @@ function blockChecklistMaps(key: string): {
 }
 
 /**
- * FR-CHECK-063: whether a failed read of an entry is the server refusing its
+ * FR-CHECK-065: whether a failed read of an entry is the server refusing its
  * document (gone, in the trash, or not readable). A connection that is down
  * or slow to answer, or an entry this device has no copy of offline, is not:
  * the entry waits for its subscription instead of being redacted.
  */
 function entryRefused(error: unknown): boolean {
-  const message = errorText(error)
-  return message === DOCUMENT_UNAVAILABLE || /forbidden|not found/i.test(message)
+  return isDocumentRefused(errorText(error))
 }
 
 const refreshesQueued = new Set<string>()
@@ -191,7 +194,7 @@ function queueBlockChecklistRefresh(key: string): void {
 const NONE: ReadonlySet<DocumentId> = new Set()
 
 /**
- * FR-CHECK-063: the unanswered entries to show as not available offline. Only
+ * FR-CHECK-064: the unanswered entries to show as not available offline. Only
  * while the network is offline: an entry the server is slow to answer, or
  * that waits for a dropped connection to come back, shows as not loaded.
  */
@@ -200,7 +203,7 @@ function shownOffline(unanswered: ReadonlySet<DocumentId>): ReadonlySet<Document
 }
 
 /**
- * FR-CHECK-063: rebuild the rows of every block with unanswered entries when
+ * FR-CHECK-064: rebuild the rows of every block with unanswered entries when
  * the network goes offline or comes back, so they switch between not
  * available offline and not loaded. An effect: it tracks the network state.
  */
@@ -274,7 +277,7 @@ function syncBlockChecklistItemSockets(
       if (mapping.label !== '') paths.add(mapping.label)
       if (mapping.done !== '') paths.add(mapping.done)
     }
-    // FR-CHECK-063: the server refused the entry's document. Its socket stays
+    // FR-CHECK-065: the server refused the entry's document. Its socket stays
     // in the map, so the next sync does not subscribe to it again.
     const refuse = () => {
       if (blockChecklistItemSockets.get(key)?.get(id) !== socket) return
@@ -401,7 +404,7 @@ async function readBlockChecklistItemValues(
             return
           }
           if (values.has(annotation.$ref)) return
-          // FR-CHECK-063: only the server refusing the entry redacts it. Not
+          // FR-CHECK-065: only the server refusing the entry redacts it. Not
           // cached offline, or no answer in time, leaves it unanswered: not
           // available offline while the network is offline, not loaded
           // otherwise. Its subscription fills it in once the connection
@@ -427,7 +430,7 @@ async function readBlockChecklistItemValues(
         redacted.delete(annotation.$ref)
         unanswered.delete(annotation.$ref)
       } catch (error) {
-        // FR-CHECK-063: as above; the entry's subscription, opened when the
+        // FR-CHECK-065: as above; the entry's subscription, opened when the
         // block is synced, fills in an entry left unanswered here.
         if (!entryRefused(error)) {
           unanswered.add(annotation.$ref)
@@ -862,7 +865,7 @@ const blockChecklistItemValues = new Map<
 const blockChecklistItemRedacted = new Map<string, Set<DocumentId>>()
 
 /**
- * FR-CHECK-063: entries whose first read got no answer (the connection is
+ * FR-CHECK-064: entries whose first read got no answer (the connection is
  * down or did not answer in time) while the device holds no copy of them.
  * They show as not available offline while the network is offline, and as
  * not loaded otherwise; their subscription fills them in.

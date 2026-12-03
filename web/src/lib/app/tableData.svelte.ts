@@ -1,4 +1,8 @@
-import { DOCUMENT_UNAVAILABLE, DocumentSocket } from '@/lib/api/socket'
+import {
+  DOCUMENT_UNAVAILABLE,
+  DocumentSocket,
+  isDocumentRefused,
+} from '@/lib/api/socket'
 import type { DocumentId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 import {
@@ -240,7 +244,7 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
         onError(message) {
           // The local snapshot could resolve the cell but the server denied
           // it (or the page is gone): hide the values and redact the cell.
-          if (!/forbidden|not found/i.test(message)) return
+          if (!isDocumentRefused(message)) return
           const active = tableDocSockets.get(id)
           if (active) {
             active.close()
