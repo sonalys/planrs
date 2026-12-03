@@ -265,6 +265,21 @@ describe('Enter in a new-entry row with text', () => {
     return blockChecklistItems(SECTION).map((item) => item.targetId)
   }
 
+  /** The entries whose rows show their label and checked state. */
+  function shownTargets(): Set<string> {
+    return new Set(
+      blockChecklistItems(SECTION)
+        .filter((item) => item.loaded)
+        .map((item) => item.targetId),
+    )
+  }
+
+  /** Whether every entry in `shown` still shows its row. */
+  function stillShown(shown: Set<string>): boolean {
+    const now = shownTargets()
+    return [...shown].every((id) => now.has(id))
+  }
+
   // FR-CHECK-056: the entry shows at once, from what the device wrote, while
   // its document is still only queued for creation on the device.
   it('shows the entry with its label at once, before the server has it', async () => {
@@ -397,7 +412,11 @@ describe('Enter in a new-entry row with text', () => {
     handleChecklistDraftEnter(SECTION, '<p>theta</p>')
     await vi.waitFor(() => expect(rowTargets()).toHaveLength(2))
     const row = () => blockChecklistItems(SECTION)[1]
-    const allShown = () => blockChecklistItems(SECTION).every((item) => item.loaded)
+    // Alpha's subscription never answers in this test, so it stays loading
+    // (FR-CHECK-064); no row that is shown may turn into a placeholder.
+    const shown = shownTargets()
+    const allShown = () => stillShown(shown)
+    expect(row()?.loaded).toBe(true)
     expect(row()?.done).toBe(false)
     let release: () => void = () => {}
     entryWrites.gate = new Promise((resolve) => {
@@ -424,11 +443,13 @@ describe('Enter in a new-entry row with text', () => {
     handleChecklistDraftEnter(SECTION, '<p>iota</p>')
     await vi.waitFor(() => expect(rowTargets()).toHaveLength(2))
     const row = () => blockChecklistItems(SECTION)[1]
+    const shown = shownTargets()
+    expect(row()?.loaded).toBe(true)
     entryWrites.fail = true
 
     await toggleChecklist(row() as ChecklistItemState, SECTION)
 
     expect(row()?.done).toBe(false)
-    expect(blockChecklistItems(SECTION).every((item) => item.loaded)).toBe(true)
+    expect(stillShown(shown)).toBe(true)
   })
 })
