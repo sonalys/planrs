@@ -10,7 +10,11 @@
 //! - the shared types an update adds may nest [`MAX_TYPE_DEPTH`] deep among
 //!   themselves; the caller adds the depth of the type they attach to;
 //! - only the content and type kinds the product writes are accepted, so no
-//!   sub-document or legacy hook is ever built.
+//!   sub-document or legacy hook is ever built;
+//! - a root's name tells what it is, and what an update puts in it fits: a
+//!   keyed plain value in a map, a plain value in a list, an element or a
+//!   text in rich text, and shared types nowhere else
+//!   (NFR-RELIABILITY-025, DR-0058).
 //!
 //! The reader mirrors `yrs` 0.28.2 (`Update::decode`, `ItemContent::decode`,
 //! `Any::decode`, and its variable-length integers) byte for byte; where
@@ -25,6 +29,51 @@ pub const MAX_VALUE_DEPTH: usize = 32;
 
 /// How deep shared types may nest in a document.
 pub const MAX_TYPE_DEPTH: u32 = 100;
+
+/// What the name of a root that is a flat map of plain values starts with
+/// (DR-0058). The name of a root starts with its kind, and that is all
+/// this side knows of a root: which roots a document has, and what they
+/// are for, is the business of whoever writes them.
+pub const MAP_ROOT_PREFIX: &str = "map:";
+
+/// What the name of a root that is a list of plain values starts with.
+pub const LIST_ROOT_PREFIX: &str = "list:";
+
+/// What the name of a rich-text root starts with. Rich text is the one
+/// place shared types nest: elements and texts, in a tree.
+pub const TEXT_ROOT_PREFIX: &str = "text:";
+
+/// Whether `name` is the name of a rich-text root.
+#[must_use]
+pub fn is_text_root(name: &str) -> bool {
+    root_kind(name) == Some(RootKind::Text)
+}
+
+/// What a root is, told by its name alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootKind {
+    Map,
+    List,
+    Text,
+}
+
+fn root_kind(name: &str) -> Option<RootKind> {
+    if name.len() > MAX_ROOT_NAME_BYTES {
+        return None;
+    }
+    [
+        (MAP_ROOT_PREFIX, RootKind::Map),
+        (LIST_ROOT_PREFIX, RootKind::List),
+        (TEXT_ROOT_PREFIX, RootKind::Text),
+    ]
+    .into_iter()
+    // A kind alone names no root.
+    .find(|(prefix, _)| name.len() > prefix.len() && name.starts_with(prefix))
+    .map(|(_, kind)| kind)
+}
+
+/// How long a root's name may be.
+pub const MAX_ROOT_NAME_BYTES: usize = 128;
 
 /// Why an update was refused before it was decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +107,13 @@ pub struct Skim {
     /// How deep the shared types the update adds nest among themselves: 0
     /// when it adds none, 1 when none of them holds another.
     pub new_type_depth: u32,
+    /// Whether an item of the update is placed in a root by its name: the
+    /// only way an update makes a root the document did not have.
+    pub names_root: bool,
+    /// The items of the document, not of the update, that a shared type of
+    /// the update is placed next to: the type lands in whatever holds them,
+    /// which only the document can tell ([`type_anchors`]).
+    pub type_anchors: Vec<Id>,
 }
 
 const BLOCK_GC: u8 = 0;
@@ -75,14 +131,10 @@ const CONTENT_FORMAT: u8 = 6;
 const CONTENT_TYPE: u8 = 7;
 const CONTENT_ANY: u8 = 8;
 
-const TYPE_ARRAY: u8 = 0;
-const TYPE_MAP: u8 = 1;
-const TYPE_TEXT: u8 = 2;
 const TYPE_XML_ELEMENT: u8 = 3;
-const TYPE_XML_FRAGMENT: u8 = 4;
 const TYPE_XML_TEXT: u8 = 6;
 
-type Id = (u64, u32);
+pub type Id = (u64, u32);
 
 /// Each client's lowest clock and the end of its highest block.
 pub type Ranges = BTreeMap<u64, (u32, u32)>;
@@ -95,8 +147,8 @@ const OPEN: u32 = u32::MAX - 1;
 /// Where an item says it goes.
 #[derive(Clone, Copy)]
 enum Placement {
-    /// In a root type.
-    Root,
+    /// In a root type, of the kind its name says.
+    Root(RootKind),
     /// In the type the item `Id` creates.
     Parent(Id),
     /// Next to the items it names: in whatever type holds them.
@@ -262,7 +314,7 @@ impl<'a> Reader<'a> {
 /// [`SkimError`] when the bytes are not an update the product could have
 /// written, or nest a value too deep.
 pub fn ranges(update: &[u8]) -> Result<Ranges, SkimError> {
-    Ok(read(update, None)?.0)
+    Ok(read(update, None)?.ranges)
 }
 
 /// Reads `update` and checks it; see the module documentation.
@@ -274,11 +326,17 @@ pub fn ranges(update: &[u8]) -> Result<Ranges, SkimError> {
 pub fn skim(update: &[u8]) -> Result<Skim, SkimError> {
     // Most updates add no shared type (typing, deleting, setting a value):
     // their items are listed only when one does.
-    let (ranges, types) = read(update, None)?;
+    let Read {
+        ranges,
+        types,
+        names_root,
+    } = read(update, None)?;
     if types == 0 {
         return Ok(Skim {
             ranges,
             new_type_depth: 0,
+            names_root,
+            type_anchors: Vec::new(),
         });
     }
     let mut items = Vec::new();
@@ -286,8 +344,21 @@ pub fn skim(update: &[u8]) -> Result<Skim, SkimError> {
     read(update, Some((&mut items, &mut created)))?;
     Ok(Skim {
         ranges,
+        // First: it refuses items placed by one another, so the walk of
+        // `type_anchors` ends.
         new_type_depth: new_type_depth(&items, &created)?,
+        names_root,
+        type_anchors: type_anchors(&items, &created)?,
     })
+}
+
+/// What one pass over an update yields.
+struct Read {
+    ranges: Ranges,
+    /// How many shared types the update creates.
+    types: usize,
+    /// Whether an item is placed in a root by its name.
+    names_root: bool,
 }
 
 type Listing<'a> = (&'a mut Vec<Item>, &'a mut Vec<usize>);
@@ -295,13 +366,14 @@ type Listing<'a> = (&'a mut Vec<Item>, &'a mut Vec<usize>);
 /// Reads the update's blocks: each client's range, and how many shared
 /// types the update creates. With `listing`, also every item and which of
 /// them create a type.
-fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<(Ranges, usize), SkimError> {
+fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<Read, SkimError> {
     let mut reader = Reader {
         bytes: update,
         at: 0,
     };
     let mut ranges = Ranges::new();
     let mut types = 0usize;
+    let mut names_root = false;
     let mut sections = std::collections::BTreeSet::new();
     let clients = reader.var_u32()?;
     for _ in 0..clients {
@@ -335,14 +407,24 @@ fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<(Ranges, usiz
                     let right_origin = (info & HAS_RIGHT_ORIGIN != 0)
                         .then(|| reader.id())
                         .transpose()?;
+                    let mut in_root = None;
                     let placement = if origin.is_none() && right_origin.is_none() {
+                        let keyed = info & HAS_PARENT_SUB != 0;
                         let placement = if reader.var_u32()? == 1 {
-                            reader.string()?;
-                            Placement::Root
+                            // The root's name tells what it is; an entry of
+                            // a map has a key, an element of a list or of
+                            // rich text has none (NFR-RELIABILITY-025).
+                            let kind = root_kind(reader.string()?).ok_or(SkimError::Malformed)?;
+                            if keyed != (kind == RootKind::Map) {
+                                return Err(SkimError::Malformed);
+                            }
+                            in_root = Some(kind);
+                            names_root = true;
+                            Placement::Root(kind)
                         } else {
                             Placement::Parent(reader.id()?)
                         };
-                        if info & HAS_PARENT_SUB != 0 {
+                        if keyed {
                             reader.string()?;
                         }
                         placement
@@ -353,11 +435,25 @@ fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<(Ranges, usiz
                     if is_type {
                         types += 1;
                     }
+                    // Maps and lists hold plain values; rich text holds
+                    // elements and texts. What was put there and deleted
+                    // since may be either.
+                    let kind = info & 0b1111;
+                    let fits = match in_root {
+                        None => true,
+                        Some(RootKind::Text) => is_type || kind == CONTENT_DELETED,
+                        Some(RootKind::Map | RootKind::List) => {
+                            kind == CONTENT_ANY || kind == CONTENT_DELETED
+                        }
+                    };
+                    if !fits {
+                        return Err(SkimError::Malformed);
+                    }
                     // An item placed by itself: nothing integrates it, and
                     // Yrs keeps it in a state it cannot encode (y-crdt #720).
                     let own = |(of, at): Id| of == client && at >= clock && at - clock < len;
                     let names_itself = match placement {
-                        Placement::Root => false,
+                        Placement::Root(_) => false,
                         Placement::Parent(id) => own(id),
                         Placement::Beside(left, right) => {
                             left.is_some_and(own) || right.is_some_and(own)
@@ -398,7 +494,11 @@ fn read(update: &[u8], mut listing: Option<Listing<'_>>) -> Result<(Ranges, usiz
     }
     // The delete set follows. It holds no nested data, so the Yrs decoder
     // reads it.
-    Ok((ranges, types))
+    Ok(Read {
+        ranges,
+        types,
+        names_root,
+    })
 }
 
 /// An item's content: the clocks it takes, and whether it creates a type.
@@ -440,12 +540,13 @@ fn content(reader: &mut Reader<'_>, info: u8) -> Result<(u32, bool), SkimError> 
         }
         CONTENT_TYPE => {
             match reader.u8()? {
-                TYPE_ARRAY | TYPE_MAP | TYPE_TEXT | TYPE_XML_FRAGMENT | TYPE_XML_TEXT => {}
+                TYPE_XML_TEXT => {}
                 TYPE_XML_ELEMENT => {
                     reader.string()?;
                 }
-                // Hooks, sub-documents, weak links, and undefined types:
-                // nothing writes them.
+                // Maps, lists, and plain texts are roots only, never
+                // nested (DR-0058); hooks, sub-documents, weak links, and
+                // undefined types are written by nothing.
                 _ => return Err(SkimError::Malformed),
             }
             (1, true)
@@ -500,7 +601,7 @@ fn new_type_depth(items: &[Item], created: &[usize]) -> Result<u32, SkimError> {
         while let Some(&index) = stack.last() {
             // The items this one's place depends on.
             let (first, second, below) = match items[index].placement {
-                Placement::Root => (None, None, false),
+                Placement::Root(_) => (None, None, false),
                 Placement::Parent(id) => (find(id), None, true),
                 Placement::Beside(left, right) => {
                     (left.and_then(find), right.and_then(find), false)
@@ -541,6 +642,54 @@ fn new_type_depth(items: &[Item], created: &[usize]) -> Result<u32, SkimError> {
     Ok(deepest)
 }
 
+/// Where the shared types an update creates land (NFR-RELIABILITY-025). A
+/// type placed in a root by name was checked as it was read, and one placed
+/// in a type lies in rich text as that type does. One placed next to an
+/// item lies wherever that item does: followed through the update's own
+/// items, that is a root of the update, refused here unless it is rich
+/// text, or an item of the document, returned for the caller to look up.
+fn type_anchors(items: &[Item], created: &[usize]) -> Result<Vec<Id>, SkimError> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_unstable_by_key(|&index| (items[index].client, items[index].clock));
+    let find = |(client, clock): Id| -> Option<usize> {
+        let after = order.partition_point(|&index| {
+            let item = &items[index];
+            (item.client, item.clock) <= (client, clock)
+        });
+        let index = *order.get(after.checked_sub(1)?)?;
+        let item = &items[index];
+        (item.client == client && clock - item.clock < item.len).then_some(index)
+    };
+    let mut anchors = Vec::new();
+    for &index in created {
+        let mut at = index;
+        // No item is placed by itself, so a walk passes each item once.
+        for _ in 0..=items.len() {
+            match items[at].placement {
+                Placement::Root(RootKind::Text) | Placement::Parent(_) => break,
+                Placement::Root(RootKind::Map | RootKind::List) => {
+                    return Err(SkimError::Malformed);
+                }
+                // An item takes the parent of the item on its left, or of
+                // the one on its right when it has none.
+                Placement::Beside(left, right) => {
+                    let Some(beside) = left.or(right) else {
+                        return Err(SkimError::Malformed);
+                    };
+                    let Some(next) = find(beside) else {
+                        anchors.push(beside);
+                        break;
+                    };
+                    at = next;
+                }
+            }
+        }
+    }
+    anchors.sort_unstable();
+    anchors.dedup();
+    Ok(anchors)
+}
+
 /// The id of an update (FR-COLLAB-018): `client:from-to` for each client in
 /// ascending order, joined by commas; `None` when it adds no items.
 #[must_use]
@@ -562,8 +711,8 @@ mod tests {
     use super::*;
     use yrs::updates::decoder::Decode;
     use yrs::{
-        Any, Array, ArrayPrelim, Doc, Map, MapPrelim, MapRef, ReadTxn, StateVector, Text, Transact,
-        Update, WriteTxn, XmlElementPrelim, XmlFragment, XmlTextPrelim,
+        Any, Array, Doc, Map, ReadTxn, StateVector, Text, Transact, Update, Xml, XmlElementPrelim,
+        XmlElementRef, XmlFragment, XmlTextPrelim,
     };
 
     fn state(doc: &Doc) -> Vec<u8> {
@@ -585,28 +734,45 @@ mod tests {
             .collect()
     }
 
-    /// `depth` lists, each holding the next, as one value.
-    fn nested_value(depth: usize) -> Vec<u8> {
-        // One client, one block: client 1, clock 0; an item in root "r"
-        // holding one `Any`.
-        let mut bytes = vec![1, 1, 1, 0, CONTENT_ANY, 1, 1, b'r', 1];
-        for _ in 0..depth {
-            bytes.extend([117, 1]);
+    /// One item of client 1 at clock 0, placed in `root` (under `key` when
+    /// it has one), with `content` after the item's header.
+    fn item(kind: u8, root: &[u8], key: Option<&[u8]>, content: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![1, 1, 1, 0];
+        bytes.push(if key.is_some() {
+            kind | HAS_PARENT_SUB
+        } else {
+            kind
+        });
+        bytes.push(1);
+        bytes.push(u8::try_from(root.len()).unwrap());
+        bytes.extend_from_slice(root);
+        if let Some(key) = key {
+            bytes.push(u8::try_from(key.len()).unwrap());
+            bytes.extend_from_slice(key);
         }
-        bytes.push(126);
+        bytes.extend_from_slice(content);
         bytes.push(0);
         bytes
+    }
+
+    /// One property whose value is `depth` lists, each holding the next.
+    fn nested_value(depth: usize) -> Vec<u8> {
+        let mut content = vec![1];
+        for _ in 0..depth {
+            content.extend([117, 1]);
+        }
+        content.push(126);
+        item(CONTENT_ANY, b"map:properties", Some(b"k"), &content)
     }
 
     // NFR-RELIABILITY-022
     #[test]
     fn the_ranges_match_the_yrs_decoder_for_every_kind_of_content() {
         let doc = Doc::with_client_id(7);
-        let map = doc.get_or_insert_map("properties");
-        let text = doc.get_or_insert_text("text");
-        let array = doc.get_or_insert_array("blocks");
-        let fragment = doc.get_or_insert_xml_fragment("page-body");
-        {
+        let map = doc.get_or_insert_map("map:properties");
+        let order = doc.get_or_insert_array("list:page-block-order");
+        let fragment = doc.get_or_insert_xml_fragment("text:page-body");
+        let text = {
             let mut txn = doc.transact_mut();
             map.insert(&mut txn, "title", "Héllo 👩‍🚀");
             map.insert(&mut txn, "n", 5.5);
@@ -616,7 +782,10 @@ mod tests {
                 Any::from_json(r#"{"a":[1,{"b":null}],"c":"x","d":-70000}"#).unwrap(),
             );
             map.insert(&mut txn, "bytes", Any::Buffer(vec![1u8, 2, 3].into()));
-            text.insert(&mut txn, 0, "one 👩‍🚀 two");
+            order.insert_range(&mut txn, 0, ["a", "b", "c"]);
+            let paragraph = fragment.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            paragraph.insert_attribute(&mut txn, "textAlign", "center");
+            let text = paragraph.insert(&mut txn, 0, XmlTextPrelim::new("one 👩‍🚀 two"));
             text.format(
                 &mut txn,
                 0,
@@ -624,51 +793,31 @@ mod tests {
                 [("bold".into(), Any::Bool(true))].into_iter().collect(),
             );
             text.insert_embed(&mut txn, 1, Any::from_json(r#"{"image":"x"}"#).unwrap());
-            array.insert_range(&mut txn, 0, ["a", "b", "c"]);
-            let nested: MapRef = array.insert(&mut txn, 1, MapPrelim::default());
-            nested.insert(&mut txn, "k", ArrayPrelim::from(["v"]));
-            let paragraph = fragment.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
-            paragraph.insert(&mut txn, 0, XmlTextPrelim::new("typed"));
-        }
+            text
+        };
         let before = doc.transact().state_vector();
         let first = state(&doc);
         {
             let mut txn = doc.transact_mut();
             // Offsets count bytes here: stay clear of the emoji.
             text.remove_range(&mut txn, 0, 2);
-            array.remove(&mut txn, 0);
+            order.remove(&mut txn, 0);
             map.remove(&mut txn, "n");
             text.insert(&mut txn, 0, "later");
         }
         let second = doc.transact().encode_state_as_update_v1(&before);
         // Garbage-collected ranges and deleted content.
         let third = state(&doc);
-        // A merge leaves a skipped range between two clients' blocks.
+        // A merge leaves a skipped range between two of a client's blocks.
         let other = Doc::with_client_id(3);
-        other.get_or_insert_text("text");
-        {
-            let mut txn = other.transact_mut();
-            let text = txn.get_or_insert_text("text");
-            text.insert(&mut txn, 0, "abc");
-        }
+        let body = other.get_or_insert_xml_fragment("text:page-body");
+        let typed = body.insert(&mut other.transact_mut(), 0, XmlTextPrelim::new("abc"));
         let early = state(&other);
         let sv = other.transact().state_vector();
-        {
-            let mut txn = other.transact_mut();
-            let text = txn.get_or_insert_text("text");
-            text.insert(&mut txn, 3, "def");
-        }
-        {
-            let mut txn = other.transact_mut();
-            let text = txn.get_or_insert_text("text");
-            text.insert(&mut txn, 0, "ghi");
-        }
+        typed.insert(&mut other.transact_mut(), 3, "def");
+        typed.insert(&mut other.transact_mut(), 0, "ghi");
         let sv_later = other.transact().state_vector();
-        {
-            let mut txn = other.transact_mut();
-            let text = txn.get_or_insert_text("text");
-            text.insert(&mut txn, 1, "jkl");
-        }
+        typed.insert(&mut other.transact_mut(), 1, "jkl");
         let late = other.transact().encode_state_as_update_v1(&sv_later);
         let gapped = yrs::merge_updates_v1([early.as_slice(), late.as_slice()]).unwrap();
         let middle = other.transact().encode_state_as_update_v1(&sv);
@@ -684,11 +833,11 @@ mod tests {
             let skimmed = skim(update).unwrap_or_else(|error| panic!("{name}: {error}"));
             assert_eq!(skimmed.ranges, yrs_ranges(update), "{name}");
         }
-        // Two types in the array's map, one in the fragment's paragraph.
+        // A paragraph and the text in it.
         assert_eq!(skim(&first).unwrap().new_type_depth, 2);
         assert_eq!(skim(&second).unwrap().new_type_depth, 0);
         assert_eq!(id_of(&ranges(&[0, 0]).unwrap()), None);
-        assert_eq!(id_of(&ranges(&early).unwrap()).as_deref(), Some("3:0-3"));
+        assert_eq!(id_of(&ranges(&early).unwrap()).as_deref(), Some("3:0-4"));
         assert_eq!(ranges(&first).unwrap(), skim(&first).unwrap().ranges);
     }
 
@@ -706,21 +855,21 @@ mod tests {
         assert_eq!(skim(&nested_value(2_000_000)), Err(SkimError::ValueTooDeep));
     }
 
-    /// `depth` maps, each holding the next under key "k", in root "r".
-    fn nested_types(depth: u32, by_sibling: bool) -> Vec<u8> {
+    /// `depth` elements in rich text, each holding the next. With
+    /// `by_sibling`, each also holds a text, and the next element is placed
+    /// beside that text, so its parent is not named.
+    fn nested_elements(depth: u32, by_sibling: bool) -> Vec<u8> {
         let doc = Doc::with_client_id(9);
-        let root = doc.get_or_insert_map("r");
+        let root = doc.get_or_insert_xml_fragment("text:page-body");
         let mut txn = doc.transact_mut();
-        let mut current: MapRef = root.insert(&mut txn, "k", MapPrelim::default());
+        let mut current: XmlElementRef = root.insert(&mut txn, 0, XmlElementPrelim::empty("list"));
         for _ in 1..depth {
-            if by_sibling {
-                // The next type lies beside an item of this one, so its
-                // parent is not named: it is the one that item has.
-                let list = current.insert(&mut txn, "k", ArrayPrelim::from(["x"]));
-                current = list.insert(&mut txn, 1, MapPrelim::default());
+            current = if by_sibling {
+                current.insert(&mut txn, 0, XmlTextPrelim::new("x"));
+                current.insert(&mut txn, 1, XmlElementPrelim::empty("list"))
             } else {
-                current = current.insert(&mut txn, "k", MapPrelim::default());
-            }
+                current.insert(&mut txn, 0, XmlElementPrelim::empty("list"))
+            };
         }
         drop(txn);
         state(&doc)
@@ -729,27 +878,25 @@ mod tests {
     // NFR-RELIABILITY-022
     #[test]
     fn the_depth_of_new_types_is_counted_through_parents_and_siblings() {
-        assert_eq!(skim(&nested_types(1, false)).unwrap().new_type_depth, 1);
-        assert_eq!(skim(&nested_types(5, false)).unwrap().new_type_depth, 5);
-        // A map in a list in a map…: two types a step.
-        assert_eq!(skim(&nested_types(4, true)).unwrap().new_type_depth, 7);
+        assert_eq!(skim(&nested_elements(1, false)).unwrap().new_type_depth, 1);
+        assert_eq!(skim(&nested_elements(5, false)).unwrap().new_type_depth, 5);
+        // The texts lie as deep as the element beside them.
+        assert_eq!(skim(&nested_elements(4, true)).unwrap().new_type_depth, 4);
         assert_eq!(
-            skim(&nested_types(MAX_TYPE_DEPTH, false))
+            skim(&nested_elements(MAX_TYPE_DEPTH, false))
                 .unwrap()
                 .new_type_depth,
             MAX_TYPE_DEPTH
         );
-        assert_eq!(
-            skim(&nested_types(MAX_TYPE_DEPTH + 1, false)),
-            Err(SkimError::TypesTooDeep)
-        );
-        assert_eq!(
-            skim(&nested_types(MAX_TYPE_DEPTH, true)),
-            Err(SkimError::TypesTooDeep)
-        );
+        for by_sibling in [false, true] {
+            assert_eq!(
+                skim(&nested_elements(MAX_TYPE_DEPTH + 1, by_sibling)),
+                Err(SkimError::TypesTooDeep)
+            );
+        }
         // Many types side by side are not deep.
         let doc = Doc::with_client_id(4);
-        let fragment = doc.get_or_insert_xml_fragment("page-body");
+        let fragment = doc.get_or_insert_xml_fragment("text:page-body");
         {
             let mut txn = doc.transact_mut();
             for index in 0..500 {
@@ -761,21 +908,132 @@ mod tests {
         assert_eq!(skim(&state(&doc)).unwrap().new_type_depth, 2);
     }
 
+    // NFR-RELIABILITY-025
+    #[test]
+    fn a_root_holds_only_what_its_name_says() {
+        let value = [1, 126];
+        let element = [CONTENT_TYPE, TYPE_XML_ELEMENT, 1, b'p'];
+        // What the product writes.
+        // Whatever follows the kind: the reader knows no root by name.
+        for name in ["map:properties", "map:canvas-objects", "map:x"] {
+            let named = skim(&item(CONTENT_ANY, name.as_bytes(), Some(b"k"), &value)).unwrap();
+            assert!(named.names_root);
+        }
+        assert!(skim(&item(CONTENT_ANY, b"list:x", None, &value)).is_ok());
+        assert!(skim(&item(CONTENT_ANY, b"list:page-block-order", None, &value)).is_ok());
+        assert!(skim(&item(CONTENT_TYPE, b"text:page-body", None, &element[1..])).is_ok());
+        assert!(skim(&item(CONTENT_TYPE, b"text:x", None, &[TYPE_XML_TEXT])).is_ok());
+        assert!(skim(&item(CONTENT_DELETED, b"map:properties", Some(b"k"), &[1])).is_ok());
+        assert!(skim(&item(CONTENT_DELETED, b"text:x", None, &[3])).is_ok());
+
+        let refused: [(&str, Vec<u8>); 16] = [
+            (
+                "a root of no known name",
+                item(CONTENT_ANY, b"anything", None, &value),
+            ),
+            (
+                "the same, keyed",
+                item(CONTENT_ANY, b"anything", Some(b"k"), &value),
+            ),
+            (
+                "rich text with no name",
+                item(CONTENT_TYPE, b"text:", None, &[TYPE_XML_TEXT]),
+            ),
+            (
+                "a map with no name",
+                item(CONTENT_ANY, b"map:", Some(b"k"), &value),
+            ),
+            (
+                "a list with no name",
+                item(CONTENT_ANY, b"list:", None, &value),
+            ),
+            (
+                "a kind nobody defined",
+                item(CONTENT_ANY, b"set:x", Some(b"k"), &value),
+            ),
+            (
+                "an element of a map",
+                item(CONTENT_ANY, b"map:properties", None, &value),
+            ),
+            (
+                "an entry of a list",
+                item(CONTENT_ANY, b"list:page-block-order", Some(b"k"), &value),
+            ),
+            (
+                "an entry of rich text",
+                item(CONTENT_TYPE, b"text:x", Some(b"k"), &[TYPE_XML_TEXT]),
+            ),
+            (
+                "a plain value in rich text",
+                item(CONTENT_ANY, b"text:x", None, &value),
+            ),
+            (
+                "a string in rich text's root",
+                item(CONTENT_STRING, b"text:x", None, &[1, b'a']),
+            ),
+            (
+                "a shared type in a map",
+                item(
+                    CONTENT_TYPE,
+                    b"map:properties",
+                    Some(b"k"),
+                    &[TYPE_XML_TEXT],
+                ),
+            ),
+            (
+                "a shared type in a list",
+                item(
+                    CONTENT_TYPE,
+                    b"list:page-block-order",
+                    None,
+                    &[TYPE_XML_TEXT],
+                ),
+            ),
+            ("a nested map", item(CONTENT_TYPE, b"text:x", None, &[1])),
+            ("a nested list", item(CONTENT_TYPE, b"text:x", None, &[0])),
+            (
+                "a nested fragment",
+                item(CONTENT_TYPE, b"text:x", None, &[4]),
+            ),
+        ];
+        for (what, bytes) in refused {
+            assert_eq!(skim(&bytes), Err(SkimError::Malformed), "{what}");
+        }
+        let mut long = b"text:".to_vec();
+        long.resize(127, b'x');
+        assert!(skim(&item(CONTENT_TYPE, &long, None, &[TYPE_XML_TEXT])).is_ok());
+        // Two bytes more than the 127 above: one past the longest name.
+        let mut bytes = vec![1, 1, 1, 0, CONTENT_TYPE, 1, 0x81, 0x01];
+        bytes.extend_from_slice(&long);
+        bytes.extend([b'x', b'x', TYPE_XML_TEXT, 0]);
+        assert_eq!(skim(&bytes), Err(SkimError::Malformed));
+    }
+
     // NFR-RELIABILITY-022
     #[test]
     fn content_nothing_writes_and_broken_bytes_are_refused() {
         // A sub-document (content 9) and a legacy hook type (type 5).
         assert_eq!(
-            skim(&[1, 1, 1, 0, 9, 1, 1, b'r', 1, b'g', 118, 0, 0]),
+            skim(&item(9, b"map:properties", Some(b"k"), &[1, b'g', 118, 0])),
             Err(SkimError::Malformed)
         );
         assert_eq!(
-            skim(&[1, 1, 1, 0, CONTENT_TYPE, 1, 1, b'r', 5, 0]),
+            skim(&item(CONTENT_TYPE, b"text:x", None, &[5])),
             Err(SkimError::Malformed)
         );
         // An item placed beside itself, and two placed beside each other.
         assert_eq!(
-            skim(&[1, 1, 1, 0, CONTENT_TYPE | HAS_ORIGIN, 1, 0, TYPE_MAP, 0]),
+            skim(&[
+                1,
+                1,
+                1,
+                0,
+                CONTENT_TYPE | HAS_ORIGIN,
+                1,
+                0,
+                TYPE_XML_TEXT,
+                0
+            ]),
             Err(SkimError::Malformed)
         );
         assert_eq!(
@@ -787,11 +1045,11 @@ mod tests {
                 CONTENT_TYPE | HAS_ORIGIN,
                 1,
                 1,
-                TYPE_MAP,
+                TYPE_XML_TEXT,
                 CONTENT_TYPE | HAS_ORIGIN,
                 1,
                 0,
-                TYPE_MAP,
+                TYPE_XML_TEXT,
                 0
             ]),
             Err(SkimError::Malformed)
@@ -807,40 +1065,41 @@ mod tests {
         }
         // One client listed twice: the second block would be integrated
         // over the first.
-        assert_eq!(
-            skim(&[
-                2,
-                1,
-                1,
-                0,
-                CONTENT_ANY,
-                1,
-                1,
-                b'r',
-                1,
-                126,
-                1,
-                1,
-                0,
-                CONTENT_ANY,
-                1,
-                1,
-                b'r',
-                1,
-                126,
-                0
-            ]),
-            Err(SkimError::Malformed)
-        );
+        let once = item(CONTENT_ANY, b"map:properties", Some(b"k"), &[1, 126]);
+        let mut twice = vec![2];
+        twice.extend_from_slice(&once[1..once.len() - 1]);
+        twice.extend_from_slice(&once[1..]);
+        assert!(skim(&once).is_ok());
+        assert_eq!(skim(&twice), Err(SkimError::Malformed));
         // An integer of more bytes than a 64-bit one has: Yrs would shift
         // past its width reading it.
-        let mut long_integer = vec![1, 1, 1, 0, CONTENT_ANY, 1, 1, b'r', 1, 125];
+        let mut long_integer = vec![1, 125];
         long_integer.extend([0x80; 10]);
-        long_integer.extend([0, 0]);
-        assert_eq!(skim(&long_integer), Err(SkimError::Malformed));
+        long_integer.push(0);
+        assert_eq!(
+            skim(&item(
+                CONTENT_ANY,
+                b"map:properties",
+                Some(b"k"),
+                &long_integer
+            )),
+            Err(SkimError::Malformed)
+        );
         // A string that is not UTF-8.
         assert_eq!(
-            skim(&[1, 1, 1, 0, CONTENT_STRING, 1, 1, b'r', 2, 0xc3, 0x28, 0]),
+            skim(&[
+                1,
+                1,
+                1,
+                0,
+                CONTENT_STRING | HAS_ORIGIN,
+                2,
+                0,
+                2,
+                0xc3,
+                0x28,
+                0
+            ]),
             Err(SkimError::Malformed)
         );
     }

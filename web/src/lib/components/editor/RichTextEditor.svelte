@@ -6,15 +6,11 @@
     getMarkRange,
     getSchema,
     type JSONContent,
-    mergeAttributes,
     Node,
   } from '@tiptap/core'
   import BubbleMenu from '@tiptap/extension-bubble-menu'
   import Collaboration from '@tiptap/extension-collaboration'
-  import { Color } from '@tiptap/extension-color'
-  import Link from '@tiptap/extension-link'
   import Placeholder from '@tiptap/extension-placeholder'
-  import { TextStyle } from '@tiptap/extension-text-style'
   import { generateJSON } from '@tiptap/html'
   import { GapCursor } from '@tiptap/pm/gapcursor'
   import {
@@ -36,7 +32,6 @@
     DecorationSet,
     type EditorView,
   } from '@tiptap/pm/view'
-  import StarterKit from '@tiptap/starter-kit'
   import {
     absolutePositionToRelativePosition,
     createDecorations,
@@ -54,10 +49,15 @@
   import * as Y from 'yjs'
   import {
     insertPageBlock,
-    pageBlocksOf,
+    insertPageBlocks,
+    pageBlockIndex,
+    pageBlockRoots,
+    pageBlockTypes,
     removePageBlock,
+    repairPageBlocks,
     setPageBlock,
   } from '@/lib/collab/pageBlocks'
+  import { mapRoot, richTextRoot } from '@/lib/collab/pageBody'
   import {
     MAX_SELECTION_PARTS,
     SELECTION_FIELD,
@@ -143,10 +143,16 @@
   } from '@/lib/editor/virtualSections'
   import {
     TEXT_ALIGN_CHOICES,
-    TextAlign,
     type TextAlignChoice,
     selectionTextAlign,
   } from '@/lib/editor/textAlign'
+  import {
+    DocumentReferenceNode,
+    editorSchemaExtensions,
+    UserMentionNode,
+  } from '@/lib/editor/editorSchema'
+  import { richTextMisfit } from '@/lib/editor/schemaFit'
+  import { showError } from '@/lib/app/notices.svelte'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
   import type { MemberProfile } from '@/lib/models/types'
@@ -197,96 +203,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   const PENCIL_ICON = iconMarkup('pencil', { size: 12 })
 
-  const LinkWithTitle = Link.extend({
-    renderHTML({ HTMLAttributes }) {
-      const allowed = this.options.isAllowedUri(HTMLAttributes.href, {
-        defaultValidate: (href: string) =>
-          /^(https?:|mailto:|tel:|sms:|ftp:|ftps:|#|\/)/i.test(href),
-        protocols: this.options.protocols,
-        defaultProtocol: this.options.defaultProtocol,
-      })
-      if (!allowed) {
-        return [
-          'a',
-          mergeAttributes(this.options.HTMLAttributes, {
-            ...HTMLAttributes,
-            href: '',
-          }),
-          0,
-        ]
-      }
-      const title =
-        typeof HTMLAttributes.title === 'string' &&
-        HTMLAttributes.title !== ''
-          ? HTMLAttributes.title
-          : typeof HTMLAttributes.href === 'string'
-            ? HTMLAttributes.href
-            : undefined
-      return [
-        'a',
-        mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
-          title,
-        }),
-        0,
-      ]
-    },
-  })
-
-  const DocumentReference = Node.create({
-    name: 'documentReference',
-    group: 'inline',
-    inline: true,
-    atom: true,
-    selectable: true,
-    draggable: false,
-    marks: '',
-    addAttributes() {
-      return {
-        docId: {
-          default: null,
-          parseHTML: (element) => element.getAttribute('data-doc-ref'),
-          renderHTML: (attributes) => ({
-            'data-doc-ref': attributes.docId,
-          }),
-        },
-        docSection: {
-          default: null,
-          parseHTML: (element) => element.getAttribute('data-doc-section'),
-          renderHTML: (attributes) =>
-            attributes.docSection
-              ? { 'data-doc-section': attributes.docSection }
-              : {},
-        },
-        docProperty: {
-          default: null,
-          parseHTML: (element) => element.getAttribute('data-doc-property'),
-          renderHTML: (attributes) =>
-            attributes.docProperty
-              ? { 'data-doc-property': attributes.docProperty }
-              : {},
-        },
-        label: {
-          default: '',
-          parseHTML: (element) => element.textContent ?? '',
-          renderHTML: () => ({}),
-        },
-      }
-    },
-    parseHTML() {
-      return [{ tag: '[data-doc-ref]' }]
-    },
-    renderHTML({ node, HTMLAttributes }) {
-      const label =
-        typeof node.attrs.label === 'string' ? node.attrs.label : ''
-      const { label: _label, ...attributes } = HTMLAttributes
-      return [
-        'span',
-        mergeAttributes(attributes, {
-          class: 'document-reference',
-        }),
-        label,
-      ]
-    },
+  const DocumentReference = DocumentReferenceNode.extend({
     addNodeView() {
       return ({ node, getPos }) => {
         const dom = document.createElement('span')
@@ -547,41 +464,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     },
   })
 
-  const UserMention = Node.create({
-    name: 'userMention',
-    group: 'inline',
-    inline: true,
-    atom: true,
-    selectable: true,
-    draggable: false,
-    addAttributes() {
-      return {
-        userId: {
-          default: null,
-          parseHTML: (element) => element.getAttribute('data-user-id'),
-          renderHTML: (attributes) =>
-            attributes.userId ? { 'data-user-id': attributes.userId } : {},
-        },
-        label: {
-          default: '',
-          parseHTML: (element) => element.textContent?.replace(/^@/, '') ?? '',
-          renderHTML: () => ({}),
-        },
-      }
-    },
-    parseHTML() {
-      return [{ tag: '[data-user-id]' }]
-    },
-    renderHTML({ HTMLAttributes }) {
-      const label =
-        typeof HTMLAttributes.label === 'string' ? HTMLAttributes.label : ''
-      const { label: _label, ...attributes } = HTMLAttributes
-      return [
-        'span',
-        mergeAttributes(attributes, { class: 'user-mention' }),
-        `@${label}`,
-      ]
-    },
+  const UserMention = UserMentionNode.extend({
     addNodeView() {
       return ({ node }) => {
         const dom = document.createElement('span')
@@ -611,29 +494,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   })
 
   function collaborationSchemaExtensions(flow = false, heading = flow) {
-    return [
-      StarterKit.configure({
-        ...(heading ? {} : { heading: false }),
-        // Page sections have explicit focus/navigation. ProseMirror's gap
-        // cursor only adds the black line at flow and checklist boundaries.
-        gapcursor: false,
-        link: false,
-        trailingNode: false,
-      }),
-      ...(flow ? [FlowSectionNode] : []),
-      DocumentReference,
-      UserMention,
-      OpaqueInlineMarks,
-      LinkWithTitle.configure({
-        openOnClick: false,
-        autolink: true,
-        linkOnPaste: true,
-      }),
-      TextStyle,
-      Color,
-      // FR-EDITOR-046, DR-0049: alignment is part of every page schema.
-      TextAlign,
-    ]
+    return editorSchemaExtensions({ flow, heading })
   }
 
   /**
@@ -747,9 +608,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     content: string | Record<string, unknown>,
     flow = false,
   ): Promise<void> {
-    const meta = config.doc.getMap('planrs-collab')
+    const meta = config.doc.getMap(mapRoot('collab'))
     const flag = `seeded:${config.section}`
-    const fragment = config.doc.getXmlFragment(config.section)
+    const fragment = config.doc.getXmlFragment(richTextRoot(config.section))
     const hasContent = () =>
       flow ? fragment.length > 0 : fragmentHasText(fragment)
     if (meta.get(flag) === true) return
@@ -1382,6 +1243,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     awareness: Awareness
     /** Published as the awareness `user`: shown name and picture (FR-PRESENCE-018). */
     user: AwarenessUser
+    /**
+     * FR-EDITOR-048: the shared text holds what this build cannot represent,
+     * so whoever owns the document must stop writing to it as well.
+     */
+    onSchemaBlocked?: () => void
   }
 
   interface Props {
@@ -1645,6 +1511,51 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   /** Per editor: a page has several toolbars, each with its own menu. */
   const alignUid = $props.id()
   const alignMenuId = `${alignUid}-align`
+  /**
+   * FR-EDITOR-048: the shared text holds what this build's schema cannot
+   * represent. The editor then writes nothing and accepts no edit, for good.
+   */
+  let schemaBlocked = $state(false)
+  const locked = $derived(readOnly || schemaBlocked)
+  const schemaNoteId = `${alignUid}-schema-note`
+  /**
+   * Whether the text holds something this build does not know (a newer
+   * build wrote it), or only an arrangement of known content the schema
+   * refuses, as two people's edits can leave: a body with no block at all.
+   */
+  let schemaBlockUnknown = $state(true)
+  const SCHEMA_BLOCKED_NOTICE =
+    'This page was edited with a newer version of the app. Reload to update.'
+  const ARRANGEMENT_BLOCKED_NOTICE =
+    'This text cannot be edited as it is now. Reload the page to continue.'
+
+  function blockUnknownSchema(unknown = true): void {
+    if (schemaBlocked) return
+    schemaBlocked = true
+    schemaBlockUnknown = unknown
+    editor?.setEditable(false, false)
+    collaboration?.onSchemaBlocked?.()
+    showError(unknown ? SCHEMA_BLOCKED_NOTICE : ARRANGEMENT_BLOCKED_NOTICE)
+  }
+
+  /**
+   * FR-EDITOR-048: once blocked, only the Yjs binding's own renders change
+   * the document. Anything else (a command, an appended transaction) would
+   * be written back over the content this build cannot represent.
+   */
+  const SchemaBlockGuard = Extension.create({
+    name: 'schemaBlockGuard',
+    addProseMirrorPlugins() {
+      return [
+        new Plugin({
+          filterTransaction: (transaction) =>
+            !schemaBlocked ||
+            !transaction.docChanged ||
+            transaction.getMeta(ySyncPluginKey) !== undefined,
+        }),
+      ]
+    },
+  })
   let linkOpen = $state(false)
   let linkLabel = $state('')
   let linkUrl = $state('')
@@ -1749,7 +1660,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   function stepOwnHistory(direction: 'undo' | 'redo'): void {
-    if (!editor) return
+    // FR-EDITOR-048: the history writes to the shared text past the editor.
+    if (!editor || schemaBlocked) return
     if (direction === 'undo') editor.commands.undo()
     else editor.commands.redo()
     trackHistory(editor)
@@ -2643,7 +2555,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    * bound to a page document.
    */
   function pageStructureHistory(): { doc: Y.Doc; manager: Y.UndoManager } | null {
-    if (!flowMode || !editor || !collaboration) return null
+    // FR-EDITOR-048: a blocked editor writes neither text nor blocks.
+    if (!flowMode || !editor || !collaboration || schemaBlocked) return null
     const manager = yUndoPluginKey.getState(editor.state)?.undoManager
     return manager ? { doc: collaboration.doc, manager } : null
   }
@@ -2692,16 +2605,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       if (transaction.docChanged) view.dispatch(transaction.scrollIntoView())
       pruneFlowSections(ids, true)
       page.doc.transact(() => {
-        const blocks = pageBlocksOf(page.doc)
-        const entries = blocks.toArray()
-        for (let index = entries.length - 1; index >= 0; index -= 1) {
-          if (ids.has(pageBlockId(entries[index]))) {
-            removePageBlock(blocks, index)
-          }
-        }
+        const roots = pageBlockRoots(page.doc)
+        for (const id of ids) removePageBlock(roots, id)
         if (placeholder) {
-          insertPageBlock(blocks, 0, { id: placeholder, type: 'text', value: '' })
+          insertPageBlock(roots, { id: placeholder, type: 'text', value: '' }, 0)
         }
+        repairPageBlocks(roots)
       }, ySyncPluginKey)
       page.manager.stopCapturing()
       return { restore: () => editor?.commands.undo(), recorded: true }
@@ -2811,20 +2720,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         )
       : undefined
     page.doc.transact(() => {
-      const list = pageBlocksOf(page.doc)
-      const held = list
-        .toArray()
-        .findIndex((entry) => pageBlockId(entry) === afterId)
-      let index =
-        held < 0 ? list.length : place === 'before' ? held : held + 1
-      for (const block of blocks) {
-        insertPageBlock(list, index, block)
-        index += 1
-      }
+      const roots = pageBlockRoots(page.doc)
+      const held = pageBlockIndex(roots, afterId)
+      const added: object[] = [...blocks]
       if (tail) {
-        insertPageBlock(
-          list,
-          index,
+        added.push(
           tail.type === 'heading'
             ? {
                 id: tail.id,
@@ -2835,7 +2735,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
             : { id: tail.id, type: 'text', value: tail.value },
         )
       }
-      if (replaced && held >= 0) removePageBlock(list, held)
+      insertPageBlocks(
+        roots,
+        added,
+        held < 0 ? roots.order.length : place === 'before' ? held : held + 1,
+      )
+      // FR-SECTION-113: the replaced block by its id, wherever it is now.
+      if (replaced && held >= 0) removePageBlock(roots, afterId)
+      repairPageBlocks(roots)
     }, ySyncPluginKey)
     page.manager.stopCapturing()
     return { replaced }
@@ -2849,11 +2756,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   function writePageBlockValue(id: string, block: object): boolean {
     const page = pageStructureHistory()
     if (!page || !editor || readOnly || !editor.view.editable) return false
-    const list = pageBlocksOf(page.doc)
-    const index = list.toArray().findIndex((entry) => pageBlockId(entry) === id)
-    if (index < 0) return false
+    const roots = pageBlockRoots(page.doc)
+    if (pageBlockIndex(roots, id) < 0) return false
     page.manager.stopCapturing()
-    page.doc.transact(() => setPageBlock(list, index, block), ySyncPluginKey)
+    page.doc.transact(
+      () => setPageBlock(roots, { ...block, id }),
+      ySyncPluginKey,
+    )
     page.manager.stopCapturing()
     // No ProseMirror transaction tells the page's history of this step.
     trackHistory(editor)
@@ -2972,26 +2881,30 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       ? serializeFlowSections(view.state.doc).find((entry) => entry.id === tailId)
       : undefined
     page.doc.transact(() => {
-      const list = pageBlocksOf(page.doc)
-      const held = list
-        .toArray()
-        .findIndex((entry) => pageBlockId(entry) === sectionId)
-      let index = held < 0 ? list.length : keep ? held + 1 : held
-      if (!keep && held >= 0) removePageBlock(list, held)
+      const roots = pageBlockRoots(page.doc)
+      const held = pageBlockIndex(roots, sectionId)
+      if (!keep && held >= 0) removePageBlock(roots, sectionId)
       // DR-0048: the side layout is stored by leaving `layout` out.
-      insertPageBlock(list, index, {
-        id: blockId,
-        type: 'link',
-        link: layout === 'stacked' ? { href, layout } : { href },
-      })
-      index += 1
+      const added: object[] = [
+        {
+          id: blockId,
+          type: 'link',
+          link: layout === 'stacked' ? { href, layout } : { href },
+        },
+      ]
       if (tailSection) {
-        insertPageBlock(list, index, {
+        added.push({
           id: tailSection.id,
           type: 'text',
           value: tailSection.value,
         })
       }
+      insertPageBlocks(
+        roots,
+        added,
+        held < 0 ? roots.order.length : keep ? held + 1 : held,
+      )
+      repairPageBlocks(roots)
     }, ySyncPluginKey)
     page.manager.stopCapturing()
     // With no text of its own after it, the caret stops right after the
@@ -3024,8 +2937,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const linkType = schema.marks.link
     const range = sectionRange(view.state.doc, id)
     if (!range?.atom || !flowSection || !paragraph || !linkType) return false
-    const list = pageBlocksOf(page.doc)
-    if (!list.toArray().some((entry) => pageBlockId(entry) === id)) return false
+    const roots = pageBlockRoots(page.doc)
+    if (pageBlockIndex(roots, id) < 0) return false
     const sectionId = newSectionId()
     const section = flowSection.create(
       { id: sectionId, kind: 'text', level: null },
@@ -3054,13 +2967,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       serializeFlowSections(view.state.doc).find((entry) => entry.id === sectionId)
         ?.value ?? ''
     page.doc.transact(() => {
-      const held = list.toArray().findIndex((entry) => pageBlockId(entry) === id)
-      if (held >= 0) removePageBlock(list, held)
-      insertPageBlock(list, held >= 0 ? held : list.length, {
-        id: sectionId,
-        type: 'text',
-        value,
-      })
+      const held = pageBlockIndex(roots, id)
+      if (held >= 0) removePageBlock(roots, id)
+      insertPageBlock(
+        roots,
+        { id: sectionId, type: 'text', value },
+        held >= 0 ? held : roots.order.length,
+      )
+      repairPageBlocks(roots)
     }, ySyncPluginKey)
     page.manager.stopCapturing()
     view.focus()
@@ -3401,18 +3315,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return section ? pasteFilesAt(files, { section, at: null }) : false
   }
 
-  /** The id of a block as the page's block list stores it. */
-  function pageBlockId(encoded: string | undefined): string {
-    if (encoded === undefined) return ''
-    try {
-      const block: unknown = JSON.parse(encoded)
-      return block && typeof block === 'object' && 'id' in block
-        ? String(block.id)
-        : ''
-    } catch {
-      return ''
-    }
-  }
 
   /**
    * Position in the page document for one end of a DOM range. An endpoint
@@ -4736,33 +4638,62 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     const unregisterBubbleMenu = registerRichTextBubbleMenu(
       bubbleMenuController,
     )
+    // FR-EDITOR-048: check the shared text against this build's schema
+    // before binding to it, and on every change after. The observer is
+    // registered before the binding's, so the editor is blocked before the
+    // binding renders a change it could not write back intact.
+    const sharedText = collaboration
+      ? collaboration.doc.getXmlFragment(richTextRoot(collaboration.section))
+      : null
+    const sharedSchema = sharedText
+      ? getSchema(
+          editorSchemaExtensions({
+            flow: flowMode,
+            sectionWidgets: !!sectionContext,
+          }),
+        )
+      : null
+    const checkSharedText: Parameters<Y.XmlFragment['observeDeep']>[0] = (
+      events,
+    ) => {
+      if (schemaBlocked || !sharedSchema) return
+      for (const event of events) {
+        const target: unknown = event.target
+        if (
+          (target instanceof Y.XmlFragment || target instanceof Y.XmlText) &&
+          richTextMisfit(target, sharedSchema) !== null
+        ) {
+          blockUnknownSchema()
+          return
+        }
+      }
+    }
+    if (sharedText && sharedSchema && richTextMisfit(sharedText, sharedSchema)) {
+      blockUnknownSchema()
+    }
+    sharedText?.observeDeep(checkSharedText)
     editor = new Editor({
       element: editorElement,
-      editable: !readOnly,
+      editable: !locked,
       extensions: [
-        StarterKit.configure({
-          ...(flowMode ? {} : { heading: false }),
-          gapcursor: false,
-          link: false,
-          trailingNode: false,
-          ...(collaboration ? { undoRedo: false } : {}),
+        SchemaBlockGuard,
+        // FR-WS-016: the schema comes from one list, which
+        // `schemaFingerprint.ts` describes.
+        ...editorSchemaExtensions({
+          flow: flowMode,
+          sectionWidgets: !!sectionContext,
+          undoRedo: !collaboration,
+          nodes: {
+            documentReference: DocumentReference,
+            userMention: UserMention,
+            flowSection: FlowSectionNode.configure({ context: sectionContext }),
+            sectionWidget: SectionWidgetNode.configure({
+              context: sectionContext,
+            }),
+          },
         }),
-        ...(flowMode ? [FlowSectionNode.configure({ context: sectionContext })] : []),
-        ...(sectionContext
-          ? [SectionWidgetNode.configure({ context: sectionContext })]
-          : []),
         HardBreakFill,
-        DocumentReference,
-        UserMention,
         OpaqueInlineMarks,
-        LinkWithTitle.configure({
-          openOnClick: false,
-          autolink: true,
-          linkOnPaste: true,
-        }),
-        TextStyle,
-        Color,
-        TextAlign,
         Placeholder.configure({
           placeholder: ({ node }) =>
             flowMode && node.type.name === 'heading'
@@ -4830,7 +4761,21 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           ? [
               Collaboration.configure({
                 document: collaboration.doc,
-                field: collaboration.section,
+                // NFR-RELIABILITY-025: rich text lives in `text:` roots.
+                field: richTextRoot(collaboration.section),
+                // FR-EDITOR-048: content the schema cannot represent is
+                // reported instead of deleted, and the binding stops writing.
+                // The binding also reports known content arranged as the
+                // schema refuses; the editor stops the same way, and says
+                // what it knows of the reason.
+                ySyncOptions: {
+                  onInvalidContent: () =>
+                    blockUnknownSchema(
+                      !sharedText ||
+                        !sharedSchema ||
+                        richTextMisfit(sharedText, sharedSchema) !== null,
+                    ),
+                },
               }),
               collaborationCaret(collaboration, flowMode),
             ]
@@ -5529,14 +5474,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           }
           return false
         },
-        attributes: {
+        attributes: () => ({
           class: 'rich-text-content',
           ...(flowMode ? { 'data-flow-editor': '' } : {}),
           role: 'textbox',
           'aria-label': ariaLabel,
           'aria-multiline': singleLine ? 'false' : 'true',
           spellcheck: 'true',
-        },
+          // FR-EDITOR-048: the lasting note says why it cannot be edited.
+          ...(schemaBlocked ? { 'aria-describedby': schemaNoteId } : {}),
+        }),
       },
       onUpdate: ({ editor: current, transaction }) => {
         const yChange = transaction.getMeta(ySyncPluginKey) as
@@ -5550,7 +5497,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           decorateUserMentionLabels()
           return
         }
-        if (!syncing) {
+        // FR-EDITOR-048: a blocked editor shows only part of the text, so
+        // it never reports that part as the page's content.
+        if (!syncing && !schemaBlocked) {
           if (transaction.docChanged && current.isFocused) editedSinceFocus = true
           if (flowMode) emitFlowSections()
           else onchange?.(current.getHTML())
@@ -5649,11 +5598,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           reportReferences()
         }
         pendingExternalValue = null
-        if (flowMode) {
-          const sections = emitFlowSections()
-          onFlowBlur?.(sections)
+        // FR-EDITOR-048: a blocked editor shows part of the text; reporting
+        // that as the content would have its owner save or remove blocks.
+        if (!schemaBlocked) {
+          if (flowMode) {
+            const sections = emitFlowSections()
+            onFlowBlur?.(sections)
+          }
+          onblur?.(current.getHTML())
         }
-        onblur?.(current.getHTML())
         // Tiptap reports a blur even when focus moves into the floating
         // reference picker. Close only once focus has actually left the
         // whole editor root; checklist labels and compact editors need this
@@ -6003,7 +5956,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     if (flowMode && collaboration) {
       yUndoPluginKey
         .getState(editor.state)
-        ?.undoManager.addToScope([pageBlocksOf(collaboration.doc)])
+        ?.undoManager.addToScope(pageBlockTypes(collaboration.doc))
     }
     const clipboardView = editor.view
     const releaseClipboard = registerClipboardOwner(clipboardView.dom, {
@@ -6018,7 +5971,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     ready = true
     if (editor) onselectionhandle?.(selectionHandle(editor.view))
     reportReferences()
-    if (collaboration) {
+    if (collaboration && !schemaBlocked) {
       void seedCollaborationFragment(
         collaboration,
         flowMode
@@ -6071,7 +6024,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         'planrs-focus-section',
         focusSectionListener,
       )
-      if (flowMode && editor) {
+      sharedText?.unobserveDeep(checkSharedText)
+      if (flowMode && editor && !schemaBlocked) {
         onFlowBlur?.(serializeFlowSections(editor.state.doc))
       }
       onselectionhandle?.(null)
@@ -6083,7 +6037,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   $effect(() => {
     if (!ready || !editor) return
-    editor.setEditable(!readOnly)
+    // FR-EDITOR-048: text the schema cannot represent stays uneditable
+    // whatever `readOnly` says.
+    editor.setEditable(!locked)
     if (flowMode) {
       // Heading level controls live outside the NodeView content DOM, so an
       // editable change does not re-render them. Hide them with the editor.
@@ -6091,13 +6047,13 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         '.heading-level-menu',
       )) {
         menu.hidden =
-          readOnly || menu.closest('.flow-heading') === null
+          locked || menu.closest('.flow-heading') === null
       }
     }
     // A read-only ProseMirror view is contenteditable=false and therefore not
     // focusable by default. Focus is what lets the awareness cursor plugin
     // publish the local selection, so keep read-only editors in the tab order.
-    if (readOnly) editor.view.dom.setAttribute('tabindex', '0')
+    if (locked) editor.view.dom.setAttribute('tabindex', '0')
     else editor.view.dom.removeAttribute('tabindex')
   })
 
@@ -6695,6 +6651,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     </button>
   </div>
   <div class="rich-text-editor" bind:this={editorElement}></div>
+  {#if schemaBlocked}
+    <!-- FR-EDITOR-048: the notice closes after a few seconds; this stays. -->
+    <p class="rich-text-schema-note" id={schemaNoteId}>
+      {schemaBlockUnknown
+        ? 'Read only: edited with a newer version of the app. Reload to update.'
+        : 'Read only: this text cannot be edited as it is now. Reload to continue.'}
+    </p>
+  {/if}
   {#if referenceOpen && referenceAnchor}
     <ReferencePicker
       editing={referenceEditing}
@@ -6841,5 +6805,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     font-size: 11px;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* FR-EDITOR-048: the lasting sign that this text cannot be edited here. */
+  .rich-text-schema-note {
+    margin: 0.25em 0 0;
+    padding: 0.25em 0.5em;
+    border-radius: 4px;
+    background: var(--warn-bg);
+    color: var(--warn);
+    font-size: 0.75rem;
+    overflow-wrap: anywhere;
   }
 </style>

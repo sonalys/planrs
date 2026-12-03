@@ -680,6 +680,7 @@ mod tests {
                         scope: Scope::Stream,
                         last_event_id: 48_213,
                         sections: None,
+                        since: false,
                     },
                     WsServerMessage::Update {
                         document_id,
@@ -694,6 +695,7 @@ mod tests {
                     scope: Scope::Sections,
                     last_event_id: 0,
                     sections: Some(vec!["properties".into(), "checked".into()]),
+                    since: false,
                 }],
             ),
             (
@@ -831,15 +833,16 @@ mod tests {
             ),
             (
                 "subscribe_stream",
-                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "stream" } }),
+                // With the state vector of client 5 up to clock 3.
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "stream" }, "state_vector": "AQUD" }),
             ),
             (
                 "subscribe_document",
-                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "document" } }),
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "document" }, "state_vector": "" }),
             ),
             (
                 "subscribe_sections",
-                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "sections", "sections": ["properties", "checked"] } }),
+                json!({ "type": "subscribe", "document_id": DOCUMENT, "mode": { "kind": "sections", "sections": ["properties", "checked"] }, "state_vector": "" }),
             ),
             (
                 "unsubscribe_sections",

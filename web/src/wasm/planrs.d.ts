@@ -32,6 +32,13 @@ export class WasmCrdtDocument {
     getSection(section: string): string;
     insertPageBlock(index: number, value_json: string): Uint8Array;
     loadSnapshot(snapshot: Uint8Array | number[]): void;
+    /**
+     * Merges an update the server stored, or one the editor bound to
+     * this copy already holds, without the copy of the whole document
+     * `applyUpdate` keeps to fall back to. Returns whether anything
+     * outside rich text changed.
+     */
+    mergeTrustedUpdate(update: Uint8Array | number[]): boolean;
     constructor();
     removePageBlock(index: number): Uint8Array;
     removeProperty(name: string): Uint8Array;
@@ -106,6 +113,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_mergeTrustedUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_new: () => number;
     readonly wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;

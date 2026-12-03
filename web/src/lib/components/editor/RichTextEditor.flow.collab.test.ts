@@ -4,6 +4,7 @@ import type { Snippet } from 'svelte'
 import { describe, expect, it } from 'vitest'
 import { Awareness } from 'y-protocols/awareness'
 import * as Y from 'yjs'
+import { richTextRoot } from '@/lib/collab/pageBody'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*
@@ -49,11 +50,11 @@ describe('RichTextEditor flow collaboration', () => {
       { timeout: 2000 },
     )
     const fragment = doc.getXmlFragment(
-      'flow:0190a000-0000-7000-8000-000000000101',
+      richTextRoot('flow:0190a000-0000-7000-8000-000000000101'),
     )
     expect(fragment.length).toBeGreaterThan(0)
     expect(
-      doc.getXmlFragment('0190a000-0000-7000-8000-000000000101').length,
+      doc.getXmlFragment(richTextRoot('0190a000-0000-7000-8000-000000000101')).length,
     ).toBe(0)
   })
 
@@ -91,7 +92,7 @@ describe('RichTextEditor flow collaboration', () => {
     await new Promise((resolve) => setTimeout(resolve, 100))
 
     expect(editor).toHaveTextContent('Seeded text')
-    expect(doc.getXmlFragment(section).length).toBeGreaterThan(0)
+    expect(doc.getXmlFragment(richTextRoot(section)).length).toBeGreaterThan(0)
   })
 
   // FR-EDITOR-016
@@ -134,7 +135,7 @@ describe('RichTextEditor flow collaboration', () => {
       timeout: 2000,
     })
     await waitFor(() => {
-      expect(doc.getXmlFragment(section).toString().toLowerCase()).toContain(
+      expect(doc.getXmlFragment(richTextRoot(section)).toString().toLowerCase()).toContain(
         'sectionwidget',
       )
     })
@@ -169,7 +170,7 @@ describe('RichTextEditor flow collaboration', () => {
         expect(editor.querySelector('h1')?.textContent).toBe('Stored heading'),
       { timeout: 2000 },
     )
-    expect(doc.getXmlFragment(section).toString()).toContain(
+    expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(
       '<heading level="1">Stored heading</heading>',
     )
   })
@@ -225,7 +226,7 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor).toHaveTextContent('Added section')
-      expect(doc.getXmlFragment(section).toString()).toContain('Added section')
+      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain('Added section')
     })
   })
 
@@ -284,7 +285,7 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor).not.toHaveTextContent('Drop me')
-      expect(doc.getXmlFragment(section).toString()).not.toContain('Drop me')
+      expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain('Drop me')
       expect(window.getSelection()?.anchorNode?.textContent).toContain(
         'Keep me',
       )
@@ -339,8 +340,8 @@ describe('RichTextEditor flow collaboration', () => {
 
     await waitFor(() => {
       expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
-      expect(doc.getXmlFragment(section).toString()).not.toContain(empty.id)
-      expect(doc.getXmlFragment(section).toString()).toContain(tail.id)
+      expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain(empty.id)
+      expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(tail.id)
     })
   })
 
@@ -391,7 +392,7 @@ describe('RichTextEditor flow collaboration', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(editor).toHaveTextContent('Remote insertion')
-    expect(doc.getXmlFragment(section).toString()).toContain(remote.id)
+    expect(doc.getXmlFragment(richTextRoot(section)).toString()).toContain(remote.id)
   })
 
   it('does not resurrect a pruned empty section on undo', async () => {
@@ -453,6 +454,6 @@ describe('RichTextEditor flow collaboration', () => {
     await waitFor(() => expect(editor.textContent).not.toContain('x'))
     expect(editor.querySelectorAll('[data-section-id]')).toHaveLength(2)
     expect(editor).toHaveTextContent('Keep me')
-    expect(doc.getXmlFragment(section).toString()).not.toContain(empty.id)
+    expect(doc.getXmlFragment(richTextRoot(section)).toString()).not.toContain(empty.id)
   })
 })

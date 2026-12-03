@@ -64,9 +64,11 @@ async function insertBuiltInBlockAfter(
   }
   if (command.type === 'image') return
   const made = builtInBlock(command.type)
-  const index = pageSectionIndex(afterKey)
+  // FR-SECTION-113: next to the block where it is when the write is made.
   const saved = await insertPageSection(
-    index >= 0 ? index + 1 : pageSectionsState.pageSections.length,
+    pageSectionIndex(afterKey) >= 0
+      ? { after: afterKey }
+      : pageSectionsState.pageSections.length,
     made.block,
   )
   if (saved) await made.settle()

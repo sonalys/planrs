@@ -19,29 +19,31 @@
       "name": "awareness"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4000",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400003000000010503",
       "message": {
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
         "mode": {
           "kind": "stream"
         },
+        "state_vector": "AQUD",
         "type": "subscribe"
       },
       "name": "subscribe_stream"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4001",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400100000000",
       "message": {
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
         "mode": {
           "kind": "document"
         },
+        "state_vector": "",
         "type": "subscribe"
       },
       "name": "subscribe_document"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002020000000a00000070726f7065727469657307000000636865636b6564",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002020000000a00000070726f7065727469657307000000636865636b656400000000",
       "message": {
         "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
         "mode": {
@@ -51,6 +53,7 @@
             "checked"
           ]
         },
+        "state_vector": "",
         "type": "subscribe"
       },
       "name": "subscribe_sections"
@@ -138,12 +141,13 @@
       "name": "awareness"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400055bc0000000000000001019ad6c14f3e7a109b2c5d1e8f7a6b40020000000000",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b400055bc000000000000000001019ad6c14f3e7a109b2c5d1e8f7a6b40020000000000",
       "messages": [
         {
           "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
           "last_event_id": 48213,
           "scope": "stream",
+          "since": false,
           "type": "subscribed"
         },
         {
@@ -155,7 +159,7 @@
       "name": "subscribed_stream_with_state"
     },
     {
-      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002000000000000000001020000000a00000070726f7065727469657307000000636865636b6564",
+      "hex": "03019ad6c14f3e7a109b2c5d1e8f7a6b4002000000000000000001020000000a00000070726f7065727469657307000000636865636b656400",
       "messages": [
         {
           "document_id": "019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40",
@@ -165,6 +169,7 @@
             "properties",
             "checked"
           ],
+          "since": false,
           "type": "subscribed"
         }
       ],
@@ -343,5 +348,5 @@
       "name": "error_without_document"
     }
   ],
-  "version": 1
+  "version": 2
 }

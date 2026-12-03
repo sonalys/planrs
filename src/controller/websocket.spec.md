@@ -123,6 +123,10 @@ then the chunk's bytes.
   server shall send their acknowledgements, first states, section values,
   and errors in shared frames instead of in frames of their own; a state over
   256 KiB still travels in chunks of its own (`FR-WS-007`).
+- **FR-WS-016** A change to the editor's document schema shall raise the
+  wire version, so a browser running an older schema is disconnected and
+  reloads (`FR-WS-002`, `FR-WS-003`) before it can open a document written
+  with the newer one (DR-0058).
 
 ## Non-functional requirements
 
@@ -199,6 +203,11 @@ then the chunk's bytes.
   nothing held for the old connection is sent. `web/src/lib/api/wire.test.ts`:
   `sendClientMessages` fills frames up to the limit, in order, and gives a
   message over the limit a frame of its own.
+- `FR-WS-016` — `web/src/lib/editor/schemaFingerprint.test.ts`: the
+  fingerprint of the editor's schema equals the last entry of
+  `schemaFingerprint.json`, whose wire versions strictly increase and end
+  at the version the build speaks, so a changed schema cannot be recorded
+  without a higher wire version.
 - `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together`,
   `a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions`,
   and `a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time`

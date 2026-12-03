@@ -5,8 +5,8 @@ import {
   type CanvasOverlay,
   readCanvasOverlays,
 } from '@/lib/collab/canvasObjects'
-import { pageBlocksOf, REMOTE_ORIGIN } from '@/lib/collab/pageBlocks'
-import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
+import { REMOTE_ORIGIN, shownPageBlocks } from '@/lib/collab/pageBlocks'
+import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import {
   type SectionContent,
   sectionContent,
@@ -87,14 +87,7 @@ function showError(pageId: DocumentId, error: string): void {
   })
 }
 
-function parseBlock(value: unknown): PageSectionEntry | null {
-  if (typeof value !== 'string') return null
-  let block: unknown
-  try {
-    block = JSON.parse(value)
-  } catch {
-    return null
-  }
+function parseBlock(block: unknown): PageSectionEntry | null {
   if (!block || typeof block !== 'object' || Array.isArray(block)) return null
   const { id, type } = block as { id?: unknown; type?: unknown }
   if (typeof id !== 'string' || id === '' || typeof type !== 'string') {
@@ -130,12 +123,11 @@ function withCanvasOverlay(
 
 function sourceBlocks(doc: Y.Doc): PageSectionEntry[] {
   const overlays = readCanvasOverlays(doc)
-  return pageBlocksOf(doc)
-    .toArray()
-    .flatMap((value) => {
-      const block = parseBlock(value)
-      return block ? [withCanvasOverlay(block, overlays[block.id])] : []
-    })
+  // FR-SECTION-112: each shown block once.
+  return shownPageBlocks(doc).flatMap((shown) => {
+    const block = parseBlock(shown)
+    return block ? [withCanvasOverlay(block, overlays[block.id])] : []
+  })
 }
 
 function showReplica(pageId: DocumentId, doc: Y.Doc): void {
@@ -352,7 +344,7 @@ export function viewSourceSectionContent(
   const cached = replica.contents.get(blockId)
   if (cached?.revision === revision) return cached.value
   const next = sectionContent(
-    doc.getXmlFragment(PAGE_BODY_ROOT),
+    doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
     blockId,
     source.blocks,
   )

@@ -1,28 +1,60 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
-import { pageBlocksOf } from '@/lib/collab/pageBlocks'
+import {
+  insertPageBlock,
+  pageBlockRoots,
+  REMOTE_ORIGIN,
+  removePageBlock,
+  setPageBlocks,
+  shownPageBlocks,
+} from '@/lib/collab/pageBlocks'
+import { newDocumentId, type SectionId } from '@/lib/models/ids'
+import type { PageSectionEntry } from '@/lib/models/types'
 import { pageDocumentState } from './pageDocument.svelte'
-import { pageImageBlobs } from './pageSections.svelte'
+import {
+  insertPageSection,
+  movePageSectionsTo,
+  pageImageBlobs,
+  pageSectionIndex,
+  removeSection,
+  savePageSection,
+} from './pageSections.svelte'
+import { routingState } from './routing.svelte'
 
 /*
  * Requirements: the images a page holds are read from the block list the
  * editor writes, so an image whose block was added keeps its queued bytes
- * even when a later step of that change failed (FR-IMAGE-030).
+ * even when a later step of that change failed (FR-IMAGE-030). A write
+ * finds its block by id in the list as it is then, not by a position read
+ * from the shown blocks (FR-SECTION-113); a drag moves only its blocks, in
+ * one transaction (FR-SECTION-114).
  */
 
+// The shown blocks stay as the test sets them: a remote change has not
+// reached them yet.
+vi.mock('./pageDocument.svelte', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./pageDocument.svelte')>()),
+  flushCollabUpdates: () => {},
+  refreshSnapshot: () => {},
+}))
+
 afterEach(() => {
+  routingState.selectedId = null
   pageDocumentState.collabDoc = null
+  pageDocumentState.crdt = null
+  pageDocumentState.socket = null
+  pageDocumentState.canvasOverlays = {}
+  pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks: null }
 })
 
 describe('pageImageBlobs', () => {
   it('lists the blobs of the image blocks in the block list', () => {
     const doc = new Y.Doc()
-    pageBlocksOf(doc).insert(0, [
-      JSON.stringify({ id: 'a', type: 'image', image: { blob: 'b-1' } }),
-      JSON.stringify({ id: 'b', type: 'text', value: '<p>b-2</p>' }),
-      'not json',
-      JSON.stringify({ id: 'c', type: 'image', image: null }),
-      JSON.stringify({ id: 'd', type: 'image', image: { blob: 'b-3' } }),
+    setPageBlocks(pageBlockRoots(doc), [
+      { id: 'a', type: 'image', image: { blob: 'b-1' } },
+      { id: 'b', type: 'text', value: '<p>b-2</p>' },
+      { id: 'c', type: 'image', image: null },
+      { id: 'd', type: 'image', image: { blob: 'b-3' } },
     ])
     pageDocumentState.collabDoc = doc
 
@@ -31,5 +63,119 @@ describe('pageImageBlobs', () => {
 
   it('lists none without an open page', () => {
     expect(pageImageBlobs().size).toBe(0)
+  })
+})
+
+const text = (id: string, value = id): PageSectionEntry => ({
+  id: id as SectionId,
+  type: 'text',
+  value,
+})
+
+/** Open a page whose shown blocks and stored list are `blocks`. */
+function openPage(blocks: PageSectionEntry[]): Y.Doc {
+  const doc = new Y.Doc()
+  setPageBlocks(pageBlockRoots(doc), blocks)
+  // A page the user can write.
+  routingState.selectedId = newDocumentId()
+  pageDocumentState.collabDoc = doc
+  pageDocumentState.crdt = {} as never
+  pageDocumentState.socket = {} as never
+  pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks }
+  return doc
+}
+
+/** A block another person added at the top of the page. */
+function remoteInsertAtTop(doc: Y.Doc, block: PageSectionEntry): void {
+  const other = new Y.Doc()
+  Y.applyUpdate(other, Y.encodeStateAsUpdate(doc))
+  const before = Y.encodeStateVector(other)
+  insertPageBlock(pageBlockRoots(other), block, 0)
+  Y.applyUpdate(doc, Y.encodeStateAsUpdate(other, before), REMOTE_ORIGIN)
+}
+
+const stored = (doc: Y.Doc) =>
+  shownPageBlocks(doc) as unknown as PageSectionEntry[]
+
+describe('page block writes after a remote change', () => {
+  it('saves the block it names, not the one at its old position', async () => {
+    // FR-SECTION-113
+    const doc = openPage([text('a'), text('b')])
+    remoteInsertAtTop(doc, text('r'))
+    expect(pageSectionIndex('b')).toBe(1)
+
+    expect(await savePageSection(text('b', 'changed'))).toBe(true)
+    expect(stored(doc)).toEqual([text('r'), text('a'), text('b', 'changed')])
+  })
+
+  it('removes the block it names, not the one at its old position', async () => {
+    // FR-SECTION-113
+    const doc = openPage([text('a'), text('b')])
+    remoteInsertAtTop(doc, text('r'))
+
+    await removeSection(text('b'))
+    expect(stored(doc).map((block) => block.id)).toEqual(['r', 'a'])
+  })
+
+  it('inserts next to the block it names, and not at all once it is gone', async () => {
+    // FR-SECTION-113
+    const doc = openPage([text('a'), text('b')])
+    remoteInsertAtTop(doc, text('r'))
+
+    expect(await insertPageSection({ after: 'a' }, text('n'))).toBe(true)
+    expect(stored(doc).map((block) => block.id)).toEqual(['r', 'a', 'n', 'b'])
+
+    removePageBlock(pageBlockRoots(doc), 'r')
+    const before = Y.encodeStateVector(doc)
+    expect(await savePageSection(text('r', 'gone'))).toBe(false)
+    expect(await insertPageSection({ before: 'r' }, text('m'))).toBe(false)
+    expect(Y.encodeStateVector(doc)).toEqual(before)
+  })
+})
+
+describe('dragging page blocks', () => {
+  it('moves only the dragged blocks, in one transaction', async () => {
+    // FR-SECTION-114
+    const doc = openPage(['a', 'b', 'c', 'd', 'e'].map((id) => text(id)))
+    let transactions = 0
+    doc.on('afterTransaction', () => {
+      transactions += 1
+    })
+    const changes: { insert: number; delete: number }[] = []
+    pageBlockRoots(doc).order.observe((event) => {
+      let insert = 0
+      let removed = 0
+      for (const step of event.changes.delta) {
+        if (Array.isArray(step.insert)) insert += step.insert.length
+        if (step.delete) removed += step.delete
+      }
+      changes.push({ insert, delete: removed })
+    })
+
+    expect(await movePageSectionsTo(['a', 'c'], 'd')).toBe(true)
+    expect(transactions).toBe(1)
+    expect(changes).toEqual([{ insert: 2, delete: 2 }])
+    expect(stored(doc).map((block) => block.id)).toEqual([
+      'b',
+      'd',
+      'a',
+      'c',
+      'e',
+    ])
+  })
+
+  it('writes a canvas block as stored, without what the page draws over it', async () => {
+    // FR-SECTION-114: the canvas's objects and height shown on the page
+    // come from entries of their own and are never written into the block.
+    const canvas: PageSectionEntry = {
+      id: 'k' as SectionId,
+      type: 'canvas',
+      canvas: { objects: [] },
+    }
+    const doc = openPage([text('a'), canvas])
+    pageDocumentState.canvasOverlays = { k: { orders: {}, height: 999 } }
+
+    expect(await movePageSectionsTo(['k'], null)).toBe(true)
+    expect(stored(doc)).toEqual([canvas, text('a')])
   })
 })

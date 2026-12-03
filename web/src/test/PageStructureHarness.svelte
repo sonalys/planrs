@@ -4,9 +4,11 @@
   import { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
   import {
-    pageBlocksOf,
+    observePageBlocks,
+    pageBlockRoots,
     REMOTE_ORIGIN,
     setPageBlocks,
+    shownPageBlocks,
   } from '@/lib/collab/pageBlocks'
   import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import { pageSectionsFromClipboard } from '@/lib/editor/pageClipboard'
@@ -101,20 +103,20 @@
 
   const doc = new Y.Doc()
   const awareness = new Awareness(doc)
-  const blocks = pageBlocksOf(doc)
+  const blocks = pageBlockRoots(doc)
   // svelte-ignore state_referenced_locally
   doc.transact(() => setPageBlocks(blocks, initial), REMOTE_ORIGIN)
   const readBlocks = (): PageSectionEntry[] =>
-    blocks.toArray().map((block) => JSON.parse(block) as PageSectionEntry)
+    shownPageBlocks(blocks) as unknown as PageSectionEntry[]
   // The app reads the block list back from the page document.
   let sections = $state.raw(readBlocks())
   const showBlocks = (): void => {
     sections = readBlocks()
     onBlocks?.(sections)
   }
-  blocks.observe(showBlocks)
+  const stopBlocks = observePageBlocks(blocks, showBlocks)
   onDestroy(() => {
-    blocks.unobserve(showBlocks)
+    stopBlocks()
     awareness.destroy()
     doc.destroy()
   })

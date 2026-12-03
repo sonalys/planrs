@@ -26,7 +26,7 @@
 # A message is its u8 tag, then its fields in order. A frame holds one or
 # more messages.
 
-version 1
+version 2
 
 # The server closes a connection that speaks another wire version with this
 # code (FR-WS-002); the browser reloads (FR-WS-003).
@@ -72,7 +72,11 @@ client ClientMessage {
   1 update (document_id: id<DocumentId>, payload: bytes)
   # A Yjs awareness update.
   2 awareness (document_id: id<DocumentId>, update: bytes)
-  3 subscribe (document_id: id<DocumentId>, mode: SubscriptionMode)
+  # `state_vector`: the Yjs state vector of what the device already holds
+  # of the document as the server stored it, or no bytes. With one, the
+  # server sends only what is missing from it, not the whole state
+  # (FR-COLLAB-023).
+  3 subscribe (document_id: id<DocumentId>, mode: SubscriptionMode, state_vector: bytes)
   4 unsubscribe (document_id: id<DocumentId>, mode: SubscriptionMode)
   5 awareness_request (document_id: id<DocumentId>)
   6 get_section (document_id: id<DocumentId>, section: str)
@@ -97,6 +101,9 @@ server ServerMessage {
     scope: Scope,
     last_event_id: i64,
     sections: opt<list<str>>,
+    # The state that follows holds only what the subscription's state
+    # vector lacked (FR-COLLAB-023); otherwise it is the whole state.
+    since: bool,
   )
   # A stored update, announced to `document` subscribers before it.
   4 document_event (

@@ -21,7 +21,10 @@ const fake = vi.hoisted(() => ({
   selectedId: null as string | null,
   touched: 0,
   sections: [] as Array<{ id: string }>,
-  inserted: [] as Array<{ index: number; sections: unknown[] }>,
+  inserted: [] as Array<{
+    index: number | { after: string } | { before: string }
+    sections: unknown[]
+  }>,
   insertSucceeds: true,
   online: true,
   /** Blob ids the device kept, in order, and what it was asked to keep. */
@@ -86,7 +89,10 @@ vi.mock('./pageSections.svelte', () => ({
       return fake.sections
     },
   },
-  insertPageSectionsAt: async (index: number, sections: unknown[]) => {
+  insertPageSectionsAt: async (
+    index: number | { after: string } | { before: string },
+    sections: unknown[],
+  ) => {
     fake.inserted.push({ index, sections })
     return fake.insertSucceeds
   },
@@ -462,7 +468,8 @@ describe('adding uploaded images to the page', () => {
     await addImages([png('a.png'), png('b.png')], gone)
     expect(gone).toHaveBeenCalledTimes(1)
     expect(fake.inserted).toHaveLength(1)
-    expect(fake.inserted[0]?.index).toBe(2)
+    // FR-SECTION-113: after the block, found by its id when written.
+    expect(fake.inserted[0]?.index).toEqual({ after: 'section' })
     const added = (fake.inserted[0]?.sections ?? []) as PageSectionEntry[]
     expect(added.map((section) => section.image?.alt)).toEqual(['a', 'b'])
     expect(noticesState.editorNotice).toBe('')

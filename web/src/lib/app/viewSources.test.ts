@@ -4,8 +4,12 @@ import { prosemirrorJSONToYXmlFragment } from '@tiptap/y-tiptap'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
-import { pageBlocksOf } from '@/lib/collab/pageBlocks'
-import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
+import {
+  pageBlockRoots,
+  removePageBlock,
+  setPageBlocks,
+} from '@/lib/collab/pageBlocks'
+import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import {
   FlowSectionNode,
   SectionWidgetNode,
@@ -101,23 +105,21 @@ function paragraph(...runs: Array<{ text: string; bold?: boolean }>) {
 function sourcePage(): Y.Doc {
   const doc = new Y.Doc()
   doc.transact(() => {
-    pageBlocksOf(doc).insert(0, [
-      JSON.stringify({ id: 'intro', type: 'text', value: '<p>Stale</p>' }),
-      'not json',
-      JSON.stringify({ id: 'title', type: 'heading', level: 1, value: 'Old' }),
-      JSON.stringify({ id: 'notes', type: 'text', value: '' }),
-      JSON.stringify(['not a block']),
-      JSON.stringify({
+    setPageBlocks(pageBlockRoots(doc), [
+      { id: 'intro', type: 'text', value: '<p>Stale</p>' },
+      { id: 'untyped', value: 'not a block' },
+      { id: 'title', type: 'heading', level: 1, value: 'Old' },
+      { id: 'notes', type: 'text', value: '' },
+      {
         id: 'board',
         type: 'canvas',
         canvas: { objects: [{ $ref: objectA }, { $ref: objectB }] },
-      }),
-      JSON.stringify({ type: 'text', value: 'no id' }),
-      JSON.stringify({
+      },
+      {
         id: 'tasks',
         type: 'checklist',
         checklist: { $ref: objectC },
-      }),
+      },
     ])
     prosemirrorJSONToYXmlFragment(
       schema,
@@ -151,7 +153,7 @@ function sourcePage(): Y.Doc {
           { type: 'sectionWidget', attrs: { id: 'tasks', kind: 'checklist' } },
         ],
       },
-      doc.getXmlFragment(PAGE_BODY_ROOT),
+      doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)),
     )
   })
   return doc
@@ -169,7 +171,7 @@ function changes(doc: Y.Doc, change: () => void): Uint8Array {
 
 /** The text run of the first paragraph of the page's `index`th section. */
 function firstRun(doc: Y.Doc, index: number): Y.XmlText {
-  const section = doc.getXmlFragment(PAGE_BODY_ROOT).get(index) as Y.XmlElement
+  const section = doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT)).get(index) as Y.XmlElement
   return (section.get(0) as Y.XmlElement).get(0) as Y.XmlText
 }
 
@@ -329,7 +331,7 @@ describe('view sources', () => {
     socket.handlers.onUpdate?.(
       changes(source, () => {
         firstRun(source, 1).insert(4, ' ahead')
-        pageBlocksOf(source).delete(0, 1)
+        removePageBlock(pageBlockRoots(source), 'intro')
       }),
       null,
     )

@@ -1,6 +1,8 @@
 # DR-0052: Binary WebSocket frames, laid out for encode and decode time
 
-Status: accepted (2026-12-03)
+Status: accepted (2026-12-03); amended by DR-0058 (2026-12-03): wire version
+2 (`subscribe.state_vector`, `subscribed.since`), and the editor's schema is
+part of the wire version
 
 ## Context
 

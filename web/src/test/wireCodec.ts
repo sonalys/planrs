@@ -82,6 +82,7 @@ function writeServerMessage(w: FrameWriter, message: ServerMessage): void {
           }
         }
       }
+      w.bool(message.since)
       break
     case 'document_event':
       w.u8(4)
@@ -207,6 +208,7 @@ function readClientMessage(r: FrameReader): ClientMessage {
         type: 'subscribe',
         document_id: r.id(),
         mode: readSubscriptionMode(r),
+        state_vector: r.bytes(),
       }
     case 4:
       return {

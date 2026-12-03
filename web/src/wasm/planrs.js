@@ -335,6 +335,31 @@ export class WasmCrdtDocument {
             wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
+    /**
+     * Merges an update the server stored, or one the editor bound to
+     * this copy already holds, without the copy of the whole document
+     * `applyUpdate` keeps to fall back to. Returns whether anything
+     * outside rich text changed.
+     * @param {Uint8Array | number[]} update
+     * @returns {boolean}
+     */
+    mergeTrustedUpdate(update) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_mergeTrustedUpdate(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            if (r2) {
+                throw takeFromExternrefTable0(r1);
+            }
+            return r0 !== 0;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
     constructor() {
         const ret = wasm.wasmcrdtdocument_new();
         this.__wbg_ptr = ret;

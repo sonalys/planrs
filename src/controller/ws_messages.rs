@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 /// The layout both sides speak (FR-WS-001).
-pub(super) const WIRE_VERSION: u32 = 1;
+pub(super) const WIRE_VERSION: u32 = 2;
 
 /// The server closes a connection that speaks another wire version with this
 /// code (FR-WS-002); the browser reloads (FR-WS-003).
@@ -148,9 +148,15 @@ pub(super) enum ClientMessage {
         #[serde(with = "super::ws_codec::base64_bytes")]
         update: Bytes,
     },
+    /// `state_vector`: the Yjs state vector of what the device already holds
+    /// of the document as the server stored it, or no bytes. With one, the
+    /// server sends only what is missing from it, not the whole state
+    /// (FR-COLLAB-023).
     Subscribe {
         document_id: DocumentId,
         mode: SubscriptionMode,
+        #[serde(with = "super::ws_codec::base64_bytes")]
+        state_vector: Bytes,
     },
     Unsubscribe {
         document_id: DocumentId,
@@ -190,6 +196,7 @@ impl ClientMessage {
             3 => Ok(Self::Subscribe {
                 document_id: DocumentId::from(r.uuid()?),
                 mode: read_subscription_mode(r)?,
+                state_vector: r.bytes()?,
             }),
             4 => Ok(Self::Unsubscribe {
                 document_id: DocumentId::from(r.uuid()?),
@@ -231,8 +238,12 @@ impl ClientMessage {
             } => {
                 write_client_awareness(w, document_id, update)?;
             }
-            Self::Subscribe { document_id, mode } => {
-                write_client_subscribe(w, document_id, mode)?;
+            Self::Subscribe {
+                document_id,
+                mode,
+                state_vector,
+            } => {
+                write_client_subscribe(w, document_id, mode, state_vector)?;
             }
             Self::Unsubscribe { document_id, mode } => {
                 write_client_unsubscribe(w, document_id, mode)?;
@@ -296,10 +307,12 @@ pub(super) fn write_client_subscribe(
     w: &mut Writer,
     document_id: &DocumentId,
     mode: &SubscriptionMode,
+    state_vector: &[u8],
 ) -> Result<(), String> {
     w.u8(3);
     w.uuid(AsRef::<Uuid>::as_ref(document_id));
     write_subscription_mode(w, mode)?;
+    w.bytes(state_vector)?;
     Ok(())
 }
 
@@ -387,6 +400,9 @@ pub(super) enum ServerMessage {
         last_event_id: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sections: Option<Vec<String>>,
+        /// The state that follows holds only what the subscription's state
+        /// vector lacked (FR-COLLAB-023); otherwise it is the whole state.
+        since: bool,
     },
     /// A stored update, announced to `document` subscribers before it.
     DocumentEvent {
@@ -475,6 +491,7 @@ impl ServerMessage {
                 } else {
                     None
                 },
+                since: r.bool()?,
             }),
             4 => Ok(Self::DocumentEvent {
                 document_id: DocumentId::from(r.uuid()?),
@@ -564,8 +581,16 @@ impl ServerMessage {
                 scope,
                 last_event_id,
                 sections,
+                since,
             } => {
-                write_subscribed(w, document_id, *scope, *last_event_id, sections.as_deref())?;
+                write_subscribed(
+                    w,
+                    document_id,
+                    *scope,
+                    *last_event_id,
+                    sections.as_deref(),
+                    *since,
+                )?;
             }
             Self::DocumentEvent {
                 document_id,
@@ -663,6 +688,7 @@ pub(super) fn write_subscribed(
     scope: Scope,
     last_event_id: i64,
     sections: Option<&[String]>,
+    since: bool,
 ) -> Result<(), String> {
     w.u8(3);
     w.uuid(AsRef::<Uuid>::as_ref(document_id));
@@ -678,6 +704,7 @@ pub(super) fn write_subscribed(
         }
         None => w.u8(0),
     }
+    w.bool(since);
     Ok(())
 }
 

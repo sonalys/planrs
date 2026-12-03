@@ -153,6 +153,12 @@ section and ends inside a later one.
   it into page text, the pasted paragraphs and headings shall keep their
   alignment; a pasted `text-align` other than left, centre, or right shall
   be dropped.
+- **FR-EDITOR-048** When a document holds rich text the editor's schema
+  cannot represent, the editor shall leave the document unchanged, stop
+  accepting edits to that text, report nothing of it as its content (on a
+  change, on losing focus, or through its history), and tell the member to
+  reload to update the app; the page that holds the text shall accept no
+  write until it is opened again (DR-0058).
 - **FR-EDITOR-041** While the Shift key is held, the system shall not show the
   floating formatting toolbar, whether the selection is extended with the arrow
   keys or with a click, and shall hide a toolbar that is already visible; when
@@ -294,6 +300,12 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   stays centred after a reload.
 - `FR-EDITOR-047` — `textAlign.test.ts` keeps centre and right through the
   paste sanitizer and drops `justify` and other styles.
+- `FR-EDITOR-048` — `RichTextEditor.schema.collab.test.ts` mounts the
+  editor on a document holding an element and a mark its schema lacks: no
+  update is made, the text is unchanged, the editor is not editable, its
+  owner is told once, losing focus and undo report and write nothing, and
+  the notice and the marker beside the editor are shown; a document the
+  schema knows mounts editable with neither.
 - `FR-EDITOR-041` — `RichTextEditor.browser.test.ts` holds Shift and extends a
   selection with the arrow keys and with a click, asserting no toolbar is shown
   until Shift is released, and presses Shift over a visible toolbar, asserting

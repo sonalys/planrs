@@ -9,7 +9,7 @@ import { FrameReader, type FrameSink, FrameWriter } from './wireRuntime'
 import type { AccessRelation } from '@/lib/models/types'
 
 /** The layout this build speaks; the server's `WIRE_VERSION` is the same. */
-export const WIRE_VERSION = 1
+export const WIRE_VERSION = 2
 
 /**
  * The server closes a connection that speaks another wire version with this
@@ -71,6 +71,11 @@ export interface SubscribedMessage {
   scope: Scope
   last_event_id: number
   sections?: Array<string>
+  /**
+   * The state that follows holds only what the subscription's state
+   * vector lacked (FR-COLLAB-023); otherwise it is the whole state.
+   */
+  since: boolean
 }
 
 /**
@@ -183,7 +188,12 @@ export type ServerMessage =
 export type ClientMessage =
   | { type: 'update'; document_id: string; payload: Uint8Array }
   | { type: 'awareness'; document_id: string; update: Uint8Array }
-  | { type: 'subscribe'; document_id: string; mode: SubscriptionMode }
+  | {
+      type: 'subscribe'
+      document_id: string
+      mode: SubscriptionMode
+      state_vector: Uint8Array
+    }
   | { type: 'unsubscribe'; document_id: string; mode: SubscriptionMode }
   | { type: 'awareness_request'; document_id: string }
   | { type: 'get_section'; document_id: string; section: string }
@@ -258,6 +268,7 @@ function readServerMessage(r: FrameReader): ServerMessage {
         scope: readScope(r),
         last_event_id: r.i64(),
         sections: r.present() ? r.list(() => r.str()) : undefined,
+        since: r.bool(),
       }
     case 4:
       return {
@@ -336,6 +347,8 @@ function capacityOf(message: ClientMessage): number {
       return 64 + message.payload.length
     case 'awareness':
       return 64 + message.update.length
+    case 'subscribe':
+      return 64 + message.state_vector.length
     case 'get_section':
       return 64 + message.section.length * 3
     case 'define_shape':
@@ -361,6 +374,7 @@ function writeClientMessage(w: FrameWriter, message: ClientMessage): void {
       w.u8(3)
       w.id(message.document_id)
       writeSubscriptionMode(w, message.mode)
+      w.bytes(message.state_vector)
       break
     case 'unsubscribe':
       w.u8(4)

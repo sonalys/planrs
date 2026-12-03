@@ -13,8 +13,7 @@ import {
   dropChecklistSlot,
 } from './checklistReorder.svelte'
 import {
-  movePageSectionTo,
-  pageSectionIndex,
+  movePageSectionsTo,
   type PageSectionKey,
   pageSectionsState,
 } from './pageSections.svelte'
@@ -103,37 +102,28 @@ function dropPageSectionAt(index: number): void {
     ? sectionDragState.pageSectionDragKeys
     : [sectionDragState.pageSectionDrag]
   const anchor = sectionDragState.pageSectionDrag
-  const plan = planSectionGroupMove(
-    pageSectionsState.pageSections.map((section) => section.id),
-    keys,
-    index,
-  )
+  const order = pageSectionsState.pageSections.map((section) => section.id)
+  const plan = planSectionGroupMove(order, keys, index)
   endPageSectionDrag()
   if (!plan) return
-  void movePageSectionsTo(plan.keys, plan.insertAt, anchor)
+  // The block the group lands after, named by id so the write finds it
+  // where it is then (FR-SECTION-113).
+  const remaining = order.filter((id) => !plan.keys.includes(id))
+  const after =
+    plan.insertAt > 0 ? (remaining[plan.insertAt - 1] ?? null) : null
+  void movePageSectionsAfter(plan.keys, after, anchor)
 }
 
 /**
- * Move the planned group one section at a time. Moving down is applied from
- * the last key so the earlier inserts do not shift the later targets.
+ * Move the planned group as one transaction that moves only its blocks
+ * (FR-SECTION-114), then put the focus back on the dragged block's handle.
  */
-async function movePageSectionsTo(
+async function movePageSectionsAfter(
   keys: PageSectionKey[],
-  insertAt: number,
+  after: PageSectionKey | null,
   anchor: PageSectionKey,
 ): Promise<void> {
-  const targets = keys.map((key, offset) => ({
-    key,
-    index: insertAt + offset,
-  }))
-  const firstIndex = Math.min(
-    ...keys.map((key) => pageSectionIndex(key)).filter((index) => index >= 0),
-  )
-  const sequence = insertAt > firstIndex ? targets.reverse() : targets
-  for (const target of sequence) {
-    const moved = await movePageSectionTo(target.key, target.index)
-    if (!moved) return
-  }
+  if (!(await movePageSectionsTo(keys, after))) return
   await tick()
   document
     .querySelector<HTMLElement>(

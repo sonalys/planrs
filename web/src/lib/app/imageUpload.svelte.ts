@@ -330,9 +330,11 @@ async function placeImages(
     return null
   }
   // All of them in one change of the block list, so one undo takes them back.
-  const index = pageSectionIndex(sectionId)
+  // FR-SECTION-113: next to the block where it is when the write is made.
   const added = await insertPageSectionsAt(
-    index >= 0 ? index + 1 : pageSectionsState.pageSections.length,
+    pageSectionIndex(sectionId) >= 0
+      ? { after: sectionId }
+      : pageSectionsState.pageSections.length,
     blocks,
   )
   return added

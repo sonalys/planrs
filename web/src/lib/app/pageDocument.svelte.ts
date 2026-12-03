@@ -35,7 +35,7 @@ import {
 import { caretPublishingAllowed } from '@/lib/collab/caretActivation'
 import {
   PAGE_STRUCTURE_ORIGIN,
-  pageBlocksOf,
+  pageBlockRoots,
   REMOTE_ORIGIN,
 } from '@/lib/collab/pageBlocks'
 import { UpdateBatcher } from '@/lib/collab/updateBatcher'
@@ -288,7 +288,10 @@ function makeHandlers(token: number) {
       try {
         if (pageDocumentState.collabDoc)
           Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
-        pageDocumentState.crdt.applyUpdate(update)
+        // The server stored this update: merge it without the copy of the
+        // whole document a checked apply keeps, and read the snapshot again
+        // only when something outside rich text changed.
+        const structural = pageDocumentState.crdt.mergeTrustedUpdate(update)
         if (event) {
           if (event.resync) {
             schedulePageMetaRefresh()
@@ -298,7 +301,7 @@ function makeHandlers(token: number) {
         } else {
           schedulePageMetaRefresh()
         }
-        scheduleSnapshotRefresh()
+        if (structural || event?.resync) scheduleSnapshotRefresh()
         touchSelectedDocument()
         if (event?.resync) showNotice('Full state resynced.')
       } catch (error) {
@@ -491,7 +494,18 @@ export function collaborationFor(section: string) {
     section,
     awareness: pageDocumentState.collabAwareness,
     user: collabUser,
+    onSchemaBlocked: blockPageWrites,
   }
+}
+
+/**
+ * FR-EDITOR-048: an editor of the open page found rich text this build
+ * cannot represent. The whole page turns read-only: a block removed, moved,
+ * or saved from here would take content this build does not see with it.
+ */
+function blockPageWrites(): void {
+  accessState.pageSchemaBlocked = true
+  accessState.pageCanWrite = false
 }
 
 export function flushCollabUpdates(): void {
@@ -609,7 +623,9 @@ function createCollaboration(
       if (token !== connectToken || pageDocumentState.collabDoc !== doc) return
       if (origin === REMOTE_ORIGIN) return
       try {
-        pageDocumentState.crdt?.applyUpdate(update)
+        // The editor's document holds this update already; the copy beside
+        // it has to hold the same, so nothing is checked or kept to undo.
+        pageDocumentState.crdt?.mergeTrustedUpdate(update)
       } catch (error) {
         noticesState.editorError = errorText(error)
       }
@@ -618,7 +634,7 @@ function createCollaboration(
       // editor's history, or its undo or redo): show it, and send it at once.
       if (
         origin !== PAGE_STRUCTURE_ORIGIN &&
-        transaction.changed.has(pageBlocksOf(doc))
+        changesPageBlocks(doc, transaction)
       ) {
         flushCollabUpdates()
         refreshSnapshot()
@@ -722,6 +738,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   connectionState.connectionStatus = 'connecting'
   connectionState.connectionDetail = ''
   documentsState.pageActivity = null
+  accessState.pageSchemaBlocked = false
   accessState.pageCanWrite = cachedWriteAccess(id)
   void loadPageActivity(id)
 
@@ -762,7 +779,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     cacheJson('pageAccess', accessState.pageAccessCache)
     if (token !== connectToken) return
     pageDocumentState.crdt = nextDocument
-    accessState.pageCanWrite = writeAccess
+    accessState.pageCanWrite = writeAccess && !accessState.pageSchemaBlocked
     createCollaboration(initial, token, nextSocket)
     pageDocumentState.initialLoaded = true
     loadedToken = token
@@ -778,6 +795,13 @@ export async function connectDocument(id: DocumentId): Promise<void> {
 }
 
 let snapshotRefreshFrame: number | null = null
+
+/** Whether `transaction` changed the page's blocks or their order. */
+function changesPageBlocks(doc: Y.Doc, transaction: Y.Transaction): boolean {
+  const { blocks, order } = pageBlockRoots(doc)
+  const changed: ReadonlyMap<unknown, unknown> = transaction.changed
+  return changed.has(blocks) || changed.has(order)
+}
 
 function scheduleSnapshotRefresh(): void {
   if (snapshotRefreshFrame !== null) return
@@ -901,6 +925,7 @@ export function closeSelectedPage(): void {
   pageDocumentState.crdt = null
   pageDocumentState.initialLoaded = false
   documentsState.pageActivity = null
+  accessState.pageSchemaBlocked = false
   accessState.pageCanWrite = true
   pageDocumentState.snapshot = {
     shape: null,

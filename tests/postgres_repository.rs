@@ -312,6 +312,77 @@ async fn backend_pid(connection: &mut sqlx::PgConnection) -> i32 {
         .unwrap()
 }
 
+/// An update that sets `name`, written under the CRDT client `client` on
+/// top of `state`.
+fn edit_as(client: u64, state: &[u8], name: &str, value: &str) -> Vec<u8> {
+    use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
+    let peer = yrs::Doc::with_client_id(client);
+    let properties = peer.get_or_insert_map(planrs::crdt::PROPERTIES_ROOT);
+    peer.transact_mut()
+        .apply_update(yrs::Update::decode_v1(state).unwrap())
+        .unwrap();
+    let before = peer.transact().state_vector();
+    properties.insert(&mut peer.transact_mut(), name, value);
+    peer.transact().encode_state_as_update_v1(&before)
+}
+
+// FR-COLLAB-024: who writes under a CRDT client is stored with the update
+// that first wrote under it, so a server that starts later still refuses
+// another member's update under it, and the server's own edits are nobody
+// else's.
+#[tokio::test]
+async fn a_crdt_client_stays_its_members_across_a_restart() {
+    with_database(|database| async move {
+        let (ann, bob) = (UserId::new(), UserId::new());
+        let id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let state = database.state(id).await;
+        database
+            .repository
+            .append_update(id, ann, &edit_as(41, &state, "one", "ann"))
+            .await
+            .unwrap()
+            .unwrap();
+        let state = database.state(id).await;
+        let foreign = edit_as(41, &state, "two", "bob");
+        assert!(matches!(
+            database.repository.append_update(id, bob, &foreign).await,
+            Err(RepositoryError::ForeignClient)
+        ));
+
+        let restarted = database.restarted().await;
+        assert!(matches!(
+            restarted.append_update(id, bob, &foreign).await,
+            Err(RepositoryError::ForeignClient)
+        ));
+        // Under a client of his own, and Ann under hers, both are stored.
+        restarted
+            .append_update(id, bob, &edit_as(42, &state, "two", "bob"))
+            .await
+            .unwrap()
+            .unwrap();
+        let state = restarted
+            .load_document(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state()
+            .to_vec();
+        restarted
+            .append_update(id, ann, &edit_as(41, &state, "three", "ann"))
+            .await
+            .unwrap()
+            .unwrap();
+        let owners: Value = sqlx::query_scalar("SELECT crdt_clients FROM documents WHERE id = $1")
+            .bind(id.as_uuid())
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(owners["41"], json!(ann.to_string()));
+        assert_eq!(owners["42"], json!(bob.to_string()));
+    })
+    .await;
+}
+
 // NFR-RELIABILITY-001, DR-0050: an acknowledged update is in the log. A
 // server that stops without writing anything back, as in a crash, loses
 // none of it.
@@ -642,7 +713,9 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
         assert_eq!(activity.author_id, Some(author));
         assert_eq!(activity.last_editor_id, Some(author));
 
-        let version = database.row_version(id).await;
+        // One editing session, two edits that change no listing data. The
+        // first is the session's first write under its CRDT client, which
+        // the row records (`FR-COLLAB-024`); the second writes the log only.
         let state = database
             .repository
             .load_document(id)
@@ -651,9 +724,24 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
             .unwrap()
             .document()
             .encode_state();
+        let mut session = CrdtDocument::restore(&state, &[]).unwrap();
+        session.enable_update_recording();
+        let mut content_edit = |block: &str| {
+            session
+                .insert_page_block(0, &json!({"id": block, "type": "text"}))
+                .unwrap();
+            session.take_recorded_update().unwrap()
+        };
+        database
+            .repository
+            .append_update(id, author, &content_edit("one"))
+            .await
+            .unwrap()
+            .unwrap();
+        let version = database.row_version(id).await;
         let second = database
             .repository
-            .append_update(id, author, &content_edit_of(&state))
+            .append_update(id, author, &content_edit("two"))
             .await
             .unwrap()
             .unwrap()
@@ -671,7 +759,7 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
             .await
             .unwrap();
         assert_eq!(profile.len(), 1);
-        assert_eq!(profile[0].activity_count, 2);
+        assert_eq!(profile[0].activity_count, 3);
         assert_eq!(profile[0].last_event_id, second.id);
 
         assert_eq!(database.flush().await, 1);
@@ -1023,14 +1111,17 @@ async fn compaction_does_not_change_the_author() {
             .unwrap()
             .created_at;
 
+        // The second member writes under a CRDT client of their own.
         let mut client = CrdtDocument::restore(&database.state(id).await, &[]).unwrap();
+        client.enable_update_recording();
         for index in 0..5 {
             client
                 .set_property(&format!("p{index}"), &json!(index))
                 .unwrap();
+            let update = client.take_recorded_update().unwrap();
             database
                 .repository
-                .append_update(id, second, &client.encode_state())
+                .append_update(id, second, &update)
                 .await
                 .unwrap()
                 .unwrap();

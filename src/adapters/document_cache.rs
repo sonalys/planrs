@@ -26,8 +26,9 @@ use tracing::Instrument;
 use crate::{
     crdt::{ClientUpdate, CrdtDocument, crdt_properties, decode_update},
     ports::repository::{
-        DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate, LoadedDocument,
-        MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult, UpdateOutcome, UserId,
+        ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate,
+        LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult, UpdateOutcome,
+        UserId, claim_clients,
     },
 };
 
@@ -59,6 +60,9 @@ pub(crate) struct StoredDocument {
     pub(crate) snapshot_current: bool,
     /// When the newest event the snapshot lacks was made, if it lacks any.
     pub(crate) newest_update_at: Option<DateTime<Utc>>,
+    /// Who writes under each CRDT client id of the document
+    /// (`FR-COLLAB-024`).
+    pub(crate) clients: ClientOwners,
 }
 
 /// One update for the store's log.
@@ -73,6 +77,10 @@ pub(crate) struct Append<'a> {
     /// The listing projection of the CRDT properties, when the change
     /// touched them and they project; `None` leaves the stored one.
     pub(crate) properties: Option<&'a Map<String, Value>>,
+    /// The CRDT clients the change is the first to write under, and whose
+    /// they are from now on: the actor's, or the server's (`None`). Stored
+    /// with the update (`FR-COLLAB-024`).
+    pub(crate) claims: &'a [(u64, Option<UserId>)],
 }
 
 /// What the store did with an [`Append`].
@@ -183,6 +191,9 @@ struct Entry {
     /// document changes, so the sessions that subscribe meanwhile share one
     /// encoding (`NFR-RELIABILITY-019`).
     encoded: Option<Arc<[u8]>>,
+    /// Who writes under each CRDT client id of the document
+    /// (`FR-COLLAB-024`).
+    clients: ClientOwners,
     /// How large `document`'s encoded state is, or at most is: the size it
     /// was last measured at plus the changes stored since
     /// (`FR-COLLAB-022`). `None` until measured.
@@ -205,6 +216,7 @@ impl From<StoredDocument> for Entry {
             newest_update_at: stored.newest_update_at,
             encoded: None,
             state_bytes: None,
+            clients: stored.clients,
         }
     }
 }
@@ -365,6 +377,18 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
 /// A cached document's state and the newest event it holds. The state is
 /// encoded once; the cached document was validated when it was loaded, so
 /// nothing is built or validated here (`NFR-RELIABILITY-019`).
+/// What a cached document holds beyond `known`, for a reader that holds
+/// the rest (`FR-COLLAB-023`): encoded from the cached copy, without the
+/// whole state. The whole state, shared by every reader, when the reader
+/// named no vector, one that holds nothing of the document, or one that
+/// holds what the document lacks.
+fn loaded_for(entry: &mut Entry, known: Option<&yrs::StateVector>) -> LoadedDocument {
+    match known.and_then(|known| entry.document.encode_rest(known)) {
+        Some(rest) => LoadedDocument::since(rest, entry.last_event_id),
+        None => loaded_copy(entry),
+    }
+}
+
 fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
     let state = entry
         .encoded
@@ -484,12 +508,22 @@ impl<S: DocumentStore> DocumentCache<S> {
         &self,
         ids: &[DocumentId],
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
+        self.load_many_since(ids, &HashMap::new()).await
+    }
+
+    /// [`Self::load_many`] for readers that hold part of some documents:
+    /// a document in `known` is answered with what that state vector lacks.
+    pub(crate) async fn load_many_since(
+        &self,
+        ids: &[DocumentId],
+        known: &HashMap<DocumentId, yrs::StateVector>,
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut ids = ids.to_vec();
         ids.sort_unstable();
         ids.dedup();
         let slots: Vec<(DocumentId, Arc<Slot>)> =
             ids.into_iter().map(|id| (id, self.touch(id))).collect();
-        let result = self.load_slots(&slots).await;
+        let result = self.load_slots(&slots, known).await;
         for (id, slot) in slots {
             self.finish(id, slot);
         }
@@ -500,6 +534,7 @@ impl<S: DocumentStore> DocumentCache<S> {
     async fn load_slots(
         &self,
         slots: &[(DocumentId, Arc<Slot>)],
+        known: &HashMap<DocumentId, yrs::StateVector>,
     ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut loaded = HashMap::with_capacity(slots.len());
         let mut missing = Vec::new();
@@ -511,7 +546,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         for (id, slot) in slots {
             let mut guard = slot.entry.lock().await;
             if let Some(entry) = guard.as_mut() {
-                loaded.insert(*id, Ok(loaded_copy(entry)));
+                loaded.insert(*id, Ok(loaded_for(entry, known.get(id))));
             } else {
                 missing.push((*id, guard));
             }
@@ -525,7 +560,7 @@ impl<S: DocumentStore> DocumentCache<S> {
             match stored.remove(&id) {
                 Some(Ok(document)) => {
                     let entry = guard.insert(Entry::from(document));
-                    loaded.insert(id, Ok(loaded_copy(entry)));
+                    loaded.insert(id, Ok(loaded_for(entry, known.get(&id))));
                 }
                 // As in `load`, a document the store cannot read is not
                 // cached: its slot stays empty and is dropped when done.
@@ -614,6 +649,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         let Some(entry) = self.fill(guard, id).await? else {
             return Ok(Ok(None));
         };
+        let mut claims: Vec<(u64, Option<UserId>)> = Vec::new();
         // A decoded update is not `Send`: it must not live across an await.
         let (mut entry, applied) = {
             let change = match change {
@@ -627,9 +663,37 @@ impl<S: DocumentStore> DocumentCache<S> {
                         .document
                         .check_update(&update)
                         .map_err(RepositoryError::from_update_error)?;
+                    // FR-COLLAB-024: the update writes under the actor's
+                    // own CRDT clients, or under ones nobody wrote under.
+                    claims = claim_clients(
+                        &entry.clients,
+                        update.clients(),
+                        Some(actor_id),
+                        entry.document.held_clocks(),
+                    )?
+                    .into_iter()
+                    .map(|client| (client, Some(actor_id)))
+                    .collect();
                     Checked::Update(update)
                 }
-                Change::Command(command) => Checked::Command(command),
+                Change::Command(command) => {
+                    // The server's own edit is made under the cached
+                    // copy's client, which is the server's.
+                    let client = entry.document.client_id();
+                    match entry.clients.get(&client) {
+                        None => claims.push((client, None)),
+                        Some(None) => {}
+                        // The cached copy drew a client id a member wrote
+                        // under. That is no fault of the caller's: the
+                        // copy is let go, and the one loaded in its place
+                        // draws another.
+                        Some(Some(_)) => {
+                            guard.take();
+                            return Ok(Err(Appended::Stale));
+                        }
+                    }
+                    Checked::Command(command)
+                }
             };
             // Out of the slot until the log holds the change: an error, a
             // refusal, a panic, or a dropped future leaves the slot empty
@@ -700,6 +764,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 update: &applied.delta,
                 after_event_id: entry.last_event_id,
                 properties: applied.properties.as_ref(),
+                claims: &claims,
             })
             .await?;
         let Appended::Stored {
@@ -713,6 +778,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         entry.tail.push(event_id);
         entry.dirty = true;
         entry.newest_update_at = Some(created_at);
+        entry.clients.extend(claims);
         *guard = Some(entry);
         Ok(Ok(Some(UpdateOutcome::Stored(DocumentUpdate {
             id: event_id,
@@ -984,6 +1050,7 @@ mod tests {
         trashed: bool,
         updated_at: DateTime<Utc>,
         properties: Option<Map<String, Value>>,
+        clients: ClientOwners,
     }
 
     #[derive(Default)]
@@ -1027,6 +1094,7 @@ mod tests {
                 snapshot_current: tail.is_empty(),
                 tail: tail.into_iter().map(|(event, _)| event).collect(),
                 newest_update_at: None,
+                clients: row.clients.clone(),
             }))
         }
     }
@@ -1114,6 +1182,7 @@ mod tests {
                 row.properties = Some(properties.clone());
                 tables.projections += 1;
             }
+            row.clients.extend(append.claims.iter().copied());
             Ok(Appended::Stored {
                 event_id,
                 created_at: Utc::now(),
@@ -1182,6 +1251,7 @@ mod tests {
             trashed: false,
             updated_at: created_at,
             properties: None,
+            clients: ClientOwners::new(),
         }
     }
 
@@ -1840,7 +1910,7 @@ mod tests {
     fn structural_edit(state: &CrdtDocument) -> Vec<u8> {
         use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
         let peer = yrs::Doc::new();
-        let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_SECTION);
+        let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_ROOT);
         peer.transact_mut()
             .apply_update(yrs::Update::decode_v1(&state.encode_state()).unwrap())
             .unwrap();
@@ -1913,11 +1983,9 @@ mod tests {
         set(&cache, id, "status", json!("Stored")).await;
         let loaded = cache.load(id).await.unwrap().unwrap();
         let (first, second) = consecutive_edits(loaded.document());
+        let writer = UserId::new();
 
-        let error = cache
-            .append_update(id, UserId::new(), &second)
-            .await
-            .unwrap_err();
+        let error = cache.append_update(id, writer, &second).await.unwrap_err();
         assert!(
             matches!(error, RepositoryError::MissingPredecessors),
             "{error:?}"
@@ -1929,7 +1997,7 @@ mod tests {
         // Once what it depends on arrives, it is stored.
         for update in [first, second] {
             let outcome = cache
-                .append_update(id, UserId::new(), &update)
+                .append_update(id, writer, &update)
                 .await
                 .unwrap()
                 .unwrap();
@@ -1948,8 +2016,9 @@ mod tests {
         let id = create(&cache);
         let loaded = cache.load(id).await.unwrap().unwrap();
         let update = edit(loaded.document(), "title", &json!("Once"));
+        let writer = UserId::new();
         let stored = cache
-            .append_update(id, UserId::new(), &update)
+            .append_update(id, writer, &update)
             .await
             .unwrap()
             .unwrap()
@@ -1958,7 +2027,7 @@ mod tests {
         assert_eq!(cache.flush().await.written, 1);
 
         let replayed = cache
-            .append_update(id, UserId::new(), &update)
+            .append_update(id, writer, &update)
             .await
             .unwrap()
             .unwrap();
@@ -2180,6 +2249,205 @@ mod tests {
         assert_eq!(loads(&cache), 1, "reading did not load from the store");
     }
 
+    // FR-COLLAB-023: a reader that names what it holds gets the rest; one
+    // that names nothing of the document, or more than the document holds,
+    // gets the whole state every reader shares.
+    #[tokio::test]
+    async fn a_load_naming_what_the_reader_holds_returns_the_rest() {
+        let cache = cache(4);
+        let id = create_task(&cache);
+        set(&cache, id, "status", json!("draft")).await;
+        let whole = cache.load(id).await.unwrap().unwrap();
+        let device = CrdtDocument::restore(whole.state(), &[]).unwrap();
+        let held = device.state_vector();
+        set(&cache, id, "status", json!("done")).await;
+        let whole = cache.load(id).await.unwrap().unwrap();
+
+        let since = |known: yrs::StateVector| {
+            let cache = &cache;
+            async move {
+                let mut loaded = cache
+                    .load_many_since(&[id], &HashMap::from([(id, known)]))
+                    .await
+                    .unwrap();
+                loaded.remove(&id).unwrap().unwrap()
+            }
+        };
+        let rest = since(held.clone()).await;
+        assert!(rest.is_since());
+        assert!(rest.state().len() < whole.state().len());
+        assert_eq!(rest.last_event_id, whole.last_event_id);
+        let mut merged = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        merged.apply_update(rest.state()).unwrap();
+        assert_eq!(merged.state_vector(), whole.document().state_vector());
+        assert_eq!(
+            merged.get_properties().unwrap().get("status"),
+            Some(&json!("done"))
+        );
+
+        let mut ahead = CrdtDocument::restore(whole.state(), &[]).unwrap();
+        ahead.set_property("local", &json!("only")).unwrap();
+        for known in [yrs::StateVector::default(), ahead.state_vector()] {
+            let loaded = since(known).await;
+            assert!(!loaded.is_since());
+            // The bytes every reader shares, not a copy.
+            assert_eq!(loaded.state().as_ptr(), whole.state().as_ptr());
+        }
+        assert_eq!(loads(&cache), 1);
+    }
+
+    /// An update that sets `name`, written under the CRDT client `client`
+    /// on top of `state`.
+    fn edit_as(client: u64, state: &[u8], name: &str, value: &str) -> Vec<u8> {
+        use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
+        let peer = yrs::Doc::with_client_id(client);
+        let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_ROOT);
+        peer.transact_mut()
+            .apply_update(yrs::Update::decode_v1(state).unwrap())
+            .unwrap();
+        let before = peer.transact().state_vector();
+        properties.insert(&mut peer.transact_mut(), name, value);
+        peer.transact().encode_state_as_update_v1(&before)
+    }
+
+    // FR-COLLAB-024
+    #[tokio::test]
+    async fn a_crdt_client_is_the_member_who_first_wrote_under_it() {
+        let cache = cache(4);
+        let id = create_task(&cache);
+        let (ann, bob) = (UserId::new(), UserId::new());
+        let state = |loaded: &LoadedDocument| loaded.state().to_vec();
+        let loaded = cache.load(id).await.unwrap().unwrap();
+
+        // Ann writes under client 41: hers from now on.
+        let first = edit_as(41, &state(&loaded), "one", "ann");
+        cache.append_update(id, ann, &first).await.unwrap().unwrap();
+        let stored = cache.store().log_len();
+        let loaded = cache.load(id).await.unwrap().unwrap();
+
+        // Bob cannot write her next clocks.
+        let error = cache
+            .append_update(id, bob, &edit_as(41, &state(&loaded), "two", "bob"))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, RepositoryError::ForeignClient), "{error}");
+        assert!(error.is_caller_error(), "a final refusal");
+        assert_eq!(loads(&cache), 1, "refused before the document was touched");
+        // What the document already holds adds nothing under her client,
+        // whoever sends it: the whole state, as a device may, is answered
+        // and stores nothing.
+        for update in [first.clone(), state(&loaded)] {
+            assert!(matches!(
+                cache
+                    .append_update(id, bob, &update)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                UpdateOutcome::Unchanged { .. }
+            ));
+        }
+        assert_eq!(cache.store().log_len(), stored);
+        // Under a client of his own he writes, and Ann goes on under hers.
+        for (member, client, name) in [(bob, 42, "bob"), (ann, 41, "more")] {
+            let loaded = cache.load(id).await.unwrap().unwrap();
+            let update = edit_as(client, &state(&loaded), name, "ok");
+            cache
+                .append_update(id, member, &update)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        // A replay of her own update is still answered.
+        assert!(matches!(
+            cache.append_update(id, ann, &first).await.unwrap().unwrap(),
+            UpdateOutcome::Unchanged { .. }
+        ));
+
+        // The server's own edits are the server's: nobody writes under the
+        // client they were made under.
+        cache
+            .apply_command(id, ann, &set_section("title", json!("Read")))
+            .await
+            .unwrap();
+        cache
+            .apply_command(id, bob, &set_section("title", json!("Read on")))
+            .await
+            .unwrap();
+        let server_client = {
+            let slot = cache.index().slots[&id].slot.clone();
+            let entry = slot.entry.lock().await;
+            entry.as_ref().unwrap().document.client_id()
+        };
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        for member in [ann, bob] {
+            let update = edit_as(server_client, &state(&loaded), "spoofed", "x");
+            assert!(matches!(
+                cache.append_update(id, member, &update).await,
+                Err(RepositoryError::ForeignClient)
+            ));
+        }
+
+        // Who owns what is stored with the updates: a server that loads the
+        // document again still refuses.
+        assert_eq!(
+            cache.store().tables().rows[&id].clients,
+            ClientOwners::from([(41, Some(ann)), (42, Some(bob)), (server_client, None)])
+        );
+        cache.flush().await;
+        cache.discard([id]);
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        assert!(matches!(
+            cache
+                .append_update(id, bob, &edit_as(41, &state(&loaded), "again", "bob"))
+                .await,
+            Err(RepositoryError::ForeignClient)
+        ));
+        // A client the stored state holds items of with nobody recorded
+        // (a copy of another document) is nobody's.
+        cache
+            .store()
+            .tables()
+            .rows
+            .get_mut(&id)
+            .unwrap()
+            .clients
+            .clear();
+        cache.discard([id]);
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        assert!(matches!(
+            cache
+                .append_update(id, ann, &edit_as(41, &state(&loaded), "sealed", "ann"))
+                .await,
+            Err(RepositoryError::ForeignClient)
+        ));
+        let update = edit_as(43, &state(&loaded), "fresh", "ann");
+        cache
+            .append_update(id, ann, &update)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // The cached copy draws its client id at random. When a member
+        // wrote under that id, the server's own edit is not refused: the
+        // copy is let go, and the one loaded in its place draws another.
+        let server_client = {
+            let slot = cache.index().slots[&id].slot.clone();
+            let mut entry = slot.entry.lock().await;
+            let entry = entry.as_mut().unwrap();
+            let client = entry.document.client_id();
+            entry.clients.insert(client, Some(bob));
+            client
+        };
+        cache
+            .apply_command(id, ann, &set_section("title", json!("Read again")))
+            .await
+            .unwrap()
+            .unwrap();
+        let slot = cache.index().slots[&id].slot.clone();
+        let entry = slot.entry.lock().await;
+        assert_ne!(entry.as_ref().unwrap().document.client_id(), server_client);
+    }
+
     // FR-COLLAB-022
     #[tokio::test]
     async fn a_change_that_would_make_the_document_too_large_is_refused() {
@@ -2258,45 +2526,13 @@ mod tests {
         assert_eq!(cache.store().projections(), 1);
         assert_eq!(cache.store().properties(id), projected);
 
-        // A value nested in a property is a property change.
-        let loaded = cache.load(id).await.unwrap().unwrap();
-        let nested = {
-            use yrs::{
-                Array as _, Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _,
-            };
-            let peer = yrs::Doc::new();
-            let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_SECTION);
-            peer.transact_mut()
-                .apply_update(yrs::Update::decode_v1(loaded.state()).unwrap())
-                .unwrap();
-            let tags: yrs::ArrayRef = properties.insert(
-                &mut peer.transact_mut(),
-                "tags",
-                yrs::ArrayPrelim::from(["one"]),
-            );
-            cache
-                .append_update(
-                    id,
-                    UserId::new(),
-                    &peer
-                        .transact()
-                        .encode_state_as_update_v1(&loaded.document().state_vector()),
-                )
-                .await
-                .unwrap();
-            let before = peer.transact().state_vector();
-            tags.push_back(&mut peer.transact_mut(), "two");
-            peer.transact().encode_state_as_update_v1(&before)
-        };
+        // A property whose value is a list or an object is still one
+        // plain value: changing it is a property change.
+        set(&cache, id, "tags", json!(["one", {"two": 2}])).await;
         assert_eq!(cache.store().projections(), 2);
-        cache
-            .append_update(id, UserId::new(), &nested)
-            .await
-            .unwrap();
-        assert_eq!(cache.store().projections(), 3);
         assert_eq!(
             cache.store().properties(id).unwrap().get("tags"),
-            Some(&json!(["one", "two"]))
+            Some(&json!(["one", {"two": 2}]))
         );
     }
 

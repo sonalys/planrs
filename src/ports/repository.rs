@@ -303,6 +303,19 @@ pub trait DocumentRepository: Sync + Send {
         trashed: bool,
     ) -> RepositoryResult<Vec<DocumentSummary>>;
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
+    /// `load_documents` for readers that hold part of some documents:
+    /// `known` maps a document to the reader's encoded state vector, and
+    /// such a document may be answered with only what that vector lacks
+    /// ([`LoadedDocument::is_since`]). A whole state is always a valid
+    /// answer, which the default gives (`FR-COLLAB-023`).
+    async fn load_documents_since(
+        &self,
+        ids: &[DocumentId],
+        known: &HashMap<DocumentId, Vec<u8>>,
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
+        let _ = known;
+        self.load_documents(ids).await
+    }
     /// `load_document` for several documents at once, keyed by id; a
     /// document that does not exist has no entry. A document that exists
     /// but cannot be read, such as one whose stored state does not decode,
@@ -513,6 +526,10 @@ pub struct PlannedDocument {
     pub author_id: Option<UserId>,
     /// Update events in order, as `(actor, update)`.
     pub events: Vec<(UserId, Vec<u8>)>,
+    /// The CRDT clients the entry's own update wrote under: its actor's
+    /// from now on (`FR-COLLAB-024`). What a copied source wrote under is
+    /// nobody's.
+    pub clients: ClientOwners,
     /// Whether the entry's own update was applied, which moves `updated_at`.
     pub updated: bool,
 }
@@ -565,6 +582,7 @@ pub fn plan_batch_document(
             author_id: None,
             events: Vec::new(),
             updated: false,
+            clients: ClientOwners::new(),
         },
         // One synthetic event records the copied state as the source
         // author's work, so the clone's creator is not the cloning user.
@@ -578,6 +596,7 @@ pub fn plan_batch_document(
                 .into_iter()
                 .collect(),
             updated: false,
+            clients: ClientOwners::new(),
         },
     };
     let Some(update) = &entry.update else {
@@ -587,12 +606,20 @@ pub fn plan_batch_document(
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     // An update that builds on changes the new document lacks can never
     // apply to it, so it is refused like any other invalid update.
-    let Some(delta) = crate::crdt::decode_update(update)
-        .and_then(|decoded| document.apply_update_and_encode_delta(decoded))
-        .map_err(|error| DocumentBatchError::InvalidUpdate {
-            index,
-            message: error.to_string(),
-        })?
+    let invalid = |message: String| DocumentBatchError::InvalidUpdate { index, message };
+    let decoded = crate::crdt::decode_update(update).map_err(|error| invalid(error.to_string()))?;
+    // FR-COLLAB-024: the entry's update writes under clients of its own,
+    // never under one the copied source wrote under.
+    let claims = claim_clients(
+        &planned.clients,
+        decoded.clients(),
+        Some(actor_id),
+        document.held_clocks(),
+    )
+    .map_err(|error| invalid(error.to_string()))?;
+    let Some(delta) = document
+        .apply_update_and_encode_delta(decoded)
+        .map_err(|error| invalid(error.to_string()))?
     else {
         // It adds nothing, so there is nothing to store: the entry is
         // created as if it had no update (`FR-COLLAB-020`).
@@ -619,6 +646,9 @@ pub fn plan_batch_document(
     planned.author_id = planned.author_id.or(Some(actor_id));
     planned.events.push((actor_id, delta));
     planned.updated = true;
+    planned
+        .clients
+        .extend(claims.into_iter().map(|client| (client, Some(actor_id))));
     Ok(planned)
 }
 
@@ -646,6 +676,48 @@ pub struct UserDocumentActivity {
     pub last_event_id: i64,
 }
 
+/// Who writes under each CRDT client id of a document: the member who
+/// first wrote under it, or `None` for the server's own edits
+/// (`FR-COLLAB-024`).
+pub type ClientOwners = HashMap<u64, Option<UserId>>;
+
+/// The clients `owner` must claim for an update that holds items of
+/// `clients`, each given with the clock its items end at. `held` is the
+/// clock the document's items of a client end at, zero when it has none.
+/// Only a client the update adds items under counts: items the document
+/// already holds, of whoever, are not written again. A client the document
+/// holds items of with nobody recorded (copied from another document) is
+/// nobody's: nobody writes under it again.
+///
+/// # Errors
+///
+/// [`RepositoryError::ForeignClient`] when the update adds items under a
+/// client that is another's, or nobody's.
+pub fn claim_clients(
+    owners: &ClientOwners,
+    clients: &[(u64, u32)],
+    owner: Option<UserId>,
+    held: impl Fn(u64) -> u32,
+) -> RepositoryResult<Vec<u64>> {
+    let mut claims = Vec::new();
+    for &(client, end) in clients {
+        let recorded = owners.get(&client);
+        // The owner's own client: the common case, and it needs no clock.
+        if recorded.is_some_and(|recorded| *recorded == owner) {
+            continue;
+        }
+        let held = held(client);
+        if end <= held {
+            continue;
+        }
+        if recorded.is_some() || held > 0 {
+            return Err(RepositoryError::ForeignClient);
+        }
+        claims.push(client);
+    }
+    Ok(claims)
+}
+
 /// The largest encoded state a document may have (`FR-COLLAB-022`): what the
 /// server can still send a subscriber as one update.
 pub const MAX_DOCUMENT_STATE_BYTES: usize = 256 * 1024 * 1024;
@@ -658,6 +730,10 @@ pub struct LoadedDocument {
     state: Arc<[u8]>,
     document: OnceLock<CrdtDocument>,
     pub last_event_id: i64,
+    /// `state` holds only what a reader's state vector lacked
+    /// (`FR-COLLAB-023`): an update to apply to what the reader holds, not
+    /// a document.
+    since: bool,
 }
 
 impl LoadedDocument {
@@ -669,7 +745,24 @@ impl LoadedDocument {
             state,
             document: OnceLock::new(),
             last_event_id,
+            since: false,
         }
+    }
+
+    /// What the document holds beyond a reader's state vector, as an
+    /// update for that reader (`FR-COLLAB-023`).
+    pub(crate) fn since(update: Vec<u8>, last_event_id: i64) -> Self {
+        Self {
+            state: update.into(),
+            document: OnceLock::new(),
+            last_event_id,
+            since: true,
+        }
+    }
+
+    /// Whether [`Self::state`] is only what a reader's state vector lacked.
+    pub fn is_since(&self) -> bool {
+        self.since
     }
 
     /// `document`, built already, and its encoded state.
@@ -679,6 +772,7 @@ impl LoadedDocument {
             state: document.encode_state().into(),
             document: OnceLock::from(document),
             last_event_id,
+            since: false,
         }
     }
 
@@ -689,6 +783,7 @@ impl LoadedDocument {
 
     /// The document, built from [`Self::state`] the first time it is read.
     pub fn document(&self) -> &CrdtDocument {
+        debug_assert!(!self.since, "a partial state is not a document");
         self.document
             .get_or_init(|| CrdtDocument::rebuild(&self.state))
     }

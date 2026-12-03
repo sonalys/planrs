@@ -4,7 +4,7 @@ import StarterKit from '@tiptap/starter-kit'
 import { prosemirrorJSONToYXmlFragment } from '@tiptap/y-tiptap'
 import { describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
-import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
+import { PAGE_BODY_ROOT, richTextRoot } from '@/lib/collab/pageBody'
 import type { SectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { sectionContent } from './sectionContent'
@@ -70,7 +70,7 @@ const pageText = {
 
 function pageBody(json: unknown = pageText): Y.XmlFragment {
   const doc = new Y.Doc()
-  const body = doc.getXmlFragment(PAGE_BODY_ROOT)
+  const body = doc.getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
   prosemirrorJSONToYXmlFragment(flowSchema, json, body)
   return body
 }
@@ -151,7 +151,7 @@ describe('sectionContent', () => {
       { id: 'a' as SectionId, type: 'text', value: 'Plain\n\nlines' },
       { id: 'b' as SectionId, type: 'heading', level: 1, value: 'Top' },
     ]
-    const empty = new Y.Doc().getXmlFragment(PAGE_BODY_ROOT)
+    const empty = new Y.Doc().getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
     expect(sectionContent(empty, 'a', blocks)).toEqual({
       kind: 'text',
       doc: '<p>Plain</p><p>lines</p>',
@@ -165,7 +165,7 @@ describe('sectionContent', () => {
   })
 
   it('keeps an empty text section editable', () => {
-    const body = new Y.Doc().getXmlFragment(PAGE_BODY_ROOT)
+    const body = new Y.Doc().getXmlFragment(richTextRoot(PAGE_BODY_ROOT))
     body.insert(0, [new Y.XmlElement('flowSection')])
     const section = body.get(0) as Y.XmlElement
     section.setAttribute('id', 'empty')
