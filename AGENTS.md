@@ -208,8 +208,10 @@ when its task is closed. A read-only look needs no worktree of its own.
 1. Shell tool with `background: true`, `workdir` at the checkout root, and
    no `timeout` (a timeout stops it): `bash scripts/agent-env.sh up`
 2. Shell tool: `bash scripts/agent-env.sh wait --page "Feature tour"`, or
-   without `--page` for the welcome page. It prints `ready <url>` and
-   `browser: <snippet>`.
+   without `--page` for the welcome page. It prints `ready <url>`, the
+   `env:` file, the administrator's `username:` and `password:`, the
+   `containers:` it runs, and `browser: <snippet>`; `up` prints the same
+   lines but the snippet.
 3. `execute`: paste the snippet. It returns the id of a signed-in tab on
    that page; then `tools.browser.screenshot({ tabID })`, `snapshot`, or
    `evaluate`. Without `tools.browser` (a `general` subagent, for example),
