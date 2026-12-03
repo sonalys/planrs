@@ -8,6 +8,7 @@ import {
   MAX_SELECTION_TEXT,
 } from './awareness'
 import { tryDocumentId, tryUserId } from '@/lib/models/ids'
+import { isBlockCaret } from '@/lib/navigation/blockCaret'
 import {
   OPAQUE_ATOM_SELECTOR,
   opaqueAtomElements,
@@ -291,6 +292,9 @@ export function buildSelectionReport(
     }
   }
   if (!selection || selection.rangeCount === 0) return null
+  // The caret beside a block (FR-SECTION-097) sits in an empty editing host
+  // that only shows it; there is no text selection to report.
+  if (isBlockCaret(selection.anchorNode)) return null
   const range = selection.getRangeAt(0)
   const parts: AwarenessSelectionPart[] = []
   for (const serializer of serializers) {

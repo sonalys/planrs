@@ -5,6 +5,7 @@ import {
   type TableCellPosition,
   tableCellKey,
 } from '@/lib/table/tableCells'
+import { isBlockCaret } from './blockCaret'
 import {
   fieldOffsetForColumn,
   setContentEditableCaretAtColumn,
@@ -314,6 +315,9 @@ export async function focusTextSection(id: string, attempt = 0): Promise<void> {
 
 export function isTextEntryTarget(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false
+  // A caret position beside a block is editable only to show the caret
+  // (FR-SECTION-097); it holds no text of its own to select or type into.
+  if (isBlockCaret(target)) return false
   const input = target.closest('input')
   if (input instanceof HTMLInputElement) {
     // Checkboxes and radios have no text of their own; Ctrl+A on one should

@@ -523,8 +523,12 @@ describe('PageSections caret moves around a real canvas', () => {
     )
     const widget = block.closest('[data-section-widget-frame]')
     expect(widget).not.toBeNull()
-    expect(widget?.contains(window.getSelection()?.anchorNode ?? null)).toBe(
-      false,
+    // FR-SECTION-097: no text caret is left in the canvas; the only
+    // selection is the browser's caret inside the caret position.
+    const selection = window.getSelection()
+    expect(selection?.isCollapsed).toBe(true)
+    expect(caretAfterCanvas()?.contains(selection?.anchorNode ?? null)).toBe(
+      true,
     )
   })
 })

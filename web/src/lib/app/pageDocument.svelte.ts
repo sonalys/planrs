@@ -42,6 +42,7 @@ import { UpdateBatcher } from '@/lib/collab/updateBatcher'
 import type { DocumentId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import { memberDisplayName } from '@/lib/models/users'
+import { BLOCK_CARET_SELECTOR } from '@/lib/navigation/blockCaret'
 import {
   cellFocusKeyFromTarget,
   focusKeyFromTarget,
@@ -234,7 +235,11 @@ async function restoreFocusedBlock(selector: string, token: number): Promise<voi
       const block = document.querySelector<HTMLElement>(selector)
       const editable = block?.isContentEditable
         ? block.closest<HTMLElement>('[contenteditable="true"]')
-        : block?.querySelector<HTMLElement>('[contenteditable="true"]')
+        : // The carets beside a block are editable only to show the caret
+          // (FR-SECTION-097); the block's own text is what gets focus back.
+          block?.querySelector<HTMLElement>(
+            `[contenteditable="true"]:not(${BLOCK_CARET_SELECTOR})`,
+          )
       if (block && editable) {
         editable.focus({ preventScroll: true })
         // Inside the block, not at the end of the whole editor.

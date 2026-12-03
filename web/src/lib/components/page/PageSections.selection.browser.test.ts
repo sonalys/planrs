@@ -1373,7 +1373,11 @@ describe('PageSections caret after a block from a press beside it', () => {
     }
   }
 
-  /** The caret is after the block, and no text caret is left inside it. */
+  /**
+   * The caret is beside the block, and no text caret is left inside the
+   * block: the only selection is the collapsed one inside the caret itself,
+   * where the browser draws its caret (FR-SECTION-097).
+   */
   async function expectCaretAfter(
     block: HTMLElement,
     caret: HTMLElement,
@@ -1382,8 +1386,9 @@ describe('PageSections caret after a block from a press beside it', () => {
     const frame = block.closest('[data-section-widget-frame]')
     expect(frame).not.toBeNull()
     const selection = window.getSelection()
-    expect(frame?.contains(selection?.anchorNode ?? null)).toBe(false)
-    expect(frame?.contains(selection?.focusNode ?? null)).toBe(false)
+    expect(selection?.isCollapsed).toBe(true)
+    expect(caret.contains(selection?.anchorNode ?? null)).toBe(true)
+    expect(caret.contains(selection?.focusNode ?? null)).toBe(true)
   }
 
   // FR-SECTION-083, FR-SECTION-010
@@ -1441,7 +1446,7 @@ describe('PageSections caret after a block from a press beside it', () => {
     expect(onRemoveBlockEnd).toHaveBeenCalledWith(imageBlock)
   })
 
-  // FR-SECTION-050
+  // FR-SECTION-050, FR-SECTION-097
   it('draws the caret after an image in the page text color in light, dark, and forced colors', async () => {
     const { container, caretOf, picture, press } = await setupBlocks()
     const image = picture()
@@ -1460,26 +1465,27 @@ describe('PageSections caret after a block from a press beside it', () => {
     }
     const emulate = (features: Array<{ name: string; value: string }>) =>
       session.send('Emulation.setEmulatedMedia', { features })
+    // The browser's caret takes the caret position's text color (its
+    // caret-color is left at auto), as the caret in the page's text does.
+    const caretColor = (): string => {
+      const style = getComputedStyle(caret)
+      return style.caretColor === 'auto' ? style.color : style.caretColor
+    }
     try {
       const light = colorOf('var(--text)')
-      expect(getComputedStyle(caret).backgroundColor).toBe(light)
+      expect(caretColor()).toBe(light)
 
       await emulate([{ name: 'prefers-color-scheme', value: 'dark' }])
       await waitFor(() => expect(colorOf('var(--text)')).not.toBe(light))
-      expect(getComputedStyle(caret).backgroundColor).toBe(
-        colorOf('var(--text)'),
-      )
+      expect(caretColor()).toBe(colorOf('var(--text)'))
 
-      // Forced colors repaint backgrounds: the bar is a border in the
-      // system text color, still 2px wide.
+      // Forced colors: the system text color, as for any text caret, and
+      // still no more than 2px of it.
       await emulate([{ name: 'forced-colors', value: 'active' }])
       await waitFor(() =>
         expect(matchMedia('(forced-colors: active)').matches).toBe(true),
       )
-      const style = getComputedStyle(caret)
-      expect(style.borderLeftStyle).toBe('solid')
-      expect(style.borderLeftWidth).toBe('2px')
-      expect(style.borderLeftColor).toBe(colorOf('CanvasText'))
+      expect(caretColor()).toBe(colorOf('CanvasText'))
       expect(caret.getBoundingClientRect().width).toBeCloseTo(2, 0)
     } finally {
       await emulate([])
@@ -1661,7 +1667,9 @@ describe('PageSections caret before a block', () => {
 
     const before = caret('start', picture)
     await waitFor(() => expect(document.activeElement).toBe(before))
-    expect(window.getSelection()?.rangeCount ?? 0).toBe(0)
+    // FR-SECTION-097: the only selection is the browser's caret inside it.
+    expect(window.getSelection()?.isCollapsed).toBe(true)
+    expect(before.contains(window.getSelection()?.anchorNode ?? null)).toBe(true)
     // FR-SECTION-089: a bar just left of the image, as tall as the image.
     await waitFor(() => {
       const bar = before.getBoundingClientRect()
@@ -3084,4 +3092,109 @@ describe('PageSections drag selection of the first and last blocks', () => {
     }
     expect(found).toEqual(wanted)
   }, 120_000)
+})
+
+describe('PageSections caret beside a block is the browser caret', () => {
+  /** The height the browser gives a line of text, and so its caret, in `element`'s font. */
+  function textHeightIn(element: HTMLElement): number {
+    const style = getComputedStyle(element)
+    const box = document.createElement('div')
+    box.style.cssText = 'position: fixed; inset: 0 auto auto 0; visibility: hidden;'
+    const text = document.createElement('span')
+    text.style.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`
+    text.textContent = 'x'
+    box.append(text)
+    document.body.append(box)
+    const height = text.getBoundingClientRect().height
+    box.remove()
+    return height
+  }
+
+  function caretBeside(container: HTMLElement, side: 'start' | 'end'): HTMLElement {
+    const found = container.querySelector<HTMLElement>(
+      `[data-block-${side}="${checklist}"]`,
+    )
+    if (!found) throw new Error(`caret ${side} of the checklist missing`)
+    return found
+  }
+
+  // FR-SECTION-097, FR-SECTION-050, FR-SECTION-089
+  it('shows the browser caret, as tall as the block, before and after it', async () => {
+    const container = setup()
+    await flowAndLabels(container)
+
+    for (const side of ['end', 'start'] as const) {
+      const caret = caretBeside(container, side)
+      caret.focus()
+      await waitFor(() => expect(document.activeElement).toBe(caret))
+      const selection = window.getSelection()
+      // The browser draws its own caret where the selection is collapsed.
+      expect(caret.isContentEditable).toBe(true)
+      expect(selection?.isCollapsed).toBe(true)
+      expect(caret.contains(selection?.anchorNode ?? null)).toBe(true)
+      // One line of the caret's text, and so the caret, spans the block.
+      const height = caret.getBoundingClientRect().height
+      expect(height).toBeGreaterThan(40)
+      await waitFor(() => {
+        expect(Number.parseFloat(getComputedStyle(caret).lineHeight)).toBeCloseTo(height, 0)
+        expect(Math.abs(textHeightIn(caret) - height)).toBeLessThanOrEqual(1.5)
+      })
+      // No drawn bar blinks on a timer of its own.
+      expect(getComputedStyle(caret).animationName).toBe('none')
+      expect(getComputedStyle(caret).backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      // The caret is no text selection that collaborators would be shown.
+      expect(activeSelectionReport()).toBeNull()
+    }
+  })
+
+  // FR-SECTION-098
+  it('puts no caret position after a text block in the page text', async () => {
+    const container = setup()
+    await flowAndLabels(container)
+
+    expect(caretBeside(container, 'end')).not.toBeNull()
+    expect(container.querySelector(`[data-block-end="${textA}"]`)).toBeNull()
+    expect(container.querySelector(`[data-block-end="${textC}"]`)).toBeNull()
+    expect(container.querySelectorAll('.block-end-caret')).toHaveLength(1)
+  })
+
+  // FR-SECTION-097
+  it('keeps the caret as tall as the block when the block grows', async () => {
+    const container = setup()
+    await flowAndLabels(container)
+    const caret = caretBeside(container, 'end')
+    caret.focus()
+    await waitFor(() => expect(document.activeElement).toBe(caret))
+    const before = caret.getBoundingClientRect().height
+    const block = caret.closest<HTMLElement>('[data-page-section]')
+    if (!block) throw new Error('checklist section missing')
+    block.style.minHeight = `${before + 60}px`
+
+    await waitFor(() => {
+      const height = caret.getBoundingClientRect().height
+      expect(height).toBeGreaterThan(before + 30)
+      expect(Number.parseFloat(getComputedStyle(caret).lineHeight)).toBeCloseTo(height, 0)
+    })
+  })
+
+  // FR-SECTION-097
+  it('takes no text typed at the caret and leaves no selection behind', async () => {
+    const container = setup()
+    const { flow, labels } = await flowAndLabels(container)
+    const caret = caretBeside(container, 'end')
+    const text = flow.textContent
+    caret.focus()
+    await waitFor(() => expect(document.activeElement).toBe(caret))
+
+    await userEvent.keyboard('xy ')
+
+    expect(caret.textContent).toBe('')
+    expect(caret.childNodes).toHaveLength(0)
+    expect(flow.textContent).toBe(text)
+    expect(document.activeElement).toBe(caret)
+
+    labels[0]?.focus()
+    await waitFor(() => expect(document.activeElement).toBe(labels[0]))
+    expect(caret.contains(window.getSelection()?.anchorNode ?? null)).toBe(false)
+  })
 })

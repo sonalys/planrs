@@ -184,6 +184,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     type SectionCommand,
     type SectionCommandId,
   } from '@/lib/models/sectionCommands'
+  import { isBlockCaret } from '@/lib/navigation/blockCaret'
   import { caretRangeAtPoint } from '@/lib/navigation/caretColumn'
   import { iconMarkup } from '@/lib/components/common/icons'
   import CopyLinkButton from '@/lib/components/page/CopyLinkButton.svelte'
@@ -1914,6 +1915,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   /** The ProseMirror positions covered by the part of a DOM range in this view. */
   function ownsDOMPosition(node: globalThis.Node, viewDOM: HTMLElement): boolean {
     const element = node instanceof Element ? node : node.parentElement
+    // FR-SECTION-097: the caret beside a block is drawn in an editing host of
+    // its own inside the page editor; it is no position in this editor's text.
+    if (isBlockCaret(element)) return false
     return element?.closest('.rich-text-content') === viewDOM
   }
 

@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -221,11 +221,20 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   move the caret to the position after that block, and Enter at that position
   shall add an empty text block below it.
 - **FR-SECTION-050** While the caret is after a block, the system shall show it
-  as a blinking bar as tall as the block and beside the block's content, never
-  on top of it; with reduced motion requested the bar shall not blink. For an
-  image block the bar shall stand just right of the image and be as tall as
-  the image, also when the image is narrower than the page, and it shall be
-  drawn in the page's text color so it is as visible as a text caret.
+  as a caret as tall as the block and beside the block's content, never on top
+  of it, blinking as the caret in text does (`FR-SECTION-097`). For an image
+  block the caret shall stand just right of the image and be as tall as the
+  image, also when the image is narrower than the page, and it shall be drawn
+  in the page's text color so it is as visible as a text caret.
+- **FR-SECTION-097** While the caret is before or after a block, the system
+  shall show the browser's own text caret there, so that it blinks at the same
+  rate as the caret in text, restarts its blink when it arrives as that caret
+  does, and stops blinking whenever the system's caret settings stop that
+  caret; nothing typed there shall be inserted as text.
+- **FR-SECTION-098** The system shall offer a caret position after a block
+  only for an opaque block (a checklist, table, view, canvas, image, or link);
+  the end of a text or heading block is a position in its own text, so no
+  caret or hover bar shall appear beside it.
 
 #### The caret before a block
 
@@ -235,11 +244,11 @@ between them as they move a text caret.
 
 - **FR-SECTION-089** While the caret is before a block, the system shall show
   it as the caret after a block is shown (`FR-SECTION-050`), on the other
-  side: a bar as tall as the block just left of the block's content, never on
-  top of it, blinking unless reduced motion is requested, drawn in the page's
-  text color, and, for an image block, as tall as the image and just left of
-  it wherever the image is aligned (`FR-IMAGE-046`). It shall not be a Tab
-  stop (`FR-SECTION-025`).
+  side: a caret as tall as the block just left of the block's content, never
+  on top of it, blinking as the caret in text does (`FR-SECTION-097`), drawn
+  in the page's text color, and, for an image block, as tall as the image and
+  just left of it wherever the image is aligned (`FR-IMAGE-046`). It shall not
+  be a Tab stop (`FR-SECTION-025`).
 - **FR-SECTION-090** When a writer presses the mouse to the left of an opaque
   block (a checklist, table, view, canvas, image, or link), in the blank space
   beside its content at the block's height, whether inside the block's frame
@@ -580,21 +589,23 @@ between them as they move a text caret.
   `PageSections.selection.browser.test.ts` presses with a real mouse right
   of a table, a view, a canvas, an image, and a checklist with no entries
   in the page margin, and right of an image narrower than the page inside
-  its frame; it asserts the caret after that block has focus with no DOM
-  selection left inside the block's frame, and that Backspace or Delete
+  its frame; it asserts the caret after that block has focus with the only
+  selection collapsed inside the caret itself, none left in the block's
+  content (`FR-SECTION-097`), and that Backspace or Delete
   there asks to remove that block (`onRemoveBlockEnd`, the app's
   `removeBlockAtEnd`, whose undo `FR-SECTION-028` covers). A press right of
   a checklist entry puts the caret at the end of the entry
   (`FR-SECTION-070`). For the narrow image it asserts the bar starts within 6px right
-  of the image and spans the image's height, and draws it in the page's
-  text color in the light and dark schemes and as a `CanvasText` border
-  under forced colors (`placeCaretBesideBlock` in
+  of the image and spans the image's height, and that the browser's caret
+  there takes the page's text color in the light and dark schemes and
+  `CanvasText` under forced colors, still 2px wide (`placeCaretBesideBlock` in
   `PageSections.svelte`, `.block-end-caret` in `app.css`). Running-app
   check: the undo shortcut after that Backspace restores the block.
 - `FR-SECTION-089`–`FR-SECTION-096` — `PageSections.selection.browser.test.ts`
   (`PageSections caret before a block`) presses with a real mouse in the
   frame left of a centred image and asserts the caret before it has focus
-  with no DOM selection, its bar stands within 6px left of the image and
+  with the only selection collapsed inside it (`FR-SECTION-097`), its bar
+  stands within 6px left of the image and
   spans its height, and it is no Tab stop (`FR-SECTION-089`,
   `FR-SECTION-090`); End and Home move between the carets after and before
   the block, a second End or Home stays, and the page does not scroll
@@ -750,9 +761,33 @@ between them as they move a text caret.
   counts unchanged and focuses the caret target, and Enter there adds a text
   block (`focusBlockEnd` in `focusNavigation.ts`).
 - `FR-SECTION-050` — verified in the running app: the focused caret target of
-  a table and of a checklist measures the block's full height, sits 3px past
-  the block's right edge, and runs the `block-end-caret-blink` animation
-  (`app.css`).
+  a table and of a checklist measures the block's full height and sits 3px
+  past the block's right edge (`.block-end-caret` in `app.css`); its blink is
+  the browser's (`FR-SECTION-097`).
+- `FR-SECTION-097` — `PageSections.selection.browser.test.ts` ("caret beside
+  a block is the browser caret") focuses the carets after and before a
+  checklist and asserts each is an editing host holding the only, collapsed
+  selection, that one line of text in its font (the height the browser gives
+  its caret) and its line height both equal the block's height, also after
+  the block grows, that no animation or drawn bar of its own is shown, that
+  no awareness selection is reported for it, and that typed text is not
+  inserted and no selection stays behind when focus leaves
+  (`showBlockCaret`, `hideBlockCaret`, `refuseBlockCaretInput` in
+  `web/src/lib/navigation/blockCaret.ts`; `isBlockCaret` keeps the caret out
+  of `isTextEntryTarget`, `takesTextPaste`, the page editor's
+  `ownsDOMPosition`, `buildSelectionReport`, and the reconnect focus
+  restore). The caret's browser-drawn height was checked in headless
+  Chromium screenshots: a 78px checklist shows a 78px caret, blinking, at
+  the bar's place. Firefox draws a caret as tall as the font in the same way;
+  on Linux it widens a tall caret, which the 2px `overflow: clip` box cuts
+  back to the bar's width. The blink follows the system's caret settings,
+  as for the caret in text, not `prefers-reduced-motion`.
+- `FR-SECTION-098` — `PageSections.test.ts` ("gives only an opaque block a
+  caret position after it") renders a heading, a text block, and a table and
+  finds a caret after the table only; `PageSections.selection.browser.test.ts`
+  ("puts no caret position after a text block in the page text") finds none
+  after the text blocks of the page text (`blockEndCaret` in
+  `PageSections.svelte` renders only for `isOpaqueSection`).
 - `FR-SECTION-051`, `FR-SECTION-052` — `undoTimeline.test.ts` covers the order
   across owners, thirty steps, redo, and redo dropped by a new change; the
   live app, with the caret in one paragraph, undoes in order a label edit, a
