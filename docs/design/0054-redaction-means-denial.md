@@ -52,9 +52,12 @@ redacting it (`FR-IMAGE-039`).
   stays shown; its subscription comes back with the connection (DR-0004) and
   brings any change, or the server's refusal. A checklist entry that has not
   shown its values yet shows as not available offline while the connection is
-  offline and stays loading while it is online (`FR-CHECK-063`). Checklist
-  reads tell a refusal from a transport failure by the server's codes, not by
-  a list of transport failures, because transport failures come in many
+  offline and stays loading while it is online (`FR-CHECK-063`,
+  `FR-CHECK-064`, `FR-CHECK-065`). Checklist and table reads tell a refusal
+  from a transport failure by recognising the server's refusal (its
+  `forbidden` or `not found` answer, or a subscription closed with
+  `DOCUMENT_UNAVAILABLE`) through one shared check, not by a list of
+  transport failures, because transport failures come in many
   shapes (timeouts, fetch errors, close codes, cache misses) and any new one
   would otherwise redact again.
 - **A target the device holds nothing of shows as not available offline.**
@@ -66,19 +69,22 @@ redacting it (`FR-IMAGE-039`).
   drawn muted, not with the redacted look. Only the label changes: the value
   stays hidden, no link is drawn, no subscription is opened, and the offline
   cache is not read for an id the access snapshot cannot vouch for, as DR-0011
-  requires. The placeholder stands in for a value and is not content, so a
-  copy does not carry it. When the connection returns, DR-0011's online rule
-  (`FR-ACCESS-007`) applies: the target is looked up, shown once the server
-  confirms it, and redacted only on a denial.
+  requires. The placeholder stands in for a value and is not content, so it is
+  never saved into a page and a copy does not carry it (`FR-ACCESS-013`).
+  When the connection returns, by either the browser coming back online or
+  the server connection reopening, every target in this state is looked up
+  again (`FR-ACCESS-015`) and DR-0011's online rule (`FR-ACCESS-007`)
+  applies: the target is shown once the server confirms it, and redacted only
+  on a denial.
 - **An answer from the device's own copy is never remembered as a denial.**
-  When a lookup ends with the connection marked offline, its empty answer
+  A lookup whose answer came from the device's copy rather than the server
   records nothing; the target is looked up again once the connection returns
-  and the access model is rebuilt (`FR-ACCESS-011`). Only the server's own
-  answer is remembered as a denial.
+  (`FR-ACCESS-011`, `FR-ACCESS-015`). Only the server's own answer is
+  remembered as a denial.
 - **A known denial still redacts offline.** A target the device's access
-  model or a remembered server answer denies stays redacted while offline, so
-  DR-0011's invariant that a known denial always redacts holds on both sides
-  of the connection.
+  model or a remembered server answer denies stays redacted while offline
+  (`FR-ACCESS-014`), so DR-0011's invariant that a known denial always
+  redacts holds on both sides of the connection.
 
 This supersedes only DR-0011's sentence "Offline, `unknown` stays redacted"
 and its invariant "offline unknown targets are redacted". The rest of DR-0011
@@ -107,19 +113,19 @@ stands.
   redacted. Its value stays hidden, so this fails toward showing less, not
   more.
 - **Invariants** — redaction only on a server refusal or a denial by the
-  device's access model (`FR-ACCESS-012`, `FR-CHECK-063`, `FR-TABLE-087`); a
+  device's access model (`FR-ACCESS-012`, `FR-CHECK-065`, `FR-TABLE-087`); a
   value already shown survives a dropped connection (`FR-CHECK-063`,
   `FR-TABLE-087`); no denial is remembered from the device's own copy
-  (`FR-ACCESS-011`); a known denial always redacts, online and offline; an
-  unknown target is shown only after the server confirms it
-  (`FR-ACCESS-007`).
+  (`FR-ACCESS-011`); a known denial always redacts, online and offline
+  (`FR-ACCESS-014`); an unknown target is shown only after the server
+  confirms it (`FR-ACCESS-007`).
 - **The placeholder is drawn, never stored** — a reference not available
   offline draws its placeholder in place of the stored label and marks it,
   so the placeholder never reaches the page's content, and a copy keeps the
-  reference while leaving the placeholder text out (`FR-ACCESS-012`).
+  reference while leaving the placeholder text out (`FR-ACCESS-013`).
 - **Follow-up** — no test yet drives the browser's own return to the
-  network end to end; the reconnect is covered at the level of the access
-  decision and each surface's resolver.
+  network end to end; the reconnect is covered at the level of the
+  connection flag and each surface's resolver (`FR-ACCESS-015`).
 
 ## Alternatives considered
 

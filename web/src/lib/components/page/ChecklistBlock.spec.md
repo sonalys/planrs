@@ -171,16 +171,16 @@ remain references.
   block is shown, the system shall draw the rows that changed together, at
   most once per frame of the screen, instead of rebuilding every row for
   each entry that arrived.
-- **FR-CHECK-063** When an entry's page cannot be read because the
-  connection to the server is closed, lost, or slow to answer, or because
-  the device holds no copy of the page while offline, the system shall not
-  redact the entry: an entry that shows its label and checked state shall
-  keep showing them, and an entry with nothing to show shall show as not
-  available offline while the connection is offline (`FR-ACCESS-012`) and
-  stay loading while it is online, until the server answers after the
-  connection returns. The system shall redact an entry only when the server
-  refuses the entry's page or ends its subscription because the page is
-  unavailable, or when the device's access model denies it.
+- **FR-CHECK-063** When the connection to the server closes, is lost, or is
+  slow to answer while an entry shows its label and checked state, the
+  system shall keep showing them.
+- **FR-CHECK-064** When an entry's page cannot be read and the entry has
+  nothing to show, the system shall show the entry as not available offline
+  while the connection is offline (`FR-ACCESS-012`) and as loading while it
+  is online, until the server answers.
+- **FR-CHECK-065** The system shall redact a checklist entry only when the
+  server refuses the entry's page, the server ends the entry's subscription
+  because the page is unavailable, or the device's access model denies it.
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
