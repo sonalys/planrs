@@ -53,6 +53,12 @@ pub const BLOCK_PARENTS_ROOT: &str = "map:parents";
 /// document is given what this names.
 pub const REFERENCES_ROOT: &str = "map:references";
 
+/// The members a document tags (DR-0060): the member's id, as the register
+/// of references holds a target's. Whoever writes a mention of a member
+/// writes the member here too, so who is tagged is known without reading
+/// the document's text.
+pub const MENTIONS_ROOT: &str = "map:mentions";
+
 /// How much of a document it depends on a reader needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReferenceNeed {
@@ -524,6 +530,10 @@ pub struct CrdtDocument {
     /// Set whenever the register of what the document depends on changes.
     #[cfg(not(target_arch = "wasm32"))]
     references_changed: Arc<AtomicBool>,
+    mentions: MapRef,
+    /// Set whenever the register of the members the document tags changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    mentions_changed: Arc<AtomicBool>,
     /// Set whenever a structural root (shape, sections, properties, page
     /// layout) changes. Rich-text fragments are separate roots, so ordinary
     /// typing does not set it. Used to skip full snapshot validation on the
@@ -636,6 +646,16 @@ impl CrdtDocument {
                 observed_references.store(true, Ordering::Relaxed);
             });
         }
+        let mentions = doc.get_or_insert_map(MENTIONS_ROOT);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mentions_changed = Arc::new(AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let observed_mentions = mentions_changed.clone();
+            mentions.observe_deep("mentions_changed", move |_txn, _events| {
+                observed_mentions.store(true, Ordering::Relaxed);
+            });
+        }
         let structure_changed = Arc::new(AtomicBool::new(false));
         // Any event below a structural root counts, whatever shared type
         // raised it. A value in these roots may itself be a shared type, and
@@ -705,6 +725,9 @@ impl CrdtDocument {
             references,
             #[cfg(not(target_arch = "wasm32"))]
             references_changed,
+            mentions,
+            #[cfg(not(target_arch = "wasm32"))]
+            mentions_changed,
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
@@ -818,6 +841,7 @@ impl CrdtDocument {
         self.take_section_changes();
         self.properties_changed.store(false, Ordering::Relaxed);
         self.references_changed.store(false, Ordering::Relaxed);
+        self.mentions_changed.store(false, Ordering::Relaxed);
         let recorder = UpdateRecorder::default();
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
         let result = edit(self);
@@ -1587,6 +1611,42 @@ impl CrdtDocument {
             .is_some()
     }
 
+    /// The members this document tags, by id: the register as stored, in
+    /// ascending order, at most [`MAX_REFERENCES`]. An entry whose value is
+    /// not `true` is skipped.
+    #[must_use]
+    pub fn mentions(&self) -> Vec<String> {
+        let txn = self.doc.transact();
+        let mut mentions: Vec<String> = self
+            .mentions
+            .iter(&txn)
+            .filter(|(_, value)| matches!(value, yrs::Out::Any(Any::Bool(true))))
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        mentions.sort_unstable();
+        mentions.truncate(MAX_REFERENCES);
+        mentions
+    }
+
+    /// Registers a member this document tags. A member it already tags
+    /// writes nothing.
+    pub fn set_mention(&mut self, id: &str) -> Result<(), CrdtError> {
+        if id.is_empty() {
+            return Err(CrdtError::EmptyName("mention"));
+        }
+        self.mentions
+            .try_update(&mut self.doc.transact_mut(), id, Any::Bool(true));
+        Ok(())
+    }
+
+    /// Takes a member out of the register. `false` when the member was not
+    /// there.
+    pub fn remove_mention(&mut self, id: &str) -> bool {
+        self.mentions
+            .remove(&mut self.doc.transact_mut(), id)
+            .is_some()
+    }
+
     /// The ids a list root holds, in order, as stored. `name` is the name
     /// after `list:`.
     pub fn list_ids(&self, name: &str) -> Result<Vec<String>, CrdtError> {
@@ -1944,6 +2004,20 @@ impl CrdtDocument {
         self.references_changed.swap(false, Ordering::Relaxed)
     }
 
+    /// Whether the register of the members the document tags changed since
+    /// this was last asked.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the server once it acts on who a document tags (DR-0060)"
+        )
+    )]
+    pub(crate) fn take_mentions_changed(&self) -> bool {
+        self.mentions_changed.swap(false, Ordering::Relaxed)
+    }
+
     /// Whether anything below the `properties` root changed since this was
     /// last asked, a value nested in a property included.
     #[cfg(not(target_arch = "wasm32"))]
@@ -2043,6 +2117,7 @@ impl CrdtDocument {
         self.take_section_changes();
         self.properties_changed.store(false, Ordering::Relaxed);
         self.references_changed.store(false, Ordering::Relaxed);
+        self.mentions_changed.store(false, Ordering::Relaxed);
         self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
         self.structure_changed.store(false, Ordering::Relaxed);
@@ -2708,6 +2783,24 @@ mod wasm {
                         .ok_or_else(|| js_error(format!("'{need}' is no need of a reference")))?;
                     self.document.set_reference(id, need).map_err(js_error)?;
                 }
+            }
+            self.take_update()
+        }
+
+        /// The ids of the members this document tags, as a JSON array.
+        #[wasm_bindgen(js_name = mentions)]
+        pub fn mentions(&self) -> Result<String, JsValue> {
+            serde_json::to_string(&self.document.mentions()).map_err(js_error)
+        }
+
+        /// Registers a member this document tags, or with `tagged` false
+        /// takes the member out of the register.
+        #[wasm_bindgen(js_name = setMention)]
+        pub fn set_mention(&mut self, id: &str, tagged: bool) -> Result<Vec<u8>, JsValue> {
+            if tagged {
+                self.document.set_mention(id).map_err(js_error)?;
+            } else {
+                self.document.remove_mention(id);
             }
             self.take_update()
         }
@@ -4197,6 +4290,54 @@ mod tests {
         let odd = peer.transact().encode_state_as_update_v1(&before);
         apply_delta(&mut server, &odd).unwrap();
         assert_eq!(server.references().len(), 1);
+    }
+
+    // FR-COLLAB-030: a document registers the members it tags by the
+    // member's id, and the server knows when an update changed who they are.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_document_registers_the_members_it_tags_once() {
+        let (mut left, mut right) = synced_pair(&json!([]));
+        assert!(left.mentions().is_empty());
+        left.set_mention("ann").unwrap();
+        right.set_mention("ann").unwrap();
+        right.set_mention("bob").unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(left.mentions(), right.mentions());
+        assert_eq!(left.mentions(), ["ann", "bob"]);
+
+        // A member it tags already writes nothing.
+        let vector = left.state_vector();
+        left.set_mention("ann").unwrap();
+        assert_eq!(left.state_vector(), vector);
+        assert!(left.set_mention("").is_err());
+
+        // The server is told by an update that changes who is tagged, and
+        // by no other: not one that registers a reference.
+        let mut server = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        right.enable_update_recording();
+        right.set_reference("page", ReferenceNeed::All).unwrap();
+        let referenced = right.take_recorded_update().unwrap();
+        apply_delta(&mut server, &referenced).unwrap();
+        assert!(!server.take_mentions_changed());
+        assert!(server.take_references_changed());
+        right.set_mention("cid").unwrap();
+        assert!(right.remove_mention("bob"));
+        assert!(!right.remove_mention("bob"));
+        let retagged = right.take_recorded_update().unwrap();
+        apply_delta(&mut server, &retagged).unwrap();
+        assert!(server.take_mentions_changed());
+        assert!(!server.take_references_changed());
+        assert_eq!(server.mentions(), ["ann", "cid"]);
+
+        // A value that is not a tag is no mention.
+        let (peer, _) = raw_peer(&server);
+        let before = peer.transact().state_vector();
+        peer.get_or_insert_map(MENTIONS_ROOT)
+            .insert(&mut peer.transact_mut(), "odd", "yes");
+        let odd = peer.transact().encode_state_as_update_v1(&before);
+        apply_delta(&mut server, &odd).unwrap();
+        assert_eq!(server.mentions(), ["ann", "cid"]);
     }
 
     // FR-COLLAB-027: a list of ids is changed one id at a time.

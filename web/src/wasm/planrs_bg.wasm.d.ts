@@ -30,6 +30,7 @@ export const wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: n
 export const wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasmcrdtdocument_listIds: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
+export const wasmcrdtdocument_mentions: (a: number, b: number) => void;
 export const wasmcrdtdocument_mergeTrustedUpdate: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_moveBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_moveBlocks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
@@ -46,6 +47,7 @@ export const wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number)
 export const wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
