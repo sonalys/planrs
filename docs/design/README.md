@@ -1,6 +1,6 @@
 # Design records
 
-Status: maintained (2026-12-01)
+Status: maintained (2026-12-03)
 
 Design records explain **why** planrs works the way it does and what a change
 would cost. They are not requirement lists; behavior lives in the specs. Read
@@ -26,7 +26,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0008](0008-batched-share-relations.md) | Batched ancestor relation reads and share saves | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` |
 | [DR-0009](0009-manual-page-order.md) | Page order stored on workspace-index folder nodes | `FR-INDEX`, `FR-SIDEBAR` |
 | [DR-0010](0010-drag-preview-overlay.md) | Drag previews rendered in a fixed overlay instead of the browser drag image | `FR-DRAG`, `FR-SECTION`, `FR-TABLE` |
-| [DR-0011](0011-reference-metadata-resolution.md) | Unknown reference metadata is resolved on demand, not treated as denied | `FR-ACCESS` |
+| [DR-0011](0011-reference-metadata-resolution.md) | Unknown reference metadata is resolved on demand, not treated as denied (the offline rule superseded by DR-0054) | `FR-ACCESS` |
 | [DR-0012](0012-agent-code-navigation.md) | Agent code navigation uses a project-local MCP-to-LSP bridge | — |
 | [DR-0013](0013-single-page-editor-root.md) | One ProseMirror root per page, with opaque section widgets (superseded by DR-0014) | `FR-DOC`, `FR-SECTION`, `FR-CHECK`, `FR-TABLE`, `FR-EDITOR`, `FR-COLLAB` |
 | [DR-0014](0014-sectionless-page-blocks.md) | Page bodies are one ordered `page_blocks` array of opaque values; no section order or arrangement mode | `FR-DOC`, `FR-SECTION`, `FR-SYNC`, `FR-COLLAB` |
@@ -69,6 +69,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0051](0051-local-replicas-durable-outcomes.md) | Edits apply at once to long-lived local replicas; the server answers every update once, in order, with `update_ack` or `update_rejected { retry }` naming its update id (the CRDT id of the items it adds, or a hash of a delete-only update), computed the same way on both sides; a pending record leaves the device only on a durable answer, so a missed answer is reached again on replay; a final refusal drops that update and the document's later ones and rebuilds from the server's state (never a compensating update); updates may require documents made on the device, and a refused creation takes them along; checklist entries are written through replicas | `FR-COLLAB`, `FR-SYNC`, `FR-CHECK`, `FR-SESSION` |
 | [DR-0052](0052-binary-websocket-frames.md) | Every WebSocket message is binary, laid out for encode and decode time (fixed-width little-endian fields, 16-byte ids, length-prefixed strings), with both sides' codecs generated from one protocol definition (`websocket.protocol`, `scripts/wire-codegen.mjs`) over hand-tuned field primitives and checked against one vector file, not serde, WASM decoding, MessagePack, CBOR, or protobuf; updates and awareness travel as raw bytes; a subscription's acknowledgement and first state, a `document` event and its update, and one update's section events share a frame; relays are encoded once for every subscriber; the browser connects with its wire version and reloads on a `4426` close; no compression | `FR-WS`, `FR-COLLAB`, `FR-PRESENCE` |
 | [DR-0053](0053-batched-subscriptions-per-level.md) | A page opens in one batch per link level (the page; the lists, rows, and references its blocks name; the entries those name), not one request per document: the browser sends the subscriptions and other control messages of one synchronous step together, in frames up to the server's limit, and anything sent at once goes after them; the server answers a frame's consecutive subscriptions together, with one summaries query, the grants once, one query per ancestor level, and one load of the uncached documents, in shared frames; a checklist reads its entries from their subscriptions; the offline download goes a level at a time; one access model per batch; content updates start no access checks; the server still does not read block contents (DR-0014) | `FR-WS`, `NFR-WS`, `FR-SYNC`, `FR-COLLAB` |
+| [DR-0054](0054-redaction-means-denial.md) | Redaction means a denial: the server refusing a document or the device's access model denying it; a closed connection, a timeout, a network error, or a page not cached offline never redacts; a value already shown stays shown through a dropped connection; while offline, a target the device holds nothing of shows as not available offline with its value hidden; an answer from the device's own copy is never remembered as a denial (supersedes DR-0011's offline rule) | `FR-ACCESS`, `FR-CHECK`, `FR-TABLE` |
 
 ## Conventions
 

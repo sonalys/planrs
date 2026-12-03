@@ -15,9 +15,11 @@ a duplicated page copies.
 
 Related specs: [product.spec.md](../../../../../docs/specs/product.spec.md)
 (`FR-DOC`, `FR-ACCESS`), [DR-0002](../../../../../docs/design/README.md) for
-the CRDT document model, and
+the CRDT document model,
 [DR-0023](../../../../../docs/design/0023-part-ownership.md) for
-which checklist an entry belongs to.
+which checklist an entry belongs to, and
+[DR-0054](../../../../../docs/design/0054-redaction-means-denial.md) for why
+a lost connection does not redact an entry.
 
 ## Context
 
@@ -169,6 +171,16 @@ remain references.
   block is shown, the system shall draw the rows that changed together, at
   most once per frame of the screen, instead of rebuilding every row for
   each entry that arrived.
+- **FR-CHECK-063** When an entry's page cannot be read because the
+  connection to the server is closed, lost, or slow to answer, or because
+  the device holds no copy of the page while offline, the system shall not
+  redact the entry: an entry that shows its label and checked state shall
+  keep showing them, and an entry with nothing to show shall show as not
+  available offline while the connection is offline (`FR-ACCESS-012`) and
+  stay loading while it is online, until the server answers after the
+  connection returns. The system shall redact an entry only when the server
+  refuses the entry's page or ends its subscription because the page is
+  unavailable, or when the device's access model denies it.
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
@@ -454,6 +466,24 @@ remain references.
   arriving one after another build the block's rows once; a checklist reads
   its entries from their subscriptions (`NFR-WS-004`). Verified in the
   running app on a 300-entry checklist (DR-0053).
+- `FR-CHECK-063` — `blockChecklists.svelte.test.ts` ("checklist entries
+  without a connection"): an entry whose first read times out or is not
+  cached offline is neither loaded nor redacted and is marked not available
+  offline, while one whose subscription the server ends as unavailable is
+  redacted, and once the subscriptions answer every entry shows its label; a
+  connection closed as by a server restart leaves every shown label in
+  place, and a subscription ended as unavailable or answered `forbidden`
+  redacts that entry alone; a block built from entries it has no
+  subscriptions for redacts only the refused one (`entryRefused`,
+  `syncBlockChecklistItemSockets`, and `readBlockChecklistItemValues` in
+  `blockChecklists.svelte.ts`). `referenceAccessBatch.test.ts`: offline, an
+  entry the member can read under the saved offline access snapshot is not
+  redacted by the device's access model, and one under a page never shared
+  with them is. `ChecklistBlock.test.ts`: an entry not available offline
+  shows "[Not available offline]" with its reason as a tooltip, with no
+  loading placeholder, redaction, or label editor (`checklistViewItems` in
+  `checklistView.ts`, `ChecklistRowContent.svelte`, `.offline-checklist-label`
+  in `app.css`). DR-0054.
 - `FR-CHECK-058` — `checklistEntries.test.ts` marks an entry while its write
   is held open and finds it marked at once with every row still shown, and
   still so once the write and the entry's reread are done; a write that

@@ -436,13 +436,19 @@ shows it outside edit mode.
   rendering and linked view behavior beyond
   reference-valued cells and which cells link to a page (`FR-TABLE-063`,
   `FR-TABLE-064`).
+- Whether a row or cell whose page the device does not know is hidden as
+  redacted or as not available offline, which belongs to `FR-ACCESS-007` and
+  `FR-ACCESS-012` in
+  [product.spec.md](../../../../../docs/specs/product.spec.md) (DR-0054).
 
 ## Acceptance criteria
 
 - `FR-TABLE-087` — `tableData.svelte.test.ts`: a closed connection leaves
   every row shown and no denial remembered, and the server dropping one row's
   document redacts that row alone; verified in the running app by restarting
-  the server under an open page with a 200-row table (DR-0053).
+  the server under an open page with a 200-row table (DR-0053). The same
+  file marks a row the device does not know while offline as not available
+  offline instead of redacting it (`FR-ACCESS-012`, DR-0054).
 - `FR-TABLE-001` — `TableBlock.test.ts` dispatches a drag from a nested
   draggable grip and proves the row handler receives it; `dragImage.test.ts`
   covers the preview helper with a table-row element, `dragPreview.test.ts`

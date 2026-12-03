@@ -1,6 +1,6 @@
 # Properties and Typed Values Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -335,7 +335,9 @@ one-field-per-line editors; see the open questions.
 - Table row ordering and drag gestures, owned by
   [`TableBlock.spec.md`](../components/table/TableBlock.spec.md) (`FR-TABLE`).
 - Reference resolution and access redaction, owned by
-  [product.spec.md](../../../../docs/specs/product.spec.md) (`FR-ACCESS`).
+  [product.spec.md](../../../../docs/specs/product.spec.md) (`FR-ACCESS`),
+  including a reference value whose target is not available offline, which
+  shows as such and not as redacted (`FR-ACCESS-012`, DR-0054).
 - Rich text content inside pages.
 
 ## Acceptance criteria
