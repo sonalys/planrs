@@ -698,7 +698,7 @@ describe('CanvasBlock', () => {
     )
   })
 
-  // FR-CANVAS-163
+  // FR-CANVAS-163, FR-CANVAS-171
   it('shows the shapes’ None when an arrow comes first in the selection', async () => {
     const arrow = documentId('0190a000-0000-7000-8000-00000000d0a5')
     const objects = [
@@ -735,7 +735,7 @@ describe('CanvasBlock', () => {
       text_valign: 'bottom',
     }
     const onstyle = vi.fn()
-    const { drag, oncreate } = setup({ nextStyle, onstyle })
+    const { drag, oncreate, properties } = setup({ nextStyle, onstyle })
     await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
     for (const name of [
       'Stroke red',
@@ -753,6 +753,13 @@ describe('CanvasBlock', () => {
     expect(oncreate).toHaveBeenLastCalledWith(
       expect.objectContaining({ ...nextStyle, shape: 'rectangle' }),
     )
+    // A choice made for objects on the canvas is remembered too.
+    await properties(150, 130)
+    await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
+    expect(onstyle).toHaveBeenLastCalledWith({
+      ...nextStyle,
+      stroke_style: 'dashed',
+    })
   })
 
   // FR-CANVAS-160
@@ -865,6 +872,39 @@ describe('CanvasBlock', () => {
       '.canvas-text-editor',
     )
     if (!editor) throw new Error('no text editor')
+    await fireEvent.input(editor, { target: { value: 'Hi' } })
+    await fireEvent.keyDown(editor, { key: 'Escape' })
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: first, values: { text: 'Hi' } },
+    ])
+  })
+
+  // FR-CANVAS-162
+  it('keeps a centred text box in place when its position cannot be written', async () => {
+    const { surface, onchange, onlink, container } = setup({
+      objects: [
+        shape(first, {
+          shape: 'text',
+          x: 100,
+          y: 100,
+          width: 120,
+          height: 28,
+          text: '',
+          locked: ['x'],
+        }),
+      ],
+    })
+    await fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 110 }),
+    )
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '.canvas-text-editor',
+    )
+    if (!editor) throw new Error('no text editor')
+    // FR-CANVAS-170: a 7 typed into the text is text, not a command.
+    await fireEvent.keyDown(editor, { key: '7' })
+    expect(onlink).not.toHaveBeenCalled()
     await fireEvent.input(editor, { target: { value: 'Hi' } })
     await fireEvent.keyDown(editor, { key: 'Escape' })
     expect(onchange).toHaveBeenLastCalledWith([

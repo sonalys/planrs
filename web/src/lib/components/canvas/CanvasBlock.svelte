@@ -1608,14 +1608,21 @@
     if (object.shape === 'text') {
       // FR-CANVAS-162: the box fits its text and keeps the point the text
       // is aligned to, so the text stays where it was typed. A size that
-      // cannot be written stays as it is, and so does the box across it.
+      // cannot be written stays as it is, and so does a size whose change
+      // would need a position that cannot be written.
       const measured = measureText(current.value)
+      const keepWidth =
+        isLocked(object, 'width') ||
+        (isLocked(object, 'x') && object.text_align !== 'left')
+      const keepHeight =
+        isLocked(object, 'height') ||
+        (isLocked(object, 'y') && object.text_valign !== 'top')
       const box = rounded(
         fitTextBox(
           object,
           {
-            width: isLocked(object, 'width') ? object.width : measured.width,
-            height: isLocked(object, 'height') ? object.height : measured.height,
+            width: keepWidth ? object.width : measured.width,
+            height: keepHeight ? object.height : measured.height,
           },
           object.text_align,
           object.text_valign,

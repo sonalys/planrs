@@ -255,8 +255,10 @@ describe('storing a canvas change', () => {
 })
 
 describe('the style of the next object', () => {
-  // FR-CANVAS-167
+  // FR-CANVAS-167, FR-CANVAS-172
   it('starts from the style the device remembers and stores a new one', () => {
+    server.sent = []
+    const page = pageDocumentState.snapshot
     // The remembered corner is kept; a border the panel does not offer is not.
     expect(canvasState.nextStyle).toMatchObject({
       corner: 'sharp',
@@ -269,6 +271,9 @@ describe('the style of the next object', () => {
     expect(
       JSON.parse(localStorage.getItem('planrs:offline:canvasStyle') ?? 'null'),
     ).toEqual(chosen)
+    // Kept on the device only: no document is written, the page is as it was.
+    expect(server.sent).toEqual([])
+    expect(pageDocumentState.snapshot).toBe(page)
   })
 })
 
