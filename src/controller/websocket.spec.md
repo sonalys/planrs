@@ -4,9 +4,9 @@ Status: implemented (2026-12-03)
 
 Scope: how messages travel on the collaboration WebSocket: the version
 check when it opens, the binary frame layout in both directions, chunked
-updates, and which messages share a frame. What the messages mean, when
-they are sent, and how updates are answered stay in `FR-COLLAB` and
-`FR-SYNC`.
+updates, which messages share a frame, and what opening a page costs in
+frames and storage reads. What the messages mean, when they are sent, and
+how updates are answered stay in `FR-COLLAB` and `FR-SYNC`.
 
 Implemented by: `src/controller/websocket.protocol` (the layout),
 `scripts/wire-codegen.mjs` (generates `src/controller/ws_messages.rs`,
@@ -14,7 +14,11 @@ Implemented by: `src/controller/websocket.protocol` (the layout),
 `src/controller/ws_codec.rs` and `web/src/lib/api/wireRuntime.ts` (field
 primitives), `src/controller/ws_protocol.rs`, `src/controller/ws_session.rs`,
 `src/controller/events.rs`, `src/controller/awareness.rs`,
-`web/src/lib/api/socket.ts`, `web/src/lib/api/chunks.ts`. Related specs:
+`web/src/lib/api/socket.ts`, `web/src/lib/api/chunks.ts`; batched
+subscriptions (DR-0053): `src/controller/access.rs`,
+`src/ports/repository.rs`, `src/adapters/postgres.rs`,
+`src/adapters/document_cache.rs`, `web/src/lib/app/blockChecklists.svelte.ts`,
+`web/src/lib/app/offline.svelte.ts`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-COLLAB`,
 `FR-SYNC`), [`awareness.spec.md`](../../web/src/lib/collab/awareness.spec.md)
 (`FR-PRESENCE`), [`session.spec.md`](../../web/src/lib/app/session.spec.md)
@@ -105,6 +109,21 @@ then the chunk's bytes.
 - **FR-WS-010** The server shall send the section events that one stored
   update causes for a `sections` subscriber in one frame.
 
+### Messages sent together
+
+- **FR-WS-013** The browser shall send the `subscribe`, `unsubscribe`,
+  `awareness_request`, and `get_section` messages that its subscribers make
+  in one synchronous step together, in the order they were made, in as few
+  frames as fit the server's frame limit (`DR-0053`).
+- **FR-WS-014** Before the browser sends an `update`, `awareness`,
+  `set_section`, or `define_shape` message, it shall send the messages it
+  holds under `FR-WS-013`, so the server reads every message in the order the
+  browser made it.
+- **FR-WS-015** When a frame holds consecutive `subscribe` messages, the
+  server shall send their acknowledgements, first states, section values,
+  and errors in shared frames instead of in frames of their own; a state over
+  256 KiB still travels in chunks of its own (`FR-WS-007`).
+
 ## Non-functional requirements
 
 - **NFR-WS-001** The server and browser codecs shall encode and decode every
@@ -118,6 +137,17 @@ then the chunk's bytes.
   from the one protocol definition, and the check gate shall fail when a
   generated codec differs from what the definition produces. Measured by
   `make wire-check` (in `make check` and CI).
+- **NFR-WS-004** The number of frames the browser sends to open a page shall
+  not grow with the number of its checklist entries, table rows, or the
+  documents those link to, up to the frame limit (about 3,000 subscriptions
+  in one frame). It grows only with how many link levels the page has: the
+  page, the documents its blocks name, and the documents those name
+  (`DR-0053`).
+- **NFR-WS-005** For the consecutive `subscribe` messages of one frame, the
+  server shall read the documents' summaries, the member's grants, the
+  documents' ancestors, and the documents themselves with a number of
+  storage queries that does not grow with how many subscriptions the frame
+  holds; it grows only with the depth of the deepest ancestor chain.
 
 ## Out of scope
 
@@ -159,3 +189,22 @@ then the chunk's bytes.
 - `NFR-WS-003` — `make wire-check` (`scripts/wire-codegen.mjs --check`), run
   by `make check` and the web CI job; the vector tests on both sides check
   the generated codecs byte for byte.
+- `FR-WS-013`, `FR-WS-014` — the "messages sent together" suite of
+  `web/src/lib/api/socket.test.ts`: 300 subscriptions made in one step go in
+  one frame, in order, and none before the step ends; 50 unsubscriptions go
+  in one frame; an `awareness` message made after a held `subscribe` goes
+  after it; after a reconnect every subscription goes in one frame and
+  nothing held for the old connection is sent. `web/src/lib/api/wire.test.ts`:
+  `sendClientMessages` fills frames up to the limit, in order, and gives a
+  message over the limit a frame of its own.
+- `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together` in
+  `src/controller/tests.rs`.
+- `NFR-WS-004` — `web/src/lib/app/blockChecklists.svelte.test.ts` (a
+  checklist reads its entries from their subscriptions and reads no entry's
+  state), `web/src/lib/app/offline.svelte.test.ts` (`FR-SYNC-042`), and the
+  "messages sent together" suite above; verified in the running app on a page
+  with a 300-entry checklist and a 200-row table (DR-0053 has the numbers).
+- `NFR-WS-005` — `a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times`
+  in `src/controller/tests.rs`; `load_many` in the unit tests of
+  `src/adapters/document_cache.rs`; the batch reads in
+  `tests/postgres_repository.rs` (PostgreSQL only).

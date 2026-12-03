@@ -331,6 +331,27 @@ export class FrameWriter {
     scratchInUse = false
   }
 
+  /** How many bytes the frame holds so far. */
+  get length(): number {
+    return this.at
+  }
+
+  /**
+   * FR-WS-013: hands the frame's first `end` bytes to `sink.send` as a view,
+   * as `sendTo` does, and keeps the bytes after `end` as the start of the
+   * next frame. The writer stays in use.
+   */
+  sendPrefixTo(sink: FrameSink, end: number): void {
+    try {
+      sink.send(this.buffer.subarray(0, end))
+    } catch (error) {
+      this.release()
+      throw error
+    }
+    this.buffer.copyWithin(0, end, this.at)
+    this.at -= end
+  }
+
   /** The frame, as bytes of its own. The writer is done with. */
   finish(): Uint8Array<ArrayBuffer> {
     const frame = this.buffer.slice(0, this.at)

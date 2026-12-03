@@ -125,6 +125,22 @@ function blockChecklistMaps(key: string): {
   return { values, redacted }
 }
 
+const refreshesQueued = new Set<string>()
+
+/**
+ * Recompute a block's rows once for every value that arrives in one step:
+ * an open page's entries all arrive in one frame (NFR-WS-004), and rebuilding
+ * every row for each of them would cost the square of the entries.
+ */
+function queueBlockChecklistRefresh(key: string): void {
+  if (refreshesQueued.has(key)) return
+  refreshesQueued.add(key)
+  queueMicrotask(() => {
+    refreshesQueued.delete(key)
+    refreshBlockChecklistItems(key)
+  })
+}
+
 /** Recompute a view's rows from the item values already received. */
 function refreshBlockChecklistItems(key: string): void {
   const state = blockChecklistsState.blockChecklists[key]
@@ -193,7 +209,7 @@ function syncBlockChecklistItemSockets(
           else delete current[event.section]
           values.set(id, current)
           redacted.delete(id)
-          refreshBlockChecklistItems(key)
+          queueBlockChecklistRefresh(key)
         },
       },
     )
@@ -275,6 +291,25 @@ async function readBlockChecklistItemValues(
   await Promise.all(
     annotations.map(async (annotation) => {
       if (values.has(annotation.$ref) || redacted.has(annotation.$ref)) {
+        return
+      }
+      // NFR-WS-004: an entry the block subscribes to gets its values from
+      // that subscription, whose answer carries them; reading its state as
+      // well would cost every entry a request of its own.
+      const socket = blockChecklistItemSockets.get(key)?.get(annotation.$ref)
+      if (socket) {
+        try {
+          await socket.waitForInitial(15_000)
+        } catch {
+          // Unreadable, gone, or not cached offline: as a failed read. An
+          // entry removed meanwhile is no longer the block's concern.
+          if (blockChecklistItemSockets.get(key)?.get(annotation.$ref) !== socket) {
+            return
+          }
+          if (values.has(annotation.$ref)) return
+          redacted.add(annotation.$ref)
+          values.set(annotation.$ref, {})
+        }
         return
       }
       try {
