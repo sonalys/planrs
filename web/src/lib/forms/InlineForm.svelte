@@ -28,9 +28,31 @@
   }: Props = $props()
 
   let input = $state<HTMLInputElement | null>(null)
+  let root = $state<HTMLDivElement | null>(null)
   const draft = createDraft(untrack(() => published))
 
-  onMount(() => input?.focus())
+  /** The nearest ancestor that scrolls sideways, such as the page list. */
+  function sidewaysScroller(from: HTMLElement | null): HTMLElement | null {
+    for (let element = from; element; element = element.parentElement) {
+      const { overflowX } = getComputedStyle(element)
+      if (overflowX === 'auto' || overflowX === 'scroll') return element
+    }
+    return null
+  }
+
+  onMount(() => {
+    // FR-SIDEBAR-082: focusing the field may scroll the list to it; once the
+    // field is gone and its row is back, the list returns to where it was.
+    const scroller = sidewaysScroller(root?.parentElement ?? null)
+    const left = scroller?.scrollLeft ?? 0
+    input?.focus()
+    return () => {
+      if (!scroller || left === 0) return
+      requestAnimationFrame(() => {
+        scroller.scrollLeft = left
+      })
+    }
+  })
 
   function submit(): void {
     void onsubmit(draft.value)
@@ -46,6 +68,7 @@
 </script>
 
 <div
+  bind:this={root}
   class="inline-form folder-edit-row"
   class:unpublished={draft.dirty}
   data-unpublished={draft.dirty}
