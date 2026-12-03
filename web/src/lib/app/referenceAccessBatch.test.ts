@@ -120,4 +120,51 @@ describe('access of a checklist block entries', () => {
       new Set(['true,true', 'true,false']),
     )
   })
+
+  // FR-CHECK-063: offline, the page list holds only the offline set; the
+  // list and its page are known from the saved offline access snapshot, so
+  // an entry the member can read is not redacted by the local model.
+  it('keeps an entry readable offline from the saved access snapshot', async () => {
+    const { offlineState } = await import('./offline.svelte')
+    const page = newDocumentId()
+    const list = newDocumentId()
+    const entry = newDocumentId()
+    const me = newDocumentId()
+    access.accessState.accessRelations = [
+      { subject_id: me, object_type: 'document', object_id: page, relation: 'viewer' },
+    ] as typeof access.accessState.accessRelations
+    blockChecklistsState.blockChecklists = {
+      [`${list}|checklist`]: {
+        sourceId: list,
+        section: 'checklist',
+        sectionId: newSectionId(),
+        annotations: [{ $ref: entry }],
+        items: [],
+      },
+    }
+    // The connection dropped: neither the list nor its page is in the list.
+    documentsState.documents = []
+    offlineState.offlineAccessMetas = [
+      documentMeta(page, { content_type: 'page' }),
+      documentMeta(list, { content_type: 'page', parent: page }),
+    ]
+    access.resetReferenceAccessOnChange()
+    expect(access.canReadReference(entry, list)).toBe(true)
+
+    // Without the snapshot the model could not place the list under the page.
+    const saved = offlineState.offlineAccessMetas
+    offlineState.offlineAccessMetas = []
+    access.resetReferenceAccessOnChange()
+    expect(access.canReadReference(entry, list)).toBe(false)
+    offlineState.offlineAccessMetas = saved
+
+    // An entry under a page the member was never given stays unreadable.
+    const other = newDocumentId()
+    offlineState.offlineAccessMetas = [
+      ...offlineState.offlineAccessMetas,
+      documentMeta(other, { content_type: 'page' }),
+    ]
+    access.resetReferenceAccessOnChange()
+    expect(access.canReadReference(entry, other)).toBe(false)
+  })
 })
