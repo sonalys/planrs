@@ -217,8 +217,9 @@ when its task is closed. A read-only look needs no worktree of its own.
 For API checks, use the session's cookie jar:
 `curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/..."`. Leave
 the task running when you finish; it is an OpenCode task the user closes.
-Run `bash scripts/agent-env.sh down` only when asked, and
-`bash scripts/agent-env.sh up --fresh` (as step 1) for an empty database.
+Run `bash scripts/agent-env.sh down` only when asked. For a workspace
+without the demo content, use `bash scripts/agent-env.sh up --empty` as
+step 1.
 Never start the backend, Vite, or Postgres by hand when this works; the
 browser-testing guide covers screenshots, reading a page's blocks, and the
 manual steps.
