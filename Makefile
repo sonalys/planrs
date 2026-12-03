@@ -27,7 +27,7 @@ endif
 endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
-	spec-check test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
+	spec-check install-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check check verify lsp-check \
 	preview preview-down preview-session
 
@@ -61,6 +61,9 @@ ps: ## Show the compose stack status
 
 spec-check: ## Validate requirement ids, spec index coverage, and doc links
 	bash scripts/check-specs.sh
+
+install-test: ## Test the self-host installer against a fake Docker (INSTALL_SHELL=dash to pick the shell)
+	bash scripts/install.test.sh
 
 test: ## Run the Rust test suite (set PLANRS_TEST_DATABASE_URL for the PostgreSQL suites)
 	cargo test --workspace --all-targets --all-features
@@ -113,7 +116,7 @@ wire: ## Write the WebSocket wire codecs from src/controller/websocket.protocol
 wire-check: ## Fail when the generated WebSocket wire codecs are out of date
 	bun scripts/wire-codegen.mjs --check
 
-check: spec-check fmt-check clippy machete test wire-check web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
+check: spec-check install-test fmt-check clippy machete test wire-check web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
 
 preview: ## Serve a signed-in demo preview of this checkout until stopped (a background task; then agent-env.sh wait)
 	@bash scripts/agent-env.sh up

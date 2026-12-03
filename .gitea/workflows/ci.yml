@@ -147,6 +147,10 @@ jobs:
       - name: Check specifications
         run: make spec-check
 
+      # Ubuntu's sh is dash, the shell most `curl | sh` installs run under.
+      - name: Test the installer
+        run: make install-test
+
   image:
     name: Container image
     runs-on: ubuntu-latest
