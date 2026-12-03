@@ -64,6 +64,26 @@ afterEach(() => {
 })
 
 describe('CanvasImageEmbed', () => {
+  // FR-CANVAS-179: the canvas scales and clips its objects, so the image
+  // block's "near the screen" observer never reports one; the image must
+  // load anyway instead of staying a placeholder.
+  it('loads the image without waiting for an intersection', async () => {
+    const observe = vi.fn()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe = observe
+        disconnect() {}
+        unobserve() {}
+      },
+    )
+    render(CanvasImageEmbed, { ctx: context() })
+    await until(() =>
+      expect(screen.getByRole('img', { name: 'Floor plan' }).tagName).toBe('IMG'),
+    )
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe(`/api/blobs/${BLOB}`)
+  })
+
   // FR-CANVAS-179
   it('downloads the blob and shows the image with its text alternative', async () => {
     const { container } = render(CanvasImageEmbed, { ctx: context() })

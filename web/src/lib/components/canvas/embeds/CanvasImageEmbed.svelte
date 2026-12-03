@@ -29,8 +29,12 @@
   )
 </script>
 
+<!-- FR-CANVAS-179: an image on a canvas loads once the canvas is shown. The
+     page's "near the screen" test (FR-IMAGE-036) never sees it: the canvas
+     scales and clips its objects, so the image block's observer never
+     reports it as intersecting, and it stayed a placeholder. -->
 <div class="canvas-image-embed" data-canvas-embed="image">
-  <ImageBlock {image} />
+  <ImageBlock {image} eager />
 </div>
 
 <style>
