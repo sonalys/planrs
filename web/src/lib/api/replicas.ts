@@ -17,7 +17,7 @@ import { initWasm, isWasmLoaded, WasmCrdtDocument } from './wasm'
 import { encodeCreationContent, queueLocalCreation } from './workspaceSocket'
 
 /**
- * DR-0050: long-lived local copies of documents. App code writes through a
+ * DR-0051: long-lived local copies of documents. App code writes through a
  * replica: the change applies to the copy at once, is stored in the pending
  * queue, shows in every other view of the document in the tab
  * (FR-SYNC-039), and is sent, or held while a creation waits
@@ -44,7 +44,12 @@ export interface Replica {
   readonly id: DocumentId
   /** Resolves once the local copy is loaded: cache, tab, or server. */
   readonly ready: Promise<void>
-  /** The live local copy, null until it is loaded. Do not free it. */
+  /**
+   * The live local copy, null until it is loaded. Do not free it: the
+   * wasm-bindgen build frees every `WasmCrdtDocument` through its
+   * `FinalizationRegistry` once nothing holds it, so a copy a reset
+   * replaced stays usable for whoever still holds it.
+   */
   current(): WasmCrdtDocument | null
   /** Called after every local write, remote update, or reset. */
   subscribe(listener: () => void): () => void
@@ -147,8 +152,12 @@ function install(entry: ReplicaEntry, state: Uint8Array, reset: boolean): void {
   })
 }
 
-function fail(entry: ReplicaEntry, error: Error): void {
-  if (entry.doc || entry.failure) return
+/**
+ * The copy cannot be used: it never loaded, or (`fatal`) the server dropped
+ * the document, after which every write is refused.
+ */
+function fail(entry: ReplicaEntry, error: Error, fatal = false): void {
+  if (entry.failure || (entry.doc && !fatal)) return
   entry.failure = error
   entry.failReady(error)
   for (const waiting of entry.waiting.splice(0)) waiting.fail(error)
@@ -192,7 +201,7 @@ function createEntry(id: DocumentId): ReplicaEntry {
     onReset: (state) => install(entry, state, true),
     onStatus: (status, detail) => {
       if (status === 'closed' && detail === DOCUMENT_UNAVAILABLE) {
-        fail(entry, new Error(DOCUMENT_UNAVAILABLE))
+        fail(entry, new Error(DOCUMENT_UNAVAILABLE), true)
       }
     },
   })
@@ -348,7 +357,7 @@ async function storeLocalCopy(id: DocumentId, state: Uint8Array): Promise<void> 
 }
 
 /**
- * DR-0050: make a document on this device under a new UUIDv7 of the
+ * DR-0051: make a document on this device under a new UUIDv7 of the
  * device, through the creation queue (DR-0022) online too, with the updates
  * `content` returns as its first content, carried by the creation. The
  * creation is queued before this returns, so an update that names the

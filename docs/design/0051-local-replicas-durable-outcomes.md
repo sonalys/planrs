@@ -75,20 +75,50 @@ outcome later, without the member's help. The behavior is specified in
   instead of merging it. The device never writes a compensating update:
   it would name items the server never had, and every later edit made next
   to them would wait on the server forever. The member is told what could
-  not be saved. The open page rebuilds its editor from the rebuilt state.
+  not be saved, naming the document; a writer that names the change itself
+  claims the refusal (`claimRefusal`) and the generic notice stays away. The
+  open page rebuilds its editor from the rebuilt state. Edits made while the
+  state is on its way are discarded at once and not stored.
+- **A rollback survives the tab closing.** In the same IndexedDB step that
+  removes the records, the device drops its stored copy of the document and
+  marks the document record with the refused key (`rolledBackFrom`; no new
+  store, so the database version stays). While the marker is there, no
+  session serves a cached copy of the document or merges a server state into
+  one: the next server state for it, in this session or a later one, is
+  installed as a reset, rebuilding the server's state plus the records that
+  remain, and the marker is cleared only once that state is written. Other
+  tabs of the device are told over the same channel that carries local
+  updates between them; they drop their copy and take the next server state
+  the same way.
 - **A refused subscription is a final answer too.** When the server refuses
   to subscribe the device to a document because it is gone, in the trash, or
   not readable, no update to it can be stored, so every record of that
   document is discarded as finally refused and the member is told
   (`FR-SYNC-040`). Otherwise those records would wait on the device forever.
-  An ended session is not such a refusal.
+  Only an `error` that answers a subscribe still waiting for its answer is
+  such a refusal; one that answers a command keeps the records. An ended
+  session is not such a refusal either.
 - **An update may name documents it requires.** A pending record may list
   documents made on this device that the update refers to (for example a
   checklist list naming a new entry). The list is stored with the record.
   When the server finally refuses a queued creation (`FR-SYNC-012`), every
   record that requires it is treated as finally refused, with the rollback
-  above. A creation that fails because the server could not store it (a
-  server error) stays queued, like one that met no network.
+  above; they are discarded while the creation is still queued, so nothing
+  holding content back lets them go first. A creation that fails because the
+  server could not store it stays queued, like one that met no network, and
+  is tried again with a growing wait; after a few failures in a row the
+  member is told once. The server says which it is: every GraphQL error
+  carries `extensions.code` (`INTERNAL` for a failure to store, otherwise
+  `BAD_REQUEST`, `FORBIDDEN`, or `NOT_FOUND`), and the client keeps a
+  creation on `INTERNAL` or an HTTP status of 500 or more, never on the
+  wording of a message.
+- **Every document's records are replayed, not only the open ones.** When
+  the transport opens, when the device owner is confirmed, and when the
+  creation queue empties, the records of documents no view in the tab holds
+  are sent through a subscription the hub opens for each, a few at a time;
+  not before the owner is confirmed (`FR-SESSION-020`), after the session
+  ended, while a creation is queued, or for a document waiting for its
+  rollback state.
 - **App code writes through long-lived replicas.** `openReplica(id)` in
   `web/src/lib/api/replicas.ts` keeps one local copy of a document for as long
   as anyone holds it, backed by the hub's `stream` subscription and replica.
@@ -114,7 +144,19 @@ outcome later, without the member's help. The behavior is specified in
   and inserts the entry in the list replica, requiring the new document; the
   row is drawn at once from what the device just wrote, and the server work
   follows in the order the entries were entered. A final refusal of the entry
-  or of the list write removes the entry and names it to the member.
+  or of the list write removes the entry and names it to the member. A
+  change computed from the list on screen (reorder, indent, remove, undo) is
+  applied to the replica's list by a three-way merge
+  (`rebaseChecklistList`): the change's order and indents win for the
+  entries it holds, and entries only the replica has (one just added, or a
+  collaborator's) are kept after the entry they follow. Redo of an entry
+  requires its document like the first write; a refused entry's history
+  step does nothing.
+- **A page reset rebinds every editor.** Editors bound to the page's Y.Doc
+  (the text flow, text sections, and labels stored in the page) are keyed on
+  that document, so a reset remounts them on the new one; drafts and pending
+  saves of the old one are dropped, and focus returns to the block that had
+  it.
 
 ## Consequences
 
@@ -128,7 +170,12 @@ outcome later, without the member's help. The behavior is specified in
   state transfer of that document. While a creation is queued, content of
   every document is held (`FR-SYNC-011`), so creating an entry online holds
   other content for one round trip. Code that still uses `withDocumentSocket`
-  keeps the old latency until it moves to replicas.
+  keeps the old latency until it moves to replicas. A rolled-back document
+  has no copy on the device until the server's state arrives, so it cannot
+  be opened offline meanwhile. The browser's workspace core (the WASM
+  `WorkspaceCore` behind offline queries) can only merge a document's state,
+  not replace it, so it keeps discarded edits in its projection until its
+  next full load from the server.
 - **Invariants** — One answer per update, in order (`FR-COLLAB-018`). A
   pending record leaves the queue only on a durable answer (`FR-SYNC-035`). A
   retryable refusal never undoes (`FR-SYNC-036`). A final refusal rebuilds
@@ -163,10 +210,14 @@ outcome later, without the member's help. The behavior is specified in
 - `src/controller/ws_session.rs` (`handle_binary`), `src/controller/ws_protocol.rs`
   (`WsServerMessage::UpdateRejected`) — one answer per update and its
   classification.
+- `src/controller/graphql.rs` (`GraphqlErrorCode`, `graphql_error_json`) —
+  the code of every GraphQL error; `web/src/lib/api/graphql.ts` keeps it on
+  `ApiError.code`.
 - `web/src/lib/api/socket.ts` (`DocumentHub`) — answers matched in order,
   outcomes, rollback and reset, replica-projected sections, local fan-out.
 - `web/src/lib/api/offline.ts` — pending records with `requires`, removal on
-  answers, rollback removal.
+  answers, rollback removal and the durable rollback marker
+  (`discardForRollback`, `cacheDocumentInitial`).
 - `web/src/lib/api/replicas.ts` — `openReplica`, `write`,
   `createLocalDocument`.
 - `web/src/lib/api/workspaceSocket.ts` — queued creations kept on a server
@@ -174,6 +225,8 @@ outcome later, without the member's help. The behavior is specified in
 - `web/src/lib/app/blockChecklists.svelte.ts`,
   `web/src/lib/app/checklistEntries.svelte.ts` — checklist entries through
   replicas.
-- `src/controller/tests.rs`, `web/src/lib/api/socket.test.ts`,
-  `web/src/lib/api/replicas.test.ts`, `web/src/lib/app/checklistEntries.test.ts`
-  — evidence.
+- `src/controller/tests.rs`, `src/controller/graphql.rs`
+  (`error_code_tests`), `web/src/lib/api/socket.test.ts`,
+  `web/src/lib/api/replicas.test.ts`, `web/src/lib/api/workspaceSocket.test.ts`,
+  `web/src/lib/api/offline.test.ts`, `web/src/lib/app/connectionRefusals.test.ts`,
+  `web/src/lib/app/checklistEntries.test.ts` — evidence.

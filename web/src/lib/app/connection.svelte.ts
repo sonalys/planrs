@@ -14,8 +14,10 @@ import {
   markTransportOffline,
   markTransportOnline,
   onUpdatesRefused,
+  refusalClaimed,
   type SocketStatus,
 } from '@/lib/api/socket'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import { errorText } from '@/lib/api/wasm'
 import { WorkspaceClient } from '@/lib/api/workspaceSocket'
@@ -129,19 +131,41 @@ export const workspace = new WorkspaceClient({
       `Something created offline could not be saved to the server and was removed: ${errorText(error)}`,
     )
   },
+  // FR-SYNC-038: the creation stays queued and is tried again; until it is
+  // stored, nothing made on this device is sent.
+  onCreationsStuck: (error) => {
+    showWarning(
+      `The server could not save something made on this device; your changes are kept here and will be sent once it can: ${errorText(error)}`,
+    )
+  },
   // FR-IMAGE-034: queued images and references belong to the device owner.
   deviceOwner: () => readDeviceOwner()?.user_id ?? null,
   // FR-IMAGE-032, FR-IMAGE-033
   onBlobsRejected: (rejected) => reportRejectedImages(rejected),
 })
 
-// DR-0050: a document made through a replica is sent at once when online.
+// DR-0051: a document made through a replica is sent at once when online.
 setCreationFlush(() => workspace.flushDocumentMutations())
 
 // FR-SYNC-037: the device rolled a document back to the server's state.
-onUpdatesRefused(({ message }) => {
-  showError(`Some changes could not be saved: ${message}`)
+onUpdatesRefused(({ documentId, message, keys }) => {
+  // A writer that tells the member itself what it lost claims its refusal
+  // from its outcome handler, which runs before this.
+  setTimeout(() => {
+    if (keys.length > 0 && keys.every((key) => refusalClaimed(key))) return
+    showError(
+      `Some changes to ${refusedDocumentName(documentId)} could not be saved: ${message}`,
+    )
+  }, 0)
 })
+
+/** FR-SYNC-037: what the member is told could not be saved. */
+function refusedDocumentName(documentId: string): string {
+  const title = tryDocumentId(documentId)
+    ? documentsState.pageTitles[documentId as DocumentId]?.trim()
+    : undefined
+  return title ? `“${title}”` : 'a page'
+}
 
 // When an API call has proven the network is down, stop waiting on the
 // WebSocket and let reference, checklist, and table subscriptions read the

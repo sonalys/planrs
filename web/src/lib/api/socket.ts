@@ -8,15 +8,20 @@ import {
   cacheDocumentInitial,
   cacheDocumentUpdate,
   cacheLocalUpdate,
+  discardForRollback,
   discardPendingFrom,
   DOCUMENT_MUTATIONS_STORAGE_KEY,
   findPendingRequiring,
   hasQueuedCreations,
   isUnsyncedDocument,
   newUpdateKey,
+  noteRollback,
+  pendingDocumentIds,
   readCachedState,
   readPendingUpdates,
+  readRollbackMarker,
   rebuildDocumentState,
+  ROLLBACK_ALL,
   removePendingUpdates,
   snapshotFromState,
   type PendingUpdate,
@@ -187,12 +192,14 @@ const RETRY_MAX_MS = 30_000
  * document nobody holds after a final refusal (FR-SYNC-037).
  */
 const INTERNAL_SOCKET_MS = 20_000
+/** FR-SYNC-035: documents nobody holds are replayed this many at a time. */
+const DEVICE_REPLAY_CONCURRENCY = 3
 
 /** What `onStatus` reports when the server dropped the document's sockets. */
 export const DOCUMENT_UNAVAILABLE = 'The document is no longer available'
 
 /**
- * The durable answer this tab saw for a local update (DR-0050): `stored` on
+ * The durable answer this tab saw for a local update (DR-0051): `stored` on
  * `update_ack`; `refused` on a final `update_rejected`, or when a rollback
  * discarded the update (FR-SYNC-037, FR-SYNC-038).
  */
@@ -218,9 +225,13 @@ export function updateOutcome(key: string): Promise<UpdateOutcome> {
   })
 }
 
+/** The document of each update this tab stored that has no answer yet. */
+const localKeys = new Map<string, string>()
+
 function settleOutcome(key: string, outcome: UpdateOutcome): void {
   // The first durable answer is the update's fate.
   if (settledOutcomes.has(key)) return
+  localKeys.delete(key)
   settledOutcomes.set(key, outcome)
   if (settledOutcomes.size > SETTLED_OUTCOME_LIMIT) {
     const oldest = settledOutcomes.keys().next().value
@@ -235,9 +246,32 @@ function settleOutcome(key: string, outcome: UpdateOutcome): void {
 export interface UpdatesRefused {
   documentId: string
   message: string
+  /** The updates of this tab that were refused with it (`updateOutcome`). */
+  keys: string[]
 }
 
 const refusalListeners = new Set<(event: UpdatesRefused) => void>()
+
+const claimedRefusals = new Set<string>()
+const CLAIMED_REFUSAL_LIMIT = 2_000
+
+/**
+ * FR-SYNC-037: a writer that tells the member itself what could not be
+ * saved claims the refusal of its update, from the handler of its
+ * `outcome`, so the app's generic notice does not repeat it.
+ */
+export function claimRefusal(key: string): void {
+  claimedRefusals.add(key)
+  if (claimedRefusals.size > CLAIMED_REFUSAL_LIMIT) {
+    const oldest = claimedRefusals.values().next().value
+    if (oldest !== undefined) claimedRefusals.delete(oldest)
+  }
+}
+
+/** Whether a writer claimed the refusal of the update `key`. */
+export function refusalClaimed(key: string): boolean {
+  return claimedRefusals.has(key)
+}
 
 /**
  * FR-SYNC-037: hear once per rollback that changes to a document could not
@@ -396,6 +430,12 @@ interface HubGroup {
    * given, so a projection sends only what changed.
    */
   emitted: Map<string, string>
+  /**
+   * Subscribes sent on this connection that the server has not answered
+   * yet. An `error` for the document while one waits is that answer
+   * (FR-SYNC-040); otherwise it answers a command.
+   */
+  unanswered: number
 }
 
 interface AckEntry {
@@ -457,6 +497,10 @@ class DocumentHub {
   >()
   /** FR-SYNC-039: a section projection from the replica is under way. */
   private readonly projecting = new Map<string, { again: boolean }>()
+  /** Sockets the hub opened itself; they never keep the transport open. */
+  private readonly owned = new Set<DocumentSocket>()
+  /** FR-SYNC-035: the replay of documents nobody holds, while it runs. */
+  private deviceReplay: Promise<void> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelay = RECONNECT_BASE_MS
   private connecting = false
@@ -485,15 +529,23 @@ class DocumentHub {
     if (this.localUpdates) {
       this.localUpdates.onmessage = (event) => {
         const data = event.data as
-          | { documentId?: unknown; update?: unknown }
+          | { documentId?: unknown; update?: unknown; rollback?: unknown }
           | null
         if (!data || typeof data.documentId !== 'string') return
-        const update =
-          data.update instanceof Uint8Array
-            ? data.update
-            : data.update instanceof ArrayBuffer
-              ? new Uint8Array(data.update)
-              : null
+        if (typeof data.rollback === 'string') {
+          void this.applyPeerRollback(data.documentId, data.rollback)
+          return
+        }
+        // A typed array from another realm is not `instanceof` this one's.
+        const update = ArrayBuffer.isView(data.update)
+          ? new Uint8Array(
+              data.update.buffer,
+              data.update.byteOffset,
+              data.update.byteLength,
+            )
+          : data.update instanceof ArrayBuffer
+            ? new Uint8Array(data.update)
+            : null
         if (!update) return
         void this.applyPeerUpdate(data.documentId, update)
       }
@@ -554,12 +606,18 @@ class DocumentHub {
     for (const handler of this.connectionHandlers) handler(status, detail)
   }
 
+  /**
+   * Whether anything outside the hub needs the transport. Subscriptions the
+   * hub opened itself (to rebuild or to replay a document) do not keep it
+   * open; they end with it.
+   */
   private hasSubscribers(): boolean {
-    return (
-      this.groups.size > 0 ||
-      this.accessHandlers.size > 0 ||
-      this.connectionHandlers.size > 0
-    )
+    for (const group of this.groups.values()) {
+      for (const socket of group.sockets) {
+        if (!this.owned.has(socket)) return true
+      }
+    }
+    return this.accessHandlers.size > 0 || this.connectionHandlers.size > 0
   }
 
   /** Whether the shared transport is known to be unusable right now. */
@@ -616,6 +674,7 @@ class DocumentHub {
         serverSubscribed: false,
         stateDue: false,
         emitted: new Map(),
+        unanswered: 0,
       }
       this.groups.set(key, group)
     }
@@ -639,10 +698,13 @@ class DocumentHub {
         // A stream subscriber can reuse an existing stream/document
         // subscription for the same document; replay the replica instead of
         // paying for another full state transfer.
+        // While rolling back, the replica holds what is being discarded:
+        // the rebuilt state reaches the new subscriber instead.
         if (
           mode.kind === 'stream' &&
           hasActiveStream &&
-          this.replica.has(documentId)
+          this.replica.has(documentId) &&
+          !this.rollbacks.has(documentId)
         ) {
           this.replay(group, socket)
           socket.hubAdoptSubscription()
@@ -654,7 +716,7 @@ class DocumentHub {
     // Serve late joiners from the in-memory replica/cache instead of forcing
     // another round trip.
     if (!isNew) {
-      this.replay(group, socket)
+      if (!this.rollbacks.has(documentId)) this.replay(group, socket)
       if (group.serverSubscribed) socket.hubAdoptSubscription()
     }
   }
@@ -675,6 +737,9 @@ class DocumentHub {
       this.assemblers.delete(documentId)
       this.replica.delete(documentId)
       this.sectionValues.delete(documentId)
+      // FR-SYNC-037: the durable marker carries an unfinished rollback to
+      // the next subscription of the document.
+      this.rollbacks.delete(documentId)
     } else if (!this.hasBinaryGroup(documentId)) {
       // No stream or document subscription keeps the replica in step any
       // more: the remaining sections groups take the server's values again.
@@ -745,6 +810,19 @@ class DocumentHub {
     if (this.hasLiveReplica(documentId)) this.projectSections(documentId)
   }
 
+  /**
+   * FR-SYNC-037: a subscriber installed the state of a document a rollback
+   * had left without a copy. The replica is replaced with it, not merged.
+   */
+  rebuiltFromMarker(documentId: string, state: Uint8Array, removed: string[]): void {
+    this.refuseDiscarded(documentId, removed)
+    if (!this.replica.has(documentId)) return
+    const document = new Y.Doc()
+    Y.applyUpdate(document, state, 'hub')
+    this.replica.set(documentId, document)
+    if (this.hasLiveReplica(documentId)) this.projectSections(documentId)
+  }
+
   /** Whether the update stored under `key` was sent and awaits its answer. */
   isInFlight(documentId: string, key: string): boolean {
     return (this.acks.get(documentId) ?? []).some((entry) => entry.key === key)
@@ -769,7 +847,88 @@ class DocumentHub {
       }
       for (const socket of group.sockets) replays.push(socket.hubReplayPending())
     }
+    // FR-SYNC-035: and, in the background, what was held for documents no
+    // view holds.
+    void this.replayDeviceUpdates()
     return Promise.allSettled(replays).then(() => undefined)
+  }
+
+  /**
+   * FR-SYNC-035: send the updates waiting on this device for documents no
+   * stream or document subscription of this tab holds, through a
+   * subscription of the hub's own for each, a few at a time. Not before the
+   * owner is confirmed (FR-SESSION-020), after the session ended
+   * (FR-SESSION-011), offline, or while a creation is queued (FR-SYNC-011);
+   * never for a document the server does not know yet, or one whose
+   * rollback waits for its state.
+   */
+  replayDeviceUpdates(): Promise<void> {
+    if (this.deviceReplay) return this.deviceReplay
+    const run = this.runDeviceReplay().finally(() => {
+      this.deviceReplay = null
+    })
+    this.deviceReplay = run
+    return run
+  }
+
+  private canReplayDevice(): boolean {
+    return (
+      replayEnabled &&
+      !this.sessionEnded &&
+      !this.offlineKnown &&
+      this.ws?.readyState === WebSocket.OPEN &&
+      !hasQueuedCreations()
+    )
+  }
+
+  private async runDeviceReplay(): Promise<void> {
+    if (!this.canReplayDevice()) return
+    let ids: string[]
+    try {
+      ids = await pendingDocumentIds()
+    } catch {
+      return
+    }
+    const queue = ids.filter((id) => !this.hasBinaryGroup(id))
+    const worker = async (): Promise<void> => {
+      for (let id = queue.shift(); id !== undefined; id = queue.shift()) {
+        if (!this.canReplayDevice()) return
+        if (this.hasBinaryGroup(id) || isUnsyncedDocument(id)) continue
+        try {
+          if ((await readRollbackMarker(id)) !== null) continue
+        } catch {
+          continue
+        }
+        await this.syncDocument(id)
+      }
+    }
+    await Promise.all(Array.from({ length: DEVICE_REPLAY_CONCURRENCY }, worker))
+  }
+
+  /**
+   * Hold a subscription to the document until its pending updates are sent
+   * and answered, or a few seconds passed; they go on the state's arrival.
+   */
+  async syncDocument(id: string): Promise<void> {
+    const documentId = tryDocumentId(id)
+    if (!documentId) return
+    if ((await readPendingUpdates(id)).length === 0) return
+    const socket = new DocumentSocket(documentId, { kind: 'stream' }, {})
+    this.owned.add(socket)
+    socket.connect()
+    try {
+      await socket.waitForInitial(15_000)
+      if (!(await socket.replayPendingWhenSubscribed())) return
+      for (let attempt = 0; attempt < 50; attempt += 1) {
+        if ((await readPendingUpdates(id)).length === 0) return
+        await new Promise((resolve) => setTimeout(resolve, 100))
+      }
+    } catch {
+      // Not available now: tried again on the next replay.
+    } finally {
+      this.owned.delete(socket)
+      socket.close()
+    }
   }
 
   /**
@@ -801,7 +960,7 @@ class DocumentHub {
     documentId: string,
     update: Uint8Array,
   ): Promise<void> {
-    let state: Uint8Array
+    let state: Uint8Array | null
     try {
       state = await cacheDocumentUpdate(documentId, update)
     } catch {
@@ -1100,6 +1259,7 @@ class DocumentHub {
    * rollback discarded meanwhile will never be answered, so it is refused.
    */
   private forgetInFlight(): void {
+    for (const group of this.groups.values()) group.unanswered = 0
     this.acks.clear()
     for (const key of this.discardedInFlight) settleOutcome(key, 'refused')
     this.discardedInFlight.clear()
@@ -1111,6 +1271,12 @@ class DocumentHub {
     this.ws = null
     this.connecting = false
     this.forgetInFlight()
+    // What the hub opened itself ends with the transport.
+    const owned = [...this.owned]
+    this.owned.clear()
+    for (const entry of this.internal.values()) clearTimeout(entry.timer)
+    this.internal.clear()
+    for (const socket of owned) socket.close()
     if (ws && ws.readyState === WebSocket.OPEN) ws.close()
     // Closing because nobody subscribes is not proof that the network is
     // down. Preserve the current offline decision for future sockets.
@@ -1182,6 +1348,7 @@ class DocumentHub {
       mode: modePayload(group.mode),
     })
     group.serverSubscribed = true
+    group.unanswered += 1
   }
 
   private sendJson(message: Record<string, unknown>): void {
@@ -1385,6 +1552,13 @@ class DocumentHub {
     this.forEachSocket((socket) => socket.hubLog('in', serverSummary(message)))
     switch (message.type) {
       case 'subscribed': {
+        const answered = [...this.groups.values()].find(
+          (group) =>
+            group.documentId === message.document_id &&
+            group.mode.kind === message.scope &&
+            group.unanswered > 0,
+        )
+        if (answered) answered.unanswered -= 1
         for (const group of this.groups.values()) {
           if (
             group.documentId === message.document_id &&
@@ -1494,12 +1668,23 @@ class DocumentHub {
           ? this.socketsForDocument(message.document_id)
           : [...this.sockets()];
         const fatal = /forbidden|not found/i.test(message.message)
+        // FR-SYNC-040: the answer to a subscribe still waiting for one; any
+        // other error with a document answers a command.
+        const subscription = message.document_id
+          ? [...this.groups.values()].find(
+              (group) =>
+                group.documentId === message.document_id && group.unanswered > 0,
+            )
+          : undefined
+        if (subscription) subscription.unanswered -= 1
         for (const socket of sockets) socket.hubError(message.message)
         if (fatal && message.document_id) {
           this.dropDocument(message.document_id)
-          // FR-SYNC-037: the server will store none of what this device
-          // still holds for the document.
-          void this.refuseDocument(message.document_id, message.message)
+          // FR-SYNC-040: the server will store none of what this device
+          // still holds for a document it refuses to subscribe.
+          if (subscription) {
+            void this.refuseDocument(message.document_id, message.message)
+          }
         }
         break
       }
@@ -1554,12 +1739,18 @@ class DocumentHub {
     // Nobody holds the document: its records go with its next subscription.
   }
 
+  /** Whether this tab is rolling the document back (FR-SYNC-037). */
+  isRollingBack(documentId: string): boolean {
+    return this.rollbacks.has(documentId)
+  }
+
   /**
    * FR-SYNC-037: the server will never store the update `key`. Discard it
-   * and every later update of the document made on this device, and ask
-   * the server for the document's state to rebuild every view from. A
-   * refusal of an update already discarded changes nothing. Resolves once
-   * the records are discarded; the views are rebuilt when the state comes.
+   * and every later update of the document made on this device, drop the
+   * device's copy of the document behind a durable marker, and ask the
+   * server for the document's state to rebuild every view from. A refusal
+   * of an update already discarded changes nothing. Resolves once the
+   * records are discarded; the views are rebuilt when the state comes.
    */
   rollback(documentId: string, key: string, message: string): Promise<void> {
     const existing = this.rollbacks.get(documentId)
@@ -1571,9 +1762,16 @@ class DocumentHub {
     else {
       this.rollbacks.set(documentId, { floor: key, installing: false, frames: [] })
     }
-    this.refuseDiscarded(documentId, [key])
-    const discarded = discardPendingFrom(documentId, key).then(
-      (removed) => this.refuseDiscarded(documentId, removed),
+    const refused = this.refuseDiscarded(documentId, [key])
+    if (!existing) this.requestFreshState(documentId)
+    return discardForRollback(documentId, key).then(
+      (removed) => {
+        refused.push(...this.refuseDiscarded(documentId, removed))
+        refused.push(...this.refuseHeld(documentId, key))
+        // FR-SYNC-037: the other tabs show the discarded edits too.
+        this.localUpdates?.postMessage({ documentId, rollback: key })
+        if (!existing) this.notifyRefused(documentId, message, refused)
+      },
       (error) => {
         this.forEachSocket((socket) =>
           socket.hubLog(
@@ -1585,19 +1783,67 @@ class DocumentHub {
         )
       },
     )
-    if (!existing) {
-      for (const listener of refusalListeners) listener({ documentId, message })
-      this.requestFreshState(documentId)
-    }
-    return discarded
   }
 
-  /** Settle discarded updates; one still awaiting its answer waits for it. */
-  private refuseDiscarded(documentId: string, keys: readonly string[]): void {
+  private notifyRefused(
+    documentId: string,
+    message: string,
+    keys: readonly string[],
+  ): void {
+    const event: UpdatesRefused = { documentId, message, keys: [...keys] }
+    for (const listener of refusalListeners) listener(event)
+  }
+
+  /**
+   * FR-SYNC-037: another tab rolled the document back from `floor`; its
+   * records and the device's copy are gone already. This tab's views are
+   * rebuilt from the server's state as well.
+   */
+  private async applyPeerRollback(documentId: string, floor: string): Promise<void> {
+    try {
+      await noteRollback(documentId, floor)
+    } catch {
+      return
+    }
+    this.refuseHeld(documentId, floor)
+    if (![...this.groups.values()].some((group) => group.documentId === documentId)) {
+      return
+    }
+    const existing = this.rollbacks.get(documentId)
+    if (existing) {
+      if (floor.localeCompare(existing.floor) < 0) existing.floor = floor
+      return
+    }
+    this.rollbacks.set(documentId, { floor, installing: false, frames: [] })
+    this.requestFreshState(documentId)
+  }
+
+  /**
+   * Settle discarded updates; one still awaiting its answer waits for it.
+   * Returns the keys settled now.
+   */
+  private refuseDiscarded(documentId: string, keys: readonly string[]): string[] {
+    const settled: string[] = []
     for (const key of keys) {
       if (this.isInFlight(documentId, key)) this.discardedInFlight.add(key)
-      else settleOutcome(key, 'refused')
+      else if (!settledOutcomes.has(key)) {
+        settleOutcome(key, 'refused')
+        settled.push(key)
+      }
     }
+    return settled
+  }
+
+  /**
+   * Updates this tab made to the document from `floor` on that are gone
+   * from the device without an answer: refused. Returns the keys settled.
+   */
+  private refuseHeld(documentId: string, floor: string): string[] {
+    const keys: string[] = []
+    for (const [key, document] of localKeys) {
+      if (document === documentId && key.localeCompare(floor) >= 0) keys.push(key)
+    }
+    return this.refuseDiscarded(documentId, keys)
   }
 
   /**
@@ -1701,6 +1947,7 @@ class DocumentHub {
     const id = tryDocumentId(documentId)
     if (!id) return
     const socket = new DocumentSocket(id, { kind: 'stream' }, {})
+    this.owned.add(socket)
     this.internal.set(documentId, {
       socket,
       timer: setTimeout(() => this.closeInternal(documentId), INTERNAL_SOCKET_MS),
@@ -1713,6 +1960,7 @@ class DocumentHub {
     if (!entry) return
     this.internal.delete(documentId)
     clearTimeout(entry.timer)
+    this.owned.delete(entry.socket)
     entry.socket.close()
   }
 
@@ -1727,10 +1975,9 @@ class DocumentHub {
     for (const entry of dependent) {
       if (!earliest.has(entry.id)) earliest.set(entry.id, entry.key)
     }
-    // The refused document's own updates go with its local copy.
-    for (const entry of await readPendingUpdates(id)) {
-      this.refuseDiscarded(id, [entry.key])
-    }
+    // The refused document's own updates go with it.
+    this.refuseDiscarded(id, await discardPendingFrom(id, ROLLBACK_ALL))
+    this.refuseHeld(id, ROLLBACK_ALL)
     await Promise.all(
       [...earliest].map(([documentId, key]) =>
         this.rollback(documentId, key, message),
@@ -1746,13 +1993,20 @@ class DocumentHub {
   private async refuseDocument(documentId: string, message: string): Promise<void> {
     let removed: string[]
     try {
-      removed = await discardPendingFrom(documentId, '')
+      if ((await readPendingUpdates(documentId)).length === 0) return
+      // Its copy goes too, behind the marker: should the document come back,
+      // it is taken as the server has it.
+      removed = await discardForRollback(documentId, ROLLBACK_ALL)
     } catch {
       return
     }
-    this.refuseDiscarded(documentId, removed)
+    const refused = [
+      ...this.refuseDiscarded(documentId, removed),
+      ...this.refuseHeld(documentId, ROLLBACK_ALL),
+    ]
+    this.localUpdates?.postMessage({ documentId, rollback: ROLLBACK_ALL })
     if (removed.length === 0) return
-    for (const listener of refusalListeners) listener({ documentId, message })
+    this.notifyRefused(documentId, message, refused)
   }
 
   private dropDocument(documentId: string): void {
@@ -1769,6 +2023,7 @@ class DocumentHub {
     if (internal) {
       clearTimeout(internal.timer)
       this.internal.delete(documentId)
+      this.owned.delete(internal.socket)
     }
     // The answers to the updates already sent still arrive, in order.
     if (this.groups.size === 0) this.closeSocket()
@@ -1810,6 +2065,8 @@ export class DocumentSocket {
   private framesDuringInitial: Array<{ update: Uint8Array; local: boolean }> = []
   /** Bumped by a reset, so a state still being installed is dropped. */
   private resetGeneration = 0
+  /** The hub dropped the document (`hubFatal`): nothing more is written. */
+  private dropped = false
   private initialWaiters: Waiter<Uint8Array>[] = []
   private sectionWaiters = new Map<string, Waiter<SectionMessage>[]>()
   private pendingEvents: DocumentEventMessage[] = []
@@ -1888,7 +2145,19 @@ export class DocumentSocket {
       this.log('info', 'local update ignored: read-only subscription')
       return null
     }
+    // The server dropped the document: nothing written now can be stored.
+    if (this.dropped) {
+      this.log('info', 'local update ignored: the document is no longer available')
+      return null
+    }
+    // FR-SYNC-037: an edit made while the document is being rebuilt from
+    // the server is discarded with the refused one (DR-0051).
+    if (hub.isRollingBack(this.documentId)) {
+      this.log('info', 'local update discarded: the document is being rolled back')
+      return null
+    }
     const key = newUpdateKey()
+    localKeys.set(key, this.documentId)
     const requires = options.requires?.filter((id) => id !== this.documentId)
     const cached: Promise<Uint8Array | null> = cacheLocalUpdate(
       this.documentId,
@@ -2038,6 +2307,7 @@ export class DocumentSocket {
 
   hubFatal(): void {
     if (this.closedByUser) return
+    this.dropped = true
     this.closedByUser = true
     this.clearGrace()
     this.failWaiters(new Error(DOCUMENT_UNAVAILABLE))
@@ -2134,6 +2404,8 @@ export class DocumentSocket {
     if (this.closedByUser) return
     this.resetGeneration += 1
     this.framesDuringInitial = []
+    // Announced updates of the discarded state will not come as frames.
+    this.pendingEvents = []
     this.awaitingResync = false
     const first = this.initialBytes === null
     this.initialBytes = state
@@ -2275,10 +2547,15 @@ export class DocumentSocket {
     const generation = this.resetGeneration
     let state = serverState
     let pending: PendingUpdate[] = []
+    let reset = false
     try {
       const cached = await cacheDocumentInitial(this.documentId, serverState)
       state = cached.state
       pending = cached.pending
+      // FR-SYNC-037: a rollback left the document without a copy, maybe in
+      // an earlier session: this state replaces, and is not merged into.
+      reset = cached.reset
+      if (reset) hub.rebuiltFromMarker(this.documentId, state, cached.removed)
     } catch (error) {
       this.log(
         'error',
@@ -2290,7 +2567,7 @@ export class DocumentSocket {
     // A rollback replaced the state meanwhile (FR-SYNC-037).
     if (generation !== this.resetGeneration) return
     // FR-SYNC-039: the hub's replica holds this device's unanswered edits too.
-    hub.mergeLocalState(this.documentId, state)
+    if (!reset) hub.mergeLocalState(this.documentId, state)
     this.initialBytes = state
     if (!this.subscribed) {
       this.subscribed = true
@@ -2298,7 +2575,10 @@ export class DocumentSocket {
         this.mode.kind === 'sections' ? 'sections' : this.mode.kind,
       )
     }
-    if (resync) {
+    if (resync && reset && this.handlers.onReset) {
+      this.pendingEvents = []
+      this.handlers.onReset(state)
+    } else if (resync) {
       this.handlers.onUpdate?.(state, null)
     } else {
       this.handlers.onInitial?.(state)
@@ -2453,6 +2733,19 @@ export function documentSynced(documentId: string): void {
 /** See `DocumentHub.replayPendingContent`. */
 export function replayPendingContent(): Promise<void> {
   return hub.replayPendingContent()
+}
+
+/** See `DocumentHub.replayDeviceUpdates` (FR-SYNC-035). */
+export function replayDevicePendingUpdates(): Promise<void> {
+  return hub.replayDeviceUpdates()
+}
+
+/**
+ * Send what was written to a document while no subscription held it, for
+ * example while the server did not know it yet (DR-0022, FR-SYNC-035).
+ */
+export function syncPendingUpdates(id: DocumentId): Promise<void> {
+  return hub.syncDocument(id)
 }
 
 /** See `DocumentHub.discardUpdatesRequiring` (FR-SYNC-038). */

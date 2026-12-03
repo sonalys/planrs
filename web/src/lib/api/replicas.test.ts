@@ -40,7 +40,7 @@ import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
 import { WorkspaceClient } from './workspaceSocket'
 
 /*
- * Requirements (DR-0050): app code writes through long-lived replicas. A
+ * Requirements (DR-0051): app code writes through long-lived replicas. A
  * write applies to the local copy at once, shows in every other view of the
  * document in the tab (FR-SYNC-039), and reports the server's durable
  * answer. A final refusal rolls the copy back to the server's state
@@ -350,6 +350,10 @@ describe('replicas', () => {
     reject(transport, id)
     expect(await B.outcome).toBe('refused')
     await vi.waitFor(() => expect(transport.subscribes(id)).toBe(3))
+    // DR-0051: a write while the document is rebuilt goes with B.
+    const meanwhile = await replica.write((doc) => doc.setProperty('meanwhile', '1'))
+    expect(meanwhile.key).toBeNull()
+    expect(await meanwhile.outcome).toBe('refused')
     await vi.waitFor(async () => expect(await readPendingUpdates(id)).toEqual([]))
 
     if (options.after) {
@@ -420,12 +424,30 @@ describe('replicas', () => {
     )
     await made
     expect(contentOf(list.current()).properties.entries).toEqual([entry])
+    // And a change to the new document itself.
+    const own = await hold(entry).write((doc) => doc.setProperty('done', 'true'))
+    await vi.waitFor(async () => expect(await readPendingUpdates(entry)).toHaveLength(1))
 
-    vi.mocked(graphqlRequest).mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
+    // While the dependent write is discarded, the refused creation is still
+    // queued, so nothing holding content back lets the write go first.
+    const queuedMeanwhile: boolean[] = []
+    stops.push(
+      onUpdatesRefused(() => {
+        queuedMeanwhile.push(isUnsyncedDocument(entry) && hasQueuedCreations())
+      }),
+    )
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new ApiError(200, 'Forbidden', 'FORBIDDEN'),
+    )
     const client = new WorkspaceClient({ isOnline: () => true })
     await client.flushDocumentMutations()
 
+    expect(queuedMeanwhile).toEqual([true])
+    expect(isUnsyncedDocument(entry)).toBe(false)
     expect(await written.outcome).toBe('refused')
+    // The refused document's own changes are discarded with it.
+    expect(await own.outcome).toBe('refused')
+    expect(await readPendingUpdates(entry)).toEqual([])
     expect(await readPendingUpdates(listId)).toEqual([])
     // The list is asked for again and shown as the server has it.
     await vi.waitFor(() => expect(transport.subscribes(listId)).toBe(2))
@@ -438,7 +460,21 @@ describe('replicas', () => {
     expect(transport.binaryFrames()).toHaveLength(0)
   })
 
-  // FR-SYNC-010, DR-0050
+  // FR-SYNC-037
+  it('refuses every write once the server dropped the document, also after it loaded', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000040a')
+    const { replica, transport } = await loaded(id)
+    await replica.write((doc) => doc.setProperty('before', '1'))
+
+    transport.receiveJSON({ type: 'error', document_id: id, message: 'Forbidden' })
+
+    await expect(
+      replica.write((doc) => doc.setProperty('after', '1')),
+    ).rejects.toThrow('The document is no longer available')
+    expect(transport.binaryFrames()).toHaveLength(1)
+  })
+
+  // FR-SYNC-010, DR-0051
   it('makes a document that is usable at once, also offline', async () => {
     vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     const flush = vi.fn(async () => false)

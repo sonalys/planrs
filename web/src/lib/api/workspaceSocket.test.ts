@@ -504,6 +504,36 @@ describe('cloneDocuments', () => {
   })
 })
 
+/**
+ * What `graphqlRequest` throws for the server's answer to a request it
+ * failed to store: HTTP 200, with the error's `extensions.code`.
+ */
+async function serverFailure(): Promise<unknown> {
+  const { graphqlRequest: request } =
+    await vi.importActual<typeof import('./graphql')>('./graphql')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            data: null,
+            errors: [{ message: 'Internal error', extensions: { code: 'INTERNAL' } }],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+    ),
+  )
+  try {
+    await request('mutation { applyDocumentBatch(operations: []) { id } }')
+  } catch (error) {
+    return error
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  throw new Error('the request did not fail')
+}
+
 describe('documents made offline', () => {
   const page = documentId('0190a000-0000-7000-8000-00000000e001')
   const serverDocument = (id: string, properties = '{}') => ({
@@ -658,6 +688,76 @@ describe('documents made offline', () => {
   })
 
   // FR-SYNC-038
+  it('reads the code of a GraphQL error', async () => {
+    const error = await serverFailure()
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ status: 200, code: 'INTERNAL', message: 'Internal error' })
+  })
+
+  // FR-SYNC-038
+  it('drops a creation refused without a failure code, even when its text reads like one', async () => {
+    let online = false
+    const rejected: string[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onDocumentRejected: (id) => rejected.push(id),
+    })
+    const created = await client.createDocument({ content_type: 'page' })
+    online = true
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(
+      new ApiError(200, 'Internal server error', 'BAD_REQUEST'),
+    )
+
+    await client.flushDocumentMutations()
+
+    expect(rejected).toEqual([created.id])
+    expect(readDocumentMutations()).toEqual([])
+  })
+
+  // FR-SYNC-038
+  it('tells the member once when a creation keeps failing, and keeps trying', async () => {
+    let online = false
+    const stuck: unknown[] = []
+    const client = new WorkspaceClient({
+      isOnline: () => online,
+      onCreationsStuck: (error) => stuck.push(error),
+    })
+    const created = await client.createDocument({ content_type: 'page' })
+    online = true
+    const failure = await serverFailure()
+    vi.mocked(graphqlRequest).mockRejectedValue(failure)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await client.flushDocumentMutations()
+      expect(stuck).toEqual([])
+      // Tried again after 2 s and 4 s: the third failure in a row is told.
+      await vi.advanceTimersByTimeAsync(2_000)
+      await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(2))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(stuck).toEqual([])
+      await vi.advanceTimersByTimeAsync(4_000)
+      await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(3))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(stuck).toEqual([failure])
+      // Once: the next failure is not told again, and the creation stays.
+      await vi.advanceTimersByTimeAsync(8_000)
+      await vi.waitFor(() => expect(graphqlRequest).toHaveBeenCalledTimes(4))
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(stuck).toHaveLength(1)
+      expect(readDocumentMutations().map((entry) => entry.id)).toEqual([created.id])
+
+      vi.mocked(graphqlRequest).mockImplementation(async (_query, variables) => ({
+        createDocument: serverDocument(String(variables?.id)),
+      }))
+      await vi.advanceTimersByTimeAsync(16_000)
+      await vi.waitFor(() => expect(readDocumentMutations()).toEqual([]))
+    } finally {
+      vi.mocked(graphqlRequest).mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  // FR-SYNC-038
   it('keeps a creation the server failed to store and sends it on a later flush', async () => {
     let online = false
     const rejected: string[] = []
@@ -670,9 +770,10 @@ describe('documents made offline', () => {
     online = true
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
-      // GraphQL's answer to a server failure, then a failing server.
+      // GraphQL's answer to a server failure, as the server sends it, then
+      // a failing server.
       vi.mocked(graphqlRequest)
-        .mockRejectedValueOnce(new ApiError(200, 'Internal server error'))
+        .mockRejectedValueOnce(await serverFailure())
         .mockRejectedValueOnce(new ApiError(500, 'Service failed'))
 
       await client.flushDocumentMutations()

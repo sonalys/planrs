@@ -3620,6 +3620,8 @@ async fn graphql_applies_a_document_batch() {
         body["errors"][0]["message"],
         "Invalid update: not valid base64"
     );
+    // FR-SYNC-038: a refusal says it is one, so a device drops what it queued.
+    assert_eq!(body["errors"][0]["extensions"]["code"], "BAD_REQUEST");
     assert_eq!(stored_document_count(&state).await, 0);
 
     let response = execute_graphql(
@@ -7098,6 +7100,10 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
     assert_eq!(
         denied["errors"][0]["message"],
         json!("You do not have access to this data.")
+    );
+    assert_eq!(
+        denied["errors"][0]["extensions"]["code"],
+        json!("FORBIDDEN")
     );
 
     let denied = graphql_call(

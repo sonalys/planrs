@@ -35,8 +35,47 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+/// What kind of failure a GraphQL error is, as its `extensions.code`, so a
+/// client can tell a refusal from a server that failed to store a request
+/// (`FR-SYNC-038`, DR-0051). Every error the schema raises carries one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GraphqlErrorCode {
+    /// The request is malformed or breaks a rule; sending it again fails again.
+    BadRequest,
+    Forbidden,
+    NotFound,
+    /// The server could not do it; the same request may succeed later.
+    Internal,
+}
+
+impl GraphqlErrorCode {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::BadRequest => "BAD_REQUEST",
+            Self::Forbidden => "FORBIDDEN",
+            Self::NotFound => "NOT_FOUND",
+            Self::Internal => "INTERNAL",
+        }
+    }
+}
+
+fn graphql_field_error(
+    message: impl std::fmt::Display,
+    code: GraphqlErrorCode,
+) -> juniper::FieldError {
+    let mut extensions = juniper::Object::with_capacity(1);
+    extensions.add_field("code", juniper::Value::scalar(code.as_str().to_string()));
+    juniper::FieldError::new(message, juniper::Value::Object(extensions))
+}
+
 fn graphql_service_error(error: ServiceError) -> juniper::FieldError {
-    juniper::FieldError::new(error.message(), juniper::Value::null())
+    let code = match &error {
+        ServiceError::BadRequest(_) => GraphqlErrorCode::BadRequest,
+        ServiceError::Forbidden => GraphqlErrorCode::Forbidden,
+        ServiceError::NotFound => GraphqlErrorCode::NotFound,
+        ServiceError::Backend => GraphqlErrorCode::Internal,
+    };
+    graphql_field_error(error.message(), code)
 }
 
 #[derive(GraphQLObject)]
@@ -124,15 +163,32 @@ fn graphql_backend(context: &GraphqlContext) -> ServerWorkspaceBackend<'_> {
     reason = "passed to `map_err`, which hands over the error by value"
 )]
 fn graphql_error(error: WorkspaceError) -> juniper::FieldError {
-    juniper::FieldError::new(error.message(), juniper::Value::null())
+    let code = match &error {
+        WorkspaceError::Unauthorized => GraphqlErrorCode::Forbidden,
+        WorkspaceError::NotFound => GraphqlErrorCode::NotFound,
+        WorkspaceError::Invalid { .. } => GraphqlErrorCode::BadRequest,
+        // The server is never offline from its own point of view.
+        WorkspaceError::Offline | WorkspaceError::Backend { .. } => GraphqlErrorCode::Internal,
+    };
+    graphql_field_error(error.message(), code)
 }
 
+/// A request the caller made wrong: it fails the same way every time.
 fn graphql_message(message: impl std::fmt::Display) -> juniper::FieldError {
-    juniper::FieldError::new(message.to_string(), juniper::Value::null())
+    graphql_field_error(message, GraphqlErrorCode::BadRequest)
+}
+
+fn graphql_not_found() -> juniper::FieldError {
+    graphql_field_error("Not found", GraphqlErrorCode::NotFound)
 }
 
 fn graphql_repository_error(error: RepositoryError) -> juniper::FieldError {
-    graphql_message(client_message(error))
+    let code = if error.is_caller_error() {
+        GraphqlErrorCode::BadRequest
+    } else {
+        GraphqlErrorCode::Internal
+    };
+    graphql_field_error(client_message(error), code)
 }
 
 fn graphql_document(document: ApiDocumentSummary) -> crate::local_graphql::Document {
@@ -216,7 +272,10 @@ impl GraphqlQuery {
 
     async fn users(context: &GraphqlContext) -> FieldResult<Vec<GraphqlDirectoryUser>> {
         if context.user.is_none() {
-            return Err(graphql_message("Unauthorized"));
+            return Err(graphql_field_error(
+                "Unauthorized",
+                GraphqlErrorCode::Forbidden,
+            ));
         }
         let users = context
             .state
@@ -397,7 +456,7 @@ impl GraphqlQuery {
         let document_id = graphql_document_id(&id)?;
         match document_access_by_id(&context.state, &context.principal, document_id).await {
             Ok(Some(access)) if access.can_read() => {}
-            Ok(Some(_) | None) => return Err(graphql_message("Not found")),
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
             Err(error) => return Err(graphql_repository_error(error)),
         }
         let summary = context
@@ -407,7 +466,7 @@ impl GraphqlQuery {
             .get_document_summary(document_id)
             .await
             .map_err(graphql_repository_error)?
-            .ok_or_else(|| graphql_message("Not found"))?;
+            .ok_or_else(graphql_not_found)?;
         let activity = context
             .state
             .dependencies
@@ -415,7 +474,7 @@ impl GraphqlQuery {
             .get_document_activity(document_id)
             .await
             .map_err(graphql_repository_error)?
-            .ok_or_else(|| graphql_message("Not found"))?;
+            .ok_or_else(graphql_not_found)?;
         let person = |person: Option<ActivityPerson>| {
             person.map(|person| GraphqlActivityPerson {
                 id: person.id,
@@ -443,7 +502,7 @@ impl GraphqlQuery {
         let document_id = graphql_document_id(&id)?;
         match document_access_by_id(&context.state, &context.principal, document_id).await {
             Ok(Some(access)) if access.can_read() => {}
-            Ok(Some(_) | None) => return Err(graphql_message("Not found")),
+            Ok(Some(_) | None) => return Err(graphql_not_found()),
             Err(error) => return Err(graphql_repository_error(error)),
         }
         let before = before
@@ -459,7 +518,7 @@ impl GraphqlQuery {
             .list_updates(document_id, before, i64::from(limit) + 1)
             .await
             .map_err(graphql_repository_error)?
-            .ok_or_else(|| graphql_message("Not found"))?;
+            .ok_or_else(graphql_not_found)?;
         let has_more = events.len() > limit as usize;
         events.truncate(limit as usize);
         let next_cursor = has_more
@@ -761,7 +820,7 @@ pub(super) async fn execute_graphql(
             "data": data,
             "errors": errors
                 .iter()
-                .map(|error| serde_json::json!({ "message": error.error().message() }))
+                .map(|error| graphql_error_json(error.error()))
                 .collect::<Vec<_>>()
         }))
         .into_response(),
@@ -776,7 +835,90 @@ pub(super) async fn execute_graphql(
     }
 }
 
+/// One error of a response: its message, and the `extensions` (with its
+/// `code`, DR-0051) when the error has any.
+fn graphql_error_json(error: &juniper::FieldError) -> Value {
+    let extensions = serde_json::to_value(error.extensions()).unwrap_or(Value::Null);
+    if extensions.is_object() {
+        serde_json::json!({ "message": error.message(), "extensions": extensions })
+    } else {
+        serde_json::json!({ "message": error.message() })
+    }
+}
+
 /// A GraphQL `limit` argument as a row count: at least 1, at most 1000.
 fn graphql_limit(requested: i32) -> u32 {
     u32::try_from(requested.clamp(1, 1000)).unwrap_or(1)
+}
+
+#[cfg(test)]
+mod error_code_tests {
+    use super::{
+        GraphqlErrorCode, ServiceError, WorkspaceError, graphql_error, graphql_error_json,
+        graphql_message, graphql_repository_error, graphql_service_error,
+    };
+    use crate::ports::repository::RepositoryError;
+
+    /// The code as a client reads it from the response.
+    fn code_of(error: &juniper::FieldError) -> Option<String> {
+        graphql_error_json(error)["extensions"]["code"]
+            .as_str()
+            .map(ToString::to_string)
+    }
+
+    // FR-SYNC-038: a server that failed to store a request says so in a
+    // code, not only in a message the client would have to recognise.
+    #[test]
+    fn a_backend_failure_carries_the_internal_code() {
+        let error = graphql_service_error(ServiceError::Backend);
+        assert_eq!(error.message(), "Internal error");
+        assert_eq!(code_of(&error).as_deref(), Some("INTERNAL"));
+
+        let error = graphql_error(WorkspaceError::Backend {
+            message: "Internal server error".to_string(),
+        });
+        assert_eq!(code_of(&error).as_deref(), Some("INTERNAL"));
+
+        let error =
+            graphql_repository_error(RepositoryError::storage("Failed to store")("disk full"));
+        assert_eq!(error.message(), "Internal server error");
+        assert_eq!(code_of(&error).as_deref(), Some("INTERNAL"));
+    }
+
+    // FR-SYNC-038: a refusal is told apart from a failure.
+    #[test]
+    fn a_refusal_carries_a_code_of_its_kind() {
+        for (error, code) in [
+            (
+                graphql_service_error(ServiceError::Forbidden),
+                GraphqlErrorCode::Forbidden,
+            ),
+            (
+                graphql_service_error(ServiceError::NotFound),
+                GraphqlErrorCode::NotFound,
+            ),
+            (
+                graphql_service_error(ServiceError::BadRequest("Invalid".to_string())),
+                GraphqlErrorCode::BadRequest,
+            ),
+            (
+                graphql_error(WorkspaceError::Unauthorized),
+                GraphqlErrorCode::Forbidden,
+            ),
+            (
+                graphql_error(WorkspaceError::NotFound),
+                GraphqlErrorCode::NotFound,
+            ),
+            (
+                graphql_repository_error(RepositoryError::DocumentTrashed),
+                GraphqlErrorCode::BadRequest,
+            ),
+            (
+                graphql_message("Invalid user id"),
+                GraphqlErrorCode::BadRequest,
+            ),
+        ] {
+            assert_eq!(code_of(&error).as_deref(), Some(code.as_str()));
+        }
+    }
 }

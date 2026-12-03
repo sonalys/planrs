@@ -245,7 +245,7 @@ function rememberLocalDocument(
 }
 
 /**
- * DR-0050: make a document on this device with its first content, through
+ * DR-0051: make a document on this device with its first content, through
  * the creation queue (DR-0022), online too. Synchronous: once it returns,
  * the document is unsynced and every content update is held behind it
  * (FR-SYNC-011). `state` is the document's state with `update` applied; it
@@ -281,20 +281,23 @@ export function encodeCreationContent(update: Uint8Array): string {
 
 /**
  * FR-SYNC-038: the server failed to store a request, rather than refusing
- * it: a server error, or GraphQL's generic answer for one.
+ * it: an HTTP server error, or a GraphQL error whose `extensions.code` says
+ * the server failed (`INTERNAL`).
  */
 function isServerFailure(error: unknown): boolean {
-  if (error !== null && typeof error === 'object' && 'status' in error) {
-    const status = (error as { status: unknown }).status
+  if (error !== null && typeof error === 'object') {
+    const { status, code } = error as { status?: unknown; code?: unknown }
     if (typeof status === 'number' && status >= 500) return true
+    if (code === 'INTERNAL') return true
   }
-  const message = error instanceof Error ? error.message : String(error)
-  return /\binternal server error\b/i.test(message)
+  return false
 }
 
 /** FR-SYNC-038: a creation the server failed to store is tried again. */
 const CREATION_RETRY_BASE_MS = 2_000
 const CREATION_RETRY_MAX_MS = 60_000
+/** After this many failures in a row the member is told, once. */
+const CREATION_FAILURES_TO_REPORT = 3
 
 /**
  * Set or clear a cached document's trash state. `updated_at` moves with it:
@@ -1317,6 +1320,12 @@ export interface WorkspaceClientOptions {
   /** The server refused one; the local copy cannot be kept. */
   onDocumentRejected?: (id: DocumentId, error: unknown) => void
   /**
+   * FR-SYNC-038: the server kept failing to store a queued creation, so
+   * every change made on this device waits behind it. Told once per run of
+   * failures; the creation is still tried again.
+   */
+  onCreationsStuck?: (error: unknown) => void
+  /**
    * The device owner's user id, stamped on queued images and references;
    * one queued by another account is never sent (FR-IMAGE-034).
    */
@@ -1340,6 +1349,8 @@ export class WorkspaceClient implements WorkspaceSocket {
   private documentFlushStopped = false
   private creationRetryTimer: ReturnType<typeof setTimeout> | null = null
   private creationRetryDelay = CREATION_RETRY_BASE_MS
+  /** Server failures in a row of the creation at the head of the queue. */
+  private creationFailures = 0
   /**
    * Documents the server took while other creations were still queued: what
    * was written to them is sent once none is (FR-SYNC-011).
@@ -1643,20 +1654,29 @@ export class WorkspaceClient implements WorkspaceSocket {
           // about the creation. Kept, with the rest, and tried again later.
           if (isServerFailure(error)) {
             this.documentFlushStopped = true
+            this.creationFailures += 1
+            // Everything made on this device waits behind it: say so once.
+            if (this.creationFailures === CREATION_FAILURES_TO_REPORT) {
+              this.options.onCreationsStuck?.(error)
+            }
             this.scheduleCreationRetry()
             return applied
           }
+          this.creationFailures = 0
           const message = error instanceof Error ? error.message : String(error)
+          // FR-SYNC-038: what this device wrote naming a refused document is
+          // refused with it. Discarded while the creation is still queued,
+          // so nothing holding it back (FR-SYNC-011) lets it go first.
           for (const entry of group) {
-            removeDocumentMutation(entry.id)
-            // FR-SYNC-038: what this device wrote naming the refused
-            // document is refused with it, before any of it can be sent.
             try {
               await discardUpdatesRequiring(entry.id, message)
             } catch {
               // Offline storage failed: the records stay, and the server
               // decides on them.
             }
+          }
+          for (const entry of group) {
+            removeDocumentMutation(entry.id)
             this.options.onDocumentRejected?.(entry.id, error)
           }
           continue
@@ -1668,6 +1688,7 @@ export class WorkspaceClient implements WorkspaceSocket {
           this.syncedAwaitingContent.push(entry.id)
         }
         this.creationRetryDelay = CREATION_RETRY_BASE_MS
+        this.creationFailures = 0
         applied = true
       }
       // Trash changes made offline, in order, once every document exists.

@@ -2,15 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { documentId } from '@/lib/models/ids'
 import {
+  discardUpdatesRequiring,
   DOCUMENT_UNAVAILABLE,
   DocumentSocket,
   documentSynced,
   onUpdatesRefused,
+  replayDevicePendingUpdates,
   replayPendingContent,
   setReplayEnabled,
   type SocketHandlers,
   subscribeConnectionStatus,
   type UpdateOutcome,
+  type UpdatesRefused,
   updateOutcome,
 } from './socket'
 import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
@@ -18,12 +21,14 @@ import { referenceSection, type PageReference } from '@/lib/models/references'
 import {
   cacheDocumentInitial,
   cacheLocalUpdate,
+  discardForRollback,
   DOCUMENT_MUTATIONS_STORAGE_KEY,
   newUpdateKey,
   queueDocumentMutation,
   removeDocumentMutation,
   readCachedState,
   readPendingUpdates,
+  readRollbackMarker,
   snapshotFromState,
 } from './offline'
 import { indexTreeOf, indexStateWithFolder } from '@/test/crdtFixtures'
@@ -884,7 +889,7 @@ async function mergeStates(left: Uint8Array, right: Uint8Array): Promise<Uint8Ar
 }
 
 /*
- * DR-0050: every update a connection sends gets one answer, in order
+ * DR-0051: every update a connection sends gets one answer, in order
  * (FR-COLLAB-018). The device keeps an update until its durable answer
  * (FR-SYNC-035), keeps and resends one refused with `retry` (FR-SYNC-036),
  * and rolls the document back to the server's state when one is refused
@@ -1214,6 +1219,8 @@ describe('update answers', () => {
 
     // The document is asked for again, and B (with what follows it) goes.
     await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(4))
+    // An edit made while it is rebuilt is discarded with B (DR-0051).
+    expect(writing.sendUpdate(doc.setProperty('meanwhile', '1'))).toBeNull()
     expect(await updateOutcome(refusedKey ?? '')).toBe('refused')
     await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
     expect(refused).toEqual([id])
@@ -1320,7 +1327,7 @@ describe('update answers', () => {
     expect(writer.state.statuses).not.toContain(`closed:${DOCUMENT_UNAVAILABLE}`)
   })
 
-  // FR-SYNC-037
+  // FR-SYNC-040
   it('refuses every pending update of a document whose subscription the server refuses', async () => {
     const id = documentId('0190a000-0000-7000-8000-00000000030a')
     const kept = documentId('0190a000-0000-7000-8000-00000000030b')
@@ -1331,11 +1338,11 @@ describe('update answers', () => {
     await cacheLocalUpdate(id, second, update)
     const unrelated = newUpdateKey()
     await cacheLocalUpdate(kept, unrelated, update)
-    const refused: Array<{ documentId: string; message: string }> = []
+    const refused: UpdatesRefused[] = []
     stops.push(onUpdatesRefused((event) => refused.push(event)))
     const statuses: string[] = []
     open(new DocumentSocket(kept, { kind: 'stream' }, {}))
-    open(
+    const dropped = open(
       new DocumentSocket(id, { kind: 'stream' }, {
         onStatus: (status, detail) => statuses.push(`${status}:${detail ?? ''}`),
       }),
@@ -1354,8 +1361,13 @@ describe('update answers', () => {
     expect(await updateOutcome(second)).toBe('refused')
     expect(await pendingKeys(id)).toEqual([])
     expect(await pendingKeys(kept)).toEqual([unrelated])
-    expect(refused).toEqual([{ documentId: id, message: 'Document not found' }])
+    expect(refused).toEqual([
+      { documentId: id, message: 'Document not found', keys: [first, second] },
+    ])
     expect(statuses).toContain(`closed:${DOCUMENT_UNAVAILABLE}`)
+    // Nothing written to the dropped document is stored any more.
+    expect(dropped.sendUpdate(update)).toBeNull()
+    expect(await pendingKeys(id)).toEqual([])
 
     // An ended session says nothing about the updates.
     transport.receiveJSON({
@@ -1366,6 +1378,219 @@ describe('update answers', () => {
     await new Promise((resolve) => setTimeout(resolve, 25))
     expect(await pendingKeys(kept)).toEqual([unrelated])
     expect(refused).toHaveLength(1)
+  })
+
+  // FR-SYNC-040
+  it('keeps the pending updates when an error answers a command, not the subscription', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000030d')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const key = newUpdateKey()
+    await cacheLocalUpdate(id, key, update)
+    const refused: UpdatesRefused[] = []
+    stops.push(onUpdatesRefused((event) => refused.push(event)))
+    open(new DocumentSocket(id, { kind: 'stream' }, {}))
+    const transport = await openedSocket()
+    await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
+    acknowledge(transport, id, 'stream')
+
+    for (const message of ['Document not found', 'Forbidden']) {
+      transport.receiveJSON({ type: 'error', document_id: id, message })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    expect(await pendingKeys(id)).toEqual([key])
+    expect(await outcomeNow(key)).toBe('pending')
+    expect(refused).toEqual([])
+    expect(await readRollbackMarker(id)).toBeNull()
+  })
+
+  /** The document's record as the database holds it. */
+  function storedRecord(id: string): Promise<Record<string, unknown> | undefined> {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open('planrs-offline')
+      request.onsuccess = () => {
+        const db = request.result
+        const get = db.transaction('documents', 'readonly').objectStore('documents').get(id)
+        get.onsuccess = () => {
+          db.close()
+          resolve(get.result as Record<string, unknown> | undefined)
+        }
+        get.onerror = () => reject(get.error)
+      }
+      request.onerror = () => reject(request.error)
+    })
+  }
+
+  // FR-SYNC-037
+  it('keeps a rollback when the tab closes: the next session shows no stale copy and ends at A + C', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000030e')
+    const server = copyOf(stateA())
+    const remote = copyOf(stateA())
+    const { socket, transport, doc } = await streamWithStateA(id)
+    const refusedKey = socket.sendUpdate(doc.setProperty('local', '"B"'))
+    const C = remote.setProperty('remote', '"C"')
+    server.applyUpdate(C)
+    relay(transport, id, C)
+    // The device's copy on disk holds B and C.
+    window.dispatchEvent(new Event('pagehide'))
+    await vi.waitFor(async () => {
+      const stored = (await storedRecord(id))?.state
+      if (!ArrayBuffer.isView(stored)) throw new Error('not stored yet')
+      expect(contentOf(copyOf(stored as Uint8Array)).properties).toMatchObject({
+        local: 'B',
+        remote: 'C',
+      })
+    })
+
+    reject(transport, id, false)
+    expect(await updateOutcome(refusedKey ?? '')).toBe('refused')
+    // In one step: the copy is gone, and a marker says why.
+    await vi.waitFor(async () =>
+      expect((await storedRecord(id))?.rolledBackFrom).toBe(refusedKey),
+    )
+    expect((await storedRecord(id))?.state).toHaveLength(0)
+    expect(await pendingKeys(id)).toEqual([])
+
+    // The tab closes before the server's state arrives.
+    socket.close()
+    vi.resetModules()
+    const next = await import('./socket')
+    const nextOffline = await import('./offline')
+    next.setReplayEnabled(true)
+    expect(await nextOffline.readCachedState(id)).toBeNull()
+    const later = holder()
+    const reopened = new next.DocumentSocket(id, { kind: 'stream' }, later.handlers)
+    reopened.connect()
+    try {
+      const nextTransport = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(nextTransport, id)).toBe(1))
+      // Past the wait for the server, the device has nothing stale to show.
+      await new Promise((resolve) => setTimeout(resolve, 1_300))
+      expect(later.state.doc).toBeNull()
+
+      acknowledge(nextTransport, id, 'stream')
+      nextTransport.receiveBinary(binaryFrame(id, server.encodeState()))
+      await vi.waitFor(() => expect(later.state.doc).not.toBeNull())
+
+      const expected = contentOf(server)
+      expect(expected.properties).toMatchObject({ title: 'A', remote: 'C' })
+      expect(contentOf(later.state.doc ?? server)).toEqual(expected)
+      // The marker goes once the server's state is the device's copy.
+      expect(await nextOffline.readRollbackMarker(id)).toBeNull()
+      const stored = (await storedRecord(id))?.state
+      if (!ArrayBuffer.isView(stored)) throw new Error('the copy is not stored')
+      expect(contentOf(copyOf(stored as Uint8Array))).toEqual(expected)
+    } finally {
+      reopened.close()
+    }
+  })
+
+  // FR-SYNC-037
+  it('rolls back the other tabs too when a refused creation discards a write they show', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000030f')
+    const created = documentId('0190a000-0000-7000-8000-000000000310')
+    const first = await streamWithStateA(id)
+    // A second tab of the same device: its own hub and connection.
+    vi.resetModules()
+    const other = await import('./socket')
+    other.setReplayEnabled(true)
+    const seen = holder()
+    const otherSocket = new other.DocumentSocket(id, { kind: 'stream' }, seen.handlers)
+    otherSocket.connect()
+    try {
+      const otherTransport = await openedSocket()
+      expect(otherTransport).not.toBe(first.transport)
+      await vi.waitFor(() => expect(subscribeCount(otherTransport, id)).toBe(1))
+      acknowledge(otherTransport, id, 'stream')
+      otherTransport.receiveBinary(binaryFrame(id, stateA()))
+      await vi.waitFor(() => expect(seen.state.doc).not.toBeNull())
+
+      // Written in the first tab, naming a document still being made: held,
+      // and shown in the other tab through the channel between them.
+      queueDocumentMutation({ kind: 'create', id: created, properties: {} })
+      const key = first.socket.sendUpdate(first.doc.setProperty('local', '"B"'), {
+        requires: [created],
+      })
+      expect(first.transport.binaryFrames()).toHaveLength(0)
+      await vi.waitFor(() =>
+        expect(contentOf(seen.state.doc ?? first.doc).properties.local).toBe('B'),
+      )
+
+      // The server refuses the creation: the write goes, in both tabs.
+      await discardUpdatesRequiring(created, 'Forbidden')
+      removeDocumentMutation(created)
+      expect(await updateOutcome(key ?? '')).toBe('refused')
+      await vi.waitFor(() => expect(subscribeCount(otherTransport, id)).toBe(2))
+      acknowledge(otherTransport, id, 'stream')
+      otherTransport.receiveBinary(binaryFrame(id, stateA()))
+      await vi.waitFor(() => expect(seen.state.resets).toBe(1))
+      expect(contentOf(seen.state.doc ?? first.doc).properties.local).toBeUndefined()
+
+      await vi.waitFor(() => expect(subscribeCount(first.transport, id)).toBe(2))
+      acknowledge(first.transport, id, 'stream')
+      first.transport.receiveBinary(binaryFrame(id, stateA()))
+      await vi.waitFor(() => expect(first.writer.state.resets).toBe(1))
+      expect(contentOf(first.writer.state.doc ?? first.doc).properties.local).toBeUndefined()
+    } finally {
+      removeDocumentMutation(created)
+      otherSocket.close()
+    }
+  })
+
+  // FR-SYNC-035
+  it('sends what waits for documents no view holds, a few at a time, once allowed', async () => {
+    // Ids that sort first, so earlier tests' records do not hold them up.
+    const waiting = documentId('0180a000-0000-7000-8000-000000000301')
+    const marked = documentId('0180a000-0000-7000-8000-000000000302')
+    const held = documentId('0180a000-0000-7000-8000-000000000303')
+    const update = copyOf(stateA()).setProperty('offline', '"yes"')
+    const key = newUpdateKey()
+    await cacheLocalUpdate(waiting, key, update)
+    // A document whose rollback waits for its state stays as it is.
+    await cacheLocalUpdate(marked, newUpdateKey(), update)
+    await discardForRollback(marked, newUpdateKey())
+    await cacheLocalUpdate(held, newUpdateKey(), update)
+    // Something else keeps the connection open.
+    const { transport } = await streamWithStateA(
+      documentId('0190a000-0000-7000-8000-000000000311'),
+    )
+
+    // Not before the device owner is confirmed (FR-SESSION-020).
+    setReplayEnabled(false)
+    await replayDevicePendingUpdates()
+    expect(subscribeCount(transport, waiting)).toBe(0)
+    setReplayEnabled(true)
+
+    void replayDevicePendingUpdates()
+    await vi.waitFor(() => expect(subscribeCount(transport, waiting)).toBe(1))
+    acknowledge(transport, waiting, 'stream')
+    transport.receiveBinary(binaryFrame(waiting, stateA()))
+    await vi.waitFor(() =>
+      expect(
+        transport
+          .binaryFrames()
+          .some(
+            (frame) =>
+              [...frame.subarray(0, 16)].join() === [...documentIdBytes(waiting)].join(),
+          ),
+      ).toBe(true),
+    )
+    ack(transport, waiting)
+    expect(await updateOutcome(key)).toBe('stored')
+    await vi.waitFor(async () => expect(await pendingKeys(waiting)).toEqual([]))
+    expect(subscribeCount(transport, marked)).toBe(0)
+    // The subscription the replay opened ends with it.
+    await vi.waitFor(() =>
+      expect(
+        transport
+          .jsonMessages()
+          .some(
+            (message) =>
+              message.type === 'unsubscribe' && message.document_id === waiting,
+          ),
+      ).toBe(true),
+    )
+    await vi.waitFor(() => expect(subscribeCount(transport, held)).toBe(1))
   })
 
   // FR-SYNC-039

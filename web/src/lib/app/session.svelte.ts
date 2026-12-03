@@ -8,7 +8,11 @@ import {
   stopDeviceWrites,
 } from '@/lib/api/offline'
 import { isSessionEndedError } from '@/lib/api/sessionEnd'
-import { reconnectAccess, setReplayEnabled } from '@/lib/api/socket'
+import {
+  reconnectAccess,
+  replayDevicePendingUpdates,
+  setReplayEnabled,
+} from '@/lib/api/socket'
 import type { WhoAmI } from '@/lib/models/types'
 import { authState, type LocalAuth, showSignInScreen } from './auth.svelte'
 import { connectionState, countUnsentChanges } from './connection.svelte'
@@ -76,6 +80,8 @@ let reconnectCheck: Promise<boolean> | null = null
 function confirmOwner(confirmed: boolean): void {
   ownerConfirmed = confirmed
   setReplayEnabled(confirmed)
+  // FR-SYNC-035: the owner's updates for documents no view holds go now.
+  if (confirmed) void replayDevicePendingUpdates()
 }
 
 /**

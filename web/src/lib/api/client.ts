@@ -12,11 +12,17 @@ import type {
 
 export class ApiError extends Error {
   readonly status: number
+  /**
+   * The GraphQL error's `extensions.code` (`INTERNAL`, `BAD_REQUEST`,
+   * `FORBIDDEN`, `NOT_FOUND`), when the server named one.
+   */
+  readonly code: string | undefined
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 

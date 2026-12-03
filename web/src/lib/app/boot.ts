@@ -10,7 +10,10 @@ import {
   isSessionEndedError,
   setSessionEndedHandler,
 } from '@/lib/api/sessionEnd'
-import { subscribeConnectionStatus } from '@/lib/api/socket'
+import {
+  replayDevicePendingUpdates,
+  subscribeConnectionStatus,
+} from '@/lib/api/socket'
 import { errorText, initWasm } from '@/lib/api/wasm'
 import {
   CARET_ACTIVATED_EVENT,
@@ -210,9 +213,13 @@ export function startApp() {
   // The sidebar dot represents the physical socket, not the currently open
   // page, so it stays accurate on folder screens and while pages reconnect.
   const unsubscribeConnection = subscribeConnectionStatus((status, detail) => {
+    const opened = status === 'open' && connectionState.transportStatus !== 'open'
     connectionState.transportStatus = status
     connectionState.transportDetail = detail
     if (connectionState.connectionMenuOpen) void refreshPendingSyncCount()
+    // FR-SYNC-035: what waits on this device for documents no view holds
+    // goes once the transport is (back) up.
+    if (opened) void replayDevicePendingUpdates()
   })
 
   void (async () => {

@@ -69,7 +69,7 @@ describe('pending document update count', () => {
   })
 })
 
-describe('pending updates after a refusal (DR-0050)', () => {
+describe('pending updates after a refusal (DR-0051)', () => {
   // FR-SYNC-038
   it('stores the documents an update requires with its record', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000230')
@@ -125,6 +125,28 @@ describe('pending updates after a refusal (DR-0050)', () => {
       [list, first],
       [page, second],
     ])
+  })
+})
+
+describe('update keys', () => {
+  // FR-SYNC-037: a rollback discards every update whose key sorts after the
+  // refused one, so keys follow the order updates were made.
+  it('sort in the order they were made when the clock steps back, also after a reload', async () => {
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      clock.mockReturnValue(Date.UTC(2026, 11, 3, 12))
+      const first = newUpdateKey()
+      clock.mockReturnValue(Date.UTC(2026, 11, 3, 11))
+      const second = newUpdateKey()
+      vi.resetModules()
+      const reloaded = await import('./offline')
+      const third = reloaded.newUpdateKey()
+      const keys = [first, second, third]
+      expect(keys.toSorted((left, right) => left.localeCompare(right))).toEqual(keys)
+      expect(new Set(keys).size).toBe(3)
+    } finally {
+      clock.mockRestore()
+    }
   })
 })
 

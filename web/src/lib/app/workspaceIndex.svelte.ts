@@ -260,6 +260,22 @@ export async function connectIndex(id: DocumentId): Promise<void> {
           workspaceIndexState.indexError = errorText(error)
         }
       },
+      // FR-SYNC-037: a rollback replaces the index instead of merging.
+      onReset(state) {
+        if (
+          workspaceIndexState.indexSocket !== metadataSocket ||
+          !indexDocument
+        )
+          return
+        try {
+          const document = new WasmCrdtDocument()
+          document.loadSnapshot(state)
+          indexDocument = document
+          if (refreshIndexSnapshot()) scheduleResolveTree()
+        } catch (error) {
+          workspaceIndexState.indexError = errorText(error)
+        }
+      },
     },
   )
   workspaceIndexState.indexSocket = metadataSocket
