@@ -1,13 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { SocketHandlers } from '@/lib/api/socket'
-import { initWasm } from '@/lib/api/wasm'
 import { newColumnId, newDocumentId, newSectionId } from '@/lib/models/ids'
 
 /*
  * Requirements: a table row's values stay shown when the connection drops
  * and comes back (the stress run in DR-0053 restarts the server under open
  * pages); only the server dropping the row's document redacts the row and
- * remembers the denial.
+ * remembers the denial (FR-TABLE-087). A row the device knows nothing of
+ * while offline is not available offline, not redacted (FR-ACCESS-012).
  */
 
 const handlers = new Map<string, SocketHandlers>()
@@ -91,7 +91,9 @@ describe('table rows when the connection drops', () => {
     // The real access model: the device knows nothing of the row's page.
     vi.doUnmock('./access.svelte')
     vi.resetModules()
-    await initWasm()
+    // The fresh modules load a WASM core of their own; without it the model
+    // cannot be built and fails open.
+    await (await import('@/lib/api/wasm')).initWasm()
     const { connectionState } = await import('./connection.svelte')
     const fresh = {
       sections: (await import('./pageSections.svelte')).pageSectionsState,
