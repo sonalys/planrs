@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '@/lib/api/client'
 import { documentId, newDocumentId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
-import { noticesState } from './notices.svelte'
+import { clearNotices, noticesState } from './notices.svelte'
 
 /*
  * Requirements: images are uploaded for the page they are added to
@@ -202,8 +202,7 @@ beforeEach(() => {
   fake.pageBlobs = []
   fake.dropped = []
   imageAnswer = { width: 640, height: 480 }
-  noticesState.editorNotice = ''
-  noticesState.noticeTone = 'success'
+  clearNotices()
   fetchMock = vi.fn()
   vi.stubGlobal('fetch', fetchMock)
   vi.stubGlobal('Image', FakeImage)

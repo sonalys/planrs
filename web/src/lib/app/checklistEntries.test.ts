@@ -156,7 +156,7 @@ const { checklistEntriesState, handleChecklistDraftEnter } = await import(
 const { blockChecklistItems, primeBlockChecklist, setChecklistList } = await import(
   './blockChecklists.svelte'
 )
-const { noticesState } = await import('./notices.svelte')
+const { clearNotices, noticesState } = await import('./notices.svelte')
 const { stepPageHistory } = await import('./pageHistory')
 const { toggleChecklist } = await import('./checklistItems.svelte')
 const { accessState } = await import('./access.svelte')
@@ -195,7 +195,7 @@ beforeEach(() => {
   entryWrites.fail = false
   entryWrites.count = 0
   accessState.accessControl = null
-  noticesState.editorError = ''
+  clearNotices()
   checklistEntriesState.checklistDraft = null
 })
 

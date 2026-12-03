@@ -74,7 +74,7 @@ import {
   touchSelectedDocument,
 } from './documents.svelte'
 import { linkedChecklistState } from './linkedChecklist.svelte'
-import { noticesState, showNotice } from './notices.svelte'
+import { clearNotices, noticesState, showNotice } from './notices.svelte'
 import { offlinePolicyFor, recordOfflineAccess } from './offline.svelte'
 import {
   flushQueuedProperties,
@@ -659,10 +659,6 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     clearTimeout(documentsState.pageMetaRefreshTimer)
     documentsState.pageMetaRefreshTimer = null
   }
-  if (noticesState.noticeTimer) {
-    clearTimeout(noticesState.noticeTimer)
-    noticesState.noticeTimer = null
-  }
   if (pageTitleState.titleSaveTimer) {
     clearTimeout(pageTitleState.titleSaveTimer)
     pageTitleState.titleSaveTimer = null
@@ -706,9 +702,8 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     properties: {},
     blocks: null,
   }
-  noticesState.editorError = ''
-  noticesState.editorNotice = ''
-  noticesState.noticeTone = 'success'
+  // FR-NOTICE-012: notices about the previous page go with it.
+  clearNotices()
   pageTitleState.titleDraft.value = ''
   pageTitleState.titleEditing = false
   if (routingState.selectedId !== id) {

@@ -2,7 +2,7 @@ import { cleanup, render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cdp, userEvent } from 'vitest/browser'
 import { imageUploadState, pasteImageFiles } from '@/lib/app/imageUpload.svelte'
-import { noticesState } from '@/lib/app/notices.svelte'
+import { clearNotices, noticesState } from '@/lib/app/notices.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
 import { applyTextSectionCommand } from '@/lib/app/sectionCommands.svelte'
 import { packClipboardHtml } from '@/lib/editor/clipboardCommands'
@@ -494,7 +494,7 @@ describe('adding image blocks', () => {
   it('names the images it did not add when the page was left', async () => {
     const hold = holdUploads()
     try {
-      noticesState.editorNotice = ''
+      clearNotices()
       const container = setup([text('<p>Before</p>')])
       await caretAtEnd(await paragraph(container, 'Before'))
       paste(flowEditor(container), transfer([await png('late.png')]))

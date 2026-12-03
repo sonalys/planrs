@@ -57,7 +57,7 @@ const { handleTableCellKeydown, tableCellDisplayValueFrom, tableCellsState } =
   await import('./tableCells.svelte')
 const { documentsState } = await import('./documents.svelte')
 const { accessState } = await import('./access.svelte')
-const { noticesState } = await import('./notices.svelte')
+const { clearNotices, noticesState } = await import('./notices.svelte')
 
 function column(name: string, type: string): TableColumnConfig {
   return { id: newColumnId(), name, type }
@@ -80,7 +80,7 @@ describe('linking table cells', () => {
     accessState.pageCanWrite = true
     cellSetupState.tableCellSetup = null
     tableCellsState.tableCellEdit = null
-    noticesState.editorNotice = ''
+    clearNotices()
     table.saved = []
   })
 

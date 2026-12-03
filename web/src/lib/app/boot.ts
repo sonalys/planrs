@@ -46,7 +46,7 @@ import {
 } from './connection.svelte'
 import { documentsState, metadataSockets } from './documents.svelte'
 import { handleWindowResize } from './layout.svelte'
-import { noticesState } from './notices.svelte'
+import { clearNotices } from './notices.svelte'
 import {
   applyOfflineAccessContext,
   offlineState,
@@ -400,7 +400,7 @@ export function startApp() {
     unsubscribeConnection()
     if (documentsState.pageMetaRefreshTimer)
       clearTimeout(documentsState.pageMetaRefreshTimer)
-    if (noticesState.noticeTimer) clearTimeout(noticesState.noticeTimer)
+    clearNotices()
     if (pageTitleState.titleSaveTimer)
       clearTimeout(pageTitleState.titleSaveTimer)
     if (workspaceIndexState.indexResolveTimer)

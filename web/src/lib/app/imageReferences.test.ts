@@ -47,7 +47,7 @@ const { pastePageBlocks } = await import('./pageSections.svelte')
 const { duplicatePages } = await import('./duplicate')
 const { workspace } = await import('./connection.svelte')
 const { documentsState } = await import('./documents.svelte')
-const { noticesState } = await import('./notices.svelte')
+const { clearNotices, noticesState } = await import('./notices.svelte')
 const { routingState } = await import('./routing.svelte')
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000e1')
@@ -71,9 +71,7 @@ function references(): string[] {
 beforeEach(() => {
   fetchMock = vi.fn(async () => new Response(null, { status: 204 }))
   vi.stubGlobal('fetch', fetchMock)
-  noticesState.editorNotice = ''
-  noticesState.noticeTone = 'success'
-  noticesState.editorError = ''
+  clearNotices()
   routingState.selectedId = PAGE
 })
 

@@ -79,7 +79,7 @@ const {
   setLinkBlockLayout,
   showLinkBlockAsLink,
 } = await import('./linkBlocks.svelte')
-const { noticesState } = await import('./notices.svelte')
+const { clearNotices, noticesState } = await import('./notices.svelte')
 
 const preview: LinkPreview = { title: 'Example', site: 'Example site' }
 const block = newSectionId()
@@ -122,7 +122,7 @@ beforeEach(() => {
   fake.requests = []
   fake.release = null
   fake.warnings = []
-  noticesState.editorError = ''
+  clearNotices()
 })
 
 describe('asking for a link block preview', () => {

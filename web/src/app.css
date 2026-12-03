@@ -7606,63 +7606,236 @@ button[aria-disabled='true'] {
   cursor: not-allowed;
 }
 
-/* Banners */
+/* Notices (FR-NOTICE in NoticeStack.spec.md) */
 
-.banner-stack {
+/* One stack in the bottom right corner. It is a manual popover in the top
+   layer where the browser has one, so the popover defaults are reset here. */
+.notice-stack {
   position: fixed;
-  bottom: max(18px, env(safe-area-inset-bottom));
-  left: 50%;
+  inset: auto max(20px, env(safe-area-inset-right))
+    max(20px, env(safe-area-inset-bottom)) auto;
   z-index: 40;
-  display: flex;
-  flex-direction: column-reverse;
-  align-items: center;
-  gap: 8px;
-  width: min(520px, calc(100vw - 24px));
-  pointer-events: none;
-  transform: translateX(-50%);
-}
-
-.banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 12px;
-  border-radius: 6px;
-  box-shadow: var(--shadow);
-  font-size: 13px;
-  pointer-events: auto;
-}
-
-.error-banner {
-  color: var(--bad);
-  background: var(--bad-bg);
-}
-
-.notice-banner {
-  color: var(--good);
-  background: var(--good-bg);
-}
-
-.notice-banner.warning {
-  color: var(--warn);
-  background: var(--warn-bg);
-}
-
-.notice-banner.error {
-  color: var(--bad);
-  background: var(--bad-bg);
-}
-
-.banner-close {
-  padding: 0 4px;
+  width: min(380px, 100vw - 40px);
+  height: auto;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
   border: 0;
   background: transparent;
-  color: inherit;
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
+  color: var(--text);
+  pointer-events: none;
+}
+
+.notice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Too short for four notices: scroll instead of hiding any (FR-NOTICE-006). */
+@media (max-height: 480px) {
+  .notice-list {
+    max-block-size: calc(100dvh - 40px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}
+
+/* The surface of the menus and popovers (FR-NOTICE-004). */
+.notice-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 6px 9px 12px;
+  /* Clips the content while the notice opens or closes; its shadow stays. */
+  overflow: clip;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 13px;
+  line-height: 1.45;
+  pointer-events: auto;
+  opacity: 1;
+  translate: 0;
+  scale: 1;
+  transform-origin: 50% 100%;
+  /* FR-NOTICE-008: pops in, with a little overshoot on the way up. */
+  transition:
+    opacity 180ms ease-out,
+    translate 240ms cubic-bezier(0.2, 0.9, 0.3, 1.25),
+    scale 240ms cubic-bezier(0.2, 0.9, 0.3, 1.25);
+}
+
+@starting-style {
+  .notice-item {
+    opacity: 0;
+    translate: 0 12px;
+    scale: 0.94;
+  }
+}
+
+/* NOTICE_EXIT_MS in notices.svelte.ts waits for this exit. */
+.notice-item[data-leaving] {
+  opacity: 0;
+  translate: 0 6px;
+  scale: 0.96;
+  transition-duration: 180ms;
+  transition-timing-function: ease-in;
+}
+
+/* Where an auto height can be animated, the stack opens and closes the room
+   for a notice, so the others slide instead of jumping (FR-NOTICE-008). The
+   negative margin takes back the list gap above it. */
+@supports (interpolate-size: allow-keywords) {
+  @media (prefers-reduced-motion: no-preference) {
+    .notice-item {
+      interpolate-size: allow-keywords;
+      transition:
+        opacity 180ms ease-out,
+        translate 240ms cubic-bezier(0.2, 0.9, 0.3, 1.25),
+        scale 240ms cubic-bezier(0.2, 0.9, 0.3, 1.25),
+        block-size 200ms ease-out,
+        padding-block 200ms ease-out,
+        border-block-width 200ms ease-out,
+        margin-block-start 200ms ease-out;
+    }
+
+    @starting-style {
+      .notice-item {
+        block-size: 0;
+        padding-block: 0;
+        border-block-width: 0;
+        margin-block-start: -8px;
+      }
+    }
+
+    .notice-item[data-leaving] {
+      block-size: 0;
+      padding-block: 0;
+      border-block-width: 0;
+      margin-block-start: -8px;
+      transition-duration: 180ms;
+      transition-timing-function: ease-in;
+    }
+  }
+}
+
+/* FR-NOTICE-008: only fade. */
+@media (prefers-reduced-motion: reduce) {
+  .notice-item,
+  .notice-item[data-leaving] {
+    translate: none;
+    scale: none;
+  }
+
+  @starting-style {
+    .notice-item {
+      translate: none;
+      scale: none;
+    }
+  }
+}
+
+/* One line high, so the icon sits on the first line of the message. */
+.notice-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 1lh;
+}
+
+.notice-item[data-tone="success"] .notice-icon {
+  color: var(--good);
+}
+
+.notice-item[data-tone="warning"] .notice-icon {
+  color: var(--warn);
+}
+
+.notice-item[data-tone="error"] .notice-icon {
+  color: var(--bad);
+}
+
+.notice-message {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* The tone in words for assistive technology; the icon shows it. */
+.notice-tone,
+.notice-announcer {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.notice-count {
+  display: inline-block;
+  margin-inline-start: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--hover);
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+  vertical-align: 1px;
+}
+
+.notice-dismiss.icon-button {
+  position: relative;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-block: -2.5px;
+  border-radius: 50%;
+}
+
+/* FR-NOTICE-013: the time left, emptying from the top, clockwise. The track
+   sits under the ring's stroke: radius 10.5, stroke 1.5. */
+.notice-dismiss.icon-button:has(.notice-ring)::before {
+  position: absolute;
+  inset: 0.75px;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  content: "";
+}
+
+.notice-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--muted);
+  pointer-events: none;
+  rotate: -90deg;
+  scale: 1 -1;
+}
+
+.notice-ring circle {
+  stroke-dasharray: 66;
+  stroke-dashoffset: 0;
+  animation: notice-countdown var(--notice-duration, 5s) linear forwards;
+}
+
+.notice-stack[data-held] .notice-ring circle {
+  animation-play-state: paused;
+}
+
+@keyframes notice-countdown {
+  to {
+    stroke-dashoffset: 66;
+  }
 }
 
 /* Selection */
