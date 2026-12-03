@@ -1266,14 +1266,29 @@
   let middleButtonAt = Number.NEGATIVE_INFINITY
   const MIDDLE_PASTE_MS = 1000
 
+  /**
+   * FR-CANVAS-202: a middle click on the canvas only pans it. Taken in the
+   * capture phase, so a link in a block object's content does not open in a
+   * new tab and no block's own handler gets the click. An object's text
+   * being edited keeps it.
+   */
+  function handleAuxClick(event: MouseEvent): void {
+    if (event.button !== 1) return
+    const target = event.target as Element | null
+    if (target?.closest?.('.canvas-text-editor')) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
   function handlePointerDown(event: PointerEvent): void {
     if (event.button === 1) middleButtonAt = performance.now()
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
-    // FR-CANVAS-176: a press in a block object's content is its own. A
-    // finger there still counts toward two: with another one down, the two
-    // scroll and zoom the canvas (FR-CANVAS-151).
-    if (blockContentAt(event)) {
+    // FR-CANVAS-176: a press in a block object's content is its own, but for
+    // the middle button, which pans from anywhere (FR-CANVAS-202). A finger
+    // there still counts toward two: with another one down, the two scroll
+    // and zoom the canvas (FR-CANVAS-151).
+    if (event.button !== 1 && blockContentAt(event)) {
       if (event.pointerType !== 'touch') return
       if (event.isPrimary) touches.clear()
       touches.set(event.pointerId, screenPoint(event))
@@ -3001,6 +3016,7 @@
       onpointerup={handlePointerUp}
       onpointercancel={handlePointerCancel}
       onpointerleave={leavePointer}
+      onauxclickcapture={handleAuxClick}
       ondblclick={handleDoubleClick}
       oncontextmenu={handleContextMenu}
       onkeydown={handleKeydown}

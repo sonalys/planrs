@@ -597,6 +597,12 @@ style panel for the selection, and zoom controls in a corner.
   selected text some systems paste after it is not a writer's paste
   (`FR-CANVAS-180`), and the middle button pans the canvas
   (`FR-CANVAS-022`).
+- **FR-CANVAS-202** The middle button shall only move the view of a canvas:
+  a middle press anywhere on it, in a block object's content too, shall pan
+  the canvas (`FR-CANVAS-022`), and a middle click there shall open nothing,
+  neither a link in a link card or a viewed block in a new tab nor anything a
+  block object does with a click. An object's text being edited keeps its
+  own middle click.
 - **FR-CANVAS-200** When a writer drags a corner handle of a block object,
   the system shall scale the object as a whole, keeping its proportions: its
   top bar and content grow or shrink together and keep their layout, as
@@ -612,7 +618,7 @@ style panel for the selection, and zoom controls in a corner.
   or touch and hold on a block object's top bar shall act as it does on any
   object (select, move, open the menu, edit the title); a press inside its
   content shall go to the block's own controls and shall neither select,
-  move, nor pan.
+  move, nor pan, except a middle press, which pans (`FR-CANVAS-202`).
 - **FR-CANVAS-177** When a writer resizes a block object from a side, the
   system shall lay its content out again in the new box, and shall not make
   the object smaller than 120 by 72 at its scale (`FR-CANVAS-200`).
@@ -1024,6 +1030,10 @@ style panel for the selection, and zoom controls in a corner.
   up, and the card never overflows its box (`CanvasLinkEmbed.svelte`).
 - `FR-CANVAS-199` — `CanvasBlock.test.ts` adds no object for the link or
   the image pasted right after a middle click, and calls the paste off.
+- `FR-CANVAS-202` — `CanvasBlock.test.ts` pans the canvas from a middle
+  press in a block object's content without selecting or moving it, and
+  calls off a middle click on a link in that content, so the browser opens
+  no tab and the block's own handler never hears it.
 - `FR-CANVAS-190` — `viewPreviews.test.ts` reads a block object for the
   miniature and `ViewBlockPreview.test.ts` draws it as a frame with its
   kind's name.
