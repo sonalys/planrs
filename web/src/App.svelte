@@ -173,13 +173,15 @@
 >
   <AppSidebar />
 
+  <!-- FR-NAV-005: the top bar lies over the page's scroller, outside it, so
+       the page scrolls under the bar and its scrollbar shows only below. -->
+  <AppTopbar />
+
   <main
     class="main"
     ondragovercapture={handlePageDragOver}
     ondropcapture={handlePageDrop}
   >
-    <AppTopbar />
-
     <NoticeStack bind:bootError={authState.bootError} />
 
     {#if authState.booting}

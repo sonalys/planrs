@@ -20,7 +20,7 @@
   import { authState } from '@/lib/app/auth.svelte'
   import { connectionState } from '@/lib/app/connection.svelte'
   import { documentsState, pageTitle } from '@/lib/app/documents.svelte'
-  import { layoutState } from '@/lib/app/layout.svelte'
+  import { layoutState, noteContentsState } from '@/lib/app/layout.svelte'
   import {
     linkPreviewKey,
     linkPreviewPending,
@@ -175,10 +175,8 @@
 <PageToc
   {pageId}
   pageName={pageTitleState.titleDraft.value || pageTitle(pageId)}
-  onstatechange={(state) => {
-    layoutState.tocOpen = state.open
-    layoutState.tocAvailable = state.available
-  }}
+  sidebarOpen={layoutState.mobileSidebarOpen}
+  onstatechange={noteContentsState}
   onopen={(focusKey) => openPageFocus(focusKey, false)}
 />
 </div>

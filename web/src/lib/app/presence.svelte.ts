@@ -20,6 +20,10 @@ import {
   shouldClearSectionFocus,
   tableCellPositionFromTarget,
 } from '@/lib/navigation/focusNavigation'
+import {
+  pageHeadingForFocusKey,
+  TOC_FOCUS_PREFIX,
+} from '@/lib/navigation/pageHeadings'
 import { applySelectAllScope } from '@/lib/navigation/selectAll'
 import {
   parseTableCellFocusKey,
@@ -76,17 +80,13 @@ export function restoreFocusKey(
     }
     return
   }
-  if (key.startsWith('toc:')) {
-    const [, sectionId = '', indexValue = '0'] = key.split(':')
-    const section = document.querySelector<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"]`,
-    )
-    const headings = section
-      ? [...section.querySelectorAll<HTMLElement>('h1, h2, h3')].filter(
-          (element) => (element.textContent ?? '').trim() !== '',
-        )
-      : []
-    const target = headings[Number(indexValue)] ?? null
+  if (key.startsWith(TOC_FOCUS_PREFIX)) {
+    // FR-SECTION-102: choosing the entry took focus out of the page text, and
+    // that focus change may still clear the section anchor; keep this one.
+    suppressFocusClearUntil = Date.now() + 250
+    // FR-SECTION-099: a contents entry scrolls to its heading and leaves the
+    // caret where it was.
+    const target = pageHeadingForFocusKey(key)
     if (!target) {
       if (attempt < 40) {
         setTimeout(() => restoreFocusKey(key, attempt + 1), 50)

@@ -1,25 +1,25 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import { cacheJson, readJson } from '@/lib/api/offline'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import {
+    type PageHeading as TocHeading,
+    pageHeadings,
+  } from '@/lib/navigation/pageHeadings'
 
   interface Props {
     pageId?: string | null
     pageName?: string
+    /** Whether the sidebar is open as a drawer on a narrow screen. */
+    sidebarOpen?: boolean
     onstatechange?: (state: { open: boolean; available: boolean }) => void
     onopen?: (focusKey: string) => void
-  }
-
-  interface TocHeading {
-    element: HTMLElement
-    text: string
-    level: number
-    focusKey: string
   }
 
   let {
     pageId = null,
     pageName = '',
+    sidebarOpen = false,
     onstatechange,
     onopen,
   }: Props = $props()
@@ -29,6 +29,28 @@
   let activeIndex = $state(-1)
   let scrollbarWidth = $state(0)
   let root = $state<HTMLDivElement | null>(null)
+  let list = $state<HTMLElement | null>(null)
+
+  // Entries rank from the page's highest heading level, so a page whose
+  // headings start at h2 lists them flush and in the strongest style.
+  const topLevel = $derived(
+    headings.reduce((top, heading) => Math.min(top, heading.level), 3),
+  )
+  function rank(heading: TocHeading): number {
+    return heading.level - topLevel + 1
+  }
+
+  // A long contents list scrolls on its own: keep the marked entry in it.
+  $effect(() => {
+    const index = activeIndex
+    if (!list || index < 0) return
+    const entry = list.querySelectorAll<HTMLElement>('button')[index]
+    if (!entry) return
+    const box = list.getBoundingClientRect()
+    const rect = entry.getBoundingClientRect()
+    if (rect.top < box.top) list.scrollTop -= box.top - rect.top
+    else if (rect.bottom > box.bottom) list.scrollTop += rect.bottom - box.bottom
+  })
 
   function initialOpen(): boolean {
     if (typeof window === 'undefined') return false
@@ -54,6 +76,17 @@
   function isMobileToc(): boolean {
     return window.matchMedia('(max-width: 860px)').matches
   }
+
+  // FR-SECTION-104: on a narrow screen the sidebar and the contents are both
+  // drawers, and the one opened last stays: the sidebar opening closes the
+  // contents. (Opening the contents closes the sidebar through
+  // `noteContentsState`.) Only the sidebar's change runs this.
+  $effect(() => {
+    if (!sidebarOpen) return
+    untrack(() => {
+      if (open && isMobileToc()) open = false
+    })
+  })
 
   function handleFocusOut(event: FocusEvent): void {
     if (!open || !isMobileToc()) return
@@ -87,12 +120,23 @@
   })
 
   let observer: MutationObserver | null = null
-  let inputTarget: HTMLElement | null = null
-  let inputHandler: ((event: Event) => void) | null = null
   let focusTarget: HTMLElement | null = null
   let focusHandler: ((event: FocusEvent) => void) | null = null
   let scanTimer: ReturnType<typeof setTimeout> | null = null
   let frame = 0
+  // FR-SECTION-101: the caret or focused control the mark follows until the
+  // page scrolls; while it is null the mark follows the reading line.
+  let place: Node | null = null
+  // While the page scrolls to a chosen entry, that entry stays marked, also
+  // where the page cannot bring its heading up to the reading line.
+  let choosing = false
+  let choosingTimer: ReturnType<typeof setTimeout> | null = null
+
+  function endChoosing(): void {
+    choosing = false
+    if (choosingTimer !== null) clearTimeout(choosingTimer)
+    choosingTimer = null
+  }
 
   function measureScrollbar(): void {
     const host = document.querySelector<HTMLElement>('.main')
@@ -111,40 +155,9 @@
       activeIndex = -1
       return
     }
-    const next: TocHeading[] = []
-    const headingIndex = new Map<string, number>()
-    for (const element of page.querySelectorAll<HTMLElement>(
-      '.page-block.heading-block .heading-input, .page-block.flow-section .rich-text-content h1, .page-block.flow-section .rich-text-content h2, .page-block.flow-section .rich-text-content h3',
-    )) {
-      const text = (
-        element instanceof HTMLInputElement
-          ? element.value
-          : (element.textContent ?? '')
-      )
-        .replace(/\s+/g, ' ')
-        .trim()
-      if (text === '') continue
-      const sectionId =
-        element.closest<HTMLElement>('[data-page-section]')?.dataset
-          .pageSection ?? ''
-      const tag = element.tagName
-      const level =
-        tag === 'H1'
-          ? 1
-          : tag === 'H3'
-            ? 3
-            : tag === 'H2'
-              ? 2
-              : Number(element.dataset.headingLevel) || 2
-      const index = headingIndex.get(sectionId) ?? 0
-      headingIndex.set(sectionId, index + 1)
-      next.push({
-        element,
-        text,
-        level,
-        focusKey: sectionId ? `toc:${sectionId}:${index}` : '',
-      })
-    }
+    // FR-SECTION-013, FR-SECTION-100: the headings of the page document, read
+    // from the page editor's text and heading blocks.
+    const next = pageHeadings(page)
     const previous = headings
     const unchanged =
       previous.length === next.length &&
@@ -158,6 +171,10 @@
     if (!unchanged) headings = next
     if (next.length === 0) {
       activeIndex = -1
+    } else if (place?.isConnected) {
+      // Typing rescans the page; keep the mark on the caret instead of
+      // moving it back to the reading line on every keystroke.
+      updateActiveFromNode(place)
     } else {
       requestAnimationFrame(updateActive)
     }
@@ -181,6 +198,8 @@
         activeIndex = -1
         return
       }
+      // The reading line, below the top bar over the scroller (FR-NAV-005):
+      // a little below where `scrollToTarget` puts a chosen heading.
       const threshold = host.getBoundingClientRect().top + 90
       const atBottom =
         host.scrollTop + host.clientHeight >= host.scrollHeight - 2
@@ -203,20 +222,22 @@
     })
   }
 
-  function updateActiveFromFocus(target: EventTarget | null): void {
-    if (!(target instanceof Element)) return
-    const section = target.closest<HTMLElement>('[data-page-section]')
-    if (!section) return
+  /**
+   * FR-SECTION-101: mark the last heading at or before a place on the page:
+   * the caret in the page text, or a focused control in a block. A place
+   * that contains the headings, such as the page editor itself, marks none.
+   */
+  function updateActiveFromNode(target: Node | null): void {
+    if (!target) return
     const list = headings
     let next = -1
     for (let index = 0; index < list.length; index += 1) {
       const heading = list[index]
       if (!heading?.element.isConnected) continue
-      const relation = section.compareDocumentPosition(heading.element)
       if (
-        relation &
-        (Node.DOCUMENT_POSITION_PRECEDING |
-          Node.DOCUMENT_POSITION_CONTAINED_BY)
+        heading.element === target ||
+        target.compareDocumentPosition(heading.element) &
+          Node.DOCUMENT_POSITION_PRECEDING
       ) {
         next = index
       } else {
@@ -229,6 +250,12 @@
   function goTo(index: number): void {
     const heading = headings[index]
     if (!heading) return
+    place = heading.element
+    choosing = true
+    if (choosingTimer !== null) clearTimeout(choosingTimer)
+    // Without a scroll end (no scroll needed, or no `scrollend` support),
+    // follow the page again after a smooth scroll's usual length.
+    choosingTimer = setTimeout(endChoosing, 1000)
     const mobile = window.matchMedia('(max-width: 860px)').matches
     if (onopen && heading.focusKey !== '') {
       onopen(heading.focusKey)
@@ -264,34 +291,19 @@
         attributes: true,
         attributeFilter: ['data-heading-level'],
       })
-      const onInput = (event: Event) => {
-        const target = event.target
-        if (
-          target instanceof HTMLInputElement &&
-          target.classList.contains('heading-input')
-        ) {
-          scheduleScan()
-        }
-      }
       const onFocusIn = (event: FocusEvent) => {
-        updateActiveFromFocus(event.target)
+        if (!(event.target instanceof Node)) return
+        place = event.target
+        updateActiveFromNode(place)
       }
-      page.addEventListener('input', onInput)
       page.addEventListener('focusin', onFocusIn)
-      inputTarget = page
-      inputHandler = onInput
       focusTarget = page
       focusHandler = onFocusIn
     })
     return () => {
-      if (inputTarget && inputHandler) {
-        inputTarget.removeEventListener('input', inputHandler)
-      }
       if (focusTarget && focusHandler) {
         focusTarget.removeEventListener('focusin', focusHandler)
       }
-      inputTarget = null
-      inputHandler = null
       focusTarget = null
       focusHandler = null
       observer?.disconnect()
@@ -307,12 +319,37 @@
     }
   })
 
+  // The page text is one editor, so moving the caret from block to block
+  // fires no focus event: follow the caret through the selection instead.
+  $effect(() => {
+    const onSelectionChange = () => {
+      const selection = document.getSelection()
+      const node = selection?.focusNode ?? null
+      const page = document.querySelector<HTMLElement>('.page')
+      if (!selection || !node || !page?.contains(node)) return
+      // A caret between two elements points at the child after it.
+      place =
+        node.nodeType === Node.ELEMENT_NODE
+          ? (node.childNodes[selection.focusOffset] ?? node.lastChild ?? node)
+          : node
+      updateActiveFromNode(place)
+    }
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () =>
+      document.removeEventListener('selectionchange', onSelectionChange)
+  })
+
   $effect(() => {
     const host = document.querySelector<HTMLElement>('.main')
-    const onScroll = () => updateActive()
+    const onScroll = () => {
+      if (choosing) return
+      place = null
+      updateActive()
+    }
     const onResize = () => measureScrollbar()
     measureScrollbar()
     host?.addEventListener('scroll', onScroll, { passive: true })
+    host?.addEventListener('scrollend', endChoosing)
     window.addEventListener('resize', onResize)
     const resize =
       typeof ResizeObserver === 'function' && host
@@ -321,8 +358,10 @@
     if (host) resize?.observe(host)
     return () => {
       host?.removeEventListener('scroll', onScroll)
+      host?.removeEventListener('scrollend', endChoosing)
       window.removeEventListener('resize', onResize)
       resize?.disconnect()
+      endChoosing()
     }
   })
 </script>
@@ -362,7 +401,7 @@
       title={open ? 'Collapse contents' : 'Open contents'}
       onclick={() => setOpen(!open)}
     >
-      <Icon name="list" />
+      <Icon name="list" size={14} />
       <span class="page-toc-tab-label">Contents</span>
     </button>
     {#if open}
@@ -370,17 +409,20 @@
         <header class="page-toc-header">
           <span class="page-toc-title" title={pageName}>{pageName}</span>
         </header>
-        <nav class="page-toc-list" aria-label="Page headings">
+        <nav class="page-toc-list" aria-label="Page headings" bind:this={list}>
           <ul>
             {#each headings as heading, index (heading.element)}
               <li>
+                <!-- FR-SECTION-101: the marked entry is announced too. -->
                 <button
                   type="button"
                   class:active={index === activeIndex}
-                  class:level-1={heading.level === 1}
-                  class:level-2={heading.level === 2}
-                  class:level-3={heading.level === 3}
-                  style={`padding-left: ${8 + (heading.level - 1) * 12}px`}
+                  aria-current={index === activeIndex ? 'location' : undefined}
+                  class:level-1={rank(heading) === 1}
+                  class:level-2={rank(heading) === 2}
+                  class:level-3={rank(heading) === 3}
+                  style={`padding-left: ${8 + (rank(heading) - 1) * 12}px`}
+                  title={heading.text}
                   onclick={() => goTo(index)}
                 >
                   {heading.text}
@@ -395,99 +437,102 @@
 {/if}
 
 <style>
+  /* The contents drawer is page chrome like the sidebar: the sidebar's
+     surface and border, its row sizes, hover, selection, and focus ring. */
   .page-toc {
     --toc-panel-width: min(260px, calc(100vw - 48px));
-    --toc-tab-radius: 8px;
-    --toc-tab-height: 96px;
+    --toc-tab-width: 28px;
     position: fixed;
     top: 44px;
     right: var(--toc-scrollbar, 0px);
     z-index: 32;
     display: flex;
     align-items: flex-start;
-    width: 28px;
+    width: var(--toc-tab-width);
     height: calc(100vh - 44px);
     overflow: hidden;
-    transition: width 160ms ease;
   }
 
+  /* The open tab overlaps the panel's left border by 1px (below). */
   .page-toc.open {
-    width: calc(28px + var(--toc-panel-width));
+    width: calc(var(--toc-tab-width) - 1px + var(--toc-panel-width));
   }
 
   .page-toc-backdrop {
     display: none;
   }
 
+  /* One look open or closed; only hover and keyboard focus change it. */
   .page-toc-tab {
     position: relative;
+    z-index: 1;
     flex: none;
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 8px;
-    width: 28px;
-    height: var(--toc-tab-height);
-    padding: 11px 3px;
+    width: var(--toc-tab-width);
+    padding: 10px 0 12px;
+    /* The tab hangs from the top bar: no top edge, a rounded lower corner. */
     border: 1px solid var(--border);
+    border-top: 0;
     border-right: 0;
-    border-radius: var(--toc-tab-radius) 0 0 var(--toc-tab-radius);
-    background: transparent;
+    border-radius: 0 0 0 8px;
+    background: var(--sidebar);
     color: var(--muted);
     font: inherit;
     cursor: pointer;
-    box-shadow: none;
+  }
+
+  .page-toc-tab > :global(svg) {
+    flex: none;
   }
 
   .page-toc-tab:hover {
-    background: var(--hover);
+    background-image: linear-gradient(var(--hover), var(--hover));
     color: var(--text);
   }
 
+  .page-toc-tab:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+
+  /* Cover the panel's left border beside the tab, so the open tab and the
+     panel read as one surface. */
   .page-toc.open .page-toc-tab {
-    background: var(--sidebar);
-    color: var(--text);
+    margin-right: -1px;
   }
 
   .page-toc-tab-label {
     writing-mode: vertical-rl;
     font-size: 11px;
-    font-weight: 500;
-    letter-spacing: 0.08em;
+    font-weight: 600;
+    letter-spacing: 0.06em;
     text-transform: uppercase;
   }
 
   .page-toc-panel {
-    position: relative;
     display: flex;
     flex: 0 0 var(--toc-panel-width);
     flex-direction: column;
     align-self: stretch;
     width: var(--toc-panel-width);
-    height: calc(100vh - 44px);
-    max-height: none;
-    padding: 14px 12px;
-    border: 0;
+    min-height: 0;
+    padding: 12px 10px;
     border-top: 1px solid var(--border);
     border-left: 1px solid var(--border);
-    border-radius: 0;
     background: var(--sidebar);
-    box-shadow: none;
-    animation: page-toc-fade 160ms ease-out;
   }
 
-  /* Cover the panel's left border behind the tab so the open tab appears to
-     flow into the sidebar without a seam. */
-  .page-toc.open .page-toc-panel::after {
-    content: '';
-    position: absolute;
-    top: 0;
-    left: -1px;
-    z-index: 1;
-    width: 1px;
-    height: var(--toc-tab-height);
-    background: var(--sidebar);
-    pointer-events: none;
+  @media (prefers-reduced-motion: no-preference) {
+    .page-toc {
+      transition: width 160ms ease;
+    }
+
+    .page-toc-panel {
+      animation: page-toc-fade 160ms ease-out;
+    }
   }
 
   @keyframes page-toc-fade {
@@ -500,15 +545,15 @@
   }
 
   .page-toc-header {
-    padding: 4px 6px 10px;
     min-width: 0;
+    padding: 4px 8px 10px;
   }
 
   .page-toc-title {
     display: block;
     overflow: hidden;
     color: var(--text);
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 600;
     line-height: 1.3;
     text-overflow: ellipsis;
@@ -520,6 +565,7 @@
     min-height: 0;
     overflow: auto;
     overscroll-behavior: contain;
+    scrollbar-width: thin;
   }
 
   .page-toc-list ul {
@@ -534,14 +580,15 @@
   .page-toc-list button {
     display: block;
     width: 100%;
-    padding: 6px 8px;
+    padding: 5px 7px;
     overflow: hidden;
     border: 0;
-    border-radius: 5px;
+    border-radius: 4px;
     background: transparent;
-    color: var(--muted);
+    color: var(--text);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 13px;
+    line-height: 1.4;
     text-align: left;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -552,13 +599,14 @@
     background: var(--hover);
   }
 
-  /* Font color carries the heading level: H1 is strongest, then h2/h3 fade
-     towards the muted text, so the active entry still shows its depth. */
-  .page-toc-list button.level-1 {
-    color: var(--text);
-    font-weight: 600;
+  .page-toc-list button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
   }
 
+  /* Font colour carries the entry's rank: the page's highest heading level
+     is the text colour, as sidebar rows are, and each level below fades
+     towards the muted text. */
   .page-toc-list button.level-2 {
     color: var(--muted);
   }
@@ -567,25 +615,31 @@
     color: color-mix(in srgb, var(--muted) 78%, transparent);
   }
 
+  /* The marked entry looks like the sidebar's open page. */
   .page-toc-list button.active {
     background: var(--accent-soft);
-    box-shadow: inset 2px 0 0 var(--accent);
+    color: var(--accent);
+    font-weight: 500;
   }
 
+  /* Over the page and its popovers (30), under the sidebar drawer and its
+     backdrop (35), which cover the contents too. */
   @media (max-width: 860px) {
     .page-toc {
-      z-index: 40;
+      --toc-panel-width: min(300px, 85vw);
+      z-index: 34;
     }
 
-    .page-toc {
-      --toc-panel-width: min(300px, 85vw);
+    /* FR-SECTION-105: the open drawer covers the page's scrollbar too. */
+    .page-toc.open {
+      right: 0;
     }
 
     .page-toc-backdrop {
       display: block;
       position: fixed;
       inset: 44px 0 0;
-      z-index: 39;
+      z-index: 33;
       padding: 0;
       border: 0;
       background: rgba(15, 15, 15, 0.35);

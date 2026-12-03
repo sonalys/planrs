@@ -1,15 +1,17 @@
 # Router Specification
 
-Status: implemented (2026-11-30)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
 Scope: the hash route shape, the focused place the URL names while the user
-works in a page, and the browser tab title. Breadcrumb and folder navigation behavior is still a gap (see
+works in a page, the browser tab title, and where the top bar sits. Breadcrumb and folder navigation behavior is still a gap (see
 the gap register); this spec covers the route itself.
 
 Implemented by: `router.ts`, `focusNavigation.ts`, and the route-sync effect
-(`syncRouteHash` in `web/src/lib/app/routing.svelte.ts`).
+(`syncRouteHash` in `web/src/lib/app/routing.svelte.ts`); the top bar's place
+in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
+`web/src/app.css`.
 
 ## Actors
 
@@ -44,6 +46,13 @@ Implemented by: `router.ts`, `focusNavigation.ts`, and the route-sync effect
   browser tab title to that place's name followed by the product name, and to
   the product name alone on the signed-out screens.
 
+## Top bar
+
+- **FR-NAV-005** The top bar shall stay at the top of the page column across
+  its full width, over the page's scrollbar too, the page shall scroll under
+  the translucent bar, and the page's scrollbar shall show only below the bar
+  instead of running beside it.
+
 ## Implementation notes
 
 Canonical shapes:
@@ -55,6 +64,11 @@ Canonical shapes:
 #/p/<page-id>                       page without a folder key
 .../p/<page-id>/s/<focus-key>       focused page area
 ```
+
+The top bar is a sibling of the page's scroller (`.main`) in the same grid
+cell of `.app-shell`, stacked above it; `.main` has a 44-pixel top padding so
+the page starts below the bar. A classic scrollbar's top arrow lies under the
+bar.
 
 `syncRouteHash` only writes the hash when it differs from `location.hash`, so a
 focus that already matches the URL does not touch history. Checklist entries
@@ -73,3 +87,10 @@ key to the containing `[data-page-section]` for the URL.
   control outside the section.
 - `FR-NAV-004` — `router.test.ts` asserts `tabTitle` for a named place and for
   no place; `syncTabTitle` in `routing.svelte.ts` passes the last breadcrumb label.
+- `FR-NAV-005` — `appShell.browser.test.ts` lays out the shell with `app.css`
+  at 1280 and 390 pixels wide and asserts the scroller runs from the top of
+  the window under the 44-pixel bar, the bar spans the scroller's width and
+  is what lies over the scrollbar's top, the bar is blurred, and the page
+  starts below the bar and scrolls under it while the bar stays put. Running
+  app: on "Feature tour" the text scrolls under the blurred bar and the
+  scrollbar shows below it, wide and in a 390-pixel frame.

@@ -4,42 +4,58 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import PageToc from './PageToc.svelte'
 
 /*
- * Requirements: a Contents tab on the top-right lists the page's heading
- * sections. It is docked below the topbar, stays visible while scrolling, and
- * scrolls internally. Opening it pulls the vertical tab left and reveals a
- * full-height panel instead of leaving the tab at the viewport edge. On
- * desktop the panel shrinks the page column; below the sidebar breakpoint it
- * is an overlay with a backdrop and closes after choosing an entry. The
- * open/closed preference is shared across documents. ToC entries update the
- * URL with a section focus, and arriving from a section or ToC link briefly
- * highlights the targeted block.
+ * Requirements: a Contents tab on the top-right lists the headings of the page
+ * text (FR-SECTION-013, FR-SECTION-100). It is docked below the topbar, stays
+ * visible while scrolling, and scrolls internally. Opening it pulls the
+ * vertical tab left and reveals a full-height panel instead of leaving the tab
+ * at the viewport edge. On desktop the panel shrinks the page column; below
+ * the sidebar breakpoint it is an overlay with a backdrop and closes after
+ * choosing an entry. The open/closed preference is shared across documents.
+ * Entries open a `toc:` focus (FR-SECTION-099), and the entry for the place
+ * being read is marked (FR-SECTION-101).
+ *
+ * The fixture is the page editor's DOM: one `[data-flow-editor]` root whose
+ * text and heading blocks are `section[data-page-section][data-section-kind]`
+ * holding native `h1`–`h3` headings. `PageToc.browser.test.ts` renders the
+ * real editor.
  */
 
 const TOC_STORAGE_KEY = 'planrs:offline:tocOpen'
 
-interface HeadingSpec {
-  text: string
-  level: number
-  section: string
+interface BlockSpec {
+  id: string
+  /** The block's headings and paragraphs, as the page editor renders them. */
+  html: string
+  kind?: 'text' | 'heading'
 }
 
-function buildPage(headings: HeadingSpec[]): void {
+function buildPage(blocks: BlockSpec[]): HTMLElement {
   const main = document.createElement('div')
   main.className = 'main'
-  const page = document.createElement('div')
+  const page = document.createElement('article')
   page.className = 'page'
-  for (const heading of headings) {
-    const block = document.createElement('div')
-    block.className = 'page-block heading-block'
-    block.dataset.pageSection = heading.section
-    const input = document.createElement('input')
-    input.className = 'heading-input'
-    input.value = heading.text
-    input.dataset.headingLevel = String(heading.level)
-    block.appendChild(input)
-    page.appendChild(block)
+  const editor = document.createElement('div')
+  editor.className = 'tiptap ProseMirror rich-text-content'
+  editor.dataset.flowEditor = ''
+  editor.contentEditable = 'true'
+  for (const block of blocks) {
+    const section = document.createElement('section')
+    section.className = 'block page-block flow-section'
+    section.dataset.pageSection = block.id
+    section.dataset.sectionKind = block.kind ?? 'text'
+    section.innerHTML = `<div class="page-block-content"><div class="section-editor"><div class="rich-text-section">${block.html}</div></div></div>`
+    editor.append(section)
   }
-  document.body.append(main, page)
+  page.append(editor)
+  main.append(page)
+  document.body.append(main)
+  return page
+}
+
+function pageEditor(): HTMLElement {
+  const editor = document.querySelector<HTMLElement>('[data-flow-editor]')
+  if (!editor) throw new Error('page editor missing')
+  return editor
 }
 
 afterEach(() => {
@@ -65,18 +81,25 @@ function mockViewport(mobile: boolean): void {
 }
 
 describe('PageToc', () => {
-  it('lists the document headings with their levels and focus keys', async () => {
-    buildPage([
-      { text: '  Overview  ', level: 1, section: 'section-intro' },
-      { text: 'Details', level: 2, section: 'section-details' },
-      { text: '   ', level: 2, section: 'section-empty' },
-      { text: 'Appendix', level: 3, section: 'section-appendix' },
+  // FR-SECTION-013, FR-SECTION-099, FR-SECTION-100
+  it('lists the headings of the page text with their levels and focus keys', async () => {
+    const page = buildPage([
+      { id: 'section-intro', kind: 'heading', html: '<h1>  Overview  </h1>' },
+      {
+        id: 'section-details',
+        html: '<h2>Details</h2><p>Body</p><h3>Appendix</h3>',
+      },
+      { id: 'section-empty', html: '<h2>   </h2><p>No heading here</p>' },
     ])
-    // A heading outside the rendered page must never appear in the ToC.
-    const stray = document.createElement('div')
-    stray.innerHTML =
-      '<div class="heading-input" data-heading-level="1">Stray</div>'
-    document.body.appendChild(stray)
+    // Headings outside the page text never appear: the properties panel
+    // above it, a view of another page's block inside it, and anything
+    // outside the page.
+    page.insertAdjacentHTML('afterbegin', '<h2>Properties</h2>')
+    pageEditor().insertAdjacentHTML(
+      'beforeend',
+      '<section class="block page-block page-section-widget" data-page-section="section-view"><h2>Viewed heading</h2></section>',
+    )
+    document.body.insertAdjacentHTML('beforeend', '<h1>Stray</h1>')
 
     const onopen = vi.fn()
     const onstatechange = vi.fn()
@@ -106,7 +129,9 @@ describe('PageToc', () => {
     expect(items[0]).toHaveClass('level-1')
     expect(items[1]).toHaveClass('level-2')
     expect(items[2]).toHaveClass('level-3')
-    expect(within(nav).queryByText('Stray')).not.toBeInTheDocument()
+    for (const outside of ['Properties', 'Viewed heading', 'Stray']) {
+      expect(within(nav).queryByText(outside)).not.toBeInTheDocument()
+    }
     await waitFor(() =>
       expect(onstatechange).toHaveBeenCalledWith({
         open: true,
@@ -114,52 +139,46 @@ describe('PageToc', () => {
       }),
     )
 
-    const headingInput = document.querySelectorAll<HTMLInputElement>(
-      '.page .heading-input',
-    )[1]
-    if (!headingInput) throw new Error('second heading input missing')
-    const headingFocus = vi.spyOn(headingInput, 'focus')
-
-    await userEvent.click(items[1])
-    expect(onopen).toHaveBeenCalledWith('toc:section-details:0')
-    // Jumping from the contents must not put the heading into edit focus.
-    expect(headingFocus).not.toHaveBeenCalled()
+    const editorFocus = vi.spyOn(pageEditor(), 'focus')
+    await userEvent.click(items[0])
+    expect(onopen).toHaveBeenLastCalledWith('toc:section-intro:0')
+    // The second heading of a block is named by its place in that block.
+    await userEvent.click(items[2])
+    expect(onopen).toHaveBeenLastCalledWith('toc:section-details:1')
+    // Jumping from the contents must not put the caret in the page text.
+    expect(editorFocus).not.toHaveBeenCalled()
   })
 
-  it('lists read-only headings rendered as text', async () => {
-    const main = document.createElement('div')
-    main.className = 'main'
-    const page = document.createElement('div')
-    page.className = 'page'
-    const block = document.createElement('div')
-    block.className = 'page-block heading-block'
-    block.dataset.pageSection = 'section-readonly'
-    const heading = document.createElement('div')
-    heading.className = 'heading-input read-only'
-    heading.dataset.headingLevel = '2'
-    heading.textContent = 'Read only heading'
-    block.appendChild(heading)
-    page.appendChild(block)
-    document.body.append(main, page)
-
-    const onopen = vi.fn()
+  // FR-SECTION-103
+  it('ranks entries from the highest heading level on the page', async () => {
+    buildPage([
+      { id: 'section-goals', html: '<h2>Goals</h2><h3>Scope</h3>' },
+      { id: 'section-risks', html: '<h2>Risks</h2>' },
+    ])
     render(PageToc, {
-      pageId: '0190a000-0000-7000-8000-000000000304',
-      onopen,
+      pageId: '0190a000-0000-7000-8000-000000000313',
+      onopen: vi.fn(),
     })
 
     await userEvent.click(
       await screen.findByRole('button', { name: 'Open contents' }),
     )
-    const item = await screen.findByRole('button', {
-      name: 'Read only heading',
+    const nav = await screen.findByRole('navigation', {
+      name: 'Page headings',
     })
-    await userEvent.click(item)
-    expect(onopen).toHaveBeenCalledWith('toc:section-readonly:0')
+    const items = Array.from(nav.querySelectorAll('button'))
+    expect(items.map((item) => item.style.paddingLeft)).toEqual([
+      '8px',
+      '20px',
+      '8px',
+    ])
+    expect(items[0]).toHaveClass('level-1')
+    expect(items[1]).toHaveClass('level-2')
+    expect(items[2]).toHaveClass('level-1')
   })
 
   it('rescans when a heading is renamed', async () => {
-    buildPage([{ text: 'Old heading', level: 2, section: 'section-rename' }])
+    buildPage([{ id: 'section-rename', html: '<h2>Old heading</h2>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000302',
       onopen: vi.fn(),
@@ -172,12 +191,9 @@ describe('PageToc', () => {
       await screen.findByRole('button', { name: 'Old heading' }),
     ).toBeInTheDocument()
 
-    const input = document.querySelector<HTMLInputElement>(
-      '.page .heading-input',
-    )
-    if (!input) throw new Error('heading input missing')
-    input.value = 'New heading'
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const text = document.querySelector('.page h2')?.firstChild
+    if (!(text instanceof Text)) throw new Error('heading text missing')
+    text.data = 'New heading'
 
     await waitFor(() => {
       expect(
@@ -189,8 +205,73 @@ describe('PageToc', () => {
     ).not.toBeInTheDocument()
   })
 
+  // FR-SECTION-101
+  it('marks the entry for the heading before the caret', async () => {
+    buildPage([
+      { id: 'section-first', html: '<h2>First</h2><p>First body</p>' },
+      { id: 'section-second', html: '<h2>Second</h2><p>Second body</p>' },
+    ])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000312',
+      onopen: vi.fn(),
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    const first = await screen.findByRole('button', { name: 'First' })
+    const second = screen.getByRole('button', { name: 'Second' })
+    // Without layout every heading is at the reading line, so scrolling marks
+    // the last one; the caret then moves the mark.
+    await waitFor(() => expect(second).toHaveAttribute('aria-current', 'location'))
+
+    const body = document.querySelector(
+      '[data-page-section="section-first"] p',
+    )?.firstChild
+    if (!(body instanceof Text)) throw new Error('first body missing')
+    document.getSelection()?.collapse(body, 3)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    await waitFor(() => expect(first).toHaveAttribute('aria-current', 'location'))
+    expect(first).toHaveClass('active')
+    expect(second).not.toHaveAttribute('aria-current')
+  })
+
+  // FR-SECTION-101
+  it('keeps a chosen entry marked while the page scrolls to it', async () => {
+    buildPage([
+      { id: 'section-first', html: '<h2>First</h2><p>First body</p>' },
+      { id: 'section-second', html: '<h2>Second</h2><p>Second body</p>' },
+    ])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000314',
+      onopen: vi.fn(),
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    const first = await screen.findByRole('button', { name: 'First' })
+    const second = screen.getByRole('button', { name: 'Second' })
+    // Without layout the reading line marks the last heading, as at the
+    // bottom of a page that cannot scroll a chosen heading up to it.
+    await waitFor(() => expect(second).toHaveAttribute('aria-current', 'location'))
+    const main = document.querySelector<HTMLElement>('.main')
+    if (!main) throw new Error('main missing')
+
+    await userEvent.click(first)
+    main.dispatchEvent(new Event('scroll'))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    expect(first).toHaveAttribute('aria-current', 'location')
+
+    // Once that scroll has ended, scrolling follows the reading line again.
+    main.dispatchEvent(new Event('scrollend'))
+    main.dispatchEvent(new Event('scroll'))
+    await waitFor(() => expect(second).toHaveAttribute('aria-current', 'location'))
+  })
+
   it('docks to the scrollbar and pulls the tab with the panel', async () => {
-    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     const main = document.querySelector<HTMLElement>('.main')
     if (!main) throw new Error('main missing')
     Object.defineProperty(main, 'offsetWidth', {
@@ -226,8 +307,12 @@ describe('PageToc', () => {
     expect(panel.previousElementSibling).toBe(collapse)
   })
 
-  it('stays hidden when the document has no headings', async () => {
-    buildPage([{ text: '   ', level: 2, section: 'section-empty' }])
+  // FR-SECTION-100
+  it('stays hidden when the page text has no headings', async () => {
+    const page = buildPage([
+      { id: 'section-empty', html: '<h2>   </h2><p>Only text</p>' },
+    ])
+    page.insertAdjacentHTML('afterbegin', '<h2>Properties</h2>')
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000303',
     })
@@ -240,7 +325,7 @@ describe('PageToc', () => {
 
   it('shows the page name and closes when clicking outside on mobile', async () => {
     mockViewport(true)
-    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000306',
       pageName: 'Feature tour',
@@ -263,7 +348,7 @@ describe('PageToc', () => {
 
   it('keeps the panel open when clicking outside on desktop', async () => {
     mockViewport(false)
-    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000307',
       pageName: 'Feature tour',
@@ -283,7 +368,7 @@ describe('PageToc', () => {
   })
 
   it('closes on Escape while the contents has focus', async () => {
-    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000308',
       pageName: 'Feature tour',
@@ -307,7 +392,7 @@ describe('PageToc', () => {
   })
 
   it('keeps the panel open when Escape comes from outside the contents', async () => {
-    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000309',
       pageName: 'Feature tour',
@@ -329,10 +414,65 @@ describe('PageToc', () => {
     expect(nav).toBeInTheDocument()
   })
 
+  // FR-SECTION-104
+  it('closes on mobile when the sidebar drawer opens', async () => {
+    mockViewport(true)
+    localStorage.setItem(TOC_STORAGE_KEY, 'true')
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
+    const onstatechange = vi.fn()
+    const view = render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000315',
+      sidebarOpen: false,
+      onopen: vi.fn(),
+      onstatechange,
+    })
+
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    expect(
+      await screen.findByRole('navigation', { name: 'Page headings' }),
+    ).toBeInTheDocument()
+
+    await view.rerender({ sidebarOpen: true })
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+    expect(onstatechange).toHaveBeenLastCalledWith({
+      open: false,
+      available: true,
+    })
+    // Closing for the sidebar leaves the desktop preference alone.
+    expect(localStorage.getItem(TOC_STORAGE_KEY)).toBe('true')
+  })
+
+  it('stays open on desktop while the sidebar is shown', async () => {
+    mockViewport(false)
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
+    const view = render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000316',
+      sidebarOpen: false,
+      onopen: vi.fn(),
+    })
+    await userEvent.click(
+      await screen.findByRole('button', { name: 'Open contents' }),
+    )
+    const nav = await screen.findByRole('navigation', {
+      name: 'Page headings',
+    })
+
+    await view.rerender({ sidebarOpen: true })
+
+    expect(nav).toBeInTheDocument()
+  })
+
   it('ignores the stored open preference on mobile', async () => {
     mockViewport(true)
     localStorage.setItem(TOC_STORAGE_KEY, 'true')
-    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000310',
       pageName: 'Feature tour',
@@ -354,7 +494,7 @@ describe('PageToc', () => {
 
   it('persists the open preference on desktop', async () => {
     mockViewport(false)
-    buildPage([{ text: 'Overview', level: 1, section: 'section-overview' }])
+    buildPage([{ id: 'section-overview', html: '<h1>Overview</h1>' }])
     render(PageToc, {
       pageId: '0190a000-0000-7000-8000-000000000311',
       pageName: 'Feature tour',
