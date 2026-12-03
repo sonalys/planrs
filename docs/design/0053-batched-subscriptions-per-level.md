@@ -66,7 +66,11 @@ model, not by the size of the page. The server does not read block contents.
   one query for their summaries, the member's grants once, one summary query
   per ancestor level for all of them, and one load of every document the
   cache does not hold. Their answers share frames; a state over 256 KiB
-  still goes in chunks of its own (`FR-WS-007`).
+  still goes in chunks of its own (`FR-WS-007`). A batch holds at most 256
+  subscriptions, so what one frame makes the server load and encode at once,
+  and how long it keeps uncached documents locked, stay bounded; a document
+  that cannot be loaded fails alone, with the error a lone subscription to
+  it gets.
 - **A checklist reads its entries from their subscriptions.** The entry's
   `sections` subscription already brings its label and checked state; the
   extra full read per entry is gone. Since all the entries' values now
@@ -92,8 +96,9 @@ model, not by the size of the page. The server does not read block contents.
   document's `properties` section, every checkbox and cell edit, used to make
   every connection subscribed to the document check its access again,
   although nothing access depends on is in the CRDT. The writer's own check
-  (`FR-COLLAB-004`, at most two seconds old) covers, in one batch, every
-  document of the connection whose window passed.
+  (`FR-COLLAB-004`, at most two seconds old) covers, in one batch, the
+  documents of the connection whose window passed, at most 256: writable
+  ones and the longest unchecked first; the rest stay due.
 
 ## Consequences
 

@@ -147,7 +147,9 @@ then the chunk's bytes.
   server shall read the documents' summaries, the member's grants, the
   documents' ancestors, and the documents themselves with a number of
   storage queries that does not grow with how many subscriptions the frame
-  holds; it grows only with the depth of the deepest ancestor chain.
+  holds, up to 256 of them; it grows only with the depth of the deepest
+  ancestor chain. A longer run is answered 256 at a time, each batch's
+  answers sent before the next batch is read.
 
 ## Out of scope
 
@@ -197,8 +199,12 @@ then the chunk's bytes.
   nothing held for the old connection is sent. `web/src/lib/api/wire.test.ts`:
   `sendClientMessages` fills frames up to the limit, in order, and gives a
   message over the limit a frame of its own.
-- `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together` in
-  `src/controller/tests.rs`.
+- `FR-WS-015` — `subscriptions_in_one_frame_are_answered_together`,
+  `a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions`,
+  and `a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time`
+  in `src/controller/tests.rs`; `a_document_that_does_not_decode_fails_alone_in_a_batch`
+  in `src/adapters/document_cache.rs`; the undecodable row of
+  `summaries_and_documents_are_read_as_a_batch` in `tests/postgres_repository.rs`.
 - `NFR-WS-004` — `web/src/lib/app/blockChecklists.svelte.test.ts` (a
   checklist reads its entries from their subscriptions and reads no entry's
   state), `web/src/lib/app/offline.svelte.test.ts` (`FR-SYNC-042`), and the
