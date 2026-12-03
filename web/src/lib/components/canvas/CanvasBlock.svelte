@@ -87,6 +87,7 @@
     resizeRect,
     routeArrow,
     roundCanvas,
+    scaleBlockRect,
     scaleRectInto,
     stepZoom,
     toCanvasPoint,
@@ -441,8 +442,9 @@
         handle: CanvasHandle
         start: Point
         bounds: Rect
-        // FR-CANVAS-177: a block object has a smallest size of its own.
-        origins: Array<{ id: DocumentId; block: boolean } & Rect>
+        // FR-CANVAS-177: a block object has a smallest size of its own, and
+        // FR-CANVAS-200 a scale a corner multiplies.
+        origins: Array<{ id: DocumentId; block: boolean; scale: number } & Rect>
       }
     | { kind: 'height'; startY: number; origin: number }
     | {
@@ -808,18 +810,23 @@
   // its box suits (FR-CANVAS-180), where it may be changed.
   const panelLink = $derived.by(() => {
     const block = menuOpen && onlinklayout && single ? single.block : null
-    return block?.type === 'link' && block.link && single
-      ? {
-          id: single.id,
-          link: block.link,
-          layout: canvasLinkLayout(
-            block.link,
-            single.width,
-            Math.max(0, single.height - barHeight),
-          ),
-        }
-      : null
+    if (block?.type !== 'link' || !block.link || !single) return null
+    const box = blockContentBox(single)
+    return {
+      id: single.id,
+      link: block.link,
+      layout: canvasLinkLayout(block.link, box.width, box.height),
+    }
   })
+  // FR-CANVAS-201: one block object's scale, which may be set back to 100%.
+  const panelScale = $derived(
+    menuOpen && single && isBlockObject(single)
+      ? {
+          scale: single.scale,
+          fixed: single.scale === 1 || isLocked(single, 'scale'),
+        }
+      : null,
+  )
   // FR-CANVAS-099: the arrow being drawn, or the selected arrow while one of
   // its ends is dragged, to where its end would be attached.
   const arrowPreview = $derived.by(() => {
@@ -1070,10 +1077,25 @@
       // FR-CANVAS-188: nothing is changed through a view of the canvas.
       canWrite: canWrite && !inView && !isLocked(object, 'shape'),
       inView,
-      width: object.width,
-      height: Math.max(0, object.height - Math.min(barHeight, object.height)),
-      zoom: viewport.zoom,
+      ...blockContentBox(object),
+      // FR-CANVAS-200: the content is drawn enlarged by its scale too.
+      zoom: viewport.zoom * object.scale,
       selected: selection.includes(object.id),
+    }
+  }
+
+  /**
+   * FR-CANVAS-175, FR-CANVAS-200: a block object's content box below its top
+   * bar, in the units it is laid out in before its scale enlarges it.
+   */
+  function blockContentBox(object: CanvasObject): {
+    width: number
+    height: number
+  } {
+    const height = object.height / object.scale
+    return {
+      width: object.width / object.scale,
+      height: Math.max(0, height - Math.min(barHeight, height)),
     }
   }
 
@@ -1407,6 +1429,7 @@
         origins: selectedShapes.map((object) => ({
           id: object.id,
           block: object.shape === 'block',
+          scale: object.scale,
           x: object.x,
           y: object.y,
           width: object.width,
@@ -1651,20 +1674,38 @@
       drafts = next
       return
     }
-    const box = resizeRect(
-      active.bounds,
-      active.handle,
-      dx,
-      dy,
-      event.shiftKey,
-    )
+    // FR-CANVAS-200: a corner scales the block objects with the box, which
+    // keeps its proportions; a side, or a corner of shapes alone, resizes.
+    const blocks = active.origins.filter((origin) => origin.block)
+    const scaling = active.handle.length === 2 && blocks.length > 0
+    const { box, factor } = scaling
+      ? scaleBlockRect(
+          active.bounds,
+          active.handle,
+          dx,
+          dy,
+          blocks.map((origin) => origin.scale),
+        )
+      : {
+          box: resizeRect(active.bounds, active.handle, dx, dy, event.shiftKey),
+          factor: 1,
+        }
     const next = { ...drafts }
     for (const origin of active.origins) {
       const rect = rounded(scaleRectInto(origin, active.bounds, box))
-      // FR-CANVAS-177: a block object stops at its smallest size.
-      next[origin.id] = origin.block
-        ? atLeastSize(rect, CANVAS_BLOCK_MIN_SIZE, active.handle)
-        : rect
+      if (!origin.block) next[origin.id] = rect
+      else if (scaling) {
+        const scale = Math.round(origin.scale * factor * 10000) / 10000
+        next[origin.id] = { ...rect, scale }
+      } else {
+        // FR-CANVAS-177: a block object stops at its smallest size, at its
+        // scale.
+        const min = {
+          width: CANVAS_BLOCK_MIN_SIZE.width * origin.scale,
+          height: CANVAS_BLOCK_MIN_SIZE.height * origin.scale,
+        }
+        next[origin.id] = atLeastSize(rect, min, active.handle)
+      }
     }
     drafts = next
   }
@@ -2143,6 +2184,25 @@
   function chooseLinkLayout(value: string): void {
     if (!panelLink || value === panelLink.layout) return
     onlinklayout?.(panelLink.id, panelLink.link, value as 'side' | 'stacked')
+  }
+
+  /**
+   * FR-CANVAS-201: one block object back at 100%, its box shrunk or grown by
+   * as much, with its top left corner where it is: one change, so one step
+   * of the history.
+   */
+  function resetScale(): void {
+    if (!single || !panelScale || panelScale.fixed) return
+    onchange([
+      {
+        id: single.id,
+        values: {
+          width: roundCanvas(single.width / single.scale),
+          height: roundCanvas(single.height / single.scale),
+          scale: 1,
+        },
+      },
+    ])
   }
 
   function applyStyle(values: Partial<Style>): void {
@@ -3014,45 +3074,56 @@
                 ? undefined
                 : canvasPaint(object.fill, 'fill')}
               style:--block-bar={`${barHeight}px`}
+              style:--block-scale={object.scale}
             >
-              <div class="canvas-block-bar" data-canvas-block-bar={object.id}>
-                <!-- The bar is the handle the object is moved by. -->
-                <span class="canvas-block-grip" aria-hidden="true">
-                  <Icon name="grip" size={12} />
-                </span>
-                <span class="canvas-block-icon" aria-hidden="true">
-                  <Icon name={BLOCK_ICONS[block.type]} size={14} />
-                </span>
-                {#if editing?.id === object.id}
-                  <textarea
-                    class="canvas-text-editor canvas-block-title-editor"
-                    aria-label="Object title"
-                    rows="1"
-                    value={editing?.value ?? ''}
-                    oninput={(event) => {
-                      if (editing) editing.value = event.currentTarget.value
-                    }}
-                    use:focusEditor
-                    onkeydown={handleTitleKeydown}
-                    onblur={() => commitEditing()}
-                  ></textarea>
-                {:else}
-                  <span class="canvas-block-title">{title}</span>
-                {/if}
-                {#if object.links.text}
-                  <span
-                    class="canvas-block-linked"
-                    title="Read from another page"
-                  >
-                    <Icon name="link" size={10} />
-                  </span>
-                {/if}
-              </div>
+              <!-- FR-CANVAS-200: the bar and the content are laid out at the
+                   size the scale divides the box by, then enlarged by it, so
+                   they keep their layout at any scale. -->
               <div
-                class="canvas-block-content"
-                data-canvas-block-content={object.id}
+                class="canvas-block-frame"
+                style:width={`${object.width / object.scale}px`}
+                style:height={`${object.height / object.scale}px`}
+                style:transform={`scale(${object.scale})`}
               >
-                {@render blockContent?.(embedContext(object, block))}
+                <div class="canvas-block-bar" data-canvas-block-bar={object.id}>
+                  <!-- The bar is the handle the object is moved by. -->
+                  <span class="canvas-block-grip" aria-hidden="true">
+                    <Icon name="grip" size={12} />
+                  </span>
+                  <span class="canvas-block-icon" aria-hidden="true">
+                    <Icon name={BLOCK_ICONS[block.type]} size={14} />
+                  </span>
+                  {#if editing?.id === object.id}
+                    <textarea
+                      class="canvas-text-editor canvas-block-title-editor"
+                      aria-label="Object title"
+                      rows="1"
+                      value={editing?.value ?? ''}
+                      oninput={(event) => {
+                        if (editing) editing.value = event.currentTarget.value
+                      }}
+                      use:focusEditor
+                      onkeydown={handleTitleKeydown}
+                      onblur={() => commitEditing()}
+                    ></textarea>
+                  {:else}
+                    <span class="canvas-block-title">{title}</span>
+                  {/if}
+                  {#if object.links.text}
+                    <span
+                      class="canvas-block-linked"
+                      title="Read from another page"
+                    >
+                      <Icon name="link" size={10} />
+                    </span>
+                  {/if}
+                </div>
+                <div
+                  class="canvas-block-content"
+                  data-canvas-block-content={object.id}
+                >
+                  {@render blockContent?.(embedContext(object, block))}
+                </div>
               </div>
             </div>
           {:else}
@@ -3654,6 +3725,25 @@
             <div class="canvas-field">
               <span class="canvas-field-name">Corners</span>
               {@render choices('corner', CORNERS, panelStyle.corner)}
+            </div>
+          {/if}
+          {#if panelScale}
+            <!-- FR-CANVAS-201: a corner handle sets the scale (FR-CANVAS-200). -->
+            <div class="canvas-field">
+              <span class="canvas-field-name">Scale</span>
+              <div class="canvas-scale">
+                <span class="canvas-scale-value" data-canvas-scale>
+                  {Math.round(panelScale.scale * 100)}%
+                </span>
+                <button
+                  type="button"
+                  class="canvas-scale-reset"
+                  disabled={panelScale.fixed}
+                  onclick={resetScale}
+                >
+                  Reset to 100%
+                </button>
+              </div>
             </div>
           {/if}
         {:else if tab === 'text'}

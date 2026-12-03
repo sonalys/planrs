@@ -10504,11 +10504,12 @@ th {
    grip, its kind, and its title, with the content below it filling the
    frame to its border. The border is the frame's own, so nothing the
    content draws (a sticky table header) can cover it. A stroke ink other
-   than Ink colours the border; a background ink tints the bar. */
+   than Ink colours the border; a background ink tints the bar.
+   FR-CANVAS-200: the frame inside the object's box is laid out at the box
+   divided by the object's scale and enlarged by it from its top left
+   corner, so its bar, border, and content keep their layout at any scale.
+   The frame always has its transform, so a scale of 1 stacks as any other. */
 .canvas-object.canvas-block-object {
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
   box-sizing: border-box;
   /* Clipped, never scrolled, so the bar stays at the top whatever the
      content focuses. */
@@ -10517,8 +10518,7 @@ th {
      open chip editor) stay inside the object, beneath the objects stacked
      above it; the selection and its handles are drawn after every object. */
   isolation: isolate;
-  border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: calc(8px * var(--block-scale, 1));
   background: var(--page);
   box-shadow:
     0 1px 2px rgba(15, 15, 15, 0.06),
@@ -10528,12 +10528,26 @@ th {
   text-align: left;
 }
 
-.canvas-block-object.inked {
+.canvas-block-frame {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: clip;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  transform-origin: 0 0;
+}
+
+.canvas-block-object.inked .canvas-block-frame {
   border: var(--block-border-width, 1px) var(--block-border-style, solid)
     var(--block-stroke);
 }
 
-.canvas-block-object.sharp {
+.canvas-block-object.sharp,
+.canvas-block-object.sharp .canvas-block-frame {
   border-radius: 0;
 }
 
@@ -10732,6 +10746,35 @@ th {
   margin: 0;
   color: var(--canvas-muted);
   font-size: 11px;
+}
+
+/* FR-CANVAS-201: a block object's scale, and a button back to 100%. */
+.canvas-scale {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.canvas-scale-value {
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas-panel button.canvas-scale-reset {
+  min-height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--canvas-line);
+  border-radius: 6px;
+}
+
+.canvas-panel button.canvas-scale-reset:hover:not(:disabled) {
+  background: var(--canvas-island-hover);
+}
+
+.canvas-panel button.canvas-scale-reset:disabled {
+  color: var(--canvas-muted);
+  cursor: default;
 }
 
 /* FR-CANVAS-160: the border and corner choices are icons (`icons.ts`); the

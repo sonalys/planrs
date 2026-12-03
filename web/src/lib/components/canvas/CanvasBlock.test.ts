@@ -117,6 +117,7 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     corner: 'round',
     text_align: 'center',
     text_valign: 'middle',
+    scale: 1,
     links: {},
     locked: [],
     start: null,
@@ -2781,13 +2782,16 @@ describe('block objects', () => {
     ])
   })
 
-  // FR-CANVAS-177
-  it('stops a resize at the smallest block object', async () => {
-    const { pointer, onchange, container } = setupBlocks()
-    await pointer('pointerdown', 150, 110)
-    await pointer('pointerup', 150, 110)
-    const resize = async (handle: string, from: Point, to: Point) => {
-      const node = container.querySelector(`[data-canvas-handle="${handle}"]`)
+  /**
+   * Select what is under (150, 110), the top bar at any scale, and drag the
+   * selection's handles: `resize(handle, from, to)` presses the handle at
+   * `from` and lets go at `to`; `press` stops before letting go.
+   */
+  async function handles(view: ReturnType<typeof setupBlocks>) {
+    await view.pointer('pointerdown', 150, 110)
+    await view.pointer('pointerup', 150, 110)
+    const press = async (handle: string, from: Point, to: Point) => {
+      const node = view.container.querySelector(`[data-canvas-handle="${handle}"]`)
       if (!node) throw new Error(`no ${handle} handle`)
       await fireEvent(
         node,
@@ -2797,18 +2801,176 @@ describe('block objects', () => {
           clientY: from.y,
         }),
       )
-      await pointer('pointermove', to.x, to.y)
-      await pointer('pointerup', to.x, to.y)
+      await view.pointer('pointermove', to.x, to.y)
     }
-    await resize('se', { x: 400, y: 300 }, { x: 150, y: 120 })
-    expect(onchange).toHaveBeenLastCalledWith([
-      { id: blockId, values: { x: 100, y: 100, width: 120, height: 72 } },
+    const resize = async (handle: string, from: Point, to: Point) => {
+      await press(handle, from, to)
+      await view.pointer('pointerup', to.x, to.y)
+    }
+    return { press, resize }
+  }
+
+  // FR-CANVAS-177
+  it('stops a resize from a side at the smallest block object, at its scale', async () => {
+    const view = setupBlocks()
+    const { resize } = await handles(view)
+    await resize('e', { x: 400, y: 200 }, { x: 150, y: 200 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 120, height: 200 } },
+    ])
+    await resize('s', { x: 250, y: 300 }, { x: 250, y: 120 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 300, height: 72 } },
+    ])
+    // From the left or the top, the opposite side stays where it is.
+    await resize('w', { x: 100, y: 200 }, { x: 390, y: 200 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 280, y: 100, width: 120, height: 200 } },
+    ])
+    await resize('n', { x: 250, y: 100 }, { x: 250, y: 290 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 228, width: 300, height: 72 } },
+    ])
+    view.unmount()
+    // At 50%, the smallest is half as big.
+    const half = setupBlocks({ objects: [blockObject(blockId, { scale: 0.5 })] })
+    const halfHandles = await handles(half)
+    await halfHandles.resize('e', { x: 400, y: 200 }, { x: 150, y: 200 })
+    expect(half.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 60, height: 200 } },
+    ])
+    await halfHandles.resize('s', { x: 250, y: 300 }, { x: 250, y: 120 })
+    expect(half.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 300, height: 36 } },
+    ])
+  })
+
+  // FR-CANVAS-200
+  it('scales a block object from a corner as a whole, in one change', async () => {
+    const view = setupBlocks()
+    const { press, resize } = await handles(view)
+    const inner = () =>
+      view.frame()?.querySelector<HTMLElement>('.canvas-block-frame')?.style
+    // Drawn while it is dragged, stored once it is let go.
+    await press('se', { x: 400, y: 300 }, { x: 350, y: 270 })
+    expect(view.frame()?.style.width).toBe('255px')
+    expect(view.frame()?.style.height).toBe('170px')
+    expect(inner()?.transform).toBe('scale(0.85)')
+    expect(view.onchange).not.toHaveBeenCalled()
+    await view.pointer('pointerup', 350, 270)
+    expect(view.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { x: 100, y: 100, width: 255, height: 170, scale: 0.85 } },
     ])
     // From the top left, the bottom right corner stays where it is.
-    await resize('nw', { x: 100, y: 100 }, { x: 350, y: 260 })
-    expect(onchange).toHaveBeenLastCalledWith([
-      { id: blockId, values: { x: 280, y: 228, width: 120, height: 72 } },
+    await resize('nw', { x: 100, y: 100 }, { x: 130, y: 130 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 130, y: 120, width: 270, height: 180, scale: 0.9 } },
     ])
+    await resize('ne', { x: 400, y: 100 }, { x: 700, y: 100 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: -100, width: 600, height: 400, scale: 2 } },
+    ])
+    await resize('sw', { x: 100, y: 300 }, { x: 160, y: 260 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 160, y: 100, width: 240, height: 160, scale: 0.8 } },
+    ])
+    // Never past 400% or below 25%.
+    await resize('se', { x: 400, y: 300 }, { x: 2000, y: 300 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 1200, height: 800, scale: 4 } },
+    ])
+    await resize('se', { x: 400, y: 300 }, { x: 110, y: 105 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 75, height: 50, scale: 0.25 } },
+    ])
+    view.unmount()
+    // From 200%, it doubles at most.
+    const large = setupBlocks({ objects: [blockObject(blockId, { scale: 2 })] })
+    const largeHandles = await handles(large)
+    await largeHandles.resize('se', { x: 400, y: 300 }, { x: 2000, y: 300 })
+    expect(large.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 600, height: 400, scale: 4 } },
+    ])
+    // A side lays it out again and keeps its scale.
+    await largeHandles.resize('e', { x: 400, y: 200 }, { x: 500, y: 200 })
+    expect(large.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 400, height: 200 } },
+    ])
+  })
+
+  // FR-CANVAS-200
+  it('scales every block object of a selection by the same factor from a corner', async () => {
+    const view = setupBlocks({
+      objects: [
+        blockObject(blockId),
+        blockObject(first, { x: 500, y: 100, width: 200, height: 100, scale: 2 }),
+      ],
+    })
+    await fireEvent.keyDown(view.surface, { key: 'a', ctrlKey: true })
+    expect(view.selectedIds()).toEqual([blockId, first])
+    const node = view.container.querySelector('[data-canvas-handle="se"]')
+    if (!node) throw new Error('no se handle')
+    // The selection is 600 by 200; three quarters of it.
+    await fireEvent(
+      node,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 700, clientY: 300 }),
+    )
+    await view.pointer('pointermove', 400, 250)
+    await view.pointer('pointerup', 400, 250)
+    expect(view.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { x: 100, y: 100, width: 225, height: 150, scale: 0.75 } },
+      { id: first, values: { x: 400, y: 100, width: 150, height: 75, scale: 1.5 } },
+    ])
+  })
+
+  // FR-CANVAS-200
+  it('lays a scaled block object out at its size before the scale', async () => {
+    const view = setupBlocks({ objects: [blockObject(blockId, { scale: 2 })] })
+    const inner = view.frame()?.querySelector<HTMLElement>('.canvas-block-frame')
+    expect(view.frame()?.style.width).toBe('300px')
+    expect(view.frame()?.style.height).toBe('200px')
+    expect(inner?.style.width).toBe('150px')
+    expect(inner?.style.height).toBe('100px')
+    expect(inner?.style.transform).toBe('scale(2)')
+    expect(inner?.querySelector('[data-canvas-block-bar]')).not.toBeNull()
+    expect(inner?.contains(view.embed())).toBe(true)
+    expect(view.embed().dataset.size).toBe('150x72')
+    expect(view.context(blockId)).toMatchObject({ width: 150, height: 72, zoom: 2 })
+    // Its top bar is 56 units tall: a press just below it is the content's.
+    view.surface.setPointerCapture = vi.fn()
+    const content = await view.inContent('pointerdown', 150, 157)
+    expect(content.defaultPrevented).toBe(false)
+    expect(view.selectedIds()).toEqual([])
+    await view.pointer('pointerup', 150, 157)
+    await view.inContent('pointerdown', 150, 140)
+    expect(view.selectedIds()).toEqual([blockId])
+    await view.pointer('pointerup', 150, 140)
+  })
+
+  // FR-CANVAS-201
+  it('shows a block object scale and sets it back to 100%', async () => {
+    const view = setupBlocks({ objects: [blockObject(blockId, { scale: 2 })] })
+    await view.properties(150, 110)
+    const shownScale = () =>
+      view.container.querySelector('[data-canvas-scale]')?.textContent?.trim()
+    expect(shownScale()).toBe('200%')
+    const reset = screen.getByRole<HTMLButtonElement>('button', { name: 'Reset to 100%' })
+    expect(reset.disabled).toBe(false)
+    await fireEvent.click(reset)
+    // The top left corner stays: the box is halved, x and y are kept.
+    expect(view.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { width: 150, height: 100, scale: 1 } },
+    ])
+    await view.rerender({ objects: [blockObject(blockId, { width: 150, height: 100 })] })
+    expect(shownScale()).toBe('100%')
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Reset to 100%' }).disabled,
+    ).toBe(true)
+    view.unmount()
+    // A shape has no scale.
+    const shapes = setupBlocks()
+    await shapes.properties(550, 130)
+    expect(screen.queryByRole('button', { name: 'Reset to 100%' })).toBeNull()
   })
 
   // FR-CANVAS-173

@@ -10,12 +10,18 @@ import {
   CANVAS_ANCHORS,
   type CanvasAnchor,
   type CanvasValues,
+  type CanvasHandle,
   nearestAnchor,
   type Point,
+  type Rect,
   routeArrow,
   boundsOf,
   CANVAS_DEFAULTS,
   CANVAS_INKS,
+  CANVAS_MAX_SCALE,
+  CANVAS_MIN_SCALE,
+  clampCanvasScale,
+  scaleBlockRect,
   canvasLink,
   canvasLinkValue,
   canvasObjectAt,
@@ -1221,6 +1227,60 @@ describe('block objects', () => {
     expect(resolveCanvasObject(object, own, true, () => undefined).title).toBe(
       undefined,
     )
+  })
+
+  // FR-CANVAS-200
+  it('reads and stores a block object scale between 25% and 400%', () => {
+    expect(CANVAS_DEFAULTS.scale).toBe(1)
+    const scaleOf = (raw: unknown, properties: Record<string, unknown> = block) =>
+      resolveCanvasObject(object, { ...properties, scale: raw }, true, () => undefined)
+        .scale
+    expect(scaleOf(undefined)).toBe(1)
+    expect(scaleOf('nonsense')).toBe(1)
+    expect(scaleOf({ type: 'float', value: 2.5 })).toBe(2.5)
+    expect(scaleOf({ type: 'float', value: 9 })).toBe(CANVAS_MAX_SCALE)
+    expect(scaleOf({ type: 'float', value: 0.1 })).toBe(CANVAS_MIN_SCALE)
+    // Any other shape is drawn at 100%, whatever its document holds.
+    expect(scaleOf({ type: 'float', value: 2 }, own)).toBe(1)
+    expect(clampCanvasScale(3)).toBe(3)
+    expect(canvasStoredValue('scale', 0.5)).toEqual({ type: 'float', value: 0.5 })
+    expect(canvasStoredValue('scale', 10)).toEqual({
+      type: 'float',
+      value: CANVAS_MAX_SCALE,
+    })
+    expect(linkedStoredValue('scale', 0.01, { type: 'float', value: 1 })).toEqual({
+      type: 'float',
+      value: CANVAS_MIN_SCALE,
+    })
+  })
+
+  // FR-CANVAS-200
+  it('scales a box from a corner, keeping its proportions and the opposite corner', () => {
+    const rect = { x: 100, y: 100, width: 300, height: 200 }
+    const expectScaled = (
+      handle: CanvasHandle,
+      dx: number,
+      dy: number,
+      scales: number[],
+      box: Rect,
+      factor: number,
+    ) => {
+      const scaled = scaleBlockRect(rect, handle, dx, dy, scales)
+      expect(scaled.factor).toBeCloseTo(factor)
+      for (const key of ['x', 'y', 'width', 'height'] as const) {
+        expect(scaled.box[key]).toBeCloseTo(box[key])
+      }
+    }
+    // The more the pointer moved along either side is how much.
+    expectScaled('se', -50, -30, [1], { x: 100, y: 100, width: 255, height: 170 }, 0.85)
+    expectScaled('nw', 30, 30, [1], { x: 130, y: 120, width: 270, height: 180 }, 0.9)
+    expectScaled('ne', 300, 0, [1], { x: 100, y: -100, width: 600, height: 400 }, 2)
+    expectScaled('sw', 60, -40, [1], { x: 160, y: 100, width: 240, height: 160 }, 0.8)
+    // It stops where a scale would leave 25%–400%.
+    expectScaled('se', 2000, 0, [1, 2], { x: 100, y: 100, width: 600, height: 400 }, 2)
+    expectScaled('se', -290, -195, [1], { x: 100, y: 100, width: 75, height: 50 }, 0.25)
+    expectScaled('se', -290, -195, [0.5], { x: 100, y: 100, width: 150, height: 100 }, 0.5)
+    expectScaled('nw', 290, 195, [1], { x: 325, y: 250, width: 75, height: 50 }, 0.25)
   })
 
   // FR-CANVAS-177

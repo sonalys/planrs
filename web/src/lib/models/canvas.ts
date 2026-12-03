@@ -40,6 +40,7 @@ export const CANVAS_PROPERTIES = [
   'corner',
   'text_align',
   'text_valign',
+  'scale',
 ] as const
 export type CanvasProperty = (typeof CANVAS_PROPERTIES)[number]
 
@@ -58,6 +59,12 @@ export interface CanvasValues {
   corner: 'round' | 'sharp'
   text_align: 'left' | 'center' | 'right'
   text_valign: 'top' | 'middle' | 'bottom'
+  /**
+   * FR-CANVAS-200: how much a block object's top bar and content are
+   * enlarged in its box, between `CANVAS_MIN_SCALE` and `CANVAS_MAX_SCALE`.
+   * Any other shape is drawn at 1.
+   */
+  scale: number
 }
 
 /** The values each canvas property with a fixed set of choices may take. */
@@ -153,6 +160,7 @@ export const CANVAS_PROPERTY_LABELS: Record<CanvasProperty, string> = {
   corner: 'Corners',
   text_align: 'Text align',
   text_valign: 'Vertical align',
+  scale: 'Scale',
 }
 
 /**
@@ -286,6 +294,16 @@ export const CANVAS_DEFAULTS: CanvasValues = {
   corner: 'round',
   text_align: 'center',
   text_valign: 'middle',
+  scale: 1,
+}
+
+/** FR-CANVAS-200: the smallest and the largest scale of a block object. */
+export const CANVAS_MIN_SCALE = 0.25
+export const CANVAS_MAX_SCALE = 4
+
+/** FR-CANVAS-200: a scale kept between 25% and 400%. */
+export function clampCanvasScale(scale: number): number {
+  return Math.min(CANVAS_MAX_SCALE, Math.max(CANVAS_MIN_SCALE, scale))
 }
 
 const NUMERIC = new Set<CanvasProperty>([
@@ -294,6 +312,7 @@ const NUMERIC = new Set<CanvasProperty>([
   'width',
   'height',
   'stroke_width',
+  'scale',
 ])
 
 /** The reference a canvas property holds, if it is read from elsewhere. */
@@ -353,6 +372,7 @@ export function readCanvasValue<P extends CanvasProperty>(
     if (property === 'stroke_width') {
       return Math.min(16, Math.max(0, Math.round(number))) as Value
     }
+    if (property === 'scale') return clampCanvasScale(number) as Value
     return number as Value
   }
   if (property in CANVAS_CHOICES) {
@@ -429,6 +449,10 @@ export function canvasStoredValue(
   if (property === 'stroke_width') {
     return { type: 'integer', value: Math.round(Number(value)) }
   }
+  // FR-CANVAS-200: a scale is kept between 25% and 400%.
+  if (property === 'scale') {
+    return { type: 'float', value: clampCanvasScale(Number(value)) }
+  }
   if (NUMERIC.has(property)) return { type: 'float', value: Number(value) }
   // FR-CANVAS-144: an ink is stored by its name, as text.
   return { type: 'string', value: String(value) }
@@ -448,13 +472,16 @@ export function linkedStoredValue(
     return canvasStoredValue(property, value)
   }
   const numeric = NUMERIC.has(property)
+  // FR-CANVAS-200: a scale is kept between 25% and 400%.
+  const number =
+    property === 'scale' ? clampCanvasScale(Number(value)) : Number(value)
   const typed =
     typeof existing === 'object' &&
     !Array.isArray(existing) &&
     typeof (existing as { type?: unknown }).type === 'string'
   if (!typed) {
     if (typeof existing === 'string' && !numeric) return String(value)
-    if (typeof existing === 'number' && numeric) return Number(value)
+    if (typeof existing === 'number' && numeric) return number
     return undefined
   }
   // A colour property cannot hold an ink's name (FR-CANVAS-055).
@@ -464,10 +491,10 @@ export function linkedStoredValue(
     return { type: 'string', value: String(value) }
   }
   if (entry.type === 'float' && numeric) {
-    return { type: 'float', value: Number(value) }
+    return { type: 'float', value: number }
   }
   if (entry.type === 'integer' && numeric) {
-    return { type: 'integer', value: Math.round(Number(value)) }
+    return { type: 'integer', value: Math.round(number) }
   }
   return undefined
 }
@@ -536,6 +563,8 @@ export function resolveCanvasObject(
       ? readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
       : null
   if (values.shape === 'block' && !block) values.shape = 'rectangle'
+  // FR-CANVAS-200: only a block object is drawn at a scale.
+  if (values.shape !== 'block') values.scale = 1
   return {
     ...(values as unknown as CanvasValues),
     id,
@@ -1449,6 +1478,40 @@ export function atLeastSize(
     next.height = min.height
   }
   return next
+}
+
+/**
+ * FR-CANVAS-200: drag a corner handle of a box holding block objects at
+ * `scales` by a distance. The box keeps its proportions and the opposite
+ * corner stays where it is; `factor` is what the box and every scale are
+ * multiplied by, and stops where a scale would leave 25%–400%.
+ */
+export function scaleBlockRect(
+  rect: Rect,
+  handle: CanvasHandle,
+  dx: number,
+  dy: number,
+  scales: readonly number[],
+): { box: Rect; factor: number } {
+  const dragged = resizeRect(rect, handle, dx, dy, true)
+  let factor = rect.width > 0 ? dragged.width / rect.width : 1
+  if (scales.length > 0) {
+    factor = Math.min(
+      CANVAS_MAX_SCALE / Math.max(...scales),
+      Math.max(CANVAS_MIN_SCALE / Math.min(...scales), factor),
+    )
+  }
+  const width = rect.width * factor
+  const height = rect.height * factor
+  return {
+    box: {
+      x: handle.includes('w') ? rect.x + rect.width - width : rect.x,
+      y: handle.includes('n') ? rect.y + rect.height - height : rect.y,
+      width,
+      height,
+    },
+    factor,
+  }
 }
 
 /** Where `rect` lands when the box `from` around it is stretched to `to`. */

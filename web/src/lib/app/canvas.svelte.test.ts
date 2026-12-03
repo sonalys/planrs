@@ -559,6 +559,36 @@ describe('block objects', () => {
     expect(serverValues(id).block).toEqual(next)
   })
 
+  // FR-CANVAS-200, FR-CANVAS-157
+  it('stores a scale with the box in one write and one step, and a copy keeps it', async () => {
+    connectPage()
+    const { id, sectionId } = placeBlock({ type: 'list' })
+    server.sent = []
+
+    await applyCanvasChanges([
+      { id, values: { x: 10, y: 20, width: 255, height: 170, scale: 0.85 } },
+    ])
+
+    expect(server.sent.filter((change) => change.id === id)).toHaveLength(1)
+    expect(history.steps).toHaveLength(1)
+    expect(serverValues(id)).toMatchObject({
+      x: canvasStoredValue('x', 10),
+      y: canvasStoredValue('y', 20),
+      width: canvasStoredValue('width', 255),
+      height: canvasStoredValue('height', 170),
+      scale: { type: 'float', value: 0.85 },
+    })
+    // Never past 400%.
+    await applyCanvasChanges([{ id, values: { scale: 9 } }])
+    expect(serverValues(id).scale).toEqual({ type: 'float', value: 4 })
+
+    const batch = acceptBatch()
+    const [copy] = await duplicateCanvasObjects(sectionId, [id])
+    if (!copy) throw new Error('nothing was copied')
+    const [properties] = createdProperties(batch)
+    expect(properties?.scale).toEqual({ type: 'float', value: 4 })
+  })
+
   // FR-CANVAS-188
   it('refuses a block value from a reader, for an object it does not know, or that is not stored', async () => {
     const next = { type: 'link' as const, link: { href: 'https://x.y' } }

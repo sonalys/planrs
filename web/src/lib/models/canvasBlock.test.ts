@@ -178,4 +178,15 @@ describe('the frame of a block object', () => {
     const flat = { ...box, height: 20 }
     expect(inCanvasBlockContent(flat, { x: 150, y: 60 }, 28)).toBe(false)
   })
+
+  // FR-CANVAS-200
+  it('measures the top bar at the object scale', () => {
+    const box = { x: 100, y: 50, width: 200, height: 120 }
+    // At 200% the bar is 56 units tall.
+    expect(inCanvasBlockContent({ ...box, scale: 2 }, { x: 150, y: 105 }, 28)).toBe(false)
+    expect(inCanvasBlockContent({ ...box, scale: 2 }, { x: 150, y: 106 }, 28)).toBe(true)
+    // At 50%, 14.
+    expect(inCanvasBlockContent({ ...box, scale: 0.5 }, { x: 150, y: 63 }, 28)).toBe(false)
+    expect(inCanvasBlockContent({ ...box, scale: 0.5 }, { x: 150, y: 64 }, 28)).toBe(true)
+  })
 })

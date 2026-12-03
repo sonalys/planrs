@@ -33,6 +33,7 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     corner: 'round',
     text_align: 'center',
     text_valign: 'middle',
+    scale: 1,
     links: {},
     locked: [],
     start: null,

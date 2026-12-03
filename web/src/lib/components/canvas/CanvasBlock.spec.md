@@ -597,14 +597,25 @@ style panel for the selection, and zoom controls in a corner.
   selected text some systems paste after it is not a writer's paste
   (`FR-CANVAS-180`), and the middle button pans the canvas
   (`FR-CANVAS-022`).
+- **FR-CANVAS-200** When a writer drags a corner handle of a block object,
+  the system shall scale the object as a whole, keeping its proportions: its
+  top bar and content grow or shrink together and keep their layout, as
+  text does on a link card (`FR-CANVAS-198`); dragging a side handle shall
+  change the box and lay the content out again at the same scale
+  (`FR-CANVAS-177`). The scale shall be stored in the object's document,
+  with the box, as one step of the page's history, and kept between 25% and
+  400%.
+- **FR-CANVAS-201** For one block object, the property editor shall show its
+  scale and offer to return it to 100%, keeping the object's top left
+  corner where it is.
 - **FR-CANVAS-176** A press, drag, Shift-press, right click, double click,
   or touch and hold on a block object's top bar shall act as it does on any
   object (select, move, open the menu, edit the title); a press inside its
   content shall go to the block's own controls and shall neither select,
   move, nor pan.
-- **FR-CANVAS-177** When a writer resizes a block object, the system shall
-  lay its content out again in the new box, and shall not make the object
-  smaller than 120 by 72.
+- **FR-CANVAS-177** When a writer resizes a block object from a side, the
+  system shall lay its content out again in the new box, and shall not make
+  the object smaller than 120 by 72 at its scale (`FR-CANVAS-200`).
 - **FR-CANVAS-178** Arrows and connection points shall treat a block
   object's outline as a rectangle's (`FR-CANVAS-090`–`FR-CANVAS-099`).
 - **FR-CANVAS-179** An image object shall show its image whole inside the
@@ -936,8 +947,8 @@ style panel for the selection, and zoom controls in a corner.
   objects and their content survive a reload.
 - `FR-CANVAS-175`, `FR-CANVAS-177` — `CanvasBlock.test.ts` draws the frame,
   the bar with the title or the kind's name, and the content with the box
-  below the bar, and stops a resize at 120 by 72; running app: a table and a
-  list fill their frames.
+  below the bar, and stops a resize from a side at 120 by 72, and at 60 by 36
+  at 50%; running app: a table and a list fill their frames.
 - `FR-CANVAS-176` — `CanvasBlock.test.ts` selects, moves (one change), edits
   the title, and opens the menu from the bar, and does nothing on the canvas
   for a press, double click, or right click in the content;
@@ -1031,3 +1042,20 @@ style panel for the selection, and zoom controls in a corner.
   view none; `canvasMediaObjects.test.ts` stores fill, and fit as no fit, in
   one write, and writes nothing for the current fit, a reader, or another
   kind.
+- `FR-CANVAS-200` — `CanvasBlock.test.ts` scales a block object from each
+  corner with the opposite corner fixed and its proportions kept, drawn
+  while dragged and reported once with its box and scale, never past 400%
+  or below 25%, scales every block object of a selection by one factor,
+  keeps the scale on a side drag, lays the bar and content out at the box
+  divided by the scale, and gives the content that box and the zoom times
+  the scale, with a press at the scaled bar's height selecting and one
+  below it left to the content; `canvas.test.ts` reads a scale (1 when
+  missing or on another shape) and stores it between 25% and 400%, and
+  `scaleBlockRect` keeps a box's proportions and opposite corner and stops
+  at those bounds; `canvasBlock.test.ts` measures the bar at the scale;
+  `canvas.svelte.test.ts` stores the box and the scale in one write and one
+  step, and a duplicate keeps the scale.
+- `FR-CANVAS-201` — `CanvasBlock.test.ts` shows one block object's scale in
+  the Style tab, sets it back to 100% in one change halving its box with x
+  and y kept, offers the button disabled at 100%, and offers none for a
+  shape.

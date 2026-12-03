@@ -165,17 +165,19 @@ export function canvasBlockRect(
 
 /**
  * FR-CANVAS-176: whether a point (canvas coordinates) is in a block object's
- * content, below its top bar of `barHeight` canvas units.
+ * content, below its top bar of `barHeight` canvas units drawn at the
+ * object's scale (FR-CANVAS-200).
  */
 export function inCanvasBlockContent(
-  object: { x: number; y: number; width: number; height: number },
+  object: { x: number; y: number; width: number; height: number; scale?: number },
   point: { x: number; y: number },
   barHeight: number,
 ): boolean {
+  const bar = barHeight * (object.scale ?? 1)
   return (
     point.x >= object.x &&
     point.x <= object.x + object.width &&
-    point.y >= object.y + Math.min(barHeight, object.height) &&
+    point.y >= object.y + Math.min(bar, object.height) &&
     point.y <= object.y + object.height
   )
 }
