@@ -154,13 +154,18 @@ for the folder dialog actions.
   changing where the chevron, icon, and title sit in the row.
 - **FR-SIDEBAR-079** While a page or folder is being renamed in the sidebar,
   its name field shall span the width of the page list without the row's
-  indent, at any depth, and shall never make the page list scroll sideways.
+  indent, at any depth, so the rename never makes the page list scroll
+  sideways.
 - **FR-SIDEBAR-080** While a new folder is being named in the sidebar, its
   name field shall stand at the indent of the folder's place and take the
   free width of its row, and shall never by its own width make the page
-  list scroll sideways. A new folder nested deeper than the sidebar is wide
-  shall still make it scroll, as the rows around it do, with its field at
-  least eight characters wide.
+  list scroll sideways.
+- **FR-SIDEBAR-081** A new folder being named deeper than the sidebar is
+  wide shall make the page list scroll sideways, as the rows around it do,
+  with its name field at least eight characters wide.
+- **FR-SIDEBAR-082** When naming a page or folder in the sidebar ends, the
+  page list shall return to the sideways scroll it had when the naming
+  began.
 - **FR-SIDEBAR-062** When the sidebar uses a synthetic public folder without a
   page filter, the system shall list only standalone pages and shall omit
   checklist items and pages created only to back a table row.
@@ -224,15 +229,17 @@ the server has not stored yet.
   settings are open; verified in the running app.
 - `FR-SIDEBAR-065` — verified in the running app: both buttons measure 24 by
   24 CSS pixels and the row geometry matches the previous layout.
-- `FR-SIDEBAR-079`, `FR-SIDEBAR-080` — `Sidebar.browser.test.ts` renders the
+- `FR-SIDEBAR-079`–`FR-SIDEBAR-082` — `Sidebar.browser.test.ts` renders the
   sidebar in a 254-pixel column with the app's styles and measures, in a
   real browser, that renaming a page or folder, shallow or deeply nested,
   shows the field across the list without the indent and without sideways
   scrolling; that naming a new folder keeps its indent, fills its row, and
-  does not scroll; and that a new folder nested deeper than the sidebar
-  still scrolls it with the field at least eight characters wide. The
-  rename forms in `Sidebar.svelte` carry no indent, and the `.inline-input`
-  rule in `app.css` keeps the field's own width out of the row's minimum.
+  does not scroll; that a new folder nested deeper than the sidebar still
+  scrolls it with room for eight characters in the field; and that a list
+  scrolled sideways to a deep row is scrolled back there once its rename
+  ends. The rename forms in `Sidebar.svelte` carry no indent, the
+  `.inline-input` rule in `app.css` keeps the field's own width out of the
+  row's minimum, and `InlineForm.svelte` restores the list's scroll.
 - `FR-SIDEBAR-066`–`FR-SIDEBAR-071` — `syncProgress.svelte.test.ts` covers the
   dot, the ring after 400 ms, no ring for changes sent sooner, the fill share
   with changes queued meanwhile, the full ring before it shrinks, the next run

@@ -10,10 +10,11 @@ import { type DocumentId, documentId, userId } from '@/lib/models/ids'
  * Requirements: the field that renames a page or folder spans the page list
  * without the row's indent, at any depth, and never scrolls it sideways
  * (FR-SIDEBAR-079). The field that names a new folder keeps its indent,
- * takes its row's free width, and never scrolls the list by its own width;
- * a new folder nested deeper than the sidebar is wide still scrolls it,
- * with the field kept at least eight characters wide (FR-SIDEBAR-080).
- * Measured with the app's styles in a real browser.
+ * takes its row's free width, and never scrolls the list by its own width
+ * (FR-SIDEBAR-080); a new folder nested deeper than the sidebar is wide
+ * still scrolls it, with room for eight characters in the field
+ * (FR-SIDEBAR-081). A list scrolled sideways returns there once the naming
+ * ends (FR-SIDEBAR-082). Measured with the app's styles in a real browser.
  */
 
 const PAGE = documentId('0190a000-0000-7000-8000-0000000000a1')
@@ -156,18 +157,33 @@ beforeEach(async () => {
   document.body.append(host)
 })
 
-afterEach(() => {
+afterEach(async () => {
   host.remove()
+  // The suite's phone-sized window, for the files that run after this one.
+  await page.viewport(414, 896)
 })
 
-function show(overrides: Partial<ComponentProps<typeof Sidebar>>): void {
-  render(Sidebar, { target: host, props: props(overrides) })
+function show(
+  overrides: Partial<ComponentProps<typeof Sidebar>>,
+): ReturnType<typeof render<typeof Sidebar>> {
+  return render(Sidebar, { target: host, props: props(overrides) })
 }
 
 function pageList(): HTMLElement {
   const list = document.querySelector<HTMLElement>('.page-list')
   if (!list) throw new Error('page list missing')
   return list
+}
+
+/** The width of the field's text, inside its padding and border. */
+function textWidth(field: HTMLElement): number {
+  const style = getComputedStyle(field)
+  return (
+    field.getBoundingClientRect().width -
+    ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth']
+      .map((side) => Number.parseFloat(style[side as 'paddingLeft']))
+      .reduce((sum, value) => sum + value, 0)
+  )
 }
 
 /** How wide eight characters are in the field's font. */
@@ -189,6 +205,18 @@ function rowIndentOf(field: HTMLElement): number {
   return Number.parseFloat(getComputedStyle(row).paddingLeft)
 }
 
+/** The row that holds `field` is as wide as the page list's content. */
+function spansList(field: HTMLElement): boolean {
+  const row = field.closest('.folder-edit-row')
+  const list = pageList()
+  const style = getComputedStyle(list)
+  const content =
+    list.clientWidth -
+    Number.parseFloat(style.paddingLeft) -
+    Number.parseFloat(style.paddingRight)
+  return !!row && Math.abs(row.getBoundingClientRect().width - content) < 1
+}
+
 /** The field and its two buttons take the row's width up to its padding. */
 function fillsRow(field: HTMLElement): boolean {
   const row = field.closest('.folder-edit-row')
@@ -208,6 +236,7 @@ describe('renaming a page or folder in the sidebar', () => {
     const field = screen.getByRole('textbox', { name: 'Page title' })
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth)
     expect(rowIndentOf(field)).toBeLessThanOrEqual(7)
+    expect(spansList(field)).toBe(true)
     expect(fillsRow(field)).toBe(true)
   })
 
@@ -218,6 +247,7 @@ describe('renaming a page or folder in the sidebar', () => {
     const field = screen.getByRole('textbox', { name: 'Page title' })
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth)
     expect(rowIndentOf(field)).toBeLessThanOrEqual(7)
+    expect(spansList(field)).toBe(true)
     expect(fillsRow(field)).toBe(true)
   })
 
@@ -232,7 +262,32 @@ describe('renaming a page or folder in the sidebar', () => {
     const field = screen.getByRole('textbox', { name: 'Folder name' })
     expect(list.scrollWidth).toBeLessThanOrEqual(list.clientWidth)
     expect(rowIndentOf(field)).toBeLessThanOrEqual(7)
+    expect(spansList(field)).toBe(true)
     expect(fillsRow(field)).toBe(true)
+  })
+
+  // FR-SIDEBAR-082
+  it('scrolls the list back to a deep row once its rename ends', async () => {
+    const nested = folder({ id: 'nested', blockId: 'nested', name: 'Deep', depth: 14 })
+    const rows: SidebarRow[] = [
+      { kind: 'folder', id: 'nested', depth: 14, folder: nested },
+      pageRow(PAGE, 15),
+    ]
+    const { rerender } = show({ sidebarRows: rows })
+    const list = pageList()
+    list.scrollLeft = list.scrollWidth
+    const scrolled = list.scrollLeft
+    expect(scrolled).toBeGreaterThan(0)
+
+    await rerender(props({ sidebarRows: rows, renamingPageId: PAGE }))
+    const field = screen.getByRole('textbox', { name: 'Page title' })
+    // Focus brings the field, at the list's left edge, into view.
+    expect(document.activeElement).toBe(field)
+    list.scrollLeft = 0
+
+    await rerender(props({ sidebarRows: rows, renamingPageId: null }))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    expect(list.scrollLeft).toBe(scrolled)
   })
 })
 
@@ -254,7 +309,7 @@ describe('naming a new folder in the sidebar', () => {
     )
   })
 
-  // FR-SIDEBAR-080
+  // FR-SIDEBAR-081
   it('scrolls for a new folder nested deeper than the sidebar, keeping the field usable', () => {
     show({
       sidebarRows: [
@@ -264,8 +319,6 @@ describe('naming a new folder in the sidebar', () => {
     const list = pageList()
     const field = screen.getByRole('textbox', { name: 'New folder name' })
     expect(list.scrollWidth).toBeGreaterThan(list.clientWidth)
-    expect(field.getBoundingClientRect().width).toBeGreaterThanOrEqual(
-      eightCharacters(field) - 0.5,
-    )
+    expect(textWidth(field)).toBeGreaterThanOrEqual(eightCharacters(field) - 0.5)
   })
 })

@@ -790,7 +790,7 @@ button.folder-icon {
   background: var(--hover);
 }
 
-/* FR-SIDEBAR-079, FR-SIDEBAR-080: the name field takes the row's free width.
+/* FR-SIDEBAR-079–FR-SIDEBAR-081: the name field takes the row's free width.
    Its preferred width is zero, so the default width of a text field never
    counts toward the row's `max-content` minimum and never widens the page
    list by itself; past the minimum a deeply nested new folder still scrolls
@@ -798,7 +798,9 @@ button.folder-icon {
 .inline-input {
   flex: 1 1 0;
   inline-size: 0;
-  min-inline-size: 8ch;
+  /* Eight characters inside the padding and border (`box-sizing` is
+     `border-box` throughout). */
+  min-inline-size: calc(8ch + 12px);
   padding: 3px 5px;
   border: 1px solid var(--accent);
   border-radius: 3px;
