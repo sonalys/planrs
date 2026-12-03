@@ -532,9 +532,10 @@ export function ensureReferenceMetadata(id: DocumentId): void {
   if (pendingDocumentRequests.has(id)) return
   if ((failedDocumentRequests.get(id) ?? 0) > Date.now()) return
   pendingDocumentRequests.add(id)
+  let askAgain = false
   void workspace
-    .getDocument(id)
-    .then((document) => {
+    .lookupDocument(id)
+    .then(({ document, fromServer }) => {
       if (document && document.id === id && document.deleted_at == null) {
         accessState.hydratedDocuments = {
           ...accessState.hydratedDocuments,
@@ -545,10 +546,14 @@ export function ensureReferenceMetadata(id: DocumentId): void {
         return
       }
       // FR-ACCESS-011: a request that found the network gone is answered
-      // from the device's copy, which not knowing the page is no denial.
+      // from the device's copy, which not knowing the page is no denial,
+      // even when the connection is back by the time that answer comes.
       // Remember none; the page is asked for again once the connection is
-      // back and the access model is rebuilt.
-      if (!connectionState.networkOnline) return
+      // back (FR-ACCESS-015), or at once if it already is.
+      if (!fromServer) {
+        askAgain = connectionState.networkOnline
+        return
+      }
       accessState.deniedReferenceIds = {
         ...accessState.deniedReferenceIds,
         [id]: true,
@@ -565,7 +570,10 @@ export function ensureReferenceMetadata(id: DocumentId): void {
       // a short backoff instead.
       failedDocumentRequests.set(id, Date.now() + 30_000)
     })
-    .finally(() => pendingDocumentRequests.delete(id))
+    .finally(() => {
+      pendingDocumentRequests.delete(id)
+      if (askAgain) ensureReferenceMetadata(id)
+    })
 }
 
 /**

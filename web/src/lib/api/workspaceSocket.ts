@@ -1399,13 +1399,28 @@ export class WorkspaceClient implements WorkspaceSocket {
     remote: () => Promise<T>,
     local: () => Promise<T>,
   ): Promise<T> {
-    if (!this.options.isOnline()) return local()
+    return (await this.callFrom(remote, local)).value
+  }
+
+  /**
+   * As `call`, and whether the server gave the answer. A fallback to the
+   * device's copy reads it after the request failed, and the connection may
+   * be back by the time it answers, so the caller cannot tell from the
+   * connection state alone (FR-ACCESS-011).
+   */
+  private async callFrom<T>(
+    remote: () => Promise<T>,
+    local: () => Promise<T>,
+  ): Promise<{ value: T; fromServer: boolean }> {
+    if (!this.options.isOnline()) {
+      return { value: await local(), fromServer: false }
+    }
     try {
-      return await remote()
+      return { value: await remote(), fromServer: true }
     } catch (error) {
       if (!isNetworkError(error)) throw error
       this.options.onOffline?.()
-      return local()
+      return { value: await local(), fromServer: false }
     }
   }
 
@@ -1426,6 +1441,20 @@ export class WorkspaceClient implements WorkspaceSocket {
       () => this.remote.getDocument(id),
       () => this.local.getDocument(id),
     )
+  }
+
+  /**
+   * FR-ACCESS-011: a document's summary, and whether the server gave it. A
+   * null from the server means missing or unreadable; a null from the
+   * device's copy only means the device knows nothing of it.
+   */
+  lookupDocument(
+    id: DocumentId,
+  ): Promise<{ document: DocumentSummary | null; fromServer: boolean }> {
+    return this.callFrom(
+      () => this.remote.getDocument(id),
+      () => this.local.getDocument(id),
+    ).then(({ value, fromServer }) => ({ document: value, fromServer }))
   }
 
   /**

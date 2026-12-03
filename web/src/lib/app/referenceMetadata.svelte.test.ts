@@ -86,6 +86,35 @@ describe('resolving a page the device does not know', () => {
     expect(accessState.deniedReferenceIds[id]).toBeUndefined()
   })
 
+  // FR-ACCESS-011: the answer's source decides, not the connection state when
+  // it arrives. The device's copy may answer after the connection is back.
+  it('remembers no denial from the device copy when the connection is back before it answers', async () => {
+    const id = newDocumentId()
+    authState.session = {
+      user_id: 'u-member' as UserId,
+      username: 'member',
+      role: 'member',
+    }
+    connectionState.networkOnline = true
+    const remote = vi
+      .spyOn(adapters.remote, 'getDocument')
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(summary(id))
+    vi.spyOn(adapters.local, 'getDocument').mockImplementation(async () => {
+      // A socket reopens while the device's copy is read.
+      connectionState.networkOnline = true
+      return null
+    })
+
+    ensureReferenceMetadata(id)
+    await settle()
+
+    expect(accessState.deniedReferenceIds[id]).toBeUndefined()
+    // Online again, the server is asked at once, and confirms the page.
+    expect(remote).toHaveBeenCalledTimes(2)
+    expect(accessState.hydratedDocuments[id]?.id).toBe(id)
+  })
+
   // FR-ACCESS-012: checklist entries, linked checklists, and page references
   // decide with this; unknown while offline is not available offline, and a
   // denial or the model saying no is still unreadable.
