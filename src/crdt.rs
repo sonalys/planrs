@@ -849,6 +849,14 @@ impl CrdtDocument {
         Ok(())
     }
 
+    /// Merges an update the log already holds, as `restore` replays a tail:
+    /// it was validated when it was accepted. Merging one the document
+    /// already holds changes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn merge_stored_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
+        self.apply_update_unchecked(update_bytes)
+    }
+
     // Yrs documents use interior mutability, so nothing here needs `&mut`.
     // Exclusive access is still the contract: a second transaction on the
     // same document would panic.

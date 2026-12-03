@@ -1,7 +1,6 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     str::FromStr,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -15,28 +14,26 @@ use sqlx::{
 };
 use uuid::Uuid;
 
-use super::postgres_copy::{BinaryCopy, CopyError};
+use super::{
+    document_cache::{
+        self, Append, Appended, DocumentCache, DocumentStore, Flushed, StoredDocument, WriteBack,
+        WroteBack,
+    },
+    postgres_copy::{BinaryCopy, CopyError},
+};
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository,
-        DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
-        InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
-        RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
-        User, UserDocumentActivity, UserId, UserProfile, UserRepository, UserSummary,
-        clone_properties, plan_batch_document,
+        DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository, DocumentSummary,
+        DocumentUpdate, Invitation, InvitationId, InvitationRepository, LoadedDocument,
+        OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult, RoleDeletion,
+        RoleSummary, SessionRepository, SubjectId, User, UserDocumentActivity, UserId, UserProfile,
+        UserRepository, UserSummary, clone_properties, plan_batch_document,
     },
 };
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
-
-/// Rewriting the full CRDT snapshot on each update is O(document size) per
-/// keystroke. Materialize it every this many updates instead and replay the
-/// bounded tail when loading.
-const SNAPSHOT_INTERVAL: u32 = 32;
-/// Bounded in-process cache of decoded CRDT documents used while appending.
-const DOCUMENT_CACHE_CAPACITY: usize = 128;
 /// The partial unique index that keeps active usernames distinct
 /// (`users_username_active_unique` in `migrations/`).
 const USERNAME_UNIQUE_INDEX: &str = "users_username_active_unique";
@@ -274,39 +271,272 @@ impl From<CopyError> for RepositoryError {
     }
 }
 
-struct CachedDocument {
-    document: CrdtDocument,
-    event_id: i64,
-    since_snapshot: u32,
-    last_used: Instant,
+/// The listing projection an update stores: the CRDT properties (`$5`) with
+/// the structural keys of the row's `properties` (`$row`) on top, or the
+/// row's properties unchanged when the CRDT properties do not project.
+/// Structural keys change only through `update_document_properties`
+/// (`FR-DOC-001`).
+macro_rules! projected_properties {
+    ($row:literal) => {
+        concat!(
+            "COALESCE($5::jsonb || jsonb_strip_nulls(jsonb_build_object(",
+            "'content_type', ",
+            $row,
+            "->'content_type', 'folder', ",
+            $row,
+            "->'folder', 'parent', ",
+            $row,
+            "->'parent')), ",
+            $row,
+            ")"
+        )
+    };
 }
 
-#[derive(Default)]
-struct DocumentCache {
-    entries: HashMap<DocumentId, CachedDocument>,
+/// One cached update, in one statement and one commit (DR-0050): the event,
+/// the editor's activity, and, only when one of them changes, the row's
+/// `state_current`, author, listing projection, and modification time.
+///
+/// `live` takes the row's `KEY SHARE` lock before anything else, as the
+/// event's foreign key would, so a write-back holding `FOR UPDATE` is
+/// waited for. It must come before the insert draws the event's id: a
+/// write-back reads every event above the stored snapshot once it holds the
+/// row, and an id drawn before the lock could commit below a snapshot stored
+/// meanwhile and be skipped for good. A plain `INSERT`, which locks only in
+/// its foreign-key check after drawing the id, must not append to a
+/// document that may be cached. A locking read returns the row as that write-back committed
+/// it, so `live.state_current` is never older than the write-back that set
+/// it; a condition on the statement's own snapshot of the row could be, and
+/// would leave the row current behind this event.
+const APPEND_UPDATE: &str = concat!(
+    "WITH live AS ( \
+         SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
+         WHERE id = $1 AND created_at = $6 AND deleted_at IS NULL \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $4 \
+           ) \
+         FOR KEY SHARE \
+     ), \
+     event AS ( \
+         INSERT INTO document_updates (document_id, actor_id, update_data) \
+         SELECT id, $2, $3 FROM live \
+         RETURNING id, created_at \
+     ), \
+     activity AS ( \
+         INSERT INTO user_document_activity \
+             (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
+         SELECT $2, $1, id, created_at, 1 FROM event \
+         ON CONFLICT (actor_id, document_id) DO UPDATE SET \
+             last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
+             last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
+             activity_count = user_document_activity.activity_count + 1 \
+     ), \
+     row_update AS ( \
+         UPDATE documents SET state_current = false, \
+             author_id = COALESCE(documents.author_id, $2), \
+             updated_at = now(), \
+             properties = ",
+    projected_properties!("documents.properties"),
+    " FROM live \
+         WHERE documents.id = live.id AND EXISTS (SELECT 1 FROM event) \
+           AND (live.state_current OR live.unauthored \
+                OR documents.properties IS DISTINCT FROM ",
+    projected_properties!("documents.properties"),
+    ") \
+     ) \
+     SELECT id, created_at FROM event"
+);
+
+/// The PostgreSQL side of the document cache.
+#[derive(Clone)]
+struct PgDocumentStore {
+    pool: PgPool,
 }
 
-impl DocumentCache {
-    fn store(&mut self, id: DocumentId, mut entry: CachedDocument) {
-        entry.last_used = Instant::now();
-        if self.entries.len() >= DOCUMENT_CACHE_CAPACITY
-            && !self.entries.contains_key(&id)
-            && let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used)
-                .map(|(id, _)| *id)
-        {
-            self.entries.remove(&oldest);
+#[async_trait::async_trait]
+impl DocumentStore for PgDocumentStore {
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
+        const CONTEXT: &str = "Failed to load document";
+        // The row and its tail are read from one snapshot. Read apart, a
+        // write-back followed by a compaction could delete tail rows between
+        // the two reads, and the state would miss those updates.
+        let mut transaction = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let row = sqlx::query(
+            "SELECT snapshot, snapshot_event_id, state_current, created_at \
+             FROM documents WHERE id = $1",
+        )
+        .bind(id.as_uuid())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let snapshot: Vec<u8> = column(&row, "snapshot")?;
+        let snapshot_event_id: i64 = column(&row, "snapshot_event_id")?;
+        let state_current: bool = column(&row, "state_current")?;
+        let tail = if state_current {
+            Vec::new()
+        } else {
+            load_updates_after(&mut *transaction, id, snapshot_event_id).await?
+        };
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let newest_update_at = tail.last().map(|update| update.created_at);
+        let (events, updates): (Vec<i64>, Vec<Vec<u8>>) = tail
+            .into_iter()
+            .map(|update| (update.id, update.update))
+            .unzip();
+        // A load stores nothing (`NFR-RELIABILITY-006`); a snapshot behind
+        // the log is written back with the next flush.
+        Ok(Some(StoredDocument {
+            document: CrdtDocument::restore(&snapshot, &updates)
+                .map_err(RepositoryError::corrupt("Stored document is invalid"))?,
+            created_at: column(&row, "created_at")?,
+            snapshot_event_id,
+            tail: events,
+            snapshot_current: state_current,
+            newest_update_at,
+        }))
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended> {
+        let row = sqlx::query(APPEND_UPDATE)
+            .bind(append.id.as_uuid())
+            .bind(append.actor_id.as_uuid())
+            .bind(append.update)
+            .bind(append.after_event_id)
+            .bind(append.properties.map(Json))
+            .bind(append.created_at)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to persist document update",
+            ))?;
+        if let Some(row) = row {
+            return Ok(Appended::Stored {
+                event_id: column(&row, "id")?,
+                created_at: column(&row, "created_at")?,
+            });
         }
-        self.entries.insert(id, entry);
+        // Refused: find out why.
+        let trashed: Option<bool> = sqlx::query_scalar(
+            "SELECT deleted_at IS NOT NULL FROM documents WHERE id = $1 AND created_at = $2",
+        )
+        .bind(append.id.as_uuid())
+        .bind(append.created_at)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(RepositoryError::storage("Failed to inspect document"))?;
+        Ok(match trashed {
+            None => Appended::Missing,
+            Some(true) => Appended::Trashed,
+            Some(false) => Appended::Stale,
+        })
+    }
+
+    /// Locks the row, then reads and writes in statements of their own.
+    /// Every log insert holds the row's `KEY SHARE` lock until it commits,
+    /// which `FOR UPDATE` waits for, so the later statements see every event
+    /// committed before the lock and none can be added until this commits.
+    /// The snapshot stored is the cached state with every event after the
+    /// stored snapshot merged in, so it misses none, also one another
+    /// process appended that the cache never saw.
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn write_back(&self, write: WriteBack<'_>) -> RepositoryResult<WroteBack> {
+        const CONTEXT: &str = "Failed to write back document state";
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        // Another `created_at` is another document under a reused id.
+        let stored_event_id: Option<i64> = sqlx::query_scalar(
+            "SELECT snapshot_event_id FROM documents \
+             WHERE id = $1 AND created_at = $2 FOR UPDATE",
+        )
+        .bind(write.id.as_uuid())
+        .bind(write.created_at)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let Some(stored_event_id) = stored_event_id else {
+            return Ok(WroteBack::Gone);
+        };
+        if stored_event_id != write.snapshot_event_id {
+            // Someone else wrote a snapshot the cached state may not hold.
+            sqlx::query(
+                "UPDATE documents SET updated_at = GREATEST(updated_at, COALESCE($2, updated_at)) \
+                 WHERE id = $1",
+            )
+            .bind(write.id.as_uuid())
+            .bind(write.newest_update_at)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+            transaction
+                .commit()
+                .await
+                .map_err(RepositoryError::storage(CONTEXT))?;
+            return Ok(WroteBack::Moved);
+        }
+        // Every event after the snapshot; the bytes only of those the cached
+        // state lacks.
+        let events = sqlx::query(
+            "SELECT id, CASE WHEN id = ANY($3) THEN NULL ELSE update_data END AS update_data \
+             FROM document_updates WHERE document_id = $1 AND id > $2 ORDER BY id",
+        )
+        .bind(write.id.as_uuid())
+        .bind(stored_event_id)
+        .bind(write.tail)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let mut event_id = stored_event_id;
+        for event in &events {
+            event_id = column(event, "id")?;
+            if let Some(update) = column::<Option<Vec<u8>>>(event, "update_data")? {
+                write
+                    .document
+                    .merge_stored_update(&update)
+                    .map_err(RepositoryError::corrupt(
+                        "Stored document update is invalid",
+                    ))?;
+            }
+        }
+        sqlx::query(
+            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
+             updated_at = GREATEST(updated_at, COALESCE($4, updated_at)) \
+             WHERE id = $1",
+        )
+        .bind(write.id.as_uuid())
+        .bind(write.document.encode_state())
+        .bind(event_id)
+        .bind(write.newest_update_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        Ok(WroteBack::Stored { event_id })
     }
 }
 
 #[derive(Clone)]
 pub struct PostgresRepository {
     pool: PgPool,
-    documents: Arc<Mutex<DocumentCache>>,
+    /// Hot documents, decoded (DR-0050).
+    documents: DocumentCache<PgDocumentStore>,
 }
 
 impl PostgresRepository {
@@ -350,8 +580,11 @@ impl PostgresRepository {
             match pool_options.clone().connect_with(options.clone()).await {
                 Ok(pool) => {
                     return Ok(Self {
+                        documents: DocumentCache::new(
+                            PgDocumentStore { pool: pool.clone() },
+                            document_cache::DEFAULT_CAPACITY,
+                        ),
                         pool,
-                        documents: Arc::new(Mutex::new(DocumentCache::default())),
                     });
                 }
                 Err(error)
@@ -372,88 +605,59 @@ impl PostgresRepository {
         MIGRATOR.run(&self.pool).await
     }
 
-    /// Stores the state a load replayed as the document's snapshot, unless
-    /// the row or its log moved since the load read them.
-    ///
-    /// The row lock comes first and the log is checked in a statement of its
-    /// own. A single `UPDATE ... WHERE NOT EXISTS (newer event)` is not
-    /// enough under READ COMMITTED: when it waits for an `append_update` to
-    /// release the row, PostgreSQL re-checks only the `documents` row and
-    /// evaluates the subquery against the snapshot taken before the wait,
-    /// which does not contain the event that append just committed. The row
-    /// would be marked current one event short and later loads would drop
-    /// that event.
-    async fn materialize_loaded_state(
-        &self,
-        id: DocumentId,
-        snapshot_event_id: i64,
-        last_event_id: i64,
-        document: &CrdtDocument,
-    ) -> RepositoryResult<()> {
-        const CONTEXT: &str = "Failed to materialize current document state";
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        let row = sqlx::query(
-            "SELECT snapshot_event_id, state_current FROM documents WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(CONTEXT))?;
-        // Purged, or materialized by someone else in the meantime.
-        let unchanged = match &row {
-            Some(row) => {
-                column::<i64>(row, "snapshot_event_id")? == snapshot_event_id
-                    && !column::<bool>(row, "state_current")?
-            }
-            None => false,
-        };
-        if !unchanged {
-            return Ok(());
+    /// The same repository with a document cache of `capacity` documents
+    /// (`PLANRS_DOCUMENT_CACHE_CAPACITY`, `NFR-RELIABILITY-008`). Call it
+    /// before the repository serves anything: documents the previous cache
+    /// holds are not written back.
+    #[must_use]
+    pub fn with_document_cache_capacity(self, capacity: usize) -> Self {
+        Self {
+            documents: DocumentCache::new(
+                PgDocumentStore {
+                    pool: self.pool.clone(),
+                },
+                capacity,
+            ),
+            pool: self.pool,
         }
-        // Every writer of the log holds the row lock, so with the lock held
-        // this statement sees every committed event of the document.
-        let newer_event: bool = sqlx::query_scalar(
-            "SELECT EXISTS ( \
-                 SELECT 1 FROM document_updates WHERE document_id = $1 AND id > $2 \
-             )",
-        )
-        .bind(id.as_uuid())
-        .bind(last_event_id)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(CONTEXT))?;
-        if newer_event {
-            // The loaded state is still what the caller read; the next load
-            // or append materializes the longer tail.
-            return Ok(());
-        }
-        sqlx::query(
-            "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true \
-             WHERE id = $1",
-        )
-        .bind(id.as_uuid())
-        .bind(document.encode_state())
-        .bind(last_event_id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(CONTEXT))?;
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))
     }
 
-    /// The decoded-document cache. A panic while it was held leaves entries
-    /// that are still checked against the committed log before use, so a
-    /// poisoned lock is safe to keep using.
-    fn cache(&self) -> MutexGuard<'_, DocumentCache> {
-        self.documents
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    /// Writes back the snapshot and modification time of every cached
+    /// document with unstored updates (`NFR-RELIABILITY-010`,
+    /// `NFR-RELIABILITY-011`). Failures are logged, counted, and retried by
+    /// the next flush.
+    #[tracing::instrument(skip_all)]
+    pub async fn flush_documents(&self) -> Flushed {
+        self.documents.flush().await
+    }
+
+    /// Every `interval` until the runtime stops, lets go of the cached
+    /// documents nobody has used for `idle_after`
+    /// (`PLANRS_DOCUMENT_IDLE_SECS`, `NFR-RELIABILITY-014`) and flushes the
+    /// rest (`PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS`, `NFR-RELIABILITY-010`).
+    pub fn spawn_document_write_back(
+        &self,
+        interval: Duration,
+        idle_after: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        self.documents.spawn_flush(interval, idle_after)
+    }
+
+    /// How many documents the cache holds.
+    pub fn cached_documents(&self) -> usize {
+        self.documents.len()
+    }
+
+    /// Drops the purged documents, the `id` column of `rows`, from the
+    /// cache without writing them back (`NFR-RELIABILITY-013`), and returns
+    /// how many there were.
+    fn discard_purged(&self, rows: &[PgRow]) -> RepositoryResult<u64> {
+        let ids = rows
+            .iter()
+            .map(|row| Ok(DocumentId::from(column::<Uuid>(row, "id")?)))
+            .collect::<RepositoryResult<Vec<_>>>()?;
+        self.documents.discard(ids.iter().copied());
+        Ok(u64::try_from(ids.len()).unwrap_or(u64::MAX))
     }
 }
 
@@ -1614,68 +1818,7 @@ impl DocumentRepository for PostgresRepository {
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
-        const CONTEXT: &str = "Failed to load document";
-        // The row and its tail are read from one snapshot. Read apart, an
-        // append that materializes the row, followed by a compaction, could
-        // delete tail rows between the two reads, and the state would miss
-        // those updates.
-        let mut transaction = self
-            .pool
-            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        let row = sqlx::query(
-            "SELECT snapshot, snapshot_event_id, state_current \
-             FROM documents WHERE id = $1",
-        )
-        .bind(id.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(CONTEXT))?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let snapshot: Vec<u8> = column(&row, "snapshot")?;
-        let snapshot_event_id: i64 = column(&row, "snapshot_event_id")?;
-        let state_current: bool = column(&row, "state_current")?;
-        let updates = if state_current {
-            Vec::new()
-        } else {
-            load_updates_after(&mut *transaction, id, snapshot_event_id).await?
-        };
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage(CONTEXT))?;
-        let last_event_id = updates
-            .last()
-            .map_or(snapshot_event_id, |(event_id, _)| *event_id);
-        let updates = updates
-            .into_iter()
-            .map(|(_, update)| update)
-            .collect::<Vec<_>>();
-        let document = CrdtDocument::restore(&snapshot, &updates)
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-
-        // Storing the replayed state only spares later loads the replay. When
-        // it fails (a lock or statement timeout, no free connection), the
-        // state is still what was read, and a later load or append retries.
-        if !state_current
-            && let Err(error) = self
-                .materialize_loaded_state(id, snapshot_event_id, last_event_id, &document)
-                .await
-        {
-            tracing::warn!(
-                error = &error as &dyn std::error::Error,
-                %id,
-                "Failed to store a loaded document's state as its snapshot"
-            );
-        }
-
-        Ok(Some(LoadedDocument {
-            document,
-            last_event_id,
-        }))
+        self.documents.load(id).await
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1701,235 +1844,7 @@ impl DocumentRepository for PostgresRepository {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<DocumentUpdate>> {
-        let mut transaction = self
-            .pool
-            .begin()
-            .await
-            .map_err(RepositoryError::storage("Failed to begin document update"))?;
-        // Lock the row through its small columns only. The snapshot is as
-        // large as the document and is needed just when the decoded document
-        // is not cached, so it is fetched below, on a miss.
-        let row = sqlx::query(
-            "SELECT snapshot_event_id, state_current, deleted_at \
-             FROM documents WHERE id = $1 FOR UPDATE",
-        )
-        .bind(id.as_uuid())
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage("Failed to lock document"))?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-
-        let snapshot_event_id: i64 = column(&row, "snapshot_event_id")?;
-        let state_current: bool = column(&row, "state_current")?;
-        let deleted_at: Option<DateTime<Utc>> = column(&row, "deleted_at")?;
-        if deleted_at.is_some() {
-            return Err(RepositoryError::DocumentTrashed);
-        }
-
-        // Reuse the decoded CRDT from the previous append when it still lines
-        // up with the committed update log. A miss falls back to replaying the
-        // snapshot plus its bounded tail.
-        let cached_event_id = {
-            let documents = self.cache();
-            documents.entries.get(&id).map(|entry| entry.event_id)
-        };
-        let expected_event_id = if cached_event_id.is_some() {
-            if state_current {
-                Some(snapshot_event_id)
-            } else {
-                sqlx::query_scalar::<_, Option<i64>>(
-                    "SELECT MAX(id) FROM document_updates WHERE document_id = $1",
-                )
-                .bind(id.as_uuid())
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(RepositoryError::storage(
-                    "Failed to inspect document updates",
-                ))?
-            }
-        } else {
-            None
-        };
-        let cached = {
-            let mut documents = self.cache();
-            match cached_event_id {
-                Some(event_id) if Some(event_id) == expected_event_id => {
-                    documents.entries.remove(&id)
-                }
-                Some(_) => {
-                    documents.entries.remove(&id);
-                    None
-                }
-                None => None,
-            }
-        };
-        let (mut document, since_snapshot) = if let Some(entry) = cached {
-            (entry.document, entry.since_snapshot)
-        } else {
-            // The row is locked, so this is the snapshot the columns above
-            // describe.
-            let snapshot: Vec<u8> =
-                sqlx::query_scalar("SELECT snapshot FROM documents WHERE id = $1")
-                    .bind(id.as_uuid())
-                    .fetch_one(&mut *transaction)
-                    .await
-                    .map_err(RepositoryError::storage("Failed to load document"))?;
-            let tail = if state_current {
-                Vec::new()
-            } else {
-                load_updates_after(&mut *transaction, id, snapshot_event_id).await?
-            };
-            // A tail too long to count is due for a snapshot anyway.
-            let since_snapshot = u32::try_from(tail.len()).unwrap_or(u32::MAX);
-            let document = CrdtDocument::restore(
-                &snapshot,
-                &tail
-                    .into_iter()
-                    .map(|(_, update)| update)
-                    .collect::<Vec<_>>(),
-            )
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-            (document, since_snapshot)
-        };
-        let delta = document
-            .apply_update_and_encode_delta(update)
-            .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?;
-        let section_changes = document
-            .take_section_changes()
-            .into_iter()
-            .map(|section| {
-                Ok(DocumentSectionChange {
-                    value: document
-                        .get_section(&section)
-                        // The section was just written by this update.
-                        .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?,
-                    section,
-                })
-            })
-            .collect::<RepositoryResult<Vec<_>>>()?;
-        let projected_properties = document
-            .get_properties()
-            .ok()
-            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)));
-
-        let event_row = sqlx::query(
-            "INSERT INTO document_updates (document_id, actor_id, update_data) \
-             VALUES ($1, $2, $3) RETURNING id, created_at",
-        )
-        .bind(id.as_uuid())
-        .bind(actor_id.as_uuid())
-        .bind(&delta)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage(
-            "Failed to persist document update",
-        ))?;
-        let event_id: i64 = column(&event_row, "id")?;
-        let created_at: DateTime<Utc> = column(&event_row, "created_at")?;
-
-        // Maintain the profile summary in the same transaction as the update
-        // log. Compaction may delete old update rows later; the summary keeps
-        // the true count and newest event.
-        sqlx::query(
-            "INSERT INTO user_document_activity \
-                 (actor_id, document_id, last_event_id, last_activity_at, activity_count) \
-             VALUES ($1, $2, $3, $4, 1) \
-             ON CONFLICT (actor_id, document_id) DO UPDATE SET \
-                 last_event_id = GREATEST(user_document_activity.last_event_id, EXCLUDED.last_event_id), \
-                 last_activity_at = GREATEST(user_document_activity.last_activity_at, EXCLUDED.last_activity_at), \
-                 activity_count = user_document_activity.activity_count + 1",
-        )
-        .bind(actor_id.as_uuid())
-        .bind(id.as_uuid())
-        .bind(event_id)
-        .bind(created_at)
-        .execute(&mut *transaction)
-        .await
-        .map_err(RepositoryError::storage("Failed to update member activity summary"))?;
-
-        let projected_properties =
-            projected_properties.map(|properties| Json(Value::Object(properties)));
-        let materialize = since_snapshot.saturating_add(1) >= SNAPSHOT_INTERVAL;
-        if materialize {
-            sqlx::query(
-                "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, \
-                 state_current = true, updated_at = now(), \
-                 author_id = COALESCE(author_id, $5), \
-                 properties = COALESCE( \
-                     $4::jsonb || jsonb_strip_nulls(jsonb_build_object( \
-                         'content_type', properties->'content_type', \
-                         'folder', properties->'folder', \
-                         'parent', properties->'parent' \
-                     )), \
-                     properties \
-                 ) WHERE id = $1",
-            )
-            .bind(id.as_uuid())
-            .bind(document.encode_state())
-            .bind(event_id)
-            .bind(projected_properties)
-            .bind(actor_id.as_uuid())
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to persist current document state",
-            ))?;
-        } else {
-            // Keep the last durable snapshot and replay this update from the
-            // append-only log. This turns a full-document rewrite into a small
-            // INSERT on the hot path.
-            sqlx::query(
-                "UPDATE documents SET state_current = false, updated_at = now(), \
-                 author_id = COALESCE(author_id, $4), \
-                 properties = COALESCE( \
-                     $3::jsonb || jsonb_strip_nulls(jsonb_build_object( \
-                         'content_type', properties->'content_type', \
-                         'folder', properties->'folder', \
-                         'parent', properties->'parent' \
-                     )), \
-                     properties \
-                 ) WHERE id = $1 AND snapshot_event_id = $2",
-            )
-            .bind(id.as_uuid())
-            .bind(snapshot_event_id)
-            .bind(projected_properties)
-            .bind(actor_id.as_uuid())
-            .execute(&mut *transaction)
-            .await
-            .map_err(RepositoryError::storage(
-                "Failed to persist projected properties",
-            ))?;
-        }
-
-        transaction
-            .commit()
-            .await
-            .map_err(RepositoryError::storage("Failed to commit document update"))?;
-
-        let next_since_snapshot = if materialize {
-            0
-        } else {
-            since_snapshot.saturating_add(1)
-        };
-        self.cache().store(
-            id,
-            CachedDocument {
-                document,
-                event_id,
-                since_snapshot: next_since_snapshot,
-                last_used: Instant::now(),
-            },
-        );
-
-        Ok(Some(DocumentUpdate {
-            id: event_id,
-            actor_id,
-            created_at,
-            update: delta,
-            section_changes,
-        }))
+        self.documents.append_update(id, actor_id, update).await
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2305,7 +2220,7 @@ impl DocumentRepository for PostgresRepository {
         allow_long_statements(&mut transaction)
             .await
             .map_err(RepositoryError::storage("Failed to start trash purge"))?;
-        let result = sqlx::query(
+        let purged = sqlx::query(
             "WITH RECURSIVE roots AS ( \
                      SELECT id FROM documents \
                      WHERE deleted_at IS NOT NULL AND deleted_at < $1 \
@@ -2326,17 +2241,18 @@ impl DocumentRepository for PostgresRepository {
                  ) \
                  DELETE FROM documents document \
                  USING subtree \
-                 WHERE document.id = subtree.id",
+                 WHERE document.id = subtree.id \
+                 RETURNING document.id",
         )
         .bind(before)
-        .execute(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to purge trash"))?;
         transaction
             .commit()
             .await
             .map_err(RepositoryError::storage("Failed to commit trash purge"))?;
-        Ok(result.rows_affected())
+        self.discard_purged(&purged)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2413,19 +2329,21 @@ impl DocumentRepository for PostgresRepository {
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64> {
         // The delete trigger removes the access relations.
-        let result =
-            sqlx::query("DELETE FROM documents WHERE properties @> $2::jsonb AND created_at < $1")
-                .bind(before)
-                .bind(Json(serde_json::json!({
-                    "content_type": crate::auth::BLOB_CONTENT_TYPE,
-                    "state": crate::auth::BLOB_PENDING,
-                })))
-                .execute(&self.pool)
-                .await
-                .map_err(RepositoryError::storage(
-                    "Failed to delete stale pending blob documents",
-                ))?;
-        Ok(result.rows_affected())
+        let purged = sqlx::query(
+            "DELETE FROM documents WHERE properties @> $2::jsonb AND created_at < $1 \
+             RETURNING id",
+        )
+        .bind(before)
+        .bind(Json(serde_json::json!({
+            "content_type": crate::auth::BLOB_CONTENT_TYPE,
+            "state": crate::auth::BLOB_PENDING,
+        })))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to delete stale pending blob documents",
+        ))?;
+        self.discard_purged(&purged)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2452,7 +2370,7 @@ impl DocumentRepository for PostgresRepository {
             .execute(&mut *transaction)
             .await
             .map_err(RepositoryError::storage("Failed to lock blob documents"))?;
-        let result = sqlx::query(
+        let purged = sqlx::query(
             "DELETE FROM documents blob \
              WHERE blob.properties @> $2::jsonb \
                AND blob.created_at < $1 \
@@ -2465,13 +2383,14 @@ impl DocumentRepository for PostgresRepository {
                    JOIN documents document ON document.id = CASE \
                        WHEN referrer.id ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$' \
                        THEN referrer.id::uuid END \
-               )",
+               ) \
+             RETURNING blob.id",
         )
         .bind(before)
         .bind(Json(
             serde_json::json!({ "content_type": crate::auth::BLOB_CONTENT_TYPE }),
         ))
-        .execute(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
             "Failed to delete unreferenced blob documents",
@@ -2515,7 +2434,7 @@ impl DocumentRepository for PostgresRepository {
             .map_err(RepositoryError::storage(
                 "Failed to commit the blob document purge",
             ))?;
-        Ok(result.rows_affected())
+        self.discard_purged(&purged)
     }
 }
 
@@ -2537,10 +2456,13 @@ impl StoredBatchSource {
 }
 
 /// Current state, properties, and author of the stored clone sources of a
-/// batch, in two statements however many sources there are. The rows
-/// are share-locked so an update cannot land between reading a snapshot and
-/// its tail, and so a source cannot be purged before the batch commits. A
-/// missing source is absent from the result.
+/// batch, in two statements however many sources there are. The rows are
+/// share-locked so no write-back can move a snapshot between reading it and
+/// its tail, and so a source cannot be purged before the batch commits. An
+/// update can still append to the log meanwhile (it takes only the row's
+/// `KEY SHARE` lock); the tail is read in a later statement, so it holds
+/// every event committed by then and the copy is a state the log passed
+/// through. A missing source is absent from the result.
 async fn load_batch_sources(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     ids: &[Uuid],
@@ -2558,7 +2480,7 @@ async fn load_batch_sources(
     .map_err(RepositoryError::storage("Failed to load the clone sources"))?;
 
     // Updates newer than a snapshot are replayed on top of it. Read after the
-    // locks are held, so no event can be added behind them.
+    // locks are held, so no write-back can have moved the snapshot.
     let mut behind_ids: Vec<Uuid> = Vec::new();
     let mut behind_event_ids: Vec<i64> = Vec::new();
     for row in &rows {
@@ -3027,16 +2949,23 @@ fn document_summary_from_row(row: &PgRow) -> RepositoryResult<DocumentSummary> {
     })
 }
 
+/// One event of a document's log tail.
+struct TailUpdate {
+    id: i64,
+    created_at: DateTime<Utc>,
+    update: Vec<u8>,
+}
+
 async fn load_updates_after<'e, E>(
     executor: E,
     id: DocumentId,
     event_id: i64,
-) -> RepositoryResult<Vec<(i64, Vec<u8>)>>
+) -> RepositoryResult<Vec<TailUpdate>>
 where
     E: sqlx::Executor<'e, Database = sqlx::Postgres>,
 {
     let rows = sqlx::query(
-        "SELECT id, update_data FROM document_updates \
+        "SELECT id, created_at, update_data FROM document_updates \
          WHERE document_id = $1 AND id > $2 ORDER BY id",
     )
     .bind(id.as_uuid())
@@ -3045,7 +2974,13 @@ where
     .await
     .map_err(RepositoryError::storage("Failed to load document updates"))?;
     rows.iter()
-        .map(|row| Ok((column(row, "id")?, column(row, "update_data")?)))
+        .map(|row| {
+            Ok(TailUpdate {
+                id: column(row, "id")?,
+                created_at: column(row, "created_at")?,
+                update: column(row, "update_data")?,
+            })
+        })
         .collect()
 }
 

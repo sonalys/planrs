@@ -455,7 +455,12 @@ members or public links.
   API routes only.
 - **FR-API-005** Configuration shall be environment-driven: `DATABASE_URL`,
   `PLANRS_ADDR`, `PLANRS_WEB_DIR`, `PLANRS_COOKIE_SECURE`,
-  `PLANRS_DB_MAX_CONNECTIONS`, `PLANRS_BLOB_DIR`
+  `PLANRS_DB_MAX_CONNECTIONS`, `PLANRS_DOCUMENT_CACHE_CAPACITY` (how many
+  documents the server holds in memory, default 256),
+  `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` (the flush interval of
+  `NFR-RELIABILITY-010`, default 5), `PLANRS_DOCUMENT_IDLE_SECS` (how long an
+  unused document stays in memory, `NFR-RELIABILITY-014`, default 300),
+  `PLANRS_BLOB_DIR`
   ([`blobs.spec.md`](../../src/controller/blobs.spec.md)),
   `PLANRS_LINK_PREVIEWS`
   ([`link_previews.spec.md`](../../src/controller/link_previews.spec.md)), the
@@ -491,6 +496,34 @@ members or public links.
   stored state can be read, even when storing a newer snapshot of it fails.
 - **NFR-RELIABILITY-003** The server shall keep live-subscription state only
   for documents and subjects that currently have a subscriber.
+- **NFR-RELIABILITY-007** Reading or updating a document the server holds in
+  memory shall not read the document's stored state.
+- **NFR-RELIABILITY-008** When the server holds more documents in memory than
+  `PLANRS_DOCUMENT_CACHE_CAPACITY`, it shall let go of the least recently used
+  documents that no request is using and that have no unstored updates, until
+  it holds no more than that number; a document with unstored updates shall
+  become eligible once a flush has stored them.
+- **NFR-RELIABILITY-009** The server shall not let go of a document whose
+  stored snapshot or modification time lacks updates it holds; when storing
+  them fails, it shall keep the document and store it at a later flush.
+- **NFR-RELIABILITY-010** While the server runs, it shall store the snapshot
+  and modification time of every document it holds with unstored updates at
+  least once every `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` seconds.
+- **NFR-RELIABILITY-011** When the server shuts down, it shall store the
+  snapshot and modification time of every document it holds with updates
+  acknowledged before the shutdown began, before it exits, giving up after 30
+  seconds; an update it does not store is rebuilt from the update log at the
+  next start.
+- **NFR-RELIABILITY-012** An update's log entry, the document's listing
+  properties and author, and the editor's activity summary shall be stored
+  together, before the update is acknowledged.
+- **NFR-RELIABILITY-013** A purged document shall not be served from memory,
+  and its state shall not be stored again, also when a new document later
+  takes its id.
+- **NFR-RELIABILITY-014** When a document the server holds in memory has been
+  neither read nor updated for `PLANRS_DOCUMENT_IDLE_SECS` seconds, the server
+  shall let go of it at the end of the next flush that leaves it with no
+  unstored updates, unless a request is using it.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
@@ -511,6 +544,7 @@ evidence is concentrated in these suites:
 | Roles and role levels (`FR-WORKSPACE-006`, `FR-MEMBER-007`–`011`, `FR-ACCESS-005`) | [`src/controller/roles_tests.rs`](../../src/controller/roles_tests.rs) (create, level change reaching holders, last administrator, delete with grants), `a_role_level_is_one_workspace_relation` in [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (PostgreSQL only), `one_workspace_admin_tuple_writes_the_tree_and_the_index` and `workspace_admin_reaches_only_the_workspace_tree` in [`crates/planrs-auth/tests/rebac.rs`](../../crates/planrs-auth/tests/rebac.rs); settings UI in [`RoleManager.test.ts`](../../web/src/lib/components/auth/RoleManager.test.ts), [`members.svelte.test.ts`](../../web/src/lib/app/members.svelte.test.ts), [`SettingsPage.test.ts`](../../web/src/lib/components/auth/SettingsPage.test.ts) |
 | Storage, retention, sessions (`FR-TRASH-004`, `FR-AUTH-012`–`013`, `FR-API-006`–`007`, `NFR-RELIABILITY-004`–`005`) | [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database |
 | Live-subscription state (`NFR-RELIABILITY-003`) | [`src/controller/hub.rs`](../../src/controller/hub.rs) tests |
+| Hot-document cache and write-back (`NFR-RELIABILITY-001`, `005`–`014`, `FR-API-005`) | the unit tests of [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs), against a fake store (reads and writes served from memory, least recently used eviction skipping documents in use and documents with unstored updates until a flush stores them, idle documents stored and let go while recently used and busy ones stay, a write-back merging the log events its copy lacks, a write-back over another process's snapshot dropping its copy, the flush task outliving a panicking tick, write-back after a failed write, a refused update leaving nothing in memory, a stale copy reloaded, purged documents dropped); the write-back cases of [`tests/postgres_repository.rs`](../../tests/postgres_repository.rs) (an acknowledged update survives a restart without a flush, a write-back stores an update committed while it waited, two servers appending at once lose no update, an update behind another server's write-back marks the snapshot behind, a trashed document refuses updates, a timed-out write-back is retried, eviction and the idle release store the snapshot, the listing projection and activity are stored with the update, a purged document is not written back), which run only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database; the settings parsers in [`src/main.rs`](../../src/main.rs) |
 | Documents, trash, properties | [`src/controller/tests.rs`](../../src/controller/tests.rs) and [`src/adapters/memory.rs`](../../src/adapters/memory.rs) tests |
 | Page-creation affordances | [`FolderView.test.ts`](../../web/src/lib/components/page/FolderView.test.ts), [`Sidebar.test.ts`](../../web/src/lib/components/navigation/Sidebar.test.ts) |
 | Checklist editing and clipboard | [`ChecklistBlock.test.ts`](../../web/src/lib/components/page/ChecklistBlock.test.ts), [`ChecklistBlock.clipboard.browser.test.ts`](../../web/src/lib/components/page/ChecklistBlock.clipboard.browser.test.ts) |

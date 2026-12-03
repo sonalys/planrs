@@ -21,7 +21,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0003](0003-authorization-model.md) | Grant-only ReBAC engine shared by server and browser | `FR-ACCESS`, `FR-AUTH`, `FR-SHARE` |
 | [DR-0004](0004-collaboration-transport.md) | One multiplexed WebSocket with reference-counted subscriptions | `FR-COLLAB`, `FR-DOC` |
 | [DR-0005](0005-offline-consistency.md) | IndexedDB cache, LWW relation outbox, write-gated replay | `FR-SYNC`, `FR-REL`, `FR-COLLAB` |
-| [DR-0006](0006-storage-and-retention.md) | Snapshot plus append-only update log; 30-day trash and log retention | `FR-DOC`, `FR-TRASH`, `NFR-RELIABILITY` |
+| [DR-0006](0006-storage-and-retention.md) | Snapshot plus append-only update log; 30-day trash and log retention (when snapshots are written superseded by DR-0050) | `FR-DOC`, `FR-TRASH`, `NFR-RELIABILITY` |
 | [DR-0007](0007-specification-model.md) | Product spec, co-located feature specs, design records, tests as evidence | all |
 | [DR-0008](0008-batched-share-relations.md) | Batched ancestor relation reads and share saves | `FR-SHARE`, `FR-GRAPHQL`, `FR-REL` |
 | [DR-0009](0009-manual-page-order.md) | Page order stored on workspace-index folder nodes | `FR-INDEX`, `FR-SIDEBAR` |
@@ -65,6 +65,7 @@ rg -n '^## |^Status:' docs/design/0005-offline-consistency.md
 | [DR-0047](0047-link-previews.md) | The member who adds a link makes its preview once, through the server (https only, public addresses only, capped); the thumbnail is a blob referred to by the document; the preview is kept in the document so readers never fetch the site; a `url` value is `{ href, display, preview }`; in text, compact is a link mark and preview is a `link` block | `FR-UNFURL`, `FR-LINK`, `FR-PROP` |
 | [DR-0048](0048-link-card-layout.md) | A link block stores its card layout in its value, `{ href, preview?, layout? }`: `stacked` puts the image on top, and side (image at the start of the line) is the default, stored by leaving `layout` out; `url` values have no layout | `FR-LINK` |
 | [DR-0049](0049-block-alignment-and-image-size.md) | Text alignment is a `textAlign` attribute (`center`, `right`) of paragraphs and headings, kept as the `text-align` style; an image block's value holds `displayWidth` and `align`; one write per gesture through the page history | `FR-EDITOR`, `FR-IMAGE` |
+| [DR-0050](0050-write-back-document-cache.md) | The server keeps hot documents decoded in an LRU cache (`PLANRS_DOCUMENT_CACHE_CAPACITY`) that serves reads and writes; an update is still one durable log insert before its acknowledgement, with the listing projection and activity in the same statement; the snapshot and `updated_at` are written back, merging any log event the cached copy lacks, every `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` and on shutdown; eviction and the release of documents idle for `PLANRS_DOCUMENT_IDLE_SECS` only let go of written-back documents | `NFR-RELIABILITY`, `FR-DOC`, `FR-API` |
 
 ## Conventions
 

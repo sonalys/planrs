@@ -49,6 +49,16 @@ on port 443 whose host resolves to public addresses. Set
 (10 by default). Startup waits about half a minute for a database that is not
 reachable yet, and stops at once on rejected credentials or an invalid value.
 
+The server keeps the documents being worked on decoded in memory and serves
+their reads and updates from there. `PLANRS_DOCUMENT_CACHE_CAPACITY` sets how
+many it keeps (256 by default); the least recently used go first, once their
+changes are written back. Every update is stored in the update log before it
+is acknowledged. The full snapshot and the modification time are written back
+every `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` seconds (5 by default, at most
+86400) and on shutdown. A document nobody has read or changed for
+`PLANRS_DOCUMENT_IDLE_SECS` seconds (300 by default) leaves memory. All three
+settings must be positive integers.
+
 The app runs database migrations at startup. The migration history is the
 ordered SQL set under `migrations/`; the initial file is a clean baseline for
 the pre-release data model, and later files extend it. Recreate the Postgres
