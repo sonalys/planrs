@@ -25,12 +25,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use std::{sync::Arc, time::Duration};
+use futures_util::FutureExt as _;
+use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 use tracing::Instrument;
 
 /// How many due automations one tick claims at most (`NFR-AUTO-001`); the
 /// rest wait for the next tick.
 pub(super) const MAX_RUNS_PER_TICK: i64 = 64;
+
+/// What a run that panicked is recorded as.
+pub(super) const STOPPED_UNEXPECTEDLY: &str = "The automation stopped unexpectedly";
 
 /// What one tick did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,7 +157,30 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
         ..Ticked::default()
     };
     for due in due {
-        let Some((run, stored)) = run_one(state, &due, now).await else {
+        // A run that panics is recorded as failed, and the tick goes on
+        // with the others it claimed (`NFR-AUTO-001`): they were moved on
+        // already, so dropping them would skip them a whole interval.
+        let ran = AssertUnwindSafe(run_one(state, &due, now))
+            .catch_unwind()
+            .await
+            .unwrap_or_else(|_| {
+                tracing::error!(
+                    document_id = %due.document_id,
+                    automation = %due.automation_id,
+                    "A scheduled automation run panicked"
+                );
+                Some((
+                    AutomationRun {
+                        automation: due.automation_id.clone(),
+                        name: due.name.clone(),
+                        result: AutomationResult::Failed {
+                            message: STOPPED_UNEXPECTEDLY.to_string(),
+                        },
+                    },
+                    false,
+                ))
+            });
+        let Some((run, stored)) = ran else {
             continue;
         };
         if stored {
@@ -187,14 +214,41 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
     ticked
 }
 
+/// The scheduler of a running server (`NFR-AUTO-001`).
+pub struct AutomationScheduler {
+    stop: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl AutomationScheduler {
+    /// Starts no tick from now on and waits for the one running, if any, to
+    /// finish: on shutdown, before the cached documents are written back,
+    /// so a run is not cut off between its write and its record.
+    pub async fn stop(self) {
+        // Sending fails only once the loop has ended.
+        let _ = self.stop.send(true);
+        if let Err(error) = self.task.await {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "The automation scheduler ended abnormally"
+            );
+        }
+    }
+}
+
 /// Runs [`run_due_automations`] every `tick`, starting one tick from now,
-/// until the runtime stops (`NFR-AUTO-001`).
-pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+/// until [`AutomationScheduler::stop`] (`NFR-AUTO-001`).
+pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> AutomationScheduler {
+    let (stop, mut stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(async move {
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticks.tick().await;
+            tokio::select! {
+                _ = ticks.tick() => {}
+                // Asked to stop, or the handle is gone.
+                _ = stopped.changed() => return,
+            }
             // Each tick is a task of its own, so a panic in one is reported
             // and the next tick runs as usual.
             let ticked = tokio::spawn({
@@ -216,7 +270,8 @@ pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> tokio::ta
                 ),
             }
         }
-    })
+    });
+    AutomationScheduler { stop, task }
 }
 
 /// `GET /api/documents/{id}/automations`: the scheduled automations the

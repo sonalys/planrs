@@ -558,6 +558,33 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
             .unwrap();
         assert_eq!(projected(&database.pool, id).await, saved);
 
+        // Bob saving another automation changes the register but not Ann's
+        // definition: hers keeps its author and next run. So does Bob
+        // removing his again.
+        repository
+            .append_update(
+                id,
+                bob,
+                &automation_of(&database.state(id).await, "zeta", Some(&stamp(1440))),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let both = projected(&database.pool, id).await;
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0], saved[0]);
+        assert_eq!((both[1].0.as_str(), both[1].1), ("zeta", bob.as_uuid()));
+        repository
+            .append_update(
+                id,
+                bob,
+                &automation_of(&database.state(id).await, "zeta", None),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(projected(&database.pool, id).await, saved);
+
         // Bob changes the definition: his, one interval after his update.
         repository
             .append_update(

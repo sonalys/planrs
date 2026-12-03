@@ -2822,6 +2822,53 @@ mod tests {
         assert_eq!(scheduled(), [("a".to_string(), 5)]);
     }
 
+    // FR-AUTO-001, FR-AUTO-021: a register that holds more automations than
+    // a document may, merged from two devices past the core's check,
+    // schedules only the first `MAX_AUTOMATIONS` in ascending order of id.
+    #[tokio::test]
+    async fn no_more_automations_are_scheduled_than_a_document_holds() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let stamp = json!({
+            "name": "Stamp",
+            "context": { "stamp": { "kind": "property", "name": "Stamp" } },
+            "when": [{ "kind": "schedule", "every_minutes": 60 }],
+            "then": [{ "kind": "set", "handle": "stamp", "value": "\"done\"" }]
+        });
+        let base = cache.load(id).await.unwrap().unwrap();
+        let save = |ids: &[String]| {
+            let mut document = CrdtDocument::restore(&base.document().encode_state(), &[]).unwrap();
+            let before = base.document().state_vector();
+            for automation in ids {
+                document.set_automation(automation, &stamp).unwrap();
+            }
+            document.encode_state_since(&before)
+        };
+        let first: Vec<String> = (0..crate::crdt::MAX_AUTOMATIONS)
+            .map(|index| format!("a{index:02}"))
+            .collect();
+        let more: Vec<String> = (0..6).map(|index| format!("b{index}")).collect();
+        // Each device stays within the bound; together they pass it.
+        let (first_update, more_update) = (save(&first), save(&more));
+        let author = UserId::new();
+        cache
+            .append_update(id, author, &first_update)
+            .await
+            .unwrap();
+        cache.append_update(id, author, &more_update).await.unwrap();
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        assert_eq!(
+            loaded.document().automations().len(),
+            crate::crdt::MAX_AUTOMATIONS + 6
+        );
+        let scheduled: Vec<String> = cache.store().tables().rows[&id]
+            .automations
+            .iter()
+            .map(|(automation, _)| automation.clone())
+            .collect();
+        assert_eq!(scheduled, first);
+    }
+
     // NFR-RELIABILITY-019
     #[tokio::test]
     async fn reads_share_one_encoding_until_the_document_changes() {

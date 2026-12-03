@@ -247,16 +247,21 @@ server as their author, is
   `missed_intervals_run_once`, `what_runs_follows_the_register` (disabled,
   removed, trashed and restored, a new author when another member saves it),
   `an_author_without_write_access_writes_nothing`,
-  `the_status_of_scheduled_automations_needs_read_access`;
-  `scheduled_automations_are_stored_only_when_they_changed` in
-  `src/adapters/document_cache.rs`;
+  `the_status_of_scheduled_automations_needs_read_access`,
+  `an_unchanged_definition_keeps_its_author_and_next_run`,
+  `one_failed_run_leaves_the_others_of_the_tick`;
+  `scheduled_automations_are_stored_only_when_they_changed` and
+  `no_more_automations_are_scheduled_than_a_document_holds` (64 by id, also
+  when two devices together hold more) in `src/adapters/document_cache.rs`;
   `scheduled_automations_are_projected_and_claimed_once` in
   `tests/postgres_repository.rs` (PostgreSQL only: projection, a claim that
   skips a locked row instead of waiting, two concurrent claims returning one
   row).
 - `NFR-AUTO-001` —
   `the_automation_tick_comes_from_the_environment_or_the_default` in
-  `src/main.rs`.
+  `src/main.rs`; `a_panicking_run_leaves_the_others_of_the_tick` (recorded
+  as failed, the others still run) and `a_stopped_scheduler_ends` in
+  `src/controller/automations_tests.rs`.
 - Running app (2026-12-03): a property changed on the page runs its
   automation in the same update, the notice says what it changed, and a
   second session shows the change and its effect; a one-minute schedule
@@ -290,7 +295,9 @@ server as their author, is
   model as a member's write, runs the automation through the document
   cache as a server edit (`DocumentCache::run_automation`,
   `run_scheduled_automation`), relays the outcome like a command's, and
-  records the result. `GET /api/documents/{id}/automations` answers `404`
+  records the result; a panicking run is recorded as failed and the tick
+  goes on, and the scheduler is stopped before the shutdown flush.
+  `GET /api/documents/{id}/automations` answers `404`
   to a caller who may not read the document. `PLANRS_AUTOMATION_TICK_SECS`
   takes 1 to 86,400.
 

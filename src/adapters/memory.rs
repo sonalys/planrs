@@ -1050,6 +1050,8 @@ pub struct InMemoryDocumentRepository {
     documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
     next_event_id: Mutex<i64>,
     reads: DocumentReads,
+    /// The automations whose scheduled run panics, as a bug would.
+    panicking_runs: std::sync::Mutex<HashSet<String>>,
 }
 
 impl InMemoryDocumentRepository {
@@ -1061,6 +1063,15 @@ impl InMemoryDocumentRepository {
     /// How many document loads were served, one per call.
     pub fn document_loads(&self) -> usize {
         self.reads.document_loads.load(Ordering::Relaxed)
+    }
+
+    /// Makes every scheduled run of the automation `automation_id` panic, as
+    /// a bug would, for tests that one run's panic is contained.
+    pub fn panic_when_running(&self, automation_id: &str) {
+        self.panicking_runs
+            .lock()
+            .unwrap()
+            .insert(automation_id.to_string());
     }
 
     /// Replaces a document's stored state with bytes that do not decode, as
@@ -1918,6 +1929,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
         actor_id: UserId,
         now: DateTime<Utc>,
     ) -> RepositoryResult<Option<ScheduledRun>> {
+        let panics = self.panicking_runs.lock().unwrap().contains(automation_id);
+        assert!(!panics, "the run of '{automation_id}' panicked");
         let mut documents = self.documents.lock().await;
         let Some(document) = documents.get_mut(&id) else {
             return Ok(None);

@@ -1,5 +1,6 @@
 //! The route table and the state every handler shares.
 
+pub use super::automations::AutomationScheduler;
 use super::automations::{list_automations, spawn_scheduler};
 use super::awareness::AwarenessOwners;
 use super::blobs::{download_blob, reference_blob, upload_blob};
@@ -76,11 +77,14 @@ pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> 
 /// [`router`], with the server's runs of scheduled document automations
 /// every `automation_tick` on the same state, so what a run stores reaches
 /// the pages open on this server (`NFR-AUTO-001`). Call it inside the
-/// runtime: it spawns the scheduler.
-pub fn router_with_automations(dependencies: Dependencies, automation_tick: Duration) -> Router {
+/// runtime: it spawns the scheduler, which runs until it is stopped.
+pub fn router_with_automations(
+    dependencies: Dependencies,
+    automation_tick: Duration,
+) -> (Router, AutomationScheduler) {
     let state = Arc::new(AppState::new(dependencies));
-    spawn_scheduler(state.clone(), automation_tick);
-    serve_web_dir(state, default_web_dir())
+    let scheduler = spawn_scheduler(state.clone(), automation_tick);
+    (serve_web_dir(state, default_web_dir()), scheduler)
 }
 
 /// The API over `state`, and the built frontend in `web_dir` when there is

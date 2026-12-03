@@ -237,7 +237,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tick_secs = automation_tick.as_secs(),
         "Running scheduled automations"
     );
-    let router = router::router_with_automations(
+    let (router, scheduler) = router::router_with_automations(
         Dependencies {
             user_repository,
             document_repository,
@@ -259,6 +259,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let served = axum::serve(listener, router)
         .with_graceful_shutdown(shutdown_signal())
         .await;
+    // NFR-AUTO-001: no automation tick starts from now on, and the one
+    // running finishes first, so what it writes is written back below and
+    // its runs are recorded rather than cut off by the exit.
+    if tokio::time::timeout(SHUTDOWN_FLUSH_LIMIT, scheduler.stop())
+        .await
+        .is_err()
+    {
+        error!(
+            limit_secs = SHUTDOWN_FLUSH_LIMIT.as_secs(),
+            "A scheduled automation tick took too long to finish; shutting down anyway"
+        );
+    }
     // NFR-RELIABILITY-011: also when serving failed. Every update is in the
     // log already; this stores the snapshots, so the next start replays
     // nothing.

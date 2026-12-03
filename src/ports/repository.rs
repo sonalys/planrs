@@ -531,11 +531,17 @@ pub struct ScheduledAutomation {
 /// The scheduled automations of `document` (`FR-AUTO-021`), in ascending
 /// order of id: those enabled, that can run, and that have a schedule. One
 /// removed, disabled, that cannot run, or without a schedule is not one.
+///
+/// Only the first [`MAX_AUTOMATIONS`] of the register, in ascending order of
+/// id, are the document's automations, as the core runs them
+/// (`FR-AUTO-001`): an update made past the core's check cannot make the
+/// server schedule more.
 #[must_use]
 pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation> {
     document
         .automations()
         .into_iter()
+        .take(MAX_AUTOMATIONS)
         .filter_map(|(id, definition)| {
             let automation = planrs_automation::parse(&definition).ok()?;
             if !automation.enabled {
@@ -1105,4 +1111,6 @@ use std::sync::{Arc, OnceLock};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::crdt::{AutomationRun, CrdtDocument, CrdtError, SectionType, SetSection};
+use crate::crdt::{
+    AutomationRun, CrdtDocument, CrdtError, MAX_AUTOMATIONS, SectionType, SetSection,
+};

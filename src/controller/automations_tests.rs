@@ -13,7 +13,9 @@ use axum::{
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
 
-use super::automations::{Ticked, list_automations, run_due_automations};
+use super::automations::{
+    STOPPED_UNEXPECTEDLY, Ticked, list_automations, run_due_automations, spawn_scheduler,
+};
 use super::events::subscribe_updates;
 use super::router::AppState;
 use super::session::AuthenticatedUser;
@@ -51,13 +53,15 @@ fn on_change() -> Value {
 
 struct Workspace {
     state: Arc<AppState>,
+    documents: Arc<InMemoryDocumentRepository>,
     document: DocumentId,
 }
 
 impl Workspace {
     /// A page and nobody who may read it yet.
     async fn new() -> Self {
-        let state = test_state_with(Arc::new(InMemoryDocumentRepository::default()));
+        let documents = Arc::new(InMemoryDocumentRepository::default());
+        let state = test_state_with(documents.clone());
         let document = state
             .dependencies
             .document_repository
@@ -65,7 +69,20 @@ impl Workspace {
             .await
             .unwrap()
             .id;
-        Self { state, document }
+        Self {
+            state,
+            documents,
+            document,
+        }
+    }
+
+    /// The page's scheduled automation `id`.
+    async fn schedule(&self, id: &str) -> AutomationSchedule {
+        self.schedules()
+            .await
+            .into_iter()
+            .find(|schedule| schedule.automation == id)
+            .unwrap_or_else(|| panic!("'{id}' is scheduled"))
     }
 
     /// A member holding `relation` on the page, or nothing for `None`.
@@ -421,6 +438,120 @@ async fn an_author_without_write_access_writes_nothing() {
         workspace.schedules().await[0].last_result.as_ref().unwrap()["message"],
         json!("The member who saved this automation no longer has an account")
     );
+}
+
+// FR-AUTO-021: an update that changes the register but leaves an
+// automation's definition as it was keeps that automation's author and its
+// next run.
+#[tokio::test]
+async fn an_unchanged_definition_keeps_its_author_and_next_run() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    let bob = workspace.member("bob", Some("editor")).await;
+    workspace.save_automation(ann, "ann", &stamp(60)).await;
+    let anns = workspace.schedule("ann").await;
+
+    // Bob saves another automation, and saves Ann's as it already is.
+    workspace
+        .save(bob, |document| {
+            document.set_automation("bob", &stamp(90)).unwrap();
+            document.set_automation("ann", &stamp(60)).unwrap();
+        })
+        .await;
+    assert_eq!(workspace.schedules().await.len(), 2);
+    assert_eq!(workspace.schedule("ann").await, anns);
+
+    // Due first, it still runs as Ann.
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    assert_eq!(workspace.tick(anns.next_run_at).await.claimed, 1);
+    assert_eq!(subscriber.try_recv().unwrap().actor_id, ann);
+    let bobs = workspace.schedule("bob").await;
+    workspace.tick(bobs.next_run_at).await;
+    assert_eq!(subscriber.try_recv().unwrap().actor_id, bob);
+}
+
+// NFR-AUTO-001, FR-AUTO-022, FR-AUTO-024: a run that fails, because its
+// author may no longer write, leaves the other runs of its tick to run.
+#[tokio::test]
+async fn one_failed_run_leaves_the_others_of_the_tick() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    let bob = workspace.member("bob", Some("editor")).await;
+    // Bob's sorts first, so his failure comes before Ann's run.
+    workspace.save_automation(bob, "a-bob", &stamp(60)).await;
+    workspace.save_automation(ann, "b-ann", &stamp(60)).await;
+    workspace.grant(bob, "viewer").await;
+
+    let due = workspace.schedule("b-ann").await.next_run_at;
+    assert_eq!(
+        workspace.tick(due).await,
+        Ticked {
+            claimed: 2,
+            stored: 1,
+            failed: 1
+        }
+    );
+    let bobs = workspace.schedule("a-bob").await;
+    assert_eq!(
+        bobs.last_result.unwrap()["message"],
+        json!("The member who saved this automation can no longer edit the document")
+    );
+    let anns = workspace.schedule("b-ann").await;
+    assert_eq!(anns.last_result.unwrap()["result"], json!("ran"));
+    assert_eq!(
+        workspace.property("Stamp").await.unwrap()["value"],
+        json!(due.timestamp_millis())
+    );
+}
+
+// NFR-AUTO-001: a run that panics is recorded as failed, and the other runs
+// its tick claimed still run.
+#[tokio::test]
+async fn a_panicking_run_leaves_the_others_of_the_tick() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    workspace
+        .save(ann, |document| {
+            document.set_automation("a-broken", &stamp(60)).unwrap();
+            document.set_automation("b-fine", &stamp(60)).unwrap();
+        })
+        .await;
+    workspace.documents.panic_when_running("a-broken");
+
+    let due = workspace.schedule("b-fine").await.next_run_at;
+    assert_eq!(
+        workspace.tick(due).await,
+        Ticked {
+            claimed: 2,
+            stored: 1,
+            failed: 1
+        }
+    );
+    let broken = workspace.schedule("a-broken").await;
+    assert_eq!(
+        broken.last_result,
+        Some(json!({
+            "automation": "a-broken",
+            "name": "Stamp",
+            "result": "failed",
+            "message": STOPPED_UNEXPECTEDLY
+        }))
+    );
+    assert_eq!(broken.next_run_at, due + Duration::minutes(60));
+    let fine = workspace.schedule("b-fine").await;
+    assert_eq!(fine.last_result.unwrap()["result"], json!("ran"));
+}
+
+// NFR-AUTO-001: a stopped scheduler ends once its running tick, if any,
+// is done.
+#[tokio::test]
+async fn a_stopped_scheduler_ends() {
+    let workspace = Workspace::new().await;
+    let scheduler = spawn_scheduler(workspace.state.clone(), std::time::Duration::from_millis(5));
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), scheduler.stop())
+        .await
+        .expect("the scheduler stops");
 }
 
 // FR-AUTO-025: whoever may read the document reads the status of its
