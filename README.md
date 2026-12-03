@@ -21,12 +21,16 @@ to start it.
 
 planrs accepts connections from that computer only. To use it from other
 devices, serve it over HTTPS through a reverse proxy; the comments in the
-generated `compose.yml` show the other options. Settings for the first run go
-before `sh`, for example
-`curl -fsSL … | PLANRS_PORT=8080 sh`: `PLANRS_DIR` (install folder),
-`PLANRS_PORT`, `PLANRS_BIND` (address the port listens on), `PLANRS_IMAGE`, and
-`PLANRS_START=yes|no` to answer the question without asking. Behavior:
-[`scripts/install.spec.md`](scripts/install.spec.md).
+generated `compose.yml` show the other options.
+
+Settings go before `sh`, for example `curl -fsSL … | PLANRS_PORT=8080 sh`.
+`PLANRS_PORT`, `PLANRS_BIND` (the IPv4 address the port listens on), and
+`PLANRS_IMAGE` shape a new install; afterwards they live in `.env`.
+`PLANRS_DIR` (the install folder) and `PLANRS_START=yes|no` (answer the
+question without asking) apply to every run. A new install will not take over
+containers or volumes Docker already has under the same Compose project name,
+for example from a source checkout named `planrs`; pick another folder with
+`PLANRS_DIR` then. Behavior: [`scripts/install.spec.md`](scripts/install.spec.md).
 
 ## Run with PostgreSQL
 

@@ -16,12 +16,16 @@ Constraints that shape the answer:
 - `curl … | sh` runs whatever arrived so far, and on Debian and Ubuntu `sh`
   is dash, so the script must be POSIX and safe against a cut download.
 - Its standard input is the script, so it cannot read an answer from stdin.
-- Session cookies are `Secure` (FR-AUTH, `src/controller/session.rs`);
+- Session cookies are `Secure` (`FR-AUTH`, `src/controller/session.rs`);
   browsers keep them over HTTPS or on `localhost` only, so a plain-HTTP
   address on the LAN signs nobody in.
 - The first visitor of a fresh database creates the administrator
-  (FR-WORKSPACE), so a fresh install reachable by others is open to whoever
-  gets there first.
+  (`FR-WORKSPACE-002`), so a fresh install reachable by others is open to
+  whoever gets there first.
+- Compose names a project after its folder. The default folder `~/planrs` and
+  a source checkout cloned as `planrs` both make a project called `planrs`
+  with services `app` and `postgres`, and a project's volumes outlive a
+  deleted folder.
 - The only image published for everyone is `ghcr.io/sonalys/planrs:dev`; the
   CI image job pushes to the Gitea registry.
 
@@ -32,8 +36,8 @@ The behavior is specified in `scripts/install.spec.md` (`FR-INSTALL`).
 - `scripts/install.sh` is the installer, and its raw GitHub URL on `main` is
   the public install command. The path is stable: moving or renaming the file
   breaks every copy of the command.
-- It is one POSIX `sh` file. All work happens in `main`, called on the last
-  line, and the start question is read from `/dev/tty`.
+- It is one POSIX `sh` file. Every command with an effect runs in `main`,
+  called on the last line, and the start question is read from `/dev/tty`.
 - It embeds the Compose file instead of downloading `compose.yaml`, so one
   download is one consistent version, and the development file keeps its
   development defaults.
@@ -43,16 +47,26 @@ The behavior is specified in `scripts/install.spec.md` (`FR-INSTALL`).
   on its own, so the files work without the installer.
 - The files are the user's after the first run. A run that finds
   `compose.yml` changes nothing and only checks whether both services run,
-  offering to start them when they do not.
+  offering to start them when they do not. A `.env` found without a
+  `compose.yml` is kept: its password may already guard a database.
+- A new install never adopts what it did not create. It stops when the folder
+  holds other files, and when Docker already has containers or volumes of the
+  project the folder would use, naming the project and how to remove it. The
+  project name is written into `compose.yml`, so moving the folder keeps its
+  volumes.
 - Recommended settings: PostgreSQL not published, named volumes for the
   database and blobs, `restart: unless-stopped`, the app waiting for a healthy
-  database, and the app on `127.0.0.1:3000`. Reaching planrs from other
-  devices is an explicit step (an HTTPS reverse proxy, or `PLANRS_BIND` with
-  `PLANRS_COOKIE_SECURE=false` on a trusted network), documented in the
-  generated `compose.yml`.
-- Settings come from environment variables on the first run
-  (`PLANRS_DIR`, `PLANRS_PORT`, `PLANRS_BIND`, `PLANRS_IMAGE`) and
-  `PLANRS_START` on any run; there is one question, not a wizard.
+  database, logs capped at three 10 MB files per service, and the app on
+  `127.0.0.1:3000`. Reaching planrs from other devices is an explicit step (an
+  HTTPS reverse proxy, or `PLANRS_BIND` with `PLANRS_COOKIE_SECURE=false` on a
+  trusted network), documented in the generated `compose.yml`; when the
+  installer starts a new install that others can reach, it warns that the
+  first visitor becomes the administrator.
+- Readiness is the app answering `GET /api/setup`, which also tells whether
+  the administrator still has to be created.
+- Settings come from environment variables: `PLANRS_DIR` and `PLANRS_START`
+  on any run, `PLANRS_PORT`, `PLANRS_BIND`, and `PLANRS_IMAGE` for a new
+  install, reported as ignored otherwise. There is one question, not a wizard.
 
 ## Consequences
 
@@ -63,15 +77,17 @@ The behavior is specified in `scripts/install.spec.md` (`FR-INSTALL`).
 - **Negative** — a fix to the generated stack reaches new installs only;
   existing folders keep what they were given, and the release notes must say
   what to change by hand. A server install is reachable only from that server
-  until its owner adds a reverse proxy or opts into plain HTTP. The image is
-  the moving `dev` tag until a versioned tag is published for everyone.
+  until its owner adds a reverse proxy or opts into plain HTTP. Someone with a
+  source checkout named `planrs` must pick another folder. The image is the
+  moving `dev` tag until a versioned tag is published for everyone.
 - **Invariants** — the raw URL stays valid; the installer never rewrites an
-  existing `compose.yml` or `.env` (FR-INSTALL-017); a cut download runs
-  nothing (FR-INSTALL-002); the database password is never a shared default
-  (FR-INSTALL-006).
+  existing `compose.yml` or `.env` (FR-INSTALL-017, FR-INSTALL-022); a new
+  install never takes over an existing project (FR-INSTALL-023); a cut
+  download runs nothing (FR-INSTALL-002); the database password is never a
+  shared default (FR-INSTALL-006).
 - **Follow-up** — point `PLANRS_IMAGE`'s default at a versioned tag once one
-  is published to a public registry; an `--upgrade` path that pulls and
-  restarts could be added as an explicit option, never as the default re-run.
+  is published to a public registry; an upgrade path that pulls and restarts
+  could be added as an explicit option, never as the default re-run.
 
 ## Alternatives considered
 
@@ -87,6 +103,9 @@ The behavior is specified in `scripts/install.spec.md` (`FR-INSTALL`).
   fixes per platform; named volumes need none.
 - **Regenerate or upgrade the files on every run** — would overwrite users'
   edits and could replace the password of an existing database.
+- **Reuse an existing project's volumes** — after a deleted folder, the new
+  random password would not match the database, and with a source checkout
+  the install would replace the developer's containers.
 - **An interactive wizard** — more questions to answer, and each one is a way
   for a piped run without a terminal to stall; variables cover the same
   choices.

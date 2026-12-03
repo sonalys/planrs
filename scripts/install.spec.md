@@ -12,16 +12,19 @@ Implemented by: `scripts/install.sh`, served as
 `https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install.sh`.
 
 Related: [`product.spec.md`](../docs/specs/product.spec.md) (`FR-API`: one
-origin, migrations at startup, environment configuration), the README
-**Install** section, and DR-0055 for why the installer works this way.
+origin, migrations at startup, environment configuration; `FR-WORKSPACE-002`:
+the first visitor creates the administrator), the README **Install** section,
+and DR-0055 for why the installer works this way.
 
 ## Terms
 
 - **Install folder**: `~/planrs`, or the folder named by `PLANRS_DIR`.
-- **Install settings**: `PLANRS_DIR`, `PLANRS_PORT`, `PLANRS_BIND`, and
-  `PLANRS_IMAGE`, read only by the run that writes the install folder.
-- **Running**: both the app and the PostgreSQL service of the install folder's
-  Compose project are running.
+- **Install settings**: `PLANRS_PORT`, `PLANRS_BIND`, and `PLANRS_IMAGE`,
+  which shape the `.env` of a new install.
+- **Project**: the Compose project of the install folder, named after the
+  folder the way Compose names projects.
+- **Running**: both the app and the PostgreSQL service of the project are
+  running.
 
 ## Functional requirements
 
@@ -32,17 +35,22 @@ origin, migrations at startup, environment configuration), the README
   download.
 - **FR-INSTALL-002** A download of the installer cut short at any point shall
   run no command.
-- **FR-INSTALL-003** When Docker or Docker Compose is missing, the installer
-  shall stop before writing anything, with a message naming what to install.
+- **FR-INSTALL-003** When Docker or Docker Compose v2 is missing, including
+  when the only Compose is a v1 binary, the installer shall stop before
+  writing anything, with a message naming what to install.
+- **FR-INSTALL-020** When the Docker daemon cannot be reached, the installer
+  shall stop before writing anything, say whether Docker is not running or the
+  user may not use it, and exit with a non-zero status.
 
 ### The install folder
 
 - **FR-INSTALL-004** On the first run, the installer shall create the install
   folder holding exactly a `compose.yml` and a `.env`.
 - **FR-INSTALL-005** `compose.yml` shall run the published planrs image and
-  PostgreSQL, keep the database and uploaded files in named volumes, restart
-  both services unless stopped, and start the app only once the database
-  reports healthy.
+  PostgreSQL as a project with a fixed name, keep the database and uploaded
+  files in named volumes, cap the size of both services' logs, restart both
+  services unless stopped, and start the app only once the database reports
+  healthy.
 - **FR-INSTALL-006** `.env` shall hold a database password generated at random
   for that install, and shall be readable and writable by its owner only.
 - **FR-INSTALL-007** The database shall not be published on a host port.
@@ -51,12 +59,23 @@ origin, migrations at startup, environment configuration), the README
 - **FR-INSTALL-009** When the default port is already in use and no port was
   chosen, the installer shall publish the app on the next free port and say
   which.
-- **FR-INSTALL-010** The install settings shall choose the install folder,
-  port, bound address, and image written to `.env`.
+- **FR-INSTALL-010** `PLANRS_DIR` shall choose the install folder, and the
+  install settings shall choose the port, the IPv4 address it is bound to, and
+  the image written to `.env`.
 - **FR-INSTALL-011** An install setting that is not a valid value shall stop
   the installer before it writes anything.
-- **FR-INSTALL-021** When the install folder exists, is not empty, and holds no
-  `compose.yml`, the installer shall stop without writing into it.
+- **FR-INSTALL-021** When the install folder holds no `compose.yml` and holds
+  anything besides a `.env` and the temporary files of an interrupted run, or
+  is not a folder, the installer shall stop without writing into it.
+- **FR-INSTALL-022** When the install folder holds a `.env` but no
+  `compose.yml`, the installer shall keep that `.env` unchanged and write only
+  `compose.yml`.
+- **FR-INSTALL-023** When a new install folder (one without a `.env`) would
+  use a project that Docker already has containers or volumes of, the
+  installer shall stop without writing anything and name the project.
+- **FR-INSTALL-025** Install settings given when they cannot apply, because the
+  install folder already holds a `.env`, shall be reported as ignored, with
+  where to change them instead.
 
 ### Starting
 
@@ -68,36 +87,56 @@ origin, migrations at startup, environment configuration), the README
 - **FR-INSTALL-014** When there is no terminal to ask on and `PLANRS_START` is
   not set, the installer shall not start planrs and shall say how to start it.
 - **FR-INSTALL-015** After starting planrs, the installer shall wait until the
-  app answers HTTP, then print the address to open and exit with status 0.
+  app answers its setup status, then print the address to open and exit with
+  status 0.
 - **FR-INSTALL-016** When planrs fails to start, stops while starting, or does
-  not answer after about two minutes, the installer shall show the error or
-  the app's recent logs and exit with a non-zero status.
+  not answer within 120 seconds, the installer shall show the error or the
+  app's recent logs and exit with a non-zero status.
+- **FR-INSTALL-026** After the first start of a new install, the installer
+  shall say whether planrs accepts connections from this computer only or
+  from other devices too, and in the second case warn that whoever opens it
+  first creates the administrator account.
+- **FR-INSTALL-027** Whenever the installer reports planrs running while the
+  workspace has no administrator yet, it shall say to open the address and
+  create the administrator account.
 
 ### Running it again
 
 - **FR-INSTALL-017** When the install folder already holds `compose.yml`, the
-  installer shall leave every file in it unchanged and say that planrs is
-  already set up.
+  installer shall leave every file in it unchanged, add none, and say that
+  planrs is already set up.
+- **FR-INSTALL-024** When that `compose.yml` cannot be read or does not define
+  both the app and PostgreSQL services, the installer shall stop without
+  starting anything.
 - **FR-INSTALL-018** When planrs is running, the installer shall print its
   address and the commands to see its logs, update it, and stop it, and shall
   start nothing.
-- **FR-INSTALL-019** When planrs is set up but not running, the installer shall
-  say so and ask whether to start it as in FR-INSTALL-012 to FR-INSTALL-014.
-- **FR-INSTALL-020** When the Docker daemon cannot be reached, the installer
-  shall say whether Docker is not running or the user may not use it, and exit
-  with a non-zero status, keeping the files it wrote so the next run continues.
+- **FR-INSTALL-019** When planrs is set up but not running, including when
+  only one of its services runs, the installer shall say so and ask whether to
+  start it as in FR-INSTALL-012 to FR-INSTALL-014.
 
 ## Implementation notes
 
-- Every statement runs inside `main`, called on the last line, so a truncated
-  stream is a syntax error or a list of definitions (FR-INSTALL-002).
+- Every command with an effect runs inside `main`, called on the last line, so
+  a truncated stream is a syntax error or a list of definitions
+  (FR-INSTALL-002).
 - `compose.yml` is moved into place last; its presence is what marks a
-  finished install (FR-INSTALL-017). A folder holding only `.env` and the
-  temporary files of an interrupted run is still treated as free
-  (FR-INSTALL-021).
+  finished install (FR-INSTALL-017). Temporary files are removed before they
+  are written, so nothing is written through a link left at their names.
+- The project name is written into `compose.yml` as `name:`, computed as
+  Compose does from the folder name (lowercased, only `a-z0-9_-`), so the
+  folder can be moved without losing its volumes (FR-INSTALL-005,
+  FR-INSTALL-023). A planrs source checkout in a folder named `planrs` uses
+  the same project name as the default install; FR-INSTALL-023 keeps the
+  installer from taking it over.
 - The question is written to and read from `/dev/tty` (FR-INSTALL-012).
-- After the first run, the installer unsets the install settings before
-  calling Compose, so `.env` alone decides the port, address, and image.
+- Before calling Compose for the stack, on every run, the installer unsets the
+  install settings, `POSTGRES_PASSWORD`, and `COMPOSE_FILE`,
+  `COMPOSE_PROJECT_NAME`, `COMPOSE_PROFILES`, and `COMPOSE_ENV_FILES`, so the
+  folder's files alone decide what runs.
+- Running is read with `ps --filter status=running`, which every Compose v2
+  accepts. Readiness and FR-INSTALL-027 come from `GET /api/setup`, asked with
+  curl or wget with proxies bypassed; only a 2xx answer counts.
 - Session cookies are `Secure` (`src/controller/session.rs`), so the loopback
   default (FR-INSTALL-008) is the address that works without HTTPS; the
   comments in `compose.yml` explain reaching planrs from other devices.
@@ -105,16 +144,27 @@ origin, migrations at startup, environment configuration), the README
 ## Acceptance criteria
 
 - `scripts/install.test.sh` (`make install-test`) pipes the installer into
-  `sh` with fake `docker`, `curl`, and `ss` commands and covers every
-  requirement above: missing Docker, the files and their contents, the
-  password and its file mode, a busy port, install settings and invalid
-  values, an occupied folder, `PLANRS_START`, no terminal, the terminal
-  question through `script`, re-runs while stopped and while running, a failed
-  start, an unreachable or forbidden daemon, and the installer cut after every
-  seventh line. Where a real `docker compose` exists, it also validates the
-  generated files with `docker compose config`.
+  `sh` with fake `docker`, `docker-compose`, `curl`, and `ss` commands on a
+  PATH that holds nothing else but basic tools. It covers every requirement
+  above except the 120-second timeout of FR-INSTALL-016: missing Docker,
+  missing Compose, a Compose v1 binary, and a standalone Compose v2; the files,
+  their contents, and the password and its file mode; a busy port and every
+  port busy; install settings, a quoted folder name, and invalid ports,
+  addresses, and images; an occupied folder, a hidden-only folder, a file at
+  the folder's path, and a `.env`-only folder; a project already in use; a
+  `compose.yml` of another stack; `PLANRS_START`, no terminal, and the
+  terminal question through `script` with the answers `n`, `y`, and empty;
+  re-runs while stopped, half running, and running, and the environment
+  Compose sees; a refused start and an app that stops while starting; an
+  unreachable or forbidden daemon; the setup and access notes; and the
+  installer cut after every seventh line, against a control run of the whole
+  file. The fakes record any call they do not know, and the suite fails on
+  one. Where a real `docker compose` exists, it also validates the generated
+  files with `docker compose config`.
 - CI runs the suite under Ubuntu's `sh` (dash) (FR-INSTALL-001);
   `INSTALL_SHELL=<shell>` runs it under another shell.
 - Before changing the generated stack, run the installer once against a real
-  Docker with a scratch `PLANRS_DIR`, check that the app answers on the
-  printed address, and remove the stack with `docker compose down -v`.
+  Docker with a scratch `PLANRS_DIR` and `PLANRS_BIND` on a loopback address of
+  its own, check that the app answers on the printed address and that a
+  re-run reports it running, and remove the stack with
+  `docker compose down -v`.
