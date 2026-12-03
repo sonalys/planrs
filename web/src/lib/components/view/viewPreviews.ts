@@ -7,6 +7,7 @@ import {
   referenceAccess,
   referenceVisible,
 } from '@/lib/app/access.svelte'
+import { connectionState } from '@/lib/app/connection.svelte'
 import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import {
   arrowPath,
@@ -74,11 +75,12 @@ async function readDocumentValues(
 }
 
 /**
- * Whether a preview may read a document. Only a checklist's list is read as a
- * part of the page it belongs to. An entry, a row's cell, or a canvas object
- * can point at any page, so it is judged by its own metadata, never with the
- * source page as a made-up parent; an unknown one is asked for and stays
- * hidden until the answer comes (as table cells are, `syncTableData`).
+ * Whether a preview may read a document. A checklist's list is read as a part
+ * of the page it belongs to, and its entries as a part of the list. A row's
+ * cell or a canvas object can point at any page, so it is judged by its own
+ * metadata, never with the source page as a made-up parent; an unknown one is
+ * asked for and stays hidden until the answer comes (as table cells are,
+ * `syncTableData`).
  */
 function previewAccess(
   id: DocumentId,
@@ -201,15 +203,20 @@ export async function loadChecklistPreview(
     ? raw.filter(isReferenceAnnotation)
     : []
   const shown = annotations.slice(0, CHECKLIST_PREVIEW_ENTRIES)
+  // An entry is judged under its list, as a linked checklist judges it
+  // (`syncBlockChecklistItemSockets`).
   const values = await Promise.all(
-    shown.map((annotation) => previewDocument(annotation.$ref)),
+    shown.map((annotation) => previewDocument(annotation.$ref, listId)),
   )
   const entries = shown.flatMap((annotation, index) => {
     const entry = values[index]
     if (!entry) {
-      // FR-ACCESS-012: one hidden only because it is not available offline
-      // says so; one the viewer cannot read is left out of the preview.
-      return previewAccess(annotation.$ref) === 'offline'
+      // FR-ACCESS-012: one readable under its list that the device holds no
+      // copy of while offline says it is not available offline.
+      // FR-ACCESS-014: one the local model denies under its list, or any
+      // unread one while online, is left out of the preview.
+      return !connectionState.networkOnline &&
+        canReadReference(annotation.$ref, listId)
         ? [{ id: annotation.$ref, label: OFFLINE_REFERENCE, done: false }]
         : []
     }

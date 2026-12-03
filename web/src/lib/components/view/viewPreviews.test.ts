@@ -4,23 +4,31 @@ import { type DocumentId, newColumnId, newDocumentId } from '@/lib/models/ids'
 import { OFFLINE_REFERENCE, REDACTED_REFERENCE } from '@/lib/models/references'
 
 /*
- * Requirements: FR-ACCESS-012. A view's source preview leaves out an entry
- * the viewer cannot read; one hidden only because the device is offline and
- * knows nothing of it says it is not available offline instead.
+ * Requirements: FR-ACCESS-012, FR-ACCESS-014. A view's source preview leaves
+ * out an entry the viewer cannot read; one hidden only because the device is
+ * offline and knows nothing of it says it is not available offline instead.
  */
 
 const access = vi.hoisted(() => ({
   /** How the local model sees each document a preview reads on its own. */
   visibility: new Map<string, { visible: boolean; request: boolean; offline: boolean }>(),
+  /** Documents the local model denies under their parent. */
+  deniedUnderParent: new Set<string>(),
   states: new Map<string, Uint8Array>(),
+  connection: { networkOnline: false },
 }))
 
 vi.mock('@/lib/app/access.svelte', () => ({
-  canReadReference: () => true,
+  canReadReference: (id: string, parentId?: string) =>
+    !parentId || !access.deniedUnderParent.has(id),
   ensureReferenceMetadata: () => {},
   referenceAccess: () => 'unknown',
   referenceVisible: (id: string) =>
     access.visibility.get(id) ?? { visible: false, request: false, offline: false },
+}))
+
+vi.mock('@/lib/app/connection.svelte', () => ({
+  connectionState: access.connection,
 }))
 
 vi.mock('@/lib/api/documentSockets', () => ({
@@ -66,6 +74,7 @@ describe('view source previews while offline', () => {
     access.visibility.set(readable, { visible: true, request: false, offline: false })
     access.visibility.set(offline, { visible: false, request: false, offline: true })
     access.visibility.set(unreadable, { visible: false, request: false, offline: false })
+    access.deniedUnderParent.add(unreadable)
 
     const preview = await loadChecklistPreview(page, list)
 
@@ -74,6 +83,28 @@ describe('view source previews while offline', () => {
       [offline, OFFLINE_REFERENCE],
     ])
     expect(preview.total).toBe(3)
+  })
+
+  // FR-ACCESS-014
+  it('leaves out a checklist entry the local model denies under its list, not shown as not available offline', async () => {
+    const page = newDocumentId()
+    const list = newDocumentId()
+    const denied = newDocumentId()
+    store(list, (document) =>
+      document.setSection(
+        'checklist',
+        JSON.stringify([{ $ref: denied, properties: { label: 'title', done: 'done' } }]),
+      ),
+    )
+    // Unknown on its own, which offline alone would read as not available
+    // offline; under its list the local model denies it.
+    access.visibility.set(denied, { visible: false, request: false, offline: true })
+    access.deniedUnderParent.add(denied)
+
+    const preview = await loadChecklistPreview(page, list)
+
+    expect(preview.entries).toEqual([])
+    expect(preview.total).toBe(1)
   })
 
   // FR-ACCESS-012
