@@ -274,6 +274,18 @@ export function setReplayEnabled(enabled: boolean): void {
   replayEnabled = enabled
 }
 
+/**
+ * Whether an update adds and deletes nothing: no bytes, or the encoding of
+ * an update with no items and no deletions, which the shared core returns
+ * for a write that changes nothing (NFR-RELIABILITY-021).
+ */
+export function addsNothing(update: Uint8Array): boolean {
+  return (
+    update.length === 0 ||
+    (update.length === 2 && update[0] === 0 && update[1] === 0)
+  )
+}
+
 function modeKey(mode: SubscriptionMode): string {
   switch (mode.kind) {
     case 'stream':
@@ -450,6 +462,14 @@ class DocumentHub {
    * of the confirmed state when it is older than the refused update.
    */
   private readonly unacked = new Map<string, Map<string, Uint8Array>>()
+  /**
+   * FR-SYNC-043: documents whose stored updates a subscriber of this tab
+   * read, so every older update of theirs is in `unacked`. A document let go
+   * is read again by its next subscription.
+   */
+  private readonly recordsRead = new Set<string>()
+  /** Documents whose stored updates are being read for a held update. */
+  private readonly readingRecords = new Set<string>()
   private readonly sectionValues = new Map<
     string,
     Map<string, { present: boolean; value: unknown }>
@@ -783,17 +803,8 @@ class DocumentHub {
     update: Uint8Array,
     key: string,
   ): UpdateSend {
-    if (update.length === 0) return 'held'
-    // FR-COLLAB-018: the server would refuse it finally; it is refused here,
-    // without sending it, and rolled back like any final refusal.
-    if (update.length > MAX_UPDATE_SIZE) {
-      void this.rollback(
-        documentId,
-        key,
-        `This change is larger than the ${MAX_UPDATE_SIZE / (1024 * 1024)} MiB a document update may be`,
-      )
-      return 'refused'
-    }
+    if (addsNothing(update)) return 'held'
+    if (this.refuseOversize(documentId, update, key)) return 'refused'
     // Kept pending locally; replayed once the creation has been.
     if (isUnsyncedDocument(documentId)) return 'offline'
     // FR-SYNC-011: no content goes before a document it may name. Kept
@@ -803,6 +814,95 @@ class DocumentHub {
       this.markOffline()
       return 'offline'
     }
+    // FR-SYNC-043: the server stores an update only after the ones it was
+    // made next to, so it goes after every older unanswered update of its
+    // document. Held, and sent oldest first by the document's next replay,
+    // while the device's stored updates are unread, while a refused one
+    // waits to be sent again, or while stored updates may not be sent.
+    if (!this.recordsRead.has(documentId)) {
+      // No replay may be on its way (a rollback can take the place of the
+      // state that would have started one): read them now, and send.
+      this.readRecords(socket, documentId)
+      return 'held'
+    }
+    const older = this.unsent(documentId).filter(
+      ([candidate]) => candidate.localeCompare(key) < 0,
+    )
+    if (older.length > 0) {
+      if (!replayEnabled || this.retries.get(documentId)?.timer) return 'held'
+      for (const [olderKey, olderUpdate] of older) {
+        // A refused one is rolled back with every later update, this one too.
+        const sent = this.transmit(socket, documentId, olderUpdate, olderKey)
+        if (sent !== 'sent') return sent
+      }
+    }
+    return this.transmit(socket, documentId, update, key)
+  }
+
+  /**
+   * FR-SYNC-043: read the device's stored updates of the document, once at
+   * a time, and send what is unanswered, oldest first.
+   */
+  private readRecords(socket: DocumentSocket, documentId: string): void {
+    if (this.readingRecords.has(documentId)) return
+    this.readingRecords.add(documentId)
+    void socket
+      .hubReplayHeld()
+      .catch(() => undefined)
+      .finally(() => this.readingRecords.delete(documentId))
+  }
+
+  /**
+   * FR-SYNC-043: a replay sends the document's unanswered updates not sent
+   * on this connection, oldest first, whether a subscriber read their
+   * records or they are still being stored; it stops at one that cannot go.
+   */
+  sendUnanswered(socket: DocumentSocket, documentId: string): void {
+    for (const [key, update] of this.unsent(documentId)) {
+      if (this.transmit(socket, documentId, update, key) !== 'sent') return
+    }
+  }
+
+  /** Whether the document has an unanswered update not sent on this connection. */
+  hasUnsent(documentId: string): boolean {
+    return this.unsent(documentId).length > 0
+  }
+
+  /**
+   * The document's unanswered updates that do not await their answer on
+   * this connection, oldest first (FR-SYNC-043).
+   */
+  private unsent(documentId: string): Array<[string, Uint8Array]> {
+    const known = this.unacked.get(documentId)
+    if (!known) return []
+    const inFlight = new Set((this.acks.get(documentId) ?? []).map((entry) => entry.key))
+    return [...known]
+      .filter(([key, update]) => !addsNothing(update) && !inFlight.has(key))
+      .toSorted(([left], [right]) => left.localeCompare(right))
+  }
+
+  /**
+   * FR-COLLAB-018: the server would refuse it finally; it is refused here,
+   * without sending it, and rolled back like any final refusal.
+   */
+  private refuseOversize(documentId: string, update: Uint8Array, key: string): boolean {
+    if (update.length <= MAX_UPDATE_SIZE) return false
+    void this.rollback(
+      documentId,
+      key,
+      `This change is larger than the ${MAX_UPDATE_SIZE / (1024 * 1024)} MiB a document update may be`,
+    )
+    return true
+  }
+
+  /** Send one update the caller found may go now, and await its answer. */
+  private transmit(
+    socket: DocumentSocket,
+    documentId: string,
+    update: Uint8Array,
+    key: string,
+  ): 'sent' | 'offline' | 'refused' {
+    if (this.refuseOversize(documentId, update, key)) return 'refused'
     try {
       // Keep a live replica in step; never start one from a lone update.
       const replica = this.replica.get(documentId)
@@ -872,7 +972,21 @@ class DocumentHub {
   private dropReplica(documentId: string): void {
     this.replica.delete(documentId)
     this.confirmed.delete(documentId)
+    this.forgetRecords(documentId)
+  }
+
+  /**
+   * FR-SYNC-043: a subscriber read the device's stored updates of the
+   * document and noted them: every older update of it is known.
+   */
+  noteRecordsRead(documentId: string): void {
+    this.recordsRead.add(documentId)
+  }
+
+  /** The unanswered updates of the document go; its records are read again. */
+  private forgetRecords(documentId: string): void {
     this.unacked.delete(documentId)
+    this.recordsRead.delete(documentId)
   }
 
   /**
@@ -2274,7 +2388,7 @@ class DocumentHub {
     }
     // The refused document's own updates go with it.
     const own = await discardPendingFrom(id, ROLLBACK_ALL)
-    this.unacked.delete(id)
+    this.forgetRecords(id)
     const refused = [
       ...this.refuseDiscarded(id, own),
       ...this.refuseHeld(id, ROLLBACK_ALL),
@@ -2304,7 +2418,7 @@ class DocumentHub {
     } catch {
       return
     }
-    this.unacked.delete(documentId)
+    this.forgetRecords(documentId)
     const refused = [
       ...this.refuseDiscarded(documentId, removed),
       ...this.refuseHeld(documentId, ROLLBACK_ALL),
@@ -2444,7 +2558,7 @@ export class DocumentSocket {
     options: { requires?: readonly string[] } = {},
   ): string | null {
     // Empty, or read-only: nothing to store.
-    if (update.length === 0) return null
+    if (addsNothing(update)) return null
     if (this.handlers.canWrite && !this.handlers.canWrite()) return null
     // The server dropped the document: nothing written now can be stored.
     if (this.dropped) return null
@@ -2925,12 +3039,29 @@ export class DocumentSocket {
     this.sendPending(await readPendingUpdates(this.documentId))
   }
 
+  /**
+   * FR-SYNC-043: an update of this document waits for the device's stored
+   * ones to be read. Read them and send what is unanswered, oldest first.
+   */
+  async hubReplayHeld(): Promise<void> {
+    if (this.closedByUser || this.mode.kind === 'sections') return
+    const all = await readPendingUpdates(this.documentId)
+    if (this.closedByUser) return
+    // Nothing of this document was replayed since its records were let go.
+    pendingFlushUntil.delete(this.documentId)
+    this.sendPending(all)
+  }
+
   private sendPending(all: PendingUpdate[]): void {
-    if (this.mode.kind !== 'sections') hub.noteUnacked(this.documentId, all)
+    if (this.mode.kind !== 'sections') {
+      hub.noteUnacked(this.documentId, all)
+      hub.noteRecordsRead(this.documentId)
+    }
     // One send per update and connection: an update awaiting its answer is
-    // not sent again before that answer (FR-COLLAB-018).
-    const pending = all.filter((entry) => !hub.isInFlight(this.documentId, entry.key))
-    if (pending.length === 0 || !replayEnabled) return
+    // not sent again before that answer (FR-COLLAB-018). What the hub knows
+    // goes, oldest first: an update made while the records were read, or
+    // whose record is still being stored, too (FR-SYNC-043).
+    if (!hub.hasUnsent(this.documentId) || !replayEnabled) return
     // Only a subscription that can carry writes replays them. Whether this
     // device still may write is the server's call, not this view's: an
     // update held through a loss of write access is sent anyway and settled
@@ -2951,9 +3082,7 @@ export class DocumentSocket {
     const until = pendingFlushUntil.get(this.documentId) ?? 0
     if (now < until) return
     pendingFlushUntil.set(this.documentId, now + PENDING_FLUSH_WINDOW)
-    for (const entry of pending) {
-      hub.sendUpdate(this, this.documentId, entry.update, entry.key)
-    }
+    hub.sendUnanswered(this, this.documentId)
   }
 
   private clearGrace(): void {

@@ -217,7 +217,7 @@ impl Database {
             .await
             .unwrap()
             .unwrap()
-            .document
+            .document()
             .get_properties()
             .unwrap()
     }

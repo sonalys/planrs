@@ -24,8 +24,8 @@ use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta},
     crdt::{CrdtDocument, PROPERTIES_SECTION},
     ports::repository::{
-        DocumentId, DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
-        RepositoryResult, UserId,
+        DocumentCommand, DocumentId, DocumentSectionChange, DocumentSummary, LoadedDocument,
+        RepositoryResult, UpdateOutcome, UserId,
     },
 };
 use axum::{
@@ -758,7 +758,8 @@ impl WsSession<'_> {
         }
     }
 
-    /// Stores a complete update and returns its event id.
+    /// Stores a complete update and returns the event that holds it: its own,
+    /// or the newest one when it added nothing (FR-COLLAB-020).
     async fn store_update(
         &mut self,
         document_id: DocumentId,
@@ -787,10 +788,10 @@ impl WsSession<'_> {
                 Err(error) => return Err(UpdateRefusal::from_error(error.into())),
             },
         };
-        let event = persist_update(self.state, document_id, actor_id, update)
+        let outcome = persist_update(self.state, document_id, actor_id, update)
             .await
             .map_err(UpdateRefusal::from_error)?;
-        Ok(event.id)
+        Ok(outcome.event_id())
     }
 
     async fn handle_event(&mut self, socket: &mut WebSocket, event: HubEvent) -> bool {
@@ -1093,11 +1094,12 @@ fn subscription_frames(
         },
     })?;
     match mode {
+        // NFR-RELIABILITY-019: the state the repository encoded once.
         WsSubscriptionMode::Stream | WsSubscriptionMode::Document => {
-            frames_with_update(head, document_id, &loaded.document.encode_state())
+            frames_with_update(head, document_id, loaded.state())
         }
         WsSubscriptionMode::Sections { sections } => {
-            for change in initial_section_values(&loaded.document, sections)? {
+            for change in initial_section_values(loaded.document(), sections)? {
                 head.message(&section_event(document_id, loaded.last_event_id, change))?;
             }
             Ok(vec![head.finish()])
@@ -1224,9 +1226,8 @@ async fn resync(
         .ok_or_else(|| "Document not found".to_string())?;
     let mut head = FrameWriter::new();
     let frames = match mode {
-        WsSubscriptionMode::Stream => {
-            frames_with_update(head, document_id, &loaded.document.encode_state())?
-        }
+        // NFR-RELIABILITY-019: the state the repository encoded once.
+        WsSubscriptionMode::Stream => frames_with_update(head, document_id, loaded.state())?,
         WsSubscriptionMode::Document => {
             head.message(&WsServerMessage::DocumentEvent {
                 document_id,
@@ -1235,10 +1236,10 @@ async fn resync(
                 created_at: None,
                 resync: true,
             })?;
-            frames_with_update(head, document_id, &loaded.document.encode_state())?
+            frames_with_update(head, document_id, loaded.state())?
         }
         WsSubscriptionMode::Sections { sections } => {
-            for change in initial_section_values(&loaded.document, &sections)? {
+            for change in initial_section_values(loaded.document(), &sections)? {
                 head.message(&section_event(document_id, loaded.last_event_id, change))?;
             }
             if head.is_empty() {
@@ -1569,36 +1570,26 @@ pub(super) async fn process_ws_message(
         return Err("Invalid subscription command".to_string().into());
     }
 
-    let mut loaded = state
-        .dependencies
-        .document_repository
-        .load_document(document_id)
-        .await?
-        .ok_or_else(|| "Document not found".to_string())?;
-    let before = loaded.document.state_vector();
-
-    match message {
-        WsClientMessage::DefineShape { name, sections, .. } => {
-            loaded
-                .document
-                .define_shape(name, sections.into_iter().collect())
-                .map_err(|error| error.to_string())?;
-        }
-        WsClientMessage::SetSection { operation, .. } => {
-            loaded
-                .document
-                .set_section(&operation)
-                .map_err(|error| error.to_string())?;
-        }
+    let command = match message {
+        WsClientMessage::DefineShape { name, sections, .. } => DocumentCommand::DefineShape {
+            name,
+            sections: sections.into_iter().collect(),
+        },
+        WsClientMessage::SetSection { operation, .. } => DocumentCommand::SetSection(operation),
         WsClientMessage::GetSection { section, .. } => {
+            let loaded = state
+                .dependencies
+                .document_repository
+                .load_document(document_id)
+                .await?
+                .ok_or_else(|| "Document not found".to_string())?;
+            let document = loaded.document();
             if section != PROPERTIES_SECTION {
-                loaded
-                    .document
+                document
                     .section_type(&section)
                     .map_err(|error| error.to_string())?;
             }
-            let value = loaded
-                .document
+            let value = document
                 .get_section(&section)
                 .map_err(|error| error.to_string())?;
             return Ok(WsReply::Direct(WsServerMessage::Section {
@@ -1618,20 +1609,21 @@ pub(super) async fn process_ws_message(
         WsClientMessage::Update { .. } => {
             return Err("Invalid update command".to_string().into());
         }
-    }
+    };
 
-    if before == loaded.document.state_vector() {
-        return Ok(WsReply::NoChange);
-    }
-    let update = loaded.document.encode_state_since(&before);
-    persist_update(
+    let outcome = persist_command(
         state,
         document_id,
         actor_id.ok_or_else(|| "Authentication required".to_string())?,
-        &update,
+        command,
     )
     .await?;
-    Ok(WsReply::BroadcastUpdate)
+    Ok(match outcome {
+        UpdateOutcome::Stored(_) => WsReply::BroadcastUpdate,
+        // The command changed nothing, such as defining the shape the
+        // document already has (FR-COLLAB-020).
+        UpdateOutcome::Unchanged { .. } => WsReply::NoChange,
+    })
 }
 
 #[tracing::instrument(
@@ -1644,13 +1636,53 @@ pub(super) async fn persist_update(
     document_id: DocumentId,
     actor_id: UserId,
     update: &[u8],
-) -> Result<DocumentUpdate, HandlerError> {
-    let event = state
+) -> Result<UpdateOutcome, HandlerError> {
+    let outcome = state
         .dependencies
         .document_repository
         .append_update(document_id, actor_id, update)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
+    Ok(publish_outcome(state, document_id, actor_id, outcome))
+}
+
+/// Makes a client's document command on the document the repository holds
+/// and relays what it changed, as [`persist_update`] does for an update. The
+/// server's edits to a document it holds share one CRDT client, and the
+/// stored update holds only this edit (NFR-RELIABILITY-015,
+/// NFR-RELIABILITY-018).
+#[tracing::instrument(
+    name = "crdt.persist_command",
+    skip_all,
+    fields(document_id = %document_id, actor_id = %actor_id)
+)]
+async fn persist_command(
+    state: &AppState,
+    document_id: DocumentId,
+    actor_id: UserId,
+    command: DocumentCommand,
+) -> Result<UpdateOutcome, HandlerError> {
+    let outcome = state
+        .dependencies
+        .document_repository
+        .apply_command(document_id, actor_id, command)
+        .await?
+        .ok_or_else(|| "Document not found".to_string())?;
+    Ok(publish_outcome(state, document_id, actor_id, outcome))
+}
+
+/// Audits and relays a stored change; one that changed nothing is neither.
+fn publish_outcome(
+    state: &AppState,
+    document_id: DocumentId,
+    actor_id: UserId,
+    outcome: UpdateOutcome,
+) -> UpdateOutcome {
+    // FR-COLLAB-020: an update that added nothing was not stored, so there
+    // is nothing to relay or audit.
+    let UpdateOutcome::Stored(event) = &outcome else {
+        return outcome;
+    };
     let metadata_sections = event
         .section_changes
         .iter()
@@ -1674,7 +1706,7 @@ pub(super) async fn persist_update(
     // the CRDT, so an update cannot change it; the paths that change it
     // publish the change themselves.
     publish_update(state, document_id, event.clone());
-    Ok(event)
+    outcome
 }
 
 #[cfg(test)]

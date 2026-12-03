@@ -370,15 +370,30 @@ members or public links.
   for an update that only deletes, a hash of its bytes. `update_rejected`
   shall carry the document, the update id, a message, and `retry`, which is
   false only when the server will never store that update as sent (no write
-  grant, the document is gone or in the trash, the update cannot be applied
-  or is over the size limit), and the server shall keep the connection's
-  subscriptions open. The client shall settle exactly the update an answer
-  names (DR-0051).
+  grant, the document is gone or in the trash, the update cannot be read or
+  would leave the document invalid, the update is over the size limit, or it
+  would make the document too large, `FR-COLLAB-022`), and the server shall
+  keep the connection's subscriptions open. An update that only lacks
+  changes it builds on is not refused finally (`FR-COLLAB-021`). The client
+  shall settle exactly the update an answer names (DR-0051, DR-0056).
 - **FR-COLLAB-019** When the server stores a content update, it shall not
   check again any subscriber's access to the document: what access depends
   on (a document's content type, folder, and parent, and a blob's referrers)
   is kept outside the CRDT, and the paths that change it, and relation
   changes, start the checks (`FR-COLLAB-004`, DR-0053).
+- **FR-COLLAB-020** When an update adds nothing the document does not
+  already hold (a replay of stored changes, or an empty update), the server
+  shall answer it with `update_ack` naming the document's newest event, and
+  shall not store it, relay it to subscribers, count it as an edit, or make
+  its sender the document's last editor (DR-0056).
+- **FR-COLLAB-021** When an update depends on changes the server does not
+  hold, the server shall answer it with `update_rejected` and `retry: true`,
+  store nothing of it, and not report it as a server failure (DR-0056).
+- **FR-COLLAB-022** The server shall refuse, with `retry: false`, an update
+  or a command that would make the document's stored state larger than the
+  largest update the server sends (256 MiB), store nothing of it, and go on
+  serving the document as stored, so that every stored document can still be
+  subscribed to (DR-0056).
 
 ## Offline and synchronization
 
@@ -521,6 +536,15 @@ members or public links.
   together, up to 256 at a time, and wait for all of them before it requests
   the documents they link to, instead of requesting them one after another
   (DR-0053).
+- **FR-SYNC-043** The client shall send a document's unanswered updates in
+  the order they were made on the device: it shall send an update only when
+  every older unanswered update of that document it knows of awaits its
+  answer on the same connection, sending the older ones first when it may,
+  and shall otherwise hold the update (while the device's stored updates of
+  the document are still unread, while an update the server refused for now
+  waits to be sent again, or while stored updates may not be sent at all) and
+  send it with the document's next replay, which sends them oldest first
+  (DR-0056).
 
 ## API and deployment
 
@@ -602,6 +626,53 @@ members or public links.
   neither read nor updated for `PLANRS_DOCUMENT_IDLE_SECS` seconds, the server
   shall let go of it at the end of the next flush that leaves it with no
   unstored updates, unless a request is using it.
+- **NFR-RELIABILITY-015** For each update the server accepts, it shall store
+  and relay only the changes that update adds to the document (the items it
+  adds and the deletions it makes), never the document's other deletions or
+  changes it cannot yet apply; an update the shared core makes for local
+  edits shall likewise hold only the deletions those edits made (DR-0056).
+- **NFR-RELIABILITY-016** When an update cannot be read, or skips changes of
+  a writer whose earlier changes the server does not hold, the server shall
+  refuse it without letting go of the document it holds in memory, so the
+  next read or update does not read the document's stored state.
+- **NFR-RELIABILITY-017** A document the server loads shall hold no changes
+  waiting on changes it does not have: the server shall drop any such
+  changes its stored state carries when it loads it, and log that it did.
+- **NFR-RELIABILITY-018** The edits the server itself makes to a document it
+  holds in memory (the `define_shape` and `set_section` commands) shall be
+  made under one CRDT client identity for as long as it holds that copy, not
+  under a new identity per edit; a command the server refuses before it
+  changes anything shall not make the server let go of the document
+  (DR-0056).
+- **NFR-RELIABILITY-019** Sending a document's state to a subscriber shall
+  encode the copy the server holds in memory once, without building,
+  validating, or encoding another copy of the document, and the
+  subscriptions and resyncs that read the document before it next changes
+  shall share that one encoding.
+- **NFR-RELIABILITY-020** The server shall refuse an update that leaves in a
+  document's shape, sections, or properties an integer that no JavaScript
+  number holds exactly, and the shared core shall refuse to write one; a
+  browser reading such a value could not serialize the document. A document
+  that already holds one shall still load.
+- **NFR-RELIABILITY-021** Writing a section, a property, or a shape the
+  value the document already holds shall change nothing and make no update.
+- **NFR-RELIABILITY-022** Before the server decodes an update a client
+  sends, it shall read the update without recursion and refuse it finally,
+  storing nothing and keeping the connection, when a value in it nests lists
+  or maps more than 32 deep, when the shared types it adds would lie more
+  than 100 deep in the document, or when it holds content the product never
+  writes (a sub-document, a hook, an item placed by itself, a clock past the
+  largest one). The update id shall come from that reading, so an update
+  from a connection nobody is signed in on never reaches the CRDT decoder
+  (DR-0056).
+- **NFR-RELIABILITY-023** When the CRDT library fails while it reads or
+  applies an update, the server shall refuse that update finally, let go of
+  the copy of the document it applied it to, and go on serving the
+  connection and, from its stored state, the document (DR-0056).
+- **NFR-RELIABILITY-024** When a stored change touches no property of the
+  document, the server shall leave the document's listing properties as
+  stored instead of rebuilding and rewriting them; a change to a value
+  nested in a property is a change to that property.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
@@ -631,6 +702,11 @@ evidence is concentrated in these suites:
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
 | Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation cases in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (a document queued for creation is served locally; while any creation is queued no document's content is sent and the page is not shown offline, and the held content is sent once the queue is empty, also when another tab empties it); for `FR-SYNC-011`, the replay-order case of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts), which sees the queued creation, then the page update held for it, then the image upload; verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
 | Update answers, durable outcomes, rollback (`FR-COLLAB-018`, `FR-SYNC-035`–`041`) | `binary_updates_get_one_answer_each_in_order` and `update_rejected_says_whether_to_retry` in [`src/controller/tests.rs`](../../src/controller/tests.rs) (plain, chunked, refused, invalid, over-limit, and broken-off updates, each answer naming the update id); `an_update_is_named_by_the_clock_range_it_adds`, `a_merged_update_names_each_client_in_order`, `a_delete_only_update_is_named_by_its_hash`, and `bytes_that_are_not_an_update_have_no_crdt_id` in [`src/crdt.rs`](../../src/crdt.rs); [`updateId.test.ts`](../../web/src/lib/api/updateId.test.ts) (the core's id equals Yjs `parseUpdateMeta` for updates made by Yjs and by the core); and `error_code_tests` in [`src/controller/graphql.rs`](../../src/controller/graphql.rs) (every GraphQL error carries its `extensions.code`, `INTERNAL` for a failure to store); the "update answers" suite of [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (answers settle exactly the update they name, in whatever order they come, and an unknown id is ignored; an update that only deletes is matched by its hash id; an update over the size limit is refused without being sent; a record kept until a durable answer and sent again after a reconnect, a retryable refusal kept, a final refusal rolling the document back to the server's state and dropping later records, the device at state A pushing B and receiving C before B is refused ending at A + C at once, without asking the server again, in the writer, the page, a sections view, and a later subscriber, also with an earlier stored B0 kept, a later B2 discarded, a later update D, and when write access was taken away before B was sent; the rolled-back copy stored with the discard, so a closed tab never shows the refused edit; the rollback marker for a document the tab held no confirmed state of; a rollback kept when the tab closes so the next session shows no stale copy and ends at A + C, a rollback reaching the other tabs, a refused subscription discarding the document's records while an error answering a command keeps them, writes refused after the document is dropped or while it is rolled back, the records of documents no view holds sent once allowed, sections served from the replica); [`replicas.test.ts`](../../web/src/lib/api/replicas.test.ts) (writes show at once, outcomes, a refused creation rolling back a write that requires it and discarding its own changes while still queued, writes refused once the document is dropped); the creation cases of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts) (the error code read from the server's answer, a server failure keeps a queued creation and tells the member once after repeated failures, a refusal without a failure code drops it); [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) (update keys ordered across a clock step back and a reload); [`connectionRefusals.test.ts`](../../web/src/lib/app/connectionRefusals.test.ts) (the notice names the document, a claimed refusal is not repeated) |
+| What an update adds, replays, and missing predecessors (`FR-COLLAB-020`–`021`, `NFR-RELIABILITY-015`–`017`, DR-0056) | `a_delta_carries_only_the_deletions_its_update_made`, `recorded_edits_carry_only_their_own_deletions`, `an_update_that_adds_nothing_is_a_no_op`, `an_update_that_skips_clocks_is_refused_without_changing_the_document`, `an_update_built_on_another_clients_missing_item_is_refused`, `restoring_drops_updates_parked_for_missing_predecessors`, and `a_refused_update_leaves_the_document_and_its_recorded_edits` in [`src/crdt.rs`](../../src/crdt.rs) (a stored update holds only its own deletions on a document with many, also for the shared core's local edits; a replay and an empty update add nothing; a skipped clock or a deletion of items never received is refused before anything is applied; pending data is dropped on load); `undecodable_bytes_keep_the_cached_document`, `an_update_missing_its_predecessors_is_refused_and_keeps_the_cache`, `a_replayed_update_is_answered_without_storing_anything`, and `a_refused_update_leaves_the_cached_state_as_stored` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs) (no reload after an unreadable or gapped update, no append for a replay, a refusal after applying still lets go of the copy); `a_replayed_update_records_no_event_activity_or_editor` in [`src/adapters/memory.rs`](../../src/adapters/memory.rs); `a_replayed_update_is_acknowledged_without_being_stored_or_relayed` and `an_update_missing_its_predecessors_is_rejected_for_now` in [`src/controller/tests.rs`](../../src/controller/tests.rs) (the ack names the newest event and no subscriber is sent the replay; `retry: true`, nothing stored, and the update is stored once its predecessor is); `a_refused_update_keeps_why_it_was_refused` in [`src/ports/error.rs`](../../src/ports/error.rs); the `MissingPredecessors` case of `a_refusal_carries_a_code_of_its_kind` in [`src/controller/graphql.rs`](../../src/controller/graphql.rs) |
+| Updates bounded before they are decoded, and a failing CRDT library contained (`NFR-RELIABILITY-022`–`023`, DR-0056) | the tests of [`src/update_skim.rs`](../../src/update_skim.rs) (the reader's clock ranges equal the Yrs decoder's for every kind of content, garbage-collected and skipped ranges included; a value nested 2,000,000 deep is refused without recursion; the depth of new types is counted through parents and through siblings; sub-documents, hooks, items placed by themselves or by each other, a client listed twice, an integer longer than 64 bits, and broken bytes are refused); `shared_types_nest_no_deeper_than_the_limit_across_updates`, `updates_yrs_cannot_read_safely_are_refused_before_it_reads_them`, and `a_panic_inside_yrs_refuses_the_update_and_leaves_nothing_to_wait_on` in [`src/crdt.rs`](../../src/crdt.rs) (90 nested types are stored and validated, 20 more below them are refused; a wrapping clock and a self-placed item are refused; a panic becomes a final refusal); `an_update_nested_too_deep_is_refused_and_the_connection_goes_on` in [`src/controller/tests.rs`](../../src/controller/tests.rs); [`updateId.test.ts`](../../web/src/lib/api/updateId.test.ts) (the id the reader gives equals Yjs `parseUpdateMeta`); `a_refused_update_leaves_the_cached_state_as_stored` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs) |
+| A document's size limit and its listing projection (`FR-COLLAB-022`, `NFR-RELIABILITY-024`, DR-0056) | `a_change_that_would_make_the_document_too_large_is_refused` and `the_listing_projection_is_stored_only_when_a_property_changed` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs) (an update and a command over the limit are refused finally, nothing is appended, the stored state is served, and a change that fits is stored; a section edit and a command carry no projection, a property edit and an edit inside a nested property value do) |
+| The server's own edits, reads, and values (`NFR-RELIABILITY-018`–`021`, DR-0056) | `edits_made_on_one_copy_share_one_client_and_carry_only_their_change`, `writing_the_value_a_key_holds_makes_no_update`, `integers_no_javascript_number_holds_are_refused`, `json_values_keep_integers_floats_and_nesting`, `restoring_in_one_transaction_matches_applying_updates_one_by_one`, `page_blocks_round_trip_in_order_whatever_their_number`, and `the_cached_shape_follows_updates_to_the_shape` in [`src/crdt.rs`](../../src/crdt.rs); `commands_on_a_cached_document_share_one_client_and_store_only_their_edit`, `a_refused_command_keeps_the_cached_document_and_stores_nothing`, `a_command_that_changes_nothing_stores_nothing`, `a_load_hands_out_the_cached_state_without_reading_the_store`, and `reads_share_one_encoding_until_the_document_changes` in [`src/adapters/document_cache.rs`](../../src/adapters/document_cache.rs); `a_command_stores_only_its_edit_and_a_refused_one_nothing` in [`src/adapters/memory.rs`](../../src/adapters/memory.rs); `websocket_section_commands_are_stored_under_one_crdt_client` in [`src/controller/tests.rs`](../../src/controller/tests.rs) |
+| Unanswered updates sent oldest first (`FR-SYNC-043`, DR-0056) | the "update order" suite of [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (an update goes at once and alone while the older ones await their answer; after a reconnect, before the state arrives, the older ones go first and nothing is sent twice; an update waits behind one refused for now and both go in order when it is sent again; an update waits until the device's stored ones are read and goes after them; another tab's older update goes before this tab's; an update made while a replay reads the device goes after the older ones; an update waits behind stored ones until the owner is confirmed; an update held for unread stored ones reads them itself and is sent without a state arriving; an update that adds nothing is neither stored nor sent) and [`pageDocument.svelte.test.ts`](../../web/src/lib/app/pageDocument.svelte.test.ts) (typing the editor still coalesces is sent before a structural change made after it) |
 | Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and the row document made for its table, and leaves linked pages, a view of another page's pasted list, and a row document made for another table shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
 | Access checks around content updates (`FR-COLLAB-019`, `FR-COLLAB-004`) | `a_content_update_makes_no_subscriber_check_access_again` and `a_burst_of_edits_checks_write_access_once_per_window` (one batch check for the documents of the connection whose two-second window passed) and `a_write_check_covers_a_bounded_batch_of_due_documents` (at most 256, writable ones and the longest unchecked first) in [`src/controller/tests.rs`](../../src/controller/tests.rs); the multi-session stress run in DR-0053 |

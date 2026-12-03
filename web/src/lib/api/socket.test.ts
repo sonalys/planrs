@@ -2129,11 +2129,11 @@ describe('update answers', () => {
       )
       await new Promise((resolve) => setTimeout(resolve, 5))
 
-      // An update of this tab, made after it, is refused.
-      const refused = socket.sendUpdate(
-        (writer.state.doc ?? doc).setProperty('local', '"B"'),
-      )
-      reject(transport, id, false)
+      // An update of this tab, made after it, is refused. The other tab's
+      // goes first, and awaits its answer (FR-SYNC-043).
+      const local = (writer.state.doc ?? doc).setProperty('local', '"B"')
+      const refused = socket.sendUpdate(local)
+      reject(transport, id, false, updateId(local))
 
       const shown = contentOf(writer.state.doc ?? doc).properties
       expect(shown.local).toBeUndefined()
@@ -2277,6 +2277,262 @@ describe('update answers', () => {
     expect(page.state.events).toEqual([null, echoed])
     expect(contentOf(page.state.doc ?? doc).properties.title).toBe('Renamed here')
     ack(transport, id)
+  })
+
+  describe('update order', () => {
+    /** The updates of the document the fake server got, in order. */
+    function sentOf(transport: FakeWebSocket, id: string): number[][] {
+      const prefix = [...documentIdBytes(id)].join()
+      return transport
+        .binaryFrames()
+        .filter((frame) => [...frame.subarray(0, 16)].join() === prefix)
+        .map((frame) => [...frame.subarray(16)])
+    }
+
+    function bytes(...updates: Uint8Array[]): number[][] {
+      return updates.map((update) => [...update])
+    }
+
+    // FR-SYNC-043
+    it('sends an update at once and alone while the older ones await their answer', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000340')
+      const { socket, transport, doc } = await streamWithStateA(id)
+      const first = doc.setProperty('one', '1')
+      const second = doc.setProperty('two', '2')
+      socket.sendUpdate(first)
+      socket.sendUpdate(second)
+      expect(sentOf(transport, id)).toEqual(bytes(first, second))
+
+      const third = doc.setProperty('three', '3')
+      socket.sendUpdate(third)
+      expect(sentOf(transport, id)).toEqual(bytes(first, second, third))
+      ack(transport, id)
+      ack(transport, id)
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // FR-SYNC-043: after a reconnect nothing is in flight; an update made
+    // before the document's state arrives goes after the older ones.
+    it('sends the older updates first when one is made before a new connection has the state', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000341')
+      const { socket, transport, writer, doc } = await streamWithStateA(id)
+      const first = doc.setProperty('one', '1')
+      const second = doc.setProperty('two', '2')
+      socket.sendUpdate(first)
+      socket.sendUpdate(second)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(2))
+      transport.close()
+
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), {
+        timeout: 4_000,
+      })
+      const next = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(next, id)).toBe(1))
+      const third = doc.setProperty('three', '3')
+      socket.sendUpdate(third)
+      expect(sentOf(next, id)).toEqual(bytes(first, second, third))
+
+      // The state's arrival sends nothing again.
+      acknowledge(next, id, 'stream')
+      next.receiveBinary(binaryFrame(id, stateA()))
+      await vi.waitFor(() => expect(writer.state.events).toContain(null))
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(sentOf(next, id)).toEqual(bytes(first, second, third))
+      ack(next, id)
+      ack(next, id)
+      ack(next, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // FR-SYNC-043, FR-SESSION-020: before the device owner is confirmed the
+    // stored updates may not go, so a new one waits behind them; the
+    // confirmation sends them all, oldest first.
+    it('holds an update behind stored ones until the owner is confirmed', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000347')
+      const { socket, transport, writer, doc } = await streamWithStateA(id)
+      const first = doc.setProperty('one', '1')
+      const second = doc.setProperty('two', '2')
+      socket.sendUpdate(first)
+      socket.sendUpdate(second)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(2))
+      transport.close()
+
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), {
+        timeout: 4_000,
+      })
+      const next = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(next, id)).toBe(1))
+      setReplayEnabled(false)
+      acknowledge(next, id, 'stream')
+      next.receiveBinary(binaryFrame(id, stateA()))
+      await vi.waitFor(() => expect(writer.state.events).toContain(null))
+      const third = doc.setProperty('three', '3')
+      socket.sendUpdate(third)
+      await new Promise((resolve) => setTimeout(resolve, 25))
+      expect(sentOf(next, id)).toEqual([])
+
+      setReplayEnabled(true)
+      await replayPendingContent()
+      expect(sentOf(next, id)).toEqual(bytes(first, second, third))
+      ack(next, id)
+      ack(next, id)
+      ack(next, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // FR-SYNC-043, FR-SYNC-036: an update made while a refused one waits to
+    // be sent again waits with it, and goes after it.
+    it('holds an update while an older one refused for now waits, and sends both in order', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000342')
+      const { socket, transport, doc } = await streamWithStateA(id)
+      const first = doc.setProperty('one', '1')
+      socket.sendUpdate(first)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(1))
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      reject(transport, id, true)
+      await vi.advanceTimersByTimeAsync(1)
+      const second = doc.setProperty('two', '2')
+      expect(socket.sendUpdate(second)).not.toBeNull()
+      expect(sentOf(transport, id)).toEqual(bytes(first))
+      await vi.advanceTimersByTimeAsync(2_000)
+      vi.useRealTimers()
+
+      await vi.waitFor(() =>
+        expect(sentOf(transport, id)).toEqual(bytes(first, first, second)),
+      )
+      ack(transport, id)
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // FR-SYNC-043: updates stored in an earlier session are unknown until
+    // read; an update made before they are is held, and goes after them.
+    it("holds an update until the device's stored ones are read, and sends it after them", async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000343')
+      const stored = copyOf(stateA())
+      const first = stored.setProperty('one', '1')
+      const second = stored.setProperty('two', '2')
+      await cacheLocalUpdate(id, newUpdateKey(), first)
+      await cacheLocalUpdate(id, newUpdateKey(), second)
+      const socket = open(new DocumentSocket(id, { kind: 'stream' }, holder().handlers))
+      const transport = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
+
+      const made = stored.setProperty('three', '3')
+      expect(socket.sendUpdate(made)).not.toBeNull()
+      expect(sentFor(transport, id)).toBe(false)
+
+      acknowledge(transport, id, 'stream')
+      transport.receiveBinary(binaryFrame(id, stateA()))
+      await vi.waitFor(() =>
+        expect(sentOf(transport, id)).toEqual(bytes(first, second, made)),
+      )
+      ack(transport, id)
+      ack(transport, id)
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // FR-SYNC-043: a held update does not depend on a replay that may never
+    // come (a rollback can take the place of the state that starts one):
+    // holding it reads the device's stored updates, and sends them all.
+    it('reads the stored updates itself when an update is held for them', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000348')
+      const stored = copyOf(stateA())
+      const first = stored.setProperty('one', '1')
+      await cacheLocalUpdate(id, newUpdateKey(), first)
+      const socket = open(new DocumentSocket(id, { kind: 'stream' }, holder().handlers))
+      const transport = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
+
+      const made = stored.setProperty('two', '2')
+      expect(socket.sendUpdate(made)).not.toBeNull()
+      // No state of the document arrives; they go all the same, in order.
+      await vi.waitFor(() =>
+        expect(sentOf(transport, id)).toEqual(bytes(first, made)),
+      )
+      // A second held update while the read is under way starts no other.
+      ack(transport, id)
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // NFR-RELIABILITY-021: a write that changes nothing is not an update.
+    it('stores and sends nothing for an update that adds nothing', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000349')
+      const { socket, transport, doc } = await streamWithStateA(id)
+      const first = doc.setProperty('one', '1')
+      expect(socket.sendUpdate(first)).not.toBeNull()
+      const again = doc.setProperty('one', '1')
+      expect([...again]).toEqual([0, 0])
+      expect(socket.sendUpdate(again)).toBeNull()
+      expect(socket.sendUpdate(new Uint8Array())).toBeNull()
+      expect(sentOf(transport, id)).toEqual(bytes(first))
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+
+    // FR-SYNC-043: another tab's update shown here, which that tab could not
+    // send, goes before a later update of this tab.
+    it("sends another tab's older unanswered update before this tab's", async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000344')
+      const { socket, transport, writer, doc } = await streamWithStateA(id)
+      vi.resetModules()
+      const tab2 = await import('./socket')
+      tab2.setReplayEnabled(true)
+      const seen = holder()
+      const other = new tab2.DocumentSocket(id, { kind: 'stream' }, seen.handlers)
+      other.connect()
+      try {
+        const otherTransport = await openedSocket()
+        await vi.waitFor(() => expect(subscribeCount(otherTransport, id)).toBe(1))
+        acknowledge(otherTransport, id, 'stream')
+        otherTransport.receiveBinary(binaryFrame(id, stateA()))
+        await vi.waitFor(() => expect(seen.state.doc).not.toBeNull())
+
+        otherTransport.close()
+        const peer = (seen.state.doc ?? doc).setProperty('peer', '"P"')
+        expect(other.sendUpdate(peer)).not.toBeNull()
+        await vi.waitFor(() =>
+          expect(contentOf(writer.state.doc ?? doc).properties.peer).toBe('P'),
+        )
+
+        const local = (writer.state.doc ?? doc).setProperty('local', '"L"')
+        socket.sendUpdate(local)
+        expect(sentOf(transport, id)).toEqual(bytes(peer, local))
+      } finally {
+        other.close()
+      }
+    })
+
+    // FR-SYNC-043: a replay sends what the hub knows, an update whose record
+    // its read of the device does not return included, oldest first.
+    it('sends an update made while a replay reads the device after the older ones', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000345')
+      const { socket, transport, doc } = await streamWithStateA(id)
+      const first = doc.setProperty('one', '1')
+      socket.sendUpdate(first)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(1))
+      // Refused for now: the next update is held until the replay.
+      reject(transport, id, true)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      // The replay's read of the device is queued before the new record is
+      // written, so it does not return it.
+      const replay = replayPendingContent()
+      const read = readPendingUpdates(id)
+      const second = doc.setProperty('two', '2')
+      expect(socket.sendUpdate(second)).not.toBeNull()
+      expect(await read).toHaveLength(1)
+      await replay
+
+      expect(sentOf(transport, id)).toEqual(bytes(first, first, second))
+      ack(transport, id)
+      ack(transport, id)
+      await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
   })
 })
 

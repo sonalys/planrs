@@ -913,6 +913,11 @@ mod error_code_tests {
                 graphql_repository_error(RepositoryError::DocumentTrashed),
                 GraphqlErrorCode::BadRequest,
             ),
+            // FR-COLLAB-021
+            (
+                graphql_repository_error(RepositoryError::MissingPredecessors),
+                GraphqlErrorCode::BadRequest,
+            ),
             (
                 graphql_message("Invalid user id"),
                 GraphqlErrorCode::BadRequest,

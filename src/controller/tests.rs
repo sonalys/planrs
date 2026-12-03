@@ -451,7 +451,7 @@ async fn document_snapshot(
         .await
         .unwrap()
         .unwrap()
-        .document
+        .document()
         .snapshot()
         .unwrap()
 }
@@ -467,7 +467,7 @@ async fn queued_title_update(state: &AppState, document_id: DocumentId, value: &
         .await
         .unwrap()
         .unwrap()
-        .document;
+        .into_document();
     let before = document.state_vector();
     document
         .set_section(&SetSection {
@@ -643,7 +643,7 @@ impl TestServer {
             .await
             .unwrap()
             .unwrap()
-            .document
+            .document()
             .get_section(section)
             .unwrap()
     }
@@ -2611,7 +2611,7 @@ async fn stored_title(state: &AppState, id: DocumentId) -> Option<Value> {
         .await
         .unwrap()
         .unwrap()
-        .document
+        .document()
         .get_properties()
         .unwrap()
         .get("title")
@@ -3018,7 +3018,7 @@ async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value)
         .await
         .unwrap()
         .unwrap()
-        .document;
+        .into_document();
     let before = document.state_vector();
     document.set_property(name, &value).unwrap();
     document.encode_state_since(&before)
@@ -3244,7 +3244,7 @@ async fn document_batch_deep_copies_a_read_only_page() {
             .await
             .unwrap()
             .unwrap()
-            .document
+            .document()
             .get_properties()
             .unwrap();
         assert_eq!(stored.get("title"), Some(&json!(title)));
@@ -3275,7 +3275,7 @@ async fn document_batch_deep_copies_a_read_only_page() {
         .await
         .unwrap()
         .unwrap()
-        .document
+        .document()
         .get_properties()
         .unwrap();
     assert_eq!(original.get("title"), Some(&json!("Page")));
@@ -3790,7 +3790,7 @@ async fn cloning_preserves_source_author_and_direct_relations() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        copied.document.get_section("scratch").unwrap(),
+        copied.document().get_section("scratch").unwrap(),
         Some(json!("copied"))
     );
 }
@@ -4619,6 +4619,89 @@ async fn websocket_document_events_carry_actor_and_timestamp() {
     assert!(!receive_binary(&mut socket).await.is_empty());
 }
 
+// NFR-RELIABILITY-018: section commands sent over the WebSocket are made on
+// the repository's own copy of the document, so two of them are stored under
+// one CRDT client; a subscriber still receives each change.
+#[tokio::test]
+async fn websocket_section_commands_are_stored_under_one_crdt_client() {
+    let server = TestServer::start().await;
+    let (_, editor_token) = server.session("editor", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Clients"
+        }))
+        .await;
+    let mut editor = server.connect(&editor_token).await;
+    consume_initial_access(&mut editor).await;
+    let subscribed = subscribe_outcome(&mut editor, page.id, json!({"kind": "document"})).await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+    let _initial = receive_binary(&mut editor).await;
+    send_json(
+        &mut editor,
+        json!({
+            "type": "define_shape",
+            "document_id": page.id,
+            "name": "page",
+            "sections": { "title": "string" }
+        }),
+    )
+    .await;
+    let _shape_event = next_text_of_type(&mut editor, "document_event").await;
+    let _shape_update = receive_binary(&mut editor).await;
+
+    let mut watcher = server.connect(&editor_token).await;
+    consume_initial_access(&mut watcher).await;
+    let subscribed = subscribe_outcome(
+        &mut watcher,
+        page.id,
+        json!({"kind": "sections", "sections": ["title"]}),
+    )
+    .await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+    let initial = next_text_of_type(&mut watcher, "section_event").await;
+    assert_eq!(initial["section"], json!("title"));
+
+    for title in ["One", "Two"] {
+        send_json(
+            &mut editor,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": title }
+            }),
+        )
+        .await;
+        let _event = next_text_of_type(&mut editor, "document_event").await;
+        assert!(!receive_binary(&mut editor).await.is_empty());
+        let change = next_text_of_type(&mut watcher, "section_event").await;
+        assert_eq!(change["section"], json!("title"), "{change}");
+        assert_eq!(change["value"], json!(title), "{change}");
+    }
+
+    let events = server
+        .documents
+        .list_updates(page.id, None, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    let clients = events
+        .iter()
+        .map(|event| {
+            crate::crdt::decode_update(&event.update)
+                .unwrap()
+                .insertions(true)
+                .iter()
+                .map(|(client, _)| client.get())
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(clients[0].len(), 1, "{clients:?}");
+    assert_eq!(clients[0], clients[1], "one client made both commands");
+}
+
 // Requirement: open one authenticated WebSocket at `/api/ws` and subscribe
 // with `mode`:
 //   {"kind":"stream"}                       binary Yrs updates
@@ -4672,29 +4755,30 @@ async fn websocket_subscriptions_emit_document_and_selected_section_events() {
         .unwrap();
     assert_eq!(loaded.last_event_id, 2);
     let initial_values =
-        initial_section_values(&loaded.document, &["displayName".to_string()]).unwrap();
+        initial_section_values(loaded.document(), &["displayName".to_string()]).unwrap();
     assert_eq!(initial_values.len(), 1);
     assert_eq!(initial_values[0].value, Some(serde_json::json!("Alice")));
 
-    let mut loaded = state
+    let mut copy = state
         .dependencies
         .document_repository
         .load_document(document.id)
         .await
         .unwrap()
-        .unwrap();
-    let before = loaded.document.state_vector();
-    loaded
-        .document
-        .set_section(&SetSection {
-            section: "displayName".into(),
-            value: serde_json::json!("Bob"),
-        })
-        .unwrap();
-    let update = loaded.document.encode_state_since(&before);
+        .unwrap()
+        .into_document();
+    let before = copy.state_vector();
+    copy.set_section(&SetSection {
+        section: "displayName".into(),
+        value: serde_json::json!("Bob"),
+    })
+    .unwrap();
+    let update = copy.encode_state_since(&before);
     let event = persist_update(&state, document.id, UserId::new(), &update)
         .await
-        .unwrap();
+        .unwrap()
+        .stored()
+        .expect("stored");
     assert_eq!(event.section_changes.len(), 1);
     assert_eq!(event.section_changes[0].section, "displayName");
     assert_eq!(
@@ -4877,7 +4961,7 @@ async fn websocket_persists_and_recovers_binary_yrs_updates() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        loaded.document.snapshot().unwrap().shape.unwrap().name,
+        loaded.document().snapshot().unwrap().shape.unwrap().name,
         "note"
     );
 }
@@ -5022,7 +5106,7 @@ async fn consecutive_title_updates(
         .await
         .unwrap()
         .unwrap()
-        .document;
+        .into_document();
     let mut edit = |value: &str| {
         let before = document.state_vector();
         document
@@ -5306,6 +5390,218 @@ async fn update_rejected_says_whether_to_retry() {
     assert!(ends_update(&[1, 2, 3]));
     assert!(!ends_update(&chunk_frame(transfer, 0, 2, total, &[])));
     assert!(ends_update(&chunk_frame(transfer, 1, 2, total, &[])));
+}
+
+/// The ids of a document's stored events, newest first.
+async fn stored_event_ids(state: &AppState, document_id: DocumentId) -> Vec<i64> {
+    state
+        .dependencies
+        .document_repository
+        .list_updates(document_id, None, 100)
+        .await
+        .unwrap()
+        .unwrap()
+        .into_iter()
+        .map(|event| event.id)
+        .collect()
+}
+
+// FR-COLLAB-020
+#[tokio::test]
+async fn a_replayed_update_is_acknowledged_without_being_stored_or_relayed() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let (carol_id, carol_token) = server.session("carol", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    for (user_id, relation) in [(bob_id, "editor"), (carol_id, "viewer")] {
+        server
+            .grant(
+                &SubjectId::user(user_id),
+                "document",
+                &page.id.to_string(),
+                relation,
+            )
+            .await;
+    }
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _state = subscribe_stream(&mut socket, page.id).await;
+    let mut watcher = server.connect(&carol_token).await;
+    consume_initial_access(&mut watcher).await;
+    let _state = subscribe_stream(&mut watcher, page.id).await;
+
+    let (first, second) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    for update in [&first, &second] {
+        send_binary_frame(&mut socket, page.id, update).await;
+        let answer = next_update_answer(&mut socket).await;
+        assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    }
+    let stored = stored_event_ids(&server.state, page.id).await;
+
+    // The first update again, as a client that missed its acknowledgement
+    // sends it: acknowledged by its own id with the document's newest
+    // event, and stored nowhere.
+    send_binary_frame(&mut socket, page.id, &first).await;
+    assert_eq!(
+        next_update_answer(&mut socket).await,
+        json!({
+            "type": "update_ack",
+            "document_id": page.id,
+            "update_id": update_id_of(&first),
+            "id": stored[0]
+        })
+    );
+    assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Two"))
+    );
+
+    // The other subscriber was sent each stored update and nothing for the
+    // replay: the update stored after it is the next frame it receives.
+    let marker = queued_title_update(&server.state, page.id, "Three").await;
+    send_binary_frame(&mut socket, page.id, &marker).await;
+    let answer = next_update_answer(&mut socket).await;
+    assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    let mut relayed = server
+        .state
+        .dependencies
+        .document_repository
+        .list_updates(page.id, None, 3)
+        .await
+        .unwrap()
+        .unwrap();
+    relayed.reverse();
+    assert_eq!(relayed.len(), 3);
+    assert_eq!(json!(relayed[2].id), answer["id"]);
+    for event in relayed {
+        let frame = receive_binary(&mut watcher).await;
+        assert_eq!(
+            frame[..DOCUMENT_ID_BYTES],
+            *page.id.as_uuid().as_bytes(),
+            "event {}",
+            event.id
+        );
+        assert_eq!(
+            frame[DOCUMENT_ID_BYTES..],
+            event.update,
+            "event {}",
+            event.id
+        );
+    }
+}
+
+// FR-COLLAB-021
+#[tokio::test]
+async fn an_update_missing_its_predecessors_is_rejected_for_now() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _state = subscribe_stream(&mut socket, page.id).await;
+    let stored = stored_event_ids(&server.state, page.id).await;
+
+    // The second of two edits arrives without the first.
+    let (first, second) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    send_binary_frame(&mut socket, page.id, &second).await;
+    assert_eq!(
+        expect_update_rejected(&mut socket).await,
+        json!({
+            "type": "update_rejected",
+            "document_id": page.id,
+            "update_id": update_id_of(&second),
+            "message": "The update depends on changes the server does not have",
+            "retry": true
+        })
+    );
+    assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Original"))
+    );
+    assert!(
+        UpdateRefusal::from_error(RepositoryError::MissingPredecessors.into()).retry,
+        "it may be stored once what it depends on arrives"
+    );
+
+    // Sent again after what it depends on, it is stored.
+    for update in [&first, &second] {
+        send_binary_frame(&mut socket, page.id, update).await;
+        let answer = next_update_answer(&mut socket).await;
+        assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+        assert_eq!(answer["update_id"], update_id_of(update));
+    }
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Two"))
+    );
+}
+
+// NFR-RELIABILITY-022
+#[tokio::test]
+async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _state = subscribe_stream(&mut socket, page.id).await;
+    let stored = stored_event_ids(&server.state, page.id).await;
+
+    // One value of 50,000 nested lists: a decoder that recurses would
+    // overflow its stack, and the process with it.
+    let mut deep = vec![1, 1, 1, 0, 8, 1, 10];
+    deep.extend_from_slice(b"properties");
+    deep.push(1);
+    deep.extend(std::iter::repeat_n([117, 1], 50_000).flatten());
+    deep.extend([126, 0]);
+    send_binary_frame(&mut socket, page.id, &deep).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["retry"], json!(false), "{rejected}");
+    assert_eq!(
+        rejected["update_id"],
+        json!(crate::crdt::update_hash_id(&deep)),
+        "named by its bytes: it was never decoded"
+    );
+    assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
+
+    // The connection, its subscription, and the document still work.
+    let (first, _) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    send_binary_frame(&mut socket, page.id, &first).await;
+    let answer = next_update_answer(&mut socket).await;
+    assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("One"))
+    );
 }
 
 #[tokio::test]
@@ -7435,25 +7731,24 @@ async fn subscription_replies_and_relays_share_frames() {
     }
 
     // One update that changes both sections.
-    let mut loaded = server
+    let mut copy = server
         .state
         .dependencies
         .document_repository
         .load_document(page.id)
         .await
         .unwrap()
-        .unwrap();
-    let before = loaded.document.state_vector();
+        .unwrap()
+        .into_document();
+    let before = copy.state_vector();
     for (section, value) in [("title", "New title"), ("subtitle", "New subtitle")] {
-        loaded
-            .document
-            .set_section(&SetSection {
-                section: section.into(),
-                value: json!(value),
-            })
-            .unwrap();
+        copy.set_section(&SetSection {
+            section: section.into(),
+            value: json!(value),
+        })
+        .unwrap();
     }
-    let update = loaded.document.encode_state_since(&before);
+    let update = copy.encode_state_since(&before);
     send_binary_frame(&mut stream, page.id, &update).await;
 
     // FR-WS-009: the event travels with its update.

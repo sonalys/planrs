@@ -1,20 +1,23 @@
 use std::collections::BTreeMap;
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
 use chrono::{DateTime, NaiveDate};
 #[cfg(not(target_arch = "wasm32"))]
-use std::{collections::BTreeSet, sync::Mutex};
+use std::collections::BTreeSet;
 
+use crate::update_skim;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::update_skim::{MAX_TYPE_DEPTH, SkimError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use yrs::types::Event;
 use yrs::{
-    Any, Array, ArrayRef, DeepObservable, Doc, In, Map, MapRef, ReadTxn, StateVector, Transact,
-    Update, types::ToJson, updates::decoder::Decode,
+    Any, Array, ArrayRef, DeepObservable, Doc, In, Map, MapRef, Number, ReadTxn, StateVector,
+    Transact, Update, WriteTxn, types::ToJson, updates::decoder::Decode,
 };
 
 const SHAPE_DEFINITION: &str = "definition";
@@ -35,13 +38,63 @@ pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "pare
 /// no separate section map or order index to keep in sync.
 pub const PAGE_BLOCKS_ROOT: &str = "page_blocks";
 
+/// The v1 encoding of an update that adds and deletes nothing.
+const EMPTY_UPDATE: [u8; 2] = [0, 0];
+
 /// Locks a mutex whose data stays consistent even if a holder panicked: the
-/// guarded sets are only ever inserted into or drained.
-#[cfg(not(target_arch = "wasm32"))]
+/// guarded collections are only ever appended to, truncated, or drained.
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Whether Yrs encodes the integer `value` as a lib0 big integer: it
+/// mirrors `Any::encode`, which writes an integer outside 31 bits as a
+/// 32-bit or a 64-bit float when one holds it exactly and as a big integer
+/// otherwise. A Yjs peer reads a big integer as a JavaScript `bigint`,
+/// which `JSON.stringify` refuses (NFR-RELIABILITY-020).
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "the round trips are the encoder's own exactness tests"
+)]
+fn encodes_as_bigint(value: i64) -> bool {
+    !(-0x7FFF_FFFF..=0x7FFF_FFFF).contains(&value)
+        && (value as f32) as i64 != value
+        && (value as f64) as i64 != value
+}
+
+/// Whether `value`, or a value nested in it, is an integer no JavaScript
+/// number holds exactly (NFR-RELIABILITY-020).
+///
+/// `undefined`, NaN, the infinities and bytes are not refused: existing
+/// clients may hold them, and they keep projecting to JSON `null` (bytes
+/// to an array) as before.
+fn holds_bigint(value: &Any) -> bool {
+    match value {
+        Any::Number(Number::Int(value)) => encodes_as_bigint(*value),
+        Any::Array(values) => values.iter().any(holds_bigint),
+        Any::Map(entries) => entries.values().any(holds_bigint),
+        _ => false,
+    }
+}
+
+/// Refuses `value` when it holds an integer no JavaScript number holds
+/// exactly; `what` names it in the error (NFR-RELIABILITY-020).
+fn check_js_integers(value: &Any, what: &str) -> Result<(), CrdtError> {
+    if holds_bigint(value) {
+        return Err(CrdtError::InvalidSnapshot(format!(
+            "{what} holds an integer no JavaScript number holds exactly"
+        )));
+    }
+    Ok(())
+}
+
+/// The Yrs value of a JSON value, read straight from it: an integer stays
+/// an integer and a float a float.
+fn json_to_any(value: &Value) -> Result<Any, CrdtError> {
+    Any::deserialize(value).map_err(|error| CrdtError::Serialization(error.to_string()))
 }
 
 fn validate_page_blocks(blocks: &[Value]) -> Result<(), CrdtError> {
@@ -353,6 +406,11 @@ pub enum CrdtError {
     },
     #[error("invalid CRDT update: {0}")]
     InvalidUpdate(String),
+    /// The update builds on changes the document does not have: it skips
+    /// clocks of a client, deletes items the document never received, or
+    /// its items refer to such items (FR-COLLAB-021).
+    #[error("update depends on changes the document does not have")]
+    MissingPredecessors,
     #[error("invalid CRDT snapshot: {0}")]
     InvalidSnapshot(String),
     #[error("failed to serialize CRDT data: {0}")]
@@ -370,8 +428,86 @@ pub struct CrdtDocument {
     /// typing does not set it. Used to skip full snapshot validation on the
     /// collaborative hot path.
     structure_changed: Arc<AtomicBool>,
+    /// The decoded shape, read from Yrs again only once the `shape` root
+    /// changed: every update reads it to refuse a shape change, typing
+    /// included.
+    shape_cache: Mutex<Option<ObjectShape>>,
+    /// Set by the `shape` root's deep observer: the cached shape must be
+    /// read again. Starts set, so a new document reads it once.
+    shape_stale: Arc<AtomicBool>,
+    /// Set whenever anything below the `properties` root changes, a value
+    /// nested in a property included: the listing projection is rebuilt
+    /// only then.
+    #[cfg(not(target_arch = "wasm32"))]
+    properties_changed: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
+    /// Records local edits as the updates their transactions made. Off
+    /// unless [`CrdtDocument::enable_update_recording`] turns it on, so the
+    /// server never pays for it.
+    update_recorder: Option<UpdateRecorder>,
+}
+
+/// Records the update each committed transaction on a document makes: the
+/// items it added and only the deletions it made (NFR-RELIABILITY-015).
+/// Encoding the state since a state vector instead would carry every
+/// deletion the document holds, since a delete set has no clock.
+#[derive(Clone, Default)]
+struct UpdateRecorder {
+    updates: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+impl UpdateRecorder {
+    const KEY: &'static str = "update_recorder";
+    /// The key of the recorder that lives for one server edit; it may run
+    /// next to the long-lived one.
+    #[cfg(not(target_arch = "wasm32"))]
+    const EDIT_KEY: &'static str = "edit_recorder";
+
+    /// Records every transaction committed on `doc` from now on.
+    fn subscribe(&self, doc: &Doc) {
+        self.subscribe_as(doc, Self::KEY);
+    }
+
+    fn subscribe_as(&self, doc: &Doc, key: &'static str) {
+        let updates = self.updates.clone();
+        // A transaction that changes nothing raises no update, so opening
+        // one only to subscribe records nothing.
+        doc.transact_mut()
+            .observe_update_v1(key, move |_txn, event| {
+                lock(&updates).push(event.update.clone());
+            });
+    }
+
+    /// Stops the recording `subscribe_as` started under `key`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn unsubscribe(doc: &Doc, key: &'static str) {
+        // No transaction is open here (exclusive access is the contract),
+        // so the document's observers can always be reached.
+        let _ = doc.unobserve_update_v1(key);
+    }
+
+    fn len(&self) -> usize {
+        lock(&self.updates).len()
+    }
+
+    fn truncate(&self, len: usize) {
+        lock(&self.updates).truncate(len);
+    }
+
+    fn clear(&self) {
+        lock(&self.updates).clear();
+    }
+
+    /// The recorded updates merged into one, or the empty update when
+    /// nothing was recorded. Recording starts over.
+    fn take(&self) -> Result<Vec<u8>, CrdtError> {
+        let updates = std::mem::take(&mut *lock(&self.updates));
+        if updates.is_empty() {
+            return Ok(EMPTY_UPDATE.to_vec());
+        }
+        yrs::merge_updates_v1(&updates).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
+    }
 }
 
 impl Default for CrdtDocument {
@@ -406,6 +542,11 @@ impl CrdtDocument {
         page_blocks.observe_deep("page_blocks_structure", move |_txn, _events| {
             observed_structure.store(true, Ordering::Relaxed);
         });
+        let shape_stale = Arc::new(AtomicBool::new(true));
+        let observed_shape = shape_stale.clone();
+        shape.observe_deep("shape_cache", move |_txn, _events| {
+            observed_shape.store(true, Ordering::Relaxed);
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
         #[cfg(not(target_arch = "wasm32"))]
@@ -423,9 +564,14 @@ impl CrdtDocument {
             }
         });
         #[cfg(not(target_arch = "wasm32"))]
+        let properties_changed = Arc::new(AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
+        let observed_properties = properties_changed.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let observed_property_changes = section_changes.clone();
         #[cfg(not(target_arch = "wasm32"))]
         properties.observe_deep("property_changes", move |_txn, events| {
+            observed_properties.store(true, Ordering::Relaxed);
             if events.iter().any(|event| matches!(event, Event::Map(_))) {
                 lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
             }
@@ -437,9 +583,32 @@ impl CrdtDocument {
             properties,
             page_blocks,
             structure_changed,
+            shape_cache: Mutex::new(None),
+            shape_stale,
+            #[cfg(not(target_arch = "wasm32"))]
+            properties_changed,
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
+            update_recorder: None,
         }
+    }
+
+    /// A document holding `state`, applied without validation. `state` is a
+    /// document's own encoded state, so it integrates as it did there,
+    /// pending data included.
+    pub(crate) fn rebuild(state: &[u8]) -> Self {
+        let mut document = Self::new();
+        let applied = document.apply_update_unchecked(state);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Err(error) = applied {
+            tracing::error!(%error, "could not rebuild a document from its own state");
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = applied;
+        document.structure_changed.store(false, Ordering::Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
+        document.take_section_changes();
+        document
     }
 
     #[cfg_attr(
@@ -451,17 +620,94 @@ impl CrdtDocument {
         )
     )]
     pub fn restore(snapshot: &[u8], updates: &[Vec<u8>]) -> Result<Self, CrdtError> {
-        let mut document = Self::new();
-        if !snapshot.is_empty() {
-            document.apply_update_unchecked(snapshot)?;
-        }
-        for update in updates {
-            if !update.is_empty() {
-                document.apply_update_unchecked(update)?;
+        let document = Self::new();
+        {
+            // One transaction for the snapshot and the whole tail: observers,
+            // squashing and garbage collection run once, at its commit.
+            let mut txn = document.doc.transact_mut();
+            for bytes in std::iter::once(snapshot).chain(updates.iter().map(Vec::as_slice)) {
+                if bytes.is_empty() {
+                    continue;
+                }
+                txn.apply_update(decode_stored(bytes)?)
+                    .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
             }
+        }
+        // Data Yrs parked for missing predecessors is not part of the
+        // document: it cannot be validated, and every later encoded state
+        // would carry it. A state stored before updates were checked may
+        // still hold some; drop it (NFR-RELIABILITY-017).
+        if document.doc.transact().has_missing_updates() {
+            let pruned = document.doc.transact_mut().prune_pending();
+            #[cfg(not(target_arch = "wasm32"))]
+            tracing::warn!(
+                parked_from = ?pruned.map(|update| update.state_vector_lower()),
+                "restored document held updates with missing predecessors; dropped them"
+            );
+            #[cfg(target_arch = "wasm32")]
+            let _ = pruned;
         }
         document.validate()?;
         Ok(document)
+    }
+
+    /// Starts recording local edits: from now on, the update each committed
+    /// transaction makes is kept until [`Self::take_recorded_update`] (NFR-RELIABILITY-015).
+    /// Doing it again changes nothing.
+    pub fn enable_update_recording(&mut self) {
+        if self.update_recorder.is_none() {
+            let recorder = UpdateRecorder::default();
+            recorder.subscribe(&self.doc);
+            self.update_recorder = Some(recorder);
+        }
+    }
+
+    /// The updates recorded since recording started or was last taken or
+    /// cleared, merged into one: the items those transactions added and only
+    /// the deletions they made. The empty update when nothing was recorded.
+    pub fn take_recorded_update(&mut self) -> Result<Vec<u8>, CrdtError> {
+        self.update_recorder
+            .as_ref()
+            .map_or_else(|| Ok(EMPTY_UPDATE.to_vec()), UpdateRecorder::take)
+    }
+
+    /// Forgets the updates recorded so far, as after applying remote state.
+    pub fn clear_recorded_updates(&mut self) {
+        if let Some(recorder) = &self.update_recorder {
+            recorder.clear();
+        }
+    }
+
+    /// Runs `edit` on this document and returns its result with what its
+    /// transactions changed, as [`Self::apply_update_and_encode_delta`]
+    /// returns for a client's update: `None` when they changed nothing, also
+    /// when `edit` failed before changing anything. The edit is authored by
+    /// this copy's own CRDT client, so every edit made on one copy shares
+    /// one client identity (NFR-RELIABILITY-018).
+    ///
+    /// An `Err` next to `Some` means the edit failed after changing the
+    /// document: the caller must not keep this copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn edit_and_encode_delta<T>(
+        &mut self,
+        edit: impl FnOnce(&mut Self) -> Result<T, CrdtError>,
+    ) -> (Result<T, CrdtError>, Option<Vec<u8>>) {
+        self.take_section_changes();
+        self.properties_changed.store(false, Ordering::Relaxed);
+        let recorder = UpdateRecorder::default();
+        recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
+        let result = edit(self);
+        UpdateRecorder::unsubscribe(&self.doc, UpdateRecorder::EDIT_KEY);
+        self.structure_changed.store(false, Ordering::Relaxed);
+        if recorder.len() == 0 {
+            return (result, None);
+        }
+        match recorder.take() {
+            Ok(delta) => (result, Some(delta)),
+            // The transactions' own updates always merge; if they did not,
+            // the copy holds changes that cannot be stored.
+            Err(error) => (Err(error), Some(Vec::new())),
+        }
     }
 
     pub fn define_shape(
@@ -477,7 +723,7 @@ impl CrdtDocument {
         }
 
         let shape = ObjectShape { name, sections };
-        if let Some(existing) = self.snapshot()?.shape {
+        if let Some(existing) = self.shape_snapshot()? {
             return if existing == shape {
                 Ok(existing)
             } else {
@@ -485,12 +731,12 @@ impl CrdtDocument {
             };
         }
 
-        let json = serde_json::to_string(&shape)
+        let value = yrs::encoding::serde::to_any(&shape)
             .map_err(|error| CrdtError::Serialization(error.to_string()))?;
-        let value =
-            Any::from_json(&json).map_err(|error| CrdtError::Serialization(error.to_string()))?;
+        check_js_integers(&value, "the shape")?;
+        // An unchanged value makes no update (NFR-RELIABILITY-021).
         self.shape
-            .insert(&mut self.doc.transact_mut(), SHAPE_DEFINITION, value);
+            .try_update(&mut self.doc.transact_mut(), SHAPE_DEFINITION, value);
         Ok(shape)
     }
 
@@ -503,9 +749,8 @@ impl CrdtDocument {
         )
     )]
     pub fn set_section(&mut self, operation: &SetSection) -> Result<(), CrdtError> {
-        let snapshot = self.snapshot()?;
-        let shape = snapshot
-            .shape
+        let shape = self
+            .shape_snapshot()?
             .ok_or_else(|| CrdtError::UnknownShape("document".to_string()))?;
         let expected =
             shape
@@ -522,13 +767,12 @@ impl CrdtDocument {
             });
         }
 
-        let json = serde_json::to_string(&operation.value)
-            .map_err(|error| CrdtError::Serialization(error.to_string()))?;
-        let value =
-            Any::from_json(&json).map_err(|error| CrdtError::Serialization(error.to_string()))?;
-        self.sections.insert(
+        let value = json_to_any(&operation.value)?;
+        check_js_integers(&value, &format!("section '{}'", operation.section))?;
+        // An unchanged value makes no update (NFR-RELIABILITY-021).
+        self.sections.try_update(
             &mut self.doc.transact_mut(),
-            operation.section.clone(),
+            operation.section.as_str(),
             value,
         );
         Ok(())
@@ -555,12 +799,11 @@ impl CrdtDocument {
         if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
             return Err(CrdtError::StructuralProperty(name.to_string()));
         }
-        let json = serde_json::to_string(&value)
-            .map_err(|error| CrdtError::Serialization(error.to_string()))?;
-        let value =
-            Any::from_json(&json).map_err(|error| CrdtError::Serialization(error.to_string()))?;
+        let value = json_to_any(value)?;
+        check_js_integers(&value, &format!("property '{name}'"))?;
+        // An unchanged value makes no update (NFR-RELIABILITY-021).
         self.properties
-            .insert(&mut self.doc.transact_mut(), name.to_string(), value);
+            .try_update(&mut self.doc.transact_mut(), name, value);
         Ok(())
     }
 
@@ -583,22 +826,19 @@ impl CrdtDocument {
     }
 
     fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Result<Vec<Value>, CrdtError> {
-        let len = self.page_blocks.len(txn);
-        let mut blocks = Vec::with_capacity(len as usize);
-        for index in 0..len {
-            let value = self
-                .page_blocks
-                .get(txn, index)
-                .ok_or_else(|| CrdtError::InvalidSnapshot("missing page block".into()))?;
-            let value = any_to_json(value.to_json(txn))?;
-            let text = value.as_str().ok_or_else(|| {
-                CrdtError::InvalidSnapshot("page blocks must be JSON strings".into())
-            })?;
-            let value = serde_json::from_str(text)
-                .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?;
-            blocks.push(value);
-        }
-        Ok(blocks)
+        // One walk over the array; reading by index walks from its start
+        // for every block.
+        self.page_blocks
+            .iter(txn)
+            .map(|value| {
+                let value = any_to_json(value.to_json(txn))?;
+                let text = value.as_str().ok_or_else(|| {
+                    CrdtError::InvalidSnapshot("page blocks must be JSON strings".into())
+                })?;
+                serde_json::from_str(text)
+                    .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))
+            })
+            .collect()
     }
 
     /// Returns the ordered page body as one vector of opaque blocks.
@@ -666,23 +906,41 @@ impl CrdtDocument {
         tracing::instrument(name = "crdt.set_page_blocks", skip_all)
     )]
     pub fn set_page_blocks(&mut self, blocks: &Value) -> Result<(), CrdtError> {
-        let blocks = blocks.as_array().cloned().ok_or_else(|| {
+        let blocks = blocks.as_array().ok_or_else(|| {
             CrdtError::InvalidSnapshot("page blocks must be an array".to_string())
         })?;
-        validate_page_blocks(&blocks)?;
+        validate_page_blocks(blocks)?;
+        let encoded = blocks
+            .iter()
+            .map(Self::encoded_page_block)
+            .collect::<Result<Vec<_>, _>>()?;
         let mut txn = self.doc.transact_mut();
         let len = self.page_blocks.len(&txn);
         if len > 0 {
             self.page_blocks.remove_range(&mut txn, 0, len);
         }
-        for (index, block) in (0u32..).zip(&blocks) {
-            let json = Self::encoded_page_block(block)?;
-            self.page_blocks.insert(&mut txn, index, In::from(json));
-        }
+        // One insertion for the whole body; an empty one inserts nothing.
+        self.page_blocks.insert_range(&mut txn, 0, encoded);
         Ok(())
     }
 
+    /// The document's shape, decoded from Yrs only when the `shape` root
+    /// changed since it was last read.
     fn shape_snapshot(&self) -> Result<Option<ObjectShape>, CrdtError> {
+        let mut cached = lock(&self.shape_cache);
+        if self.shape_stale.swap(false, Ordering::Relaxed) {
+            match self.read_shape() {
+                Ok(shape) => *cached = shape,
+                Err(error) => {
+                    self.shape_stale.store(true, Ordering::Relaxed);
+                    return Err(error);
+                }
+            }
+        }
+        Ok(cached.clone())
+    }
+
+    fn read_shape(&self) -> Result<Option<ObjectShape>, CrdtError> {
         let txn = self.doc.transact();
         self.shape
             .get(&txn, SHAPE_DEFINITION)
@@ -712,12 +970,31 @@ impl CrdtDocument {
         tracing::instrument(name = "crdt.snapshot", skip_all)
     )]
     pub fn snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
+        self.read_snapshot(false)
+    }
+
+    /// The snapshot of an update's result, refused when the `shape`,
+    /// `sections` or `properties` root holds an integer no JavaScript
+    /// number holds exactly (NFR-RELIABILITY-020). A stored document is
+    /// not refused for one when it is loaded.
+    fn checked_snapshot(&self) -> Result<CrdtSnapshot, CrdtError> {
+        self.read_snapshot(true)
+    }
+
+    fn read_snapshot(&self, check_integers: bool) -> Result<CrdtSnapshot, CrdtError> {
         let shape = self.shape_snapshot()?;
         let txn = self.doc.transact();
-        let sections_value = any_to_json(self.sections.to_json(&txn))?;
+        let sections_any = self.sections.to_json(&txn);
+        let properties_any = self.properties.to_json(&txn);
+        if check_integers {
+            check_js_integers(&self.shape.to_json(&txn), "the shape")?;
+            check_js_integers(&sections_any, "a section")?;
+            check_js_integers(&properties_any, "a property")?;
+        }
+        let sections_value = any_to_json(sections_any)?;
         let sections = serde_json::from_value(sections_value)
             .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))?;
-        let properties_value = any_to_json(self.properties.to_json(&txn))?;
+        let properties_value = any_to_json(properties_any)?;
         let properties = properties_value
             .as_object()
             .cloned()
@@ -766,6 +1043,7 @@ impl CrdtDocument {
         self.doc.transact().encode_state_as_update_v1(state_vector)
     }
 
+    /// The sections changed since this was last asked.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_section_changes(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.section_changes))
@@ -773,35 +1051,129 @@ impl CrdtDocument {
             .collect()
     }
 
+    /// Whether anything below the `properties` root changed since this was
+    /// last asked, a value nested in a property included.
     #[cfg(not(target_arch = "wasm32"))]
-    #[tracing::instrument(
-        name = "crdt.apply_update_delta",
-        skip_all,
-        fields(bytes = update_bytes.len())
-    )]
+    pub(crate) fn take_properties_changed(&self) -> bool {
+        self.properties_changed.swap(false, Ordering::Relaxed)
+    }
+
+    /// Refuses, before anything is applied, an update that skips changes
+    /// this document does not have (FR-COLLAB-021): its items start past a
+    /// client's clock or leave a gap in it, or it deletes items beyond what
+    /// the document and the update itself hold. An item whose origin is
+    /// another client's missing item only shows once applied.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn check_update(&self, update: &Update) -> Result<(), CrdtError> {
+        let known = self.state_vector();
+        // A client's clock once the update's items are integrated. Items
+        // and garbage-collected ranges count; skipped ranges do not.
+        let mut reached: BTreeMap<u64, u32> = BTreeMap::new();
+        for (client, ranges) in update.insertions(true).iter() {
+            let mut ranges = ranges.iter().cloned().collect::<Vec<_>>();
+            ranges.sort_unstable_by_key(|range| range.start);
+            let mut clock = known.get(client);
+            for range in ranges {
+                if range.start > clock {
+                    return Err(CrdtError::MissingPredecessors);
+                }
+                clock = clock.max(range.end);
+            }
+            reached.insert(client.get(), clock);
+        }
+        for (client, ranges) in update.delete_set().iter() {
+            let clock = reached
+                .get(&client.get())
+                .copied()
+                .unwrap_or_else(|| known.get(client));
+            if ranges.iter().any(|range| range.end > clock) {
+                return Err(CrdtError::MissingPredecessors);
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies a client's update and returns what it added to this document:
+    /// `None` when it added nothing (FR-COLLAB-020), otherwise the update its
+    /// transaction made, carrying only its own deletions
+    /// (NFR-RELIABILITY-015).
+    ///
+    /// # Errors
+    ///
+    /// [`CrdtError::MissingPredecessors`] when the update builds on changes
+    /// the document does not have. Caught before applying when it skips
+    /// clocks; after applying, leaving this document changed, when an item's
+    /// origin is missing. Validation errors also leave it changed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tracing::instrument(name = "crdt.apply_update_delta", skip_all)]
     pub(crate) fn apply_update_and_encode_delta(
         &mut self,
-        update_bytes: &[u8],
-    ) -> Result<Vec<u8>, CrdtError> {
+        update: ClientUpdate,
+    ) -> Result<Option<Vec<u8>>, CrdtError> {
         self.take_section_changes();
+        self.properties_changed.store(false, Ordering::Relaxed);
+        self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
-        let before = self.state_vector();
-        let had_missing_updates = self.doc.transact().has_missing_updates();
         self.structure_changed.store(false, Ordering::Relaxed);
-        self.apply_update_unchecked(update_bytes)?;
+        let ClientUpdate {
+            update,
+            new_type_depth,
+        } = update;
+        // The transaction is dropped by hand: its drop commits, and after a
+        // panic inside Yrs that would run on a half-changed document.
+        let mut txn = std::mem::ManuallyDrop::new(self.doc.transact_mut());
+        let applied = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            txn.apply_update(update)
+                .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+            #[cfg(test)]
+            assert!(
+                !tests::PANIC_WHILE_APPLYING.with(std::cell::Cell::get),
+                "a panic inside Yrs, for the test"
+            );
+            // Committing runs the observers and squashes the transaction's
+            // blocks and deletions; it happens once, so dropping the
+            // transaction does not commit again. The update it encodes is
+            // the one an update observer receives.
+            txn.commit();
+            // The types the update adds hang below types the document held,
+            // which the commit lists with their ancestors
+            // (NFR-RELIABILITY-022).
+            if new_type_depth > 0
+                && deepest_changed_type(txn.changed_parent_types()) + new_type_depth
+                    > MAX_TYPE_DEPTH
+            {
+                return Err(CrdtError::InvalidUpdate(
+                    SkimError::TypesTooDeep.to_string(),
+                ));
+            }
+            let added = !txn.delete_set().is_empty() || txn.after_state() != txn.before_state();
+            Ok(added.then(|| txn.encode_update_v1()))
+        }));
+        let Ok(applied) = applied else {
+            // Yrs panicked on the update (NFR-RELIABILITY-023). Its
+            // transaction still holds the document and nothing may touch
+            // either again: both are left behind, never dropped, and the
+            // caller, who must not keep this document after an error, gets
+            // an empty one in its place.
+            tracing::error!("Yrs panicked applying an update; the update is refused");
+            std::mem::forget(std::mem::take(self));
+            return Err(CrdtError::InvalidUpdate(
+                "the update cannot be applied".to_string(),
+            ));
+        };
+        drop(std::mem::ManuallyDrop::into_inner(txn));
+        let delta = applied?;
         // An update that depends on changes this document has never seen
         // cannot be integrated or validated. Yrs would park it and carry it
         // in every later encoded state, so refuse it instead of storing it.
-        if !had_missing_updates && self.doc.transact().has_missing_updates() {
-            return Err(CrdtError::InvalidUpdate(
-                "update depends on changes the document does not have".to_string(),
-            ));
+        if self.doc.transact().has_missing_updates() {
+            return Err(CrdtError::MissingPredecessors);
         }
         // Rich-text fragments live in their own roots, so a typing update
         // leaves every structural root untouched. Skip the full JSON snapshot
         // and transition validation in that (dominant) case.
         if self.structure_changed.swap(false, Ordering::Relaxed) {
-            let after_snapshot = self.snapshot()?;
+            let after_snapshot = self.checked_snapshot()?;
             after_snapshot.validate()?;
             if let Some(shape) = &before_shape
                 && after_snapshot.shape.as_ref() != Some(shape)
@@ -809,11 +1181,7 @@ impl CrdtDocument {
                 return Err(CrdtError::ShapeConflict(shape.name.clone()));
             }
         }
-        let after = self.state_vector();
-        if before == after {
-            return Ok(update_bytes.to_vec());
-        }
-        Ok(self.encode_state_since(&before))
+        Ok(delta)
     }
 
     #[cfg_attr(
@@ -826,11 +1194,12 @@ impl CrdtDocument {
         // caller's document intact.
         let backup = self.encode_state();
         let before_shape = self.shape_snapshot()?;
+        let recorded_count = self.update_recorder.as_ref().map(UpdateRecorder::len);
         self.structure_changed.store(false, Ordering::Relaxed);
         let result = (|| {
             self.apply_update_unchecked(update_bytes)?;
             if self.structure_changed.swap(false, Ordering::Relaxed) {
-                let after = self.snapshot()?;
+                let after = self.checked_snapshot()?;
                 after.validate()?;
                 if let Some(shape) = &before_shape
                     && after.shape.as_ref() != Some(shape)
@@ -843,7 +1212,20 @@ impl CrdtDocument {
         #[cfg(not(target_arch = "wasm32"))]
         self.take_section_changes();
         if let Err(error) = result {
-            *self = Self::restore(&backup, &[])?;
+            // A refused update leaves the document as it was. The backup is
+            // its own state, so it needs no validation; rebuilding never
+            // fails, and parked data stays parked as before.
+            let recorder = self.update_recorder.take();
+            *self = Self::rebuild(&backup);
+            if let Some(recorder) = recorder {
+                // The refused update is not a local edit: forget it, and
+                // record the rebuilt document's later edits.
+                if let Some(recorded_count) = recorded_count {
+                    recorder.truncate(recorded_count);
+                }
+                recorder.subscribe(&self.doc);
+                self.update_recorder = Some(recorder);
+            }
             return Err(error);
         }
         Ok(())
@@ -865,8 +1247,7 @@ impl CrdtDocument {
         reason = "exclusive access is the contract"
     )]
     fn apply_update_unchecked(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
-        let update = Update::decode_v1(update_bytes)
-            .map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+        let update = decode_stored(update_bytes)?;
         self.doc
             .transact_mut()
             .apply_update(update)
@@ -936,28 +1317,87 @@ impl CrdtSnapshot {
 ///
 /// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update.
 pub fn update_id(update: &[u8]) -> Result<String, CrdtError> {
-    let decoded =
-        Update::decode_v1(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
-    // Items and garbage-collected ranges alike; skips are never a client's
-    // first or last block, so its bounds are those of the blocks it adds.
-    let inserted = decoded.insertions(true);
-    let mut ranges: Vec<(u64, u32, u32)> = inserted
+    // Read without the Yrs decoder: these may be bytes from a connection
+    // nobody is signed in on (NFR-RELIABILITY-022).
+    let ranges =
+        update_skim::ranges(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+    Ok(update_skim::id_of(&ranges).unwrap_or_else(|| update_hash_id(update)))
+}
+
+/// A client's update: read and bounded before the Yrs decoder saw it
+/// (NFR-RELIABILITY-022), then decoded.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct ClientUpdate {
+    update: Update,
+    /// How deep the shared types it adds nest among themselves.
+    new_type_depth: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::ops::Deref for ClientUpdate {
+    type Target = Update;
+
+    fn deref(&self) -> &Update {
+        &self.update
+    }
+}
+
+/// Decodes a v1 update a client sent.
+///
+/// # Errors
+///
+/// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update the
+/// product could have written, nest values or shared types too deep, or
+/// make Yrs panic.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn decode_update(update: &[u8]) -> Result<ClientUpdate, CrdtError> {
+    let invalid = |reason: &dyn std::fmt::Display| CrdtError::InvalidUpdate(reason.to_string());
+    let skim = update_skim::skim(update).map_err(|error| invalid(&error))?;
+    let decoded = std::panic::catch_unwind(|| Update::decode_v1(update))
+        .map_err(|_| invalid(&"the update cannot be read"))?
+        .map_err(|error| invalid(&error))?;
+    // The checks above hold only if both readers saw the same update.
+    let ranges: update_skim::Ranges = decoded
+        .insertions(true)
         .iter()
         .filter_map(|(client, ranges)| {
             let from = ranges.iter().map(|range| range.start).min()?;
             let to = ranges.iter().map(|range| range.end).max()?;
-            Some((client.get(), from, to))
+            Some((client.get(), (from, to)))
         })
         .collect();
-    if ranges.is_empty() {
-        return Ok(update_hash_id(update));
+    if ranges != skim.ranges {
+        tracing::error!("an update reads differently before and after decoding; refused");
+        return Err(invalid(&"the update cannot be read"));
     }
-    ranges.sort_unstable_by_key(|(client, _, _)| *client);
-    Ok(ranges
-        .iter()
-        .map(|(client, from, to)| format!("{client}:{from}-{to}"))
-        .collect::<Vec<_>>()
-        .join(","))
+    Ok(ClientUpdate {
+        update: decoded,
+        new_type_depth: skim.new_type_depth,
+    })
+}
+
+/// Decodes a v1 update this side stored or made itself: it was checked
+/// when it was accepted.
+fn decode_stored(update: &[u8]) -> Result<Update, CrdtError> {
+    Update::decode_v1(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))
+}
+
+/// How deep the deepest of `changed` lies below its root. A commit lists
+/// each type it changed followed by its ancestors, up to the root.
+#[cfg(not(target_arch = "wasm32"))]
+fn deepest_changed_type(changed: &[yrs::branch::BranchPtr]) -> u32 {
+    let mut deepest = 0u32;
+    let mut below_root = 0u32;
+    for branch in changed {
+        match branch.id() {
+            yrs::branch::BranchID::Root(_) => {
+                deepest = deepest.max(below_root);
+                below_root = 0;
+            }
+            yrs::branch::BranchID::Nested(_) => below_root += 1,
+        }
+    }
+    deepest.max(below_root)
 }
 
 /// The id of an update named by its content: `h:` and the first 16 lowercase
@@ -982,29 +1422,27 @@ fn any_to_json(value: Any) -> Result<Value, CrdtError> {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::{CrdtDocument, SetSection, StateVector};
+    use super::{CrdtDocument, SetSection};
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
     pub struct WasmCrdtDocument {
         document: CrdtDocument,
-        update_cursor: StateVector,
     }
 
     #[wasm_bindgen]
     impl WasmCrdtDocument {
         #[wasm_bindgen(constructor)]
         pub fn new() -> Self {
-            Self {
-                document: CrdtDocument::new(),
-                update_cursor: StateVector::default(),
-            }
+            let mut document = CrdtDocument::new();
+            document.enable_update_recording();
+            Self { document }
         }
 
-        fn take_update(&mut self) -> Vec<u8> {
-            let update = self.document.encode_state_since(&self.update_cursor);
-            self.update_cursor = self.document.state_vector();
-            update
+        /// The local edits since the last call: the items they added and
+        /// only the deletions they made (NFR-RELIABILITY-015).
+        fn take_update(&mut self) -> Result<Vec<u8>, JsValue> {
+            self.document.take_recorded_update().map_err(js_error)
         }
 
         #[wasm_bindgen(js_name = defineShape)]
@@ -1017,7 +1455,7 @@ mod wasm {
             self.document
                 .define_shape(name.to_string(), sections)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setSection)]
@@ -1027,7 +1465,7 @@ mod wasm {
                 value: serde_json::from_str(value_json).map_err(js_error)?,
             };
             self.document.set_section(&operation).map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setProperty)]
@@ -1035,13 +1473,13 @@ mod wasm {
             self.document
                 .set_property(name, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = removeProperty)]
         pub fn remove_property(&mut self, name: &str) -> Result<Vec<u8>, JsValue> {
             self.document.remove_property(name).map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setPageBlocks)]
@@ -1049,7 +1487,7 @@ mod wasm {
             self.document
                 .set_page_blocks(&serde_json::from_str(blocks_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = setPageBlock)]
@@ -1057,7 +1495,7 @@ mod wasm {
             self.document
                 .set_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = insertPageBlock)]
@@ -1069,26 +1507,26 @@ mod wasm {
             self.document
                 .insert_page_block(index, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = removePageBlock)]
         pub fn remove_page_block(&mut self, index: u32) -> Result<Vec<u8>, JsValue> {
             self.document.remove_page_block(index).map_err(js_error)?;
-            Ok(self.take_update())
+            self.take_update()
         }
 
         #[wasm_bindgen(js_name = applyUpdate)]
         pub fn apply_update(&mut self, update: &[u8]) -> Result<(), JsValue> {
             self.document.apply_update(update).map_err(js_error)?;
-            self.update_cursor = self.document.state_vector();
+            self.document.clear_recorded_updates();
             Ok(())
         }
 
         #[wasm_bindgen(js_name = loadSnapshot)]
         pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), JsValue> {
             self.document.apply_update(snapshot).map_err(js_error)?;
-            self.update_cursor = self.document.state_vector();
+            self.document.clear_recorded_updates();
             Ok(())
         }
 
@@ -1531,7 +1969,7 @@ mod tests {
             yrs::ArrayPrelim::default(),
         );
         let insert = peer.transact().encode_state_as_update_v1(&before);
-        server.apply_update_and_encode_delta(&insert).unwrap();
+        apply_delta(&mut server, &insert).unwrap();
 
         // Pushing an embedded object into it is not, and raises no event on
         // the `sections` map itself.
@@ -1542,14 +1980,340 @@ mod tests {
         );
         let push = peer.transact().encode_state_as_update_v1(&before);
         assert!(matches!(
-            server.apply_update_and_encode_delta(&push),
+            apply_delta(&mut server, &push),
             Err(CrdtError::InvalidValue { .. })
         ));
     }
 
-    // Requirement: the server stores only updates it can integrate. An update
-    // whose predecessors are missing would be parked by Yrs and carried,
-    // unvalidated, in every later state.
+    /// Applies update bytes as the server does and returns the delta.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn apply_delta(server: &mut CrdtDocument, update: &[u8]) -> Result<Option<Vec<u8>>, CrdtError> {
+        server.apply_update_and_encode_delta(decode_update(update)?)
+    }
+
+    /// The clock ranges of an id set per client, merged and in order, so
+    /// sets built differently compare equal.
+    fn id_ranges(set: &yrs::IdSet) -> BTreeMap<u64, Vec<std::ops::Range<u32>>> {
+        set.iter()
+            .map(|(client, ranges)| {
+                let mut sorted = ranges.iter().cloned().collect::<Vec<_>>();
+                sorted.sort_unstable_by_key(|range| range.start);
+                let mut merged: Vec<std::ops::Range<u32>> = Vec::new();
+                for range in sorted {
+                    match merged.last_mut() {
+                        Some(last) if range.start <= last.end => last.end = last.end.max(range.end),
+                        _ => merged.push(range),
+                    }
+                }
+                (client.get(), merged)
+            })
+            .filter(|(_, ranges)| !ranges.is_empty())
+            .collect()
+    }
+
+    type Held = (
+        StateVector,
+        BTreeMap<u64, Vec<std::ops::Range<u32>>>,
+        CrdtSnapshot,
+    );
+
+    /// What a document holds, comparable across documents: the entries of a
+    /// JSON map inside an encoded state are in no fixed order.
+    fn held(document: &CrdtDocument) -> Held {
+        (
+            document.state_vector(),
+            id_ranges(
+                decode_update(&document.encode_state())
+                    .unwrap()
+                    .delete_set(),
+            ),
+            document.snapshot().unwrap(),
+        )
+    }
+
+    // NFR-RELIABILITY-015: the stored delta is the update the client's
+    // update made on the server: the items it added and only its own
+    // deletions, however many deletions the document already holds.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_delta_carries_only_the_deletions_its_update_made() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        text.push(&mut peer.transact_mut(), &"x".repeat(200));
+        for index in (0..100).rev() {
+            text.remove_range(&mut peer.transact_mut(), index * 2, 1);
+        }
+        let history = peer
+            .transact()
+            .encode_state_as_update_v1(&server.state_vector());
+        apply_delta(&mut server, &history).unwrap().unwrap();
+
+        // An insert, sent as the state since the client's last one: its
+        // bytes carry every deletion the document holds.
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), "tail");
+        let insert = peer.transact().encode_state_as_update_v1(&before);
+        assert!(!decode_update(&insert).unwrap().delete_set().is_empty());
+        let delta = apply_delta(&mut server, &insert).unwrap().unwrap();
+        assert!(decode_update(&delta).unwrap().delete_set().is_empty());
+        assert!(
+            delta.len() <= insert.len(),
+            "{} > {}",
+            delta.len(),
+            insert.len()
+        );
+
+        // An insert and a deletion in one transaction: the delta carries
+        // exactly that deletion.
+        let before = peer.transact().state_vector();
+        let own = {
+            let mut txn = peer.transact_mut();
+            text.push(&mut txn, "more");
+            text.remove_range(&mut txn, 0, 1);
+            txn.commit();
+            txn.encode_update_v1()
+        };
+        let both = peer.transact().encode_state_as_update_v1(&before);
+        let delta = apply_delta(&mut server, &both).unwrap().unwrap();
+        let deleted = id_ranges(decode_update(&delta).unwrap().delete_set());
+        assert_eq!(
+            deleted,
+            id_ranges(decode_update(&own).unwrap().delete_set())
+        );
+        assert_eq!(deleted.values().map(Vec::len).sum::<usize>(), 1);
+        assert_eq!(server.state_vector(), peer.transact().state_vector());
+    }
+
+    // FR-COLLAB-020: an update that adds nothing the document lacks, a
+    // replay or the empty update, is a no-op: there is nothing to store.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_update_that_adds_nothing_is_a_no_op() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), "hello");
+        text.remove_range(&mut peer.transact_mut(), 0, 1);
+        let update = peer.transact().encode_state_as_update_v1(&before);
+        assert!(apply_delta(&mut server, &update).unwrap().is_some());
+
+        let state = server.encode_state();
+        let vector = server.state_vector();
+        assert_eq!(apply_delta(&mut server, &update), Ok(None));
+        assert_eq!(apply_delta(&mut server, &EMPTY_UPDATE), Ok(None));
+        assert_eq!(server.state_vector(), vector);
+        assert_eq!(server.encode_state(), state);
+    }
+
+    // FR-COLLAB-021, NFR-RELIABILITY-016: an update that skips changes the
+    // document does not have is refused before it is applied, leaving the
+    // document untouched: items past a client's clock, or deletions of
+    // items the document never received. Deleting its own items is no gap.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_update_that_skips_clocks_is_refused_without_changing_the_document() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        text.push(&mut peer.transact_mut(), "first");
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), " second");
+        let gapped = peer.transact().encode_state_as_update_v1(&before);
+        let before = peer.transact().state_vector();
+        text.remove_range(&mut peer.transact_mut(), 0, 2);
+        let unknown_deletion = peer.transact().encode_state_as_update_v1(&before);
+
+        let state = server.encode_state();
+        let vector = server.state_vector();
+        for update in [&gapped, &unknown_deletion] {
+            assert_eq!(
+                server.check_update(&decode_update(update).unwrap()),
+                Err(CrdtError::MissingPredecessors)
+            );
+            assert_eq!(
+                apply_delta(&mut server, update),
+                Err(CrdtError::MissingPredecessors)
+            );
+            assert_eq!(server.state_vector(), vector);
+            assert_eq!(server.encode_state(), state);
+        }
+
+        let (other, _) = raw_peer(&server);
+        let text = other.get_or_insert_text("body");
+        let before = other.transact().state_vector();
+        {
+            let mut txn = other.transact_mut();
+            text.push(&mut txn, "abc");
+            text.remove_range(&mut txn, 1, 1);
+        }
+        let self_contained = other.transact().encode_state_as_update_v1(&before);
+        assert_eq!(
+            server.check_update(&decode_update(&self_contained).unwrap()),
+            Ok(())
+        );
+        assert!(apply_delta(&mut server, &self_contained).unwrap().is_some());
+    }
+
+    // FR-COLLAB-021, NFR-RELIABILITY-016: an update whose items build on
+    // another client's item the document lacks skips no clock of its own;
+    // it is refused once applied.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_update_built_on_another_clients_missing_item_is_refused() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let (author, _) = raw_peer(&server);
+        let (editor, _) = raw_peer(&server);
+        author
+            .get_or_insert_text("body")
+            .push(&mut author.transact_mut(), "first");
+        let typed = author
+            .transact()
+            .encode_state_as_update_v1(&server.state_vector());
+        editor
+            .transact_mut()
+            .apply_update(Update::decode_v1(&typed).unwrap())
+            .unwrap();
+        let before = editor.transact().state_vector();
+        editor
+            .get_or_insert_text("body")
+            .push(&mut editor.transact_mut(), " second");
+        let built_on =
+            decode_update(&editor.transact().encode_state_as_update_v1(&before)).unwrap();
+
+        assert_eq!(server.check_update(&built_on), Ok(()));
+        assert_eq!(
+            server.apply_update_and_encode_delta(built_on),
+            Err(CrdtError::MissingPredecessors)
+        );
+    }
+
+    // NFR-RELIABILITY-017: a stored state may still carry data parked for
+    // missing predecessors. Restoring drops it, so the document holds no
+    // missing updates, and a later gapped update is still refused.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn restoring_drops_updates_parked_for_missing_predecessors() {
+        use yrs::Text as _;
+
+        let mut server = note_document();
+        let base = server.encode_state();
+        let base_held = held(&server);
+        let (peer, _) = raw_peer(&server);
+        let text = peer.get_or_insert_text("body");
+        text.push(&mut peer.transact_mut(), "first");
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), " second");
+        let gapped = peer.transact().encode_state_as_update_v1(&before);
+        server.apply_update_unchecked(&gapped).unwrap();
+        assert!(server.doc.transact().has_missing_updates());
+
+        let before = peer.transact().state_vector();
+        text.push(&mut peer.transact_mut(), " third");
+        let later = peer.transact().encode_state_as_update_v1(&before);
+        for mut restored in [
+            CrdtDocument::restore(&server.encode_state(), &[]).unwrap(),
+            CrdtDocument::restore(&base, std::slice::from_ref(&gapped)).unwrap(),
+        ] {
+            assert!(!restored.doc.transact().has_missing_updates());
+            assert_eq!(restored.state_vector(), server.state_vector());
+            assert_eq!(held(&restored), base_held);
+            assert_eq!(
+                apply_delta(&mut restored, &later),
+                Err(CrdtError::MissingPredecessors)
+            );
+        }
+    }
+
+    // NFR-RELIABILITY-015: recorded local edits carry only the deletions
+    // they made, not the document's earlier ones, and bring a peer holding
+    // the earlier state to the same state.
+    #[test]
+    fn recorded_edits_carry_only_their_own_deletions() {
+        let mut source = CrdtDocument::new();
+        source
+            .set_page_blocks(&json!([
+                { "id": "a", "type": "text", "value": "a" },
+                { "id": "b", "type": "text", "value": "b" },
+                { "id": "c", "type": "text", "value": "c" },
+                { "id": "d", "type": "text", "value": "d" }
+            ]))
+            .unwrap();
+        source.remove_page_block(1).unwrap();
+        source.remove_page_block(2).unwrap();
+        assert!(
+            !decode_update(&source.encode_state())
+                .unwrap()
+                .delete_set()
+                .is_empty()
+        );
+        let mut peer = CrdtDocument::restore(&source.encode_state(), &[]).unwrap();
+
+        source.enable_update_recording();
+        assert_eq!(source.take_recorded_update().unwrap(), EMPTY_UPDATE);
+        source
+            .insert_page_block(1, &json!({ "id": "x", "type": "text", "value": "x" }))
+            .unwrap();
+        source.remove_page_block(1).unwrap();
+        let taken = source.take_recorded_update().unwrap();
+        let decoded = decode_update(&taken).unwrap();
+        let deleted = id_ranges(decoded.delete_set());
+        assert!(!deleted.is_empty());
+        assert_eq!(deleted, id_ranges(&decoded.insertions(true)));
+        assert_eq!(source.take_recorded_update().unwrap(), EMPTY_UPDATE);
+
+        peer.apply_update(&taken).unwrap();
+        assert_eq!(held(&peer), held(&source));
+    }
+
+    // A refused update leaves the document as it was (E7), and leaves the
+    // recorded edits as they were: it is no local edit. Later edits are
+    // still recorded.
+    #[test]
+    fn a_refused_update_leaves_the_document_and_its_recorded_edits() {
+        let mut document = note_document();
+        let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        document.enable_update_recording();
+        document
+            .set_section(&SetSection {
+                section: "title".into(),
+                value: json!("first"),
+            })
+            .unwrap();
+
+        // A peer overwrites the title with a value of the wrong type.
+        let (writer, sections) = raw_peer(&document);
+        let before = writer.transact().state_vector();
+        sections.insert(&mut writer.transact_mut(), "title", true);
+        let invalid = writer.transact().encode_state_as_update_v1(&before);
+        let state = held(&document);
+        assert!(matches!(
+            document.apply_update(&invalid),
+            Err(CrdtError::InvalidValue { .. })
+        ));
+        assert_eq!(held(&document), state);
+
+        document.set_property("status", &json!("draft")).unwrap();
+        let taken = document.take_recorded_update().unwrap();
+        let inserted = id_ranges(&decode_update(&taken).unwrap().insertions(true));
+        assert!(!inserted.contains_key(&writer.client_id().get()));
+        peer.apply_update(&taken).unwrap();
+        assert_eq!(held(&peer), held(&document));
+        assert_eq!(peer.get_properties().unwrap()["status"], json!("draft"));
+    }
+
+    // FR-COLLAB-021: the server stores only updates it can integrate. An
+    // update whose predecessors are missing would be parked by Yrs and
+    // carried, unvalidated, in every later state.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn an_update_with_missing_predecessors_is_refused() {
@@ -1564,10 +2328,10 @@ mod tests {
         text.push(&mut peer.transact_mut(), " second");
         let gapped = peer.transact().encode_state_as_update_v1(&before);
 
-        assert!(matches!(
-            server.apply_update_and_encode_delta(&gapped),
-            Err(CrdtError::InvalidUpdate(_))
-        ));
+        assert_eq!(
+            apply_delta(&mut server, &gapped),
+            Err(CrdtError::MissingPredecessors)
+        );
     }
 
     // Requirement: a `view` section renders a list of referenced documents. It
@@ -1816,5 +2580,575 @@ mod tests {
             update_id(&[0xff, 0xff, 0xff]),
             Err(CrdtError::InvalidUpdate(_))
         ));
+    }
+
+    thread_local! {
+        /// Makes the next applied update panic where Yrs would.
+        pub(super) static PANIC_WHILE_APPLYING: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    /// Adds `count` maps to `peer`, each inside the one before, starting
+    /// inside `top`; returns the update and the innermost map.
+    fn nest_maps(peer: &Doc, top: &MapRef, count: u32) -> (Vec<u8>, MapRef) {
+        let before = peer.transact().state_vector();
+        let mut current = top.clone();
+        {
+            let mut txn = peer.transact_mut();
+            for _ in 0..count {
+                current = current.insert(&mut txn, "k", yrs::MapPrelim::default());
+            }
+        }
+        (peer.transact().encode_state_as_update_v1(&before), current)
+    }
+
+    // NFR-RELIABILITY-022
+    #[test]
+    fn shared_types_nest_no_deeper_than_the_limit_across_updates() {
+        // A root nothing validates, and one that is projected to JSON.
+        for root in ["extra", PROPERTIES_SECTION] {
+            let mut server = CrdtDocument::new();
+            let peer = Doc::new();
+            let top = peer.get_or_insert_map(root);
+            let (first, innermost) = nest_maps(&peer, &top, 60);
+            assert!(
+                server
+                    .apply_update_and_encode_delta(decode_update(&first).unwrap())
+                    .unwrap()
+                    .is_some(),
+                "{root}: 60 deep is stored"
+            );
+            // 30 more below the innermost: 90 deep in all.
+            let (second, innermost) = nest_maps(&peer, &innermost, 30);
+            server
+                .apply_update_and_encode_delta(decode_update(&second).unwrap())
+                .unwrap();
+            assert!(
+                server.validate().is_ok(),
+                "{root}: read without overflowing"
+            );
+
+            // 20 more would make it 110 deep: counted with what the
+            // document holds, and refused.
+            let (third, _) = nest_maps(&peer, &innermost, 20);
+            let mut copy = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+            let refused = copy.apply_update_and_encode_delta(decode_update(&third).unwrap());
+            assert_eq!(
+                refused,
+                Err(CrdtError::InvalidUpdate(
+                    "content nests deeper than a document may hold".into()
+                )),
+                "{root}"
+            );
+        }
+        // Too deep in one update: refused before the Yrs decoder reads it.
+        let lone = Doc::new();
+        let top = lone.get_or_insert_map("extra");
+        let (deep, _) = nest_maps(&lone, &top, MAX_TYPE_DEPTH + 1);
+        assert!(matches!(
+            decode_update(&deep),
+            Err(CrdtError::InvalidUpdate(_))
+        ));
+        // Naming it keeps nothing per item, so it does not count the depth
+        // of types: the refusal names the update by its clocks.
+        assert!(update_id(&deep).is_ok());
+    }
+
+    // NFR-RELIABILITY-022
+    #[test]
+    fn updates_yrs_cannot_read_safely_are_refused_before_it_reads_them() {
+        // A value of 100,000 nested lists: Yrs would decode it by recursion.
+        let mut deep = vec![1, 1, 1, 0, 8, 1, 1, b'r', 1];
+        deep.extend(std::iter::repeat_n([117, 1], 100_000).flatten());
+        deep.extend([126, 0]);
+        // An item placed beside itself (y-crdt #720), and a clock that
+        // wraps past the largest one (y-crdt #787).
+        let beside_itself = [1, 1, 0, 0, 0x52, 0, 0, 0, 0, 0];
+        let wrapping = [
+            1, 2, 1, 0xff, 0xff, 0xff, 0xff, 0x0f, 4, 1, 1, b'r', 1, b'a', 4, 1, 1, b'r', 1, b'b',
+            0,
+        ];
+        for bytes in [&deep[..], &beside_itself, &wrapping] {
+            assert!(matches!(
+                decode_update(bytes),
+                Err(CrdtError::InvalidUpdate(_))
+            ));
+            assert!(update_id(bytes).is_err(), "named by its hash instead");
+        }
+        let mut server = note_document();
+        let before = server.encode_state();
+        assert!(decode_update(&deep).is_err());
+        assert_eq!(server.encode_state(), before);
+        // What the product writes still reads: a value nested as deep as
+        // one may be.
+        let peer = Doc::new();
+        let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+        let mut value = Any::Null;
+        for _ in 0..update_skim::MAX_VALUE_DEPTH {
+            value = Any::Array(vec![value].into());
+        }
+        properties.insert(&mut peer.transact_mut(), "deep", value);
+        let update = peer
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        server
+            .apply_update_and_encode_delta(decode_update(&update).unwrap())
+            .unwrap();
+    }
+
+    // NFR-RELIABILITY-023
+    #[test]
+    fn a_panic_inside_yrs_refuses_the_update_and_leaves_nothing_to_wait_on() {
+        let mut server = note_document();
+        let mut client = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+        client.enable_update_recording();
+        client
+            .set_section(&SetSection {
+                section: "title".into(),
+                value: json!("typed"),
+            })
+            .unwrap();
+        let update = client.take_recorded_update().unwrap();
+
+        PANIC_WHILE_APPLYING.with(|panic| panic.set(true));
+        let refused = server.apply_update_and_encode_delta(decode_update(&update).unwrap());
+        PANIC_WHILE_APPLYING.with(|panic| panic.set(false));
+        assert_eq!(
+            refused,
+            Err(CrdtError::InvalidUpdate(
+                "the update cannot be applied".into()
+            ))
+        );
+        // The caller lets go of the document; until then it is an empty
+        // one that answers, not one a broken transaction still holds.
+        assert_eq!(server.state_vector(), StateVector::default());
+        assert!(server.get_properties().unwrap().is_empty());
+        drop(server);
+    }
+
+    // NFR-RELIABILITY-018, NFR-RELIABILITY-015
+    #[test]
+    fn edits_made_on_one_copy_share_one_client_and_carry_only_their_change() {
+        let mut document = note_document();
+        let set = |title: &str| SetSection {
+            section: "title".into(),
+            value: json!(title),
+        };
+        let mut clients = BTreeSet::new();
+        let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        for title in ["one", "two", "three"] {
+            let (result, delta) =
+                document.edit_and_encode_delta(|document| document.set_section(&set(title)));
+            result.unwrap();
+            let delta = delta.expect("the edit changed the document");
+            let decoded = decode_update(&delta).unwrap();
+            clients.extend(
+                decoded
+                    .insertions(true)
+                    .iter()
+                    .map(|(client, _)| client.get()),
+            );
+            // The delta alone brings a peer to the same value.
+            peer.apply_update(&delta).unwrap();
+            assert_eq!(peer.get_section("title").unwrap(), Some(json!(title)));
+        }
+        assert_eq!(clients.len(), 1, "one client authored every edit");
+        // The shape's author and the edits' author are the same copy.
+        assert_eq!(document.state_vector().len(), 1);
+
+        // An edit refused before it changes anything records nothing, so
+        // the copy can be kept.
+        let before = document.encode_state();
+        let (result, delta) = document.edit_and_encode_delta(|document| {
+            document.set_section(&SetSection {
+                section: "title".into(),
+                value: json!(7),
+            })
+        });
+        assert!(matches!(result, Err(CrdtError::InvalidValue { .. })));
+        assert!(delta.is_none());
+        assert_eq!(document.encode_state(), before);
+
+        // Later recording is not left subscribed: a plain edit afterwards
+        // is not captured by the next call.
+        document.set_section(&set("four")).unwrap();
+        let (result, delta) = document.edit_and_encode_delta(|_| Ok(()));
+        result.unwrap();
+        assert!(delta.is_none());
+    }
+
+    fn title(value: &str) -> SetSection {
+        SetSection {
+            section: "title".into(),
+            value: json!(value),
+        }
+    }
+
+    fn count(value: Value) -> SetSection {
+        SetSection {
+            section: "count".into(),
+            value,
+        }
+    }
+
+    fn counter_document() -> CrdtDocument {
+        let mut document = CrdtDocument::new();
+        document
+            .define_shape(
+                "counter".into(),
+                BTreeMap::from([("count".into(), SectionType::Number)]),
+            )
+            .unwrap();
+        document
+    }
+
+    // NFR-RELIABILITY-021: writing the value a key already holds, locally
+    // or received from a peer, makes no update: nothing to record, store or
+    // relay. A different value still does.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn writing_the_value_a_key_holds_makes_no_update() {
+        let status = json!({ "stage": "draft", "tags": ["a", 1, 2.5], "done": false });
+        let mut author = note_document();
+        author
+            .set_property("owner", &json!({ "n": 5, "x": 5.5 }))
+            .unwrap();
+        let mut document = CrdtDocument::restore(&author.encode_state(), &[]).unwrap();
+        document.set_section(&title("same")).unwrap();
+        document.set_property("status", &status).unwrap();
+        document.enable_update_recording();
+        let state = document.encode_state();
+
+        document.set_section(&title("same")).unwrap();
+        document.set_property("status", &status).unwrap();
+        document
+            .set_property("owner", &json!({ "x": 5.5, "n": 5 }))
+            .unwrap();
+        let shape = document
+            .define_shape(
+                "note".into(),
+                BTreeMap::from([("title".into(), SectionType::String)]),
+            )
+            .unwrap();
+        assert_eq!(shape.name, "note");
+        assert_eq!(document.take_recorded_update().unwrap(), EMPTY_UPDATE);
+        assert_eq!(document.encode_state(), state);
+        let (result, delta) =
+            document.edit_and_encode_delta(|document| document.set_section(&title("same")));
+        result.unwrap();
+        assert_eq!(delta, None);
+
+        document.set_section(&title("other")).unwrap();
+        assert_ne!(document.take_recorded_update().unwrap(), EMPTY_UPDATE);
+        document.set_property("status", &json!("done")).unwrap();
+        assert_ne!(document.take_recorded_update().unwrap(), EMPTY_UPDATE);
+        assert_eq!(document.get_section("title").unwrap(), Some(json!("other")));
+    }
+
+    // NFR-RELIABILITY-020: an integer Yrs would encode as a big integer,
+    // which a Yjs peer reads as a JavaScript `bigint`, is refused: written
+    // locally (before anything is written) or carried by a peer's update.
+    // Integers a float holds exactly, floats, `undefined` and NaN are not.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn integers_no_javascript_number_holds_are_refused() {
+        const UNSAFE: i64 = 9_007_199_254_740_993; // 2^53 + 1
+
+        let mut document = counter_document();
+        document.enable_update_recording();
+        let state = document.encode_state();
+        for value in [
+            json!(UNSAFE),
+            json!(-UNSAFE),
+            json!(i64::MAX - 1),
+            json!({ "nested": [1, { "deep": UNSAFE }] }),
+        ] {
+            assert!(
+                matches!(
+                    document.set_property("big", &value),
+                    Err(CrdtError::InvalidSnapshot(message)) if message.contains("JavaScript")
+                ),
+                "{value}"
+            );
+        }
+        assert!(matches!(
+            document.set_section(&count(json!(UNSAFE))),
+            Err(CrdtError::InvalidSnapshot(message)) if message.contains("JavaScript")
+        ));
+        assert_eq!(document.take_recorded_update().unwrap(), EMPTY_UPDATE);
+        assert_eq!(document.encode_state(), state);
+
+        for value in [
+            json!(1_i64 << 53),
+            json!(-(1_i64 << 60)),
+            json!(1_000_000_000_000_000_000_i64),
+            json!(i64::MIN),
+            json!(u32::MAX),
+            json!(1e18),
+            json!(2.5),
+            json!([1, 2.5, 1_i64 << 53]),
+        ] {
+            document.set_property("big", &value).unwrap();
+        }
+        for value in [json!(1_i64 << 53), json!(1e18), json!(-7)] {
+            document.set_section(&count(value)).unwrap();
+        }
+
+        // A peer writing Yrs directly.
+        let peer_update = |document: &CrdtDocument, key: &str, value: Any| {
+            let (peer, _) = raw_peer(document);
+            let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+            let before = peer.transact().state_vector();
+            properties.insert(&mut peer.transact_mut(), key, value);
+            peer.transact().encode_state_as_update_v1(&before)
+        };
+        let nested = |value: Any| {
+            Any::from(std::collections::HashMap::from([(
+                "deep".to_string(),
+                value,
+            )]))
+        };
+        for value in [
+            Any::Number(Number::Int(UNSAFE)),
+            Any::from(vec![Any::Number(Number::Int(UNSAFE))]),
+            nested(Any::Number(Number::Int(-UNSAFE))),
+        ] {
+            let update = peer_update(&document, "big", value);
+            let held_before = held(&document);
+            assert!(matches!(
+                document.apply_update(&update),
+                Err(CrdtError::InvalidSnapshot(message)) if message.contains("JavaScript")
+            ));
+            assert_eq!(held(&document), held_before);
+            let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+            assert!(matches!(
+                apply_delta(&mut server, &update),
+                Err(CrdtError::InvalidSnapshot(message)) if message.contains("JavaScript")
+            ));
+        }
+        // Inside a nested shared type too.
+        let (peer, _) = raw_peer(&document);
+        let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+        let before = peer.transact().state_vector();
+        properties.insert(
+            &mut peer.transact_mut(),
+            "shared",
+            yrs::MapPrelim::from_iter([("deep", Any::Number(Number::Int(UNSAFE)))]),
+        );
+        let update = peer.transact().encode_state_as_update_v1(&before);
+        assert!(matches!(
+            document.apply_update(&update),
+            Err(CrdtError::InvalidSnapshot(message)) if message.contains("JavaScript")
+        ));
+
+        for (key, value) in [
+            ("safe", Any::Number(Number::Int(1 << 53))),
+            ("min", Any::Number(Number::Int(i64::MIN))),
+            ("float", Any::Number(Number::Float(0.1))),
+            ("nan", Any::Number(Number::Float(f64::NAN))),
+            ("infinite", Any::Number(Number::Float(f64::INFINITY))),
+            ("undefined", Any::Undefined),
+        ] {
+            let update = peer_update(&document, key, value);
+            let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+            assert!(
+                apply_delta(&mut server, &update).unwrap().is_some(),
+                "{key}"
+            );
+            document.apply_update(&update).unwrap();
+        }
+        let properties = document.get_properties().unwrap();
+        assert_eq!(properties["safe"], json!(1_i64 << 53));
+        assert_eq!(properties["min"], json!(i64::MIN));
+        assert_eq!(properties["nan"], Value::Null);
+        assert_eq!(properties["undefined"], Value::Null);
+    }
+
+    // Restoring applies the snapshot and the whole tail in one transaction;
+    // the result is the one applying them one by one gives, deletions
+    // included.
+    #[test]
+    fn restoring_in_one_transaction_matches_applying_updates_one_by_one() {
+        let mut source = note_document();
+        let snapshot = source.encode_state();
+        source.enable_update_recording();
+        let mut tail = Vec::new();
+        let mut record = |source: &mut CrdtDocument| {
+            tail.push(source.take_recorded_update().unwrap());
+        };
+        source.set_section(&title("one")).unwrap();
+        record(&mut source);
+        source
+            .set_page_blocks(&json!([
+                { "id": "a", "type": "text", "value": "a" },
+                { "id": "b", "type": "text", "value": "b" },
+                { "id": "c", "type": "text", "value": "c" }
+            ]))
+            .unwrap();
+        record(&mut source);
+        source.set_property("status", &json!("draft")).unwrap();
+        record(&mut source);
+        source.remove_page_block(1).unwrap();
+        record(&mut source);
+        source.set_section(&title("two")).unwrap();
+        record(&mut source);
+        source.remove_property("status").unwrap();
+        record(&mut source);
+        assert_eq!(tail.len(), 6);
+
+        let restored = CrdtDocument::restore(&snapshot, &tail).unwrap();
+        let mut one_by_one = CrdtDocument::new();
+        one_by_one.apply_update_unchecked(&snapshot).unwrap();
+        for update in &tail {
+            one_by_one.apply_update_unchecked(update).unwrap();
+        }
+        assert_eq!(held(&restored), held(&one_by_one));
+        assert_eq!(held(&restored), held(&source));
+        assert_eq!(
+            restored.get_page_blocks().unwrap(),
+            source.get_page_blocks().unwrap()
+        );
+        assert_eq!(restored.get_section("title").unwrap(), Some(json!("two")));
+        assert!(restored.get_properties().unwrap().is_empty());
+
+        assert!(CrdtDocument::restore(&snapshot, &[tail[0].clone(), b"invalid".to_vec()]).is_err());
+    }
+
+    #[test]
+    fn page_blocks_round_trip_in_order_whatever_their_number() {
+        let block = |id: usize| json!({ "id": format!("b{id}"), "type": "text", "value": id });
+        let mut document = CrdtDocument::new();
+        for len in [0, 1, 50, 3, 0] {
+            let blocks: Vec<Value> = (0..len).map(block).collect();
+            document
+                .set_page_blocks(&Value::Array(blocks.clone()))
+                .unwrap();
+            assert_eq!(document.get_page_blocks().unwrap(), blocks);
+            let peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+            assert_eq!(peer.get_page_blocks().unwrap(), blocks);
+        }
+        assert!(matches!(
+            document.set_page_blocks(&json!([{ "id": "a" }, "not an object"])),
+            Err(CrdtError::InvalidSnapshot(_))
+        ));
+        assert!(document.get_page_blocks().unwrap().is_empty());
+    }
+
+    // The shape is decoded once and read again only after the `shape` root
+    // changes: a shape a peer defines is seen, a conflicting one is still
+    // refused, and other updates leave the answers as they were.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_cached_shape_follows_updates_to_the_shape() {
+        let author = note_document();
+        let mut server = CrdtDocument::new();
+        let mut device = CrdtDocument::new();
+        for document in [&server, &device] {
+            assert!(matches!(
+                document.section_type("title"),
+                Err(CrdtError::UnknownShape(_))
+            ));
+        }
+        apply_delta(&mut server, &author.encode_state())
+            .unwrap()
+            .unwrap();
+        device.apply_update(&author.encode_state()).unwrap();
+        for document in [&mut server, &mut device] {
+            assert_eq!(document.section_type("title").unwrap(), SectionType::String);
+            document.set_section(&title("hello")).unwrap();
+            assert!(matches!(
+                document.set_section(&title_number()),
+                Err(CrdtError::InvalidValue { .. })
+            ));
+        }
+
+        // Typing and a property leave the shape root alone.
+        let (peer, _) = raw_peer(&server);
+        let body = peer.get_or_insert_text("body");
+        let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+        let before = peer.transact().state_vector();
+        {
+            let mut txn = peer.transact_mut();
+            yrs::Text::push(&body, &mut txn, "typing");
+            properties.insert(&mut txn, "status", "draft");
+        }
+        let unrelated = peer.transact().encode_state_as_update_v1(&before);
+        apply_delta(&mut server, &unrelated).unwrap().unwrap();
+        device.apply_update(&unrelated).unwrap();
+        for document in [&server, &device] {
+            assert_eq!(document.section_type("title").unwrap(), SectionType::String);
+            assert!(matches!(
+                document.section_type("body"),
+                Err(CrdtError::UnknownSection { .. })
+            ));
+        }
+
+        // A peer redefining the shape is refused, even when the sections
+        // still fit the new one.
+        let (rival, _) = raw_peer(&server);
+        let shape_root = rival.get_or_insert_map("shape");
+        let before = rival.transact().state_vector();
+        let redefined = ObjectShape {
+            name: "note".into(),
+            sections: BTreeMap::from([
+                ("title".into(), SectionType::String),
+                ("extra".into(), SectionType::Boolean),
+            ]),
+        };
+        shape_root.insert(
+            &mut rival.transact_mut(),
+            SHAPE_DEFINITION,
+            yrs::encoding::serde::to_any(&redefined).unwrap(),
+        );
+        let conflict = rival.transact().encode_state_as_update_v1(&before);
+        assert_eq!(
+            apply_delta(&mut server, &conflict),
+            Err(CrdtError::ShapeConflict("note".into()))
+        );
+        assert_eq!(
+            device.apply_update(&conflict),
+            Err(CrdtError::ShapeConflict("note".into()))
+        );
+        assert_eq!(device.section_type("title").unwrap(), SectionType::String);
+        assert!(matches!(
+            device.section_type("extra"),
+            Err(CrdtError::UnknownSection { .. })
+        ));
+        device.set_section(&title("still a string")).unwrap();
+    }
+
+    fn title_number() -> SetSection {
+        SetSection {
+            section: "title".into(),
+            value: json!(7),
+        }
+    }
+
+    // JSON values become Yrs values without a detour through text: an
+    // integer stays an integer, a float a float, nesting is kept.
+    #[test]
+    fn json_values_keep_integers_floats_and_nesting() {
+        let mut document = counter_document();
+        for value in [
+            json!(5),
+            json!(-5),
+            json!(0),
+            json!(5.5),
+            json!(1_u64 << 40),
+        ] {
+            document.set_section(&count(value.clone())).unwrap();
+            let read = document.get_section("count").unwrap().unwrap();
+            assert_eq!(read, value);
+            assert_eq!(read.is_f64(), value.is_f64(), "{read}");
+        }
+        let nested = json!({
+            "list": [1, 2.5, "x", true, null, [3, { "deep": -4 }]],
+            "map": { "a": 1, "b": { "c": [0.25] } }
+        });
+        document.set_property("nested", &nested).unwrap();
+        assert_eq!(document.get_properties().unwrap()["nested"], nested);
+        let peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        assert_eq!(peer.get_properties().unwrap()["nested"], nested);
+        assert_eq!(peer.get_section("count").unwrap(), Some(json!(1_u64 << 40)));
     }
 }

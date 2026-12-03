@@ -2,7 +2,9 @@
 
 Status: accepted (2026-12-01); when snapshots are written is superseded by
 DR-0050 (2026-12-02), which writes them back from an in-memory LRU cache of hot
-documents instead of every 32 updates and on load.
+documents instead of every 32 updates and on load. What a log row holds is
+amended by DR-0056 (2026-12-03): only what its update added, never the
+document's whole delete set.
 
 ## Context
 

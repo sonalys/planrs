@@ -25,11 +25,12 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository, DocumentSummary,
-        DocumentUpdate, Invitation, InvitationId, InvitationRepository, LoadedDocument,
-        OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult, RoleDeletion,
-        RoleSummary, SessionRepository, SubjectId, User, UserDocumentActivity, UserId, UserProfile,
-        UserRepository, UserSummary, clone_properties, plan_batch_document,
+        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId, DocumentRepository,
+        DocumentSummary, DocumentUpdate, Invitation, InvitationId, InvitationRepository,
+        LoadedDocument, OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult,
+        RoleDeletion, RoleSummary, SessionRepository, SubjectId, UpdateOutcome, User,
+        UserDocumentActivity, UserId, UserProfile, UserRepository, UserSummary, clone_properties,
+        plan_batch_document,
     },
 };
 
@@ -567,13 +568,14 @@ impl DocumentStore for PgDocumentStore {
                     ))?;
             }
         }
+        let state = write.document.encode_state();
         sqlx::query(
             "UPDATE documents SET snapshot = $2, snapshot_event_id = $3, state_current = true, \
              updated_at = GREATEST(updated_at, COALESCE($4, updated_at)) \
              WHERE id = $1",
         )
         .bind(write.id.as_uuid())
-        .bind(write.document.encode_state())
+        .bind(&state)
         .bind(event_id)
         .bind(write.newest_update_at)
         .execute(&mut *transaction)
@@ -583,7 +585,10 @@ impl DocumentStore for PgDocumentStore {
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        Ok(WroteBack::Stored { event_id })
+        Ok(WroteBack::Stored {
+            event_id,
+            state_bytes: state.len(),
+        })
     }
 }
 
@@ -1740,7 +1745,7 @@ impl DocumentRepository for PostgresRepository {
         let Some(loaded) = self.load_document(source).await? else {
             return Ok(None);
         };
-        let state = loaded.document.encode_state();
+        let state = loaded.state();
         // `created by` stays with the source author instead of the cloning
         // user. The author is read from the row: the source's first event
         // may have been compacted away.
@@ -1768,7 +1773,7 @@ impl DocumentRepository for PostgresRepository {
              RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
         .bind(id.as_uuid())
-        .bind(&state)
+        .bind(state)
         .bind(Json(merged))
         .bind(author.map(|id| id.as_uuid()))
         .fetch_one(&mut *transaction)
@@ -1788,7 +1793,7 @@ impl DocumentRepository for PostgresRepository {
             )
             .bind(id.as_uuid())
             .bind(author.as_uuid())
-            .bind(&state)
+            .bind(state)
             .fetch_one(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(
@@ -1934,8 +1939,18 @@ impl DocumentRepository for PostgresRepository {
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> RepositoryResult<Option<DocumentUpdate>> {
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
         self.documents.append_update(id, actor_id, update).await
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn apply_command(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        command: DocumentCommand,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        self.documents.apply_command(id, actor_id, &command).await
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

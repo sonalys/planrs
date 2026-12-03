@@ -1,6 +1,9 @@
 # DR-0050: An LRU write-back cache of hot documents over the durable update log
 
-Status: accepted (2026-12-02); supersedes when DR-0006 writes snapshots
+Status: accepted (2026-12-02); supersedes when DR-0006 writes snapshots;
+amended by DR-0056 (2026-12-03): an update that cannot be read or skips
+clocks is refused without letting go of the cached document, and WebSocket
+commands edit the cached document under its lock
 
 ## Context
 

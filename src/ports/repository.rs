@@ -349,12 +349,32 @@ pub trait DocumentRepository: Sync + Send {
         }
         Ok(summaries)
     }
+    /// Applies a client's update to the document and appends what it added
+    /// to the log; `None` when the document does not exist. An update that
+    /// adds nothing is stored nowhere and answered with the newest event
+    /// (`FR-COLLAB-020`). One that builds on changes the document lacks fails
+    /// with [`RepositoryError::MissingPredecessors`], storing nothing
+    /// (`FR-COLLAB-021`).
     async fn append_update(
         &self,
         id: DocumentId,
         actor_id: UserId,
         update: &[u8],
-    ) -> RepositoryResult<Option<DocumentUpdate>>;
+    ) -> RepositoryResult<Option<UpdateOutcome>>;
+    /// Makes `command` on the document and appends what it changed to the
+    /// log, as [`Self::append_update`] does for a client's update; `None`
+    /// when the document does not exist. The stored update holds only this
+    /// edit (`NFR-RELIABILITY-015`), and the edits made on one copy the
+    /// repository holds in memory share one CRDT client
+    /// (`NFR-RELIABILITY-018`). A command that changes nothing is stored
+    /// nowhere and answered with the newest event. One the document refuses
+    /// fails with [`RepositoryError::InvalidCommand`], storing nothing.
+    async fn apply_command(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        command: DocumentCommand,
+    ) -> RepositoryResult<Option<UpdateOutcome>>;
     async fn list_updates(
         &self,
         id: DocumentId,
@@ -565,12 +585,19 @@ pub fn plan_batch_document(
     };
     let mut document = CrdtDocument::restore(&planned.state, &[])
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-    let delta = document
-        .apply_update_and_encode_delta(update)
+    // An update that builds on changes the new document lacks can never
+    // apply to it, so it is refused like any other invalid update.
+    let Some(delta) = crate::crdt::decode_update(update)
+        .and_then(|decoded| document.apply_update_and_encode_delta(decoded))
         .map_err(|error| DocumentBatchError::InvalidUpdate {
             index,
             message: error.to_string(),
-        })?;
+        })?
+    else {
+        // It adds nothing, so there is nothing to store: the entry is
+        // created as if it had no update (`FR-COLLAB-020`).
+        return Ok(planned);
+    };
     if let Some(projected) = document
         .get_properties()
         .ok()
@@ -619,9 +646,86 @@ pub struct UserDocumentActivity {
     pub last_event_id: i64,
 }
 
+/// The largest encoded state a document may have (`FR-COLLAB-022`): what the
+/// server can still send a subscriber as one update.
+pub const MAX_DOCUMENT_STATE_BYTES: usize = 256 * 1024 * 1024;
+
+/// A document as the repository holds it: its encoded state, encoded once
+/// and shared by every read until the document changes, and the newest
+/// event it holds. The document itself is built from the
+/// state only when something reads it (`NFR-RELIABILITY-019`).
 pub struct LoadedDocument {
-    pub document: CrdtDocument,
+    state: Arc<[u8]>,
+    document: OnceLock<CrdtDocument>,
     pub last_event_id: i64,
+}
+
+impl LoadedDocument {
+    /// The document whose encoded state is `state`. `state` must be the
+    /// state of a document the repository holds, valid already: it is not
+    /// validated again.
+    pub(crate) fn new(state: Arc<[u8]>, last_event_id: i64) -> Self {
+        Self {
+            state,
+            document: OnceLock::new(),
+            last_event_id,
+        }
+    }
+
+    /// `document`, built already, and its encoded state.
+    #[cfg(test)]
+    pub(crate) fn from_document(document: CrdtDocument, last_event_id: i64) -> Self {
+        Self {
+            state: document.encode_state().into(),
+            document: OnceLock::from(document),
+            last_event_id,
+        }
+    }
+
+    /// The document's encoded state, as a subscriber receives it.
+    pub fn state(&self) -> &[u8] {
+        &self.state
+    }
+
+    /// The document, built from [`Self::state`] the first time it is read.
+    pub fn document(&self) -> &CrdtDocument {
+        self.document
+            .get_or_init(|| CrdtDocument::rebuild(&self.state))
+    }
+
+    /// The document, to change as a copy of its own: the repository's
+    /// state does not move with it.
+    pub fn into_document(self) -> CrdtDocument {
+        let Self {
+            state, document, ..
+        } = self;
+        document
+            .into_inner()
+            .unwrap_or_else(|| CrdtDocument::rebuild(&state))
+    }
+}
+
+/// An edit the server makes to a document itself, on behalf of a client's
+/// WebSocket command.
+#[derive(Clone, Debug)]
+pub enum DocumentCommand {
+    DefineShape {
+        name: String,
+        sections: BTreeMap<String, SectionType>,
+    },
+    SetSection(SetSection),
+}
+
+impl DocumentCommand {
+    /// Makes the command on `document`.
+    pub(crate) fn edit(&self, document: &mut CrdtDocument) -> Result<(), CrdtError> {
+        match self {
+            Self::DefineShape { name, sections } => document
+                .define_shape(name.clone(), sections.clone())
+                .map(drop),
+            Self::SetSection(operation) => document.set_section(operation),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -631,6 +735,36 @@ pub struct DocumentUpdate {
     pub created_at: DateTime<Utc>,
     pub update: Vec<u8>,
     pub section_changes: Vec<DocumentSectionChange>,
+}
+
+/// What [`DocumentRepository::append_update`] did with an update.
+#[derive(Clone, Debug)]
+pub enum UpdateOutcome {
+    /// The update added to the document; this event holds what it added.
+    Stored(DocumentUpdate),
+    /// The document already held everything the update carries, so nothing
+    /// was stored (`FR-COLLAB-020`). `last_event_id` is the document's
+    /// newest event.
+    Unchanged { last_event_id: i64 },
+}
+
+impl UpdateOutcome {
+    /// The event that holds the update: the stored one, or the newest event
+    /// of a document that already held it.
+    pub fn event_id(&self) -> i64 {
+        match self {
+            Self::Stored(event) => event.id,
+            Self::Unchanged { last_event_id } => *last_event_id,
+        }
+    }
+
+    /// The stored event, if the update added anything.
+    pub fn stored(self) -> Option<DocumentUpdate> {
+        match self {
+            Self::Stored(event) => Some(event),
+            Self::Unchanged { .. } => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -702,7 +836,9 @@ impl User {
         self
     }
 }
+use std::sync::{Arc, OnceLock};
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::crdt::CrdtDocument;
+use crate::crdt::{CrdtDocument, CrdtError, SectionType, SetSection};
