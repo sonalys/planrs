@@ -147,6 +147,11 @@ remain references.
   tell the writer which entry could not be added; an entry the server has not
   answered yet shall stay on the device and be saved later, also after a
   reload.
+- **FR-CHECK-058** When a writer marks or unmarks a checklist entry, the
+  system shall show the entry's new state at once and keep every row of the
+  checklist shown with its label, without a loading placeholder, while the
+  change is saved; when the change cannot be written, the entry shall show
+  its stored state again.
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
@@ -406,6 +411,15 @@ remain references.
   `FR-SYNC-037`/`FR-SYNC-038` in `socket.test.ts` and `replicas.test.ts`.
   Running-app check: entries typed with the server stopped stay on screen
   and are saved once it is back, also across a reload (`FR-SYNC-035`).
+- `FR-CHECK-058` — `checklistEntries.test.ts` marks an entry while its write
+  is held open and finds it marked at once with every row still shown, and
+  still so once the write and the entry's reread are done; a write that
+  fails shows the entry unmarked again (`toggleChecklist` in
+  `checklistItems.svelte.ts`, `setBlockChecklistEntryValue` and the in-place
+  `refreshBlockChecklist` in `blockChecklists.svelte.ts`). Restoring the old
+  reload, which emptied the block's values, fails the first test.
+  Running-app check (Chromium): marking an entry in a 31-entry checklist
+  shows no placeholder in any frame.
 - `FR-CHECK-055` — `checklistEntries.test.ts` presses Enter in the empty row
   after a block's last entry (also when that entry has indented entries) and
   asserts the row closes and a text block is asked for after the checklist,

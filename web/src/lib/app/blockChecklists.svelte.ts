@@ -458,15 +458,73 @@ export function blockChecklistForSection(
   return source ? blockChecklist(source.sourceId, source.section) : null
 }
 
-export async function refreshBlockChecklist(sectionId: string): Promise<void> {
+/**
+ * FR-CHECK-032, FR-CHECK-058: read the given entries again and swap their
+ * values in place. The block keeps every value it has while the read runs:
+ * emptying them would draw each row as a placeholder until the read is
+ * back, and leave the entries' live subscriptions writing to values nobody
+ * reads. Without entries, the list itself is read again.
+ */
+export async function refreshBlockChecklist(
+  sectionId: string,
+  entryIds: readonly DocumentId[] = [],
+): Promise<void> {
   const state = blockChecklistForSection(sectionId)
   if (!state) return
   const key = blockChecklistKey(state.sourceId, state.section)
-  blockChecklistItemValues.delete(key)
-  blockChecklistItemRedacted.delete(key)
-  // Keep the rendered entries while the reload runs. Dropping them unmounts
-  // every label editor and the entry being typed, and takes focus with them.
-  await loadBlockChecklist(sectionId, state.sourceId, state.section)
+  if (entryIds.length === 0) {
+    await loadBlockChecklist(sectionId, state.sourceId, state.section)
+    return
+  }
+  const { values, redacted } = blockChecklistMaps(key)
+  await Promise.all(
+    entryIds.map(async (id) => {
+      try {
+        const itemDocument = new WasmCrdtDocument()
+        itemDocument.loadSnapshot(await readPageState(id))
+        const itemSnapshot = parseSnapshot(itemDocument)
+        values.set(id, {
+          ...itemSnapshot.sections,
+          properties: itemSnapshot.properties,
+        })
+        redacted.delete(id)
+      } catch {
+        // Keep what is shown; the entry's subscription brings changes.
+      }
+    }),
+  )
+  refreshBlockChecklistItems(key)
+}
+
+/**
+ * FR-CHECK-058: show a change to an entry's value at once, before the write
+ * that makes it is answered. A final refusal resets the entry's document,
+ * and its subscription brings the stored value back (FR-SYNC-037).
+ */
+export function setBlockChecklistEntryValue(
+  sectionId: string,
+  entryId: DocumentId,
+  path: string,
+  value: unknown,
+  isProperty: boolean,
+): void {
+  const state = blockChecklistForSection(sectionId)
+  // A nested path is left to the entry's subscription.
+  if (!state || path === '' || path.includes('.')) return
+  const key = blockChecklistKey(state.sourceId, state.section)
+  const { values } = blockChecklistMaps(key)
+  const current = values.get(entryId) ?? {}
+  const properties =
+    current.properties && typeof current.properties === 'object'
+      ? (current.properties as Record<string, unknown>)
+      : {}
+  values.set(
+    entryId,
+    isProperty
+      ? { ...current, properties: { ...properties, [path]: value } }
+      : { ...current, [path]: value },
+  )
+  refreshBlockChecklistItems(key)
 }
 
 export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {

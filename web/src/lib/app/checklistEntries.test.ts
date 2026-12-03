@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { documentId } from '@/lib/models/ids'
+import type { ChecklistItemState } from '@/lib/models/checklist'
 import type { ReferenceAnnotation } from '@/lib/models/types'
 
 /*
@@ -89,9 +90,31 @@ vi.mock('@/lib/api/socket', async (importOriginal) => ({
     close(): void {}
   },
 }))
+// An entry's own document is written through a one-off socket; the test
+// holds that write open (`gate`) or fails it (`fail`).
+const entryWrites = vi.hoisted(() => ({
+  gate: Promise.resolve() as Promise<void>,
+  fail: false,
+  count: 0,
+}))
 vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
   readPageState: () => Promise.reject(new Error('no server in this test')),
+  withDocumentSocket: async (
+    _id: string,
+    action: (document: unknown, socket: unknown) => unknown,
+  ) => {
+    await entryWrites.gate
+    if (entryWrites.fail) throw new Error('not written')
+    entryWrites.count += 1
+    await action(
+      {
+        setProperty: () => new Uint8Array([1]),
+        setSection: () => new Uint8Array([1]),
+      },
+      { sendUpdate: () => {} },
+    )
+  },
 }))
 
 // An entry is a part of its list (DR-0023); the app reads it as readable
@@ -135,6 +158,8 @@ const { blockChecklistItems, primeBlockChecklist, setChecklistList } = await imp
 )
 const { noticesState } = await import('./notices.svelte')
 const { stepPageHistory } = await import('./pageHistory')
+const { toggleChecklist } = await import('./checklistItems.svelte')
+const { accessState } = await import('./access.svelte')
 const { PAGE_CONTENT_TYPE } = await import('./documents.svelte')
 
 const SECTION = '0190a000-0000-7000-8000-000000000e01'
@@ -166,6 +191,10 @@ beforeEach(() => {
   replicas.created = []
   replicas.outcome = 'stored'
   unsynced.clear()
+  entryWrites.gate = Promise.resolve()
+  entryWrites.fail = false
+  entryWrites.count = 0
+  accessState.accessControl = null
   noticesState.editorError = ''
   checklistEntriesState.checklistDraft = null
 })
@@ -220,6 +249,16 @@ describe('Enter in a new-entry row with text', () => {
     replicas.lists.set(LIST, JSON.stringify([entry(ALPHA)]))
     primeBlockChecklist(LIST, 'checklist', SECTION, [entry(ALPHA)], [])
     draftAfter(ALPHA)
+  }
+
+  /** The member may write the page and its entries. */
+  function grantWrite(): void {
+    accessState.pageCanWrite = true
+    accessState.accessControl = {
+      hasDocument: () => true,
+      canReadDocumentById: () => true,
+      canWriteDocumentById: () => true,
+    } as unknown as typeof accessState.accessControl
   }
 
   function rowTargets(): string[] {
@@ -348,5 +387,48 @@ describe('Enter in a new-entry row with text', () => {
     await stepPageHistory('redo')
 
     expect(replicas.writes).toHaveLength(writes)
+  })
+
+  // FR-CHECK-058: marking an entry shows at once, and no row of the
+  // checklist turns into a placeholder while the change is saved.
+  it('shows a marked entry at once and keeps every row shown while it is saved', async () => {
+    blockWithAlpha()
+    grantWrite()
+    handleChecklistDraftEnter(SECTION, '<p>theta</p>')
+    await vi.waitFor(() => expect(rowTargets()).toHaveLength(2))
+    const row = () => blockChecklistItems(SECTION)[1]
+    const allShown = () => blockChecklistItems(SECTION).every((item) => item.loaded)
+    expect(row()?.done).toBe(false)
+    let release: () => void = () => {}
+    entryWrites.gate = new Promise((resolve) => {
+      release = resolve
+    })
+
+    const marking = toggleChecklist(row() as ChecklistItemState, SECTION)
+
+    expect(row()?.done).toBe(true)
+    expect(allShown()).toBe(true)
+    release()
+    await marking
+    expect(entryWrites.count).toBe(1)
+    expect(row()?.done).toBe(true)
+    expect(row()?.label).toContain('theta')
+    expect(allShown()).toBe(true)
+  })
+
+  // FR-CHECK-058: a change that could not be written shows what the entry
+  // holds again.
+  it('shows the entry as it was when marking it could not be written', async () => {
+    blockWithAlpha()
+    grantWrite()
+    handleChecklistDraftEnter(SECTION, '<p>iota</p>')
+    await vi.waitFor(() => expect(rowTargets()).toHaveLength(2))
+    const row = () => blockChecklistItems(SECTION)[1]
+    entryWrites.fail = true
+
+    await toggleChecklist(row() as ChecklistItemState, SECTION)
+
+    expect(row()?.done).toBe(false)
+    expect(blockChecklistItems(SECTION).every((item) => item.loaded)).toBe(true)
   })
 })
