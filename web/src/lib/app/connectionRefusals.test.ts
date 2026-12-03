@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { serverFrameEvent, updateFrameEvent } from '@/test/wireFrames'
 
 vi.mock('@/lib/api/graphql', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/graphql')>()),
@@ -45,7 +46,7 @@ class FakeWebSocket {
 
   readyState = FakeWebSocket.CONNECTING
   binaryType = 'blob'
-  readonly sent: Array<string | ArrayBuffer> = []
+  readonly sent: unknown[] = []
   onopen: ((event: Event) => void) | null = null
   onmessage: ((event: MessageEvent) => void) | null = null
   onerror: ((event: Event) => void) | null = null
@@ -60,7 +61,7 @@ class FakeWebSocket {
     })
   }
 
-  send(data: string | ArrayBuffer): void {
+  send(data: unknown): void {
     this.sent.push(data)
   }
 
@@ -68,10 +69,12 @@ class FakeWebSocket {
     this.readyState = FakeWebSocket.CLOSED
   }
 
-  receive(message: unknown): void {
-    const data =
-      message instanceof ArrayBuffer ? message : JSON.stringify(message)
-    this.onmessage?.(new MessageEvent('message', { data }))
+  receive(message: ArrayBuffer | ({ type: string } & Record<string, unknown>)): void {
+    this.onmessage?.(
+      message instanceof ArrayBuffer
+        ? updateFrameEvent(message)
+        : serverFrameEvent(message),
+    )
   }
 }
 

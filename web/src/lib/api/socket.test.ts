@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
+import {
+  sentCommands,
+  sentUpdates,
+  serverFrameEvent,
+  updateFrameEvent,
+} from '@/test/wireFrames'
 
 // The size limit, scaled down so a test can go over it with a real update.
 vi.mock('./chunks', async (importOriginal) => ({
@@ -65,7 +71,7 @@ class FakeWebSocket {
 
   readyState = FakeWebSocket.CONNECTING
   binaryType = 'blob'
-  readonly sent: Array<string | ArrayBuffer> = []
+  readonly sent: unknown[] = []
   onopen: ((event: Event) => void) | null = null
   onmessage: ((event: MessageEvent) => void) | null = null
   onerror: ((event: Event) => void) | null = null
@@ -80,7 +86,7 @@ class FakeWebSocket {
     })
   }
 
-  send(data: string | ArrayBuffer): void {
+  send(data: unknown): void {
     this.sent.push(data)
   }
 
@@ -92,26 +98,25 @@ class FakeWebSocket {
     )
   }
 
-  receiveJSON(message: unknown): void {
-    this.onmessage?.(
-      new MessageEvent('message', { data: JSON.stringify(message) }),
-    )
+  receiveJSON(message: { type: string } & Record<string, unknown>): void {
+    this.onmessage?.(serverFrameEvent(message))
+  }
+
+  /** Several messages in one frame (FR-WS-004). */
+  receiveFrame(...messages: Array<{ type: string } & Record<string, unknown>>): void {
+    this.onmessage?.(serverFrameEvent(...messages))
   }
 
   receiveBinary(frame: ArrayBuffer): void {
-    this.onmessage?.(new MessageEvent('message', { data: frame }))
+    this.onmessage?.(updateFrameEvent(frame))
   }
 
   jsonMessages(): Array<Record<string, unknown>> {
-    return this.sent
-      .filter((message): message is string => typeof message === 'string')
-      .map((message) => JSON.parse(message) as Record<string, unknown>)
+    return sentCommands(this.sent)
   }
 
   binaryFrames(): Uint8Array[] {
-    return this.sent
-      .filter((message): message is ArrayBuffer => message instanceof ArrayBuffer)
-      .map((message) => new Uint8Array(message))
+    return sentUpdates(this.sent)
   }
 
   private readonly answered = new Map<string, number>()
@@ -601,14 +606,56 @@ describe('document sockets', () => {
     await vi.waitFor(() => expect(requests).toBe(1))
 
     // Read-only sockets still publish presence, but never document writes.
+    // FR-WS-006: as raw bytes, not text.
     socket.sendAwareness(new Uint8Array([5, 6, 7]))
     await vi.waitFor(() => {
       expect(transport.jsonMessages().at(-1)).toEqual({
         type: 'awareness',
         document_id: target,
-        update: 'BQYH',
+        update: new Uint8Array([5, 6, 7]),
       })
     })
+    expect(transport.sent.every((data) => typeof data !== 'string')).toBe(true)
+  })
+
+  // FR-WS-004
+  it('handles the messages of one frame in order', async () => {
+    const target = documentId('0190a000-0000-7000-8000-000000000209')
+    const states: Uint8Array[] = []
+    const events: number[] = []
+    open(
+      new DocumentSocket(
+        target,
+        { kind: 'document' },
+        {
+          onInitial(state) {
+            states.push(state)
+          },
+          onUpdate(_update, event) {
+            if (event) events.push(event.id)
+          },
+        },
+      ),
+    )
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    const doc = new Y.Doc()
+    doc.getMap('properties').set('title', 'First')
+    const state = Y.encodeStateAsUpdate(doc)
+    // The acknowledgement and the first state share a frame (FR-WS-008).
+    transport.receiveFrame(
+      { type: 'subscribed', document_id: target, scope: 'document', last_event_id: 1 },
+      { type: 'update', document_id: target, payload: state },
+    )
+    await vi.waitFor(() => expect(states).toHaveLength(1))
+    // An event and the update it announces share a frame (FR-WS-009).
+    const before = Y.encodeStateVector(doc)
+    doc.getMap('properties').set('title', 'Second')
+    transport.receiveFrame(
+      { type: 'document_event', document_id: target, id: 2, resync: false },
+      { type: 'update', document_id: target, payload: Y.encodeStateAsUpdate(doc, before) },
+    )
+    await vi.waitFor(() => expect(events).toEqual([2]))
   })
 
   // FR-SYNC-013

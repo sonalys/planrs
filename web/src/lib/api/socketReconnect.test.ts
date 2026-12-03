@@ -1,9 +1,11 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { serverFrameEvent, updateFrameEvent } from '@/test/wireFrames'
 import { documentId, newSectionId } from '@/lib/models/ids'
 import { cacheDocumentInitial, snapshotFromState } from './offline'
 import { setSessionEndedHandler } from './sessionEnd'
 import { DocumentSocket, reconnectAccess, subscribeAccess } from './socket'
 import { initWasm, WasmCrdtDocument } from './wasm'
+import { WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION } from './wire'
 
 class OpenWebSocket {
   static readonly CONNECTING = 0
@@ -18,7 +20,7 @@ class OpenWebSocket {
   onmessage: ((event: MessageEvent) => void) | null = null
   onerror: ((event: Event) => void) | null = null
   onclose: ((event: CloseEvent) => void) | null = null
-  readonly sent: Array<string | ArrayBuffer> = []
+  readonly sent: unknown[] = []
 
   constructor(readonly url: string) {
     OpenWebSocket.instances.push(this)
@@ -29,7 +31,7 @@ class OpenWebSocket {
     })
   }
 
-  send(data: string | ArrayBuffer): void {
+  send(data: unknown): void {
     this.sent.push(data)
   }
 
@@ -45,14 +47,12 @@ class OpenWebSocket {
     this.onclose?.(new CloseEvent('close', { code }))
   }
 
-  receiveJSON(message: unknown): void {
-    this.onmessage?.(
-      new MessageEvent('message', { data: JSON.stringify(message) }),
-    )
+  receiveJSON(message: { type: string } & Record<string, unknown>): void {
+    this.onmessage?.(serverFrameEvent(message))
   }
 
   receiveBinary(frame: ArrayBuffer): void {
-    this.onmessage?.(new MessageEvent('message', { data: frame }))
+    this.onmessage?.(updateFrameEvent(frame))
   }
 }
 
@@ -199,6 +199,52 @@ describe('ended session on the transport', () => {
     vi.advanceTimersByTime(60_000)
     expect(OpenWebSocket.instances.length).toBeGreaterThan(afterEnd + 1)
     expect(ended).toHaveBeenCalledOnce()
+    unsubscribe()
+  })
+})
+
+describe('wire version', () => {
+  beforeEach(() => {
+    OpenWebSocket.instances = []
+    vi.stubGlobal('WebSocket', OpenWebSocket)
+    vi.spyOn(window.navigator, 'onLine', 'get').mockReturnValue(true)
+    sessionStorage.clear()
+  })
+
+  afterEach(() => {
+    sessionStorage.clear()
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+  })
+
+  // FR-WS-001, FR-WS-003
+  it.each([
+    ['reloads once the server speaks another version', null, 1],
+    ['stays offline when it reloaded for that in the last minute', 1_000, 0],
+  ])('%s', async (_name, reloadedAgo, reloads) => {
+    if (reloadedAgo !== null) {
+      sessionStorage.setItem('planrs.wireReloadAt', String(Date.now() - reloadedAgo))
+    }
+    // A hub of its own: a mismatch ends a hub's connections for good.
+    vi.resetModules()
+    const socket = await import('./socket')
+    const reload = vi.fn()
+    socket.setAppReload(reload)
+    const unsubscribe = socket.subscribeAccess(() => {})
+    const transport = await openedSocket()
+    const url = new URL(transport.url)
+    expect(url.pathname).toBe('/api/ws')
+    expect(url.searchParams.get('wire')).toBe(String(WIRE_VERSION))
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    transport.serverClose(WIRE_MISMATCH_CLOSE_CODE)
+    expect(reload).toHaveBeenCalledTimes(reloads)
+    // Reconnecting would be refused again: nothing reconnects.
+    const opened = OpenWebSocket.instances.length
+    vi.advanceTimersByTime(60_000)
+    window.dispatchEvent(new Event('online'))
+    expect(OpenWebSocket.instances).toHaveLength(opened)
     unsubscribe()
   })
 })
