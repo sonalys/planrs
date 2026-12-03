@@ -283,7 +283,7 @@ Each stage is merged by itself and leaves the product working.
 
 - Stage 1: `src/crdt.rs` (`set_block`, `add_block`, `remove_block`,
   `move_block`, `set_block_parent`, `shown_block_parents`, `place_in_list`,
-  `references`, `set_reference`); `web/src/lib/models/indexTree.ts`
+  `references`, `set_reference`, `mentions`, `set_mention`); `web/src/lib/models/indexTree.ts`
   (`readIndexTree`, `pageOrderPlacement`),
   `web/src/lib/collab/indexDocument.ts`,
   `web/src/lib/app/workspaceIndex.svelte.ts` (`writeIndex`).

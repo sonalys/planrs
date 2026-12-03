@@ -47,6 +47,10 @@ export class WasmCrdtDocument {
     listIds(name: string): string;
     loadSnapshot(snapshot: Uint8Array | number[]): void;
     /**
+     * The ids of the members this document tags, as a JSON array.
+     */
+    mentions(): string;
+    /**
      * Merges an update the server stored, or one the editor bound to
      * this copy already holds, without the copy of the whole document
      * `applyUpdate` keeps to fall back to. Returns whether anything
@@ -112,6 +116,11 @@ export class WasmCrdtDocument {
      * placed before the block `before`, or last (DR-0060).
      */
     setBlock(value_json: string, before?: string | null): Uint8Array;
+    /**
+     * Registers a member this document tags, or with `tagged` false
+     * takes the member out of the register.
+     */
+    setMention(id: string, tagged: boolean): Uint8Array;
     setPageBlock(index: number, value_json: string): Uint8Array;
     setPageBlocks(blocks_json: string): Uint8Array;
     setProperty(name: string, value_json: string): Uint8Array;
@@ -191,6 +200,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_listIds: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_mentions: (a: number, b: number) => void;
     readonly wasmcrdtdocument_mergeTrustedUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_moveBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_moveBlocks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
@@ -207,6 +217,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
