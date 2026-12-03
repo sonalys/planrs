@@ -6,6 +6,7 @@ export const __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
 export const __wbg_workspacecore_free: (a: number, b: number) => void;
 export const authModel: (a: number) => void;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+export const updateId: (a: number, b: number, c: number) => void;
 export const verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
 export const wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
 export const wasmaccesscontrol_canManageFolders: (a: number) => number;

@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
+
+// The size limit, scaled down so a test can go over it with a real update.
+vi.mock('./chunks', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./chunks')>()),
+  MAX_UPDATE_SIZE: 4096,
+}))
 import { documentId } from '@/lib/models/ids'
 import {
   discardUpdatesRequiring,
@@ -18,7 +24,7 @@ import {
   type UpdatesRefused,
   updateOutcome,
 } from './socket'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
+import { initWasm, parseSnapshot, updateId, WasmCrdtDocument } from './wasm'
 import { referenceSection, type PageReference } from '@/lib/models/references'
 import {
   cacheDocumentInitial,
@@ -106,6 +112,25 @@ class FakeWebSocket {
     return this.sent
       .filter((message): message is ArrayBuffer => message instanceof ArrayBuffer)
       .map((message) => new Uint8Array(message))
+  }
+
+  private readonly answered = new Map<string, number>()
+
+  /**
+   * FR-COLLAB-018: the update id of the oldest update of the document this
+   * fake server has not answered yet, computed from its bytes as the real
+   * server does. It answers in the order it received the updates.
+   */
+  nextUpdateId(id: string): string {
+    const prefix = [...documentIdBytes(id)].join()
+    const frames = this.binaryFrames().filter(
+      (frame) => [...frame.subarray(0, 16)].join() === prefix,
+    )
+    const answered = this.answered.get(id) ?? 0
+    const frame = frames[answered]
+    if (!frame) throw new Error('no update of the document awaits an answer')
+    this.answered.set(id, answered + 1)
+    return updateId(frame.subarray(16))
   }
 }
 
@@ -817,24 +842,19 @@ describe('document sockets', () => {
     transport.receiveJSON({
       type: 'update_rejected',
       document_id: indexId,
+      update_id: transport.nextUpdateId(indexId),
       message: 'Forbidden',
       retry: false,
     })
+    // ...and the view converges to the server's state in the same frame,
+    // from the confirmed state this tab holds.
+    expect(resets).toBe(1)
     expect(await updateOutcome(key)).toBe('refused')
     await vi.waitFor(async () => expect(await readPendingUpdates(indexId)).toEqual([]))
-    // ...and the document converges to the server's state.
-    await vi.waitFor(() => expect(subscribesFor(transport, indexId)).toBe(2))
-    transport.receiveJSON({
-      type: 'subscribed',
-      document_id: indexId,
-      scope: 'stream',
-      last_event_id: 0,
-    })
-    transport.receiveBinary(binaryFrame(indexId, rename.initial))
-    await vi.waitFor(() => expect(resets).toBe(1))
     if (!shown) throw new Error('nothing was shown')
     expect(folderName(await snapshotFromState(shown))).toBe('Projects')
     expect(transport.binaryFrames()).toHaveLength(1)
+    expect(subscribesFor(transport, indexId)).toBe(1)
   })
 
   // FR-COLLAB-018, FR-SYNC-037: a stale write is answered with
@@ -876,21 +896,15 @@ describe('document sockets', () => {
       transport.receiveJSON({
         type: 'update_rejected',
         document_id: indexId,
+        update_id: transport.nextUpdateId(indexId),
         message: 'Forbidden',
         retry: false,
       })
 
+      expect(resets).toBe(1)
       expect(await updateOutcome(key ?? '')).toBe('refused')
       await vi.waitFor(() => expect(refused).toEqual(['Forbidden']))
-      await vi.waitFor(() => expect(subscribesFor(transport, indexId)).toBe(2))
-      transport.receiveJSON({
-        type: 'subscribed',
-        document_id: indexId,
-        scope: 'stream',
-        last_event_id: 0,
-      })
-      transport.receiveBinary(binaryFrame(indexId, rename.initial))
-      await vi.waitFor(() => expect(resets).toBe(1))
+      expect(subscribesFor(transport, indexId)).toBe(1)
       expect(statuses).not.toContain(`closed:${DOCUMENT_UNAVAILABLE}`)
       expect(socket.hasInitialState()).toBe(true)
     } finally {
@@ -1015,6 +1029,21 @@ describe('update answers', () => {
     }
   }
 
+  /** The client an update adds items for (FR-COLLAB-018 ids name it). */
+  function clientOf(update: Uint8Array): string {
+    return updateId(update).split(':')[0] ?? ''
+  }
+
+  /** Whether a server holding `state` can apply `update` whole. */
+  function acceptedOn(state: Uint8Array, update: Uint8Array): boolean {
+    const document = new Y.Doc()
+    Y.applyUpdate(document, state)
+    Y.applyUpdate(document, update)
+    const accepted = document.store.pendingStructs === null
+    document.destroy()
+    return accepted
+  }
+
   /** A subscriber that keeps the document as the page or a replica does. */
   function holder() {
     const state = {
@@ -1073,15 +1102,28 @@ describe('update answers', () => {
     transport.receiveBinary(binaryFrame(id, update))
   }
 
-  function ack(transport: FakeWebSocket, id: string): void {
+  /** Stores the oldest unanswered update of the document, or `updateId`. */
+  function ack(transport: FakeWebSocket, id: string, update_id?: string): void {
     eventId += 1
-    transport.receiveJSON({ type: 'update_ack', document_id: id, id: eventId })
+    transport.receiveJSON({
+      type: 'update_ack',
+      document_id: id,
+      update_id: update_id ?? transport.nextUpdateId(id),
+      id: eventId,
+    })
   }
 
-  function reject(transport: FakeWebSocket, id: string, retry: boolean): void {
+  /** Refuses the oldest unanswered update of the document, or `updateId`. */
+  function reject(
+    transport: FakeWebSocket,
+    id: string,
+    retry: boolean,
+    update_id?: string,
+  ): void {
     transport.receiveJSON({
       type: 'update_rejected',
       document_id: id,
+      update_id: update_id ?? transport.nextUpdateId(id),
       message: retry ? 'Could not store the update' : 'Forbidden',
       retry,
     })
@@ -1115,25 +1157,83 @@ describe('update answers', () => {
   }
 
   // FR-COLLAB-018
-  it('matches acks and refusals to the updates in the order they were sent', async () => {
+  it('settles exactly the update each answer names, in whatever order the answers come', async () => {
     const id = documentId('0190a000-0000-7000-8000-000000000301')
     const { socket, transport, doc } = await streamWithStateA(id)
 
-    const first = socket.sendUpdate(doc.setProperty('one', '1'))
-    const second = socket.sendUpdate(doc.setProperty('two', '2'))
-    const third = socket.sendUpdate(doc.setProperty('three', '3'))
+    const updates = [
+      doc.setProperty('one', '1'),
+      doc.setProperty('two', '2'),
+      doc.setProperty('three', '3'),
+    ]
+    const [first, second, third] = updates.map((update) => socket.sendUpdate(update))
+    const [firstId, secondId, thirdId] = updates.map((update) => updateId(update))
+    expect(new Set([firstId, secondId, thirdId]).size).toBe(3)
     expect(transport.binaryFrames()).toHaveLength(3)
     await vi.waitFor(async () => expect(await pendingKeys(id)).toHaveLength(3))
 
+    // The third is stored before the first is refused for now.
+    ack(transport, id, thirdId)
+    reject(transport, id, true, firstId)
+    ack(transport, id, secondId)
+
+    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([first]))
+    expect(await outcomeNow(second)).toBe('stored')
+    expect(await outcomeNow(third)).toBe('stored')
+    expect(await outcomeNow(first)).toBe('pending')
+  })
+
+  // FR-COLLAB-018
+  it('ignores an answer naming an update this connection does not await', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000323')
+    const { socket, transport, doc } = await streamWithStateA(id)
+    const key = socket.sendUpdate(doc.setProperty('kept', '1'))
+    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([key]))
+
+    // Answers for updates it never sent, or sent on an earlier connection.
+    ack(transport, id, '424242:0-1')
+    reject(transport, id, false, 'h:0123456789abcdef')
+    await new Promise((resolve) => setTimeout(resolve, 25))
+
+    expect(await pendingKeys(id)).toEqual([key])
+    expect(await outcomeNow(key)).toBe('pending')
+    expect(subscribeCount(transport, id)).toBe(1)
     ack(transport, id)
-    reject(transport, id, true)
+    expect(await updateOutcome(key ?? '')).toBe('stored')
+  })
+
+  // FR-COLLAB-018: an update that only deletes adds no items; it is named by
+  // the hash of its bytes.
+  it('matches an update that only deletes by its hash id', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000324')
+    const { socket, transport, doc } = await streamWithStateA(id)
+    const removed = doc.removeProperty('title')
+    expect(updateId(removed)).toMatch(/^h:[0-9a-f]{16}$/)
+    const key = socket.sendUpdate(removed)
+
     ack(transport, id)
 
-    // The second ack clears the third update, not the refused second one.
-    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([second]))
-    expect(await outcomeNow(first)).toBe('stored')
-    expect(await outcomeNow(third)).toBe('stored')
-    expect(await outcomeNow(second)).toBe('pending')
+    expect(await updateOutcome(key ?? '')).toBe('stored')
+    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+  })
+
+  // FR-COLLAB-018: the device refuses an update over the size limit itself,
+  // finally, without sending it.
+  it('refuses an update over the size limit without sending it', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000325')
+    const { socket, transport, writer, doc } = await streamWithStateA(id)
+    const tooLarge = doc.setProperty('notes', JSON.stringify('x'.repeat(5_000)))
+    expect(tooLarge.length).toBeGreaterThan(4096)
+
+    const key = socket.sendUpdate(tooLarge)
+
+    expect(transport.binaryFrames()).toHaveLength(0)
+    expect(await updateOutcome(key ?? '')).toBe('refused')
+    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    // Rolled back like any final refusal: at once, from the confirmed state.
+    expect(writer.state.resets).toBe(1)
+    expect(contentOf(writer.state.doc ?? doc).properties.notes).toBeUndefined()
+    expect(subscribeCount(transport, id)).toBe(1)
   })
 
   // FR-SYNC-035
@@ -1197,9 +1297,9 @@ describe('update answers', () => {
     sameList?: boolean
     /** B0 is stored before B; B2 is written on top of B. */
     before?: boolean
-    /** D arrives after the refusal, before the fresh state. */
+    /** D arrives after the refusal. */
     after?: boolean
-    /** The server relays C once more after the reset. */
+    /** The server relays C (and B0) once more after the reset. */
     echo?: boolean
   }
 
@@ -1275,53 +1375,68 @@ describe('update answers', () => {
 
     reject(transport, id, false)
 
-    // The document is asked for again, and B (with what follows it) goes.
-    await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(4))
-    // An edit made while it is rebuilt is discarded with B (DR-0051).
-    expect(writing.sendUpdate(doc.setProperty('meanwhile', '1'))).toBeNull()
+    // In the frame the refusal arrives, from the confirmed state this tab
+    // holds: every view shows what the server stored (A + C, and B0, whose
+    // ack moved it there before any echo of it), and nothing of B or of
+    // what was built on it. Nothing is asked of the server.
+    const stored = contentOf(server)
+    expect(stored.properties.local).toBeUndefined()
+    expect(stored.properties.remote).toBe('C')
+    if (options.before) expect(stored.properties.kept).toBe('B0')
+    expect(stored.blocks).toEqual(
+      options.sameList
+        ? ['a1:First', 'a4:Remote', 'a2:Second']
+        : ['a1:First', 'a2:Second'],
+    )
+    expect(writer.state.resets).toBe(1)
+    expect(page.state.resets).toBe(1)
+    expect(contentOf(writer.state.doc ?? doc)).toEqual(stored)
+    expect(contentOf(page.state.doc ?? doc)).toEqual(stored)
+    // The hub's replica: what a subscriber joining now starts from.
+    const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
+    expect(contentOf(copyOf(await joined.waitForInitial()))).toEqual(stored)
+    await vi.waitFor(() => expect(sections.at(-1)).toEqual(stored.properties))
+    expect(subscribeCount(transport, id)).toBe(3)
     expect(await updateOutcome(refusedKey ?? '')).toBe('refused')
     await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
     expect(refused).toEqual([id])
+    // B2 reaches the server without B before it: refused for its missing
+    // predecessors, it was discarded already and is not told again.
+    if (later) {
+      reject(transport, id, false)
+      expect(await updateOutcome(later)).toBe('refused')
+    }
+    if (kept) expect(await updateOutcome(kept)).toBe('stored')
+
+    // A rebuilt copy writes under a new client id, so its next edit cannot
+    // collide with the clocks of B, and the server's state takes it.
+    const rebuilt = writer.state.doc ?? doc
+    const next = rebuilt.setProperty('next', '"E"')
+    expect(clientOf(next)).not.toBe(clientOf(B))
+    expect(acceptedOn(server.encodeState(), next)).toBe(true)
+    expect(writing.sendUpdate(next)).not.toBeNull()
+    server.applyUpdate(next)
+    ack(transport, id)
 
     if (options.after) {
       const D = remote.setProperty('after', '"D"')
       server.applyUpdate(D)
       relay(transport, id, D)
     }
-
-    // The server never stored B: its state is A + C (+ D).
-    acknowledge(transport, id, 'stream')
-    transport.receiveBinary(binaryFrame(id, server.encodeState()))
-    await vi.waitFor(() => expect(writer.state.resets).toBe(1))
-    await vi.waitFor(() => expect(page.state.resets).toBe(1))
-    if (later) {
-      reject(transport, id, false)
-      expect(await updateOutcome(later)).toBe('refused')
-    }
-
     const expected = contentOf(server)
-    expect(expected.properties.local).toBeUndefined()
-    expect(expected.properties.remote).toBe('C')
-    if (options.before) expect(expected.properties.kept).toBe('B0')
     if (options.after) expect(expected.properties.after).toBe('D')
-    expect(expected.blocks).toEqual(
-      options.sameList
-        ? ['a1:First', 'a4:Remote', 'a2:Second']
-        : ['a1:First', 'a2:Second'],
-    )
     expect(contentOf(writer.state.doc ?? doc)).toEqual(expected)
     expect(contentOf(page.state.doc ?? doc)).toEqual(expected)
-    await vi.waitFor(() => expect(sections.at(-1)).toEqual(expected.properties))
-    // The hub's replica: what a subscriber joining now starts from.
-    const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
-    expect(contentOf(copyOf(await joined.waitForInitial()))).toEqual(expected)
 
     if (options.echo) {
+      // Echoes of what the confirmed state holds change nothing.
       relay(transport, id, C)
+      if (options.before) relay(transport, id, server.encodeState())
       expect(contentOf(writer.state.doc ?? doc)).toEqual(expected)
       expect(contentOf(page.state.doc ?? doc)).toEqual(expected)
     }
-    if (kept) expect(await updateOutcome(kept)).toBe('stored')
+    await vi.waitFor(() => expect(sections.at(-1)).toEqual(expected.properties))
+    expect(subscribeCount(transport, id)).toBe(3)
     // The subscriptions stayed open throughout, and were never closed.
     for (const statuses of [writer.state.statuses, page.state.statuses]) {
       expect(statuses).not.toContain(`closed:${DOCUMENT_UNAVAILABLE}`)
@@ -1350,7 +1465,7 @@ describe('update answers', () => {
   })
 
   // FR-SYNC-037
-  it('keeps a remote update that arrives between the refusal and the fresh state', async () => {
+  it('applies a remote update that arrives after the refusal as usual', async () => {
     await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000307'), {
       after: true,
     })
@@ -1360,6 +1475,7 @@ describe('update answers', () => {
   it('is not changed by the server relaying the remote update again after the reset', async () => {
     await rejectAfterRemote(documentId('0190a000-0000-7000-8000-000000000308'), {
       sameList: true,
+      before: true,
       after: true,
       echo: true,
     })
@@ -1396,12 +1512,10 @@ describe('update answers', () => {
     await vi.waitFor(() => expect(transport.binaryFrames()).toHaveLength(1))
 
     reject(transport, id, false)
-    await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
+    // At once, from the server's state this tab holds: no new subscription.
+    expect(page.state.resets).toBe(1)
     expect(await updateOutcome(key)).toBe('refused')
-    acknowledge(transport, id, 'document')
-    transport.receiveBinary(binaryFrame(id, server.encodeState()))
-
-    await vi.waitFor(() => expect(page.state.resets).toBe(1))
+    expect(subscribeCount(transport, id)).toBe(1)
     const shown = contentOf(page.state.doc as WasmCrdtDocument)
     expect(shown).toEqual(contentOf(server))
     expect(shown.properties.local).toBeUndefined()
@@ -1415,10 +1529,8 @@ describe('update answers', () => {
     const { socket, transport, writer, doc } = await streamWithStateA(id)
     socket.sendUpdate(doc.setProperty('refused', '1'))
     reject(transport, id, false)
-    await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
-    acknowledge(transport, id, 'stream')
-    transport.receiveBinary(binaryFrame(id, stateA()))
-    await vi.waitFor(() => expect(writer.state.resets).toBe(1))
+    expect(writer.state.resets).toBe(1)
+    expect(subscribeCount(transport, id)).toBe(1)
 
     // Updates keep arriving and writes keep going out.
     const other = copyOf(stateA())
@@ -1523,8 +1635,9 @@ describe('update answers', () => {
     })
   }
 
-  // FR-SYNC-037
-  it('keeps a rollback when the tab closes: the next session shows no stale copy and ends at A + C', async () => {
+  // FR-SYNC-037: with the confirmed state at hand, the rollback stores the
+  // right copy in the same step that discards the refused update.
+  it('stores the rolled-back copy with the discard, so a closed tab never shows the refused edit', async () => {
     const id = documentId('0190a000-0000-7000-8000-00000000030e')
     const server = copyOf(stateA())
     const remote = copyOf(stateA())
@@ -1546,15 +1659,60 @@ describe('update answers', () => {
 
     reject(transport, id, false)
     expect(await updateOutcome(refusedKey ?? '')).toBe('refused')
+    const expected = contentOf(server)
+    expect(expected.properties).toMatchObject({ title: 'A', remote: 'C' })
+    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    const stored = await storedRecord(id)
+    expect(stored?.rolledBackFrom).toBeUndefined()
+    if (!ArrayBuffer.isView(stored?.state)) throw new Error('the copy is not stored')
+    expect(contentOf(copyOf(stored.state as Uint8Array))).toEqual(expected)
+
+    // The tab closes; the next session shows the right copy offline.
+    socket.close()
+    vi.resetModules()
+    const nextOffline = await import('./offline')
+    const copy = await nextOffline.readCachedState(id)
+    if (!copy) throw new Error('no copy')
+    expect(contentOf(copyOf(copy))).toEqual(expected)
+  })
+
+  // FR-SYNC-037: without a confirmed state (no subscription of the document
+  // is open in the tab), the device drops its copy behind a durable marker
+  // and takes the server's state as a reset when it next comes.
+  it('keeps a rollback marker when the tab holds no confirmed state, and the next session ends at A + C', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000032e')
+    const server = copyOf(stateA())
+    const remote = copyOf(stateA())
+    // Something else keeps the connection open.
+    await streamWithStateA(documentId('0190a000-0000-7000-8000-00000000032f'))
+    const transport = FakeWebSocket.instances.at(-1) as FakeWebSocket
+    const writer = holder()
+    const socket = open(new DocumentSocket(id, { kind: 'stream' }, writer.handlers))
+    await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
+    acknowledge(transport, id, 'stream')
+    transport.receiveBinary(binaryFrame(id, stateA()))
+    await vi.waitFor(() => expect(socket.canReplay()).toBe(true))
+    const doc = writer.state.doc ?? copyOf(stateA())
+    const refusedKey = socket.sendUpdate(doc.setProperty('local', '"B"'))
+    const C = remote.setProperty('remote', '"C"')
+    server.applyUpdate(C)
+    relay(transport, id, C)
+    // Nothing in the tab holds the document when the answer comes.
+    socket.close()
+    window.dispatchEvent(new Event('pagehide'))
+
+    reject(transport, id, false)
+    expect(await updateOutcome(refusedKey ?? '')).toBe('refused')
     // In one step: the copy is gone, and a marker says why.
     await vi.waitFor(async () =>
       expect((await storedRecord(id))?.rolledBackFrom).toBe(refusedKey),
     )
     expect((await storedRecord(id))?.state).toHaveLength(0)
     expect(await pendingKeys(id)).toEqual([])
+    // The hub asks the server for the document's state itself.
+    await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
 
     // The tab closes before the server's state arrives.
-    socket.close()
     vi.resetModules()
     const next = await import('./socket')
     const nextOffline = await import('./offline')
@@ -1628,10 +1786,9 @@ describe('update answers', () => {
       await vi.waitFor(() => expect(seen.state.resets).toBe(1))
       expect(contentOf(seen.state.doc ?? first.doc).properties.local).toBeUndefined()
 
-      await vi.waitFor(() => expect(subscribeCount(first.transport, id)).toBe(2))
-      acknowledge(first.transport, id, 'stream')
-      first.transport.receiveBinary(binaryFrame(id, stateA()))
-      await vi.waitFor(() => expect(first.writer.state.resets).toBe(1))
+      // This tab holds the confirmed state: reset at once, nothing asked.
+      expect(first.writer.state.resets).toBe(1)
+      expect(subscribeCount(first.transport, id)).toBe(1)
       expect(contentOf(first.writer.state.doc ?? first.doc).properties.local).toBeUndefined()
     } finally {
       removeDocumentMutation(created)
@@ -1715,11 +1872,11 @@ describe('update answers', () => {
     const refusedKey = socket.sendUpdate(doc.setProperty('local', '"B"'))
     reject(transport, id, false)
     expect(await updateOutcome(refusedKey ?? '')).toBe('refused')
-    await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
-    acknowledge(transport, id, 'stream')
-    transport.receiveBinary(binaryFrame(id, stateA()))
-    await vi.waitFor(() => expect(writer.state.resets).toBe(1))
-    await vi.waitFor(async () => expect(await readRollbackMarker(id)).toBeNull())
+    expect(writer.state.resets).toBe(1)
+    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    expect(await readRollbackMarker(id)).toBeNull()
+    // The word reaches the other tab.
+    await new Promise((resolve) => setTimeout(resolve, 25))
 
     // Then, offline, the member edits it again here, and closes the tab.
     transport.close()

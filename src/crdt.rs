@@ -923,6 +923,59 @@ impl CrdtSnapshot {
     }
 }
 
+/// The id of an update (FR-COLLAB-018, DR-0051), computed from its bytes the
+/// same way on the server and, through WASM, on the device: the CRDT ids of
+/// the items it adds, as `client:from-to` (the client's lowest clock and the
+/// end of its highest block, exclusive) for each client in ascending order,
+/// joined by commas. These are the ranges `Y.parseUpdateMeta` reports.
+///
+/// An update that adds no items (it only deletes) has no CRDT id of its own;
+/// it is named by its content instead: see [`update_hash_id`].
+///
+/// # Errors
+///
+/// [`CrdtError::InvalidUpdate`] when the bytes are not a v1 update.
+pub fn update_id(update: &[u8]) -> Result<String, CrdtError> {
+    let decoded =
+        Update::decode_v1(update).map_err(|error| CrdtError::InvalidUpdate(error.to_string()))?;
+    // Items and garbage-collected ranges alike; skips are never a client's
+    // first or last block, so its bounds are those of the blocks it adds.
+    let inserted = decoded.insertions(true);
+    let mut ranges: Vec<(u64, u32, u32)> = inserted
+        .iter()
+        .filter_map(|(client, ranges)| {
+            let from = ranges.iter().map(|range| range.start).min()?;
+            let to = ranges.iter().map(|range| range.end).max()?;
+            Some((client.get(), from, to))
+        })
+        .collect();
+    if ranges.is_empty() {
+        return Ok(update_hash_id(update));
+    }
+    ranges.sort_unstable_by_key(|(client, _, _)| *client);
+    Ok(ranges
+        .iter()
+        .map(|(client, from, to)| format!("{client}:{from}-{to}"))
+        .collect::<Vec<_>>()
+        .join(","))
+}
+
+/// The id of an update named by its content: `h:` and the first 16 lowercase
+/// hex digits of the SHA-256 of its bytes. Used for an update that adds no
+/// items, and for bytes that are not an update at all.
+#[must_use]
+pub fn update_hash_id(update: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
+    let digest = Sha256::digest(update);
+    let mut id = String::with_capacity(18);
+    id.push_str("h:");
+    for byte in digest.iter().take(8) {
+        let _ = write!(id, "{byte:02x}");
+    }
+    id
+}
+
 fn any_to_json(value: Any) -> Result<Value, CrdtError> {
     serde_json::to_value(value).map_err(|error| CrdtError::Serialization(error.to_string()))
 }
@@ -1055,6 +1108,18 @@ mod wasm {
         pub fn snapshot(&self) -> Result<String, JsValue> {
             serde_json::to_string(&self.document.snapshot().map_err(js_error)?).map_err(js_error)
         }
+    }
+
+    /// The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
+    /// that are not an update are named by their hash, as the server does.
+    #[wasm_bindgen(js_name = updateId)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn update_id(update: &[u8]) -> String {
+        super::update_id(update).unwrap_or_else(|_| super::update_hash_id(update))
     }
 
     fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -1684,6 +1749,72 @@ mod tests {
         assert!(matches!(
             document.remove_page_block(9),
             Err(CrdtError::InvalidSnapshot(_))
+        ));
+    }
+
+    /// Inserts `text` at `at` and returns the update that made it.
+    fn typed(doc: &Doc, at: u32, text: &str) -> Vec<u8> {
+        let root = doc.get_or_insert_text("t");
+        let before = doc.transact().state_vector();
+        let mut txn = doc.transact_mut();
+        yrs::Text::insert(&root, &mut txn, at, text);
+        drop(txn);
+        doc.transact().encode_state_as_update_v1(&before)
+    }
+
+    // FR-COLLAB-018: an update is named by the CRDT ids of the items it adds.
+    #[test]
+    fn an_update_is_named_by_the_clock_range_it_adds() {
+        let doc = Doc::with_client_id(7);
+        assert_eq!(update_id(&typed(&doc, 0, "hello")).unwrap(), "7:0-5");
+        // A later update starts where the earlier one ended.
+        assert_eq!(update_id(&typed(&doc, 5, "abc")).unwrap(), "7:5-8");
+    }
+
+    // FR-COLLAB-018: a merged update names every client, in ascending order.
+    #[test]
+    fn a_merged_update_names_each_client_in_order() {
+        let late = Doc::with_client_id(900);
+        let early = Doc::with_client_id(3);
+        let merged = yrs::merge_updates_v1([
+            typed(&late, 0, "xyz").as_slice(),
+            typed(&early, 0, "ab").as_slice(),
+        ])
+        .unwrap();
+        assert_eq!(update_id(&merged).unwrap(), "3:0-2,900:0-3");
+    }
+
+    // FR-COLLAB-018: an update that only deletes is named by its content,
+    // the same on every call.
+    #[test]
+    fn a_delete_only_update_is_named_by_its_hash() {
+        let doc = Doc::with_client_id(5);
+        let root = doc.get_or_insert_text("t");
+        typed(&doc, 0, "hello");
+        let before = doc.transact().state_vector();
+        {
+            let mut txn = doc.transact_mut();
+            yrs::Text::remove_range(&root, &mut txn, 1, 2);
+        }
+        let deleted = doc.transact().encode_state_as_update_v1(&before);
+        let id = update_id(&deleted).unwrap();
+        assert!(id.starts_with("h:"), "{id}");
+        assert_eq!(id.len(), 18);
+        assert!(
+            id[2..]
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        assert_eq!(update_id(&deleted).unwrap(), id);
+        assert_eq!(update_hash_id(&deleted), id);
+        assert_ne!(update_hash_id(&[0, 0]), id);
+    }
+
+    #[test]
+    fn bytes_that_are_not_an_update_have_no_crdt_id() {
+        assert!(matches!(
+            update_id(&[0xff, 0xff, 0xff]),
+            Err(CrdtError::InvalidUpdate(_))
         ));
     }
 }

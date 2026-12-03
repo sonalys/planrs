@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as Y from 'yjs'
 import { documentId } from '@/lib/models/ids'
 
 vi.mock('./graphql', () => ({ graphqlRequest: vi.fn() }))
@@ -36,7 +37,7 @@ import {
   setReplayEnabled,
   updateOutcome,
 } from './socket'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from './wasm'
+import { initWasm, parseSnapshot, updateId, WasmCrdtDocument } from './wasm'
 import { WorkspaceClient } from './workspaceSocket'
 
 /*
@@ -105,6 +106,24 @@ class FakeWebSocket {
       .filter((message): message is ArrayBuffer => message instanceof ArrayBuffer)
       .map((message) => new Uint8Array(message))
   }
+
+  private readonly answered = new Map<string, number>()
+
+  /**
+   * FR-COLLAB-018: the update id of the oldest update of the document not
+   * answered yet, computed as the server does; it answers in order.
+   */
+  nextUpdateId(id: string): string {
+    const prefix = [...documentIdBytes(id)].join()
+    const frames = this.binaryFrames().filter(
+      (frame) => [...frame.subarray(0, 16)].join() === prefix,
+    )
+    const answered = this.answered.get(id) ?? 0
+    const frame = frames[answered]
+    if (!frame) throw new Error('no update of the document awaits an answer')
+    this.answered.set(id, answered + 1)
+    return updateId(frame.subarray(16))
+  }
 }
 
 function documentIdBytes(id: string): Uint8Array {
@@ -156,6 +175,21 @@ function copyOf(state: Uint8Array): WasmCrdtDocument {
   return document
 }
 
+/** The client an update adds items for (FR-COLLAB-018 ids name it). */
+function clientOf(update: Uint8Array): string {
+  return updateId(update).split(':')[0] ?? ''
+}
+
+/** Whether a server holding `state` can apply `update` whole. */
+function acceptedOn(state: Uint8Array, update: Uint8Array): boolean {
+  const document = new Y.Doc()
+  Y.applyUpdate(document, state)
+  Y.applyUpdate(document, update)
+  const accepted = document.store.pendingStructs === null
+  document.destroy()
+  return accepted
+}
+
 function contentOf(document: WasmCrdtDocument | null) {
   if (!document) throw new Error('the copy is not loaded')
   const snapshot = parseSnapshot(document)
@@ -175,13 +209,19 @@ function acknowledge(transport: FakeWebSocket, id: string, scope = 'stream'): vo
 
 function ack(transport: FakeWebSocket, id: string): void {
   eventId += 1
-  transport.receiveJSON({ type: 'update_ack', document_id: id, id: eventId })
+  transport.receiveJSON({
+    type: 'update_ack',
+    document_id: id,
+    update_id: transport.nextUpdateId(id),
+    id: eventId,
+  })
 }
 
 function reject(transport: FakeWebSocket, id: string): void {
   transport.receiveJSON({
     type: 'update_rejected',
     document_id: id,
+    update_id: transport.nextUpdateId(id),
     message: 'Forbidden',
     retry: false,
   })
@@ -277,16 +317,13 @@ describe('replicas', () => {
 
     const refused = await replica.write((doc) => doc.setProperty('second', '2'))
     reject(transport, id)
-    expect(await refused.outcome).toBe('refused')
-
-    await vi.waitFor(() => expect(transport.subscribes(id)).toBe(2))
-    acknowledge(transport, id)
-    transport.receiveBinary(binaryFrame(id, server.encodeState()))
-    await vi.waitFor(() =>
-      expect(contentOf(replica.current()).properties.second).toBeUndefined(),
-    )
+    // At once, from the confirmed state: the stored write stays, the
+    // refused one goes, and nothing is asked of the server.
+    expect(contentOf(replica.current()).properties.second).toBeUndefined()
     expect(contentOf(replica.current()).properties.first).toBe(1)
-    expect(await readPendingUpdates(id)).toEqual([])
+    expect(await refused.outcome).toBe('refused')
+    expect(transport.subscribes(id)).toBe(1)
+    await vi.waitFor(async () => expect(await readPendingUpdates(id)).toEqual([]))
   })
 
   /**
@@ -325,12 +362,16 @@ describe('replicas', () => {
       : null
     if (kept) ack(transport, id)
 
-    const B = await replica.write((doc) => [
-      doc.setProperty('local', '"B"'),
-      ...(options.sameList
-        ? [doc.insertPageBlock(1, JSON.stringify(block(LOCAL_BLOCK, 'Local')))]
-        : []),
-    ])
+    let refusedUpdate: Uint8Array = new Uint8Array()
+    const B = await replica.write((doc) => {
+      refusedUpdate = Y.mergeUpdates([
+        doc.setProperty('local', '"B"'),
+        ...(options.sameList
+          ? [doc.insertPageBlock(1, JSON.stringify(block(LOCAL_BLOCK, 'Local')))]
+          : []),
+      ])
+      return refusedUpdate
+    })
     const B2 = options.before
       ? await replica.write((doc) => doc.setProperty('local', '"B2"'))
       : null
@@ -348,47 +389,58 @@ describe('replicas', () => {
     expect(contentOf(replica.current()).properties.remote).toBe('C')
 
     reject(transport, id)
+
+    // In the frame the refusal arrives: the replica is what the server
+    // stored (A + C, and B0), rebuilt from the confirmed state.
+    const stored = contentOf(server)
+    expect(stored.properties.local).toBeUndefined()
+    expect(stored.properties.remote).toBe('C')
+    expect(stored.blocks).toEqual(
+      options.sameList
+        ? ['b1:First', 'b4:Remote', 'b2:Second']
+        : ['b1:First', 'b2:Second'],
+    )
+    expect(contentOf(replica.current())).toEqual(stored)
+    expect(transport.subscribes(id)).toBe(2)
     expect(await B.outcome).toBe('refused')
-    await vi.waitFor(() => expect(transport.subscribes(id)).toBe(3))
-    // DR-0051: a write while the document is rebuilt goes with B.
-    const meanwhile = await replica.write((doc) => doc.setProperty('meanwhile', '1'))
-    expect(meanwhile.key).toBeNull()
-    expect(await meanwhile.outcome).toBe('refused')
+    await vi.waitFor(() => expect(sections.at(-1)).toEqual(stored.properties))
     await vi.waitFor(async () => expect(await readPendingUpdates(id)).toEqual([]))
+    // B2, sent on top of B, is refused for its missing predecessors.
+    if (B2) {
+      reject(transport, id)
+      expect(await B2.outcome).toBe('refused')
+    }
+    if (kept) expect(await kept.outcome).toBe('stored')
+
+    // The rebuilt copy writes under a new client id, which the server's
+    // state takes.
+    let next: Uint8Array = new Uint8Array()
+    const written = await replica.write((doc) => {
+      next = doc.setProperty('next', '"E"')
+      return next
+    })
+    expect(written.key).not.toBeNull()
+    expect(clientOf(next)).not.toBe(clientOf(refusedUpdate))
+    expect(acceptedOn(server.encodeState(), next)).toBe(true)
+    server.applyUpdate(next)
+    ack(transport, id)
+    expect(await written.outcome).toBe('stored')
 
     if (options.after) {
       const D = remote.setProperty('after', '"D"')
       server.applyUpdate(D)
       transport.receiveBinary(binaryFrame(id, D))
     }
-
-    // The server never stored B: its state is A + C (+ D).
-    acknowledge(transport, id)
-    transport.receiveBinary(binaryFrame(id, server.encodeState()))
-    if (B2) reject(transport, id)
-
     const expected = contentOf(server)
-    expect(expected.properties.local).toBeUndefined()
-    expect(expected.properties.remote).toBe('C')
-    expect(expected.blocks).toEqual(
-      options.sameList
-        ? ['b1:First', 'b4:Remote', 'b2:Second']
-        : ['b1:First', 'b2:Second'],
-    )
-    await vi.waitFor(() => expect(contentOf(replica.current())).toEqual(expected))
-    await vi.waitFor(() => expect(sections.at(-1)).toEqual(expected.properties))
-    if (B2) expect(await B2.outcome).toBe('refused')
-    if (kept) expect(await kept.outcome).toBe('stored')
-
+    expect(contentOf(replica.current())).toEqual(expected)
     if (options.echo) {
       for (const update of [C, list]) {
         if (update) transport.receiveBinary(binaryFrame(id, update))
       }
       expect(contentOf(replica.current())).toEqual(expected)
     }
-    // A write after the rollback goes out as usual.
-    await replica.write((doc) => doc.setProperty('next', '1'))
-    expect(transport.binaryFrames().at(-1)).toBeDefined()
+    await vi.waitFor(() => expect(sections.at(-1)).toEqual(expected.properties))
+    expect(transport.subscribes(id)).toBe(2)
     expect(refused).toEqual([id])
   }
 
@@ -452,13 +504,10 @@ describe('replicas', () => {
     expect(await own.outcome).toBe('refused')
     expect(await readPendingUpdates(entry)).toEqual([])
     expect(await readPendingUpdates(listId)).toEqual([])
-    // The list is asked for again and shown as the server has it.
-    await vi.waitFor(() => expect(transport.subscribes(listId)).toBe(2))
-    acknowledge(transport, listId)
-    transport.receiveBinary(binaryFrame(listId, stateA()))
-    await vi.waitFor(() =>
-      expect(contentOf(list.current()).properties.entries).toBeUndefined(),
-    )
+    // The list is shown as the server has it at once, from its confirmed
+    // state; nothing is asked of the server.
+    expect(contentOf(list.current()).properties.entries).toBeUndefined()
+    expect(transport.subscribes(listId)).toBe(1)
     // Nothing that named the refused document ever reached the server.
     expect(transport.binaryFrames()).toHaveLength(0)
   })

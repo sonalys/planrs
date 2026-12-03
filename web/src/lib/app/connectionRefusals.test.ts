@@ -21,7 +21,7 @@ import {
   type UpdatesRefused,
   updateOutcome,
 } from '@/lib/api/socket'
-import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { initWasm, updateId, WasmCrdtDocument } from '@/lib/api/wasm'
 import { queueLocalCreation } from '@/lib/api/workspaceSocket'
 import { documentId } from '@/lib/models/ids'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
@@ -106,7 +106,8 @@ async function writeOnServer(id: ReturnType<typeof documentId>) {
   transport.receive({ type: 'subscribed', document_id: id, scope: 'stream', last_event_id: 0 })
   transport.receive(frame(id, document.encodeState()))
   await vi.waitFor(() => expect(socket.hasInitialState()).toBe(true))
-  const key = socket.sendUpdate(document.setProperty('done', 'true'))
+  const update = document.setProperty('done', 'true')
+  const key = socket.sendUpdate(update)
   if (!key) throw new Error('nothing was stored')
   return {
     key,
@@ -114,6 +115,8 @@ async function writeOnServer(id: ReturnType<typeof documentId>) {
       transport.receive({
         type: 'update_rejected',
         document_id: id,
+        // FR-COLLAB-018: the answer names the update by its id.
+        update_id: updateId(update),
         message: 'Forbidden',
         retry: false,
       }),

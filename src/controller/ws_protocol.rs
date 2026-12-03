@@ -132,15 +132,21 @@ pub(super) enum WsServerMessage {
         #[serde(skip_serializing_if = "Option::is_none")]
         value: Option<Value>,
     },
+    /// The answer to a binary update the server stored (FR-COLLAB-018),
+    /// naming it by its update id (`crate::crdt::update_id`).
     UpdateAck {
         document_id: DocumentId,
+        update_id: String,
         id: i64,
     },
     /// The answer to a binary update the server did not store
     /// (FR-COLLAB-018). `retry` is false only when the server will never
-    /// store that update as sent.
+    /// store that update as sent. `update_id` is null only when no complete
+    /// update arrived to compute it from: a transfer that broke off or was
+    /// over the size limit.
     UpdateRejected {
         document_id: DocumentId,
+        update_id: Option<String>,
         message: String,
         retry: bool,
     },
@@ -295,6 +301,12 @@ pub(super) struct UpdateAssembler {
     pending: Option<PendingUpdate>,
 }
 
+/// The bytes one connection may hold of chunked transfers in progress, over
+/// all its documents: one transfer at the size limit. Chunks are collected
+/// whether or not the update will be stored, so that its answer can name it
+/// (FR-COLLAB-018); this keeps a connection from holding more than that.
+pub(super) const MAX_WS_BUFFERED: usize = MAX_WS_UPDATE_SIZE;
+
 struct PendingUpdate {
     id: DocumentId,
     next_chunk: u32,
@@ -304,6 +316,13 @@ struct PendingUpdate {
 }
 
 impl UpdateAssembler {
+    /// The bytes of the transfer in progress, if any.
+    pub(super) fn buffered(&self) -> usize {
+        self.pending
+            .as_ref()
+            .map_or(0, |pending| pending.bytes.len())
+    }
+
     /// Adds a frame's payload. `Ok(None)` while a chunked transfer awaits
     /// more chunks. An error ends the transfer; it is final only when the
     /// update is over the size limit, since every other break says nothing
@@ -445,12 +464,14 @@ pub(super) async fn send_error(
 pub(super) async fn send_update_rejected(
     socket: &mut WebSocket,
     document_id: DocumentId,
+    update_id: Option<String>,
     UpdateRefusal { message, retry }: UpdateRefusal,
 ) -> Result<(), String> {
     send_ws_message(
         socket,
         &WsServerMessage::UpdateRejected {
             document_id,
+            update_id,
             message,
             retry,
         },

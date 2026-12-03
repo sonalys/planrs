@@ -4903,6 +4903,33 @@ fn chunk_frame(
     frame
 }
 
+/// Sends an update as the client does: whole, or in chunks of
+/// `WS_CHUNK_SIZE` when it is larger.
+async fn send_update(socket: &mut ClientSocket, document_id: DocumentId, update: &[u8]) {
+    if update.len() <= WS_CHUNK_SIZE {
+        send_binary_frame(socket, document_id, update).await;
+        return;
+    }
+    let transfer = Uuid::now_v7();
+    let chunks: Vec<&[u8]> = update.chunks(WS_CHUNK_SIZE).collect();
+    let chunk_count = u32::try_from(chunks.len()).unwrap();
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let frame = chunk_frame(
+            transfer,
+            u32::try_from(index).unwrap(),
+            chunk_count,
+            update.len() as u64,
+            chunk,
+        );
+        send_binary_frame(socket, document_id, &frame).await;
+    }
+}
+
+/// The id an answer names an update by (FR-COLLAB-018).
+fn update_id_of(update: &[u8]) -> Value {
+    json!(crate::crdt::update_id(update).unwrap())
+}
+
 /// Two title edits made one after the other on a copy of the server's
 /// state, as a client sends them.
 async fn consecutive_title_updates(
@@ -4971,19 +4998,24 @@ async fn binary_updates_get_one_answer_each_in_order() {
         next_update_answer(&mut socket).await,
         next_update_answer(&mut socket).await,
     ];
+    // Each answer names its update by the id computed from its bytes.
     assert_eq!(answers[0]["type"], json!("update_ack"), "{}", answers[0]);
     assert_eq!(answers[0]["document_id"], json!(page.id));
+    assert_eq!(answers[0]["update_id"], update_id_of(&first));
     assert_eq!(
         answers[1],
         json!({
             "type": "update_rejected",
             "document_id": notes.id,
+            "update_id": update_id_of(&refused),
             "message": "Forbidden",
             "retry": false
         })
     );
     assert_eq!(answers[2]["type"], json!("update_ack"), "{}", answers[2]);
     assert_eq!(answers[2]["document_id"], json!(page.id));
+    assert_eq!(answers[2]["update_id"], update_id_of(&second));
+    assert_ne!(answers[0]["update_id"], answers[2]["update_id"]);
     assert!(answers[0]["id"].as_i64().unwrap() < answers[2]["id"].as_i64().unwrap());
     assert_eq!(
         server.snapshot_section(page.id, "title").await,
@@ -5052,14 +5084,19 @@ async fn update_rejected_says_whether_to_retry() {
     // Final: the member may only read the document.
     let update = queued_title_update(&server.state, readable, "Hacked").await;
     send_binary_frame(&mut socket, readable, &update).await;
-    assert_eq!(
-        refusal(expect_update_rejected(&mut socket).await),
-        (json!("Forbidden"), json!(false))
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], update_id_of(&update));
+    assert_eq!(refusal(rejected), (json!("Forbidden"), json!(false)));
 
-    // Final: the update cannot be applied.
+    // Final: the update cannot be applied. Bytes that are no update are
+    // named by their hash.
     send_binary_frame(&mut socket, editable, &[1, 2, 3]).await;
-    let (message, retry) = refusal(expect_update_rejected(&mut socket).await);
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(
+        rejected["update_id"],
+        json!(crate::crdt::update_hash_id(&[1, 2, 3]))
+    );
+    let (message, retry) = refusal(rejected);
     assert!(
         message
             .as_str()
@@ -5101,25 +5138,22 @@ async fn update_rejected_says_whether_to_retry() {
         );
     }
 
-    // A refused chunked transfer is answered once, on its last chunk.
+    // A refused chunked transfer is collected to its last chunk and
+    // answered once, then, naming the whole update.
+    let long_title = "x".repeat(WS_CHUNK_SIZE + 1024);
+    let large = queued_title_update(&server.state, readable, &long_title).await;
+    assert!(large.len() > WS_CHUNK_SIZE);
+    send_update(&mut socket, readable, &large).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], update_id_of(&large));
+    assert_eq!(refusal(rejected), (json!("Forbidden"), json!(false)));
+    // And a stored one is acknowledged by the same id.
+    let large = queued_title_update(&server.state, editable, &long_title).await;
+    send_update(&mut socket, editable, &large).await;
+    let answer = next_update_answer(&mut socket).await;
+    assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    assert_eq!(answer["update_id"], update_id_of(&large));
     let total = WS_CHUNK_SIZE as u64 + 1;
-    let transfer = Uuid::now_v7();
-    send_binary_frame(
-        &mut socket,
-        readable,
-        &chunk_frame(transfer, 0, 2, total, &vec![0; WS_CHUNK_SIZE]),
-    )
-    .await;
-    send_binary_frame(
-        &mut socket,
-        readable,
-        &chunk_frame(transfer, 1, 2, total, &[0]),
-    )
-    .await;
-    assert_eq!(
-        refusal(expect_update_rejected(&mut socket).await),
-        (json!("Forbidden"), json!(false))
-    );
 
     // Final: a transfer over the size limit.
     let over_limit = 256 * 1024 * 1024 + 1_u64;
@@ -5137,7 +5171,10 @@ async fn update_rejected_says_whether_to_retry() {
         &chunk_frame(transfer, chunk_count - 1, chunk_count, over_limit, &[0]),
     )
     .await;
-    let (message, retry) = refusal(expect_update_rejected(&mut socket).await);
+    // No complete update arrived: there is no id to name it by.
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], Value::Null);
+    let (message, retry) = refusal(rejected);
     assert!(
         message.as_str().unwrap().contains("transfer limit"),
         "{message}"
@@ -5151,8 +5188,10 @@ async fn update_rejected_says_whether_to_retry() {
         &chunk_frame(Uuid::now_v7(), 1, 2, total, &[0]),
     )
     .await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], Value::Null);
     assert_eq!(
-        refusal(expect_update_rejected(&mut socket).await),
+        refusal(rejected),
         (
             json!("Yrs transfer did not start with the first chunk"),
             json!(true)
@@ -5166,6 +5205,7 @@ async fn update_rejected_says_whether_to_retry() {
     let answer = next_update_answer(&mut socket).await;
     assert_eq!(answer["type"], json!("update_ack"), "{answer}");
     assert_eq!(answer["document_id"], json!(editable));
+    assert_eq!(answer["update_id"], update_id_of(&update));
 
     // Retryable: the server could not store the update. Final: the
     // document is gone or the update was refused for what it is.

@@ -15,9 +15,9 @@ use super::events::{
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
-    DOCUMENT_ID_BYTES, UpdateAssembler, UpdateRefusal, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE,
-    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, ends_update, section_event,
-    send_doc_update, send_error, send_update_rejected, send_ws_message,
+    DOCUMENT_ID_BYTES, MAX_WS_BUFFERED, UpdateAssembler, UpdateRefusal, WS_CHUNK_HEADER_SIZE,
+    WS_CHUNK_SIZE, WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, ends_update,
+    section_event, send_doc_update, send_error, send_update_rejected, send_ws_message,
 };
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta},
@@ -554,41 +554,83 @@ impl WsSession<'_> {
             }
         };
         let payload = &frame[DOCUMENT_ID_BYTES..];
-        // FR-COLLAB-018: every update gets exactly one answer, in order. A
-        // chunked transfer is answered on its last chunk; a refusal of an
-        // earlier chunk ends the transfer, and its last chunk is refused too.
-        match self.store_update(document_id, payload).await {
-            Ok(None) => true,
-            Ok(Some(id)) => {
-                send_ws_message(socket, &WsServerMessage::UpdateAck { document_id, id })
+        // FR-COLLAB-018: every update gets exactly one answer, in order,
+        // naming it by its update id. A chunked transfer is collected to its
+        // last chunk, also when it will be refused, so that the answer can
+        // name it; one that breaks off is answered on its last frame, with
+        // no id, since no complete update arrived.
+        let update = match self.assemble(document_id, payload) {
+            Ok(None) => return true,
+            Ok(Some(update)) => update,
+            Err(_) if !ends_update(payload) => return true,
+            Err(refusal) => {
+                return send_update_rejected(socket, document_id, None, refusal)
                     .await
-                    .is_ok()
+                    .is_ok();
             }
-            Err(_) if !ends_update(payload) => true,
-            Err(refusal) => send_update_rejected(socket, document_id, refusal)
+        };
+        // Bytes that are not an update are named by their hash; they are
+        // refused as invalid when stored.
+        let update_id = crate::crdt::update_id(&update)
+            .unwrap_or_else(|_| crate::crdt::update_hash_id(&update));
+        match self.store_update(document_id, &update).await {
+            Ok(id) => send_ws_message(
+                socket,
+                &WsServerMessage::UpdateAck {
+                    document_id,
+                    update_id,
+                    id,
+                },
+            )
+            .await
+            .is_ok(),
+            Err(refusal) => send_update_rejected(socket, document_id, Some(update_id), refusal)
                 .await
                 .is_ok(),
         }
     }
 
-    /// Stores the update a binary frame carries or completes, and returns
-    /// its event id. `Ok(None)` while a chunked transfer awaits more chunks.
-    /// A refusal drops any transfer in progress for the document.
-    async fn store_update(
+    /// Adds a binary frame's payload to the document's transfer. `Ok(None)`
+    /// while a chunked transfer awaits more chunks. The bytes the connection
+    /// holds of transfers in progress stay within `MAX_WS_BUFFERED`.
+    fn assemble(
         &mut self,
         document_id: DocumentId,
         payload: &[u8],
-    ) -> Result<Option<i64>, UpdateRefusal> {
+    ) -> Result<Option<Vec<u8>>, UpdateRefusal> {
+        let buffered: usize = self
+            .assemblers
+            .values()
+            .map(UpdateAssembler::buffered)
+            .sum();
+        if buffered.saturating_add(payload.len()) > MAX_WS_BUFFERED {
+            self.assemblers.remove(&document_id);
+            return Err(UpdateRefusal::for_now(
+                "Too many updates in transfer at once",
+            ));
+        }
+        self.assemblers
+            .entry(document_id)
+            .or_default()
+            .push(payload)
+    }
+
+    /// Stores a complete update and returns its event id.
+    async fn store_update(
+        &mut self,
+        document_id: DocumentId,
+        update: &[u8],
+    ) -> Result<i64, UpdateRefusal> {
         let has_writable_mode = self.subscriptions.values().any(|subscription| {
             subscription.document_id == document_id && subscription.mode.accepts_writes()
         });
-        let writer = match (has_writable_mode, self.actor_id) {
+        let actor_id = match (has_writable_mode, self.actor_id) {
             // The client wrote before its subscription was in place or after
             // it ended; it may send the update again once subscribed.
-            (false, _) => Err(UpdateRefusal::for_now("No writable subscription")),
+            (false, _) => return Err(UpdateRefusal::for_now("No writable subscription")),
             // The connection's session ended or never began
             // (FR-SESSION-011): that says nothing about the update.
-            (true, None) => Err(UpdateRefusal::for_now("Authentication required")),
+            (true, None) => return Err(UpdateRefusal::for_now("Authentication required")),
             (true, Some(actor_id)) => match revalidate_write_access(
                 self.state,
                 self.principal,
@@ -597,30 +639,15 @@ impl WsSession<'_> {
             )
             .await
             {
-                Ok(true) => Ok(actor_id),
-                Ok(false) => Err(UpdateRefusal::of_update("Forbidden")),
-                Err(error) => Err(UpdateRefusal::from_error(error.into())),
+                Ok(true) => actor_id,
+                Ok(false) => return Err(UpdateRefusal::of_update("Forbidden")),
+                Err(error) => return Err(UpdateRefusal::from_error(error.into())),
             },
         };
-        let actor_id = match writer {
-            Ok(actor_id) => actor_id,
-            Err(refusal) => {
-                self.assemblers.remove(&document_id);
-                return Err(refusal);
-            }
-        };
-        let Some(update) = self
-            .assemblers
-            .entry(document_id)
-            .or_default()
-            .push(payload)?
-        else {
-            return Ok(None);
-        };
-        let event = persist_update(self.state, document_id, actor_id, &update)
+        let event = persist_update(self.state, document_id, actor_id, update)
             .await
             .map_err(UpdateRefusal::from_error)?;
-        Ok(Some(event.id))
+        Ok(event.id)
     }
 
     async fn handle_event(&mut self, socket: &mut WebSocket, event: HubEvent) -> bool {

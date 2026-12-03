@@ -1,3 +1,4 @@
+import * as Y from 'yjs'
 import { isDocumentId, type DocumentId } from '@/lib/models/ids'
 import type { Snapshot } from '@/lib/models/types'
 import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
@@ -611,6 +612,62 @@ export function discardForRollback(id: string, floor: string): Promise<string[]>
     })
     dropStateMemory(id)
     return removed
+  })
+}
+
+/**
+ * FR-SYNC-037: a final refusal of the update `floor` of a document whose
+ * confirmed state the tab holds. In one database transaction: remove it
+ * and every later update of the document, and store as the device's copy
+ * the confirmed state plus the updates that remain, so a tab closing
+ * afterwards already has the right copy and no marker is needed. Resolves
+ * with the copy stored and the keys removed.
+ */
+export function rollbackToConfirmed(
+  id: string,
+  floor: string,
+  confirmed: Uint8Array,
+): Promise<{ state: Uint8Array; removed: string[] }> {
+  return withLock(id, async () => {
+    const db = await openDatabase()
+    const result = await new Promise<{ state: Uint8Array; removed: string[] }>(
+      (resolve, reject) => {
+        const transaction = db.transaction([PENDING, DOCUMENTS], 'readwrite')
+        const pending = transaction.objectStore(PENDING)
+        const removed: string[] = []
+        let state = confirmed
+        const records = pending.index('document').getAll(IDBKeyRange.only(id))
+        records.onsuccess = () => {
+          const entries = (records.result as PendingUpdate[]).toSorted(
+            (left, right) => left.key.localeCompare(right.key),
+          )
+          // Merged here, synchronously, so the transaction is still open
+          // for the write below.
+          const document = new Y.Doc()
+          Y.applyUpdate(document, confirmed)
+          for (const entry of entries) {
+            if (entry.key.localeCompare(floor) >= 0) {
+              removed.push(entry.key)
+              pending.delete(entry.key)
+            } else {
+              Y.applyUpdate(document, entry.update)
+            }
+          }
+          state = Y.encodeStateAsUpdate(document)
+          document.destroy()
+          const record: DocumentRecord = { id, state, updatedAt: Date.now() }
+          transaction.objectStore(DOCUMENTS).put(record)
+        }
+        transaction.oncomplete = () => resolve({ state, removed })
+        transaction.onerror = () =>
+          reject(transaction.error ?? new Error('Offline rollback failed'))
+        transaction.onabort = () =>
+          reject(transaction.error ?? new Error('Offline rollback aborted'))
+      },
+    )
+    dropStateMemory(id)
+    stateCache.set(id, result.state)
+    return result
   })
 }
 

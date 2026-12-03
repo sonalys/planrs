@@ -1,4 +1,5 @@
 import init, {
+  updateId,
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,
@@ -26,6 +27,11 @@ export function isWasmLoaded(): boolean {
 }
 
 export {
+  /**
+   * FR-COLLAB-018: the id the server names an update by in its answer,
+   * computed from the update's bytes by the same Rust code.
+   */
+  updateId,
   WasmAccessControl,
   WasmCrdtDocument,
   WorkspaceCore,

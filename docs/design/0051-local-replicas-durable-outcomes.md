@@ -86,25 +86,44 @@ outcome later, without the member's help. The behavior is specified in
 - **A retryable refusal never undoes anything.** The record stays, the edit
   stays on screen, and the update is sent again on the next replay of that
   document (next subscription, reconnect, or replay window).
-- **A final refusal rolls the document back to the server.** The device
-  removes the refused record and every record of the same document stored
-  after it, because a later edit may build on the refused one (a Yjs update
-  names the items it was made next to). It then subscribes to the document
-  again and rebuilds its copy from the server's state plus the records that
-  remain; records stored after the refused one while the state was on its way
-  are removed too. Subscribers replace their state with the rebuilt one
-  instead of merging it. The device never writes a compensating update:
-  it would name items the server never had, and every later edit made next
-  to them would wait on the server forever. The member is told what could
-  not be saved, naming the document; a writer that names the change itself
-  claims the refusal (`claimRefusal`) and the generic notice stays away. The
-  open page rebuilds its editor from the rebuilt state. Edits made while the
-  state is on its way are discarded at once and not stored.
-- **A rollback survives the tab closing.** In one IndexedDB transaction
-  over the pending updates and the stored copies, the device removes the
-  records, drops its stored copy of the document, and marks the document
-  record with the refused key (`rolledBackFrom`; no new store, so the
-  database version stays). The database is the only record of the marker,
+- **The tab keeps the document as the server stored it next to what it
+  shows.** For every document a stream or document subscription holds, the
+  hub keeps a confirmed copy: the state the subscription installed, every
+  update the server relayed since, and every update of this tab the server
+  acknowledged (the ack moves the update from the unanswered list into the
+  confirmed copy). Next to it the hub keeps this tab's unanswered updates of
+  the document, in order. What the views show is the confirmed copy plus
+  those updates; the hub keeps it materialized as a cache, applying local and
+  relayed updates to it, and rebuilds it, never patches it, on a refusal.
+- **A final refusal rolls the document back at once.** The device removes
+  the refused record and every record of the same document stored after it,
+  because a later edit may build on the refused one (a Yjs update names the
+  items it was made next to); an update already sent after it is refused by
+  the server for its missing predecessors, and settles without being told
+  again. In the frame the refusal arrives, the projection is rebuilt as the
+  confirmed copy plus the unanswered updates older than the refused one, in
+  a new Yjs document with a new client id, so a later edit cannot reuse the
+  clocks of a refused or still unanswered one, and every view of the
+  document replaces its state with it instead of merging it. Nothing is asked
+  of the server. One IndexedDB transaction removes the records and stores
+  the confirmed copy plus the records that remain as the device's copy, so a
+  tab closing afterwards already has the right copy. The device never writes
+  a compensating update: it would name items the server never had, and every
+  later edit made next to them would wait on the server forever. The member
+  is told what could not be saved, naming the document; a writer that names
+  the change itself claims the refusal (`claimRefusal`) and the generic
+  notice stays away. The open page rebuilds its editor from the rebuilt
+  state.
+- **Without a confirmed copy, the rollback waits for the server's state,
+  and survives the tab closing.** A tab holds no confirmed copy of a
+  document no subscription of it holds (a refused update answered after its
+  view closed, a refused creation naming a document not open, another tab's
+  rollback). Then, in one IndexedDB transaction over the pending updates and
+  the stored copies, the device removes the records, drops its stored copy
+  of the document, and marks the document record with the refused key
+  (`rolledBackFrom`; no new store, so the database version stays), and asks
+  the server for the document's state; edits made while it is on its way
+  are discarded at once. The database is the only record of the marker,
   so every tab reads the same answer. While it is there, no session serves a
   copy of the document or merges a server state into one, and a coalesced
   write of a copy held in memory does not overwrite it: the next server state
@@ -201,13 +220,15 @@ outcome later, without the member's help. The behavior is specified in
   longer misaligns later acks or closes the open page. A server error no
   longer deletes a document created offline.
 - **Negative** — A final refusal also discards the device's later edits to
-  the same document, including independent ones. A rollback costs a full
-  state transfer of that document. While a creation is queued, content of
+  the same document, including independent ones. The tab holds a second copy
+  of every document it shows (the confirmed copy next to the projection).
+  Only a rollback without a confirmed copy costs a full state transfer of the
+  document. While a creation is queued, content of
   every document is held (`FR-SYNC-011`), so creating an entry online holds
   other content for one round trip. Code that still uses `withDocumentSocket`
-  keeps the old latency until it moves to replicas. A rolled-back document
-  has no copy on the device until the server's state arrives, so it cannot
-  be opened offline meanwhile. The browser's workspace core (the WASM
+  keeps the old latency until it moves to replicas. A document rolled back
+  without a confirmed copy has no copy on the device until the server's
+  state arrives, so it cannot be opened offline meanwhile. The browser's workspace core (the WASM
   `WorkspaceCore` behind offline queries) can only merge a document's state,
   not replace it, so it keeps discarded edits in its projection until its
   next full load from the server.
@@ -232,10 +253,11 @@ outcome later, without the member's help. The behavior is specified in
   local edit. Rejected: the compensation names items the server never
   stored, so it and every later edit next to them can never be applied on
   the server, and the device diverges for good.
-- **Keeping a confirmed base on the device** — would allow a rollback without
-  a round trip, but doubles what the device stores and must itself stay
-  durable and consistent. Refusals are rare and only arrive while online,
-  when the server's state is one subscription away.
+- **Rolling back only by subscribing again** — needs no second copy, but
+  the refused edit stays on screen for a round trip and the rollback costs a
+  full state transfer. Kept only as the fallback for a document the tab
+  holds no confirmed copy of. The confirmed copy lives in memory; the
+  durable record stays the pending queue and the device's stored copy.
 - **Answers matched by order alone** — the connection does process updates
   in order, but an answer then names no update: the client cannot tell which
   edit was refused without trusting that nothing was lost or reordered on
