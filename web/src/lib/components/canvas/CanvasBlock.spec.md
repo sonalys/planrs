@@ -1,6 +1,6 @@
 # Canvas Block Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -14,7 +14,8 @@ moved, and removed among the other blocks of a page stays in
 Implemented by: `CanvasBlock.svelte` (drawing surface and controls),
 `CanvasLinkPanel.svelte` (the form that links a property),
 `web/src/lib/models/canvas.ts` (values, references, geometry),
-`web/src/lib/app/canvas.svelte.ts` (object documents, writes, history),
+`web/src/lib/app/canvas.svelte.ts` (object documents, writes, history, and
+the style remembered on the device),
 `web/src/lib/app/tableData.svelte.ts` (the objects' subscriptions, and
 writes still on their way drawn over what they hear),
 `web/src/lib/components/app/PageCanvas.svelte` (binding to the open page),
@@ -146,6 +147,11 @@ style panel for the selection, and zoom controls in a corner.
   canvas, and shall select a tool when the viewer presses its letter (`H`,
   `V`, `R`, `D`, `O`, `A`, `T`) or its number (`1`–`6`, selection first)
   while the canvas has the focus; Escape shall return to the selection tool.
+- **FR-CANVAS-169** Each button of the canvas toolbar shall show, small in
+  its lower right corner, the key that chooses it: the number of each tool
+  that has one, H for the hand, and 7 for "Add an object from a page".
+- **FR-CANVAS-170** When a writer presses 7 while the canvas has the focus,
+  the system shall do what "Add an object from a page" does.
 - **FR-CANVAS-021** When the viewer turns the wheel with Ctrl or Meta held, or
   uses the zoom buttons, the system shall zoom between 10% and 400%, keeping
   the point at the centre of the view in place; the zoom value button shall
@@ -244,10 +250,36 @@ style panel for the selection, and zoom controls in a corner.
   outline of the object, or the line of the arrow, solid, dashed, or dotted.
 - **FR-CANVAS-082** When a writer chooses corners, the system shall draw a
   rectangle with rounded or with straight corners.
+- **FR-CANVAS-158** The border choices shall also offer None, and when a
+  writer chooses None for a rectangle, a diamond, or an ellipse, the system
+  shall draw no outline around it and still draw its background and text.
+- **FR-CANVAS-159** While the border choices apply only to arrows, they shall
+  not offer None.
+- **FR-CANVAS-163** When a writer chooses None for a selection that holds
+  arrows, the system shall leave the border of those arrows as it was.
+- **FR-CANVAS-171** For a selection that holds shapes and arrows, the property
+  editor shall show the values of the first selected shape.
+- **FR-CANVAS-164** When a writer draws an arrow while the next object's
+  border is None, the system shall give the arrow a solid line.
+- **FR-CANVAS-165** The system shall draw an arrow whose stored border is None
+  with a solid line.
+- **FR-CANVAS-160** Each border, corner, and text alignment choice shall show
+  a picture of what it does: a solid, a dashed, and a dotted line with visibly
+  different marks, a crossed-out circle for None, a rounded and a square
+  corner drawn as an outline, and lines of text at the side or edge the
+  choice aligns to.
 - **FR-CANVAS-083** When a writer chooses a text alignment, the system shall
   place the object's text at the left, centre, or right and at the top,
-  middle, or bottom of the object; a shape shall start centred both ways and a
-  text object at the top left.
+  middle, or bottom of the object; a shape and a text object shall both start
+  centred both ways, and an object that stores no alignment shall be drawn
+  centred both ways. (A text object formerly started at the top left.)
+- **FR-CANVAS-161** When a writer creates a text object, the system shall give
+  it the text alignment chosen in the style panel and place it so that the
+  point its text is aligned to is where the writer clicked.
+- **FR-CANVAS-162** When a text object's box fits itself to its text after an
+  edit, the system shall keep the point its text is aligned to in place, so
+  the text does not move; a width or height the writer cannot change shall
+  stay as it was.
 - **FR-CANVAS-074** When the canvas view changes size, as when it expands to
   full screen, returns to the page, or the page gets wider or narrower, the
   system shall keep the point at the centre of the view at the centre,
@@ -264,9 +296,18 @@ style panel for the selection, and zoom controls in a corner.
   background each as the name of an ink — Ink, Grey, Red, Pink, Purple,
   Violet, Indigo, Blue, Cyan, Teal, Green, Lime, Yellow, or Orange — and a
   background may instead be none.
-- **FR-CANVAS-145** A new object shall start with the Ink stroke and no
-  background, and the system shall draw a stored stroke that names no ink as
-  Ink and a stored background that names no ink as none.
+- **FR-CANVAS-145** Until a style is chosen on the device (`FR-CANVAS-167`),
+  a new object other than one added from a page (`FR-CANVAS-166`) shall
+  start with the Ink stroke and no background, and the
+  system shall draw a stored stroke that names no ink as Ink and a stored
+  background that names no ink as none. (Every new object formerly started
+  this way.)
+- **FR-CANVAS-167** The system shall remember on the device the style last
+  chosen in the style panel of any canvas (stroke, background, width, border,
+  corners, and text alignment), and every canvas shall offer it as the next
+  object's style, also after the app is opened again.
+- **FR-CANVAS-172** The system shall not store the remembered style in a page
+  or send it to other members or devices.
 - **FR-CANVAS-146** The style panel shall offer the stroke and the background
   each as a set of swatches, one for every ink and, for the background, one
   for none, each named, drawn in the colour it gives in the scheme in use,
@@ -446,6 +487,12 @@ style panel for the selection, and zoom controls in a corner.
 - **FR-CANVAS-054** When a writer uses "Add an object from a page" and
   confirms a page and property, the system shall create an object in the
   middle of the view whose text is linked to that property.
+- **FR-CANVAS-166** An object added from a page shall get as its background
+  the colour the canvas's objects other than arrows use least as a
+  background, counting the inks other than Ink and Grey and taking the first
+  in the palette's order when several are used equally little.
+- **FR-CANVAS-168** Apart from its background, an object added from a page
+  shall start with the next object's style (`FR-CANVAS-167`).
 - **FR-CANVAS-055** While the viewer cannot write the referenced document, the
   referenced document cannot be read, or the referenced property's type cannot
   hold the value, the system shall leave that canvas property unchanged by
@@ -561,8 +608,53 @@ style panel for the selection, and zoom controls in a corner.
   shape creates a document under the page that survives a reload; deleting it
   and undoing restores it; undo reverts a move, a style, and a link.
 - `FR-CANVAS-081`–`FR-CANVAS-083` — `canvas.test.ts` reads and stores the
-  values; `CanvasBlock.test.ts` sets them from the editor and asserts how the
-  object is drawn.
+  values and draws a text with no stored alignment centred; `CanvasBlock.test.ts`
+  sets them from the editor and asserts how the object is drawn.
+- `FR-CANVAS-158` — `canvas.test.ts` reads and stores a None border;
+  `CanvasBlock.test.ts` chooses None for a rectangle and a diamond and finds
+  no outline but the background; `ViewBlockPreview.test.ts` draws a miniature
+  without the outline; running app: a rectangle with a background and no
+  border.
+- `FR-CANVAS-159`, `FR-CANVAS-163`, `FR-CANVAS-164` — `CanvasBlock.test.ts`
+  offers no None for an arrow alone or the arrow tool, leaves an arrow's
+  border alone when None is applied to a mixed selection and still shows the
+  shapes' None, and draws a new arrow solid while the next object's border is
+  None; running app: the arrow tool's panel after None was chosen.
+- `FR-CANVAS-165` — `canvas.test.ts` reads a stored None border on an arrow
+  as solid.
+- `FR-CANVAS-160` — `CanvasBlock.test.ts` finds an icon of its own for every
+  border and corner choice; `CanvasBlock.browser.test.ts` measures in
+  Chromium that the dashed and dotted icons have gaps, that the solid one has
+  none, and that the corner icons are outlines, not filled; running app: the
+  style panel in both schemes.
+- `FR-CANVAS-161` — `canvas.test.ts` (`fitTextBox`) places a box of no size
+  around its aligned point; `CanvasBlock.test.ts` creates a text centred on
+  the click, and one with the panel's alignment at the click.
+- `FR-CANVAS-162` — `canvas.test.ts` (`fitTextBox`) keeps the aligned point of
+  a box for every alignment; `CanvasBlock.test.ts` keeps a text's centre when
+  its box fits its text, and keeps the box in place across a locked width and
+  under a locked position; running app: a typed text stays where it was
+  typed.
+- `FR-CANVAS-171` — `CanvasBlock.test.ts` shows the shapes' None pressed for
+  a selection whose first object is an arrow.
+- `FR-CANVAS-166`, `FR-CANVAS-168` — `canvas.test.ts` (`leastUsedInk`) picks
+  the least used colour, leaving out arrows, no background, Ink, and Grey,
+  and breaks a tie by the palette's order; `CanvasBlock.test.ts` asks for a
+  new object from a page with the next object's style and that background;
+  `canvas.svelte.test.ts` creates the object with them when the form is
+  confirmed; running app: two objects added from a page get two colours.
+- `FR-CANVAS-169`, `FR-CANVAS-170` — `CanvasBlock.test.ts` reads the key of
+  every toolbar button, asks for an object from a page when a writer presses
+  7, and does nothing for a reader's 7 or a 7 typed into an object's text;
+  running app: the toolbar shows H, 1–6, and 7 in the buttons' corners.
+- `FR-CANVAS-145`, `FR-CANVAS-167`, `FR-CANVAS-172` — `canvas.test.ts`
+  (`readCanvasStyle`) reads a remembered style and replaces every look the
+  panel does not offer with its default; `CanvasBlock.test.ts` offers the
+  style it is given, uses it for a new object, and reports each choice, for
+  the next object and for objects on the canvas; `canvas.svelte.test.ts`
+  stores a choice under the device's `canvasStyle` local-storage key and
+  nowhere else (the `planrs:` keys are cleared on sign-out); running app: a
+  style chosen in one canvas is offered after a reload.
 - `FR-CANVAS-143`, `FR-CANVAS-073`, `FR-CANVAS-071` — `CanvasBlock.test.ts`
   draws a shape's stroke, text, and background, and an arrow, in their inks'
   colour variables; `canvas.test.ts` (`canvasPaint`) names the variables;

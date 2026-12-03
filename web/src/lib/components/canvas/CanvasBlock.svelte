@@ -9,6 +9,7 @@
 <script lang="ts">
   import { onDestroy, type Snippet, tick, untrack } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import type { IconName } from '@/lib/components/common/icons'
   import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
   import PropertyValueEditor from '@/lib/components/page/PropertyValueEditor.svelte'
   import type { ComponentProps } from 'svelte'
@@ -24,6 +25,7 @@
     anchorFacing,
     anchorPoint,
     arrowHead,
+    arrowLineStyle,
     arrowRoute,
     type ArrowEnd,
     type ArrowRoute,
@@ -32,7 +34,6 @@
     canvasPlainText,
     CANVAS_ANCHOR_REACH,
     CANVAS_ANCHORS,
-    CANVAS_CHOICES,
     CANVAS_DEFAULTS,
     CANVAS_HANDLES,
     CANVAS_INKS,
@@ -50,11 +51,14 @@
     type CanvasObjectInit,
     type CanvasProperty,
     type CanvasShape,
+    type CanvasStyle,
     type CanvasValues,
     canvasObjectAt,
     diamondClipPaths,
     diamondCorners,
+    fitTextBox,
     followViewport,
+    leastUsedInk,
     nearestAnchor,
     pathBounds,
     type PathSegment,
@@ -62,6 +66,7 @@
     type Point,
     type Rect,
     rectContains,
+    readCanvasStyle,
     rectFromPoints,
     resizeRect,
     routeArrow,
@@ -81,16 +86,7 @@
   /** FR-CANVAS-099: where a dragged arrow end would be attached. */
   type Attachment = { id: DocumentId; anchor: CanvasAnchor | null }
   type Draft = Partial<CanvasValues> & { points?: Point[] }
-  type Style = Pick<
-    CanvasValues,
-    | 'stroke'
-    | 'fill'
-    | 'stroke_width'
-    | 'stroke_style'
-    | 'corner'
-    | 'text_align'
-    | 'text_valign'
-  >
+  type Style = CanvasStyle
 
   interface Props {
     sectionId: string
@@ -117,12 +113,24 @@
     onduplicate: (ids: DocumentId[]) => Promise<DocumentId[]>
     onlayer: (ids: DocumentId[], move: CanvasLayerMove) => void
     onheight: (height: number) => void
+    /**
+     * Open the link form. For a new object (no `objectId`), `init` holds the
+     * looks it starts with (FR-CANVAS-166, FR-CANVAS-168).
+     */
     onlink: (
       objectId: DocumentId | null,
       property: CanvasProperty,
       anchor: string,
       at: Point,
+      init?: Partial<CanvasStyle>,
     ) => void
+    /**
+     * FR-CANVAS-167: the style the next object gets, as the app remembers
+     * it, and where a new choice is sent. Without them the canvas keeps its
+     * own while it is shown.
+     */
+    nextStyle?: CanvasStyle
+    onstyle?: (style: CanvasStyle) => void
     onunlink: (objectId: DocumentId, property: CanvasProperty) => void
     onpointer?: (point: Point | null) => void
     /** FR-CANVAS-062: the objects this viewer has selected, as they change. */
@@ -190,6 +198,8 @@
     linkForm,
     values = { documents: [] },
     onvalue,
+    nextStyle,
+    onstyle,
   }: Props = $props()
 
   const TOOLS: Array<{ tool: Tool; label: string; key: string; digit?: string }> =
@@ -202,6 +212,8 @@
       { tool: 'arrow', label: 'Arrow', key: 'a', digit: '5' },
       { tool: 'text', label: 'Text', key: 't', digit: '6' },
     ]
+  /** FR-CANVAS-170: the key of "Add an object from a page", after the tools. */
+  const ADD_PAGE_KEY = '7'
   const LAYERS: Array<{ move: CanvasLayerMove; label: string; glyph: string }> =
     [
       { move: 'back', label: 'Send to back', glyph: '⤓' },
@@ -218,15 +230,31 @@
     'fill',
     'stroke',
   ]
-  const STROKE_STYLES = [
-    { value: 'solid', label: 'Solid border' },
-    { value: 'dashed', label: 'Dashed border' },
-    { value: 'dotted', label: 'Dotted border' },
-  ] as const
-  const CORNERS = [
-    { value: 'round', label: 'Rounded corners' },
-    { value: 'sharp', label: 'Straight corners' },
-  ] as const
+  /** One choice of a style property, and the icon that draws what it does. */
+  type Choice = { value: string; label: string; icon?: IconName }
+  // FR-CANVAS-158, FR-CANVAS-160: no border first, as no background is.
+  const STROKE_STYLES: ReadonlyArray<
+    Choice & { value: CanvasValues['stroke_style'] }
+  > = [
+    { value: 'none', label: 'No border', icon: 'border-none' },
+    { value: 'solid', label: 'Solid border', icon: 'border-solid' },
+    { value: 'dashed', label: 'Dashed border', icon: 'border-dashed' },
+    { value: 'dotted', label: 'Dotted border', icon: 'border-dotted' },
+  ]
+  const CORNERS: ReadonlyArray<Choice> = [
+    { value: 'round', label: 'Rounded corners', icon: 'corner-round' },
+    { value: 'sharp', label: 'Straight corners', icon: 'corner-sharp' },
+  ]
+  const TEXT_ALIGNS: ReadonlyArray<Choice> = [
+    { value: 'left', label: 'Align text left' },
+    { value: 'center', label: 'Align text centre' },
+    { value: 'right', label: 'Align text right' },
+  ]
+  const TEXT_VALIGNS: ReadonlyArray<Choice> = [
+    { value: 'top', label: 'Align text top' },
+    { value: 'middle', label: 'Align text middle' },
+    { value: 'bottom', label: 'Align text bottom' },
+  ]
   const ALIGN = { left: 'flex-start', center: 'center', right: 'flex-end' }
   const VALIGN = { top: 'flex-start', middle: 'center', bottom: 'flex-end' }
   // FR-CANVAS-146: the stroke offers every ink; the background also none.
@@ -334,15 +362,10 @@
   let heightDraft = $state<number | null>(null)
   // FR-CANVAS-099: where the arrow tool hovers, to show the points there.
   let hover = $state<{ at: Point; target: Attachment | null } | null>(null)
-  let style = $state<Style>({
-    stroke: CANVAS_DEFAULTS.stroke,
-    fill: CANVAS_DEFAULTS.fill,
-    stroke_width: CANVAS_DEFAULTS.stroke_width,
-    stroke_style: CANVAS_DEFAULTS.stroke_style,
-    corner: CANVAS_DEFAULTS.corner,
-    text_align: CANVAS_DEFAULTS.text_align,
-    text_valign: CANVAS_DEFAULTS.text_valign,
-  })
+  // FR-CANVAS-167: the next object's style, as the app remembers it; a
+  // canvas given none keeps its own while it is shown.
+  let ownStyle = $state<Style>(readCanvasStyle(null))
+  const style = $derived(nextStyle ?? ownStyle)
   let ghostKey = 0
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
   let pointerSentAt = 0
@@ -567,6 +590,7 @@
         path: routeArrow({ object: from, anchor: active.anchor }, [], moving)
           .path,
         ...style,
+        stroke_style: arrowLineStyle(style.stroke_style),
       }
     }
     const arrow = shown.find((object) => object.id === active.id)
@@ -615,7 +639,9 @@
   })
   const panning = $derived(tool === 'hand' || spaceHeld)
   const panelStyle = $derived(
-    menuOpen && selected[0] ? (selected[0] as Style) : style,
+    // A shape first: the border an arrow shows is always a line
+    // (FR-CANVAS-165), so it would hide a None the shapes have.
+    menuOpen && selected[0] ? ((selectedShapes[0] ?? selected[0]) as Style) : style,
   )
   const marquee = $derived(
     gesture?.kind === 'marquee'
@@ -796,14 +822,23 @@
       dragged.width * viewport.zoom < DRAG_THRESHOLD * 2 &&
       dragged.height * viewport.zoom < DRAG_THRESHOLD * 2
     if (shape === 'text') {
-      const size = measureText('')
+      // FR-CANVAS-161: the panel's alignment, with the point the text is
+      // aligned to where the writer clicked.
+      const box = fitTextBox(
+        { ...start, width: 0, height: 0 },
+        { width: 120, height: measureText('').height },
+        style.text_align,
+        style.text_valign,
+      )
       void create(
         {
           shape,
-          ...rounded({ x: start.x, y: start.y, width: 120, height: size.height }),
+          ...rounded(box),
           stroke: style.stroke,
           fill: 'transparent',
           stroke_width: 0,
+          text_align: style.text_align,
+          text_valign: style.text_valign,
           text: '',
         },
         true,
@@ -822,7 +857,6 @@
       shape,
       ...rounded(rect),
       ...style,
-      // A new text reads from its corner.
       text: '',
     })
   }
@@ -1273,7 +1307,8 @@
         points: [],
         stroke: style.stroke,
         stroke_width: style.stroke_width,
-        stroke_style: style.stroke_style,
+        // FR-CANVAS-164: a new arrow has a line, whatever shapes get.
+        stroke_style: arrowLineStyle(style.stroke_style),
       })
       return
     }
@@ -1571,9 +1606,33 @@
     const values: Partial<CanvasValues> = {}
     if (current.value !== object.text) values.text = current.value
     if (object.shape === 'text') {
-      const size = measureText(current.value)
-      if (size.width !== object.width) values.width = size.width
-      if (size.height !== object.height) values.height = size.height
+      // FR-CANVAS-162: the box fits its text and keeps the point the text
+      // is aligned to, so the text stays where it was typed. A size that
+      // cannot be written stays as it is, and so does a size whose change
+      // would need a position that cannot be written.
+      const measured = measureText(current.value)
+      const keepWidth =
+        isLocked(object, 'width') ||
+        (isLocked(object, 'x') && object.text_align !== 'left')
+      const keepHeight =
+        isLocked(object, 'height') ||
+        (isLocked(object, 'y') && object.text_valign !== 'top')
+      const box = rounded(
+        fitTextBox(
+          object,
+          {
+            width: keepWidth ? object.width : measured.width,
+            height: keepHeight ? object.height : measured.height,
+          },
+          object.text_align,
+          object.text_valign,
+        ),
+      )
+      for (const key of ['x', 'y', 'width', 'height'] as const) {
+        if (box[key] !== object[key] && !isLocked(object, key)) {
+          values[key] = box[key]
+        }
+      }
     }
     if (Object.keys(values).length > 0) onchange([{ id: object.id, values }])
   }
@@ -1639,9 +1698,21 @@
   }
 
   function applyStyle(values: Partial<Style>): void {
-    style = { ...style, ...values }
+    // FR-CANVAS-167: the choice is also the next object's style.
+    const next = { ...style, ...values }
+    ownStyle = next
+    onstyle?.(next)
     if (!menuOpen) return
-    onchange(selected.map((object) => ({ id: object.id, values })))
+    const changes = selected.flatMap((object): CanvasChange[] => {
+      if (object.shape !== 'arrow' || values.stroke_style !== 'none') {
+        return [{ id: object.id, values }]
+      }
+      // FR-CANVAS-163: an arrow keeps its line.
+      const rest = { ...values }
+      delete rest.stroke_style
+      return Object.keys(rest).length > 0 ? [{ id: object.id, values: rest }] : []
+    })
+    if (changes.length > 0) onchange(changes)
   }
 
   function handleKeydown(event: KeyboardEvent): void {
@@ -1763,6 +1834,12 @@
       return
     }
     const key = event.key.toLowerCase()
+    if (key === ADD_PAGE_KEY && canWrite) {
+      // FR-CANVAS-170: the key of "Add an object from a page".
+      addFromPage()
+      handled()
+      return
+    }
     const match = TOOLS.find((entry) => entry.key === key || entry.digit === key)
     if (match) {
       chooseTool(match.tool)
@@ -1924,10 +2001,18 @@
       y: (rect?.height ?? 0) / 2,
     })
     const anchor = `[data-canvas="${CSS.escape(sectionId)}"] [data-canvas-add-page]`
-    onlink(null, 'text', anchor, {
-      x: roundCanvas(center.x - CANVAS_DEFAULTS.width / 2),
-      y: roundCanvas(center.y - CANVAS_DEFAULTS.height / 2),
-    })
+    onlink(
+      null,
+      'text',
+      anchor,
+      {
+        x: roundCanvas(center.x - CANVAS_DEFAULTS.width / 2),
+        y: roundCanvas(center.y - CANVAS_DEFAULTS.height / 2),
+      },
+      // FR-CANVAS-168: the next object's style; FR-CANVAS-166: on the
+      // background the canvas uses least.
+      { ...style, fill: leastUsedInk(objects) },
+    )
   }
 
   function valueText(object: CanvasObject, property: CanvasProperty): string {
@@ -2023,19 +2108,24 @@
       style:background={fill}
       style:clip-path={diamondClipPaths(values.width, values.height, 0).fill}
     ></span>
-    {@render strokes(
-      pathSegments([...corners, corners[0] as Point]),
-      ink,
-      values.stroke_width,
-      values.stroke_style,
-    )}
+    <!-- FR-CANVAS-158: no border draws the background alone. -->
+    {#if values.stroke_style !== 'none'}
+      {@render strokes(
+        pathSegments([...corners, corners[0] as Point]),
+        ink,
+        values.stroke_width,
+        values.stroke_style,
+      )}
+    {/if}
   {:else if values.shape === 'rectangle' || values.shape === 'ellipse'}
     <span
       class="canvas-shape"
       class:ellipse={values.shape === 'ellipse'}
       class:sharp={values.corner === 'sharp'}
       style:background={fill}
-      style:border={`${values.stroke_width}px ${values.stroke_style} ${ink}`}
+      style:border={values.stroke_style === 'none'
+        ? 'none'
+        : `${values.stroke_width}px ${values.stroke_style} ${ink}`}
     ></span>
   {/if}
 {/snippet}
@@ -2065,23 +2155,30 @@
   </div>
 {/snippet}
 
+<!-- FR-CANVAS-160: each choice shows what it does, as an icon or, for the
+     text alignments, as lines of text drawn in `app.css`. -->
 {#snippet choices(
   property: 'stroke_style' | 'corner' | 'text_align' | 'text_valign',
-  labels: Record<string, string>,
+  options: ReadonlyArray<Choice>,
+  current: string,
 )}
   <div class="canvas-swatches">
-    {#each CANVAS_CHOICES[property] as choice (choice)}
+    {#each options as choice (choice.value)}
       <button
         type="button"
         class="canvas-width canvas-choice"
-        class:active={panelStyle[property] === choice}
-        aria-pressed={panelStyle[property] === choice}
-        aria-label={labels[choice]}
-        title={labels[choice]}
-        data-choice={`${property}:${choice}`}
-        onclick={() => applyStyle({ [property]: choice })}
+        class:active={current === choice.value}
+        aria-pressed={current === choice.value}
+        aria-label={choice.label}
+        title={choice.label}
+        data-choice={`${property}:${choice.value}`}
+        onclick={() => applyStyle({ [property]: choice.value })}
       >
-        <span></span>
+        {#if choice.icon}
+          <Icon name={choice.icon} />
+        {:else}
+          <span></span>
+        {/if}
       </button>
     {/each}
   </div>
@@ -2433,11 +2530,10 @@
             onclick={() => chooseTool(entry.tool)}
           >
             <Icon name={entry.tool === 'select' ? 'pointer' : entry.tool} />
-            {#if entry.digit}
-              <span class="canvas-tool-key" aria-hidden="true">
-                {entry.digit}
-              </span>
-            {/if}
+            <!-- FR-CANVAS-169: the key that chooses it; the hand has no number. -->
+            <span class="canvas-tool-key" aria-hidden="true">
+              {entry.digit ?? entry.key.toUpperCase()}
+            </span>
           </button>
         {/if}
       {/each}
@@ -2447,11 +2543,12 @@
           type="button"
           class="canvas-tool"
           aria-label="Add an object from a page"
-          title="Add an object from a page"
+          title={`Add an object from a page — ${ADD_PAGE_KEY}`}
           data-canvas-add-page
           onclick={addFromPage}
         >
           <Icon name="page" size={16} />
+          <span class="canvas-tool-key" aria-hidden="true">{ADD_PAGE_KEY}</span>
         </button>
       {/if}
     </div>
@@ -2679,36 +2776,31 @@
           </div>
           <div class="canvas-field">
             <span class="canvas-field-name">Border</span>
+            <!-- FR-CANVAS-159: arrows alone are offered no None. -->
             {@render choices(
               'stroke_style',
-              Object.fromEntries(STROKE_STYLES.map((s) => [s.value, s.label])),
+              onlyArrows
+                ? STROKE_STYLES.filter((choice) => choice.value !== 'none')
+                : STROKE_STYLES,
+              onlyArrows
+                ? arrowLineStyle(panelStyle.stroke_style)
+                : panelStyle.stroke_style,
             )}
           </div>
           {#if !onlyArrows}
             <div class="canvas-field">
               <span class="canvas-field-name">Corners</span>
-              {@render choices(
-                'corner',
-                Object.fromEntries(CORNERS.map((c) => [c.value, c.label])),
-              )}
+              {@render choices('corner', CORNERS, panelStyle.corner)}
             </div>
           {/if}
         {:else if tab === 'text'}
           <div class="canvas-field">
             <span class="canvas-field-name">Horizontal</span>
-            {@render choices('text_align', {
-              left: 'Align text left',
-              center: 'Align text centre',
-              right: 'Align text right',
-            })}
+            {@render choices('text_align', TEXT_ALIGNS, panelStyle.text_align)}
           </div>
           <div class="canvas-field">
             <span class="canvas-field-name">Vertical</span>
-            {@render choices('text_valign', {
-              top: 'Align text top',
-              middle: 'Align text middle',
-              bottom: 'Align text bottom',
-            })}
+            {@render choices('text_valign', TEXT_VALIGNS, panelStyle.text_valign)}
           </div>
         {:else if single}
           <p class="canvas-panel-note">

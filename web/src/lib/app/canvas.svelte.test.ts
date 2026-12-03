@@ -79,7 +79,20 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ),
 }))
 
-const { applyCanvasChanges } = await import('./canvas.svelte')
+// FR-CANVAS-167: a style this device remembered before the app opened.
+localStorage.setItem(
+  'planrs:offline:canvasStyle',
+  JSON.stringify({ corner: 'sharp', stroke_style: 'wavy' }),
+)
+
+const {
+  applyCanvasChanges,
+  canvasState,
+  chooseCanvasStyle,
+  openCanvasLinkEditor,
+  saveCanvasLink,
+} = await import('./canvas.svelte')
+const { workspace } = await import('./connection.svelte')
 const { syncTableData, tableDataState } = await import('./tableData.svelte')
 const { accessState } = await import('./access.svelte')
 const { pageDocumentState } = await import('./pageDocument.svelte')
@@ -238,5 +251,74 @@ describe('storing a canvas change', () => {
     expect(shown(id)).toEqual(second)
     expect(serverValues(id).x).toEqual(second.x)
     expect(serverValues(id).y).toEqual(second.y)
+  })
+})
+
+describe('the style of the next object', () => {
+  // FR-CANVAS-167, FR-CANVAS-172
+  it('starts from the style the device remembers and stores a new one', () => {
+    server.sent = []
+    const page = pageDocumentState.snapshot
+    // The remembered corner is kept; a border the panel does not offer is not.
+    expect(canvasState.nextStyle).toMatchObject({
+      corner: 'sharp',
+      stroke_style: 'solid',
+      stroke: 'ink',
+    })
+    const chosen = { ...canvasState.nextStyle, fill: 'teal' as const }
+    chooseCanvasStyle(chosen)
+    expect(canvasState.nextStyle).toEqual(chosen)
+    expect(
+      JSON.parse(localStorage.getItem('planrs:offline:canvasStyle') ?? 'null'),
+    ).toEqual(chosen)
+    // Kept on the device only: no document is written, the page is as it was.
+    expect(server.sent).toEqual([])
+    expect(pageDocumentState.snapshot).toBe(page)
+  })
+})
+
+describe('adding an object from a page', () => {
+  beforeAll(() => initWasm())
+
+  // FR-CANVAS-054, FR-CANVAS-166, FR-CANVAS-168
+  it('creates the object with the looks the canvas asked for', async () => {
+    accessState.pageCanWrite = true
+    placeObject(0, 0)
+    const sectionId = pageDocumentState.snapshot.blocks?.[0]?.id ?? ''
+    const batch = vi
+      .spyOn(workspace, 'applyDocumentBatch')
+      .mockResolvedValue([])
+    try {
+      openCanvasLinkEditor(
+        sectionId,
+        null,
+        'text',
+        '[data-canvas-add-page]',
+        { x: 40, y: 60 },
+        { fill: 'pink', corner: 'sharp', stroke_style: 'dashed' },
+      )
+      const editor = canvasState.linkEditor
+      if (!editor) throw new Error('the link form did not open')
+      const source = newDocumentId()
+      editor.docId = source
+      editor.path = 'title'
+      await saveCanvasLink()
+      const [operations] = batch.mock.calls[0] ?? []
+      const update = operations?.[0]?.update
+      if (!update) throw new Error('no object was created')
+      const document = new WasmCrdtDocument()
+      document.applyUpdate(update)
+      const properties = JSON.parse(document.getSection('properties'))
+      expect(properties).toMatchObject({
+        x: canvasStoredValue('x', 40),
+        y: canvasStoredValue('y', 60),
+        fill: canvasStoredValue('fill', 'pink'),
+        corner: canvasStoredValue('corner', 'sharp'),
+        stroke_style: canvasStoredValue('stroke_style', 'dashed'),
+        text: { type: 'reference', value: { $ref: source, property: 'title' } },
+      })
+    } finally {
+      batch.mockRestore()
+    }
   })
 })

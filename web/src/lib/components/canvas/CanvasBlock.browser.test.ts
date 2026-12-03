@@ -194,6 +194,114 @@ describe('CanvasBlock dots with real input', () => {
   })
 })
 
+describe('CanvasBlock style choices as Chromium draws them', () => {
+  // FR-CANVAS-160
+  it('draws each border and corner choice as what it does', async () => {
+    block += 1
+    render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-${block}`,
+        objects: [shape(first)],
+        height: 800,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange: vi.fn(),
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    // A drawing tool shows the style of the next object.
+    await userEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    const icon = async (name: string) => {
+      const button = screen.getByRole('button', { name })
+      button.scrollIntoView({ block: 'center' })
+      const svg = button.querySelector('svg')
+      if (!svg) throw new Error(`no icon for ${name}`)
+      return shown(svg)
+    }
+    const across = (image: ImageData, unit: number) =>
+      marks(image, Math.round((image.height * unit) / 20))
+    // Along the middle: one line, three dashes, five dots.
+    expect(across(await icon('Solid border'), 10)).toBe(1)
+    expect(across(await icon('Dashed border'), 10)).toBe(3)
+    expect(across(await icon('Dotted border'), 10)).toBe(5)
+    // A corner is an outline: its top edge is drawn and its inside is not.
+    for (const name of ['Rounded corners', 'Straight corners']) {
+      const image = await icon(name)
+      expect(across(image, 5), name).toBeGreaterThan(0)
+      const inside = Math.round(image.width * 0.75)
+      expect(inked(image, inside, Math.round(image.height * 0.75)), name).toBe(
+        false,
+      )
+    }
+  })
+})
+
+/** What the page shows of an element, read back from a screenshot at 4×. */
+async function shown(element: Element): Promise<ImageData> {
+  const rect = element.getBoundingClientRect()
+  const start = framePoint(rect.left, rect.top)
+  const end = framePoint(rect.right, rect.bottom)
+  const session = cdp() as unknown as {
+    send: (method: string, params: object) => Promise<{ data: string }>
+  }
+  const { data } = await session.send('Page.captureScreenshot', {
+    format: 'png',
+    clip: {
+      x: start.x,
+      y: start.y,
+      width: end.x - start.x,
+      height: end.y - start.y,
+      scale: 4,
+    },
+  })
+  const image = new Image()
+  image.src = `data:image/png;base64,${data}`
+  await image.decode()
+  const canvas = document.createElement('canvas')
+  canvas.width = image.naturalWidth
+  canvas.height = image.naturalHeight
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('no 2d context')
+  context.drawImage(image, 0, 0)
+  return context.getImageData(0, 0, canvas.width, canvas.height)
+}
+
+/** Whether a pixel plainly differs from the top left one, the ground. */
+function inked(image: ImageData, x: number, y: number): boolean {
+  const at = (px: number, py: number) => {
+    const index = (py * image.width + px) * 4
+    return [0, 1, 2].map((channel) => image.data[index + channel] ?? 0)
+  }
+  const ground = at(0, 0)
+  const difference = at(x, y).reduce(
+    (sum, value, channel) => sum + Math.abs(value - (ground[channel] ?? 0)),
+    0,
+  )
+  return difference > 150
+}
+
+/** How many separate marks one row of the image crosses. */
+function marks(image: ImageData, row: number): number {
+  let count = 0
+  let inside = false
+  for (let x = 0; x < image.width; x += 1) {
+    const ink = inked(image, x, row)
+    if (ink && !inside) count += 1
+    inside = ink
+  }
+  return count
+}
+
 /** The WCAG contrast of two `rgb()` colours. */
 function contrast(a: string, b: string): number {
   const luminance = (color: string) => {

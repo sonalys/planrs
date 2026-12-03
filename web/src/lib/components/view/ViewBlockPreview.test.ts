@@ -182,6 +182,7 @@ describe('ViewBlockPreview', () => {
     const shape = {
       fill: 'transparent' as const,
       stroke: 'ink' as const,
+      outline: true,
       text: '',
       path: null,
     }
@@ -204,6 +205,8 @@ describe('ViewBlockPreview', () => {
           y: 0,
           width: 80,
           height: 80,
+          fill: 'blue',
+          outline: false,
         },
         {
           ...shape,
@@ -244,6 +247,10 @@ describe('ViewBlockPreview', () => {
     expect(
       container.querySelector('.view-canvas-mini-line')?.getAttribute('style'),
     ).toContain('var(--ink-ink-stroke)')
+    // FR-CANVAS-158: a shape with no border keeps its background alone.
+    const bare = container.querySelector<HTMLElement>('[data-shape="ellipse"]')
+    expect(bare?.style.borderColor).toBe('')
+    expect(bare?.style.background).toContain('var(--ink-blue-fill)')
     expect(container.querySelector('.view-block-caption')).toHaveTextContent(
       'Canvas 3 objects',
     )

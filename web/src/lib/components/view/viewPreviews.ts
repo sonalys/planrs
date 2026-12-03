@@ -264,6 +264,8 @@ interface CanvasPreviewShape extends Rect {
   shape: CanvasShape
   fill: CanvasValues['fill']
   stroke: CanvasValues['stroke']
+  /** FR-CANVAS-158: whether the shape is drawn with an outline. */
+  outline: boolean
   text: string
   /** An arrow's line; null for every other shape. */
   path: Point[] | null
@@ -316,6 +318,7 @@ export async function loadCanvasPreview(
         height: object.height,
         fill: object.fill,
         stroke: object.stroke,
+        outline: object.stroke_style !== 'none',
         text: object.text,
         path,
       },

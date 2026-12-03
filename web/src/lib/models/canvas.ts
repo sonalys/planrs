@@ -44,16 +44,17 @@ export interface CanvasValues {
   fill: CanvasInk | 'transparent'
   stroke: CanvasInk
   stroke_width: number
-  stroke_style: 'solid' | 'dashed' | 'dotted'
+  /** FR-CANVAS-158: `none` draws no outline around a shape. */
+  stroke_style: 'none' | 'solid' | 'dashed' | 'dotted'
   corner: 'round' | 'sharp'
   text_align: 'left' | 'center' | 'right'
   text_valign: 'top' | 'middle' | 'bottom'
 }
 
 /** The values each canvas property with a fixed set of choices may take. */
-export const CANVAS_CHOICES = {
+const CANVAS_CHOICES = {
   shape: CANVAS_SHAPES,
-  stroke_style: ['solid', 'dashed', 'dotted'],
+  stroke_style: ['none', 'solid', 'dashed', 'dotted'],
   corner: ['round', 'sharp'],
   text_align: ['left', 'center', 'right'],
   text_valign: ['top', 'middle', 'bottom'],
@@ -175,7 +176,73 @@ export function canvasPaint(
   return ink === 'transparent' ? 'transparent' : `var(--ink-${ink}-${part})`
 }
 
+/**
+ * FR-CANVAS-166: the background an object added from a page gets, the ink
+ * the canvas's objects use least as a background. Only the colours count:
+ * Ink and Grey are left out. A tie goes to the first in the palette.
+ */
+export function leastUsedInk(objects: readonly CanvasValues[]): CanvasInk {
+  const colours = CANVAS_INKS.map((ink) => ink.name).filter(
+    (name) => name !== 'ink' && name !== 'grey',
+  )
+  const uses = new Map<CanvasInk, number>(colours.map((name) => [name, 0]))
+  for (const object of objects) {
+    if (object.shape === 'arrow' || object.fill === 'transparent') continue
+    const count = uses.get(object.fill)
+    if (count !== undefined) uses.set(object.fill, count + 1)
+  }
+  let least = colours[0] as CanvasInk
+  for (const name of colours) {
+    if ((uses.get(name) ?? 0) < (uses.get(least) ?? 0)) least = name
+  }
+  return least
+}
+
 export const CANVAS_STROKE_WIDTHS = [1, 2, 4] as const
+
+/** The looks the style panel chooses for the next object (FR-CANVAS-035). */
+export type CanvasStyle = Pick<
+  CanvasValues,
+  | 'stroke'
+  | 'fill'
+  | 'stroke_width'
+  | 'stroke_style'
+  | 'corner'
+  | 'text_align'
+  | 'text_valign'
+>
+
+const CANVAS_STYLE_PROPERTIES = [
+  'stroke',
+  'fill',
+  'stroke_width',
+  'stroke_style',
+  'corner',
+  'text_align',
+  'text_valign',
+] as const satisfies ReadonlyArray<keyof CanvasStyle>
+
+/**
+ * FR-CANVAS-167: a remembered style read back from the device. Storage can
+ * hold anything, from an older build or edited by hand, so each look is
+ * checked and one that is not a choice the panel offers is the default.
+ */
+export function readCanvasStyle(raw: unknown): CanvasStyle {
+  const stored =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const style: Record<string, unknown> = {}
+  for (const property of CANVAS_STYLE_PROPERTIES) {
+    const value = readCanvasValue(property, stored[property])
+    const offered =
+      property !== 'stroke_width' ||
+      (CANVAS_STROKE_WIDTHS as readonly unknown[]).includes(value)
+    style[property] =
+      value !== null && offered ? value : CANVAS_DEFAULTS[property]
+  }
+  return style as CanvasStyle
+}
 
 const CANVAS_MIN_SIZE = 8
 export const CANVAS_DEFAULT_HEIGHT = 420
@@ -431,10 +498,11 @@ export function resolveCanvasObject(
       locked.push(property)
     }
   }
-  // A text reads from its corner unless it was aligned on purpose.
-  if (values.shape === 'text') {
-    if (properties.text_align === undefined) values.text_align = 'left'
-    if (properties.text_valign === undefined) values.text_valign = 'top'
+  // FR-CANVAS-165: an arrow always has a line.
+  if (values.shape === 'arrow') {
+    values.stroke_style = arrowLineStyle(
+      values.stroke_style as CanvasValues['stroke_style'],
+    )
   }
   return {
     ...(values as unknown as CanvasValues),
@@ -1316,6 +1384,39 @@ export function reorderCanvasObjects<T>(
 /** A value rounded so a stored coordinate stays short. */
 export function roundCanvas(value: number): number {
   return Math.round(value * 100) / 100
+}
+
+/**
+ * FR-CANVAS-164, FR-CANVAS-165: the line an arrow is drawn with for a
+ * border style; an arrow without a line would be a head alone, so None is
+ * drawn solid.
+ */
+export function arrowLineStyle(
+  style: CanvasValues['stroke_style'],
+): Exclude<CanvasValues['stroke_style'], 'none'> {
+  return style === 'none' ? 'solid' : style
+}
+
+/**
+ * FR-CANVAS-161, FR-CANVAS-162: a box of a new size that keeps the point
+ * its text is aligned to where it was: the left, centre, or right of the box
+ * across, and its top, middle, or bottom down. A box of no size is that
+ * point itself.
+ */
+export function fitTextBox(
+  box: Rect,
+  size: { width: number; height: number },
+  align: CanvasValues['text_align'],
+  valign: CanvasValues['text_valign'],
+): Rect {
+  const across = { left: 0, center: 0.5, right: 1 }[align]
+  const down = { top: 0, middle: 0.5, bottom: 1 }[valign]
+  return {
+    x: box.x + (box.width - size.width) * across,
+    y: box.y + (box.height - size.height) * down,
+    width: size.width,
+    height: size.height,
+  }
 }
 
 // The list of a canvas (DR-0031)

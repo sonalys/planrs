@@ -3,10 +3,12 @@ import {
   anchorPoint,
   anchorStoredValue,
   arrowHead,
+  arrowLineStyle,
   arrowPath,
   arrowRoute,
   CANVAS_ANCHORS,
   type CanvasAnchor,
+  type CanvasValues,
   nearestAnchor,
   type Point,
   routeArrow,
@@ -21,7 +23,10 @@ import {
   canvasStoredValue,
   diamondClipPaths,
   distanceToPath,
+  fitTextBox,
   isPlainTextValue,
+  leastUsedInk,
+  readCanvasStyle,
   pathSegments,
   pointsStoredValue,
   linkedStoredValue,
@@ -461,17 +466,127 @@ describe('canvas object looks', () => {
       text_align: 'right',
       text_valign: 'bottom',
     })
-    // A text reads from its corner unless it was aligned.
+    // A text with no stored alignment is centred both ways, as a shape is.
     const text = resolveCanvasObject(
       object,
       { ...own, shape: { type: 'string', value: 'text' } },
       true,
       () => undefined,
     )
-    expect(text).toMatchObject({ text_align: 'left', text_valign: 'top' })
+    expect(text).toMatchObject({ text_align: 'center', text_valign: 'middle' })
     expect(
       readCanvasValue('stroke_style', { type: 'string', value: 'wavy' }),
     ).toBeNull()
+  })
+
+  // FR-CANVAS-158, FR-CANVAS-165
+  it('reads no border for a shape, and a solid line for an arrow', () => {
+    const none = { type: 'string', value: 'none' }
+    expect(readCanvasValue('stroke_style', none)).toBe('none')
+    expect(canvasStoredValue('stroke_style', 'none')).toEqual(none)
+    expect(
+      resolveCanvasObject(object, { ...own, stroke_style: none }, true, () =>
+        undefined,
+      ).stroke_style,
+    ).toBe('none')
+    const arrow = resolveCanvasObject(
+      object,
+      { ...own, shape: { type: 'string', value: 'arrow' }, stroke_style: none },
+      true,
+      () => undefined,
+    )
+    expect(arrow.stroke_style).toBe('solid')
+    expect(arrowLineStyle('none')).toBe('solid')
+    expect(arrowLineStyle('dotted')).toBe('dotted')
+  })
+
+  // FR-CANVAS-166
+  it('picks the colour the backgrounds use least', () => {
+    const drawn = (
+      fill: CanvasValues['fill'],
+      shape: CanvasValues['shape'] = 'rectangle',
+    ): CanvasValues => ({ ...CANVAS_DEFAULTS, shape, fill })
+    const colours = CANVAS_INKS.map(({ name }) => name).filter(
+      (name) => name !== 'ink' && name !== 'grey',
+    )
+    const onceEach = colours.map((name) => drawn(name))
+    expect(leastUsedInk([])).toBe('red')
+    expect(leastUsedInk([drawn('red'), drawn('pink')])).toBe('purple')
+    // Each colour once: a tie, so the first. Ink and Grey are never chosen.
+    expect(leastUsedInk(onceEach)).toBe('red')
+    expect(leastUsedInk([...onceEach, drawn('red'), drawn('blue')])).toBe('pink')
+    // No background, Ink, Grey, and an arrow's background do not count.
+    expect(
+      leastUsedInk([
+        ...onceEach.filter((object) => object.fill !== 'orange'),
+        drawn('orange', 'arrow'),
+        drawn('transparent'),
+        drawn('ink'),
+        drawn('grey'),
+      ]),
+    ).toBe('orange')
+  })
+
+  // FR-CANVAS-145, FR-CANVAS-167
+  it('reads a remembered style, and the default for any look not offered', () => {
+    const defaults = {
+      stroke: 'ink',
+      fill: 'transparent',
+      stroke_width: 2,
+      stroke_style: 'solid',
+      corner: 'round',
+      text_align: 'center',
+      text_valign: 'middle',
+    }
+    expect(readCanvasStyle(null)).toEqual(defaults)
+    expect(readCanvasStyle('junk')).toEqual(defaults)
+    expect(readCanvasStyle([1, 2])).toEqual(defaults)
+    const chosen = {
+      stroke: 'red',
+      fill: 'blue',
+      stroke_width: 4,
+      stroke_style: 'none',
+      corner: 'sharp',
+      text_align: 'left',
+      text_valign: 'bottom',
+    }
+    expect(readCanvasStyle(chosen)).toEqual(chosen)
+    expect(
+      readCanvasStyle({
+        stroke: '#ff0000',
+        fill: 'nope',
+        stroke_width: 3,
+        stroke_style: 'wavy',
+        corner: 1,
+        text_align: null,
+        text_valign: 'bottom',
+      }),
+    ).toEqual({ ...defaults, text_valign: 'bottom' })
+  })
+
+  // FR-CANVAS-161, FR-CANVAS-162
+  it('fits a box to its text, keeping the point the text is aligned to', () => {
+    const box = { x: 100, y: 100, width: 120, height: 28 }
+    const size = { width: 60, height: 48 }
+    expect(fitTextBox(box, size, 'left', 'top')).toEqual({
+      x: 100,
+      y: 100,
+      ...size,
+    })
+    expect(fitTextBox(box, size, 'center', 'middle')).toEqual({
+      x: 130,
+      y: 90,
+      ...size,
+    })
+    expect(fitTextBox(box, size, 'right', 'bottom')).toEqual({
+      x: 160,
+      y: 80,
+      ...size,
+    })
+    // A box of no size is the aligned point: a new text centred on a click.
+    expect(
+      fitTextBox({ x: 50, y: 40, width: 0, height: 0 }, size, 'center', 'middle'),
+    ).toEqual({ x: 20, y: 16, ...size })
   })
 })
 
