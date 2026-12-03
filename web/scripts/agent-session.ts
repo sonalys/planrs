@@ -1,16 +1,19 @@
 /**
  * A signed-in session on this checkout's agent preview, over the API only.
- * It runs first-run setup or signs in, writes a cookie jar `curl -b` reads,
- * and with --demo adds the demo workspace the way an administrator's client
- * does (DR-0035): the app's own seed code plans the documents and the WASM
- * core writes their content, and GraphQL stores them. Run by
- * `scripts/agent-session.sh`, which finds the preview and passes:
+ * It reuses the session in the cookie jar, or runs first-run setup or signs
+ * in and writes a jar `curl -b` reads. With --demo it adds the demo
+ * workspace the way an administrator's client does (DR-0035): the app's own
+ * seed code plans the documents and the WASM core writes their content, and
+ * GraphQL stores them. Run by `scripts/agent-env.sh` (`up` and `wait`) and
+ * `scripts/agent-session.sh`, which pass:
  *
  *   --url <web-url> --credentials <file> --cookies <jar> --log <file>
- *   [--demo] [--user NAME]
+ *   [--demo] [--page TITLE] [--user NAME] [--browser-only]
  *
- * It prints `signed in as …` and a `browser:` Code Mode snippet, or
- * `failed: <step>` and the end of the log.
+ * It prints `signed in as …` (unless --browser-only) and a `browser:` Code
+ * Mode snippet that opens a signed-in tab on the welcome page, or on the
+ * page --page names. On failure it prints `failed: <step>` and the end of
+ * the log, and adds the `failed:` line to the log.
  */
 
 import {
@@ -40,6 +43,7 @@ import {
   type IndexTree,
   parseIndexTree,
 } from '@/lib/models/indexTree'
+import { splitPageName } from '@/lib/models/pageModel'
 import { initSync } from '@/wasm/planrs.js'
 
 /** A failure to report as `failed: <message>`, with the log when it helps. */
@@ -58,16 +62,18 @@ interface Options {
   cookies: string
   log: string
   demo: boolean
+  browserOnly: boolean
+  page: string | null
   user: string | null
 }
 
 function parseOptions(argv: readonly string[]): Options {
   const values = new Map<string, string>()
-  let demo = false
+  const switches = new Set<string>()
   for (let index = 0; index < argv.length; index += 1) {
     const flag = argv[index]
-    if (flag === '--demo') {
-      demo = true
+    if (flag === '--demo' || flag === '--browser-only') {
+      switches.add(flag)
       continue
     }
     const value = argv[index + 1]
@@ -94,7 +100,9 @@ function parseOptions(argv: readonly string[]): Options {
     credentials: required('credentials'),
     cookies: required('cookies'),
     log: required('log'),
-    demo,
+    demo: switches.has('--demo'),
+    browserOnly: switches.has('--browser-only'),
+    page: values.get('page')?.trim() || null,
     user,
   }
 }
@@ -102,9 +110,9 @@ function parseOptions(argv: readonly string[]): Options {
 const USERNAME = /^[A-Za-z0-9_-]+$/
 const RESTART =
   "restart the preview with 'bash scripts/agent-env.sh down' and then 'up --fresh'"
+const WELCOME_TITLE = 'Welcome to planrs'
 
 const options = parseOptionsOrExit()
-writeFileSync(options.log, '')
 let sessionCookie: string | null = null
 
 function parseOptionsOrExit(): Options {
@@ -286,6 +294,55 @@ async function signIn(): Promise<Credentials> {
   return stored
 }
 
+/** The session token in the cookie jar, if there is one. */
+function readJarToken(): string | null {
+  if (!existsSync(options.cookies)) return null
+  for (const line of readFileSync(options.cookies, 'utf8').split('\n')) {
+    const fields = line.split('\t')
+    if (fields[5] === 'session' && fields[6]) return fields[6]
+  }
+  return null
+}
+
+interface SignedInUser {
+  id: string
+  username: string
+}
+
+/** Who the session cookie signs in, or null when it signs in nobody. */
+async function currentUser(): Promise<SignedInUser | null> {
+  try {
+    return (
+      await graphql<{ me: SignedInUser | null }>(
+        'query Me { me { id username } }',
+      )
+    ).me
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The session in the cookie jar while it still signs in this preview's
+ * administrator; otherwise a new one from setup or sign-in.
+ */
+async function ensureSession(): Promise<Credentials> {
+  const stored = readCredentials()
+  sessionCookie = stored ? readJarToken() : null
+  const user = sessionCookie ? await currentUser() : null
+  if (stored && user?.username === stored.username) {
+    if (options.user && options.user !== stored.username) {
+      throw new Failure(
+        `this preview's administrator is ${stored.username}, not ${options.user}; ${RESTART}`,
+        false,
+      )
+    }
+    return stored
+  }
+  sessionCookie = null
+  return signIn()
+}
+
 // --- Documents -------------------------------------------------------------------
 
 interface ListedDocument {
@@ -318,8 +375,25 @@ async function listDocuments(
   throw new Error('the document list did not end')
 }
 
-/** The index's tree, from the document's stored updates. */
-async function readIndexTree(id: string): Promise<IndexTree> {
+let wasmLoaded = false
+
+/** Load the WASM core once, from the bytes `bun run build:wasm` made. */
+function loadWasm(): void {
+  if (wasmLoaded) return
+  const wasm = new URL('../src/wasm/planrs_bg.wasm', import.meta.url)
+  if (!existsSync(wasm)) {
+    throw new Failure(
+      'web/src/wasm is not built; run bun run --cwd web build:wasm',
+      false,
+    )
+  }
+  initSync({ module: readFileSync(wasm) })
+  wasmLoaded = true
+}
+
+/** A document's content, from its stored updates; the caller frees it. */
+async function loadDocument(id: string): Promise<WasmCrdtDocument> {
+  loadWasm()
   const updates: string[] = []
   let before: string | null = null
   do {
@@ -346,8 +420,29 @@ async function readIndexTree(id: string): Promise<IndexTree> {
     for (const update of updates.reverse()) {
       document.applyUpdate(Buffer.from(update, 'base64'))
     }
+  } catch (error) {
+    document.free()
+    throw error
+  }
+  return document
+}
+
+/** The index's tree, from the document's stored updates. */
+async function readIndexTree(id: string): Promise<IndexTree> {
+  const document = await loadDocument(id)
+  try {
     const tree = parseSnapshot(document).sections.tree
     return parseIndexTree(typeof tree === 'string' ? tree : '')
+  } finally {
+    document.free()
+  }
+}
+
+/** The id of a page's last block, which the app renders last. */
+async function lastBlockId(pageId: string): Promise<string | null> {
+  const document = await loadDocument(pageId)
+  try {
+    return parseSnapshot(document).blocks?.at(-1)?.id ?? null
   } finally {
     document.free()
   }
@@ -436,21 +531,10 @@ async function ensureFolders(): Promise<void> {
 
 /** Add the demo when the workspace has no pages; the welcome page's id. */
 async function seedDemo(): Promise<string | null> {
-  const me = (
-    await graphql<{ me: { id: string; username: string } | null }>(
-      'query Me { me { id username } }',
-    )
-  ).me
+  const me = await currentUser()
   const ownerId = tryUserId(me?.id ?? '')
   if (!me || !ownerId) throw new Failure('demo: no signed-in user')
-  const wasm = new URL('../src/wasm/planrs_bg.wasm', import.meta.url)
-  if (!existsSync(wasm)) {
-    throw new Failure(
-      'demo: web/src/wasm is not built; run bun run --cwd web build:wasm',
-      false,
-    )
-  }
-  initSync({ module: readFileSync(wasm) })
+  loadWasm()
   // The planner writes the shared page's public link from the app's origin
   // (FR-PROP-064), which in a browser is `location`.
   Object.defineProperty(globalThis, 'location', {
@@ -483,45 +567,145 @@ async function seedDemo(): Promise<string | null> {
   return outcome.welcomeId
 }
 
+// --- Pages -----------------------------------------------------------------------
+
+interface Page {
+  id: string
+  /** The title without its leading icon, as `--page` names it. */
+  title: string
+  /** Placed in a folder, not an entry of another page's checklist or table. */
+  topLevel: boolean
+}
+
+function describePages(documents: readonly ListedDocument[]): Page[] {
+  return documents.map((document) => {
+    let properties: Record<string, unknown> = {}
+    try {
+      const parsed: unknown = JSON.parse(document.properties)
+      if (parsed && typeof parsed === 'object') {
+        properties = parsed as Record<string, unknown>
+      }
+    } catch {
+      // A page without readable properties has no title to match.
+    }
+    const name = typeof properties.title === 'string' ? properties.title : ''
+    return {
+      id: document.id,
+      title: splitPageName(name).title.trim(),
+      topLevel: !('parent' in properties),
+    }
+  })
+}
+
+/** The page titled `wanted`, ignoring case and a leading icon. */
+function findPage(pages: readonly Page[], wanted: string): Page | null {
+  const key = splitPageName(wanted.trim()).title.trim().toLowerCase()
+  const matches = pages.filter((page) => page.title.toLowerCase() === key)
+  return matches.find((page) => page.topLevel) ?? matches[0] ?? null
+}
+
+interface Target {
+  url: string
+  /** The page to open; null opens the app without one. */
+  pageId: string | null
+  /** The page's last block, shown once its content has arrived. */
+  blockId: string | null
+}
+
+async function chooseTarget(
+  pages: readonly Page[],
+  welcomeId: string | null,
+): Promise<Target> {
+  const page = options.page
+    ? findPage(pages, options.page)
+    : (pages.find((candidate) => candidate.id === welcomeId) ??
+      findPage(pages, WELCOME_TITLE))
+  if (options.page && !page) {
+    const titles = [
+      ...new Set(
+        pages
+          .filter((candidate) => candidate.topLevel && candidate.title)
+          .map((candidate) => candidate.title),
+      ),
+    ].sort((a, b) => a.localeCompare(b))
+    throw new Failure(
+      `no page titled "${options.page}"; pages: ${titles.join(', ') || 'none'}`,
+      false,
+    )
+  }
+  if (!page) return { url: options.url, pageId: null, blockId: null }
+  return {
+    url: `${options.url}#/p/${page.id}`,
+    pageId: page.id,
+    blockId: await lastBlockId(page.id),
+  }
+}
+
 // --- Output ----------------------------------------------------------------------
 
 /**
- * A Code Mode snippet that signs a new tab in and opens the app. It signs in
- * on a small JSON endpoint of the same origin first: signed out, the app
- * would boot in public mode, where a private page is out of reach and the
- * route moves to a public one.
+ * A Code Mode snippet that signs a new tab in, opens the target, and waits
+ * until the app shows it. It signs in on a small JSON endpoint of the same
+ * origin first: signed out, the app would boot in public mode, where a
+ * private page is out of reach and the route moves to a public one.
+ *
+ * The app may reload once while it opens: a browser that still holds an
+ * earlier preview's account clears it and reloads (FR-SESSION-022). So the
+ * snippet waits with the browser tool, which follows the tab across loads,
+ * not inside the page. An opened page puts its folder into the address
+ * (`#/w/<folder>/p/<id>`), which only a signed-in app showing it does. Its
+ * content arrives after that, so the snippet then waits for the page's last
+ * block. `shown` is true once both held.
  */
-function browserSnippet(credentials: Credentials, target: string): string {
+function browserSnippet(credentials: Credentials, target: Target): string {
   const login = `const r = await fetch('/api/login', { method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: '${credentials.username}', password: '${credentials.password}' }) }); return r.status`
+  const state =
+    "return { signedIn: document.querySelector('button.sidebar-user[title]') !== null, title: document.title, blocks: document.querySelectorAll('section.page-block').length }"
+  const waits =
+    target.pageId === null
+      ? [
+          'await tools.browser.wait({ tabID: t.id, selector: "button.sidebar-user[title]", timeout: 30000 })',
+        ]
+      : [
+          `await tools.browser.wait({ tabID: t.id, url: ${JSON.stringify(`*#/w/*/p/${target.pageId}*`)}, timeout: 30000 })`,
+          ...(target.blockId === null
+            ? []
+            : [
+                `await tools.browser.wait({ tabID: t.id, selector: ${JSON.stringify(`[data-page-section="${target.blockId}"]`)}, timeout: 30000 })`,
+              ]),
+        ]
   return [
     `const t = await tools.browser.tabs.open({ url: ${JSON.stringify(new URL('api/auth/methods', options.url).href)} });`,
     `const login = (await tools.browser.evaluate({ tabID: t.id, script: ${JSON.stringify(login)} })).value;`,
-    `await tools.browser.navigate({ tabID: t.id, url: ${JSON.stringify(target)} });`,
-    `const w = await tools.browser.wait({ tabID: t.id, selector: "button.sidebar-user[title]", state: "attached", timeout: 30000 });`,
-    'return { tabID: t.id, login, signedIn: w.met };',
+    `await tools.browser.navigate({ tabID: t.id, url: ${JSON.stringify(target.url)} });`,
+    `const shown = ${waits.map((wait) => `(${wait}).met`).join(' && ')};`,
+    `const page = (await tools.browser.evaluate({ tabID: t.id, script: ${JSON.stringify(state)} })).value;`,
+    'return { tabID: t.id, login, shown, ...page };',
   ].join(' ')
 }
 
 async function main(): Promise<void> {
-  const credentials = await signIn()
-  let welcomeId = options.demo ? await seedDemo() : null
-  const pages = await listDocuments({ content_type: PAGE_CONTENT_TYPE })
+  const credentials = await ensureSession()
+  const welcomeId = options.demo ? await seedDemo() : null
+  const pages = describePages(
+    await listDocuments({ content_type: PAGE_CONTENT_TYPE }),
+  )
   if (options.demo && pages.length === 0) {
     throw new Failure('demo: no pages after adding the demo content')
   }
-  welcomeId ??=
-    pages.find((page) => page.properties.includes('Welcome to planrs'))?.id ??
-    null
-  const target = welcomeId ? `${options.url}#/p/${welcomeId}` : options.url
-  console.log(
-    `signed in as ${credentials.username} at ${options.url} (cookies: ${options.cookies}, credentials: ${options.credentials})`,
-  )
+  const target = await chooseTarget(pages, welcomeId)
+  if (!options.browserOnly) {
+    console.log(
+      `signed in as ${credentials.username} at ${options.url} (cookies: ${options.cookies}, credentials: ${options.credentials})`,
+    )
+  }
   console.log(`browser: ${browserSnippet(credentials, target)}`)
 }
 
 try {
   await main()
 } catch (error) {
+  log(`failed: ${errorMessage(error)}`)
   console.error(`failed: ${errorMessage(error)}`)
   if (!(error instanceof Failure) || error.showLog) {
     const lines = readFileSync(options.log, 'utf8').trimEnd().split('\n')

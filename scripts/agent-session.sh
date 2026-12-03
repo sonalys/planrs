@@ -1,24 +1,25 @@
 #!/usr/bin/env bash
-# A signed-in session on this checkout's preview in one command, over the
-# API only, so an agent needs at most one browser call instead of filling
-# the setup form and clicking through the app.
+# A signed-in session on this checkout's running preview, over the API only.
+# `scripts/agent-env.sh up` already does this and `wait` prints the browser
+# line, so this is for a session of a different shape on a running preview.
 #
-#   scripts/agent-session.sh [--demo] [--user NAME]
+#   scripts/agent-session.sh [--demo] [--page TITLE] [--user NAME]
 #
-# Needs a preview from `scripts/agent-env.sh up`. On a fresh database it
-# creates the administrator (`admin` unless --user names another) with a
-# random password; afterwards it signs in with the same credentials. They
-# are kept in /tmp/opencode/deployments/<checkout>.credentials, and the
-# session cookie in <checkout>.cookies for `curl -b <jar> "$WEB_URL/api/..."`.
-# Both are removed with the preview's database. `--demo` adds the demo
-# content when the workspace has no pages, with the app's own seed code
-# (web/scripts/agent-session.ts) writing through GraphQL.
+# It reuses the session in the cookie jar, or signs in with the stored
+# credentials, or on a fresh database creates the administrator (`admin`
+# unless --user names another) with a random password. They are kept in
+# /tmp/opencode/deployments/<checkout>.credentials, and the session cookie
+# in <checkout>.cookies for `curl -b <jar> "$WEB_URL/api/..."`; both go with
+# the preview's database. `--demo` adds the demo content when the workspace
+# has no pages, with the app's own seed code (web/scripts/agent-session.ts)
+# writing through GraphQL.
 #
 # It prints two lines: `signed in as <user> at <url> (cookies: <jar>,
 # credentials: <file>)`, and `browser: <snippet>`, a Code Mode snippet to
-# paste into `execute` that opens a signed-in tab on the welcome page (or
-# the app) and returns its id. On failure it prints `failed: <step>` and the
-# end of the session log.
+# paste into `execute` that opens a signed-in tab on the welcome page, or on
+# the page --page names (case and a leading icon do not matter), and returns
+# its id. On failure it prints `failed: <step>` and the end of the session
+# log.
 
 set -euo pipefail
 umask 077
@@ -51,8 +52,8 @@ esac
 deploy=/tmp/opencode/deployments/$(basename "$root")
 # The app's tsconfig gives the script the `@/` imports of the web code. The
 # preview is on loopback; a proxy from the environment must not see it.
-cd web
-exec env -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY \
+exec env -C "$root/web" \
+  -u http_proxy -u https_proxy -u HTTP_PROXY -u HTTPS_PROXY -u all_proxy -u ALL_PROXY \
   bun --tsconfig-override=./tsconfig.app.json run ./scripts/agent-session.ts \
   --url "${status#running }" \
   --credentials "$deploy.credentials" \

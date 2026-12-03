@@ -115,13 +115,13 @@ wire-check: ## Fail when the generated WebSocket wire codecs are out of date
 
 check: spec-check fmt-check clippy machete test wire-check web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
 
-preview: ## Serve this checkout on session-owned ports until stopped (run as a background job)
+preview: ## Serve a signed-in demo preview of this checkout until stopped (a background task; then agent-env.sh wait)
 	@bash scripts/agent-env.sh up
 
-preview-down: ## Stop this checkout's preview and remove its database container
+preview-down: ## Stop this checkout's preview and remove everything it started
 	@bash scripts/agent-env.sh down
 
-preview-session: ## Sign in to this checkout's preview, add the demo content, print a browser snippet
+preview-session: ## Sign in to the running preview, add the demo when empty, print a browser snippet
 	@bash scripts/agent-session.sh --demo
 
 lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
