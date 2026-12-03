@@ -304,19 +304,23 @@ pub trait DocumentRepository: Sync + Send {
     ) -> RepositoryResult<Vec<DocumentSummary>>;
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
     /// `load_document` for several documents at once, keyed by id; a
-    /// document that does not exist has no entry. The default loads one at a
-    /// time; SQL repositories should override it so a batch of
-    /// subscriptions reads storage a fixed number of times (`NFR-WS-005`).
+    /// document that does not exist has no entry. A document that exists
+    /// but cannot be read, such as one whose stored state does not decode,
+    /// has the error `load_document` gives for it, so it fails alone and the
+    /// others are still served (`FR-WS-015`). The outer error is a failure
+    /// of the read as a whole. The default loads one at a time; SQL
+    /// repositories should override it so a batch of subscriptions reads
+    /// storage a fixed number of times (`NFR-WS-005`).
     async fn load_documents(
         &self,
         ids: &[DocumentId],
-    ) -> RepositoryResult<HashMap<DocumentId, LoadedDocument>> {
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut loaded = HashMap::with_capacity(ids.len());
         for &id in ids {
             if loaded.contains_key(&id) {
                 continue;
             }
-            if let Some(document) = self.load_document(id).await? {
+            if let Some(document) = self.load_document(id).await.transpose() {
                 loaded.insert(id, document);
             }
         }

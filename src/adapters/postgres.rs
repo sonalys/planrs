@@ -391,7 +391,8 @@ impl DocumentStore for PgDocumentStore {
 
     /// `load` for several documents in one read-only snapshot: one query for
     /// the rows and one for the tails of those behind their log
-    /// (`NFR-WS-005`).
+    /// (`NFR-WS-005`). A document whose state does not decode has the error
+    /// `load` gives for it; the others are still returned.
     #[tracing::instrument(
         skip_all,
         fields(db.system.name = "postgresql", otel.kind = "client", documents = ids.len())
@@ -399,7 +400,7 @@ impl DocumentStore for PgDocumentStore {
     async fn load_many(
         &self,
         ids: &[DocumentId],
-    ) -> RepositoryResult<HashMap<DocumentId, StoredDocument>> {
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<StoredDocument>>> {
         const CONTEXT: &str = "Failed to load documents";
         if ids.is_empty() {
             return Ok(HashMap::new());
@@ -456,7 +457,7 @@ impl DocumentStore for PgDocumentStore {
         for row in &rows {
             let id: Uuid = column(row, "id")?;
             let tail = tails.remove(&id).unwrap_or_default();
-            loaded.insert(DocumentId::from(id), stored_document(row, tail)?);
+            loaded.insert(DocumentId::from(id), stored_document(row, tail));
         }
         Ok(loaded)
     }
@@ -1882,7 +1883,7 @@ impl DocumentRepository for PostgresRepository {
     async fn load_documents(
         &self,
         ids: &[DocumentId],
-    ) -> RepositoryResult<HashMap<DocumentId, LoadedDocument>> {
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         self.documents.load_many(ids).await
     }
 

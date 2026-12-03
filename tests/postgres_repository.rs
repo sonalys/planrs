@@ -14,7 +14,7 @@
 )]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
@@ -29,8 +29,8 @@ use planrs::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRepository, DocumentBatchEntry, DocumentBatchWriter, DocumentId, DocumentRepository,
-        InvitationId, InvitationRepository, RepositoryError, RoleDeletion, SessionRepository,
-        SubjectId, User, UserId, UserProfile, UserRepository,
+        InvitationId, InvitationRepository, LoadedDocument, RepositoryError, RoleDeletion,
+        SessionRepository, SubjectId, User, UserId, UserProfile, UserRepository,
     },
 };
 use serde_json::{Value, json};
@@ -836,10 +836,11 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
     .await;
 }
 
-// NFR-WS-005, DR-0050: summaries and documents read as a batch are what
-// reading them one at a time returns: a document whose snapshot is behind
-// its log gets its tail, an id that names no document has no entry, and
-// what was read is cached.
+// NFR-WS-005, DR-0050, FR-WS-015: summaries and documents read as a batch
+// are what reading them one at a time returns: a document whose snapshot is
+// behind its log gets its tail, an id that names no document has no entry,
+// one whose state does not decode has its own error, and what was read is
+// cached.
 #[tokio::test]
 async fn summaries_and_documents_are_read_as_a_batch() {
     with_database(|database| async move {
@@ -891,7 +892,13 @@ async fn summaries_and_documents_are_read_as_a_batch() {
             assert_eq!(summary.deleted_at, alone.deleted_at);
         }
 
-        let loaded = repository.load_documents(&ids).await.unwrap();
+        let loaded: HashMap<DocumentId, LoadedDocument> = repository
+            .load_documents(&ids)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, document)| (id, document.unwrap()))
+            .collect();
         assert_eq!(loaded.len(), 3);
         assert!(!loaded.contains_key(&missing));
         assert_eq!(
@@ -926,6 +933,40 @@ async fn summaries_and_documents_are_read_as_a_batch() {
                 "{id}"
             );
         }
+
+        // FR-WS-015: a document whose stored state does not decode fails
+        // alone, with the error loading it alone gives, and is not cached;
+        // the rest of the batch is read.
+        sqlx::query("UPDATE documents SET snapshot = $2, state_current = true WHERE id = $1")
+            .bind(blank.as_uuid())
+            .bind(vec![0xff_u8, 0xff, 0xff, 0xff, 0xff])
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let repository = database.restarted().await;
+        let lone = repository
+            .load_document(blank)
+            .await
+            .err()
+            .expect("a lone load fails");
+        let loaded = repository.load_documents(&ids).await.unwrap();
+        assert_eq!(loaded.len(), 3);
+        let error = loaded[&blank]
+            .as_ref()
+            .err()
+            .expect("the undecodable document fails");
+        assert_eq!(error.to_string(), lone.to_string());
+        assert!(
+            loaded[&behind].is_ok(),
+            "{:?}",
+            loaded[&behind].as_ref().err()
+        );
+        assert!(
+            loaded[&current].is_ok(),
+            "{:?}",
+            loaded[&current].as_ref().err()
+        );
+        assert_eq!(repository.cached_documents(), 2);
     })
     .await;
 }

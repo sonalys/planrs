@@ -119,14 +119,16 @@ pub(crate) enum WroteBack {
 pub(crate) trait DocumentStore: Send + Sync + 'static {
     async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>>;
     /// `load` for several documents, keyed by id; a document that does not
-    /// exist has no entry. The default loads one at a time.
+    /// exist has no entry, and one that cannot be read has the error `load`
+    /// gives for it. The outer error is a failure of the read as a whole.
+    /// The default loads one at a time.
     async fn load_many(
         &self,
         ids: &[DocumentId],
-    ) -> RepositoryResult<HashMap<DocumentId, StoredDocument>> {
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<StoredDocument>>> {
         let mut loaded = HashMap::with_capacity(ids.len());
         for &id in ids {
-            if let Some(document) = self.load(id).await? {
+            if let Some(document) = self.load(id).await.transpose() {
                 loaded.insert(id, document);
             }
         }
@@ -388,6 +390,11 @@ impl<S: DocumentStore> DocumentCache<S> {
     /// exist has no entry. Cached documents are served from memory, and
     /// every other one is read with one store call (`NFR-WS-005`).
     ///
+    /// A document that cannot be read has the error `load` gives for it and
+    /// fails alone (`FR-WS-015`): like `load`, it leaves its slot empty, so
+    /// the next use reads it again. The outer error is a failure of the
+    /// store's read as a whole.
+    ///
     /// The slots of the documents not cached stay locked while the store
     /// reads them, as `load` holds its one slot, so no update acknowledged
     /// before the read can be missing from what is filled in. Slots are
@@ -398,7 +405,7 @@ impl<S: DocumentStore> DocumentCache<S> {
     pub(crate) async fn load_many(
         &self,
         ids: &[DocumentId],
-    ) -> RepositoryResult<HashMap<DocumentId, LoadedDocument>> {
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut ids = ids.to_vec();
         ids.sort_unstable();
         ids.dedup();
@@ -415,7 +422,7 @@ impl<S: DocumentStore> DocumentCache<S> {
     async fn load_slots(
         &self,
         slots: &[(DocumentId, Arc<Slot>)],
-    ) -> RepositoryResult<HashMap<DocumentId, LoadedDocument>> {
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         let mut loaded = HashMap::with_capacity(slots.len());
         let mut missing = Vec::new();
         // Lock order: slots are locked in ascending id order, and those of
@@ -426,7 +433,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         for (id, slot) in slots {
             let guard = slot.entry.lock().await;
             if let Some(entry) = guard.as_ref() {
-                loaded.insert(*id, loaded_copy(entry)?);
+                loaded.insert(*id, loaded_copy(entry));
             } else {
                 missing.push((*id, guard));
             }
@@ -437,9 +444,17 @@ impl<S: DocumentStore> DocumentCache<S> {
         let ids: Vec<DocumentId> = missing.iter().map(|(id, _)| *id).collect();
         let mut stored = self.inner.store.load_many(&ids).await?;
         for (id, mut guard) in missing {
-            if let Some(document) = stored.remove(&id) {
-                let entry = guard.insert(Entry::from(document));
-                loaded.insert(id, loaded_copy(entry)?);
+            match stored.remove(&id) {
+                Some(Ok(document)) => {
+                    let entry = guard.insert(Entry::from(document));
+                    loaded.insert(id, loaded_copy(entry));
+                }
+                // As in `load`, a document the store cannot read is not
+                // cached: its slot stays empty and is dropped when done.
+                Some(Err(error)) => {
+                    loaded.insert(id, Err(error));
+                }
+                None => {}
             }
         }
         Ok(loaded)
@@ -799,7 +814,9 @@ mod tests {
     }
 
     impl Tables {
-        fn stored(&self, id: DocumentId) -> Option<StoredDocument> {
+        /// The stored document of `id`, or the error a store gives for one
+        /// whose snapshot does not decode.
+        fn stored(&self, id: DocumentId) -> Option<RepositoryResult<StoredDocument>> {
             let row = self.rows.get(&id)?;
             let tail: Vec<(i64, Vec<u8>)> = self
                 .log
@@ -808,14 +825,22 @@ mod tests {
                 .map(|(_, event, update)| (*event, update.clone()))
                 .collect();
             let updates: Vec<Vec<u8>> = tail.iter().map(|(_, update)| update.clone()).collect();
-            Some(StoredDocument {
-                document: CrdtDocument::restore(&row.snapshot, &updates).unwrap(),
+            let document = match CrdtDocument::restore(&row.snapshot, &updates) {
+                Ok(document) => document,
+                Err(error) => {
+                    return Some(Err(RepositoryError::corrupt("Stored document is invalid")(
+                        error,
+                    )));
+                }
+            };
+            Some(Ok(StoredDocument {
+                document,
                 created_at: row.created_at,
                 snapshot_event_id: row.snapshot_event_id,
                 snapshot_current: tail.is_empty(),
                 tail: tail.into_iter().map(|(event, _)| event).collect(),
                 newest_update_at: None,
-            })
+            }))
         }
     }
 
@@ -843,13 +868,13 @@ mod tests {
         async fn load(&self, id: DocumentId) -> RepositoryResult<Option<StoredDocument>> {
             let mut tables = self.tables();
             tables.loads += 1;
-            Ok(tables.stored(id))
+            tables.stored(id).transpose()
         }
 
         async fn load_many(
             &self,
             ids: &[DocumentId],
-        ) -> RepositoryResult<HashMap<DocumentId, StoredDocument>> {
+        ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<StoredDocument>>> {
             if self.hold_batches.load(Ordering::Relaxed) {
                 self.batch_started.notify_one();
                 self.release_batch.notified().await;
@@ -1026,8 +1051,11 @@ mod tests {
         assert_eq!(loads(&cache), 1);
     }
 
-    fn title_of(loaded: &LoadedDocument) -> Option<Value> {
+    /// The title of a document a batch served.
+    fn title_of(loaded: &RepositoryResult<LoadedDocument>) -> Option<Value> {
         loaded
+            .as_ref()
+            .expect("the document is served")
             .document
             .get_properties()
             .unwrap()
@@ -1067,6 +1095,61 @@ mod tests {
         assert_eq!(again.len(), 3);
         assert_eq!(cache.store().tables().batch_loads.len(), 1);
         assert_eq!(loads(&cache), 1);
+    }
+
+    // FR-WS-015: a document of a batch whose stored state does not decode
+    // fails alone, with the error a load of it alone gives, and is not
+    // cached; the other documents of the batch are served.
+    #[tokio::test]
+    async fn a_document_that_does_not_decode_fails_alone_in_a_batch() {
+        let cache = cache(8);
+        let cached = create(&cache);
+        set(&cache, cached, "title", json!("Cached")).await;
+        let stored = create(&cache);
+        let corrupt = create(&cache);
+        let snapshot = std::mem::replace(
+            &mut cache
+                .store()
+                .tables()
+                .rows
+                .get_mut(&corrupt)
+                .unwrap()
+                .snapshot,
+            vec![0xff, 0xff, 0xff, 0xff, 0xff],
+        );
+        let alone = cache.load(corrupt).await.err().expect("a lone load fails");
+
+        let loaded = cache
+            .load_many(&[corrupt, stored, cached])
+            .await
+            .expect("the batch is read");
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(title_of(&loaded[&cached]), Some(json!("Cached")));
+        assert_eq!(title_of(&loaded[&stored]), None);
+        let Err(error) = &loaded[&corrupt] else {
+            panic!("the corrupt document is served");
+        };
+        assert!(
+            matches!(error, RepositoryError::Corrupt { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.to_string(), alone.to_string());
+        assert_eq!(cache.len(), 2, "the corrupt document is not cached");
+
+        // Mended in the store, it is read again with the next batch.
+        cache
+            .store()
+            .tables()
+            .rows
+            .get_mut(&corrupt)
+            .unwrap()
+            .snapshot = snapshot;
+        let mended = cache.load_many(&[corrupt, stored]).await.unwrap();
+        assert_eq!(title_of(&mended[&corrupt]), None);
+        assert_eq!(
+            cache.store().tables().batch_loads.last(),
+            Some(&vec![corrupt])
+        );
     }
 
     // NFR-WS-005: a batch keeps the slots of the documents it reads locked
@@ -1127,7 +1210,7 @@ mod tests {
             .unwrap();
 
         let after = cache.load_many(&ids).await.unwrap();
-        assert_eq!(after[&id].last_event_id, event.id);
+        assert_eq!(after[&id].as_ref().unwrap().last_event_id, event.id);
         assert_eq!(title_of(&after[&id]), Some(json!("Concurrent")));
         // The batch filled the slot the load and the update then used.
         assert_eq!(loads(&cache), 0);

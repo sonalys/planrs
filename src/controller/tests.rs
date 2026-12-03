@@ -52,7 +52,11 @@ use axum::{
     },
 };
 use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use serde_json::Value;
 
@@ -90,8 +94,9 @@ use super::ws_protocol::{
     testing::{client_frame, decode_server_frame},
 };
 use super::ws_session::{
-    Subscription, initial_section_values, message_span, persist_update, process_ws_message,
-    spawn_subscription_task, ws_event_span, ws_message_span,
+    MAX_SUBSCRIBE_BATCH, MAX_WRITE_CHECK_BATCH, Subscription, initial_section_values, message_span,
+    persist_update, process_ws_message, spawn_subscription_task, write_check_batch, ws_event_span,
+    ws_message_span,
 };
 use super::ws_test_client::{ClientSocket, connect};
 use crate::{
@@ -7696,6 +7701,144 @@ async fn a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times() {
     assert_eq!(costs[1], (3, 2, 1));
 }
 
+// FR-WS-015, NFR-WS-005: a frame of more subscriptions than one batch takes
+// is answered in full and in order, a batch of at most 256 at a time: what
+// it reads from storage grows by one batch's reads per 256 subscriptions.
+#[tokio::test]
+async fn a_frame_of_more_subscriptions_than_a_batch_is_answered_a_batch_at_a_time() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER}))
+        .await
+        .id;
+    let list = server
+        .document(json!({"content_type": "page", "parent": page}))
+        .await
+        .id;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.to_string(),
+            "viewer",
+        )
+        .await;
+    let mut entries = Vec::new();
+    for _ in 0..300 {
+        entries.push(
+            server
+                .document(json!({"content_type": "page", "parent": list}))
+                .await
+                .id,
+        );
+    }
+    let batches = entries.len().div_ceil(MAX_SUBSCRIBE_BATCH);
+    assert_eq!(batches, 2);
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+
+    let reads = || {
+        (
+            server.documents.summary_reads(),
+            server.access.subject_reads(),
+            server.documents.document_loads(),
+        )
+    };
+    let before = reads();
+    let requests: Vec<WsClientMessage> = entries
+        .iter()
+        .map(|entry| subscribe(*entry, WsSubscriptionMode::Stream))
+        .collect();
+    send_together(&mut socket, &requests).await;
+    let (messages, _) = next_messages(&mut socket, 2 * entries.len()).await;
+    let after = reads();
+
+    let expected_types: Vec<&str> = entries
+        .iter()
+        .flat_map(|_| ["subscribed", "update"])
+        .collect();
+    assert_eq!(message_types(&messages), expected_types);
+    let named: Vec<Value> = messages
+        .iter()
+        .map(|message| serde_json::to_value(message).unwrap()["document_id"].clone())
+        .collect();
+    let expected: Vec<Value> = entries
+        .iter()
+        .flat_map(|entry| [json!(entry), json!(entry)])
+        .collect();
+    assert_eq!(named, expected, "answered in order");
+    // Per batch: the entries' summaries and one read per ancestor level;
+    // the member's grants and their role's; one load.
+    assert_eq!(
+        (after.0 - before.0, after.1 - before.1, after.2 - before.2),
+        (3 * batches, 2 * batches, batches)
+    );
+}
+
+// FR-WS-015: a document of a frame's subscriptions whose stored state does
+// not decode is answered with the error a lone subscription to it gets,
+// naming it; the other requests of the frame are served.
+#[tokio::test]
+async fn a_document_that_does_not_decode_fails_alone_in_a_frame_of_subscriptions() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let mut pages = Vec::new();
+    for title in ["First", "Second", "Third"] {
+        let page = server
+            .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": title}))
+            .await;
+        seed_page_shape(&server.state, page.id, title).await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "viewer",
+            )
+            .await;
+        pages.push(page.id);
+    }
+    server.documents.corrupt_document(pages[1]).await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+
+    send_together(&mut socket, &[subscribe(pages[1], title_sections())]).await;
+    let (alone, _) = next_messages(&mut socket, 1).await;
+    assert_eq!(message_types(&alone), ["error"]);
+    let alone = serde_json::to_value(&alone[0]).unwrap();
+    assert_eq!(alone["document_id"], json!(pages[1]));
+    assert_eq!(alone["message"], json!(INTERNAL_ERROR_MESSAGE));
+
+    send_together(
+        &mut socket,
+        &[
+            subscribe(pages[0], title_sections()),
+            subscribe(pages[1], title_sections()),
+            subscribe(pages[2], WsSubscriptionMode::Stream),
+        ],
+    )
+    .await;
+    let (messages, _) = next_messages(&mut socket, 5).await;
+    assert_eq!(
+        message_types(&messages),
+        [
+            "subscribed",
+            "section_event",
+            "error",
+            "subscribed",
+            "update"
+        ]
+    );
+    let messages: Vec<Value> = messages
+        .iter()
+        .map(|message| serde_json::to_value(message).unwrap())
+        .collect();
+    assert_eq!(messages[1]["value"], json!("First"));
+    assert_eq!(messages[2], alone, "the error a lone subscription gets");
+    assert_eq!(messages[3]["document_id"], json!(pages[2]));
+}
+
 /// Reads the reader's frames until the relayed update arrives.
 async fn next_relayed_update(socket: &mut ClientSocket, document_id: DocumentId) {
     loop {
@@ -7825,4 +7968,72 @@ async fn a_burst_of_edits_checks_write_access_once_per_window() {
     // One check for all twenty: their summaries, then the list's and the
     // page's a level at a time; the member's grants and their role's.
     assert_eq!((after.0 - before.0, after.1 - before.1), (3, 2));
+}
+
+// FR-COLLAB-004, NFR-WS-005: a write check covers the written document and
+// at most 255 others whose check is due: those the connection can write
+// first, then the longest unchecked. A document checked within the last two
+// seconds is not among them, and a document is named once however many
+// modes it is subscribed in.
+#[tokio::test]
+async fn a_write_check_covers_a_bounded_batch_of_due_documents() {
+    let start = Instant::now();
+    let at = |millis: u64| start + Duration::from_millis(millis);
+    let now = at(100_000);
+    let mut subscriptions = std::collections::HashMap::new();
+    let mut add = |document_id: DocumentId, mode: WsSubscriptionMode, can_write, checked| {
+        subscriptions.insert(
+            (document_id, mode.clone()),
+            Subscription::checked_for_test(document_id, mode, can_write, checked),
+        );
+    };
+    let written = DocumentId::new();
+    add(written, WsSubscriptionMode::Stream, true, at(0));
+    add(written, title_sections(), true, at(0));
+    // Writable and due, checked over the last 50 seconds.
+    let writable: Vec<DocumentId> = (0..200).map(|_| DocumentId::new()).collect();
+    for (index, id) in writable.iter().enumerate() {
+        add(
+            *id,
+            WsSubscriptionMode::Stream,
+            true,
+            at(index as u64 * 250),
+        );
+    }
+    // Read-only and due, all checked before the writable ones; the oldest
+    // first.
+    let read_only: Vec<DocumentId> = (0..100).map(|_| DocumentId::new()).collect();
+    for (index, id) in read_only.iter().enumerate() {
+        add(*id, title_sections(), false, at(index as u64));
+    }
+    // Writable but checked less than two seconds ago.
+    let fresh: Vec<DocumentId> = (0..10).map(|_| DocumentId::new()).collect();
+    for id in &fresh {
+        add(*id, WsSubscriptionMode::Stream, true, at(99_000));
+    }
+
+    let batch = write_check_batch(&subscriptions, written, now);
+    assert_eq!(batch.len(), MAX_WRITE_CHECK_BATCH);
+    assert_eq!(batch[0], written);
+    let others: std::collections::HashSet<DocumentId> = batch[1..].iter().copied().collect();
+    assert_eq!(others.len(), batch.len() - 1, "each document once");
+    let expected: std::collections::HashSet<DocumentId> = writable
+        .iter()
+        .chain(&read_only[..MAX_WRITE_CHECK_BATCH - 1 - writable.len()])
+        .copied()
+        .collect();
+    assert_eq!(others, expected);
+
+    // With fewer due than the cap, every due document is covered.
+    // Due at 2.1 s: everything checked in the first 100 ms.
+    let few = write_check_batch(&subscriptions, fresh[0], at(2_100));
+    let mut covered = few[1..].to_vec();
+    covered.sort_unstable();
+    let mut due: Vec<DocumentId> = [written]
+        .into_iter()
+        .chain(read_only.iter().copied())
+        .chain(writable[..1].iter().copied())
+        .collect();
+    due.sort_unstable();
+    assert_eq!((few[0], covered), (fresh[0], due));
 }

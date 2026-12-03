@@ -956,6 +956,16 @@ impl InMemoryDocumentRepository {
         self.reads.document_loads.load(Ordering::Relaxed)
     }
 
+    /// Replaces a document's stored state with bytes that do not decode, as
+    /// corruption would: loading it fails, while its summary still reads.
+    pub async fn corrupt_document(&self, id: DocumentId) {
+        let mut documents = self.documents.lock().await;
+        documents
+            .get_mut(&id)
+            .expect("the document exists")
+            .snapshot = vec![0xff, 0xff, 0xff, 0xff, 0xff];
+    }
+
     fn is_workspace_page(document: &MemoryDocument) -> bool {
         document.deleted_at.is_none()
             && document
@@ -1105,13 +1115,13 @@ impl DocumentRepository for InMemoryDocumentRepository {
     async fn load_documents(
         &self,
         ids: &[DocumentId],
-    ) -> RepositoryResult<HashMap<DocumentId, LoadedDocument>> {
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
         self.reads.document_loads.fetch_add(1, Ordering::Relaxed);
         let documents = self.documents.lock().await;
-        ids.iter()
-            .filter_map(|id| documents.get(id).map(|document| (*id, document)))
-            .map(|(id, document)| Ok((id, document.loaded()?)))
-            .collect()
+        Ok(ids
+            .iter()
+            .filter_map(|id| Some((*id, documents.get(id)?.loaded())))
+            .collect())
     }
 
     async fn get_document_summary(

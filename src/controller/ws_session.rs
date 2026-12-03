@@ -47,6 +47,24 @@ use uuid::Uuid;
 
 const INDEX_TREE_SECTION: &str = "tree";
 
+/// The most `subscribe` messages answered as one batch (FR-WS-015,
+/// NFR-WS-005). A longer run of them in one frame is answered a batch at a
+/// time, in order, each batch's answers sent before the next batch is read,
+/// so that what a frame makes the server load and encode at once, and how
+/// long a batch keeps the documents it reads from the store locked, stay
+/// bounded.
+pub(super) const MAX_SUBSCRIBE_BATCH: usize = 256;
+
+/// How long a write access check holds (FR-COLLAB-004).
+const WRITE_CHECK_WINDOW: Duration = Duration::from_secs(2);
+
+/// The most documents one write access check covers: the written document
+/// and at most this many less one others whose check is due
+/// (FR-COLLAB-004, NFR-WS-005). The first write after a pause on a
+/// connection with thousands of subscriptions pays for a bounded check; the
+/// documents left out stay due and go with later writes.
+pub(super) const MAX_WRITE_CHECK_BATCH: usize = 256;
+
 pub(super) struct Subscription {
     document_id: DocumentId,
     mode: WsSubscriptionMode,
@@ -78,6 +96,30 @@ impl Subscription {
             task: tokio::spawn(async {}),
             state_through,
         }
+    }
+
+    /// A subscription to `document_id` in `mode` whose access was last
+    /// checked at `last_access_check` and found writable or not.
+    #[cfg(test)]
+    pub(super) fn checked_for_test(
+        document_id: DocumentId,
+        mode: WsSubscriptionMode,
+        can_write: bool,
+        last_access_check: Instant,
+    ) -> Self {
+        Self {
+            document_id,
+            mode,
+            can_write,
+            last_access_check,
+            ..Self::for_test(0)
+        }
+    }
+
+    /// Whether its write access is to be checked again at `now`
+    /// (FR-COLLAB-004).
+    fn check_due(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_access_check) >= WRITE_CHECK_WINDOW
     }
 
     pub(super) fn already_holds(&self, event_id: i64) -> bool {
@@ -515,14 +557,18 @@ impl WsSession<'_> {
                         .await
                         .is_ok();
                 }
-                // FR-WS-015: consecutive subscriptions are answered together.
+                // FR-WS-015: consecutive subscriptions are answered together,
+                // at most `MAX_SUBSCRIBE_BATCH` at a time; the next batch
+                // starts with the next turn of this loop, once this one's
+                // answers are sent.
                 Ok((WsClientMessage::Subscribe { document_id, mode }, bytes)) => {
                     let mut requests = vec![(document_id, mode)];
                     let mut bytes = bytes;
-                    while let Some(Ok((WsClientMessage::Subscribe { document_id, mode }, more))) =
-                        messages.next_if(|item| {
-                            matches!(item, Ok((WsClientMessage::Subscribe { .. }, _)))
-                        })
+                    while requests.len() < MAX_SUBSCRIBE_BATCH
+                        && let Some(Ok((WsClientMessage::Subscribe { document_id, mode }, more))) =
+                            messages.next_if(|item| {
+                                matches!(item, Ok((WsClientMessage::Subscribe { .. }, _)))
+                            })
                     {
                         requests.push((document_id, mode));
                         bytes += more;
@@ -888,8 +934,9 @@ struct Readable {
 /// Reads what the requests of a batch need, a fixed number of reads for any
 /// number of them (NFR-WS-005), and starts the subscriptions that are new.
 /// A request that cannot be served is refused with the text a lone
-/// subscription gets: an unknown or unreadable document is not found.
-/// Returns the documents loaded, by id.
+/// subscription gets: an unknown or unreadable document is not found, and
+/// one whose state cannot be loaded gets its own load error. Returns the
+/// documents loaded, by id; an error fails the read of the whole batch.
 async fn start_subscriptions(
     state: &AppState,
     principal: &AccessPrincipal,
@@ -967,7 +1014,28 @@ async fn start_subscriptions(
         .into_iter()
         .filter(|id| readable.contains_key(id))
         .collect();
-    let loaded = repository.load_documents(&readable_ids).await?;
+    // A document that cannot be read, such as one whose stored state does
+    // not decode, fails alone with the text a lone subscription to it gets;
+    // the rest of the batch is served (FR-WS-015).
+    let mut loaded = HashMap::with_capacity(readable_ids.len());
+    let mut failed = HashMap::new();
+    for (document_id, document) in repository.load_documents(&readable_ids).await? {
+        match document {
+            Ok(document) => {
+                loaded.insert(document_id, document);
+            }
+            Err(error) => {
+                failed.insert(document_id, HandlerError::from(error).into_client_message());
+            }
+        }
+    }
+    for request in requests.iter_mut() {
+        if request.refusal.is_none()
+            && let Some(message) = failed.get(&request.document_id)
+        {
+            request.refusal = Some(message.clone());
+        }
+    }
     refuse(
         requests,
         |request| !loaded.contains_key(&request.document_id),
@@ -1270,7 +1338,7 @@ async fn revalidate_write_access(
     document_id: DocumentId,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
 ) -> RepositoryResult<bool> {
-    let window = Duration::from_secs(2);
+    let now = Instant::now();
     {
         let writable = subscriptions
             .values()
@@ -1281,24 +1349,16 @@ async fn revalidate_write_access(
         }
         if writable
             .iter()
-            .all(|subscription| subscription.last_access_check.elapsed() < window)
+            .all(|subscription| !subscription.check_due(now))
         {
             return Ok(writable.iter().any(|subscription| subscription.can_write));
         }
     }
-    // NFR-WS-005: every document of the connection whose check is due is
-    // checked with this one, in one batch, so a burst of edits across a
-    // page's entries and rows costs one check per window, not one per
-    // document.
-    let mut due = vec![document_id];
-    let mut seen = HashSet::from([document_id]);
-    for subscription in subscriptions.values() {
-        if subscription.last_access_check.elapsed() >= window
-            && seen.insert(subscription.document_id)
-        {
-            due.push(subscription.document_id);
-        }
-    }
+    // NFR-WS-005: the documents of the connection whose check is due are
+    // checked with this one, in one bounded batch, so a burst of edits
+    // across a page's entries and rows costs one check per window, not one
+    // per document.
+    let due = write_check_batch(subscriptions, document_id, now);
     let summaries = state
         .dependencies
         .document_repository
@@ -1321,6 +1381,41 @@ async fn revalidate_write_access(
         }
     }
     Ok(writable.get(&document_id).copied().unwrap_or(false))
+}
+
+/// The documents one write check covers (FR-COLLAB-004, NFR-WS-005): the
+/// written `document_id` first, then at most `MAX_WRITE_CHECK_BATCH - 1`
+/// others whose check is due at `now`. Those the connection can write go
+/// first, as the ones a write is likeliest to reach next, and among them
+/// the longest unchecked.
+pub(super) fn write_check_batch(
+    subscriptions: &HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    document_id: DocumentId,
+    now: Instant,
+) -> Vec<DocumentId> {
+    // Per due document: whether a subscription to it can write, and its
+    // oldest check.
+    let mut others: HashMap<DocumentId, (bool, Instant)> = HashMap::new();
+    for subscription in subscriptions.values() {
+        if subscription.document_id == document_id || !subscription.check_due(now) {
+            continue;
+        }
+        let other = others
+            .entry(subscription.document_id)
+            .or_insert((false, subscription.last_access_check));
+        other.0 |= subscription.can_write;
+        other.1 = other.1.min(subscription.last_access_check);
+    }
+    let mut others: Vec<(DocumentId, (bool, Instant))> = others.into_iter().collect();
+    others.sort_unstable_by_key(|(_, (can_write, checked))| (!*can_write, *checked));
+    std::iter::once(document_id)
+        .chain(
+            others
+                .into_iter()
+                .map(|(id, _)| id)
+                .take(MAX_WRITE_CHECK_BATCH - 1),
+        )
+        .collect()
 }
 
 /// Applies a fresh relation snapshot to every open subscription on this
