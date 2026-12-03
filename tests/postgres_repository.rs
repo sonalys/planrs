@@ -14,7 +14,7 @@
 )]
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     future::Future,
     sync::atomic::{AtomicU32, Ordering},
     time::{Duration, Instant},
@@ -29,8 +29,8 @@ use planrs::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRepository, DocumentBatchEntry, DocumentBatchWriter, DocumentId, DocumentRepository,
-        InvitationId, InvitationRepository, RepositoryError, RoleDeletion, SessionRepository,
-        SubjectId, User, UserId, UserProfile, UserRepository,
+        InvitationId, InvitationRepository, LoadedDocument, RepositoryError, RoleDeletion,
+        SessionRepository, SubjectId, User, UserId, UserProfile, UserRepository,
     },
 };
 use serde_json::{Value, json};
@@ -832,6 +832,141 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
             Some(&json!("tail")),
             "the load missed the compacted tail"
         );
+    })
+    .await;
+}
+
+// NFR-WS-005, DR-0050, FR-WS-015: summaries and documents read as a batch
+// are what reading them one at a time returns: a document whose snapshot is
+// behind its log gets its tail, an id that names no document has no entry,
+// one whose state does not decode has its own error, and what was read is
+// cached.
+#[tokio::test]
+async fn summaries_and_documents_are_read_as_a_batch() {
+    with_database(|database| async move {
+        let author = UserId::new();
+        let behind = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        let current = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        let blank = database.insert(json!({ "content_type": "page" })).await;
+        database.flush().await;
+        let edit = edit_of(&database.state(behind).await, "status", json!("tail"));
+        database
+            .repository
+            .append_update(behind, author, &edit)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            !database.document_row(behind).await.1,
+            "the tail is in the log"
+        );
+        assert!(database.document_row(current).await.1);
+        let missing = DocumentId::new();
+        let ids = [behind, current, blank, missing, behind];
+
+        // A server that has cached none of them.
+        let repository = database.restarted().await;
+        let mut summaries = repository.get_document_summaries(&ids).await.unwrap();
+        summaries.sort_by_key(|summary| summary.id);
+        let mut found = vec![behind, current, blank];
+        found.sort_unstable();
+        assert_eq!(
+            summaries
+                .iter()
+                .map(|summary| summary.id)
+                .collect::<Vec<_>>(),
+            found
+        );
+        for summary in &summaries {
+            let alone = repository
+                .get_document_summary(summary.id)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(summary.properties, alone.properties);
+            assert_eq!(summary.updated_at, alone.updated_at);
+            assert_eq!(summary.deleted_at, alone.deleted_at);
+        }
+
+        let loaded: HashMap<DocumentId, LoadedDocument> = repository
+            .load_documents(&ids)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(id, document)| (id, document.unwrap()))
+            .collect();
+        assert_eq!(loaded.len(), 3);
+        assert!(!loaded.contains_key(&missing));
+        assert_eq!(
+            loaded[&behind].last_event_id,
+            newest_event(&database.pool, behind).await
+        );
+        let properties = loaded[&behind].document.get_properties().unwrap();
+        assert_eq!(properties.get("title"), Some(&json!("Seed")));
+        assert_eq!(
+            properties.get("status"),
+            Some(&json!("tail")),
+            "the batch missed the tail"
+        );
+        assert_eq!(
+            loaded[&current].last_event_id,
+            newest_event(&database.pool, current).await
+        );
+        assert_eq!(
+            loaded[&blank].last_event_id,
+            database.document_row(blank).await.0
+        );
+        assert_eq!(repository.cached_documents(), 3);
+
+        // The same as another server reading them one at a time.
+        let alone = database.restarted().await;
+        for id in found {
+            let one = alone.load_document(id).await.unwrap().unwrap();
+            assert_eq!(one.last_event_id, loaded[&id].last_event_id, "{id}");
+            assert_eq!(
+                one.document.get_properties().unwrap(),
+                loaded[&id].document.get_properties().unwrap(),
+                "{id}"
+            );
+        }
+
+        // FR-WS-015: a document whose stored state does not decode fails
+        // alone, with the error loading it alone gives, and is not cached;
+        // the rest of the batch is read.
+        sqlx::query("UPDATE documents SET snapshot = $2, state_current = true WHERE id = $1")
+            .bind(blank.as_uuid())
+            .bind(vec![0xff_u8, 0xff, 0xff, 0xff, 0xff])
+            .execute(&database.pool)
+            .await
+            .unwrap();
+        let repository = database.restarted().await;
+        let lone = repository
+            .load_document(blank)
+            .await
+            .err()
+            .expect("a lone load fails");
+        let loaded = repository.load_documents(&ids).await.unwrap();
+        assert_eq!(loaded.len(), 3);
+        let error = loaded[&blank]
+            .as_ref()
+            .err()
+            .expect("the undecodable document fails");
+        assert_eq!(error.to_string(), lone.to_string());
+        assert!(
+            loaded[&behind].is_ok(),
+            "{:?}",
+            loaded[&behind].as_ref().err()
+        );
+        assert!(
+            loaded[&current].is_ok(),
+            "{:?}",
+            loaded[&current].as_ref().err()
+        );
+        assert_eq!(repository.cached_documents(), 2);
     })
     .await;
 }

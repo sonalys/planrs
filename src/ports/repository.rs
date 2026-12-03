@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A role and whether its level administers the workspace. The level is one
 /// relation from `role:<name>` to the workspace system resource, `admin` or
@@ -303,10 +303,52 @@ pub trait DocumentRepository: Sync + Send {
         trashed: bool,
     ) -> RepositoryResult<Vec<DocumentSummary>>;
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>>;
+    /// `load_document` for several documents at once, keyed by id; a
+    /// document that does not exist has no entry. A document that exists
+    /// but cannot be read, such as one whose stored state does not decode,
+    /// has the error `load_document` gives for it, so it fails alone and the
+    /// others are still served (`FR-WS-015`). The outer error is a failure
+    /// of the read as a whole. The default loads one at a time; SQL
+    /// repositories should override it so a batch of subscriptions reads
+    /// storage a fixed number of times (`NFR-WS-005`).
+    async fn load_documents(
+        &self,
+        ids: &[DocumentId],
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
+        let mut loaded = HashMap::with_capacity(ids.len());
+        for &id in ids {
+            if loaded.contains_key(&id) {
+                continue;
+            }
+            if let Some(document) = self.load_document(id).await.transpose() {
+                loaded.insert(id, document);
+            }
+        }
+        Ok(loaded)
+    }
     async fn get_document_summary(
         &self,
         id: DocumentId,
     ) -> RepositoryResult<Option<DocumentSummary>>;
+    /// The summaries of the documents of `ids` that exist, in no particular
+    /// order. The default reads one at a time; SQL repositories should
+    /// override it with one query (`NFR-WS-005`).
+    async fn get_document_summaries(
+        &self,
+        ids: &[DocumentId],
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        let mut seen = HashSet::with_capacity(ids.len());
+        let mut summaries = Vec::with_capacity(ids.len());
+        for &id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(summary) = self.get_document_summary(id).await? {
+                summaries.push(summary);
+            }
+        }
+        Ok(summaries)
+    }
     async fn append_update(
         &self,
         id: DocumentId,

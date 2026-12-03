@@ -1,0 +1,175 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+
+/*
+ * Requirements: FR-SYNC-042, NFR-WS-004. The documents an open page links
+ * to are downloaded for offline use a link level at a time: every document
+ * of a level is requested in one step and released in one step, and the
+ * documents they link to are requested only once the whole level arrived.
+ * So a page with many checklist entries and table rows costs a request per
+ * level, not one per document.
+ */
+
+/** What the downloads did, in order. */
+const log: string[] = []
+/** Each document's state, as the server would send it. */
+const states = new Map<string, Uint8Array>()
+
+vi.mock('@/lib/api/socket', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/api/socket')>()
+  class FakeDocumentSocket {
+    constructor(readonly documentId: string) {}
+    connect(): void {
+      log.push(`connect ${this.documentId}`)
+    }
+    async waitForInitial(): Promise<Uint8Array> {
+      // The server answers once the step that subscribed has ended.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      log.push(`state ${this.documentId}`)
+      const state = states.get(this.documentId)
+      if (!state) throw new Error('Document not found')
+      return state
+    }
+    close(): void {
+      log.push(`close ${this.documentId}`)
+    }
+  }
+  return { ...original, DocumentSocket: FakeDocumentSocket }
+})
+
+const { connectionState } = await import('./connection.svelte')
+const { setOfflinePolicy } = await import('./offline.svelte')
+
+function stateOf(write: (document: WasmCrdtDocument) => void): Uint8Array {
+  const document = new WasmCrdtDocument()
+  try {
+    write(document)
+    return document.encodeState()
+  } finally {
+    document.free()
+  }
+}
+
+/** The step each logged action happened in: actions between two states. */
+function kinds(entries: readonly string[], ids: readonly DocumentId[]): string[] {
+  return entries
+    .filter((entry) => ids.some((id) => entry.endsWith(id)))
+    .map((entry) => entry.split(' ')[0])
+}
+
+describe('offline download of a page and what it links to', () => {
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  it('requests every document of a link level together', async () => {
+    const page = newDocumentId()
+    const list = newDocumentId()
+    const rows = [newDocumentId(), newDocumentId(), newDocumentId()]
+    const entries = Array.from({ length: 5 }, () => newDocumentId())
+    states.set(
+      page,
+      stateOf((document) => {
+        document.setPageBlocks(
+          JSON.stringify([
+            { id: 'c', type: 'checklist', checklist: { $ref: list } },
+            {
+              id: 't',
+              type: 'table',
+              table: { columns: [], rows: rows.map(($ref) => ({ $ref })), cells: {} },
+            },
+          ]),
+        )
+      }),
+    )
+    states.set(
+      list,
+      stateOf((document) => {
+        document.defineShape('page', JSON.stringify({ checklist: 'array' }))
+        document.setSection(
+          'checklist',
+          JSON.stringify(entries.map(($ref) => ({ $ref }))),
+        )
+      }),
+    )
+    for (const id of [...rows, ...entries]) {
+      states.set(
+        id,
+        stateOf((document) => {
+          document.setProperty('title', JSON.stringify('An entry'))
+        }),
+      )
+    }
+    connectionState.networkOnline = true
+
+    setOfflinePolicy(page, 'pinned')
+    await vi.waitFor(() => {
+      for (const id of entries) expect(log).toContain(`close ${id}`)
+    })
+
+    const level = [list, ...rows]
+    // The page alone, then its list and rows together, then the entries.
+    expect(kinds(log, [page])).toEqual(['connect', 'state', 'close'])
+    expect(kinds(log, level)).toEqual([
+      ...level.map(() => 'connect'),
+      ...level.map(() => 'state'),
+      ...level.map(() => 'close'),
+    ])
+    expect(kinds(log, entries)).toEqual([
+      ...entries.map(() => 'connect'),
+      ...entries.map(() => 'state'),
+      ...entries.map(() => 'close'),
+    ])
+    // A level is requested only once the one before it is released.
+    const lastOf = (ids: readonly DocumentId[], kind: string) =>
+      Math.max(...ids.map((id) => log.indexOf(`${kind} ${id}`)))
+    const firstOf = (ids: readonly DocumentId[], kind: string) =>
+      Math.min(...ids.map((id) => log.indexOf(`${kind} ${id}`)))
+    expect(lastOf([page], 'close')).toBeLessThan(firstOf(level, 'connect'))
+    expect(lastOf(level, 'close')).toBeLessThan(firstOf(entries, 'connect'))
+  })
+
+  // FR-SYNC-042: a level larger than a server batch goes 256 at a time.
+  it('requests a large level a server batch at a time', async () => {
+    const page = newDocumentId()
+    const list = newDocumentId()
+    const entries = Array.from({ length: 300 }, () => newDocumentId())
+    states.set(
+      page,
+      stateOf((document) => {
+        document.setPageBlocks(
+          JSON.stringify([{ id: 'c', type: 'checklist', checklist: { $ref: list } }]),
+        )
+      }),
+    )
+    states.set(
+      list,
+      stateOf((document) => {
+        document.defineShape('page', JSON.stringify({ checklist: 'array' }))
+        document.setSection('checklist', JSON.stringify(entries.map(($ref) => ({ $ref }))))
+      }),
+    )
+    for (const id of entries) {
+      states.set(id, stateOf((document) => document.setProperty('title', '"Entry"')))
+    }
+    const from = log.length
+
+    setOfflinePolicy(page, 'pinned')
+    await vi.waitFor(() => {
+      for (const id of entries) expect(log).toContain(`close ${id}`)
+    })
+
+    const steps = log.slice(from).filter((entry) => entries.some((id) => entry.endsWith(id)))
+    const first = entries.slice(0, 256)
+    const rest = entries.slice(256)
+    expect(steps.map((entry) => entry.split(' ')[0])).toEqual([
+      ...first.map(() => 'connect'),
+      ...first.map(() => 'state'),
+      ...first.map(() => 'close'),
+      ...rest.map(() => 'connect'),
+      ...rest.map(() => 'state'),
+      ...rest.map(() => 'close'),
+    ])
+  })
+})

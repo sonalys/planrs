@@ -125,6 +125,51 @@ function blockChecklistMaps(key: string): {
   return { values, redacted }
 }
 
+const refreshesQueued = new Set<string>()
+let refreshScheduled = false
+
+/**
+ * The next frame of the screen, or a timer where frames do not run: a tab
+ * hidden before its frame comes still runs it, from the timer.
+ */
+function nextFrame(run: () => void): void {
+  let done = false
+  const once = () => {
+    if (done) return
+    done = true
+    run()
+  }
+  if (
+    typeof requestAnimationFrame === 'function' &&
+    typeof document !== 'undefined' &&
+    document.visibilityState === 'visible'
+  ) {
+    requestAnimationFrame(once)
+    setTimeout(once, 100)
+  } else {
+    setTimeout(once, 16)
+  }
+}
+
+/**
+ * FR-CHECK-062: recompute a block's rows once per frame of the screen for
+ * every entry value that arrived meanwhile. Values arrive in bursts on their
+ * own tasks (a frame of the server's answers, or one read of the device's
+ * copy per entry when the server is slow to answer), and rebuilding every
+ * row for each of them drew the entries one by one.
+ */
+function queueBlockChecklistRefresh(key: string): void {
+  refreshesQueued.add(key)
+  if (refreshScheduled) return
+  refreshScheduled = true
+  nextFrame(() => {
+    refreshScheduled = false
+    const keys = [...refreshesQueued]
+    refreshesQueued.clear()
+    for (const queued of keys) refreshBlockChecklistItems(queued)
+  })
+}
+
 /** Recompute a view's rows from the item values already received. */
 function refreshBlockChecklistItems(key: string): void {
   const state = blockChecklistsState.blockChecklists[key]
@@ -193,7 +238,7 @@ function syncBlockChecklistItemSockets(
           else delete current[event.section]
           values.set(id, current)
           redacted.delete(id)
-          refreshBlockChecklistItems(key)
+          queueBlockChecklistRefresh(key)
         },
       },
     )
@@ -275,6 +320,25 @@ async function readBlockChecklistItemValues(
   await Promise.all(
     annotations.map(async (annotation) => {
       if (values.has(annotation.$ref) || redacted.has(annotation.$ref)) {
+        return
+      }
+      // NFR-WS-004: an entry the block subscribes to gets its values from
+      // that subscription, whose answer carries them; reading its state as
+      // well would cost every entry a request of its own.
+      const socket = blockChecklistItemSockets.get(key)?.get(annotation.$ref)
+      if (socket) {
+        try {
+          await socket.waitForInitial(15_000)
+        } catch {
+          // Unreadable, gone, or not cached offline: as a failed read. An
+          // entry removed meanwhile is no longer the block's concern.
+          if (blockChecklistItemSockets.get(key)?.get(annotation.$ref) !== socket) {
+            return
+          }
+          if (values.has(annotation.$ref)) return
+          redacted.add(annotation.$ref)
+          values.set(annotation.$ref, {})
+        }
         return
       }
       try {

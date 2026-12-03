@@ -32,7 +32,9 @@ import {
   type ClientMessage,
   type DocumentEventMessage,
   decodeServerFrame,
+  encodeClientMessage,
   sendClientMessage,
+  sendClientMessages,
   type SectionEventMessage,
   type SectionMessage,
   type ServerMessage,
@@ -314,6 +316,59 @@ interface HubGroup {
   unanswered: number
 }
 
+const NO_GROUPS: ReadonlySet<HubGroup> = new Set()
+
+/**
+ * The hub's groups by key, and by document. A page with thousands of
+ * entries and rows has as many groups; finding one document's groups must
+ * not scan all of them for every message (NFR-WS-004).
+ */
+class GroupIndex {
+  private readonly byKey = new Map<string, HubGroup>()
+  private readonly byDocument = new Map<string, Set<HubGroup>>()
+
+  get size(): number {
+    return this.byKey.size
+  }
+
+  get(key: string): HubGroup | undefined {
+    return this.byKey.get(key)
+  }
+
+  set(key: string, group: HubGroup): void {
+    this.delete(key)
+    this.byKey.set(key, group)
+    let groups = this.byDocument.get(group.documentId)
+    if (!groups) {
+      groups = new Set()
+      this.byDocument.set(group.documentId, groups)
+    }
+    groups.add(group)
+  }
+
+  delete(key: string): void {
+    const group = this.byKey.get(key)
+    if (!group) return
+    this.byKey.delete(key)
+    const groups = this.byDocument.get(group.documentId)
+    groups?.delete(group)
+    if (groups?.size === 0) this.byDocument.delete(group.documentId)
+  }
+
+  values(): IterableIterator<HubGroup> {
+    return this.byKey.values()
+  }
+
+  [Symbol.iterator](): IterableIterator<[string, HubGroup]> {
+    return this.byKey[Symbol.iterator]()
+  }
+
+  /** The groups of one document, live: copy it before deleting from it. */
+  ofDocument(documentId: string): ReadonlySet<HubGroup> {
+    return this.byDocument.get(documentId) ?? NO_GROUPS
+  }
+}
+
 /** An update sent on this connection that awaits its answer. */
 interface AckEntry {
   socket: DocumentSocket
@@ -362,7 +417,14 @@ function documentFrom(state: Uint8Array): Y.Doc {
  */
 class DocumentHub {
   private ws: WebSocket | null = null
-  private readonly groups = new Map<string, HubGroup>()
+  /**
+   * FR-WS-013: messages held to go out together, the connection they were
+   * made for, and whether their send is queued.
+   */
+  private outbox: ClientMessage[] = []
+  private outboxSocket: WebSocket | null = null
+  private outboxQueued = false
+  private readonly groups = new GroupIndex()
   private readonly assemblers = new Map<string, ChunkAssembler>()
   private readonly replica = new Map<string, Y.Doc>()
   /**
@@ -623,7 +685,7 @@ class DocumentHub {
       this.projectSections(documentId)
     }
     if (isNew) {
-      const hasActiveStream = [...this.groups.values()].some(
+      const hasActiveStream = [...this.groups.ofDocument(documentId)].some(
         (candidate) =>
           candidate !== group &&
           candidate.documentId === documentId &&
@@ -665,9 +727,7 @@ class DocumentHub {
     group.sockets.delete(socket)
     if (group.sockets.size > 0) return
     this.groups.delete(key)
-    const stillUsed = [...this.groups.values()].some(
-      (candidate) => candidate.documentId === documentId,
-    )
+    const stillUsed = this.groups.ofDocument(documentId).size > 0
     // The answers to updates already sent still arrive, naming them: their
     // entries stay until then (FR-COLLAB-018).
     if (!stillUsed) {
@@ -683,11 +743,9 @@ class DocumentHub {
       this.dropReplica(documentId)
     }
     if (this.ws?.readyState === WebSocket.OPEN && group.serverSubscribed) {
-      this.sendMessage({ type: 'unsubscribe', document_id: documentId, mode })
+      this.queueMessage({ type: 'unsubscribe', document_id: documentId, mode })
     }
-    const remaining = [...this.groups.values()].filter(
-      (candidate) => candidate.documentId === documentId,
-    )
+    const remaining = [...this.groups.ofDocument(documentId)]
     const hasBinarySubscription = remaining.some(
       (candidate) => candidate.serverSubscribed && candidate.mode.kind !== 'sections',
     )
@@ -701,7 +759,12 @@ class DocumentHub {
   }
 
   sendCommand(documentId: string, command: DocumentCommand): void {
-    this.sendMessage({ ...command, document_id: documentId } as ClientMessage)
+    const message = { ...command, document_id: documentId } as ClientMessage
+    // FR-WS-013: a read goes with the step's other messages. A write carries
+    // JSON, which may fail to encode: it is encoded now, so its caller hears
+    // of that, after what is held (FR-WS-014).
+    if (message.type === 'get_section') this.queueMessage(message)
+    else this.sendMessage(message)
   }
 
   sendUpdate(
@@ -983,7 +1046,7 @@ class DocumentHub {
     const id = tryDocumentId(documentId)
     if (id) void applyWorkspaceCoreUpdate(id, update)
 
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
       if (group.mode.kind === 'sections') continue
       for (const socket of group.sockets) {
@@ -1003,7 +1066,7 @@ class DocumentHub {
       // the update, rather than waiting for the server.
       if (
         !this.replica.has(documentId) &&
-        [...this.groups.values()].some((group) => group.documentId === documentId)
+        this.groups.ofDocument(documentId).size > 0
       ) {
         const document = new Y.Doc()
         Y.applyUpdate(document, state, 'hub')
@@ -1025,7 +1088,7 @@ class DocumentHub {
   }
 
   private hasBinaryGroup(documentId: string): boolean {
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (
         group.documentId === documentId &&
         group.mode.kind !== 'sections' &&
@@ -1078,7 +1141,7 @@ class DocumentHub {
   }
 
   private hasSectionsGroup(documentId: string): boolean {
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (
         group.documentId === documentId &&
         group.mode.kind === 'sections' &&
@@ -1104,7 +1167,7 @@ class DocumentHub {
     const values =
       this.sectionValues.get(documentId) ??
       new Map<string, { present: boolean; value: unknown }>()
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
       if (group.mode.kind !== 'sections' || group.sockets.size === 0) continue
       for (const section of group.mode.sections) {
@@ -1136,7 +1199,7 @@ class DocumentHub {
     source: DocumentSocket | null,
     epoch: number,
   ): Promise<void> {
-    const groups = [...this.groups.values()].filter(
+    const groups = [...this.groups.ofDocument(documentId)].filter(
       (group) =>
         group.documentId === documentId &&
         group.mode.kind === 'sections' &&
@@ -1162,7 +1225,7 @@ class DocumentHub {
 
   requestAwareness(documentId: string): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return
-    this.sendMessage({ type: 'awareness_request', document_id: documentId })
+    this.queueMessage({ type: 'awareness_request', document_id: documentId })
   }
 
   private ensureSocket(): void {
@@ -1345,7 +1408,7 @@ class DocumentHub {
    */
   documentSynced(documentId: string): void {
     if (this.ws?.readyState !== WebSocket.OPEN) return
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
       for (const socket of group.sockets) {
         socket.hubPreparingResync()
@@ -1360,7 +1423,7 @@ class DocumentHub {
     // told about yet, and that would close its sockets for good. They run on
     // the local copy until the creation is replayed.
     if (isUnsyncedDocument(group.documentId)) return
-    this.sendMessage({
+    this.queueMessage({
       type: 'subscribe',
       document_id: group.documentId,
       mode: group.mode,
@@ -1369,21 +1432,71 @@ class DocumentHub {
     group.unanswered += 1
   }
 
-  /** One message in a frame of its own (FR-WS-004). */
+  /**
+   * FR-WS-013: held, and sent with every other message this synchronous step
+   * makes, in one frame as far as the server's frame limit allows. Opening a
+   * page subscribes to each of its entries and rows in one step, so they
+   * travel together instead of one frame each (NFR-WS-004).
+   */
+  private queueMessage(message: ClientMessage): void {
+    const ws = this.ws
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      throw new Error('WebSocket is not open')
+    }
+    if (this.outboxSocket !== ws) {
+      // Held for a connection that ended: the next one subscribes afresh.
+      this.outbox = []
+      this.outboxSocket = ws
+    }
+    // Encoded now as well (about 0.1 µs), so a message that cannot be
+    // encoded fails its caller here instead of the step's other messages
+    // when they are sent.
+    encodeClientMessage(message)
+    this.outbox.push(message)
+    if (this.outboxQueued) return
+    this.outboxQueued = true
+    queueMicrotask(() => {
+      this.outboxQueued = false
+      this.flushOutbox()
+    })
+  }
+
+  /** FR-WS-013, FR-WS-014: send what is held, in the order it was made. */
+  private flushOutbox(): void {
+    if (this.outbox.length === 0) return
+    const messages = this.outbox
+    this.outbox = []
+    const ws = this.ws
+    if (!ws || ws !== this.outboxSocket || ws.readyState !== WebSocket.OPEN) {
+      return
+    }
+    // CHUNK_SIZE stays under the server's frame limit, one chunk and its head.
+    sendClientMessages(ws, messages, CHUNK_SIZE)
+  }
+
+  /**
+   * One message in a frame of its own (FR-WS-004), after what is held
+   * (FR-WS-014).
+   */
   private sendMessage(message: ClientMessage): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
+    this.flushOutbox()
     sendClientMessage(ws, message)
   }
 
-  /** FR-WS-007: in `YRSCHNK1` chunks when it is over one chunk. */
+  /**
+   * FR-WS-007: in `YRSCHNK1` chunks when it is over one chunk, after what
+   * is held (FR-WS-014).
+   */
   private sendBinary(documentId: string, update: Uint8Array): void {
     const ws = this.ws
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
+    this.flushOutbox()
     for (const payload of chunkFrames(update)) {
       sendClientMessage(ws, { type: 'update', document_id: documentId, payload })
     }
@@ -1472,7 +1585,7 @@ class DocumentHub {
       this.forEachSocket((socket) => socket.hubError(message))
       this.assemblers.delete(documentId)
       // If that was the state, it is lost: the frame after it is not one.
-      for (const group of this.groups.values()) {
+      for (const group of this.groups.ofDocument(documentId)) {
         if (group.documentId === documentId) group.stateDue = false
       }
       return
@@ -1482,14 +1595,14 @@ class DocumentHub {
     // what the subscribers hold; updates that follow it wait until it is.
     const rollback = this.rollbacks.get(documentId)
     if (rollback?.installing) {
-      for (const group of this.groups.values()) {
+      for (const group of this.groups.ofDocument(documentId)) {
         if (group.documentId === documentId) group.stateDue = false
       }
       rollback.frames.push(update)
       return
     }
     if (rollback) {
-      const due = [...this.groups.values()].filter(
+      const due = [...this.groups.ofDocument(documentId)].filter(
         (group) =>
           group.documentId === documentId &&
           group.mode.kind !== 'sections' &&
@@ -1513,7 +1626,7 @@ class DocumentHub {
     // apply it, and it must not become what the next subscriber starts from.
     if (
       !existingReplica &&
-      ![...this.groups.values()].some(
+      ![...this.groups.ofDocument(documentId)].some(
         (group) => group.documentId === documentId && group.stateDue,
       )
     ) {
@@ -1522,7 +1635,7 @@ class DocumentHub {
     // FR-SYNC-037: what the server sends is what it stored. A
     // subscription's state starts the confirmed copy afresh; any other
     // frame is added to it.
-    const isState = [...this.groups.values()].some(
+    const isState = [...this.groups.ofDocument(documentId)].some(
       (group) =>
         group.documentId === documentId &&
         group.mode.kind !== 'sections' &&
@@ -1539,7 +1652,7 @@ class DocumentHub {
       existingReplica || !replica ? update : Y.encodeStateAsUpdate(replica)
     const id = tryDocumentId(documentId)
     if (id) void applyWorkspaceCoreUpdate(id, coreUpdate)
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
       if (group.mode.kind === 'sections') continue
       // FR-COLLAB-016: only the frame that follows the acknowledgement is
@@ -1562,14 +1675,14 @@ class DocumentHub {
   ): void {
     switch (message.type) {
       case 'subscribed': {
-        const answered = [...this.groups.values()].find(
+        const answered = [...this.groups.ofDocument(message.document_id)].find(
           (group) =>
             group.documentId === message.document_id &&
             group.mode.kind === message.scope &&
             group.unanswered > 0,
         )
         if (answered) answered.unanswered -= 1
-        for (const group of this.groups.values()) {
+        for (const group of this.groups.ofDocument(message.document_id)) {
           if (
             group.documentId === message.document_id &&
             group.mode.kind === message.scope &&
@@ -1594,7 +1707,7 @@ class DocumentHub {
         const entry = { present: message.present, value: message.value }
         values.set(message.section, entry)
         this.sectionValues.set(message.document_id, values)
-        for (const group of this.groups.values()) {
+        for (const group of this.groups.ofDocument(message.document_id)) {
           if (group.documentId !== message.document_id) continue
           if (group.mode.kind !== 'sections') continue
           if (!group.mode.sections.includes(message.section)) continue
@@ -1610,7 +1723,7 @@ class DocumentHub {
         break
       }
       case 'document_event': {
-        for (const group of this.groups.values()) {
+        for (const group of this.groups.ofDocument(message.document_id)) {
           if (group.documentId !== message.document_id) continue
           if (group.mode.kind !== 'document') continue
           for (const socket of group.sockets) socket.hubDocumentEvent(message)
@@ -1644,7 +1757,7 @@ class DocumentHub {
         // FR-SYNC-040: the answer to a subscribe still waiting for one; any
         // other error with a document answers a command.
         const subscription = message.document_id
-          ? [...this.groups.values()].find(
+          ? [...this.groups.ofDocument(message.document_id)].find(
               (group) =>
                 group.documentId === message.document_id && group.unanswered > 0,
             )
@@ -1832,7 +1945,7 @@ class DocumentHub {
     if (!replayEnabled || this.offlineKnown) return
     if (this.ws?.readyState !== WebSocket.OPEN) return
     if (hasQueuedCreations() || isUnsyncedDocument(documentId)) return
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId || group.mode.kind === 'sections') continue
       if (!group.serverSubscribed) continue
       for (const socket of group.sockets) {
@@ -1947,7 +2060,7 @@ class DocumentHub {
     // the next full load.
     const id = tryDocumentId(documentId)
     if (id) void applyWorkspaceCoreUpdate(id, state)
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId === documentId) group.emitted.clear()
     }
     // A projection still on its way holds the discarded edits.
@@ -1963,7 +2076,7 @@ class DocumentHub {
 
   /** The updates that remain are still unanswered: send them again. */
   private replayRemaining(documentId: string): void {
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId || group.mode.kind === 'sections') continue
       const socket = [...group.sockets].find((candidate) => candidate.canReplay())
       if (!socket) continue
@@ -2001,7 +2114,7 @@ class DocumentHub {
         (candidate) => candidate.localeCompare(floor) >= 0,
       ),
     )
-    if (![...this.groups.values()].some((group) => group.documentId === documentId)) {
+    if (this.groups.ofDocument(documentId).size === 0) {
       this.awaitingReset.add(documentId)
       return
     }
@@ -2049,7 +2162,7 @@ class DocumentHub {
    */
   private requestFreshState(documentId: string): void {
     let binary: HubGroup | undefined
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (
         group.documentId === documentId &&
         group.mode.kind !== 'sections' &&
@@ -2089,7 +2202,7 @@ class DocumentHub {
     if (!rollback) return
     this.rollbacks.delete(documentId)
     this.awaitingReset.delete(documentId)
-    if ([...this.groups.values()].some((group) => group.documentId === documentId)) {
+    if (this.groups.ofDocument(documentId).size > 0) {
       // The server's state joins the confirmed copy. Merged, not replacing
       // it: an update acknowledged while the state was installed may be
       // newer than the state, and stays in the copy and in the views.
@@ -2192,9 +2305,8 @@ class DocumentHub {
   }
 
   private dropDocument(documentId: string): void {
-    for (const [key, group] of [...this.groups]) {
-      if (group.documentId !== documentId) continue
-      this.groups.delete(key)
+    for (const group of [...this.groups.ofDocument(documentId)]) {
+      this.groups.delete(group.key)
       for (const socket of group.sockets) socket.hubFatal()
     }
     this.assemblers.delete(documentId)
@@ -2213,7 +2325,7 @@ class DocumentHub {
 
   private socketsForDocument(documentId: string): DocumentSocket[] {
     const sockets = new Set<DocumentSocket>()
-    for (const group of this.groups.values()) {
+    for (const group of this.groups.ofDocument(documentId)) {
       if (group.documentId !== documentId) continue
       for (const socket of group.sockets) sockets.add(socket)
     }

@@ -5,6 +5,7 @@ import {
   type ClientMessage,
   decodeServerFrame,
   encodeClientMessage,
+  sendClientMessages,
   type ServerMessage,
   WIRE_VERSION,
 } from './wire'
@@ -161,5 +162,39 @@ describe('wire format', () => {
     // Twice: the second read takes the id from the cache.
     expect(decodeServerFrame(frame)).toEqual(decodeServerFrame(frame.slice()))
     expect(decodeServerFrame(frame)[0]).toMatchObject({ id: 2 ** 53 - 1 })
+  })
+
+  // FR-WS-013: messages sent together fill frames up to the limit, in order.
+  it('sends messages in as few frames as fit the limit, in order', () => {
+    const frames: Uint8Array[] = []
+    const sink = { send: (frame: Uint8Array) => frames.push(frame.slice()) }
+    const messages: ClientMessage[] = Array.from({ length: 100 }, (_, index) => ({
+      type: 'subscribe',
+      document_id: `019ad6c1-4f3e-7a10-9b2c-${String(index).padStart(12, '0')}`,
+      mode: { kind: 'sections', sections: ['properties', 'label', 'done'] },
+    }))
+    const big: ClientMessage = {
+      type: 'update',
+      document_id: '019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40',
+      payload: new Uint8Array(2_000),
+    }
+    const sent = [...messages.slice(0, 50), big, ...messages.slice(50)]
+    sendClientMessages(sink, sent, 1_024)
+
+    for (const frame of frames) {
+      // Only a message over the limit has a frame over it, alone.
+      if (frame.length > 1_024) expect(decodeClientFrame(frame)).toHaveLength(1)
+    }
+    expect(frames.flatMap((frame) => decodeClientFrame(frame))).toEqual(sent)
+    const subscribeBytes = encodeClientMessage(messages[0]).length
+    const perFrame = Math.floor(1_024 / subscribeBytes)
+    // Full frames on both sides of the big message, and nothing wasted.
+    expect(frames).toHaveLength(2 * Math.ceil(50 / perFrame) + 1)
+
+    frames.length = 0
+    sendClientMessages(sink, messages, 1 << 20)
+    expect(frames).toHaveLength(1)
+    sendClientMessages(sink, [], 1 << 20)
+    expect(frames).toHaveLength(1)
   })
 })

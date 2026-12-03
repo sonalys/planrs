@@ -165,6 +165,10 @@ remain references.
   checklist shown with its label, without a loading placeholder, while the
   change is saved; when the change cannot be written, the entry shall show
   its stored state again.
+- **FR-CHECK-062** When the values of many entries arrive while a checklist
+  block is shown, the system shall draw the rows that changed together, at
+  most once per frame of the screen, instead of rebuilding every row for
+  each entry that arrived.
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
@@ -446,6 +450,10 @@ remain references.
   `FR-SYNC-037`/`FR-SYNC-038` in `socket.test.ts` and `replicas.test.ts`.
   Running-app check: entries typed with the server stopped stay on screen
   and are saved once it is back, also across a reload (`FR-SYNC-035`).
+- `FR-CHECK-062` — `blockChecklists.svelte.test.ts`: forty entries' values
+  arriving one after another build the block's rows once; a checklist reads
+  its entries from their subscriptions (`NFR-WS-004`). Verified in the
+  running app on a 300-entry checklist (DR-0053).
 - `FR-CHECK-058` — `checklistEntries.test.ts` marks an entry while its write
   is held open and finds it marked at once with every row still shown, and
   still so once the write and the entry's reread are done; a write that

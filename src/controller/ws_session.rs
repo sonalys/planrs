@@ -2,29 +2,30 @@
 //! and the events relayed to it.
 
 use super::access::{
-    AccessPrincipal, document_access_by_id, document_access_context, effective_access,
+    AccessPrincipal, document_access_context, document_access_contexts, effective_access,
     effective_relations, effective_relations_for,
 };
 use super::error::HandlerError;
 use super::events::{
     AccessEvent, AwarenessEvent, HubEvent, PublishedUpdate, access_document_key,
-    access_subject_key, publish_awareness, publish_awareness_request,
-    publish_document_access_change, publish_update, release_all_awareness, release_awareness,
-    subscribe_access_events, subscribe_awareness, subscribe_updates,
+    access_subject_key, publish_awareness, publish_awareness_request, publish_update,
+    release_all_awareness, release_awareness, subscribe_access_events, subscribe_awareness,
+    subscribe_updates,
 };
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
-    FrameWriter, MAX_CLIENT_FRAME, UpdateAssembler, UpdateRefusal, WIRE_MISMATCH_CLOSE_CODE,
-    WIRE_VERSION, WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update,
-    client_messages, ends_update, frames_with_update, section_event, send_error, send_frame,
-    send_frames, send_update_rejected, send_ws_message,
+    FramePacker, FrameWriter, MAX_CLIENT_FRAME, UpdateAssembler, UpdateRefusal,
+    WIRE_MISMATCH_CLOSE_CODE, WIRE_VERSION, WsClientMessage, WsReply, WsServerMessage,
+    WsSubscriptionMode, assemble_update, client_messages, ends_update, frames_with_update,
+    section_event, send_error, send_frame, send_frames, send_update_rejected, send_ws_message,
 };
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta},
     crdt::{CrdtDocument, PROPERTIES_SECTION},
     ports::repository::{
-        DocumentId, DocumentSectionChange, DocumentUpdate, RepositoryResult, UserId,
+        DocumentId, DocumentSectionChange, DocumentSummary, DocumentUpdate, LoadedDocument,
+        RepositoryResult, UserId,
     },
 };
 use axum::{
@@ -45,6 +46,24 @@ use tracing::Instrument;
 use uuid::Uuid;
 
 const INDEX_TREE_SECTION: &str = "tree";
+
+/// The most `subscribe` messages answered as one batch (FR-WS-015,
+/// NFR-WS-005). A longer run of them in one frame is answered a batch at a
+/// time, in order, each batch's answers sent before the next batch is read,
+/// so that what a frame makes the server load and encode at once, and how
+/// long a batch keeps the documents it reads from the store locked, stay
+/// bounded.
+pub(super) const MAX_SUBSCRIBE_BATCH: usize = 256;
+
+/// How long a write access check holds (FR-COLLAB-004).
+const WRITE_CHECK_WINDOW: Duration = Duration::from_secs(2);
+
+/// The most documents one write access check covers: the written document
+/// and at most this many less one others whose check is due
+/// (FR-COLLAB-004, NFR-WS-005). The first write after a pause on a
+/// connection with thousands of subscriptions pays for a bounded check; the
+/// documents left out stay due and go with later writes.
+pub(super) const MAX_WRITE_CHECK_BATCH: usize = 256;
 
 pub(super) struct Subscription {
     document_id: DocumentId,
@@ -77,6 +96,30 @@ impl Subscription {
             task: tokio::spawn(async {}),
             state_through,
         }
+    }
+
+    /// A subscription to `document_id` in `mode` whose access was last
+    /// checked at `last_access_check` and found writable or not.
+    #[cfg(test)]
+    pub(super) fn checked_for_test(
+        document_id: DocumentId,
+        mode: WsSubscriptionMode,
+        can_write: bool,
+        last_access_check: Instant,
+    ) -> Self {
+        Self {
+            document_id,
+            mode,
+            can_write,
+            last_access_check,
+            ..Self::for_test(0)
+        }
+    }
+
+    /// Whether its write access is to be checked again at `now`
+    /// (FR-COLLAB-004).
+    fn check_due(&self, now: Instant) -> bool {
+        now.saturating_duration_since(self.last_access_check) >= WRITE_CHECK_WINDOW
     }
 
     pub(super) fn already_holds(&self, event_id: i64) -> bool {
@@ -438,6 +481,25 @@ pub(super) fn ws_message_span(
     )
 }
 
+/// The span of the consecutive `subscribe` messages of a frame, handled as
+/// one batch (FR-WS-015).
+fn ws_subscribe_span(
+    session_id: &str,
+    actor_id: Option<UserId>,
+    bytes: usize,
+    subscriptions: usize,
+) -> tracing::Span {
+    tracing::info_span!(
+        parent: None,
+        "ws.message",
+        session_id = %session_id,
+        actor_id = ?actor_id,
+        kind = "subscribe",
+        bytes,
+        subscriptions,
+    )
+}
+
 pub(super) fn message_span(
     session_id: &str,
     actor_id: Option<UserId>,
@@ -487,12 +549,35 @@ impl WsSession<'_> {
     /// that cannot be read is answered with an error, and the rest of the
     /// frame is skipped (FR-WS-005).
     async fn handle_frame(&mut self, socket: &mut WebSocket, frame: Bytes) -> bool {
-        for item in client_messages(frame) {
+        let mut messages = client_messages(frame).peekable();
+        while let Some(item) = messages.next() {
             let keep_open = match item {
                 Err(error) => {
                     return send_error(socket, None, format!("Invalid message: {error}"))
                         .await
                         .is_ok();
+                }
+                // FR-WS-015: consecutive subscriptions are answered together,
+                // at most `MAX_SUBSCRIBE_BATCH` at a time; the next batch
+                // starts with the next turn of this loop, once this one's
+                // answers are sent.
+                Ok((WsClientMessage::Subscribe { document_id, mode }, bytes)) => {
+                    let mut requests = vec![(document_id, mode)];
+                    let mut bytes = bytes;
+                    while requests.len() < MAX_SUBSCRIBE_BATCH
+                        && let Some(Ok((WsClientMessage::Subscribe { document_id, mode }, more))) =
+                            messages.next_if(|item| {
+                                matches!(item, Ok((WsClientMessage::Subscribe { .. }, _)))
+                            })
+                    {
+                        requests.push((document_id, mode));
+                        bytes += more;
+                    }
+                    let span =
+                        ws_subscribe_span(self.session_id, self.actor_id, bytes, requests.len());
+                    self.activate_subscriptions(socket, requests)
+                        .instrument(span)
+                        .await
                 }
                 Ok((
                     WsClientMessage::Update {
@@ -527,22 +612,9 @@ impl WsSession<'_> {
     async fn dispatch_message(&mut self, socket: &mut WebSocket, message: WsClientMessage) -> bool {
         match message {
             WsClientMessage::Subscribe { document_id, mode } => {
-                if let Err(error) = activate_subscription(
-                    self.state,
-                    socket,
-                    self.principal,
-                    self.events_tx,
-                    self.subscriptions,
-                    document_id,
-                    mode,
-                )
-                .await
-                    && send_error(socket, Some(document_id), error.into_client_message())
-                        .await
-                        .is_err()
-                {
-                    return false;
-                }
+                return self
+                    .activate_subscriptions(socket, vec![(document_id, mode)])
+                    .await;
             }
             WsClientMessage::Unsubscribe { document_id, mode } => {
                 if let Some(subscription) = self.subscriptions.remove(&(document_id, mode)) {
@@ -578,6 +650,70 @@ impl WsSession<'_> {
             }
         }
         true
+    }
+
+    /// Answers consecutive `subscribe` messages of one frame as one batch
+    /// (FR-WS-015, NFR-WS-005): every request is answered as if it came
+    /// alone, in order, and the answers share frames. Returns whether the
+    /// connection stays open.
+    async fn activate_subscriptions(
+        &mut self,
+        socket: &mut WebSocket,
+        requests: Vec<(DocumentId, WsSubscriptionMode)>,
+    ) -> bool {
+        let mut requests: Vec<SubscribeRequest> = requests
+            .into_iter()
+            .map(|(document_id, mode)| SubscribeRequest {
+                refusal: invalid_subscription(&mode),
+                document_id,
+                mode,
+            })
+            .collect();
+        let loaded = match start_subscriptions(
+            self.state,
+            self.principal,
+            self.events_tx,
+            self.subscriptions,
+            &mut requests,
+        )
+        .await
+        {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                // A failed read fails every request not refused before it.
+                let message = error.into_client_message();
+                refuse(&mut requests, |_| true, &message);
+                HashMap::new()
+            }
+        };
+        let mut packer = FramePacker::default();
+        for request in requests {
+            let answer = match (request.refusal, loaded.get(&request.document_id)) {
+                (Some(refusal), _) => Err(refusal),
+                (None, Some(loaded)) => {
+                    subscription_frames(request.document_id, &request.mode, loaded)
+                }
+                (None, None) => Err("Document not found".to_string()),
+            };
+            let frames = match answer {
+                Ok(frames) => frames,
+                Err(message) => {
+                    let mut writer = FrameWriter::new();
+                    if writer
+                        .message(&WsServerMessage::Error {
+                            document_id: Some(request.document_id),
+                            message,
+                        })
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    vec![writer.finish()]
+                }
+            };
+            packer.push(frames);
+        }
+        send_frames(socket, packer.finish()).await.is_ok()
     }
 
     async fn handle_update(
@@ -752,107 +888,221 @@ impl WsSession<'_> {
     }
 }
 
-async fn activate_subscription(
+/// One `subscribe` of a batch (FR-WS-015).
+struct SubscribeRequest {
+    document_id: DocumentId,
+    mode: WsSubscriptionMode,
+    /// The text of the `error` it is answered with, once it is refused.
+    refusal: Option<String>,
+}
+
+/// Refuses with `message` every request not refused yet that `refused`
+/// picks.
+fn refuse(
+    requests: &mut [SubscribeRequest],
+    refused: impl Fn(&SubscribeRequest) -> bool,
+    message: &str,
+) {
+    for request in requests {
+        if request.refusal.is_none() && refused(request) {
+            request.refusal = Some(message.to_string());
+        }
+    }
+}
+
+/// Why a subscription cannot be served as asked, before anything is read.
+fn invalid_subscription(mode: &WsSubscriptionMode) -> Option<String> {
+    let WsSubscriptionMode::Sections { sections } = mode else {
+        return None;
+    };
+    if sections.is_empty() {
+        return Some("At least one section is required".to_string());
+    }
+    sections
+        .iter()
+        .any(|section| section.trim().is_empty())
+        .then(|| "Section name must not be empty".to_string())
+}
+
+/// What a readable document of a batch is subscribed with.
+struct Readable {
+    metas: Vec<DocumentMeta>,
+    can_write: bool,
+    deleted: bool,
+}
+
+/// Reads what the requests of a batch need, a fixed number of reads for any
+/// number of them (NFR-WS-005), and starts the subscriptions that are new.
+/// A request that cannot be served is refused with the text a lone
+/// subscription gets: an unknown or unreadable document is not found, and
+/// one whose state cannot be loaded gets its own load error. Returns the
+/// documents loaded, by id; an error fails the read of the whole batch.
+async fn start_subscriptions(
     state: &AppState,
-    socket: &mut WebSocket,
     principal: &AccessPrincipal,
     events_tx: &tokio::sync::mpsc::Sender<HubEvent>,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
-    document_id: DocumentId,
-    mode: WsSubscriptionMode,
-) -> Result<(), HandlerError> {
-    if let WsSubscriptionMode::Sections { sections } = &mode {
-        if sections.is_empty() {
-            return Err("At least one section is required".to_string().into());
-        }
-        if sections.iter().any(|section| section.trim().is_empty()) {
-            return Err("Section name must not be empty".to_string().into());
+    requests: &mut [SubscribeRequest],
+) -> Result<HashMap<DocumentId, LoadedDocument>, HandlerError> {
+    let repository = &state.dependencies.document_repository;
+    let mut wanted = Vec::new();
+    let mut seen = HashSet::new();
+    for request in requests.iter().filter(|request| request.refusal.is_none()) {
+        if seen.insert(request.document_id) {
+            wanted.push(request.document_id);
         }
     }
-    let key = (document_id, mode.clone());
-    // A logical subscriber may re-subscribe on the same transport before its
-    // previous unsubscribe is processed. Keep the existing subscription task
-    // but still reply with the acknowledgement and current state: the new
-    // subscriber is waiting for its initial frame.
-    let already_active = subscriptions.contains_key(&key);
-    let summary = state
-        .dependencies
-        .document_repository
-        .get_document_summary(document_id)
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let mut summaries: HashMap<DocumentId, DocumentSummary> = repository
+        .get_document_summaries(&wanted)
         .await?
-        .ok_or_else(|| "Document not found".to_string())?;
-    let deleted = summary.deleted_at.is_some();
-    let (control, metas) = document_access_context(state, principal, &summary).await?;
-    let access = effective_access(control.document_access(&metas[0]), deleted);
-    if !access.can_read() {
-        return Err("Document not found".to_string().into());
+        .into_iter()
+        .map(|summary| (summary.id, summary))
+        .collect();
+    let found: Vec<DocumentSummary> = wanted
+        .iter()
+        .filter_map(|id| summaries.remove(id))
+        .collect();
+    let (control, chains) = document_access_contexts(state, principal, &found).await?;
+    let mut readable = HashMap::with_capacity(found.len());
+    for (summary, metas) in found.iter().zip(chains) {
+        let deleted = summary.deleted_at.is_some();
+        let access = effective_access(control.document_access(&metas[0]), deleted);
+        if access.can_read() {
+            readable.insert(
+                summary.id,
+                Readable {
+                    metas,
+                    can_write: access.can_write(),
+                    deleted,
+                },
+            );
+        }
     }
+    refuse(
+        requests,
+        |request| !readable.contains_key(&request.document_id),
+        "Document not found",
+    );
     // Listen before reading the state. An update stored between the two
     // would otherwise be in neither the state sent below nor the stream that
-    // follows it, and the client could not tell.
-    let receivers = (!already_active).then(|| {
-        (
-            subscribe_updates(state, document_id),
-            subscribe_awareness(state, document_id),
-            subscribe_access_events(state, access_document_key(document_id)),
-        )
-    });
-    let loaded = state
-        .dependencies
-        .document_repository
-        .load_document(document_id)
-        .await?
-        .ok_or_else(|| "Document not found".to_string())?;
-    if let Some((updates, awareness, access_events)) = receivers {
+    // follows it, and the client could not tell (FR-COLLAB-017). A logical
+    // subscriber may re-subscribe on the same transport before its previous
+    // unsubscribe is processed, or twice in one frame: the subscription
+    // already there keeps its task, and the request is still answered with
+    // the acknowledgement and current state the new subscriber waits for
+    // (FR-COLLAB-011).
+    let mut listening = HashMap::new();
+    for request in requests.iter().filter(|request| request.refusal.is_none()) {
+        let key = (request.document_id, request.mode.clone());
+        if subscriptions.contains_key(&key) || listening.contains_key(&key) {
+            continue;
+        }
+        let document_id = request.document_id;
+        listening.insert(
+            key,
+            (
+                subscribe_updates(state, document_id),
+                subscribe_awareness(state, document_id),
+                subscribe_access_events(state, access_document_key(document_id)),
+            ),
+        );
+    }
+    let readable_ids: Vec<DocumentId> = wanted
+        .into_iter()
+        .filter(|id| readable.contains_key(id))
+        .collect();
+    // A document that cannot be read, such as one whose stored state does
+    // not decode, fails alone with the text a lone subscription to it gets;
+    // the rest of the batch is served (FR-WS-015).
+    let mut loaded = HashMap::with_capacity(readable_ids.len());
+    let mut failed = HashMap::new();
+    for (document_id, document) in repository.load_documents(&readable_ids).await? {
+        match document {
+            Ok(document) => {
+                loaded.insert(document_id, document);
+            }
+            Err(error) => {
+                failed.insert(document_id, HandlerError::from(error).into_client_message());
+            }
+        }
+    }
+    for request in requests.iter_mut() {
+        if request.refusal.is_none()
+            && let Some(message) = failed.get(&request.document_id)
+        {
+            request.refusal = Some(message.clone());
+        }
+    }
+    refuse(
+        requests,
+        |request| !loaded.contains_key(&request.document_id),
+        "Document not found",
+    );
+    for ((document_id, mode), (updates, awareness, access_events)) in listening {
+        let (Some(document), Some(readable)) =
+            (loaded.get(&document_id), readable.get(&document_id))
+        else {
+            continue;
+        };
         let task = spawn_subscription_task(
             events_tx.clone(),
             document_id,
             mode.clone(),
             // The state already holds every update up to this one.
-            loaded.last_event_id,
+            document.last_event_id,
             updates,
             awareness,
             access_events,
         );
         subscriptions.insert(
-            key,
+            (document_id, mode.clone()),
             Subscription {
                 document_id,
-                mode: mode.clone(),
-                can_write: access.can_write(),
-                deleted,
+                mode,
+                can_write: readable.can_write,
+                deleted: readable.deleted,
                 last_access_check: Instant::now(),
-                metas,
+                metas: readable.metas.clone(),
                 task,
-                state_through: loaded.last_event_id,
+                state_through: document.last_event_id,
             },
         );
     }
-    // FR-WS-008: the acknowledgement travels with the first state or the
-    // section values.
+    Ok(loaded)
+}
+
+/// A subscription's acknowledgement with its first state or its section
+/// values (FR-WS-008): one frame, or the frames of the state's chunks when
+/// it is over 256 KiB, the first holding the acknowledgement (FR-WS-007).
+fn subscription_frames(
+    document_id: DocumentId,
+    mode: &WsSubscriptionMode,
+    loaded: &LoadedDocument,
+) -> Result<Vec<Bytes>, String> {
     let mut head = FrameWriter::new();
     head.message(&WsServerMessage::Subscribed {
         document_id,
         scope: mode.scope(),
         last_event_id: loaded.last_event_id,
-        sections: match &mode {
+        sections: match mode {
             WsSubscriptionMode::Sections { sections } => Some(sections.clone()),
             _ => None,
         },
     })?;
-    let frames = match &mode {
+    match mode {
         WsSubscriptionMode::Stream | WsSubscriptionMode::Document => {
-            frames_with_update(head, document_id, &loaded.document.encode_state())?
+            frames_with_update(head, document_id, &loaded.document.encode_state())
         }
         WsSubscriptionMode::Sections { sections } => {
             for change in initial_section_values(&loaded.document, sections)? {
                 head.message(&section_event(document_id, loaded.last_event_id, change))?;
             }
-            vec![head.finish()]
+            Ok(vec![head.finish()])
         }
-    };
-    send_frames(socket, frames).await?;
-    Ok(())
+    }
 }
 
 pub(super) fn spawn_subscription_task(
@@ -1088,7 +1338,7 @@ async fn revalidate_write_access(
     document_id: DocumentId,
     subscriptions: &mut HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
 ) -> RepositoryResult<bool> {
-    let window = Duration::from_secs(2);
+    let now = Instant::now();
     {
         let writable = subscriptions
             .values()
@@ -1099,23 +1349,73 @@ async fn revalidate_write_access(
         }
         if writable
             .iter()
-            .all(|subscription| subscription.last_access_check.elapsed() < window)
+            .all(|subscription| !subscription.check_due(now))
         {
             return Ok(writable.iter().any(|subscription| subscription.can_write));
         }
     }
-    let can_write = matches!(
-        document_access_by_id(state, principal, document_id).await?,
-        Some(access) if access.can_write()
-    );
-    for subscription in subscriptions
-        .values_mut()
-        .filter(|subscription| subscription.document_id == document_id)
-    {
-        subscription.can_write = can_write;
-        subscription.last_access_check = Instant::now();
+    // NFR-WS-005: the documents of the connection whose check is due are
+    // checked with this one, in one bounded batch, so a burst of edits
+    // across a page's entries and rows costs one check per window, not one
+    // per document.
+    let due = write_check_batch(subscriptions, document_id, now);
+    let summaries = state
+        .dependencies
+        .document_repository
+        .get_document_summaries(&due)
+        .await?;
+    let (control, chains) = document_access_contexts(state, principal, &summaries).await?;
+    let mut writable: HashMap<DocumentId, bool> = due.iter().map(|id| (*id, false)).collect();
+    for (summary, chain) in summaries.iter().zip(&chains) {
+        let access = effective_access(
+            control.document_access(&chain[0]),
+            summary.deleted_at.is_some(),
+        );
+        writable.insert(summary.id, access.can_write());
     }
-    Ok(can_write)
+    let checked = Instant::now();
+    for subscription in subscriptions.values_mut() {
+        if let Some(can_write) = writable.get(&subscription.document_id) {
+            subscription.can_write = *can_write;
+            subscription.last_access_check = checked;
+        }
+    }
+    Ok(writable.get(&document_id).copied().unwrap_or(false))
+}
+
+/// The documents one write check covers (FR-COLLAB-004, NFR-WS-005): the
+/// written `document_id` first, then at most `MAX_WRITE_CHECK_BATCH - 1`
+/// others whose check is due at `now`. Those the connection can write go
+/// first, as the ones a write is likeliest to reach next, and among them
+/// the longest unchecked.
+pub(super) fn write_check_batch(
+    subscriptions: &HashMap<(DocumentId, WsSubscriptionMode), Subscription>,
+    document_id: DocumentId,
+    now: Instant,
+) -> Vec<DocumentId> {
+    // Per due document: whether a subscription to it can write, and its
+    // oldest check.
+    let mut others: HashMap<DocumentId, (bool, Instant)> = HashMap::new();
+    for subscription in subscriptions.values() {
+        if subscription.document_id == document_id || !subscription.check_due(now) {
+            continue;
+        }
+        let other = others
+            .entry(subscription.document_id)
+            .or_insert((false, subscription.last_access_check));
+        other.0 |= subscription.can_write;
+        other.1 = other.1.min(subscription.last_access_check);
+    }
+    let mut others: Vec<(DocumentId, (bool, Instant))> = others.into_iter().collect();
+    others.sort_unstable_by_key(|(_, (can_write, checked))| (!*can_write, *checked));
+    std::iter::once(document_id)
+        .chain(
+            others
+                .into_iter()
+                .map(|(id, _)| id)
+                .take(MAX_WRITE_CHECK_BATCH - 1),
+        )
+        .collect()
 }
 
 /// Applies a fresh relation snapshot to every open subscription on this
@@ -1351,10 +1651,6 @@ pub(super) async fn persist_update(
         .append_update(document_id, actor_id, update)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    let access_changed = event
-        .section_changes
-        .iter()
-        .any(|change| change.section == PROPERTIES_SECTION);
     let metadata_sections = event
         .section_changes
         .iter()
@@ -1373,10 +1669,11 @@ pub(super) async fn persist_update(
             "Document metadata changed"
         );
     }
+    // FR-COLLAB-019: no access check follows. What access depends on (the
+    // content type, folder, parent, and a blob's referrers) is kept out of
+    // the CRDT, so an update cannot change it; the paths that change it
+    // publish the change themselves.
     publish_update(state, document_id, event.clone());
-    if access_changed {
-        publish_document_access_change(state, document_id);
-    }
     Ok(event)
 }
 

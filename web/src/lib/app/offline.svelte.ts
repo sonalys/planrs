@@ -613,19 +613,59 @@ function prefetchOfflineDocuments(ids: DocumentId[]): Promise<void> {
   return next
 }
 
+/** At most this many documents are downloaded for one prefetch. */
+const OFFLINE_PREFETCH_LIMIT = 500
+/**
+ * FR-SYNC-042: the most documents requested together, the number the
+ * server answers as one batch (`MAX_SUBSCRIBE_BATCH`).
+ */
+const OFFLINE_PREFETCH_BATCH = 256
+
 async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
   if (!connectionState.networkOnline || ids.length === 0) return
   const seen = new Set<DocumentId>()
-  const queue = [...ids]
+  let level = [...ids]
   // Follow the link graph so a pinned or recently opened page also brings
   // its references, linked checklist items, view source, and table cells.
-  while (queue.length > 0 && seen.size < 500) {
-    const id = queue.shift()
-    if (id === undefined) break
-    if (seen.has(id) || offlinePolicyFor(id) === 'excluded') continue
-    seen.add(id)
+  // FR-SYNC-042: a level at a time, every document of a level at once, so a
+  // page with many entries and rows costs a request per level, not per
+  // document.
+  while (level.length > 0 && seen.size < OFFLINE_PREFETCH_LIMIT) {
+    const batch: DocumentId[] = []
+    for (const id of level) {
+      if (seen.size >= OFFLINE_PREFETCH_LIMIT) break
+      if (seen.has(id) || offlinePolicyFor(id) === 'excluded') continue
+      seen.add(id)
+      batch.push(id)
+    }
+    const next: DocumentId[] = []
+    // At most a server batch at a time, so a level of hundreds of large
+    // pages does not hold them all in memory, or wait for all of them
+    // against one timeout.
+    for (let start = 0; start < batch.length; start += OFFLINE_PREFETCH_BATCH) {
+      const part = batch.slice(start, start + OFFLINE_PREFETCH_BATCH)
+      for (const linked of await prefetchOfflineLevel(part)) {
+        for (const dependency of linked) {
+          if (!seen.has(dependency)) next.push(dependency)
+        }
+      }
+    }
+    level = next
+  }
+  persistOfflineAccess()
+}
+
+/**
+ * FR-SYNC-042: download every document of `ids` together and return the
+ * documents each one links to. The subscriptions open in one step and close
+ * in one step, so each travels in one frame (FR-WS-013).
+ */
+async function prefetchOfflineLevel(
+  ids: readonly DocumentId[],
+): Promise<DocumentId[][]> {
+  const sockets = ids.map((id) => {
     offlineStatus = { ...offlineStatus, [id]: 'caching' }
-    const socket = new DocumentSocket(
+    return new DocumentSocket(
       id,
       { kind: 'stream' },
       {
@@ -634,40 +674,46 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
         },
       },
     )
-    let excludedDuringLoad = false
-    let linked: DocumentId[] = []
-    try {
+  })
+  const initials = await Promise.allSettled(
+    sockets.map((socket) => {
       socket.connect()
-      const initial = await socket.waitForInitial(20_000)
-      excludedDuringLoad = offlinePolicyFor(id) === 'excluded'
-      if (!excludedDuringLoad) {
-        offlineStatus = { ...offlineStatus, [id]: 'cached' }
-        const document = new WasmCrdtDocument()
-        document.loadSnapshot(initial)
-        linked = linkedDocumentIds(parseSnapshot(document))
-      }
+      return socket.waitForInitial(20_000)
+    }),
+  )
+  const excluded: DocumentId[] = []
+  const links = ids.map((id, index) => {
+    const initial = initials[index]
+    if (initial.status === 'rejected') {
+      offlineStatus = { ...offlineStatus, [id]: 'error' }
+      return []
+    }
+    if (offlinePolicyFor(id) === 'excluded') {
+      excluded.push(id)
+      return []
+    }
+    try {
+      offlineStatus = { ...offlineStatus, [id]: 'cached' }
+      const document = new WasmCrdtDocument()
+      document.loadSnapshot(initial.value)
+      return linkedDocumentIds(parseSnapshot(document))
     } catch {
       offlineStatus = { ...offlineStatus, [id]: 'error' }
-    } finally {
-      socket.close()
+      return []
     }
-    if (excludedDuringLoad) {
-      // The page was excluded while it was downloading. Delete only after
-      // the socket is closed so a late update cannot recreate the copy.
-      await forgetSyncedDocument(id)
-      const nextStatus = { ...offlineStatus }
-      delete nextStatus[id]
-      offlineStatus = nextStatus
-      continue
-    }
-    if (linked.length > 0) {
-      rememberOfflineDependencies(linked, false)
-      for (const dependency of linked) {
-        if (!seen.has(dependency)) queue.push(dependency)
-      }
-    }
+  })
+  for (const socket of sockets) socket.close()
+  // A page excluded while it was downloading is deleted only now that its
+  // socket is closed, so a late update cannot recreate the copy.
+  for (const id of excluded) {
+    await forgetSyncedDocument(id)
+    const nextStatus = { ...offlineStatus }
+    delete nextStatus[id]
+    offlineStatus = nextStatus
   }
-  persistOfflineAccess()
+  // One record of the level's links, in order, instead of one per document.
+  rememberOfflineDependencies(links.flat(), false)
+  return links
 }
 
 export async function loadOfflineStorage(): Promise<void> {

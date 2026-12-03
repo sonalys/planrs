@@ -12,7 +12,9 @@ vi.mock('./chunks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./chunks')>()),
   MAX_UPDATE_SIZE: 4096,
 }))
-import { documentId } from '@/lib/models/ids'
+import { documentId, newDocumentId } from '@/lib/models/ids'
+import { decodeClientFrame } from '@/test/wireCodec'
+import type { ClientMessage } from './wire'
 import {
   discardUpdatesRequiring,
   DOCUMENT_UNAVAILABLE,
@@ -2275,5 +2277,152 @@ describe('update answers', () => {
     expect(page.state.events).toEqual([null, echoed])
     expect(contentOf(page.state.doc ?? doc).properties.title).toBe('Renamed here')
     ack(transport, id)
+  })
+})
+
+// FR-WS-013, FR-WS-014: what one step makes travels together, in order.
+describe('messages sent together', () => {
+  const tracked: DocumentSocket[] = []
+
+  function open(socket: DocumentSocket): DocumentSocket {
+    tracked.push(socket)
+    socket.connect()
+    return socket
+  }
+
+  function frameMessages(frame: unknown): ClientMessage[] {
+    return decodeClientFrame(frame as Uint8Array)
+  }
+
+  let first: DocumentSocket | null = null
+
+  /** The transport, with one acknowledged `document` subscription. */
+  async function connected(): Promise<FakeWebSocket> {
+    const id = newDocumentId()
+    first = open(new DocumentSocket(id, { kind: 'document' }, {}))
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    transport.receiveJSON({
+      type: 'subscribed',
+      document_id: id,
+      scope: 'document',
+      last_event_id: 0,
+    })
+    return transport
+  }
+
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    setReplayEnabled(true)
+  })
+
+  afterEach(() => {
+    for (const socket of tracked.splice(0)) socket.close()
+    vi.unstubAllGlobals()
+  })
+
+  // FR-WS-013, NFR-WS-004: a checklist's entries are subscribed in one step.
+  it('sends the subscriptions of one step in one frame, in order', async () => {
+    const transport = await connected()
+    const before = transport.sent.length
+    const ids = Array.from({ length: 300 }, () => newDocumentId())
+    for (const id of ids) {
+      open(
+        new DocumentSocket(
+          id,
+          { kind: 'sections', sections: ['properties', 'label', 'done'] },
+          {},
+        ),
+      )
+    }
+    // Held until the step ends.
+    expect(transport.sent.length).toBe(before)
+    await vi.waitFor(() => expect(transport.sent.length).toBe(before + 1))
+    const messages = frameMessages(transport.sent.at(-1))
+    expect(messages.map((message) => message.type)).toEqual(
+      ids.map(() => 'subscribe'),
+    )
+    expect(messages.map((message) => message.document_id)).toEqual(ids)
+  })
+
+  // FR-WS-013: closing a page lets go of its entries in one frame.
+  it('sends the unsubscriptions of one step in one frame', async () => {
+    const transport = await connected()
+    const sockets = Array.from({ length: 50 }, () =>
+      open(new DocumentSocket(newDocumentId(), { kind: 'stream' }, {})),
+    )
+    await vi.waitFor(() =>
+      expect(
+        transport.jsonMessages().filter((message) => message.type === 'subscribe'),
+      ).toHaveLength(51),
+    )
+    const before = transport.sent.length
+    for (const socket of sockets) socket.close()
+    await vi.waitFor(() => expect(transport.sent.length).toBe(before + 1))
+    const messages = frameMessages(transport.sent.at(-1))
+    expect(messages).toHaveLength(50)
+    expect(messages.every((message) => message.type === 'unsubscribe')).toBe(true)
+  })
+
+  // FR-WS-014: a message that goes at once never overtakes one made before
+  // it in the same step.
+  it('sends what it holds before a message that goes at once', async () => {
+    const transport = await connected()
+    const before = transport.sent.length
+    open(new DocumentSocket(newDocumentId(), { kind: 'document' }, {}))
+    first?.sendAwareness(new Uint8Array([1, 2, 3]))
+    expect(transport.sent.length).toBe(before + 2)
+    expect(frameMessages(transport.sent[before]).map((m) => m.type)).toEqual([
+      'subscribe',
+    ])
+    expect(frameMessages(transport.sent[before + 1]).map((m) => m.type)).toEqual([
+      'awareness',
+    ])
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(transport.sent.length).toBe(before + 2)
+  })
+
+  // FR-WS-013: a message that cannot be encoded fails the step that made
+  // it, not the other messages of that step.
+  it('sends the rest of a step when one of its messages cannot be encoded', async () => {
+    const transport = await connected()
+    const before = transport.sent.length
+    const good = [newDocumentId(), newDocumentId()]
+    open(new DocumentSocket(good[0], { kind: 'stream' }, {}))
+    const broken = new DocumentSocket(
+      'not-a-document-id' as typeof good[0],
+      { kind: 'stream' },
+      {},
+    )
+    expect(() => open(broken)).toThrow(/Invalid document id/)
+    open(new DocumentSocket(good[1], { kind: 'stream' }, {}))
+    await vi.waitFor(() => expect(transport.sent.length).toBe(before + 1))
+    expect(
+      frameMessages(transport.sent.at(-1)).map((message) => message.document_id),
+    ).toEqual(good)
+    // The writer's shared buffer was not left in use by the failure.
+    open(new DocumentSocket(newDocumentId(), { kind: 'stream' }, {}))
+    await vi.waitFor(() => expect(transport.sent.length).toBe(before + 2))
+  })
+
+  // FR-WS-013: messages held for a connection that ended are not sent on
+  // the next one; it subscribes everything afresh, in one frame.
+  it('resubscribes every subscription in one frame after a reconnect', async () => {
+    const transport = await connected()
+    for (let index = 0; index < 20; index += 1) {
+      open(new DocumentSocket(newDocumentId(), { kind: 'stream' }, {}))
+    }
+    transport.close()
+    const next = await vi.waitFor(() => {
+      const latest = FakeWebSocket.instances.at(-1)
+      if (!latest || latest === transport) throw new Error('no new socket yet')
+      expect(latest.readyState).toBe(FakeWebSocket.OPEN)
+      return latest
+    }, { timeout: 5_000 })
+    await vi.waitFor(() => expect(next.sent.length).toBeGreaterThan(0))
+    const messages = frameMessages(next.sent[0])
+    expect(messages).toHaveLength(21)
+    expect(messages.every((message) => message.type === 'subscribe')).toBe(true)
   })
 })
