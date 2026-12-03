@@ -1,4 +1,4 @@
-import { DocumentSocket } from '@/lib/api/socket'
+import { DOCUMENT_UNAVAILABLE, DocumentSocket } from '@/lib/api/socket'
 import type { DocumentId } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
 import {
@@ -232,11 +232,13 @@ function syncTableSubscriptions(...configs: TableSectionConfig[]): void {
             [id]: true,
           }
         },
-        onStatus(status) {
+        onStatus(status, detail) {
           // A fatal hub close drops the subscription without an error text.
           // Hide the values, remember the denial, and let the next sync skip
-          // this target instead of reconnecting to a dead document.
-          if (status !== 'closed') return
+          // this target instead of reconnecting to a dead document. A closed
+          // connection is not one: the subscription comes back with it, and
+          // redacting every row of every table would outlast the drop.
+          if (status !== 'closed' || detail !== DOCUMENT_UNAVAILABLE) return
           const active = tableDocSockets.get(id)
           if (active) {
             tableDocSockets.delete(id)

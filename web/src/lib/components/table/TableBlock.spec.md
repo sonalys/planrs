@@ -1,6 +1,6 @@
 # Table Block Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -263,6 +263,10 @@ reader can arrange a table they cannot edit.
   shall show the page title as text.
 - **FR-TABLE-064** A cell of a `reference` column whose value is read from a
   page of its own shall render as a reference to that page.
+- **FR-TABLE-087** When the connection to the server closes and opens again,
+  a table shall keep showing its rows' values and shall not redact them; it
+  shall redact a row only when the server drops the row's document
+  (`FR-SYNC-040`).
 
 ### Linking a cell
 
@@ -435,6 +439,10 @@ shows it outside edit mode.
 
 ## Acceptance criteria
 
+- `FR-TABLE-087` — `tableData.svelte.test.ts`: a closed connection leaves
+  every row shown and no denial remembered, and the server dropping one row's
+  document redacts that row alone; verified in the running app by restarting
+  the server under an open page with a 200-row table (DR-0053).
 - `FR-TABLE-001` — `TableBlock.test.ts` dispatches a drag from a nested
   draggable grip and proves the row handler receives it; `dragImage.test.ts`
   covers the preview helper with a table-row element, `dragPreview.test.ts`
