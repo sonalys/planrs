@@ -2736,9 +2736,13 @@ tr.property-editing td {
   padding: 0;
   border: 0;
   border-radius: 1px;
-  /* A browser that widens a tall caret (Firefox on Linux) shows no more of
-     it than the 2px the bar has always had. */
+  /* A browser that widens a tall caret (Firefox on Linux, in proportion to
+     its height) shows no more of it than the 2px the bar has always had.
+     Firefox paints the caret where an element's own overflow clip does not
+     reach, so the clip path, which cuts everything the element paints,
+     does it. */
   overflow: clip;
+  clip-path: inset(0);
   white-space: pre;
   background: transparent;
   /* The caret takes this color, as the caret in the page's text does. */

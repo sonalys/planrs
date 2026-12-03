@@ -779,8 +779,10 @@ between them as they move a text caret.
   restore). The caret's browser-drawn height was checked in headless
   Chromium screenshots: a 78px checklist shows a 78px caret, blinking, at
   the bar's place. Firefox draws a caret as tall as the font in the same way;
-  on Linux it widens a tall caret, which the 2px `overflow: clip` box cuts
-  back to the bar's width. The blink follows the system's caret settings,
+  on Linux it widens a tall caret in proportion to its height and paints it
+  where the element's own overflow clip does not reach, so `clip-path:
+  inset(0)` cuts it back to the 2px box (the test asserts the box and the
+  clip path; headless Firefox draws no caret to measure). The blink follows the system's caret settings,
   as for the caret in text, not `prefers-reduced-motion`.
 - `FR-SECTION-098` — `PageSections.test.ts` ("gives only an opaque block a
   caret position after it") renders a heading, a text block, and a table and

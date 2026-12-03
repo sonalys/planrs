@@ -3139,6 +3139,10 @@ describe('PageSections caret beside a block is the browser caret', () => {
         expect(Number.parseFloat(getComputedStyle(caret).lineHeight)).toBeCloseTo(height, 0)
         expect(Math.abs(textHeightIn(caret) - height)).toBeLessThanOrEqual(1.5)
       })
+      // A caret the browser widens with its height (Firefox on Linux) is cut
+      // to the 2px box, whatever part of the element it is painted with.
+      expect(caret.getBoundingClientRect().width).toBeCloseTo(2, 0)
+      expect(getComputedStyle(caret).clipPath).toBe('inset(0px)')
       // No drawn bar blinks on a timer of its own.
       expect(getComputedStyle(caret).animationName).toBe('none')
       expect(getComputedStyle(caret).backgroundColor).toBe('rgba(0, 0, 0, 0)')
