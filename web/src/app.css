@@ -8480,6 +8480,191 @@ dialog::backdrop {
   min-width: 0;
 }
 
+/* Automations (FR-AUTO-030–FR-AUTO-034) */
+
+.automations-dialog {
+  width: min(760px, calc(100% - 32px));
+  max-height: min(88vh, 900px);
+}
+
+.automations-title {
+  margin: 0;
+  font-size: 18px;
+}
+
+.automation-entry {
+  flex-wrap: wrap;
+}
+
+.automation-entry-text {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.automation-entry-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.automation-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.automation-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.automation-editor-title {
+  margin: 0;
+  font-size: 15px;
+}
+
+.automation-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.automation-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.automation-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.automation-group legend {
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.automation-group > button {
+  align-self: flex-start;
+}
+
+.automation-hint {
+  margin: 0;
+}
+
+.automation-row,
+.automation-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.automation-editor :is(input:not([type='checkbox']), select) {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--page);
+  color: var(--text);
+  font: inherit;
+  font-size: max(1rem, 13px);
+}
+
+.automation-editor :is(input, select):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.automation-editor :is(input, select):user-invalid {
+  border-color: var(--bad);
+}
+
+.automation-editor input.automation-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.automation-wide {
+  flex: 1 1 280px;
+}
+
+.automation-minutes {
+  width: 7em;
+}
+
+.automation-problem {
+  margin: 0;
+  color: var(--bad);
+  font-size: 12px;
+}
+
+.automation-problem::before {
+  content: '⚠ ';
+}
+
+.automation-summary {
+  margin: 0;
+}
+
+.automation-summary ul {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+}
+
+.automation-runs-where:empty {
+  display: none;
+}
+
+.automation-listing summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.automation-listing pre {
+  margin: 6px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border-radius: 6px;
+  background: var(--code);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.automation-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.automation-unsaved {
+  flex: 1 1 200px;
+}
+
 .confirm-dialog {
   flex-direction: column;
   gap: 10px;

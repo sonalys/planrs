@@ -1,0 +1,289 @@
+//! Property values as an automation reads and writes them (DR-0062).
+//!
+//! A property is stored typed, `{ "type": .., "value": .., "item_type"?: .. }`
+//! (FR-PROP), or untyped as a bare value. An expression sees the bare value:
+//! `100`, `"Done"`, `true`, a list of items. A write keeps the property's
+//! type when the new value fits it and otherwise takes the type the value
+//! has, so the page shows it as any other property of that type.
+
+use serde_json::{Map, Value};
+
+/// The property types a typed value may name (FR-PROP).
+const PROPERTY_TYPES: [&str; 12] = [
+    "string",
+    "url",
+    "reference",
+    "user",
+    "integer",
+    "float",
+    "boolean",
+    "date",
+    "list",
+    "dict",
+    "coordinates",
+    "color",
+];
+
+/// The largest integer every reader of a document holds exactly
+/// (NFR-RELIABILITY-020): JavaScript's safe integers.
+const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+
+fn typed(stored: &Value) -> Option<(&str, &Map<String, Value>)> {
+    let record = stored.as_object()?;
+    let kind = record.get("type")?.as_str()?;
+    PROPERTY_TYPES
+        .contains(&kind)
+        .then_some((kind, record))
+}
+
+/// What an expression reads for a property: the bare value of a typed one,
+/// an untyped one as stored, and `()` (JSON `null`) for none.
+#[must_use]
+pub(crate) fn script_value(stored: Option<&Value>) -> Value {
+    match stored {
+        None => Value::Null,
+        Some(stored) => typed(stored).map_or_else(
+            || stored.clone(),
+            |(_, record)| record.get("value").cloned().unwrap_or(Value::Null),
+        ),
+    }
+}
+
+/// What is stored when an expression writes `value` over `current`: `None`
+/// removes the property.
+pub(crate) fn stored_value(current: Option<&Value>, value: Value) -> Result<Option<Value>, String> {
+    if value.is_null() {
+        return Ok(None);
+    }
+    check_integers(&value)?;
+    let Some(current) = current else {
+        return Ok(Some(typed_value(inferred_type(&value), value, None)));
+    };
+    let Some((kind, record)) = typed(current) else {
+        // An untyped property (a title, a label) stays untyped for a string.
+        return Ok(Some(if value.is_string() {
+            value
+        } else {
+            typed_value(inferred_type(&value), value, None)
+        }));
+    };
+    let item_type = record.get("item_type").and_then(Value::as_str);
+    let kind = if fits(kind, &value) {
+        kind
+    } else {
+        inferred_type(&value)
+    };
+    let value = if kind == "url" {
+        url_value(value)
+    } else {
+        value
+    };
+    Ok(Some(typed_value(kind, value, item_type)))
+}
+
+/// What is stored when an expression adds `item` at the end of the list
+/// `current` holds.
+pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Value, String> {
+    if item.is_null() {
+        return Err("adds nothing: the value is ()".into());
+    }
+    check_integers(&item)?;
+    let Some(current) = current else {
+        let item_type = item_type_of(&item);
+        return Ok(typed_value("list", Value::Array(vec![item]), Some(item_type)));
+    };
+    let Some(("list", record)) = typed(current) else {
+        return Err("holds no list".into());
+    };
+    let mut items = match record.get("value") {
+        Some(Value::Array(items)) => items.clone(),
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) => return Err("holds no list".into()),
+    };
+    items.push(item);
+    let item_type = record.get("item_type").and_then(Value::as_str);
+    Ok(typed_value("list", Value::Array(items), item_type))
+}
+
+fn typed_value(kind: &str, value: Value, item_type: Option<&str>) -> Value {
+    let item_type = (kind == "list").then(|| {
+        item_type.unwrap_or_else(|| {
+            value
+                .as_array()
+                .and_then(|items| items.first())
+                .map_or("string", item_type_of)
+        })
+    });
+    let mut stored = Map::new();
+    stored.insert("type".into(), Value::String(kind.into()));
+    stored.insert("value".into(), value);
+    if let Some(item_type) = item_type {
+        stored.insert("item_type".into(), Value::String(item_type.into()));
+    }
+    Value::Object(stored)
+}
+
+/// The item type of a list that starts with `item`: a list holds no lists
+/// or dictionaries, so those are strings.
+fn item_type_of(item: &Value) -> &'static str {
+    match inferred_type(item) {
+        "list" | "dict" => "string",
+        kind => kind,
+    }
+}
+
+fn check_integers(value: &Value) -> Result<(), String> {
+    match value {
+        Value::Number(number) => match number.as_i64() {
+            Some(integer) if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&integer) => Err(
+                format!("{integer} is larger than a document holds exactly"),
+            ),
+            _ if number.as_u64().is_some_and(|n| n > MAX_SAFE_INTEGER.unsigned_abs()) => {
+                Err(format!("{number} is larger than a document holds exactly"))
+            }
+            _ => Ok(()),
+        },
+        Value::Array(items) => items.iter().try_for_each(check_integers),
+        Value::Object(entries) => entries.values().try_for_each(check_integers),
+        _ => Ok(()),
+    }
+}
+
+fn is_date(text: &str) -> bool {
+    chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_ok() && text.len() == 10
+}
+
+fn is_color(text: &str) -> bool {
+    text == "transparent"
+        || text.strip_prefix('#').is_some_and(|hex| {
+            matches!(hex.len(), 3 | 4 | 6 | 8) && hex.chars().all(|c| c.is_ascii_hexdigit())
+        })
+}
+
+fn is_link(text: &str) -> bool {
+    text.starts_with("https://") || text.starts_with("http://")
+}
+
+/// Whether `value` is a value of the property type `kind`.
+fn fits(kind: &str, value: &Value) -> bool {
+    match (kind, value) {
+        ("string", Value::String(_))
+        | ("float", Value::Number(_))
+        | ("boolean", Value::Bool(_))
+        | ("list", Value::Array(_))
+        | ("dict", Value::Object(_)) => true,
+        ("integer", Value::Number(number)) => number.is_i64(),
+        ("date", Value::String(text)) => is_date(text),
+        ("color", Value::String(text)) => is_color(text),
+        ("url", Value::String(text)) => is_link(text),
+        ("url", Value::Object(record)) => record.get("href").is_some_and(Value::is_string),
+        ("reference", Value::Object(record)) => record.get("$ref").is_some_and(Value::is_string),
+        ("user", Value::Object(record)) => record.get("$user").is_some_and(Value::is_string),
+        ("coordinates", Value::Object(record)) => {
+            record.get("lat").is_some_and(Value::is_number)
+                && record.get("lng").is_some_and(Value::is_number)
+        }
+        _ => false,
+    }
+}
+
+/// The property type a value has when nothing says otherwise.
+fn inferred_type(value: &Value) -> &'static str {
+    match value {
+        Value::Bool(_) => "boolean",
+        Value::Number(number) if number.is_i64() => "integer",
+        Value::Number(_) => "float",
+        Value::Array(_) => "list",
+        Value::Object(record) if record.get("$user").is_some_and(Value::is_string) => "user",
+        Value::Object(record) if record.get("$ref").is_some_and(Value::is_string) => "reference",
+        Value::Object(record) if record.get("href").is_some_and(Value::is_string) => "url",
+        Value::Object(_) => "dict",
+        Value::Null | Value::String(_) => "string",
+    }
+}
+
+/// A link written as its address is stored as a link value (FR-PROP-064).
+fn url_value(value: Value) -> Value {
+    match value {
+        Value::String(href) => {
+            let mut link = Map::new();
+            link.insert("href".into(), Value::String(href));
+            Value::Object(link)
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_script_reads_the_bare_value() {
+        assert_eq!(
+            script_value(Some(&json!({ "type": "integer", "value": 7 }))),
+            json!(7)
+        );
+        assert_eq!(script_value(Some(&json!("Plain title"))), json!("Plain title"));
+        assert_eq!(script_value(None), Value::Null);
+        assert_eq!(
+            script_value(Some(&json!({ "type": "nonsense", "value": 1 }))),
+            json!({ "type": "nonsense", "value": 1 })
+        );
+    }
+
+    #[test]
+    fn a_write_keeps_the_type_the_value_fits() {
+        let date = json!({ "type": "date", "value": "2026-01-01" });
+        assert_eq!(
+            stored_value(Some(&date), json!("2026-12-03")).unwrap(),
+            Some(json!({ "type": "date", "value": "2026-12-03" }))
+        );
+        assert_eq!(
+            stored_value(Some(&date), json!("soon")).unwrap(),
+            Some(json!({ "type": "string", "value": "soon" }))
+        );
+        let integer = json!({ "type": "integer", "value": 1 });
+        assert_eq!(
+            stored_value(Some(&integer), json!(2.5)).unwrap(),
+            Some(json!({ "type": "float", "value": 2.5 }))
+        );
+        assert_eq!(
+            stored_value(Some(&json!("title")), json!("New title")).unwrap(),
+            Some(json!("New title"))
+        );
+        assert_eq!(
+            stored_value(None, json!(true)).unwrap(),
+            Some(json!({ "type": "boolean", "value": true }))
+        );
+        assert_eq!(stored_value(Some(&integer), Value::Null).unwrap(), None);
+        let link = json!({ "type": "url", "value": { "href": "https://a.example" } });
+        assert_eq!(
+            stored_value(Some(&link), json!("https://b.example")).unwrap(),
+            Some(json!({ "type": "url", "value": { "href": "https://b.example" } }))
+        );
+    }
+
+    #[test]
+    fn integers_no_reader_holds_are_refused() {
+        assert!(stored_value(None, json!(9_007_199_254_740_993_i64)).is_err());
+        assert!(appended_value(None, json!([9_007_199_254_740_993_i64])).is_err());
+    }
+
+    #[test]
+    fn an_append_adds_to_the_end_of_a_list() {
+        let list = json!({ "type": "list", "item_type": "date", "value": ["2026-01-01"] });
+        assert_eq!(
+            appended_value(Some(&list), json!("2026-01-02")).unwrap(),
+            json!({ "type": "list", "item_type": "date", "value": ["2026-01-01", "2026-01-02"] })
+        );
+        assert_eq!(
+            appended_value(None, json!(3)).unwrap(),
+            json!({ "type": "list", "item_type": "integer", "value": [3] })
+        );
+        assert!(appended_value(Some(&json!({ "type": "integer", "value": 1 })), json!(2)).is_err());
+        assert!(appended_value(Some(&list), Value::Null).is_err());
+    }
+}

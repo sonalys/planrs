@@ -4,7 +4,9 @@ Status: accepted (2026-12-03); stage 1 is implemented and supersedes how
 DR-0009 stores the workspace index; the later stages follow and will
 supersede the shape and sections of DR-0001 and DR-0002, the server
 commands of DR-0056, and the `sections` subscription mode of DR-0052;
-builds on DR-0058
+builds on DR-0058; its invariant that the server writes to no document is
+amended by DR-0062 (the server writes one to run a scheduled automation,
+as its author)
 
 ## Context
 

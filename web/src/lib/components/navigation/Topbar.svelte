@@ -32,6 +32,8 @@
     onopenbreadcrumbpage: (pageId: DocumentId) => void
     onopenuserprofile: (id: UserId) => void
     onsharepage: () => void
+    /** Opens the page's automations (FR-AUTO-030). */
+    onopenautomations: () => void
     oncopypagelink: () => void
     onopenofflinemenu: (event: MouseEvent) => void
     ontrashpage: () => void
@@ -63,6 +65,7 @@
     onopenbreadcrumbpage,
     onopenuserprofile,
     onsharepage,
+    onopenautomations,
     oncopypagelink,
     onopenofflinemenu,
     ontrashpage,
@@ -105,6 +108,16 @@
           onclick={onsharepage}
         >
           <Icon name="share" />
+        </button>
+      {/if}
+      {#if session && !selectedDeletedAt}
+        <button
+          class="icon-button borderless"
+          title="Automations"
+          aria-label="Automations"
+          onclick={onopenautomations}
+        >
+          <Icon name="bolt" />
         </button>
       {/if}
       <button

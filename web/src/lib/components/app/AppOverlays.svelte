@@ -1,5 +1,6 @@
 <script lang="ts">
   import ShareDialog from '@/lib/components/auth/ShareDialog.svelte'
+  import AutomationsDialog from '@/lib/components/automations/AutomationsDialog.svelte'
   import AppContextMenu from '@/lib/components/common/AppContextMenu.svelte'
   import ConfirmDialog from '@/lib/components/common/ConfirmDialog.svelte'
   import EmojiPickerHost from '@/lib/components/common/EmojiPickerHost.svelte'
@@ -13,6 +14,22 @@
     canWriteReference,
   } from '@/lib/app/access.svelte'
   import { authState } from '@/lib/app/auth.svelte'
+  import {
+    automationsState,
+    canEditAutomations,
+    closeAutomations,
+    closeEditor,
+    editAutomation,
+    newAutomation,
+    pageAutomations,
+    removeAutomation,
+    reportFor,
+    saveDraft,
+    setAutomationEnabled,
+  } from '@/lib/app/automations.svelte'
+  import { automationFromDraft } from '@/lib/models/automations'
+  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import { pageTitle } from '@/lib/app/documents.svelte'
   import {
     closeConfirm,
     closeContextMenu,
@@ -29,7 +46,7 @@
   import { offlinePolicyFor, setOfflinePolicy } from '@/lib/app/offline.svelte'
   import { newPage, pageCreateState } from '@/lib/app/pageCreate.svelte'
   import { chooseEmoji } from '@/lib/app/pageTitle.svelte'
-  import { openUserProfile } from '@/lib/app/routing.svelte'
+  import { openUserProfile, routingState } from '@/lib/app/routing.svelte'
   import { openSettings } from '@/lib/app/settings.svelte'
   import {
     canSharePage,
@@ -162,5 +179,25 @@
     onReloadUsers={() => void loadShareUsers()}
     onClose={closeShare}
     onSave={() => void saveShareChanges()}
+  />
+{/if}
+
+{#if automationsState.open && routingState.selectedId}
+  <AutomationsDialog
+    pageTitle={pageTitle(routingState.selectedId) || 'Untitled'}
+    automations={pageAutomations()}
+    draft={automationsState.draft}
+    creating={automationsState.creating}
+    canEdit={canEditAutomations()}
+    propertyNames={pagePropertiesState.userPageProperties.map(([name]) => name)}
+    serverStatus={automationsState.serverStatus}
+    analyze={(draft) => reportFor(automationFromDraft(draft))}
+    onclose={closeAutomations}
+    onnew={newAutomation}
+    onedit={editAutomation}
+    ontoggle={(id, enabled) => void setAutomationEnabled(id, enabled)}
+    onremove={(id) => void removeAutomation(id)}
+    onsave={saveDraft}
+    oncancel={closeEditor}
   />
 {/if}
