@@ -467,10 +467,12 @@ remain references.
   its entries from their subscriptions (`NFR-WS-004`). Verified in the
   running app on a 300-entry checklist (DR-0053).
 - `FR-CHECK-063` — `blockChecklists.svelte.test.ts` ("checklist entries
-  without a connection"): an entry whose first read times out or is not
-  cached offline is neither loaded nor redacted and is marked not available
+  without a connection"): offline, an entry whose first read times out or is
+  not cached is neither loaded nor redacted and is marked not available
   offline, while one whose subscription the server ends as unavailable is
-  redacted, and once the subscriptions answer every entry shows its label; a
+  redacted, and once back online every entry stays not loaded until its
+  subscription answers and then shows its label; online, an entry the server
+  is slow to answer stays not loaded, neither offline nor redacted; a
   connection closed as by a server restart leaves every shown label in
   place, and a subscription ended as unavailable or answered `forbidden`
   redacts that entry alone; a block built from entries it has no

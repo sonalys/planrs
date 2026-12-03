@@ -113,10 +113,13 @@ stands.
   (`FR-ACCESS-011`); a known denial always redacts, online and offline; an
   unknown target is shown only after the server confirms it
   (`FR-ACCESS-007`).
-- **Follow-up** — a test that copying a reference not available offline does
-  not put the placeholder on the clipboard; extending the offline outcome to
-  every surface listed in `FR-ACCESS-012` that still shows the redaction
-  placeholder for an unknown target offline.
+- **The placeholder is drawn, never stored** — a reference not available
+  offline draws its placeholder in place of the stored label and marks it,
+  so the placeholder never reaches the page's content, and a copy keeps the
+  reference while leaving the placeholder text out (`FR-ACCESS-012`).
+- **Follow-up** — no test yet drives the browser's own return to the
+  network end to end; the reconnect is covered at the level of the access
+  decision and each surface's resolver.
 
 ## Alternatives considered
 
@@ -146,7 +149,14 @@ stands.
   remembered from the device's copy), `referenceDisplayAccess` (`'offline'`),
   and `referenceOfflineUnavailable`.
 - `web/src/lib/app/references.svelte.ts` — the not available offline label
-  for references in text.
+  for references in text and in page checklists (`startReferenceResolver`);
+  `web/src/lib/app/linkedChecklist.svelte.ts`,
+  `web/src/lib/app/checklistItems.svelte.ts`, and
+  `web/src/lib/components/view/viewPreviews.ts` — linked checklists and view
+  previews.
+- `web/src/lib/editor/offlinePlaceholder.ts` and the copy path in
+  `web/src/lib/components/page/PageSections.svelte` — copying leaves the
+  placeholder out.
 - `web/src/lib/app/blockChecklists.svelte.ts` — `entryRefused` and the
   offline set of a checklist's entries; `web/src/lib/models/checklist.ts` and
   `checklistView.ts` — the entry's `offline` state.
@@ -164,4 +174,7 @@ stands.
   `web/src/lib/app/referenceAccessBatch.test.ts`,
   `web/src/lib/app/tableData.svelte.test.ts`,
   `web/src/lib/components/table/staleReferenceRedaction.test.ts`,
-  `web/src/lib/components/page/ChecklistBlock.test.ts` — evidence.
+  `web/src/lib/components/page/ChecklistBlock.test.ts`,
+  `web/src/lib/components/view/viewPreviews.test.ts`,
+  `web/src/lib/editor/offlinePlaceholder.test.ts`,
+  `web/src/lib/components/editor/RichTextEditor.test.ts` — evidence.
