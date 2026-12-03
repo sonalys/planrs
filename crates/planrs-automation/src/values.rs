@@ -31,9 +31,7 @@ const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
 fn typed(stored: &Value) -> Option<(&str, &Map<String, Value>)> {
     let record = stored.as_object()?;
     let kind = record.get("type")?.as_str()?;
-    PROPERTY_TYPES
-        .contains(&kind)
-        .then_some((kind, record))
+    PROPERTY_TYPES.contains(&kind).then_some((kind, record))
 }
 
 /// What an expression reads for a property: the bare value of a typed one,
@@ -90,7 +88,11 @@ pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Val
     check_integers(&item)?;
     let Some(current) = current else {
         let item_type = item_type_of(&item);
-        return Ok(typed_value("list", Value::Array(vec![item]), Some(item_type)));
+        return Ok(typed_value(
+            "list",
+            Value::Array(vec![item]),
+            Some(item_type),
+        ));
     };
     let Some(("list", record)) = typed(current) else {
         return Err("holds no list".into());
@@ -135,10 +137,13 @@ fn item_type_of(item: &Value) -> &'static str {
 fn check_integers(value: &Value) -> Result<(), String> {
     match value {
         Value::Number(number) => match number.as_i64() {
-            Some(integer) if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&integer) => Err(
-                format!("{integer} is larger than a document holds exactly"),
-            ),
-            _ if number.as_u64().is_some_and(|n| n > MAX_SAFE_INTEGER.unsigned_abs()) => {
+            Some(integer) if !(-MAX_SAFE_INTEGER..=MAX_SAFE_INTEGER).contains(&integer) => {
+                Err(format!("{integer} is larger than a document holds exactly"))
+            }
+            _ if number
+                .as_u64()
+                .is_some_and(|n| n > MAX_SAFE_INTEGER.unsigned_abs()) =>
+            {
                 Err(format!("{number} is larger than a document holds exactly"))
             }
             _ => Ok(()),
@@ -226,7 +231,10 @@ mod tests {
             script_value(Some(&json!({ "type": "integer", "value": 7 }))),
             json!(7)
         );
-        assert_eq!(script_value(Some(&json!("Plain title"))), json!("Plain title"));
+        assert_eq!(
+            script_value(Some(&json!("Plain title"))),
+            json!("Plain title")
+        );
         assert_eq!(script_value(None), Value::Null);
         assert_eq!(
             script_value(Some(&json!({ "type": "nonsense", "value": 1 }))),

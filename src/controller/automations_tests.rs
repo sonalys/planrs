@@ -1,0 +1,470 @@
+//! The server's scheduled automations (`FR-AUTO-020`–`FR-AUTO-025`), over
+//! the in-memory repositories: what a member's update schedules, what a
+//! tick runs and relays, with whose access, and what the status endpoint
+//! tells.
+
+use std::sync::Arc;
+
+use axum::{
+    body::to_bytes,
+    extract::{Extension, Path, State},
+    http::StatusCode,
+};
+use chrono::{DateTime, Duration, Utc};
+use serde_json::{Value, json};
+
+use super::automations::{Ticked, list_automations, run_due_automations};
+use super::events::subscribe_updates;
+use super::router::AppState;
+use super::session::AuthenticatedUser;
+use super::tests::test_state_with;
+use super::ws_session::{Persisted, persist_update};
+use crate::{
+    adapters::memory::InMemoryDocumentRepository,
+    crdt::CrdtDocument,
+    ports::repository::{AutomationSchedule, DocumentId, SubjectId, User, UserId},
+};
+
+/// An automation that stamps `Stamp` with the time of each run, every
+/// `every_minutes`.
+fn stamp(every_minutes: u32) -> Value {
+    json!({
+        "name": "Stamp",
+        "context": { "stamp": { "kind": "property", "name": "Stamp" } },
+        "when": [{ "kind": "schedule", "every_minutes": every_minutes }],
+        "then": [{ "kind": "set", "handle": "stamp", "value": "now" }]
+    })
+}
+
+/// An automation the device runs when `Progress` changes: no schedule.
+fn on_change() -> Value {
+    json!({
+        "name": "Mark done",
+        "context": {
+            "progress": { "kind": "property", "name": "Progress" },
+            "status": { "kind": "property", "name": "Status" }
+        },
+        "when": [{ "kind": "changed", "handle": "progress" }],
+        "then": [{ "kind": "set", "handle": "status", "value": "\"Done\"" }]
+    })
+}
+
+struct Workspace {
+    state: Arc<AppState>,
+    document: DocumentId,
+}
+
+impl Workspace {
+    /// A page and nobody who may read it yet.
+    async fn new() -> Self {
+        let state = test_state_with(Arc::new(InMemoryDocumentRepository::default()));
+        let document = state
+            .dependencies
+            .document_repository
+            .create_document(&json!({ "content_type": "page" }))
+            .await
+            .unwrap()
+            .id;
+        Self { state, document }
+    }
+
+    /// A member holding `relation` on the page, or nothing for `None`.
+    async fn member(&self, username: &str, relation: Option<&str>) -> UserId {
+        let user = User::new(username.to_string(), "hash".to_string());
+        self.state
+            .dependencies
+            .user_repository
+            .create_user(&user)
+            .await
+            .unwrap();
+        if let Some(relation) = relation {
+            self.grant(user.id, relation).await;
+        }
+        user.id
+    }
+
+    async fn grant(&self, member: UserId, relation: &str) {
+        self.state
+            .dependencies
+            .access_repository
+            .set_relation(
+                &SubjectId::user(member),
+                "document",
+                &self.document.to_string(),
+                relation,
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Sends `actor`'s change to the page through the normal update path.
+    async fn save(&self, actor: UserId, edit: impl FnOnce(&mut CrdtDocument)) -> Persisted {
+        let mut document = self.stored().await;
+        let before = document.state_vector();
+        edit(&mut document);
+        let update = document.encode_state_since(&before);
+        persist_update(&self.state, self.document, actor, &update)
+            .await
+            .unwrap()
+    }
+
+    /// Saves `definition` as the automation `id`.
+    async fn save_automation(&self, actor: UserId, id: &str, definition: &Value) -> Persisted {
+        self.save(actor, |document| {
+            document.set_automation(id, definition).unwrap();
+        })
+        .await
+    }
+
+    async fn stored(&self) -> CrdtDocument {
+        self.state
+            .dependencies
+            .document_repository
+            .load_document(self.document)
+            .await
+            .unwrap()
+            .unwrap()
+            .into_document()
+    }
+
+    async fn property(&self, name: &str) -> Option<Value> {
+        self.stored()
+            .await
+            .get_properties()
+            .unwrap()
+            .get(name)
+            .cloned()
+    }
+
+    async fn schedules(&self) -> Vec<AutomationSchedule> {
+        self.state
+            .dependencies
+            .document_repository
+            .list_document_automations(self.document)
+            .await
+            .unwrap()
+    }
+
+    /// When the page's only scheduled automation runs next.
+    async fn next_run(&self) -> DateTime<Utc> {
+        let schedules = self.schedules().await;
+        assert_eq!(schedules.len(), 1, "{schedules:?}");
+        schedules[0].next_run_at
+    }
+
+    async fn tick(&self, now: DateTime<Utc>) -> Ticked {
+        run_due_automations(&self.state, now).await
+    }
+
+    /// `GET /api/documents/{id}/automations` as `member`, or anonymously.
+    async fn status(&self, member: Option<UserId>) -> (StatusCode, Value) {
+        let user = member.map(|user_id| {
+            Extension(AuthenticatedUser {
+                user_id,
+                username: "member".to_string(),
+                role: "member".to_string(),
+            })
+        });
+        let response = list_automations(
+            State(self.state.clone()),
+            user,
+            Path(self.document.to_string()),
+        )
+        .await;
+        let status = response.status();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+}
+
+// FR-AUTO-020, FR-AUTO-021, FR-AUTO-025: a member's update that saves a
+// scheduled automation schedules it; once due, a tick runs it once as its
+// author, stores one update a subscriber receives, and records what it
+// came to; a tick before the next run does nothing.
+#[tokio::test]
+async fn a_saved_schedule_runs_when_due_as_its_author() {
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.save_automation(author, "stamp", &stamp(60)).await;
+    // An automation only a device runs is not the server's.
+    workspace
+        .save_automation(author, "done", &on_change())
+        .await;
+
+    let schedules = workspace.schedules().await;
+    assert_eq!(schedules.len(), 1, "{schedules:?}");
+    assert_eq!(schedules[0].automation, "stamp");
+    assert_eq!(schedules[0].every_minutes, 60);
+    assert_eq!(schedules[0].last_run_at, None);
+    let next_run = schedules[0].next_run_at;
+    let saved_by_now = Utc::now();
+    assert!(next_run > saved_by_now + Duration::minutes(59));
+    assert!(next_run <= saved_by_now + Duration::minutes(60));
+
+    // Not yet due.
+    assert_eq!(
+        workspace.tick(next_run - Duration::seconds(1)).await,
+        Ticked::default()
+    );
+    assert_eq!(workspace.property("Stamp").await, None);
+
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    let ticked = workspace.tick(next_run).await;
+    assert_eq!(
+        ticked,
+        Ticked {
+            claimed: 1,
+            stored: 1,
+            failed: 0
+        }
+    );
+    let relayed = subscriber.try_recv().expect("the run is relayed");
+    assert_eq!(relayed.actor_id, author);
+    assert_eq!(
+        workspace.property("Stamp").await.unwrap()["value"],
+        json!(next_run.timestamp_millis())
+    );
+    // The relayed update holds the run's write.
+    let mut peer = CrdtDocument::new();
+    peer.apply_update(&relayed.update).unwrap();
+    assert!(peer.get_properties().unwrap().contains_key("Stamp"));
+
+    let schedules = workspace.schedules().await;
+    assert_eq!(schedules[0].last_run_at, Some(next_run));
+    assert_eq!(
+        schedules[0].last_result,
+        Some(json!({
+            "automation": "stamp",
+            "name": "Stamp",
+            "result": "ran",
+            "changed": ["Stamp"]
+        }))
+    );
+    assert_eq!(schedules[0].next_run_at, next_run + Duration::minutes(60));
+
+    // Run once: nothing more until the next run.
+    assert_eq!(workspace.tick(next_run).await, Ticked::default());
+    assert_eq!(
+        workspace
+            .tick(next_run + Duration::minutes(59))
+            .await
+            .claimed,
+        0
+    );
+    assert!(subscriber.try_recv().is_err());
+    assert_eq!(
+        workspace
+            .tick(next_run + Duration::minutes(60))
+            .await
+            .stored,
+        1
+    );
+}
+
+// FR-AUTO-023: a schedule missed for many intervals runs once, and runs
+// next one interval after that.
+#[tokio::test]
+async fn missed_intervals_run_once() {
+    let workspace = Workspace::new().await;
+    let author = workspace.member("ann", Some("editor")).await;
+    workspace.save_automation(author, "stamp", &stamp(60)).await;
+    let back = workspace.next_run().await + Duration::hours(5);
+
+    assert_eq!(workspace.tick(back).await.claimed, 1);
+    assert_eq!(workspace.tick(back).await.claimed, 0);
+    assert_eq!(
+        workspace.tick(back + Duration::minutes(59)).await.claimed,
+        0
+    );
+    assert_eq!(workspace.next_run().await, back + Duration::minutes(60));
+}
+
+// FR-AUTO-021: an automation disabled, removed, or in a document in trash
+// runs no more; restoring the document brings it back. An update that
+// changes the definition makes its actor the author and moves the next
+// run; one that leaves it as it was keeps both.
+#[tokio::test]
+async fn what_runs_follows_the_register() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    let bob = workspace.member("bob", Some("editor")).await;
+    workspace.save_automation(ann, "stamp", &stamp(60)).await;
+    let first_run = workspace.next_run().await;
+
+    // Bob's change elsewhere keeps Ann as the author and the next run.
+    workspace
+        .save(bob, |document| {
+            document
+                .set_property("Title", &json!({ "type": "string", "value": "Plan" }))
+                .unwrap();
+        })
+        .await;
+    assert_eq!(workspace.next_run().await, first_run);
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    workspace.tick(first_run).await;
+    assert_eq!(subscriber.try_recv().unwrap().actor_id, ann);
+
+    // Bob changes the definition: his from now on, one interval later.
+    workspace.save_automation(bob, "stamp", &stamp(30)).await;
+    let changed = workspace.schedules().await;
+    assert_eq!(changed[0].every_minutes, 30);
+    let next_run = changed[0].next_run_at;
+    assert_eq!(
+        changed[0].last_result.as_ref().unwrap()["result"],
+        json!("ran"),
+        "the last run stays recorded"
+    );
+    workspace.tick(next_run).await;
+    assert_eq!(subscriber.try_recv().unwrap().actor_id, bob);
+
+    // In trash, it does not run; restored, it does.
+    let due = workspace.next_run().await;
+    assert!(
+        workspace
+            .state
+            .dependencies
+            .document_repository
+            .delete_document(workspace.document, bob)
+            .await
+            .unwrap()
+    );
+    assert_eq!(workspace.tick(due).await.claimed, 0);
+    workspace
+        .state
+        .dependencies
+        .document_repository
+        .restore_document(workspace.document)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(workspace.tick(due).await.stored, 1);
+
+    // Disabled, it is no longer scheduled.
+    let mut disabled = stamp(30);
+    disabled["enabled"] = json!(false);
+    workspace.save_automation(bob, "stamp", &disabled).await;
+    assert!(workspace.schedules().await.is_empty());
+    assert_eq!(
+        workspace.tick(due + Duration::days(1)).await,
+        Ticked::default()
+    );
+
+    // Enabled again, then removed.
+    workspace.save_automation(bob, "stamp", &stamp(30)).await;
+    assert_eq!(workspace.schedules().await.len(), 1);
+    workspace
+        .save(bob, |document| {
+            assert!(document.remove_automation("stamp"));
+        })
+        .await;
+    assert!(workspace.schedules().await.is_empty());
+    assert_eq!(
+        workspace.tick(due + Duration::days(2)).await,
+        Ticked::default()
+    );
+}
+
+// FR-AUTO-022: an author who can no longer write the document writes
+// nothing; the run is recorded as failed with the reason and tried again
+// at the next due time, which succeeds once they may write again.
+#[tokio::test]
+async fn an_author_without_write_access_writes_nothing() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    workspace.save_automation(ann, "stamp", &stamp(60)).await;
+    let due = workspace.next_run().await;
+    workspace.grant(ann, "viewer").await;
+
+    let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
+    assert_eq!(
+        workspace.tick(due).await,
+        Ticked {
+            claimed: 1,
+            stored: 0,
+            failed: 1
+        }
+    );
+    assert!(subscriber.try_recv().is_err(), "nothing is relayed");
+    assert_eq!(workspace.property("Stamp").await, None);
+    let schedules = workspace.schedules().await;
+    assert_eq!(
+        schedules[0].last_result,
+        Some(json!({
+            "automation": "stamp",
+            "name": "Stamp",
+            "result": "failed",
+            "message": "The member who saved this automation can no longer edit the document"
+        }))
+    );
+    assert_eq!(schedules[0].last_run_at, Some(due));
+
+    // Writing again, the next due time runs it.
+    workspace.grant(ann, "editor").await;
+    let next = workspace.next_run().await;
+    assert_eq!(next, due + Duration::minutes(60));
+    assert_eq!(workspace.tick(next).await.stored, 1);
+
+    // A removed member's automation fails the same way.
+    let admin = workspace.member("admin", None).await;
+    assert!(
+        workspace
+            .state
+            .dependencies
+            .user_repository
+            .soft_delete_user(ann, admin)
+            .await
+            .unwrap()
+    );
+    let next = workspace.next_run().await;
+    assert_eq!(workspace.tick(next).await.failed, 1);
+    assert_eq!(
+        workspace.schedules().await[0].last_result.as_ref().unwrap()["message"],
+        json!("The member who saved this automation no longer has an account")
+    );
+}
+
+// FR-AUTO-025: whoever may read the document reads the status of its
+// scheduled automations; anyone else finds no document.
+#[tokio::test]
+async fn the_status_of_scheduled_automations_needs_read_access() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    let reader = workspace.member("reader", Some("viewer")).await;
+    let stranger = workspace.member("stranger", None).await;
+
+    let (status, body) = workspace.status(Some(reader)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!([]));
+
+    workspace.save_automation(ann, "stamp", &stamp(15)).await;
+    let next_run = workspace.next_run().await;
+    let (status, body) = workspace.status(Some(reader)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!([{
+            "automation": "stamp",
+            "every_minutes": 15,
+            "next_run_at": next_run,
+            "last_run_at": null,
+            "last_result": null
+        }])
+    );
+
+    workspace.tick(next_run).await;
+    let (_, body) = workspace.status(Some(reader)).await;
+    assert_eq!(body[0]["last_run_at"], json!(next_run));
+    assert_eq!(body[0]["last_result"]["result"], json!("ran"));
+
+    for member in [Some(stranger), None] {
+        let (status, _) = workspace.status(member).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{member:?}");
+    }
+    let response = list_automations(
+        State(workspace.state.clone()),
+        None,
+        Path("not-a-document".to_string()),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}

@@ -1827,8 +1827,7 @@ impl CrdtDocument {
         if id.trim().is_empty() {
             return Err(CrdtError::EmptyName("automation id"));
         }
-        let automation =
-            planrs_automation::parse(value).map_err(CrdtError::InvalidAutomation)?;
+        let automation = planrs_automation::parse(value).map_err(CrdtError::InvalidAutomation)?;
         planrs_automation::analyze(&automation).map_err(|problems| {
             CrdtError::InvalidAutomation(
                 problems
@@ -1902,8 +1901,7 @@ impl CrdtDocument {
             .into_iter()
             .find_map(|(key, value)| (key == id).then_some(value))
             .ok_or_else(|| CrdtError::InvalidAutomation(format!("no automation '{id}'")))?;
-        let automation =
-            planrs_automation::parse(&value).map_err(CrdtError::InvalidAutomation)?;
+        let automation = planrs_automation::parse(&value).map_err(CrdtError::InvalidAutomation)?;
         if !automation.enabled {
             return Err(CrdtError::InvalidAutomation(format!(
                 "automation '{id}' is disabled"
@@ -5906,8 +5904,14 @@ mod tests {
         sync(&mut left, &mut right);
         assert!(left.run_triggered_automations(NOW).is_empty());
         assert!(right.run_triggered_automations(NOW).is_empty());
-        assert_eq!(left.get_properties().unwrap(), right.get_properties().unwrap());
-        assert_eq!(property(&left, "Flag"), Some(json!({ "type": "boolean", "value": true })));
+        assert_eq!(
+            left.get_properties().unwrap(),
+            right.get_properties().unwrap()
+        );
+        assert_eq!(
+            property(&left, "Flag"),
+            Some(json!({ "type": "boolean", "value": true }))
+        );
     }
 
     // FR-AUTO-007: an automation that cannot run is refused when written.
@@ -5926,7 +5930,10 @@ mod tests {
         );
         assert!(matches!(refused, Err(CrdtError::InvalidAutomation(_))));
         assert!(matches!(
-            document.set_automation("bad", &json!({ "name": "?", "when": [{ "kind": "webhook" }] })),
+            document.set_automation(
+                "bad",
+                &json!({ "name": "?", "when": [{ "kind": "webhook" }] })
+            ),
             Err(CrdtError::InvalidAutomation(_))
         ));
         assert!(document.automations().is_empty());

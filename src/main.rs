@@ -36,6 +36,12 @@ const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
 /// The longest flush interval: a longer one would leave snapshots and
 /// modification times behind for no gain, and overflow the timer.
 const MAX_FLUSH_INTERVAL_SECS: u64 = 86_400;
+/// How often the server looks for scheduled automations that are due, by
+/// default (`NFR-AUTO-001`).
+const DEFAULT_AUTOMATION_TICK_SECS: u64 = 15;
+/// The longest automation tick: a day, like the flush interval, which keeps
+/// the timer from overflowing.
+const MAX_AUTOMATION_TICK_SECS: u64 = 86_400;
 /// How long shutdown waits for the cached documents to be written back.
 /// Cutting it short loses nothing: every update is in the log.
 const SHUTDOWN_FLUSH_LIMIT: Duration = Duration::from_secs(30);
@@ -116,6 +122,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("PLANRS_DOCUMENT_IDLE_SECS").ok().as_deref(),
         document_cache::DEFAULT_IDLE_AFTER.as_secs(),
         u64::MAX,
+    )?);
+    // NFR-AUTO-001: an invalid tick stops startup like any other setting.
+    let automation_tick = Duration::from_secs(automation_tick_secs(
+        env::var("PLANRS_AUTOMATION_TICK_SECS").ok().as_deref(),
     )?);
     let postgres = Arc::new(
         PostgresRepository::connect_with(&database_url, pool_config)
@@ -223,18 +233,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    let router = router::router(Dependencies {
-        user_repository,
-        document_repository,
-        session_repository,
-        access_repository,
-        onboarding_repository,
-        invitation_repository,
-        document_batch_writer,
-        oidc,
-        blob_store,
-        link_previews,
-    });
+    info!(
+        tick_secs = automation_tick.as_secs(),
+        "Running scheduled automations"
+    );
+    let router = router::router_with_automations(
+        Dependencies {
+            user_repository,
+            document_repository,
+            session_repository,
+            access_repository,
+            onboarding_repository,
+            invitation_repository,
+            document_batch_writer,
+            oidc,
+            blob_store,
+            link_previews,
+        },
+        automation_tick,
+    );
     let address = env::var("PLANRS_ADDR").unwrap_or_else(|_| "0.0.0.0:3000".to_string());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     info!("Listening on {}", listener.local_addr()?);
@@ -279,6 +296,17 @@ where
             _ => Err(format!("{name} must be a positive integer, got {value:?}")),
         },
     }
+}
+
+/// How often the server looks for due scheduled automations, in seconds,
+/// from `PLANRS_AUTOMATION_TICK_SECS` (`NFR-AUTO-001`).
+fn automation_tick_secs(value: Option<&str>) -> Result<u64, String> {
+    positive_setting(
+        "PLANRS_AUTOMATION_TICK_SECS",
+        value,
+        DEFAULT_AUTOMATION_TICK_SECS,
+        MAX_AUTOMATION_TICK_SECS,
+    )
 }
 
 /// The pool size from `PLANRS_DB_MAX_CONNECTIONS`, or the default when the
@@ -402,6 +430,19 @@ mod tests {
                 "{error}"
             );
             assert!(capacity(Some(invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    // NFR-AUTO-001
+    #[test]
+    fn the_automation_tick_comes_from_the_environment_or_the_default() {
+        assert_eq!(automation_tick_secs(None), Ok(15));
+        assert_eq!(automation_tick_secs(Some("  ")), Ok(15));
+        assert_eq!(automation_tick_secs(Some(" 60 ")), Ok(60));
+        assert_eq!(automation_tick_secs(Some("86400")), Ok(86_400));
+        for invalid in ["0", "-1", "1.5", "15s", "never", "86401"] {
+            let error = automation_tick_secs(Some(invalid)).unwrap_err();
+            assert!(error.contains("PLANRS_AUTOMATION_TICK_SECS"), "{error}");
         }
     }
 

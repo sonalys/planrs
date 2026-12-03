@@ -28,10 +28,9 @@ const STRUCTURAL_PROPERTIES: [&str; 4] = ["content_type", "folder", "parent", "s
 /// Words a handle may not be named: Rhai's keywords and the names every
 /// expression already has.
 const RESERVED_NAMES: [&str; 33] = [
-    "true", "false", "let", "const", "if", "else", "switch", "do", "while", "loop", "until",
-    "for", "in", "continue", "break", "return", "throw", "try", "catch", "fn", "private",
-    "import", "export", "as", "global", "this", "Fn", "call", "curry", "eval", "now", "today",
-    "trigger",
+    "true", "false", "let", "const", "if", "else", "switch", "do", "while", "loop", "until", "for",
+    "in", "continue", "break", "return", "throw", "try", "catch", "fn", "private", "import",
+    "export", "as", "global", "this", "Fn", "call", "curry", "eval", "now", "today", "trigger",
 ];
 
 /// What an automation does, as far as can be told without running it.

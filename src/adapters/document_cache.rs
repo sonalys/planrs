@@ -24,11 +24,12 @@ use serde_json::{Map, Value};
 use tracing::Instrument;
 
 use crate::{
-    crdt::{ClientUpdate, CrdtDocument, crdt_properties, decode_update},
+    crdt::{AutomationRun, ClientUpdate, CrdtDocument, crdt_properties, decode_update},
     ports::repository::{
         ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate,
-        LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult, UpdateOutcome,
-        UserId, claim_clients, tagged_members,
+        LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult,
+        ScheduledAutomation, UpdateOutcome, UserId, claim_clients, scheduled_automations,
+        tagged_members,
     },
 };
 
@@ -81,6 +82,12 @@ pub(crate) struct Append<'a> {
     /// change touched the register; `None` leaves the stored ones
     /// (`FR-COLLAB-031`).
     pub(crate) mentions: Option<&'a [UserId]>,
+    /// The document's scheduled automations once the change is made, when
+    /// the change touched its automations; `None` leaves the stored ones
+    /// (`FR-AUTO-021`). One whose definition the change made or changed is
+    /// the actor's from now on, and runs next one interval after the
+    /// change; one it left as it was keeps its author and its next run.
+    pub(crate) automations: Option<&'a [ScheduledAutomation]>,
     /// The CRDT clients the change is the first to write under, and whose
     /// they are from now on: the actor's, or the server's (`None`). Stored
     /// with the update (`FR-COLLAB-024`).
@@ -297,6 +304,9 @@ struct Applied {
     /// The register of the members the document tags, when the change
     /// touched it (`FR-COLLAB-031`).
     mentions: Option<Vec<UserId>>,
+    /// The scheduled automations, when the change touched the document's
+    /// automations (`FR-AUTO-021`).
+    automations: Option<Vec<ScheduledAutomation>>,
 }
 
 /// A change to append to a document's log.
@@ -306,13 +316,21 @@ enum Change<'a> {
     Update(&'a [u8]),
     /// An edit the server makes itself (`NFR-RELIABILITY-018`).
     Command(&'a DocumentCommand),
+    /// The run of a scheduled automation, an edit the server makes itself
+    /// (`FR-AUTO-020`); `now` is milliseconds since the Unix epoch.
+    Automation { id: &'a str, now: i64 },
 }
 
 /// A [`Change`] ready to make: an update decoded and checked.
 enum Checked<'a> {
     Update(ClientUpdate),
     Command(&'a DocumentCommand),
+    Automation { id: &'a str, now: i64 },
 }
+
+/// What [`DocumentCache::append`] did: the outcome, and what the automation
+/// it ran came to when the change was the run of one.
+type AppendOutcome = (UpdateOutcome, Option<AutomationRun>);
 
 /// What making a change did to a document. An error instead means it
 /// failed after changing the document, which must be dropped.
@@ -351,6 +369,27 @@ fn edit(document: &mut CrdtDocument, command: &DocumentCommand) -> RepositoryRes
     }
 }
 
+/// Runs the scheduled automation `id` on `document`, as [`edit`] makes a
+/// command: under the document's own CRDT client, with `delta` holding only
+/// what the run wrote (`FR-AUTO-020`). A run that wrote nothing, because a
+/// condition did not hold, it failed, or every value was already there,
+/// leaves `document` as it was.
+fn run_automation(
+    document: &mut CrdtDocument,
+    id: &str,
+    now: i64,
+) -> RepositoryResult<(Made, Option<AutomationRun>)> {
+    match document.edit_and_encode_delta(|document| document.run_scheduled_automation(id, now)) {
+        (Ok(run), Some(delta)) => Ok((applied(document, delta).map(Made::Changed)?, Some(run))),
+        (Ok(run), None) => Ok((Made::Unchanged, Some(run))),
+        (Err(error), None) => Ok((
+            Made::Refused(RepositoryError::InvalidCommand(error.to_string())),
+            None,
+        )),
+        (Err(error), Some(_)) => Err(RepositoryError::InvalidCommand(error.to_string())),
+    }
+}
+
 /// What a change that made `delta` did: the sections it changed, read
 /// from `document`, the listing projection of its properties, and the
 /// members it tags when it changed who they are.
@@ -380,11 +419,17 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
     let mentions = document
         .take_mentions_changed()
         .then(|| tagged_members(document));
+    // FR-AUTO-021: the scheduled automations, likewise only when the
+    // document's automations changed.
+    let automations = document
+        .take_automations_changed()
+        .then(|| scheduled_automations(document));
     Ok(Applied {
         delta,
         section_changes,
         properties,
         mentions,
+        automations,
     })
 }
 
@@ -598,7 +643,9 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>> {
-        self.append(id, actor_id, Change::Update(update)).await
+        self.append(id, actor_id, Change::Update(update))
+            .await
+            .map(|outcome| outcome.map(|(outcome, _)| outcome))
     }
 
     /// Makes `command` on the cached document and appends what it changed
@@ -614,16 +661,42 @@ impl<S: DocumentStore> DocumentCache<S> {
         actor_id: UserId,
         command: &DocumentCommand,
     ) -> RepositoryResult<Option<UpdateOutcome>> {
-        self.append(id, actor_id, Change::Command(command)).await
+        self.append(id, actor_id, Change::Command(command))
+            .await
+            .map(|outcome| outcome.map(|(outcome, _)| outcome))
     }
 
-    /// The body of `append_update` and `apply_command`.
+    /// Runs the scheduled automation `automation_id` on the cached document
+    /// as `actor_id` and appends what it wrote to the store's log, as
+    /// `apply_command` does for a command (`FR-AUTO-020`): the run is the
+    /// server's own edit, under the cached copy's CRDT client, and the
+    /// stored update is the actor's. A run that wrote nothing stores
+    /// nothing. `now` is milliseconds since the Unix epoch.
+    pub(crate) async fn run_automation(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        automation_id: &str,
+        now: i64,
+    ) -> RepositoryResult<Option<AppendOutcome>> {
+        self.append(
+            id,
+            actor_id,
+            Change::Automation {
+                id: automation_id,
+                now,
+            },
+        )
+        .await
+    }
+
+    /// The body of `append_update`, `apply_command`, and `run_automation`.
     async fn append(
         &self,
         id: DocumentId,
         actor_id: UserId,
         change: Change<'_>,
-    ) -> RepositoryResult<Option<UpdateOutcome>> {
+    ) -> RepositoryResult<Option<AppendOutcome>> {
         let slot = self.touch(id);
         let result = async {
             let mut guard = slot.entry.lock().await;
@@ -659,11 +732,12 @@ impl<S: DocumentStore> DocumentCache<S> {
         id: DocumentId,
         actor_id: UserId,
         change: Change<'_>,
-    ) -> RepositoryResult<Result<Option<UpdateOutcome>, Appended>> {
+    ) -> RepositoryResult<Result<Option<AppendOutcome>, Appended>> {
         let Some(entry) = self.fill(guard, id).await? else {
             return Ok(Ok(None));
         };
         let mut claims: Vec<(u64, Option<UserId>)> = Vec::new();
+        let mut run = None;
         // A decoded update is not `Send`: it must not live across an await.
         let (mut entry, applied) = {
             let change = match change {
@@ -690,25 +764,26 @@ impl<S: DocumentStore> DocumentCache<S> {
                     .collect();
                     Checked::Update(update)
                 }
-                Change::Command(command) => {
-                    // The server's own edit is made under the cached
-                    // copy's client, which is the server's.
-                    let client = entry.document.client_id();
-                    match entry.clients.get(&client) {
-                        None => claims.push((client, None)),
-                        Some(None) => {}
-                        // The cached copy drew a client id a member wrote
-                        // under. That is no fault of the caller's: the
-                        // copy is let go, and the one loaded in its place
-                        // draws another.
-                        Some(Some(_)) => {
-                            guard.take();
-                            return Ok(Err(Appended::Stale));
-                        }
-                    }
-                    Checked::Command(command)
-                }
+                Change::Command(command) => Checked::Command(command),
+                Change::Automation { id, now } => Checked::Automation { id, now },
             };
+            if !matches!(change, Checked::Update(_)) {
+                // The server's own edit is made under the cached copy's
+                // client, which is the server's.
+                let client = entry.document.client_id();
+                match entry.clients.get(&client) {
+                    None => claims.push((client, None)),
+                    Some(None) => {}
+                    // The cached copy drew a client id a member wrote
+                    // under. That is no fault of the caller's: the copy is
+                    // let go, and the one loaded in its place draws
+                    // another.
+                    Some(Some(_)) => {
+                        guard.take();
+                        return Ok(Err(Appended::Stale));
+                    }
+                }
+            }
             // Out of the slot until the log holds the change: an error, a
             // refusal, a panic, or a dropped future leaves the slot empty
             // rather than holding a change the log lacks.
@@ -720,6 +795,11 @@ impl<S: DocumentStore> DocumentCache<S> {
                     apply(&mut entry.document, update)?.map_or(Made::Unchanged, Made::Changed)
                 }
                 Checked::Command(command) => edit(&mut entry.document, command)?,
+                Checked::Automation { id, now } => {
+                    let (made, ran) = run_automation(&mut entry.document, id, now)?;
+                    run = ran;
+                    made
+                }
             };
             match made {
                 Made::Changed(applied) => {
@@ -758,7 +838,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 Made::Unchanged => {
                     let last_event_id = entry.last_event_id;
                     *guard = Some(entry);
-                    return Ok(Ok(Some(UpdateOutcome::Unchanged { last_event_id })));
+                    return Ok(Ok(Some((UpdateOutcome::Unchanged { last_event_id }, run))));
                 }
                 // A command refused before it changed anything leaves the
                 // entry as it was.
@@ -779,6 +859,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 after_event_id: entry.last_event_id,
                 properties: applied.properties.as_ref(),
                 mentions: applied.mentions.as_deref(),
+                automations: applied.automations.as_deref(),
                 claims: &claims,
             })
             .await?;
@@ -795,13 +876,16 @@ impl<S: DocumentStore> DocumentCache<S> {
         entry.newest_update_at = Some(created_at);
         entry.clients.extend(claims);
         *guard = Some(entry);
-        Ok(Ok(Some(UpdateOutcome::Stored(DocumentUpdate {
-            id: event_id,
-            actor_id,
-            created_at,
-            update: applied.delta,
-            section_changes: applied.section_changes,
-        }))))
+        Ok(Ok(Some((
+            UpdateOutcome::Stored(DocumentUpdate {
+                id: event_id,
+                actor_id,
+                created_at,
+                update: applied.delta,
+                section_changes: applied.section_changes,
+            }),
+            run,
+        ))))
     }
 
     /// Writes back the entry in `guard` if it is dirty. An entry whose
@@ -1069,6 +1153,9 @@ mod tests {
         /// The members the document tags, as the last append that carried
         /// them said.
         mentions: Vec<UserId>,
+        /// The scheduled automations `(id, every_minutes)`, as the last
+        /// append that carried them said.
+        automations: Vec<(String, u32)>,
     }
 
     #[derive(Default)]
@@ -1082,6 +1169,8 @@ mod tests {
         projections: usize,
         /// How many appends carried the members a document tags.
         mention_projections: usize,
+        /// How many appends carried a document's scheduled automations.
+        automation_projections: usize,
         /// The ids of each `load_many` call, in call order.
         batch_loads: Vec<Vec<DocumentId>>,
         write_backs: Vec<DocumentId>,
@@ -1214,6 +1303,13 @@ mod tests {
                 row.mentions = mentions.to_vec();
                 tables.mention_projections += 1;
             }
+            if let Some(automations) = append.automations {
+                row.automations = automations
+                    .iter()
+                    .map(|automation| (automation.id.clone(), automation.every_minutes))
+                    .collect();
+                tables.automation_projections += 1;
+            }
             row.clients.extend(append.claims.iter().copied());
             Ok(Appended::Stored {
                 event_id,
@@ -1285,6 +1381,7 @@ mod tests {
             properties: None,
             clients: ClientOwners::new(),
             mentions: Vec::new(),
+            automations: Vec::new(),
         }
     }
 
@@ -2620,6 +2717,109 @@ mod tests {
             .unwrap();
         assert_eq!(cache.store().mention_projections(), 2);
         assert_eq!(cache.store().mentions(id), [second]);
+    }
+
+    // FR-AUTO-021: an update that changes a document's automations carries
+    // every scheduled one it then holds; any other update carries none. An
+    // automation without a schedule, or disabled, is not scheduled.
+    // FR-AUTO-020: a scheduled run is the server's edit, stored under the
+    // cached copy's client as the author's, and a run that writes nothing
+    // stores nothing.
+    #[tokio::test]
+    async fn scheduled_automations_are_stored_only_when_they_changed() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let author = UserId::new();
+        let schedule = |every_minutes: u32, enabled: bool| {
+            json!({
+                "name": "Stamp",
+                "enabled": enabled,
+                "context": { "stamp": { "kind": "property", "name": "Stamp" } },
+                "when": [{ "kind": "schedule", "every_minutes": every_minutes }],
+                "then": [{ "kind": "set", "handle": "stamp", "value": "\"done\"" }]
+            })
+        };
+        let save = |state: &CrdtDocument, automations: &[(&str, Value)]| {
+            let mut document = CrdtDocument::restore(&state.encode_state(), &[]).unwrap();
+            let before = state.state_vector();
+            for (id, definition) in automations {
+                document.set_automation(id, definition).unwrap();
+            }
+            document.encode_state_since(&before)
+        };
+        let on_change = json!({
+            "name": "Copy",
+            "context": { "a": { "kind": "property", "name": "A" } },
+            "when": [{ "kind": "changed", "handle": "a" }],
+            "then": [{ "kind": "set", "handle": "a", "value": "1" }]
+        });
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let update = save(
+            loaded.document(),
+            &[
+                ("b", schedule(60, true)),
+                ("a", schedule(5, true)),
+                ("off", schedule(5, false)),
+                ("device", on_change),
+            ],
+        );
+        cache.append_update(id, author, &update).await.unwrap();
+        let projections = || cache.store().tables().automation_projections;
+        let scheduled = || cache.store().tables().rows[&id].automations.clone();
+        assert_eq!(projections(), 1);
+        assert_eq!(scheduled(), [("a".to_string(), 5), ("b".to_string(), 60)]);
+
+        // A property change leaves them alone.
+        set(&cache, id, "status", json!("draft")).await;
+        assert_eq!(projections(), 1);
+
+        // The run writes as the author, under the server's client.
+        let (outcome, run) = cache
+            .run_automation(id, author, "a", 1_796_299_200_000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            run.unwrap().result,
+            crate::crdt::AutomationResult::Ran {
+                changed: vec!["Stamp".to_string()]
+            }
+        );
+        let stored = outcome.stored().expect("the run stored its write");
+        assert_eq!(stored.actor_id, author);
+        assert_eq!(projections(), 1, "a run changes no automation");
+        let server_client = cache.store().tables().rows[&id]
+            .clients
+            .iter()
+            .find_map(|(client, owner)| owner.is_none().then_some(*client))
+            .expect("the run claimed the server's client");
+        let written: Vec<u64> = decode_update(&stored.update)
+            .unwrap()
+            .clients()
+            .iter()
+            .map(|(client, _)| *client)
+            .collect();
+        assert_eq!(written, [server_client]);
+
+        // Run again: the value is already there, so nothing is stored.
+        let (outcome, _) = cache
+            .run_automation(id, author, "a", 1_796_299_200_000)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, UpdateOutcome::Unchanged { .. }));
+        // One that is not scheduled is refused, storing nothing.
+        assert!(matches!(
+            cache.run_automation(id, author, "device", 0).await,
+            Err(RepositoryError::InvalidCommand(_))
+        ));
+
+        // Disabling one carries the one left.
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let update = save(loaded.document(), &[("b", schedule(60, false))]);
+        cache.append_update(id, author, &update).await.unwrap();
+        assert_eq!(projections(), 2);
+        assert_eq!(scheduled(), [("a".to_string(), 5)]);
     }
 
     // NFR-RELIABILITY-019

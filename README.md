@@ -89,6 +89,11 @@ every `PLANRS_DOCUMENT_FLUSH_INTERVAL_SECS` seconds (5 by default, at most
 `PLANRS_DOCUMENT_IDLE_SECS` seconds (300 by default) leaves memory. All three
 settings must be positive integers.
 
+Pages can hold automations. The ones a change triggers run on the device that
+makes the change; the ones on a schedule run on the server, which looks for
+due automations every `PLANRS_AUTOMATION_TICK_SECS` seconds (15 by default, at
+most 86400, a positive integer).
+
 The app runs database migrations at startup. The migration history is the
 ordered SQL set under `migrations/`; the initial file is a clean baseline for
 the pre-release data model, and later files extend it. Recreate the Postgres

@@ -1,5 +1,6 @@
 //! The route table and the state every handler shares.
 
+use super::automations::{list_automations, spawn_scheduler};
 use super::awareness::AwarenessOwners;
 use super::blobs::{download_blob, reference_blob, upload_blob};
 use super::events::{AccessEvent, AwarenessEvent, PublishedUpdate};
@@ -31,6 +32,7 @@ use axum::{
 use std::{
     path::{Path as FsPath, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -68,7 +70,22 @@ fn default_web_dir() -> PathBuf {
 /// serves it from the same origin. Static files are deliberately outside the
 /// session middleware: assets do not need a database lookup.
 pub fn with_web_dir(dependencies: Dependencies, web_dir: impl AsRef<FsPath>) -> Router {
+    serve_web_dir(Arc::new(AppState::new(dependencies)), web_dir)
+}
+
+/// [`router`], with the server's runs of scheduled document automations
+/// every `automation_tick` on the same state, so what a run stores reaches
+/// the pages open on this server (`NFR-AUTO-001`). Call it inside the
+/// runtime: it spawns the scheduler.
+pub fn router_with_automations(dependencies: Dependencies, automation_tick: Duration) -> Router {
     let state = Arc::new(AppState::new(dependencies));
+    spawn_scheduler(state.clone(), automation_tick);
+    serve_web_dir(state, default_web_dir())
+}
+
+/// The API over `state`, and the built frontend in `web_dir` when there is
+/// one.
+fn serve_web_dir(state: Arc<AppState>, web_dir: impl AsRef<FsPath>) -> Router {
     let router = app_with_state(state);
 
     let web_dir = web_dir.as_ref();
@@ -112,6 +129,7 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/blobs", post(upload_blob))
         .route("/blobs/{id}", get(download_blob))
         .route("/blobs/{id}/references/{document}", put(reference_blob))
+        .route("/documents/{id}/automations", get(list_automations))
         .route("/link-previews", post(preview_link))
         .route("/graphql", post(execute_graphql))
         .route("/ws", get(websocket))

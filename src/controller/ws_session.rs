@@ -1743,7 +1743,11 @@ async fn persist_command(
 }
 
 /// Relays a stored change; one that changed nothing is not relayed.
-fn publish_outcome(state: &AppState, document_id: DocumentId, outcome: UpdateOutcome) -> Persisted {
+pub(super) fn publish_outcome(
+    state: &AppState,
+    document_id: DocumentId,
+    outcome: UpdateOutcome,
+) -> Persisted {
     // FR-COLLAB-020: an update that added nothing was not stored, so there
     // is nothing to relay.
     let event = match outcome {

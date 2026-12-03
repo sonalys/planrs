@@ -1,6 +1,7 @@
 //! The HTTP, GraphQL, and WebSocket surface of the server.
 
 mod access;
+mod automations;
 mod awareness;
 pub mod blobs;
 mod documents;
@@ -24,6 +25,8 @@ mod ws_messages;
 mod ws_protocol;
 mod ws_session;
 
+#[cfg(test)]
+mod automations_tests;
 #[cfg(test)]
 mod blobs_tests;
 #[cfg(test)]

@@ -217,8 +217,23 @@ server as their author, is
   reported once, refused with problems.
 - `FR-AUTO-030`–`FR-AUTO-033` —
   `web/src/lib/components/automations/AutomationsDialog.test.ts`.
-- `FR-AUTO-020`–`FR-AUTO-025`, `NFR-AUTO-001` — the server tests named in
-  the implementation notes below.
+- `FR-AUTO-020`–`FR-AUTO-025` — `src/controller/automations_tests.rs`:
+  `a_saved_schedule_runs_when_due_as_its_author` (projected from a member's
+  update, run once when due with the author as actor, stored and sent to a
+  subscriber, not run again before the next due time, the status answered),
+  `missed_intervals_run_once`, `what_runs_follows_the_register` (disabled,
+  removed, trashed and restored, a new author when another member saves it),
+  `an_author_without_write_access_writes_nothing`,
+  `the_status_of_scheduled_automations_needs_read_access`;
+  `scheduled_automations_are_stored_only_when_they_changed` in
+  `src/adapters/document_cache.rs`;
+  `scheduled_automations_are_projected_and_claimed_once` in
+  `tests/postgres_repository.rs` (PostgreSQL only: projection, a claim that
+  skips a locked row instead of waiting, two concurrent claims returning one
+  row).
+- `NFR-AUTO-001` —
+  `the_automation_tick_comes_from_the_environment_or_the_default` in
+  `src/main.rs`.
 - Running app: a property changed offline runs its automation and the
   change and its effect reach a second session; a one-minute schedule
   appends to a list property on an open page without a reload.
@@ -232,9 +247,19 @@ server as their author, is
   `takeAutomationRuns` hands the runs to `sendPageUpdate`, which announces
   them (`automationRuns.ts`).
 - The server projects scheduled automations into `document_automations`
-  when `take_automations_changed` says a stored update changed the
-  register, and runs them through the document cache as server edits
-  (`run_scheduled_automation`).
+  in the `APPEND_UPDATE` statement that stores an update, when
+  `take_automations_changed` says it changed the register (a clone copies
+  the source's, keeping their authors; a batch document projects its final
+  state with the batch's member as author). A definition change keeps the
+  last run and its result. The scheduler (`src/controller/automations.rs`)
+  claims due rows with `FOR UPDATE SKIP LOCKED`, moving the next run in the
+  same statement, checks the author's write access with the same access
+  model as a member's write, runs the automation through the document
+  cache as a server edit (`DocumentCache::run_automation`,
+  `run_scheduled_automation`), relays the outcome like a command's, and
+  records the result. `GET /api/documents/{id}/automations` answers `404`
+  to a caller who may not read the document. `PLANRS_AUTOMATION_TICK_SECS`
+  takes 1 to 86,400.
 
 ## Open questions
 

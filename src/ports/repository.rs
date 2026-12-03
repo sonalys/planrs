@@ -471,6 +471,120 @@ pub trait DocumentRepository: Sync + Send {
     /// created before `before`, whose bytes never arrived. Returns how many
     /// were deleted (`FR-BLOB-032`).
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
+    /// Claims at most `limit` scheduled automations due at `now`, of
+    /// documents not in trash, earliest first, and in the same step moves
+    /// each one's next run to `now` plus its interval: a claim made
+    /// meanwhile, by this server or another, does not return it again, and
+    /// a schedule missed for many intervals is claimed once
+    /// (`FR-AUTO-021`, `FR-AUTO-023`, `FR-AUTO-024`).
+    async fn claim_due_automations(
+        &self,
+        now: DateTime<Utc>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DueAutomation>>;
+    /// Runs the document's automation `automation_id` because its schedule
+    /// came due, as `actor_id`, and appends what it wrote to the log as
+    /// [`Self::apply_command`] appends a command: the server's own edit,
+    /// stored as one update, or none when it wrote nothing (`FR-AUTO-020`).
+    /// `None` when the document does not exist. One the document cannot run
+    /// (removed, disabled, or without a schedule) fails with
+    /// [`RepositoryError::InvalidCommand`], storing nothing. Who may write
+    /// the document is the caller's to check.
+    async fn run_scheduled_automation(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        actor_id: UserId,
+        now: DateTime<Utc>,
+    ) -> RepositoryResult<Option<ScheduledRun>>;
+    /// Records what the server's run of a scheduled automation at `at` came
+    /// to; nothing when the document no longer schedules it
+    /// (`FR-AUTO-022`, `FR-AUTO-025`).
+    async fn record_automation_run(
+        &self,
+        id: DocumentId,
+        automation_id: &str,
+        at: DateTime<Utc>,
+        result: &Value,
+    ) -> RepositoryResult<()>;
+    /// The scheduled automations of a document the server runs, in
+    /// ascending order of id, with how their runs went (`FR-AUTO-025`). Who
+    /// may read them is the caller's to check.
+    async fn list_document_automations(
+        &self,
+        id: DocumentId,
+    ) -> RepositoryResult<Vec<AutomationSchedule>>;
+}
+
+/// A scheduled automation of a document, as the server projects it from the
+/// document's register (`FR-AUTO-021`): an enabled automation that can run
+/// and has a schedule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledAutomation {
+    pub id: String,
+    /// Its definition as the register stores it.
+    pub definition: Value,
+    /// Its shortest schedule.
+    pub every_minutes: u32,
+}
+
+/// The scheduled automations of `document` (`FR-AUTO-021`), in ascending
+/// order of id: those enabled, that can run, and that have a schedule. One
+/// removed, disabled, that cannot run, or without a schedule is not one.
+#[must_use]
+pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation> {
+    document
+        .automations()
+        .into_iter()
+        .filter_map(|(id, definition)| {
+            let automation = planrs_automation::parse(&definition).ok()?;
+            if !automation.enabled {
+                return None;
+            }
+            let every_minutes = planrs_automation::analyze(&automation)
+                .ok()?
+                .every_minutes?;
+            Some(ScheduledAutomation {
+                id,
+                definition,
+                every_minutes,
+            })
+        })
+        .collect()
+}
+
+/// A scheduled automation a claim found due (`FR-AUTO-020`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueAutomation {
+    pub document_id: DocumentId,
+    pub automation_id: String,
+    /// The member whose update last changed it: the run writes with their
+    /// access.
+    pub author_id: UserId,
+    /// Its name, for a run that fails before it starts.
+    pub name: String,
+}
+
+/// What the server's run of a scheduled automation stored and came to.
+#[derive(Clone, Debug)]
+pub struct ScheduledRun {
+    /// The update it stored, or the newest event when it wrote nothing.
+    pub outcome: UpdateOutcome,
+    pub run: AutomationRun,
+}
+
+/// A scheduled automation the server runs, and how its last run went
+/// (`FR-AUTO-025`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct AutomationSchedule {
+    /// The automation's id.
+    pub automation: String,
+    pub every_minutes: u32,
+    pub next_run_at: DateTime<Utc>,
+    /// When the server last ran it; `None` before the first run.
+    pub last_run_at: Option<DateTime<Utc>>,
+    /// What that run came to, as [`AutomationRun`] reports it.
+    pub last_result: Option<Value>,
 }
 
 /// One document of a batch, already authorized and resolved by the caller.
@@ -545,6 +659,10 @@ pub struct PlannedDocument {
     /// The members the stored document tags (`FR-COLLAB-031`): what the
     /// copied source and the entry's update registered.
     pub mentions: Vec<UserId>,
+    /// The scheduled automations of the stored document (`FR-AUTO-021`):
+    /// what the copied source and the entry's update hold. They are the
+    /// batch's actor's, who made the document.
+    pub automations: Vec<ScheduledAutomation>,
 }
 
 impl PlannedDocument {
@@ -598,6 +716,7 @@ pub fn plan_batch_document(
             updated: false,
             clients: ClientOwners::new(),
             mentions: Vec::new(),
+            automations: Vec::new(),
         },
         // One synthetic event records the copied state as the source
         // author's work, so the clone's creator is not the cloning user.
@@ -613,20 +732,24 @@ pub fn plan_batch_document(
             updated: false,
             clients: ClientOwners::new(),
             mentions: Vec::new(),
+            automations: Vec::new(),
         },
     };
     let Some(update) = &entry.update else {
-        // FR-COLLAB-031: a copy tags whom its source tags.
+        // FR-COLLAB-031, FR-AUTO-021: a copy tags whom its source tags, and
+        // schedules what its source schedules.
         if copied {
             let document = CrdtDocument::restore(&planned.state, &[])
                 .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
             planned.mentions = tagged_members(&document);
+            planned.automations = scheduled_automations(&document);
         }
         return Ok(planned);
     };
     let mut document = CrdtDocument::restore(&planned.state, &[])
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
     planned.mentions = tagged_members(&document);
+    planned.automations = scheduled_automations(&document);
     // An update that builds on changes the new document lacks can never
     // apply to it, so it is refused like any other invalid update.
     let invalid = |message: String| DocumentBatchError::InvalidUpdate { index, message };
@@ -667,6 +790,7 @@ pub fn plan_batch_document(
     }
     planned.state = document.encode_state();
     planned.mentions = tagged_members(&document);
+    planned.automations = scheduled_automations(&document);
     planned.author_id = planned.author_id.or(Some(actor_id));
     planned.events.push((actor_id, delta));
     planned.updated = true;
@@ -981,4 +1105,4 @@ use std::sync::{Arc, OnceLock};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::crdt::{CrdtDocument, CrdtError, SectionType, SetSection};
+use crate::crdt::{AutomationRun, CrdtDocument, CrdtError, SectionType, SetSection};

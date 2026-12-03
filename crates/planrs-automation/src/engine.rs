@@ -80,10 +80,11 @@ impl Bindings {
         trigger: Value,
     ) -> Result<Self, String> {
         let mut scope = Scope::new();
-        for (name, value) in handles
-            .into_iter()
-            .chain([(NOW.into(), now), (TODAY.into(), today), (TRIGGER.into(), trigger)])
-        {
+        for (name, value) in handles.into_iter().chain([
+            (NOW.into(), now),
+            (TODAY.into(), today),
+            (TRIGGER.into(), trigger),
+        ]) {
             scope.push_constant_dynamic(name, to_dynamic(&value)?);
         }
         Ok(Self { scope })
