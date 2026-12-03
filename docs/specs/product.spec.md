@@ -498,9 +498,10 @@ members or public links.
   dropped from the device at once and the document shows as the server has
   it (`FR-SYNC-037`), instead of staying on the device unanswered.
 - **FR-SYNC-042** When the client downloads the documents an open page links
-  to for offline use, it shall request every document of one link level
-  together and wait for all of them before it requests the documents they
-  link to, instead of requesting them one after another (DR-0053).
+  to for offline use, it shall request the documents of one link level
+  together, up to 256 at a time, and wait for all of them before it requests
+  the documents they link to, instead of requesting them one after another
+  (DR-0053).
 
 ## API and deployment
 
@@ -614,7 +615,7 @@ evidence is concentrated in these suites:
 | Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and the row document made for its table, and leaves linked pages, a view of another page's pasted list, and a row document made for another table shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
 | Access checks around content updates (`FR-COLLAB-019`, `FR-COLLAB-004`) | `a_content_update_makes_no_subscriber_check_access_again` and `a_burst_of_edits_checks_write_access_once_per_window` (one batch check for the documents of the connection whose two-second window passed) and `a_write_check_covers_a_bounded_batch_of_due_documents` (at most 256, writable ones and the longest unchecked first) in [`src/controller/tests.rs`](../../src/controller/tests.rs); the multi-session stress run in DR-0053 |
-| Offline download a link level at a time (`FR-SYNC-042`) | [`offline.svelte.test.ts`](../../web/src/lib/app/offline.svelte.test.ts): a page, its checklist list and table rows, then the list's entries, each level requested together and released together, the next level only after the whole level arrived |
+| Offline download a link level at a time (`FR-SYNC-042`) | [`offline.svelte.test.ts`](../../web/src/lib/app/offline.svelte.test.ts): a page, its checklist list and table rows, then the list's entries, each level requested together and released together, the next level only after the whole level arrived; a level of 300 requested 256 then 44 |
 | Offline storage upgrades (`FR-SYNC-034`) | the upgrade, `stale`, and `blocked` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) and the reload warning in [`connection.svelte.test.ts`](../../web/src/lib/app/connection.svelte.test.ts) |
 | Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` (also `FR-SYNC-033`) in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
 | Sharing | Specs linked in the capability map |

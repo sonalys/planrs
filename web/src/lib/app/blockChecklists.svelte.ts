@@ -128,16 +128,26 @@ function blockChecklistMaps(key: string): {
 const refreshesQueued = new Set<string>()
 let refreshScheduled = false
 
-/** The next frame of the screen; a timer where frames do not run. */
+/**
+ * The next frame of the screen, or a timer where frames do not run: a tab
+ * hidden before its frame comes still runs it, from the timer.
+ */
 function nextFrame(run: () => void): void {
+  let done = false
+  const once = () => {
+    if (done) return
+    done = true
+    run()
+  }
   if (
     typeof requestAnimationFrame === 'function' &&
     typeof document !== 'undefined' &&
     document.visibilityState === 'visible'
   ) {
-    requestAnimationFrame(() => run())
+    requestAnimationFrame(once)
+    setTimeout(once, 100)
   } else {
-    setTimeout(run, 16)
+    setTimeout(once, 16)
   }
 }
 

@@ -76,8 +76,9 @@ model, not by the size of the page. The server does not read block contents.
   extra full read per entry is gone. Since all the entries' values now
   arrive in one frame, the block rebuilds its rows once per step instead of
   once per value.
-- **The offline cache downloads a level at a time** (`FR-SYNC-042`): every
-  document of one level at once, then the documents those link to.
+- **The offline cache downloads a level at a time** (`FR-SYNC-042`): the
+  documents of one level together, 256 at a time as the server batches
+  them, then the documents those link to.
 - **A checklist draws once per frame** (`FR-CHECK-062`). Values still
   arrive on many tasks: while the page's own work keeps the main thread past
   a subscription's offline grace (300 ms), each entry reads its device copy

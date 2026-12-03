@@ -615,6 +615,11 @@ function prefetchOfflineDocuments(ids: DocumentId[]): Promise<void> {
 
 /** At most this many documents are downloaded for one prefetch. */
 const OFFLINE_PREFETCH_LIMIT = 500
+/**
+ * FR-SYNC-042: the most documents requested together, the number the
+ * server answers as one batch (`MAX_SUBSCRIBE_BATCH`).
+ */
+const OFFLINE_PREFETCH_BATCH = 256
 
 async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
   if (!connectionState.networkOnline || ids.length === 0) return
@@ -634,9 +639,15 @@ async function prefetchOfflineDocumentsNow(ids: DocumentId[]): Promise<void> {
       batch.push(id)
     }
     const next: DocumentId[] = []
-    for (const linked of await prefetchOfflineLevel(batch)) {
-      for (const dependency of linked) {
-        if (!seen.has(dependency)) next.push(dependency)
+    // At most a server batch at a time, so a level of hundreds of large
+    // pages does not hold them all in memory, or wait for all of them
+    // against one timeout.
+    for (let start = 0; start < batch.length; start += OFFLINE_PREFETCH_BATCH) {
+      const part = batch.slice(start, start + OFFLINE_PREFETCH_BATCH)
+      for (const linked of await prefetchOfflineLevel(part)) {
+        for (const dependency of linked) {
+          if (!seen.has(dependency)) next.push(dependency)
+        }
       }
     }
     level = next

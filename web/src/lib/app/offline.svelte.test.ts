@@ -129,4 +129,47 @@ describe('offline download of a page and what it links to', () => {
     expect(lastOf([page], 'close')).toBeLessThan(firstOf(level, 'connect'))
     expect(lastOf(level, 'close')).toBeLessThan(firstOf(entries, 'connect'))
   })
+
+  // FR-SYNC-042: a level larger than a server batch goes 256 at a time.
+  it('requests a large level a server batch at a time', async () => {
+    const page = newDocumentId()
+    const list = newDocumentId()
+    const entries = Array.from({ length: 300 }, () => newDocumentId())
+    states.set(
+      page,
+      stateOf((document) => {
+        document.setPageBlocks(
+          JSON.stringify([{ id: 'c', type: 'checklist', checklist: { $ref: list } }]),
+        )
+      }),
+    )
+    states.set(
+      list,
+      stateOf((document) => {
+        document.defineShape('page', JSON.stringify({ checklist: 'array' }))
+        document.setSection('checklist', JSON.stringify(entries.map(($ref) => ({ $ref }))))
+      }),
+    )
+    for (const id of entries) {
+      states.set(id, stateOf((document) => document.setProperty('title', '"Entry"')))
+    }
+    const from = log.length
+
+    setOfflinePolicy(page, 'pinned')
+    await vi.waitFor(() => {
+      for (const id of entries) expect(log).toContain(`close ${id}`)
+    })
+
+    const steps = log.slice(from).filter((entry) => entries.some((id) => entry.endsWith(id)))
+    const first = entries.slice(0, 256)
+    const rest = entries.slice(256)
+    expect(steps.map((entry) => entry.split(' ')[0])).toEqual([
+      ...first.map(() => 'connect'),
+      ...first.map(() => 'state'),
+      ...first.map(() => 'close'),
+      ...rest.map(() => 'connect'),
+      ...rest.map(() => 'state'),
+      ...rest.map(() => 'close'),
+    ])
+  })
 })
