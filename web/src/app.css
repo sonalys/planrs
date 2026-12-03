@@ -10495,37 +10495,36 @@ th {
   }
 }
 
-/* FR-CANVAS-175: a block object is a frame: a top bar with its kind and
-   title, and its content below, edge to edge. The border is drawn over the
-   edges, so the bar is exactly `--block-bar` tall, as hit testing counts it
-   (FR-CANVAS-176). */
+/* FR-CANVAS-175: a block object is a frame drawn as the page's own blocks
+   are: the page surface, a hairline border, and a quiet top bar holding a
+   grip, its kind, and its title, with the content below it filling the
+   frame to its border. The border is the frame's own, so nothing the
+   content draws (a sticky table header) can cover it. A stroke ink other
+   than Ink colours the border; a background ink tints the bar. */
 .canvas-object.canvas-block-object {
   flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
+  box-sizing: border-box;
   overflow: hidden;
   /* The content's own layers (a sticky table header, a column resizer, an
      open chip editor) stay inside the object, beneath the objects stacked
      above it; the selection and its handles are drawn after every object. */
   isolation: isolate;
-  border-radius: 6px;
-  background: var(--canvas-paper);
-  color: var(--canvas-ink);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow:
+    0 1px 2px rgba(15, 15, 15, 0.06),
+    0 4px 14px rgba(15, 15, 15, 0.06);
+  color: var(--text);
+  font: 14px/1.5 var(--sans);
   text-align: left;
 }
 
-.canvas-block-object::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: var(--block-border, 0 solid) var(--block-stroke, transparent);
-  border-radius: inherit;
-  pointer-events: none;
-}
-
-/* With no border the content still stands apart from the sheet. */
-.canvas-block-object.borderless::after {
-  border: 1px solid var(--canvas-line);
+.canvas-block-object.inked {
+  border: var(--block-border-width, 1px) var(--block-border-style, solid)
+    var(--block-stroke);
 }
 
 .canvas-block-object.sharp {
@@ -10536,21 +10535,28 @@ th {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   box-sizing: border-box;
   height: var(--block-bar, 28px);
   min-width: 0;
-  padding: 0 8px;
-  border-bottom: 1px solid var(--canvas-line);
-  background: var(--block-fill, var(--canvas-island));
-  color: var(--canvas-ink);
-  font: 13px/1 var(--sans);
+  padding: 0 8px 0 2px;
+  border-bottom: 1px solid var(--border);
+  background: var(--block-fill, transparent);
+  color: var(--muted);
+  font: 500 12px/1 var(--sans);
   /* The bar is the handle the object is dragged by (FR-CANVAS-176). */
   cursor: grab;
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
   pointer-events: auto;
+}
+
+.canvas-block-bar:hover {
+  background:
+    linear-gradient(var(--hover), var(--hover)),
+    var(--block-fill, transparent);
+  color: var(--text);
 }
 
 .canvas-surface.dragging .canvas-block-bar,
@@ -10562,11 +10568,24 @@ th {
   cursor: default;
 }
 
+.canvas-block-grip,
 .canvas-block-icon {
   display: grid;
   flex: none;
   place-items: center;
-  color: var(--canvas-muted);
+}
+
+.canvas-block-grip {
+  width: 14px;
+  opacity: 0.55;
+}
+
+.canvas-block-bar:hover .canvas-block-grip {
+  opacity: 1;
+}
+
+.canvas-root.read-only .canvas-block-grip {
+  display: none;
 }
 
 .canvas-block-title {
@@ -10583,6 +10602,7 @@ th {
   min-height: 0;
   height: 100%;
   padding: 0 2px;
+  color: var(--text);
   font: inherit;
   line-height: calc(var(--block-bar, 28px) - 1px);
   white-space: nowrap;
@@ -10595,8 +10615,8 @@ th {
   width: 16px;
   height: 16px;
   border-radius: 50%;
-  background: var(--canvas-accent);
-  color: #fff;
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 
 .canvas-block-content {

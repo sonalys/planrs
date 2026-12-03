@@ -2795,7 +2795,8 @@
               class="canvas-object canvas-block-object"
               class:selected={selection.includes(object.id)}
               class:sharp={object.corner === 'sharp'}
-              class:borderless={object.stroke_style === 'none'}
+              class:inked={object.stroke !== 'ink' &&
+                object.stroke_style !== 'none'}
               data-canvas-object={object.id}
               data-shape="block"
               data-block={block.type}
@@ -2806,15 +2807,20 @@
               style:width={`${object.width}px`}
               style:height={`${object.height}px`}
               style:--block-stroke={canvasPaint(object.stroke, 'stroke')}
-              style:--block-border={object.stroke_style === 'none'
-                ? undefined
-                : `${object.stroke_width}px ${object.stroke_style}`}
+              style:--block-border-width={`${object.stroke_width}px`}
+              style:--block-border-style={object.stroke_style === 'none'
+                ? 'solid'
+                : object.stroke_style}
               style:--block-fill={object.fill === 'transparent'
                 ? undefined
                 : canvasPaint(object.fill, 'fill')}
               style:--block-bar={`${barHeight}px`}
             >
               <div class="canvas-block-bar" data-canvas-block-bar={object.id}>
+                <!-- The bar is the handle the object is moved by. -->
+                <span class="canvas-block-grip" aria-hidden="true">
+                  <Icon name="grip" size={12} />
+                </span>
                 <span class="canvas-block-icon" aria-hidden="true">
                   <Icon name={BLOCK_ICONS[block.type]} size={14} />
                 </span>
