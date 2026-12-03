@@ -2120,6 +2120,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    */
   function pasteFromClipboard(view: EditorView, request: PasteRequest): boolean {
     if (!view.editable) return false
+    // FR-CANVAS-179, FR-CANVAS-180: a canvas, and the block objects on it,
+    // take their own pastes; the page text around them does not.
+    if (request.target.closest('[data-canvas-paste]')) return false
     const html = request.data.getData('text/html')
     const text = request.data.getData('text/plain')
     // Code keeps the text as it was typed, whatever markup came with it.

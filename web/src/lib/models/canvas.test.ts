@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   anchorPoint,
   anchorStoredValue,
+  atLeastSize,
   arrowHead,
   arrowLineStyle,
   arrowPath,
@@ -9,12 +10,18 @@ import {
   CANVAS_ANCHORS,
   type CanvasAnchor,
   type CanvasValues,
+  type CanvasHandle,
   nearestAnchor,
   type Point,
+  type Rect,
   routeArrow,
   boundsOf,
   CANVAS_DEFAULTS,
   CANVAS_INKS,
+  CANVAS_MAX_SCALE,
+  CANVAS_MIN_SCALE,
+  clampCanvasScale,
+  scaleBlockRect,
   canvasLink,
   canvasLinkValue,
   canvasObjectAt,
@@ -32,12 +39,14 @@ import {
   linkedStoredValue,
   readCanvasValue,
   recenter,
+  revealViewport,
   rectContains,
   rectFromPoints,
   remappedArrowEnds,
   reorderCanvasObjects,
   resizeRect,
   resolveCanvasObject,
+  canvasBlockTitle,
   scaleRectInto,
   stepZoom,
   toCanvasPoint,
@@ -1089,6 +1098,247 @@ describe('a linked value of every property type', () => {
   })
 })
 
+describe('block objects', () => {
+  const tableBlock = { type: 'table', table: { columns: [], rows: [] } }
+  const block = {
+    ...own,
+    shape: { type: 'string', value: 'block' },
+    block: tableBlock,
+  }
+
+  // FR-CANVAS-174, FR-CANVAS-175
+  it('reads the kind and content a block object keeps in its document', () => {
+    const resolved = resolveCanvasObject(object, block, true, () => undefined)
+    expect(resolved.shape).toBe('block')
+    expect(resolved.block).toEqual(tableBlock)
+    expect(resolved).toMatchObject({ x: 10, y: 20, width: 100, height: 50 })
+    // Another shape has no block value, whatever its document holds.
+    const plain = resolveCanvasObject(
+      object,
+      { ...own, block: tableBlock },
+      true,
+      () => undefined,
+    )
+    expect(plain.shape).toBe('ellipse')
+    expect(plain.block).toBeUndefined()
+  })
+
+  // FR-CANVAS-175
+  it('draws a block object whose value cannot be read as a rectangle', () => {
+    for (const raw of [undefined, { type: 'canvas' }, { type: 'image' }]) {
+      const resolved = resolveCanvasObject(
+        object,
+        { ...block, block: raw },
+        true,
+        () => undefined,
+      )
+      expect(resolved.shape).toBe('rectangle')
+      expect(resolved.block).toBeUndefined()
+    }
+  })
+
+  // FR-CANVAS-184
+  it('keeps a list or dictionary of its own as the typed value it is', () => {
+    const tags = { type: 'list', item_type: 'string', value: ['a', 'b'] }
+    const listed = resolveCanvasObject(
+      object,
+      { ...block, block: { type: 'list' }, text: tags },
+      true,
+      () => undefined,
+    )
+    expect(listed.block).toEqual({ type: 'list' })
+    expect(listed.textValue).toEqual(tags)
+    expect(listed.links).toEqual({})
+    expect(listed.locked).not.toContain('text')
+    const fields = { type: 'dict', value: { owner: 'Ana' } }
+    const dict = resolveCanvasObject(
+      object,
+      { ...block, block: { type: 'dict' }, text: fields },
+      true,
+      () => undefined,
+    )
+    expect(dict.textValue).toEqual(fields)
+    // Plain text of its own has no typed value.
+    expect(
+      resolveCanvasObject(object, own, true, () => undefined).textValue,
+    ).toBeUndefined()
+    // A reader sees it, but cannot change it.
+    const reader = resolveCanvasObject(
+      object,
+      { ...block, block: { type: 'list' }, text: tags },
+      false,
+      () => undefined,
+    )
+    expect(reader.textValue).toEqual(tags)
+    expect(reader.locked).toContain('text')
+  })
+
+  // FR-CANVAS-185
+  it('reads a linked list as the typed value of the property it shows', () => {
+    const tags = { type: 'list', item_type: 'string', value: ['x'] }
+    const linked = resolveCanvasObject(
+      object,
+      {
+        ...block,
+        block: { type: 'list' },
+        text: canvasLinkValue({ $ref: page, property: 'tags' }),
+      },
+      true,
+      (id) =>
+        id === page ? { properties: { tags }, writable: true } : undefined,
+    )
+    expect(linked.block).toEqual({ type: 'list' })
+    expect(linked.textValue).toEqual(tags)
+    expect(linked.links.text).toEqual({ $ref: page, property: 'tags' })
+    expect(linked.locked).not.toContain('text')
+  })
+
+  // FR-CANVAS-191
+  it('names a list or dictionary by its title, apart from its value', () => {
+    const tags = { type: 'list', item_type: 'string', value: ['x'] }
+    const resolve = (properties: Record<string, unknown>) =>
+      resolveCanvasObject(object, { ...block, ...properties }, true, (id) =>
+        id === page ? { properties: { tags }, writable: true } : undefined,
+      )
+    const named = resolve({ block: { type: 'list' }, text: tags, title: 'Tags' })
+    expect(named.title).toBe('Tags')
+    expect(named.textValue).toEqual(tags)
+    expect(canvasBlockTitle(named, { type: 'list' })).toBe('Tags')
+    // Without a title: the property its value is read from, else its kind.
+    const linkedList = resolve({
+      block: { type: 'list' },
+      text: canvasLinkValue({ $ref: page, property: 'tags' }),
+    })
+    expect(linkedList.title).toBe('')
+    // The property's label, `tags`.
+    expect(canvasBlockTitle(linkedList, { type: 'list' })).toBe('tags')
+    expect(
+      canvasBlockTitle(linkedList, { type: 'list' }, (link) => `Page · ${link.property}`),
+    ).toBe('Page · tags')
+    const dict = resolve({ block: { type: 'dict' }, title: '  ' })
+    expect(canvasBlockTitle(dict, { type: 'dict' })).toBe('Dictionary')
+    // Any other kind is named by its text, whatever its title.
+    const table = resolve({ title: 'Ignored' })
+    expect(canvasBlockTitle(table, tableBlock as never)).toBe('Ship')
+    expect(canvasBlockTitle({ ...table, text: ' ' }, tableBlock as never)).toBe(
+      'Table',
+    )
+    // Another shape has no title.
+    expect(resolveCanvasObject(object, own, true, () => undefined).title).toBe(
+      undefined,
+    )
+  })
+
+  // FR-CANVAS-200
+  it('reads and stores a block object scale between 25% and 400%', () => {
+    expect(CANVAS_DEFAULTS.scale).toBe(1)
+    const scaleOf = (raw: unknown, properties: Record<string, unknown> = block) =>
+      resolveCanvasObject(object, { ...properties, scale: raw }, true, () => undefined)
+        .scale
+    expect(scaleOf(undefined)).toBe(1)
+    expect(scaleOf('nonsense')).toBe(1)
+    expect(scaleOf({ type: 'float', value: 2.5 })).toBe(2.5)
+    expect(scaleOf({ type: 'float', value: 9 })).toBe(CANVAS_MAX_SCALE)
+    expect(scaleOf({ type: 'float', value: 0.1 })).toBe(CANVAS_MIN_SCALE)
+    // Any other shape is drawn at 100%, whatever its document holds.
+    expect(scaleOf({ type: 'float', value: 2 }, own)).toBe(1)
+    expect(clampCanvasScale(3)).toBe(3)
+    expect(canvasStoredValue('scale', 0.5)).toEqual({ type: 'float', value: 0.5 })
+    expect(canvasStoredValue('scale', 10)).toEqual({
+      type: 'float',
+      value: CANVAS_MAX_SCALE,
+    })
+    expect(linkedStoredValue('scale', 0.01, { type: 'float', value: 1 })).toEqual({
+      type: 'float',
+      value: CANVAS_MIN_SCALE,
+    })
+  })
+
+  // FR-CANVAS-200
+  it('scales a box from a corner, keeping its proportions and the opposite corner', () => {
+    const rect = { x: 100, y: 100, width: 300, height: 200 }
+    const expectScaled = (
+      handle: CanvasHandle,
+      dx: number,
+      dy: number,
+      scales: number[],
+      box: Rect,
+      factor: number,
+    ) => {
+      const scaled = scaleBlockRect(rect, handle, dx, dy, scales)
+      expect(scaled.factor).toBeCloseTo(factor)
+      for (const key of ['x', 'y', 'width', 'height'] as const) {
+        expect(scaled.box[key]).toBeCloseTo(box[key])
+      }
+    }
+    // The more the pointer moved along either side is how much.
+    expectScaled('se', -50, -30, [1], { x: 100, y: 100, width: 255, height: 170 }, 0.85)
+    expectScaled('nw', 30, 30, [1], { x: 130, y: 120, width: 270, height: 180 }, 0.9)
+    expectScaled('ne', 300, 0, [1], { x: 100, y: -100, width: 600, height: 400 }, 2)
+    expectScaled('sw', 60, -40, [1], { x: 160, y: 100, width: 240, height: 160 }, 0.8)
+    // It stops where a scale would leave 25%–400%.
+    expectScaled('se', 2000, 0, [1, 2], { x: 100, y: 100, width: 600, height: 400 }, 2)
+    expectScaled('se', -290, -195, [1], { x: 100, y: 100, width: 75, height: 50 }, 0.25)
+    expectScaled('se', -290, -195, [0.5], { x: 100, y: 100, width: 150, height: 100 }, 0.5)
+    expectScaled('nw', 290, 195, [1], { x: 325, y: 250, width: 75, height: 50 }, 0.25)
+  })
+
+  // FR-CANVAS-177
+  it('keeps a resized box at least the smallest size, moving the dragged edges', () => {
+    const min = { width: 120, height: 72 }
+    const box = { x: 100, y: 100, width: 40, height: 30 }
+    // Dragging the bottom right corner: the top left stays.
+    expect(atLeastSize(box, min, 'se')).toEqual({
+      x: 100,
+      y: 100,
+      width: 120,
+      height: 72,
+    })
+    // Dragging the top left corner: the bottom right stays.
+    expect(atLeastSize(box, min, 'nw')).toEqual({
+      x: 20,
+      y: 58,
+      width: 120,
+      height: 72,
+    })
+    // A large enough box is left as it is.
+    const large = { x: 0, y: 0, width: 300, height: 200 }
+    expect(atLeastSize(large, min, 'n')).toEqual(large)
+    // Only the axis that is too small changes.
+    expect(atLeastSize({ x: 0, y: 0, width: 300, height: 10 }, min, 'n')).toEqual(
+      { x: 0, y: -62, width: 300, height: 72 },
+    )
+  })
+
+  // FR-CANVAS-178
+  it('is joined by arrows and hit as a rectangle is', () => {
+    const shapes = new Map([
+      ['a', { shape: 'block' as const, x: 0, y: 0, width: 100, height: 60 }],
+      ['b', { shape: 'rectangle' as const, x: 300, y: 0, width: 100, height: 60 }],
+    ])
+    const blockShape = shapes.get('a')
+    if (!blockShape) throw new Error('no block')
+    const asRectangle = { ...blockShape, shape: 'rectangle' as const }
+    for (const anchor of CANVAS_ANCHORS) {
+      expect(anchorPoint(blockShape, anchor)).toEqual(
+        anchorPoint(asRectangle, anchor),
+      )
+    }
+    expect(arrowPath({ start: 'a', end: 'b', points: [] }, shapes)).toEqual([
+      { x: 100, y: 30 },
+      { x: 300, y: 30 },
+    ])
+    const hit = [{ ...blockShape, id: 'a' }]
+    // A corner of its box is on it, as on a rectangle and unlike an ellipse.
+    expect(canvasObjectAt(hit, { x: 2, y: 2 })?.id).toBe('a')
+    expect(canvasObjectAt(hit, { x: 101, y: 2 })).toBeNull()
+    expect(nearestAnchor(hit, { x: 98, y: 58 }, 8)).toEqual({
+      object: hit[0],
+      anchor: 'se',
+    })
+  })
+})
+
 describe('following a view', () => {
   // FR-CANVAS-064, FR-CANVAS-065
   it('puts what another view looks at in the middle of this one, at its zoom', () => {
@@ -1100,5 +1350,28 @@ describe('following a view', () => {
     expect(viewOf(followed, { width: 400, height: 300 })).toEqual(view)
     // A zoom this canvas does not allow is brought within its range.
     expect(followViewport({ x: 0, y: 0, zoom: 40 }, { width: 0, height: 0 }).zoom).toBe(4)
+  })
+})
+
+describe('revealViewport', () => {
+  // FR-CANVAS-194
+  it('centres the objects in the view below the toolbar, zooming out to fit', () => {
+    const view = { width: 800, height: 400 }
+    const bounds = { x: 0, y: 0, width: 400, height: 200 }
+    const shown = revealViewport({ x: 0, y: 0, zoom: 1 }, bounds, view, 32, 60)
+    expect(shown.zoom).toBe(1)
+    // The centre of the objects is the centre of what the toolbar leaves.
+    expect(shown.x + 200 * shown.zoom).toBe(400)
+    expect(shown.y + 100 * shown.zoom).toBe(60 + (400 - 60) / 2)
+    // Too tall for what is left: zoomed out until they fit below it.
+    const tall = revealViewport(
+      { x: 0, y: 0, zoom: 1 },
+      { x: 0, y: 0, width: 100, height: 400 },
+      view,
+      32,
+      60,
+    )
+    expect(400 * tall.zoom).toBeLessThanOrEqual(400 - 60 - 64)
+    expect(tall.y).toBeGreaterThanOrEqual(60)
   })
 })

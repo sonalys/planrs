@@ -26,6 +26,7 @@ import {
   type ReferenceAnnotation,
 } from '@/lib/models/types'
 import { canReadReference } from './access.svelte'
+import { canvasSectionEntry } from './canvasSections.svelte'
 import { connectionState } from './connection.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
 import {
@@ -589,9 +590,15 @@ export async function loadBlockChecklist(
   }
 }
 
+/**
+ * The list block `sectionId` shows: a page block, or a checklist or view
+ * object on one of the page's canvases, keyed by its document id (DR-0057).
+ */
 function sectionChecklistSource(sectionId: string) {
   return blockChecklistSource(
-    pageSectionsState.pageSections.find((entry) => entry.id === sectionId),
+    pageSectionsState.pageAndCanvasSections.find(
+      (entry) => entry.id === sectionId,
+    ),
   )
 }
 
@@ -836,7 +843,7 @@ async function openBlockChecklistReplica(
   if (blockChecklistReplicas.has(key)) return
   if (!(await checklistListReady(sourceId))) return
   if (blockChecklistReplicas.has(key)) return
-  const shown = pageSectionsState.pageSections.some((section) => {
+  const shown = pageSectionsState.pageAndCanvasSections.some((section) => {
     const source = blockChecklistSource(section)
     return source !== null && blockChecklistKey(source.sourceId, source.section) === key
   })
@@ -876,15 +883,20 @@ export function syncBlockChecklists() {
   const page = routingState.selectedId
   if (!page) return
   const wanted = new Set<string>()
-  for (const section of pageSectionsState.pageSections) {
+  // DR-0057: the checklists and views on the page's canvases are read and
+  // written as the page's own blocks are.
+  for (const section of pageSectionsState.pageAndCanvasSections) {
     const source = blockChecklistSource(section)
     if (!source) continue
     const key = blockChecklistKey(source.sourceId, source.section)
     wanted.add(key)
     // DR-0051: a checklist block's list is written through a replica; open
     // it with the block so the first entry does not wait for it. A view is
-    // read-only and needs none.
-    if (section.type === 'checklist') {
+    // read-only and needs none, as is a canvas another page's view shows.
+    if (
+      section.type === 'checklist' &&
+      !canvasSectionEntry(section.id)?.viewed
+    ) {
       void openBlockChecklistReplica(key, source.sourceId)
     }
     const state = blockChecklistsState.blockChecklists[key]

@@ -4,6 +4,10 @@
   import type { IconName } from '@/lib/components/common/icons'
   import { richTextToPlainText } from '@/lib/editor/richText'
   import { canvasPaint, pathSegments } from '@/lib/models/canvas'
+  import {
+    CANVAS_BLOCK_BAR_HEIGHT,
+    CANVAS_BLOCK_LABELS,
+  } from '@/lib/models/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'
   import type { PageSectionEntry } from '@/lib/models/types'
   import {
@@ -251,7 +255,24 @@
           style:height={at(frame.height)}
         >
           {#each canvas.shapes as shape (shape.id)}
-            {#if shape.path}
+            {#if shape.block}
+              <!-- FR-CANVAS-190: a block object is a frame with a top bar
+                   naming its kind. -->
+              <span
+                class="view-canvas-mini-block"
+                data-shape="block"
+                data-block-kind={shape.block}
+                style:left={at(shape.x - frame.x)}
+                style:top={at(shape.y - frame.y)}
+                style:width={at(shape.width)}
+                style:height={at(shape.height)}
+                style:--bar={at(CANVAS_BLOCK_BAR_HEIGHT)}
+              >
+                <span class="view-canvas-mini-block-bar">
+                  {CANVAS_BLOCK_LABELS[shape.block]}
+                </span>
+              </span>
+            {:else if shape.path}
               <span class="view-canvas-mini-arrow" data-shape="arrow">
                 {#each pathSegments(shape.path) as segment, index (index)}
                   <span
@@ -294,3 +315,34 @@
     {/if}
   {/if}
 </div>
+
+<style>
+  /* FR-CANVAS-190: a block object drawn small, as its frame on the canvas:
+     a box with a top bar that names its kind. */
+  .view-canvas-mini-block {
+    position: absolute;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid var(--border-strong);
+    border-radius: 2px;
+    background: var(--page);
+  }
+
+  .view-canvas-mini-block-bar {
+    flex: none;
+    box-sizing: border-box;
+    height: var(--bar);
+    min-height: 3px;
+    padding-inline: calc(var(--unit) * 6);
+    overflow: hidden;
+    border-bottom: 1px solid var(--border);
+    background: var(--hover);
+    color: var(--muted);
+    font-size: clamp(5px, calc(var(--unit) * 13), 11px);
+    line-height: var(--bar);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+</style>

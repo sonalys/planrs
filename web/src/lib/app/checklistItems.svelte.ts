@@ -67,7 +67,8 @@ class ChecklistItemsState {
   checklistSupported = $derived(
     checklistSection !== null ||
       pageDocumentState.snapshot.shape?.sections.checklist === 'array' ||
-      pageSectionsState.pageSections.some(
+      // DR-0057: a checklist or view object on one of the page's canvases.
+      pageSectionsState.pageAndCanvasSections.some(
         (section) =>
           // FR-CHECK-054: a checklist block that names its own list.
           (section.type === 'checklist' && section.checklist !== undefined) ||

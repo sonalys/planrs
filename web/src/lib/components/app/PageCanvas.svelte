@@ -1,6 +1,17 @@
 <script lang="ts">
   import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
   import CanvasLinkPanel from '@/lib/components/canvas/CanvasLinkPanel.svelte'
+  import CanvasEmbed from '@/lib/components/canvas/embeds/CanvasEmbed.svelte'
+  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
+  import {
+    insertCanvasBlock,
+    pasteCanvasImages,
+    pasteCanvasLink,
+  } from '@/lib/app/canvasBlocks.svelte'
+  import {
+    setCanvasImageFit,
+    setCanvasLinkLayout,
+  } from '@/lib/app/canvasMediaObjects.svelte'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
   import { propertyLabel } from '@/lib/models/properties'
   import type { DocumentId } from '@/lib/models/ids'
@@ -21,6 +32,7 @@
     moveCanvasLayer,
     openCanvasLinkEditor,
     removeCanvasObjects,
+    renameCanvasObject,
     saveCanvasLink,
     setLinkedCanvasText,
     setCanvasHeight,
@@ -39,6 +51,7 @@
     reportCanvasSelection,
     reportCanvasView,
   } from '@/lib/app/pageDocument.svelte'
+  import { reportCanvasRouteSelection } from '@/lib/app/presence.svelte'
   import { openUserProfile } from '@/lib/app/routing.svelte'
   import {
     addSectionAfter,
@@ -75,6 +88,8 @@
   {/if}
 {/snippet}
 
+{#snippet blockContent(ctx: CanvasEmbedContext)}<CanvasEmbed {ctx} />{/snippet}
+
 <CanvasBlock
   sectionId={section.id}
   objects={canvasObjects(section)}
@@ -96,6 +111,10 @@
     loadReferenceTarget: (id) => loadReferenceTarget(id as DocumentId),
   }}
   onvalue={(objectId, value) => void setLinkedCanvasText(objectId, value)}
+  onrename={(objectId, title) => void renameCanvasObject(objectId, title)}
+  onimagefit={(objectId, fit) => void setCanvasImageFit(objectId, fit)}
+  onlinklayout={(objectId, link, layout) =>
+    void setCanvasLinkLayout(objectId, link, layout)}
   linkLabel={(link) =>
     `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
   oncreate={(values) => createCanvasObject(section.id, values)}
@@ -112,7 +131,10 @@
     void unlinkCanvasProperty(section.id, objectId, property)}
   onpointer={(point) =>
     reportCanvasPointer(point ? { block: section.id, ...point } : null)}
-  onselection={(ids) => reportCanvasSelection(section.id, ids)}
+  onselection={(ids) => {
+    reportCanvasSelection(section.id, ids)
+    reportCanvasRouteSelection(section.id, ids)
+  }}
   onexit={(direction, sideways) =>
     focusAdjacentPageSection(section.id, direction, sideways)}
   onblockend={() => focusBlockEnd(section.id)}
@@ -120,4 +142,11 @@
     ? () => void addSectionAfter(section.id)
     : undefined}
   {linkForm}
+  {blockContent}
+  selectRequest={canvasState.selectRequest?.sectionId === section.id
+    ? canvasState.selectRequest
+    : null}
+  oninsert={(kind, at) => void insertCanvasBlock(section.id, kind, at)}
+  onpastefiles={(files, at) => void pasteCanvasImages(section.id, files, at)}
+  onpastelink={(href, at) => void pasteCanvasLink(section.id, href, at)}
 />

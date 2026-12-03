@@ -22,6 +22,8 @@ const fake = vi.hoisted(() => ({
   values: {} as Record<string, Record<string, unknown>>,
   options: [] as Array<{ id: string; title: string }>,
   summaries: {} as Record<string, { properties: Record<string, unknown> }>,
+  /** The sections the open page's block objects stand for (DR-0057). */
+  objects: [] as PageSectionEntry[],
 }))
 
 vi.mock('./viewSources.svelte', () => ({
@@ -85,6 +87,9 @@ vi.mock('./pageProperties.svelte', () => ({
   },
 }))
 vi.mock('./routing.svelte', () => ({ routingState: { selectedId: null } }))
+vi.mock('./canvasSections.svelte', () => ({
+  canvasVirtualSections: () => fake.objects,
+}))
 vi.mock('./tableData.svelte', () => ({
   tableDataState: {
     get tableDocValues() {
@@ -200,6 +205,30 @@ describe('view target', () => {
     next()
     await Promise.resolve()
     expect(fake.held[OTHER]).toBe(0)
+  })
+
+  // FR-CANVAS-183
+  it('holds the pages the view objects of its canvases show', async () => {
+    fake.sections = []
+    const object = newDocumentId() as unknown as PageSectionEntry['id']
+    fake.objects = [
+      { id: object, type: 'view', view: viewOf(OTHER, otherText) },
+      // A table object is no view: nothing to hold.
+      {
+        id: newDocumentId() as unknown as PageSectionEntry['id'],
+        type: 'table',
+        table: { columns: [], rows: [], cells: {} },
+      },
+    ]
+    const stop = syncPageViews()
+    expect(fake.held).toEqual({ [OTHER]: 1 })
+    fake.objects = []
+    stop()
+    const next = syncPageViews()
+    await Promise.resolve()
+    expect(fake.held[OTHER]).toBe(0)
+    next()
+    fake.objects = []
   })
 })
 

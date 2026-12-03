@@ -30,8 +30,22 @@ import {
   reorderCanvasObjects,
   resolveCanvasObject,
 } from '@/lib/models/canvas'
+import {
+  CANVAS_BLOCK_DEFAULT_SIZE,
+  CANVAS_BLOCK_MIN_SIZE,
+  CANVAS_BLOCK_PROPERTY,
+  type CanvasBlockValue,
+  canvasBlockStoredValue,
+  readCanvasBlock,
+} from '@/lib/models/canvasBlock'
+import { planCanvasBlockCopy } from '@/lib/models/deepClone'
 import { cacheJson, readJson } from '@/lib/api/offline'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  isDocumentId,
+  newDocumentId,
+  tryDocumentId,
+} from '@/lib/models/ids'
 import { partSource, propertyLabel } from '@/lib/models/properties'
 import type { CanvasSectionConfig, PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
@@ -51,6 +65,7 @@ import {
   pageTitle,
   touchSelectedDocument,
 } from './documents.svelte'
+import { canvasBlockPartIds } from './canvasSections.svelte'
 import { noticesState } from './notices.svelte'
 import { flushCollabUpdates, pageDocumentState } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
@@ -103,6 +118,18 @@ class CanvasState {
   nextStyle = $state<CanvasStyle>(
     readCanvasStyle(readJson<unknown>(CANVAS_STYLE_KEY, null)),
   )
+  /**
+   * FR-CANVAS-173, FR-CANVAS-174: objects made outside the canvas's own
+   * tools (a block object) that the canvas selects once. `key` tells one
+   * request from the next. FR-CANVAS-194: `reveal` also centres the view on
+   * them and gives the canvas the focus.
+   */
+  selectRequest = $state<{
+    sectionId: string
+    ids: DocumentId[]
+    key: number
+    reveal?: boolean
+  } | null>(null)
   linkDocOptions = $derived.by(() => {
     const editor = this.linkEditor
     if (!editor) return []
@@ -189,6 +216,33 @@ function saveCanvasList(
  */
 export function canvasDocumentIds(): DocumentId[] {
   const ids: DocumentId[] = []
+  const values = tableDataState.tableDocValues
+  /** A canvas's objects and the documents their properties point at. */
+  const addCanvas = (canvas: PageSectionEntry, followViews: boolean) => {
+    for (const object of canvas.canvas?.objects ?? []) {
+      ids.push(object.$ref)
+      const properties = values[object.$ref]
+      if (!properties) continue
+      for (const property of CANVAS_PROPERTIES) {
+        const link = canvasLink(properties[property])
+        if (link) ids.push(link.$ref)
+      }
+      // FR-CANVAS-183: a view object reads what a view block of the same
+      // source would (FR-CANVAS-141, DR-0037); a view inside what it shows
+      // is not followed further.
+      const block = followViews
+        ? readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
+        : null
+      if (block?.type !== 'view' || !block.view) continue
+      const source = viewSourceBlock(block.view.$ref, block.view.block)
+      if (source?.type === 'canvas') addCanvas(source, false)
+      else if (source?.type === 'table') {
+        for (const row of source.table?.rows ?? []) {
+          if (isDocumentId(row.$ref)) ids.push(row.$ref)
+        }
+      }
+    }
+  }
   for (const section of pageSectionsState.pageSections) {
     // FR-CANVAS-141: a view of a canvas draws that canvas's objects.
     const canvas =
@@ -196,15 +250,7 @@ export function canvasDocumentIds(): DocumentId[] {
         ? viewSourceBlock(section.view.$ref, section.view.block)
         : section
     if (canvas?.type !== 'canvas') continue
-    for (const object of canvas.canvas?.objects ?? []) {
-      ids.push(object.$ref)
-      const properties = tableDataState.tableDocValues[object.$ref]
-      if (!properties) continue
-      for (const property of CANVAS_PROPERTIES) {
-        const link = canvasLink(properties[property])
-        if (link) ids.push(link.$ref)
-      }
-    }
+    addCanvas(canvas, true)
   }
   return ids
 }
@@ -283,6 +329,14 @@ async function writeProperties(
   id: DocumentId,
   values: Record<string, unknown>,
 ): Promise<void> {
+  await storeProperties(id, values)
+}
+
+/** `writeProperties`, telling whether the write was made. */
+async function storeProperties(
+  id: DocumentId,
+  values: Record<string, unknown>,
+): Promise<boolean> {
   // FR-CANVAS-156: what the document holds, with every write still on its
   // way to it on top, this one included until it is stored.
   const show = (base: Record<string, unknown>) => {
@@ -336,8 +390,10 @@ async function writeProperties(
       },
       'properties',
     )
+    return true
   } catch (error) {
     noticesState.editorError = errorText(error)
+    return false
   } finally {
     endWrite()
     // A failed save shows the values from before it again.
@@ -482,17 +538,51 @@ async function documentParent(id: DocumentId): Promise<string | null> {
   return typeof parent === 'string' ? parent : null
 }
 
+/**
+ * An object taken off a canvas: its place, whether its document went to the
+ * trash with it, and FR-CANVAS-186 the documents that are parts of it as a
+ * block object that went to the trash with it.
+ */
+interface DetachedObject {
+  id: DocumentId
+  order: number
+  trashed?: boolean
+  parts?: DocumentId[]
+}
+
+/**
+ * FR-CANVAS-186: `entries` with the block object parts a later removal of
+ * the same objects trashed added to theirs, so the next undo brings back
+ * those as well.
+ */
+function withParts(
+  entries: readonly DetachedObject[],
+  again: readonly DetachedObject[],
+): DetachedObject[] {
+  const later = new Map(again.map(({ id, parts }) => [id, parts ?? []]))
+  return entries.map((entry) => {
+    const parts = [
+      ...new Set([...(entry.parts ?? []), ...(later.get(entry.id) ?? [])]),
+    ]
+    return parts.length > 0 ? { ...entry, parts } : entry
+  })
+}
+
 /** List objects in a canvas again, restoring the ones that were deleted. */
 async function attachObjects(
   sectionId: string,
-  entries: ReadonlyArray<{ id: DocumentId; order: number; trashed?: boolean }>,
+  entries: readonly DetachedObject[],
 ): Promise<void> {
   if (!canvasConfig(sectionId)) return
-  // Only a document this canvas trashed comes back with its object.
+  // Only a document this canvas trashed comes back with its object, and
+  // FR-CANVAS-186 the parts of a block object that went with it.
   await Promise.all(
     entries
-      .filter((entry) => entry.trashed)
-      .map(({ id }) => workspace.restoreDocument(id).catch(() => undefined)),
+      .flatMap(({ id, trashed, parts }) => [
+        ...(trashed ? [id] : []),
+        ...(parts ?? []),
+      ])
+      .map((id) => workspace.restoreDocument(id).catch(() => undefined)),
   )
   if (!canvasConfig(sectionId)) return
   saveCanvasList(
@@ -508,19 +598,29 @@ async function attachObjects(
 async function detachObjects(
   sectionId: string,
   ids: readonly DocumentId[],
-): Promise<Array<{ id: DocumentId; order: number; trashed: boolean }>> {
+): Promise<DetachedObject[]> {
   const config = canvasConfig(sectionId)
   const pageId = routingState.selectedId
   if (!config || !pageId) return []
   const gone = new Set(ids)
-  const entries = [...listedOrders(sectionId)].flatMap(([id, order]) =>
-    gone.has(id) ? [{ id, order, trashed: false }] : [],
+  const entries: DetachedObject[] = [...listedOrders(sectionId)].flatMap(
+    ([id, order]) => (gone.has(id) ? [{ id, order, trashed: false }] : []),
   )
   if (entries.length === 0) return []
   const parts = entries.filter(
     ({ id }) =>
       (partSource(tableDataState.tableDocValues[id]) ??
         partSource(documentSummary(id)?.properties)) === sectionId,
+  )
+  // FR-CANVAS-186: what a block object owns (a table's rows, a checklist's
+  // list), read while its value is still loaded.
+  const blockParts = new Map(
+    parts.map(({ id }) => {
+      const block = readCanvasBlock(
+        tableDataState.tableDocValues[id]?.[CANVAS_BLOCK_PROPERTY],
+      )
+      return [id, block ? canvasBlockPartIds(id, block) : []] as const
+    }),
   )
   const saved = saveCanvasList(
     sectionId,
@@ -539,19 +639,48 @@ async function detachObjects(
       if (!(error instanceof ApiError && error.status === 404)) {
         noticesState.editorError = errorText(error)
       }
+      continue
     }
+    // FR-CANVAS-186: the documents that are parts of a block object go to
+    // the trash with it, in the same step, and come back with it.
+    const owned = blockParts.get(id) ?? []
+    if (owned.length === 0) continue
+    const trashed: DocumentId[] = []
+    for (const ownedId of owned) {
+      try {
+        await workspace.deleteDocument(ownedId)
+        trashed.push(ownedId)
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 404)) {
+          noticesState.editorError = errorText(error)
+        }
+      }
+    }
+    if (trashed.length > 0) part.parts = trashed
   }
   return entries
 }
 
 /**
+ * FR-CANVAS-187: the documents made with copies of block objects, in the
+ * same batch: their clone operations, and the `source` of each that names
+ * the object it is a part of (a row of a table object).
+ */
+interface ObjectParts {
+  operations: DocumentBatchOperation[]
+  sources: ReadonlyMap<DocumentId, string>
+}
+
+/**
  * FR-CANVAS-030: add objects to a canvas, each as a document of the page.
  * `values` holds stored property values, so a copy keeps its references.
+ * `parts` are made in the same batch, and go with the objects.
  */
 async function createObjects(
   sectionId: string,
   list: ReadonlyArray<Record<string, unknown>>,
   chosenIds: readonly DocumentId[] = [],
+  parts: ObjectParts = { operations: [], sources: new Map() },
 ): Promise<DocumentId[]> {
   if (!requirePageWrite() || list.length === 0) return []
   const pageId = routingState.selectedId
@@ -575,14 +704,29 @@ async function createObjects(
       }
     },
   )
+  const partIds = parts.operations.map((operation) => operation.id)
+  const discard = (ids: readonly DocumentId[]) => {
+    for (const id of [...ids, ...partIds]) {
+      void workspace.deleteDocument(id).catch(() => undefined)
+    }
+  }
   try {
-    const created = await workspace.applyDocumentBatch(operations)
+    const created = await workspace.applyDocumentBatch([
+      ...operations,
+      ...parts.operations,
+    ])
     const ids = new Set(created.map((document) => document.id))
+    const objects = new Set<string>(planned.map(({ id }) => id))
+    // What each document is a part of, before its content is read back.
+    const sourceOf = (id: DocumentId): string | undefined =>
+      objects.has(id) ? sectionId : parts.sources.get(id)
     documentsState.documents = [
-      ...created.map((document) => ({
-        ...document,
-        properties: { ...document.properties, source: sectionId },
-      })),
+      ...created.map((document) => {
+        const source = sourceOf(document.id)
+        return source === undefined
+          ? document
+          : { ...document, properties: { ...document.properties, source } }
+      }),
       ...documentsState.documents.filter((document) => !ids.has(document.id)),
     ]
     documentsState.pageTitles = {
@@ -596,9 +740,7 @@ async function createObjects(
   const config = canvasConfig(sectionId)
   if (routingState.selectedId !== pageId || !config) {
     // The page or the canvas went away meanwhile: nothing lists the objects.
-    for (const { id } of planned) {
-      void workspace.deleteDocument(id).catch(() => undefined)
-    }
+    discard(planned.map(({ id }) => id))
     return []
   }
   tableDataState.tableDocValues = {
@@ -616,14 +758,12 @@ async function createObjects(
   if (!saved) {
     // Nothing lists the new documents: they are not kept.
     const values = { ...tableDataState.tableDocValues }
-    for (const { id } of planned) {
-      delete values[id]
-      void workspace.deleteDocument(id).catch(() => undefined)
-    }
+    for (const { id } of planned) delete values[id]
+    discard(planned.map(({ id }) => id))
     tableDataState.tableDocValues = values
     return []
   }
-  const entries = planned.map(({ id }, offset) => ({
+  let entries: DetachedObject[] = planned.map(({ id }, offset) => ({
     id,
     order: first + offset + 1,
     trashed: true,
@@ -632,7 +772,13 @@ async function createObjects(
   recordHistory({
     undo: async () => {
       // Arrows drawn to the new objects since then go with them.
-      await detachObjects(sectionId, objectsAndArrows(sectionId, ids))
+      const gone = await detachObjects(
+        sectionId,
+        objectsAndArrows(sectionId, ids),
+      )
+      // FR-CANVAS-186: the parts a block object has gained since then come
+      // back with it.
+      entries = withParts(entries, gone)
     },
     redo: () => attachObjects(sectionId, entries),
   })
@@ -683,12 +829,14 @@ export async function removeCanvasObjects(
 ): Promise<void> {
   if (!requirePageWrite()) return
   const withArrows = objectsAndArrows(sectionId, ids)
-  const entries = await detachObjects(sectionId, withArrows)
+  let entries = await detachObjects(sectionId, withArrows)
   if (entries.length === 0) return
   recordHistory({
     undo: () => attachObjects(sectionId, entries),
     redo: async () => {
-      await detachObjects(sectionId, withArrows)
+      // FR-CANVAS-186: undo brings back what this removal trashed, which
+      // may now include parts added since.
+      entries = withParts(entries, await detachObjects(sectionId, withArrows))
     },
   })
 }
@@ -717,12 +865,25 @@ export async function duplicateCanvasObjects(
   }
   const copies: Array<Record<string, unknown>> = []
   const copyIds: DocumentId[] = []
+  const parts = {
+    operations: [] as DocumentBatchOperation[],
+    sources: new Map<DocumentId, string>(),
+  }
   const groupCopies = new Map<string, string>()
   for (const ref of sources) {
     const properties = tableDataState.tableDocValues[ref] ?? {}
     const copy: Record<string, unknown> = {}
     for (const property of CANVAS_PROPERTIES) {
       if (properties[property] !== undefined) copy[property] = properties[property]
+    }
+    // FR-CANVAS-174: a block object's copy has its kind and content (with
+    // FR-CANVAS-187 copies of its parts, below).
+    if (properties[CANVAS_BLOCK_PROPERTY] !== undefined) {
+      copy[CANVAS_BLOCK_PROPERTY] = properties[CANVAS_BLOCK_PROPERTY]
+      // FR-CANVAS-191: and its name.
+      if (typeof properties.title === 'string' && properties.title !== '') {
+        copy.title = properties.title
+      }
     }
     // FR-CANVAS-110: the copies of a group are a group of their own.
     const group = (properties.group as { value?: unknown } | undefined)?.value
@@ -757,10 +918,60 @@ export async function duplicateCanvasObjects(
       const value = readCanvasValue(axis, properties[axis]) ?? 0
       copy[axis] = canvasStoredValue(axis, value + offset)
     }
+    const copyId = copyOf.get(ref) as DocumentId
+    // FR-CANVAS-187: the copy of a table or checklist object gets copies of
+    // the documents that are parts of the original, made with it.
+    const block = readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
+    if (block?.type === 'table' || block?.type === 'checklist') {
+      const planned = await planBlockPartsCopy(ref, copyId, block)
+      if (!planned) {
+        noticesState.editorError = 'A block object could not be copied'
+        return []
+      }
+      copy[CANVAS_BLOCK_PROPERTY] = canvasBlockStoredValue(planned.block)
+      parts.operations.push(...planned.operations)
+      if (planned.block.type === 'table') {
+        for (const { id } of planned.operations) parts.sources.set(id, copyId)
+      }
+    }
     copies.push(copy)
-    copyIds.push(copyOf.get(ref) as DocumentId)
+    copyIds.push(copyId)
   }
-  return createObjects(sectionId, copies, copyIds)
+  return createObjects(sectionId, copies, copyIds, parts)
+}
+
+/**
+ * FR-CANVAS-187: plan copies of the documents that are parts of block object
+ * `objectId` for its copy `copyId` on the open page. Null when a part cannot
+ * be read.
+ */
+async function planBlockPartsCopy(
+  objectId: DocumentId,
+  copyId: DocumentId,
+  block: CanvasBlockValue,
+): Promise<{
+  block: CanvasBlockValue
+  operations: DocumentBatchOperation[]
+} | null> {
+  const pageId = routingState.selectedId
+  if (!pageId) return null
+  try {
+    return await planCanvasBlockCopy({
+      objectId,
+      copyId,
+      block,
+      from: tryDocumentId(await documentParent(objectId)) ?? pageId,
+      to: pageId,
+      placement: { content_type: PAGE_CONTENT_TYPE },
+      state: (id) => readPageState(id).catch(() => null),
+      // A lookup that fails fails the copy: guessing "not a part" would
+      // leave the copy sharing the original's entries.
+      parentOf: documentParent,
+      newId: newDocumentId,
+    })
+  } catch {
+    return null
+  }
 }
 
 /** FR-CANVAS-034: change the stacking order of the chosen objects. */
@@ -952,11 +1163,29 @@ export async function saveCanvasLink(): Promise<DocumentId | null> {
   }
   const stored = canvasLinkValue({ $ref: editor.docId, property: editor.path })
   if (!editor.objectId) {
+    // FR-CANVAS-185: a list or a dictionary is added as a block object that
+    // shows it as the type it is; anything else as a shape with its text.
+    const path = editor.path
+    const type = editor.fields.find((field) => field.path === path)?.type
+    const kind =
+      editor.property === 'text' && (type === 'list' || type === 'dict')
+        ? type
+        : null
     const [id] = await createObjects(editor.sectionId, [
-      {
-        ...storedValues({ ...editor.init, x: editor.at.x, y: editor.at.y }),
-        [editor.property]: stored,
-      },
+      kind
+        ? {
+            ...storedValues({
+              ...editor.init,
+              shape: 'block',
+              ...canvasBlockAt(kind, editor.at),
+            }),
+            [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue({ type: kind }),
+            text: stored,
+          }
+        : {
+            ...storedValues({ ...editor.init, x: editor.at.x, y: editor.at.y }),
+            [editor.property]: stored,
+          },
     ])
     if (!id) {
       if (canvasState.linkEditor === editor)
@@ -994,9 +1223,21 @@ export async function setLinkedCanvasText(
 ): Promise<void> {
   if (!requirePageWrite()) return
   const link = canvasLink(tableDataState.tableDocValues[objectId]?.text)
-  if (!link || !canWriteReference(link.$ref)) return
-  const target = link.$ref
-  const path = link.property
+  if (!link) return
+  await writeTextValue(link.$ref, link.property, next)
+}
+
+/**
+ * Store `next` in one property of a document, as one step of the page's
+ * history; nothing is written for a document the viewer cannot write, or
+ * when the value is the same.
+ */
+async function writeTextValue(
+  target: DocumentId,
+  path: string,
+  next: unknown,
+): Promise<void> {
+  if (!canWriteReference(target)) return
   const previous = tableDataState.tableDocValues[target]?.[path]
   if (sameValue(previous, next)) return
   recordHistory({
@@ -1131,4 +1372,186 @@ export function unbindDeletedCanvasLinks(): void {
 export function forgetCanvasState(sectionId: string): void {
   if (canvasState.linkEditor?.sectionId === sectionId)
     canvasState.linkEditor = null
+}
+
+// ---------------------------------------------------------------------------
+// Block objects (FR-CANVAS-173–FR-CANVAS-190, DR-0057). The per-kind modules
+// import these.
+// ---------------------------------------------------------------------------
+
+let selectKey = 0
+
+/**
+ * FR-CANVAS-194: the canvas selects these objects once they are drawn,
+ * centres its view on them, and takes the focus.
+ */
+export function revealCanvasObjects(sectionId: string, ids: DocumentId[]): void {
+  selectKey += 1
+  canvasState.selectRequest = { sectionId, ids, key: selectKey, reveal: true }
+}
+
+/**
+ * FR-CANVAS-185: where a block object added from a page goes. `at` is the
+ * top left corner the link form was given for an object of the default
+ * size, centred in the view; the block object keeps that centre.
+ */
+function canvasBlockAt(
+  kind: 'list' | 'dict',
+  at: { x: number; y: number },
+): { x: number; y: number; width: number; height: number } {
+  const size = CANVAS_BLOCK_DEFAULT_SIZE[kind]
+  return {
+    x: Math.round(at.x + CANVAS_DEFAULTS.width / 2 - size.width / 2),
+    y: Math.round(at.y + CANVAS_DEFAULTS.height / 2 - size.height / 2),
+    ...size,
+  }
+}
+
+/**
+ * FR-CANVAS-188: whether one of the open page's canvases lists `objectId`.
+ * An object of another page's canvas, drawn through a view, is not.
+ */
+function listedOnOpenPage(objectId: DocumentId): boolean {
+  return pageSectionsState.pageSections.some(
+    (section) =>
+      section.type === 'canvas' &&
+      (section.canvas?.objects ?? []).some((entry) => entry.$ref === objectId),
+  )
+}
+
+/**
+ * Creates a block object on the canvas `sectionId` in `rect`, as a part of
+ * it with every canvas property set, `shape` `block`, and `value` in its
+ * `block` property, lists it on top, selects it, and records one history
+ * step (FR-CANVAS-174). `init.id` is the object's id when it was chosen in
+ * advance. Matches `CreateCanvasBlock` once bound to a canvas.
+ */
+export async function createCanvasBlockObject(
+  sectionId: string,
+  value: CanvasBlockValue,
+  rect: { x: number; y: number; width: number; height: number },
+  init: { text?: unknown; id?: DocumentId } = {},
+): Promise<DocumentId | null> {
+  const [id] = await createObjects(
+    sectionId,
+    [
+      {
+        // FR-CANVAS-167: the looks the next object gets, as any other object.
+        ...storedValues({
+          ...canvasState.nextStyle,
+          shape: 'block',
+          x: rect.x,
+          y: rect.y,
+          // FR-CANVAS-177: never smaller than a block object may be.
+          width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width),
+          height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height),
+        }),
+        [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(value),
+        ...(init.text !== undefined ? { text: init.text } : {}),
+      },
+    ],
+    // A part made before the object names it by this id.
+    init.id ? [init.id] : [],
+  )
+  if (!id) return null
+  // FR-CANVAS-173: the canvas selects what was just made.
+  selectKey += 1
+  canvasState.selectRequest = { sectionId, ids: [id], key: selectKey }
+  return id
+}
+
+/**
+ * Stores a block object's new value in its `block` property, in one change
+ * to its document, as one step of the page's history (FR-CANVAS-174). The
+ * value is drawn at once, while it is on its way (FR-CANVAS-156). True when
+ * the value is stored (or was already); false when the change is refused:
+ * the viewer cannot write the object, it is not a loaded block object of the
+ * open page's canvases (FR-CANVAS-188), or the write failed.
+ */
+export async function saveCanvasBlock(
+  objectId: DocumentId,
+  value: CanvasBlockValue,
+): Promise<boolean> {
+  if (!requirePageWrite() || !canWriteReference(objectId)) return false
+  if (!listedOnOpenPage(objectId)) return false
+  const properties = tableDataState.tableDocValues[objectId]
+  const previous = properties?.[CANVAS_BLOCK_PROPERTY]
+  if (!properties || !readCanvasBlock(previous)) return false
+  const next = canvasBlockStoredValue(value)
+  if (sameValue(previous, next)) return true
+  recordHistory({
+    undo: () => writeProperties(objectId, { [CANVAS_BLOCK_PROPERTY]: previous }),
+    redo: () => writeProperties(objectId, { [CANVAS_BLOCK_PROPERTY]: next }),
+  })
+  return storeProperties(objectId, { [CANVAS_BLOCK_PROPERTY]: next })
+}
+
+/**
+ * FR-CANVAS-191: names a block object: stores `title` in its document's
+ * `title`, in one change, as one step of the page's history. True when the
+ * name is stored (or already was); false when the change is refused: the
+ * viewer cannot write the object, it is not a loaded block object of the
+ * open page's canvases (FR-CANVAS-188), or the write failed.
+ */
+export async function renameCanvasObject(
+  objectId: DocumentId,
+  title: string,
+): Promise<boolean> {
+  if (!requirePageWrite() || !canWriteReference(objectId)) return false
+  if (!listedOnOpenPage(objectId)) return false
+  const properties = tableDataState.tableDocValues[objectId]
+  if (!properties || !readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])) {
+    return false
+  }
+  const previous = typeof properties.title === 'string' ? properties.title : ''
+  if (previous === title) return true
+  recordHistory({
+    undo: () => writeProperties(objectId, { title: previous }),
+    redo: () => writeProperties(objectId, { title }),
+  })
+  return storeProperties(objectId, { title })
+}
+
+/**
+ * Stores a typed value as an object's text: in the object's own `text`
+ * property, or through its link in the referenced property (FR-CANVAS-052),
+ * as one step of the page's history (FR-CANVAS-184, FR-CANVAS-185). Nothing
+ * is stored for an object the open page's canvases do not list, or in a
+ * document the viewer cannot write: the object, or the one it links to
+ * (FR-CANVAS-188).
+ */
+export async function setCanvasTextValue(
+  objectId: DocumentId,
+  value: unknown,
+): Promise<void> {
+  if (!requirePageWrite() || !listedOnOpenPage(objectId)) return
+  const own = tableDataState.tableDocValues[objectId]?.text
+  const link = canvasLink(own)
+  // `writeTextValue` refuses a document the viewer cannot write.
+  if (link) await writeTextValue(link.$ref, link.property, value)
+  else await writeTextValue(objectId, 'text', value)
+}
+
+/** The block objects listed by the open page's canvases, with their values. */
+export function canvasBlockObjects(): Array<{
+  sectionId: string
+  objectId: DocumentId
+  block: CanvasBlockValue
+}> {
+  const found: Array<{
+    sectionId: string
+    objectId: DocumentId
+    block: CanvasBlockValue
+  }> = []
+  for (const section of pageSectionsState.pageSections) {
+    if (section.type !== 'canvas') continue
+    for (const entry of section.canvas?.objects ?? []) {
+      const properties = tableDataState.tableDocValues[entry.$ref]
+      if (!properties) continue
+      if (readCanvasValue('shape', properties.shape) !== 'block') continue
+      const block = readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
+      if (block) found.push({ sectionId: section.id, objectId: entry.$ref, block })
+    }
+  }
+  return found
 }

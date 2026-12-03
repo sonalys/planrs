@@ -229,6 +229,29 @@ const iconDefinitions = {
       { type: 'path', d: 'M3.5 13h13M3.5 16.5h8' },
     ],
   },
+  // FR-CANVAS-196: an image fitted whole inside its box, and one filling it.
+  'image-fit': {
+    viewBox: '0 0 20 20',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.6,
+    shapes: [
+      { type: 'rect', x: 2.5, y: 2.5, width: 15, height: 15, rx: 1.5 },
+      { type: 'rect', x: 5.5, y: 7, width: 9, height: 6, rx: 1 },
+    ],
+  },
+  'image-fill': {
+    viewBox: '0 0 20 20',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.6,
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 2.5, y: 2.5, width: 15, height: 15, rx: 1.5 },
+      { type: 'path', d: 'M2.5 14l4.5-4.5 4 4 2-2 4.5 4.5' },
+      { type: 'circle', cx: 13, cy: 6.5, r: 1.5 },
+    ],
+  },
   page: {
     viewBox: '0 0 16 16',
     width: 16,
@@ -732,6 +755,82 @@ const iconDefinitions = {
       },
       { type: 'path', d: 'M10 10.1a2.8 2.8 0 0 0 3.9 3.9' },
       { type: 'path', d: 'm3.5 3.5 17 17' },
+    ],
+  },
+  // Canvas block objects (FR-CANVAS-173), on a 24 unit grid.
+  insert: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 3.5, y: 3.5, width: 17, height: 17, rx: 3 },
+      { type: 'path', d: 'M12 8v8M8 12h8' },
+    ],
+  },
+  image: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 3, y: 4, width: 18, height: 16, rx: 2 },
+      { type: 'circle', cx: 9, cy: 9.5, r: 1.6 },
+      { type: 'path', d: 'm21 15.5-5-5-9.5 9.5' },
+    ],
+  },
+  table: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 3, y: 4, width: 18, height: 16, rx: 2 },
+      { type: 'path', d: 'M3 9.5h18M3 14.75h18M9.5 4v16' },
+    ],
+  },
+  checklist: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'path', d: 'm3.5 6.5 1.5 1.5 3-3M3.5 12.5 5 14l3-3M3.5 18.5 5 20l3-3' },
+      { type: 'path', d: 'M12 7h9M12 13h9M12 19h9' },
+    ],
+  },
+  'block-view': {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'rect', x: 3, y: 5, width: 18, height: 14, rx: 2 },
+      { type: 'path', d: 'm9 15 6-6M10.5 9H15v4.5' },
+    ],
+  },
+  dict: {
+    viewBox: '0 0 24 24',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.8,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M8 4c-2 0-3 1-3 3v2c0 1.5-.8 2.5-2 3 1.2.5 2 1.5 2 3v2c0 2 1 3 3 3M16 4c2 0 3 1 3 3v2c0 1.5.8 2.5 2 3-1.2.5-2 1.5-2 3v2c0 2-1 3-3 3',
+      },
     ],
   },
 } satisfies Record<string, IconDefinition>

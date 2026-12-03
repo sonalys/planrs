@@ -1,7 +1,9 @@
 import { render, screen } from '@testing-library/svelte'
+import { createRawSnippet } from 'svelte'
 import { cdp, userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasObject } from '@/lib/models/canvas'
+import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
 import { documentId, type DocumentId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 
@@ -31,6 +33,7 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     corner: 'round',
     text_align: 'center',
     text_valign: 'middle',
+    scale: 1,
     links: {},
     locked: [],
     start: null,
@@ -341,6 +344,130 @@ async function touch(
     touchPoints: fingers.map((finger, id) => ({ ...framePoint(finger.x, finger.y), id })),
   })
 }
+
+/** A real mouse button at a point in this frame. */
+async function mouse(
+  type: 'mousePressed' | 'mouseMoved' | 'mouseReleased',
+  at: { x: number; y: number },
+): Promise<void> {
+  const session = cdp() as unknown as {
+    send: (method: string, params: object) => Promise<unknown>
+  }
+  await session.send('Input.dispatchMouseEvent', {
+    type,
+    ...framePoint(at.x, at.y),
+    button: 'left',
+    buttons: type === 'mouseReleased' ? 0 : 1,
+    clickCount: type === 'mouseMoved' ? 0 : 1,
+  })
+}
+
+describe('CanvasBlock block objects with real input', () => {
+  const lower = documentId('0190a000-0000-7000-8000-00000000e004')
+  const upper = documentId('0190a000-0000-7000-8000-00000000e005')
+
+  /**
+   * Block objects whose content is a button over a layer of its own, raised
+   * above everything else in the content, as a sticky header or an open
+   * editor is.
+   */
+  function blocks(objects: CanvasObject[]) {
+    const onchange = vi.fn()
+    block += 1
+    const blockContent = createRawSnippet<[CanvasEmbedContext]>((context) => ({
+      render: () =>
+        `<div data-test-embed="${context().objectId}"><div data-test-layer style="position: absolute; inset: 0; z-index: 5"><button type="button">Cell</button></div></div>`,
+    }))
+    const view = render(CanvasBlock, {
+      props: {
+        sectionId: `canvas-browser-${block}`,
+        objects,
+        blockContent,
+        height: 420,
+        canWrite: true,
+        oncreate: vi.fn(async () => null),
+        onchange,
+        onremove: vi.fn(),
+        onduplicate: vi.fn(async () => []),
+        onlayer: vi.fn(),
+        onheight: vi.fn(),
+        onlink: vi.fn(),
+        onunlink: vi.fn(),
+        onpointer: vi.fn(),
+        onselection: vi.fn(),
+        onview: vi.fn(),
+        onexit: vi.fn(),
+        onvalue: vi.fn(),
+      },
+    })
+    const bar = (id: DocumentId) => {
+      const element = view.container.querySelector<HTMLElement>(
+        `[data-canvas-block-bar="${id}"]`,
+      )
+      if (!element) throw new Error(`no top bar for ${id}`)
+      return element
+    }
+    const selected = () =>
+      [...view.container.querySelectorAll<HTMLElement>('.canvas-object.selected')].map(
+        (element) => element.dataset.canvasObject,
+      )
+    return { ...view, onchange, bar, selected }
+  }
+
+  const blockObject = (id: DocumentId, values: Partial<CanvasObject> = {}) =>
+    shape(id, {
+      shape: 'block',
+      width: 300,
+      height: 200,
+      block: { type: 'checklist', checklist: { $ref: id } },
+      ...values,
+    })
+
+  // FR-CANVAS-176, NFR-CANVAS-001
+  it('leaves a press in the content to the block and moves it by its top bar', async () => {
+    const { container, onchange, bar, selected } = blocks([blockObject(upper)])
+    const button = container.querySelector<HTMLButtonElement>(
+      `[data-test-embed="${upper}"] button`,
+    )
+    if (!button) throw new Error('no content')
+    await userEvent.click(button)
+    expect(selected()).toEqual([])
+    expect(document.activeElement).toBe(button)
+    expect(onchange).not.toHaveBeenCalled()
+    const world = container.querySelector<HTMLElement>('.canvas-world')
+    const zoom = Number(world?.style.transform.match(/scale\(([\d.]+)\)/)?.[1] ?? 1)
+    const box = bar(upper).getBoundingClientRect()
+    const start = { x: box.left + 60, y: box.top + box.height / 2 }
+    await mouse('mousePressed', start)
+    for (let step = 1; step <= 4; step += 1) {
+      await mouse('mouseMoved', { x: start.x + step * 10, y: start.y + step * 6 })
+    }
+    await mouse('mouseReleased', { x: start.x + 40, y: start.y + 24 })
+    await expect.poll(() => onchange.mock.calls.length).toBe(1)
+    expect(onchange).toHaveBeenCalledWith([
+      {
+        id: upper,
+        values: { x: 20 + Math.round(40 / zoom), y: 40 + Math.round(24 / zoom) },
+      },
+    ])
+    expect(selected()).toEqual([upper])
+  })
+
+  // FR-CANVAS-175, FR-CANVAS-176
+  it('keeps the raised layers of a block object beneath the objects above it', () => {
+    const { bar } = blocks([
+      blockObject(lower, { x: 20, y: 40 }),
+      blockObject(upper, { x: 100, y: 100 }),
+    ])
+    // The lower object's content lies under the upper object's top bar.
+    const box = bar(upper).getBoundingClientRect()
+    const hit = document.elementFromPoint(
+      box.left + box.width / 2,
+      box.top + box.height / 2,
+    )
+    expect(hit?.closest('[data-canvas-block-bar]')).toBe(bar(upper))
+  })
+})
 
 describe('CanvasBlock with real fingers', () => {
   // A failed case must not leave fingers down for the next one.

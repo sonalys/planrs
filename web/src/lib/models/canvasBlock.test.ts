@@ -1,0 +1,192 @@
+import { describe, expect, it } from 'vitest'
+import {
+  CANVAS_BLOCK_BAR_HEIGHT,
+  CANVAS_BLOCK_BAR_HEIGHT_COARSE,
+  CANVAS_BLOCK_DEFAULT_SIZE,
+  CANVAS_BLOCK_KINDS,
+  type CanvasBlockValue,
+  canvasBlockBarHeight,
+  canvasBlockRect,
+  canvasBlockStoredValue,
+  canvasLinkLayout,
+  inCanvasBlockContent,
+  readCanvasBlock,
+} from './canvasBlock'
+import { documentId } from './ids'
+
+/*
+ * Requirements: the value a block object keeps in its document
+ * (FR-CANVAS-174), where a new one goes (FR-CANVAS-173), and how tall its
+ * top bar is drawn and hit (FR-CANVAS-175, FR-CANVAS-176).
+ */
+
+const blob = documentId('0190a000-0000-7000-8000-00000000b001')
+const list = documentId('0190a000-0000-7000-8000-00000000b002')
+const page = documentId('0190a000-0000-7000-8000-00000000b003')
+const row = documentId('0190a000-0000-7000-8000-00000000b004')
+
+const EVERY_KIND: CanvasBlockValue[] = [
+  { type: 'image', image: { blob, width: 640, height: 480, alt: 'Plan' }, fit: 'fill' },
+  {
+    type: 'link',
+    link: { href: 'https://example.com', title: 'Example', layout: 'side' },
+  } as CanvasBlockValue,
+  {
+    type: 'table',
+    table: { columns: [], rows: [{ $ref: row }] },
+  } as unknown as CanvasBlockValue,
+  { type: 'checklist', checklist: { $ref: list } },
+  {
+    type: 'view',
+    view: { $ref: page, block: '0190a000-0000-7000-8000-00000000b005' },
+  } as CanvasBlockValue,
+  { type: 'list' },
+  { type: 'dict' },
+]
+
+describe('reading a block value', () => {
+  // FR-CANVAS-174
+  it.each(EVERY_KIND.map((value) => [value.type, value] as const))(
+    'reads a stored %s value back as it was stored',
+    (_type, value) => {
+      expect(readCanvasBlock(canvasBlockStoredValue(value))).toEqual(value)
+    },
+  )
+
+  // FR-CANVAS-174
+  it('covers every kind the Insert menu offers', () => {
+    expect(EVERY_KIND.map((value) => value.type)).toEqual([...CANVAS_BLOCK_KINDS])
+  })
+
+  // FR-CANVAS-180, FR-CANVAS-183
+  it('reads a link without an address and a view without a source as null', () => {
+    expect(readCanvasBlock({ type: 'link', link: null })).toEqual({
+      type: 'link',
+      link: null,
+    })
+    expect(readCanvasBlock({ type: 'link' })).toEqual({ type: 'link', link: null })
+    expect(readCanvasBlock({ type: 'view', view: null })).toEqual({
+      type: 'view',
+      view: null,
+    })
+    expect(readCanvasBlock({ type: 'view' })).toEqual({ type: 'view', view: null })
+  })
+
+  // FR-CANVAS-196
+  it('reads an image filled only when it says fill, and fitted otherwise', () => {
+    const image = { blob }
+    expect(readCanvasBlock({ type: 'image', image, fit: 'fill' })).toEqual({
+      type: 'image',
+      image,
+      fit: 'fill',
+    })
+    for (const fit of [undefined, 'fit', 'cover', 1, null]) {
+      expect(readCanvasBlock({ type: 'image', image, fit })).toEqual({
+        type: 'image',
+        image,
+      })
+    }
+  })
+
+  // FR-CANVAS-180
+  it('shows a link card as stored, or as its box suits', () => {
+    const href = 'https://example.com'
+    expect(canvasLinkLayout({ href, layout: 'side' }, 100, 200)).toBe('side')
+    expect(canvasLinkLayout({ href, layout: 'stacked' }, 400, 100)).toBe('stacked')
+    expect(canvasLinkLayout({ href }, 100, 70)).toBe('stacked')
+    expect(canvasLinkLayout(null, 100, 69)).toBe('side')
+  })
+
+  // FR-CANVAS-175
+  it.each([
+    ['nothing', undefined],
+    ['null', null],
+    ['a string', 'image'],
+    ['an array', [{ type: 'list' }]],
+    ['no type', { image: { blob } }],
+    ['an unknown kind', { type: 'canvas' }],
+    ['a canvas-typed property value', { type: 'string', value: 'image' }],
+    ['an image without a blob', { type: 'image', image: { alt: 'x' } }],
+    ['an image that is not an object', { type: 'image', image: blob }],
+    ['a link without an address', { type: 'link', link: { title: 'x' } }],
+    ['a table without rows', { type: 'table', table: { columns: [] } }],
+    ['a table without columns', { type: 'table', table: { rows: [] } }],
+    ['a checklist without a list', { type: 'checklist', checklist: {} }],
+    ['a checklist that is a string', { type: 'checklist', checklist: list }],
+    ['a view without a block', { type: 'view', view: { $ref: page } }],
+  ])('reads %s as no block value', (_label, raw) => {
+    expect(readCanvasBlock(raw)).toBeNull()
+  })
+
+  // FR-CANVAS-174
+  it('stores a deep copy, so changing the value later does not change it', () => {
+    const value: CanvasBlockValue = {
+      type: 'image',
+      image: { blob, width: 10 },
+    }
+    const stored = canvasBlockStoredValue(value) as {
+      image: { width: number }
+    }
+    expect(stored).toEqual(value)
+    expect(stored).not.toBe(value)
+    expect(stored.image).not.toBe(value.image)
+    value.image.width = 99
+    expect(stored.image.width).toBe(10)
+  })
+})
+
+describe('the frame of a block object', () => {
+  // FR-CANVAS-176
+  it('makes the top bar taller under a coarse pointer', () => {
+    expect(canvasBlockBarHeight(false)).toBe(CANVAS_BLOCK_BAR_HEIGHT)
+    expect(canvasBlockBarHeight(true)).toBe(CANVAS_BLOCK_BAR_HEIGHT_COARSE)
+    expect(canvasBlockBarHeight(true)).toBeGreaterThan(canvasBlockBarHeight(false))
+  })
+
+  // FR-CANVAS-173
+  it.each(CANVAS_BLOCK_KINDS.map((kind) => [kind]))(
+    'centres a new %s object on the point, on whole units',
+    (kind) => {
+      const rect = canvasBlockRect(kind, { x: 100.3, y: -40.7 })
+      const size = CANVAS_BLOCK_DEFAULT_SIZE[kind]
+      expect(rect.width).toBe(size.width)
+      expect(rect.height).toBe(size.height)
+      expect(Number.isInteger(rect.x)).toBe(true)
+      expect(Number.isInteger(rect.y)).toBe(true)
+      expect(Math.abs(rect.x + rect.width / 2 - 100.3)).toBeLessThanOrEqual(0.5)
+      expect(Math.abs(rect.y + rect.height / 2 - -40.7)).toBeLessThanOrEqual(0.5)
+    },
+  )
+
+  // FR-CANVAS-176
+  it('tells the content below the top bar from the bar and the outside', () => {
+    const box = { x: 100, y: 50, width: 200, height: 120 }
+    // In the bar.
+    expect(inCanvasBlockContent(box, { x: 150, y: 50 }, 28)).toBe(false)
+    expect(inCanvasBlockContent(box, { x: 150, y: 77 }, 28)).toBe(false)
+    // In the content, edges included.
+    expect(inCanvasBlockContent(box, { x: 150, y: 78 }, 28)).toBe(true)
+    expect(inCanvasBlockContent(box, { x: 100, y: 170 }, 28)).toBe(true)
+    expect(inCanvasBlockContent(box, { x: 300, y: 100 }, 28)).toBe(true)
+    // A coarse bar covers more.
+    expect(inCanvasBlockContent(box, { x: 150, y: 80 }, 36)).toBe(false)
+    // Outside the object.
+    expect(inCanvasBlockContent(box, { x: 99, y: 100 }, 28)).toBe(false)
+    expect(inCanvasBlockContent(box, { x: 301, y: 100 }, 28)).toBe(false)
+    expect(inCanvasBlockContent(box, { x: 150, y: 171 }, 28)).toBe(false)
+    // An object no taller than its bar is all bar.
+    const flat = { ...box, height: 20 }
+    expect(inCanvasBlockContent(flat, { x: 150, y: 60 }, 28)).toBe(false)
+  })
+
+  // FR-CANVAS-200
+  it('measures the top bar at the object scale', () => {
+    const box = { x: 100, y: 50, width: 200, height: 120 }
+    // At 200% the bar is 56 units tall.
+    expect(inCanvasBlockContent({ ...box, scale: 2 }, { x: 150, y: 105 }, 28)).toBe(false)
+    expect(inCanvasBlockContent({ ...box, scale: 2 }, { x: 150, y: 106 }, 28)).toBe(true)
+    // At 50%, 14.
+    expect(inCanvasBlockContent({ ...box, scale: 0.5 }, { x: 150, y: 63 }, 28)).toBe(false)
+    expect(inCanvasBlockContent({ ...box, scale: 0.5 }, { x: 150, y: 64 }, 28)).toBe(true)
+  })
+})

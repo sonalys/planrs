@@ -2086,6 +2086,9 @@
     const active = document.activeElement
     const at = active && active !== document.body ? active : document.body
     if (takesTextPaste(at)) return false
+    // FR-CANVAS-179, FR-CANVAS-180: a canvas, and the block objects on it,
+    // take their own pastes.
+    if (at.closest('[data-canvas-paste]')) return false
     // A paste elsewhere in the app, such as the sidebar, is not the page's.
     const inPage = bridge.contains(at)
     if (!inPage && !at.contains(bridge)) return false

@@ -174,9 +174,11 @@ let selectedOfflinePolicy = $derived<OfflinePagePolicy>(
 )
 
 // The documents the page's blocks name: a view's source, and the list of
-// each checklist block (FR-CHECK-054), so both stay available offline.
+// each checklist block (FR-CHECK-054), so both stay available offline. The
+// table, checklist, and view objects of its canvases name them as blocks do
+// (DR-0057); their tables' rows come with the table configs.
 let blockLinks = $derived(
-  pageSectionsState.pageSections.flatMap((section) => {
+  pageSectionsState.pageAndCanvasSections.flatMap((section) => {
     // A view's source page, named by a bare reference: the block it shows
     // is not a section of that page.
     if (section.type === 'view' && section.view) {

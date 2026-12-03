@@ -39,7 +39,8 @@ vi.mock('@/lib/api/documentSockets', () => ({
   },
 }))
 
-const { loadChecklistPreview, loadTablePreview } = await import('./viewPreviews')
+const { loadCanvasPreview, loadChecklistPreview, loadTablePreview } =
+  await import('./viewPreviews')
 
 function store(id: DocumentId, build: (document: WasmCrdtDocument) => void): void {
   const document = new WasmCrdtDocument()
@@ -125,5 +126,45 @@ describe('view source previews while offline', () => {
 
     expect(preview.rows).toEqual([[OFFLINE_REFERENCE], ['']])
     expect(preview.rows.flat()).not.toContain(REDACTED_REFERENCE)
+  })
+})
+
+describe('canvas previews', () => {
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  // FR-CANVAS-190
+  it('marks a block object by its block value, and nothing else', async () => {
+    const [block, plain, broken] = [newDocumentId(), newDocumentId(), newDocumentId()]
+    const at = (document: WasmCrdtDocument, x: number) => {
+      document.setProperty('x', JSON.stringify({ type: 'float', value: x }))
+      document.setProperty('y', JSON.stringify({ type: 'float', value: 0 }))
+      document.setProperty('width', JSON.stringify({ type: 'float', value: 120 }))
+      document.setProperty('height', JSON.stringify({ type: 'float', value: 80 }))
+    }
+    store(block, (document) => {
+      at(document, 0)
+      document.setProperty('shape', JSON.stringify({ type: 'string', value: 'block' }))
+      document.setProperty('block', JSON.stringify({ type: 'view', view: null }))
+    })
+    store(plain, (document) => at(document, 200))
+    store(broken, (document) => {
+      at(document, 400)
+      document.setProperty('block', JSON.stringify({ type: 'image' }))
+    })
+    for (const id of [block, plain, broken]) {
+      access.visibility.set(id, { visible: true, request: false, offline: false })
+    }
+
+    const preview = await loadCanvasPreview({
+      objects: [{ $ref: block }, { $ref: plain }, { $ref: broken }],
+    })
+
+    expect(preview.shapes.map((shape) => [shape.id, shape.block])).toEqual([
+      [block, 'view'],
+      [plain, null],
+      [broken, null],
+    ])
   })
 })

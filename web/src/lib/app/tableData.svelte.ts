@@ -28,14 +28,15 @@ class TableDataState {
   tableDocOffline = $state<Record<DocumentId, boolean>>({})
   /**
    * DR-0037: the tables the open page's views show, by view block id, with
-   * where their pages are in being read.
+   * where their pages are in being read. A view object on a canvas is keyed
+   * by its document id (DR-0057).
    */
   viewTables = $derived.by(() => {
     const configs: Record<string, TableSectionConfig> = {}
     const statuses: Record<string, 'idle' | 'loading' | 'ready' | 'error'> =
       {}
     const errors: Record<string, string> = {}
-    for (const section of pageSectionsState.pageSections) {
+    for (const section of pageSectionsState.pageAndCanvasSections) {
       if (section.type !== 'view' || section.draft || !section.view) continue
       const source = viewSourceState(section.view.$ref)
       const target = viewSourceBlock(section.view.$ref, section.view.block)
@@ -55,12 +56,13 @@ class TableDataState {
   viewTableStatuses = $derived(this.viewTables.statuses)
   viewTableErrors = $derived(this.viewTables.errors)
   activeTableSectionId = $state<string | null>(null)
+  // DR-0057: a table object on a canvas is a table like a page's.
   tableSection = $derived(
-    pageSectionsState.pageSections.find(
+    pageSectionsState.pageAndCanvasSections.find(
       (section) =>
         section.id === this.activeTableSectionId && section.type === 'table',
     ) ??
-      pageSectionsState.pageSections.find(
+      pageSectionsState.pageAndCanvasSections.find(
         (section) => section.type === 'table',
       ) ??
       null,
@@ -69,7 +71,7 @@ class TableDataState {
     this.tableSection?.table ?? { columns: [], rows: [], cells: {} },
   )
   tableConfigs = $derived(
-    pageSectionsState.pageSections.flatMap((section) =>
+    pageSectionsState.pageAndCanvasSections.flatMap((section) =>
       section.type === 'table'
         ? [section.table ?? { columns: [], rows: [], cells: {} }]
         : [],

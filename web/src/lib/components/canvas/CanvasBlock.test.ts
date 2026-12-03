@@ -1,11 +1,13 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
-import { tick } from 'svelte'
+import { createRawSnippet, tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
 import {
   CANVAS_INKS,
   type CanvasObject,
   type CanvasStyle,
+  type Point,
 } from '@/lib/models/canvas'
+import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvasBlock'
 import { documentId, type DocumentId, userId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 
@@ -115,6 +117,7 @@ function shape(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject
     corner: 'round',
     text_align: 'center',
     text_valign: 'middle',
+    scale: 1,
     links: {},
     locked: [],
     start: null,
@@ -1931,6 +1934,76 @@ describe('CanvasBlock', () => {
     expect(onselection).toHaveBeenLastCalledWith([])
   })
 
+  // FR-CANVAS-193
+  it('reports one or several selected objects, in selection order, to name them in the address', async () => {
+    const { pointer, onselection } = setup()
+    await pointer('pointerdown', 350, 130)
+    await pointer('pointerup', 350, 130)
+    expect(onselection).toHaveBeenLastCalledWith([second])
+    await pointer('pointerdown', 150, 130, { shiftKey: true })
+    await pointer('pointerup', 150, 130, { shiftKey: true })
+    expect(onselection).toHaveBeenLastCalledWith([second, first])
+    await pointer('pointerdown', 600, 380)
+    await pointer('pointerup', 600, 380)
+    expect(onselection).toHaveBeenLastCalledWith([])
+  })
+
+  // FR-CANVAS-194
+  it('centres the view on a linked selection, zooming out to fit but never in, and focuses the canvas', async () => {
+    // jsdom lays nothing out: give the surface a size.
+    const width = vi
+      .spyOn(HTMLElement.prototype, 'clientWidth', 'get')
+      .mockReturnValue(800)
+    const height = vi
+      .spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+      .mockReturnValue(400)
+    const missing = documentId('0190a000-0000-7000-8000-00000000d0ff')
+    try {
+      // Two small objects: centred at 100%, which they fit at twice over.
+      const small = setup({
+        selectRequest: { ids: [second, first], key: 1, reveal: true },
+      })
+      const world = (container: HTMLElement) =>
+        container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+      await tick()
+      // The canvas holds a selection in its list order (FR-CANVAS-110).
+      expect(small.onselection).toHaveBeenLastCalledWith([first, second])
+      expect(world(small.container)).toBe('translate(150px, 70px) scale(1)')
+      expect(document.activeElement).toBe(small.surface)
+      small.unmount()
+      // One wider than the view: zoomed out until it fits inside the margin.
+      // An object the canvas does not draw once loaded is left out.
+      const wide = setup({
+        objects: [shape(first, { x: 0, y: 0, width: 1472, height: 100 })],
+        selectRequest: { ids: [first, missing], key: 1, reveal: true },
+      })
+      await tick()
+      expect(wide.onselection).toHaveBeenLastCalledWith([first])
+      expect(world(wide.container)).toBe('translate(32px, 175px) scale(0.5)')
+      expect(document.activeElement).toBe(wide.surface)
+      wide.unmount()
+      // While the canvas is still loading, it waits for every object.
+      const waiting = setup({
+        loading: true,
+        selectRequest: { ids: [first, missing], key: 1, reveal: true },
+      })
+      await tick()
+      expect(waiting.onselection).not.toHaveBeenCalled()
+      // jsdom writes `translate(0px)` for 0, 0.
+      expect(world(waiting.container)).toBe('translate(0px) scale(1)')
+      await waiting.rerender({
+        loading: false,
+        objects: [shape(first), shape(missing, { x: 300 })],
+      })
+      await tick()
+      expect(waiting.onselection).toHaveBeenLastCalledWith([first, missing])
+      expect(document.activeElement).toBe(waiting.surface)
+    } finally {
+      width.mockRestore()
+      height.mockRestore()
+    }
+  })
+
   // FR-CANVAS-063
   it('outlines what other people have selected in their colours', async () => {
     const arrow = documentId('0190a000-0000-7000-8000-00000000d009')
@@ -2243,5 +2316,960 @@ describe('CanvasBlock', () => {
     expect(onchange).toHaveBeenCalledWith([
       { id: first, values: { x: 101, y: 100 } },
     ])
+  })
+})
+
+const blockId = documentId('0190a000-0000-7000-8000-00000000d005')
+const CHECKLIST: CanvasBlockValue = { type: 'checklist', checklist: { $ref: page } }
+
+/** A checklist object: its top bar is y 100–128, its content 128–300. */
+function blockObject(id: DocumentId, values: Partial<CanvasObject> = {}): CanvasObject {
+  return shape(id, {
+    shape: 'block',
+    x: 100,
+    y: 100,
+    width: 300,
+    height: 200,
+    text: '',
+    block: CHECKLIST,
+    ...values,
+  })
+}
+
+/**
+ * Block content with a button and a field of its own, which keeps how it was
+ * drawn: `context(id)` reads an object's context as it is now.
+ */
+function embeds() {
+  const contexts = new Map<string, () => CanvasEmbedContext>()
+  const blockContent = createRawSnippet<[CanvasEmbedContext]>((context) => ({
+    render: () => {
+      const drawn = context()
+      return `<div class="test-embed" data-object="${drawn.objectId}" data-kind="${drawn.block.type}" data-can-write="${drawn.canWrite}" data-in-view="${drawn.inView}" data-size="${drawn.width}x${drawn.height}"><button type="button">Cell</button><input aria-label="Entry"></div>`
+    },
+    setup: () => {
+      contexts.set(context().objectId, context)
+    },
+  }))
+  return { blockContent, context: (id: DocumentId) => contexts.get(id)?.() }
+}
+
+/** What a paste or a drop carries. */
+function transfer(data: { files?: File[]; text?: string; html?: string }) {
+  return {
+    files: data.files ?? [],
+    items: [],
+    types: [
+      ...(data.files?.length ? ['Files'] : []),
+      ...(data.text ? ['text/plain'] : []),
+    ],
+    getData: (type: string) =>
+      type === 'text/plain'
+        ? (data.text ?? '')
+        : type === 'text/html'
+          ? (data.html ?? '')
+          : '',
+  }
+}
+
+async function paste(
+  target: Element,
+  data: { files?: File[]; text?: string; html?: string },
+): Promise<Event> {
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', { value: transfer(data) })
+  await fireEvent(target, event)
+  return event
+}
+
+async function dragFiles(
+  type: 'dragover' | 'drop',
+  target: Element,
+  x: number,
+  y: number,
+  files: File[],
+): Promise<Event> {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    clientX: x,
+    clientY: y,
+  })
+  Object.defineProperty(event, 'dataTransfer', { value: transfer({ files }) })
+  await fireEvent(target, event)
+  return event
+}
+
+const png = new File(['png'], 'plan.png', { type: 'image/png' })
+
+/** A canvas with a checklist object and a rectangle beside it. */
+function setupBlocks(props: Record<string, unknown> = {}) {
+  const content = embeds()
+  const view = setup({
+    objects: [blockObject(blockId), shape(second, { x: 500, y: 100 })],
+    blockContent: content.blockContent,
+    ...props,
+  })
+  // jsdom lays nothing out: give the surface a size, so the view has a middle
+  // at (400, 210).
+  view.surface.getBoundingClientRect = () => new DOMRect(0, 0, 800, 420)
+  const frame = () =>
+    view.container.querySelector<HTMLElement>(`[data-canvas-object="${blockId}"]`)
+  const embed = () => {
+    const node = view.container.querySelector<HTMLElement>(
+      `.test-embed[data-object="${blockId}"]`,
+    )
+    if (!node) throw new Error('no block content')
+    return node
+  }
+  /** A mouse event on the button inside the content, at a canvas point. */
+  const inContent = async (type: string, x: number, y: number, init = {}) => {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      clientX: x,
+      clientY: y,
+      button: 0,
+      ...init,
+    })
+    await fireEvent(embed().querySelector('button') as HTMLElement, event)
+    return event
+  }
+  const insert = () =>
+    within(view.container).getByRole('button', { name: 'Insert' })
+  /** Double-click the rectangle, to edit its text. */
+  const editRectangle = async () => {
+    await fireEvent(
+      view.surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 550, clientY: 130 }),
+    )
+    const editor = view.container.querySelector<HTMLTextAreaElement>(
+      '.canvas-text-editor',
+    )
+    if (!editor) throw new Error('no text editor')
+    return editor
+  }
+  return { ...view, ...content, frame, embed, inContent, insert, editRectangle }
+}
+
+describe('block objects', () => {
+  // FR-CANVAS-175
+  it('draws a frame with a top bar and the content filling the rest', async () => {
+    const { frame, embed, context, rerender } = setupBlocks()
+    expect(frame()?.classList.contains('canvas-block-object')).toBe(true)
+    expect(frame()?.dataset).toMatchObject({ shape: 'block', block: 'checklist' })
+    expect(frame()?.getAttribute('role')).toBe('group')
+    expect(frame()?.style.width).toBe('300px')
+    expect(frame()?.style.height).toBe('200px')
+    const bar = frame()?.querySelector('[data-canvas-block-bar]')
+    expect(bar?.querySelector('.canvas-block-icon svg')).not.toBeNull()
+    // With no title, the bar names the kind.
+    expect(bar?.querySelector('.canvas-block-title')?.textContent).toBe('Checklist')
+    const content = frame()?.querySelector(`[data-canvas-block-content="${blockId}"]`)
+    expect(content?.contains(embed())).toBe(true)
+    expect(bar?.contains(embed())).toBe(false)
+    // The content is drawn with the box below the bar.
+    expect(embed().dataset).toMatchObject({
+      kind: 'checklist',
+      canWrite: 'true',
+      inView: 'false',
+      size: '300x172',
+    })
+    expect(context(blockId)).toMatchObject({
+      objectId: blockId,
+      block: CHECKLIST,
+      text: '',
+      canWrite: true,
+      inView: false,
+      width: 300,
+      height: 172,
+      zoom: 1,
+      selected: false,
+    })
+    await rerender({ objects: [blockObject(blockId, { text: 'Groceries' })] })
+    expect(frame()?.querySelector('.canvas-block-title')?.textContent).toBe(
+      'Groceries',
+    )
+    expect(screen.getByRole('group', { name: 'Checklist: Groceries' })).toBe(frame())
+  })
+
+  // FR-CANVAS-175
+  it('draws an object whose block value is missing as a rectangle', () => {
+    const { frame, container } = setupBlocks({
+      objects: [blockObject(blockId, { block: null, text: 'Lost' })],
+    })
+    expect(frame()?.classList.contains('canvas-block-object')).toBe(false)
+    expect(frame()?.querySelector('[data-canvas-block-bar]')).toBeNull()
+    expect(container.querySelector('.test-embed')).toBeNull()
+    const art = frame()?.querySelector('.canvas-shape')
+    expect(art).not.toBeNull()
+    expect(art?.classList.contains('ellipse')).toBe(false)
+    expect(frame()?.querySelector('.canvas-object-text')?.textContent).toBe('Lost')
+  })
+
+  // FR-CANVAS-176, NFR-CANVAS-001
+  it('selects and moves a block object from its top bar', async () => {
+    const { pointer, selectedIds, onchange, frame, context, surface } = setupBlocks()
+    surface.setPointerCapture = vi.fn()
+    await pointer('pointerdown', 150, 110)
+    expect(selectedIds()).toEqual([blockId])
+    expect(context(blockId)?.selected).toBe(true)
+    expect(surface.setPointerCapture).toHaveBeenCalled()
+    await pointer('pointermove', 190, 140)
+    expect(frame()?.style.left).toBe('140px')
+    expect(onchange).not.toHaveBeenCalled()
+    await pointer('pointerup', 190, 140)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { x: 140, y: 130 } },
+    ])
+  })
+
+  // FR-CANVAS-176
+  it('leaves a press, double click, and right click in the content to the block', async () => {
+    const { pointer, inContent, selectedIds, onchange, oncreate, surface, frame, container } =
+      setupBlocks()
+    surface.setPointerCapture = vi.fn()
+    const world = () =>
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+    const before = world()
+    const press = await inContent('pointerdown', 150, 200)
+    expect(press.defaultPrevented).toBe(false)
+    expect(selectedIds()).toEqual([])
+    expect(surface.setPointerCapture).not.toHaveBeenCalled()
+    // Neither a move nor a pan follows.
+    await pointer('pointermove', 220, 260)
+    await pointer('pointerup', 220, 260)
+    expect(frame()?.style.left).toBe('100px')
+    expect(world()).toBe(before)
+    expect(onchange).not.toHaveBeenCalled()
+    // A double click edits no title and starts no text.
+    await inContent('dblclick', 150, 200)
+    expect(container.querySelector('.canvas-text-editor')).toBeNull()
+    expect(oncreate).not.toHaveBeenCalled()
+    // A right click keeps the browser's menu.
+    const right = await inContent('contextmenu', 150, 200, { button: 2 })
+    expect(right.defaultPrevented).toBe(false)
+    expect(screen.queryByRole('menuitem', { name: 'Properties…' })).toBeNull()
+    expect(selectedIds()).toEqual([])
+  })
+
+  // FR-CANVAS-176
+  it('edits the title and opens the menu from the top bar', async () => {
+    const { surface, container, menu, onchange } = setupBlocks()
+    await fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 110 }),
+    )
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '.canvas-block-title-editor',
+    )
+    if (!editor) throw new Error('no title editor')
+    expect(editor.value).toBe('')
+    await fireEvent.input(editor, { target: { value: 'Groceries' } })
+    await fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { text: 'Groceries' } },
+    ])
+    expect(container.querySelector('.canvas-block-title-editor')).toBeNull()
+    await menu(150, 110)
+    expect(screen.getByRole('menuitem', { name: 'Properties…' })).toBeTruthy()
+  })
+
+  /** A list object of its own, named `title`. */
+  const listObject = (title = '') =>
+    blockObject(blockId, {
+      block: { type: 'list' },
+      text: 'alpha',
+      textValue: { type: 'list', item_type: 'string', value: ['alpha'] },
+      title,
+    })
+  const titleEditor = (container: HTMLElement) =>
+    container.querySelector<HTMLTextAreaElement>('.canvas-block-title-editor')
+  const doubleClickBar = (surface: HTMLElement) =>
+    fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 110 }),
+    )
+
+  // FR-CANVAS-191
+  it('renames a list object from its top bar, apart from its value', async () => {
+    const onrename = vi.fn()
+    const { surface, container, onchange, frame, rerender, pointer, embed } =
+      setupBlocks({ onrename, objects: [listObject()] })
+    expect(frame()?.querySelector('.canvas-block-title')?.textContent).toBe('List')
+    await doubleClickBar(surface)
+    const editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    expect(editor.value).toBe('')
+    expect(document.activeElement).toBe(editor)
+    await fireEvent.input(editor, { target: { value: 'Tags' } })
+    await fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(onrename).toHaveBeenCalledExactlyOnceWith(blockId, 'Tags')
+    expect(onchange).not.toHaveBeenCalled()
+    expect(titleEditor(container)).toBeNull()
+    expect(document.activeElement).toBe(surface)
+    await rerender({ objects: [listObject('Tags')] })
+    expect(frame()?.querySelector('.canvas-block-title')?.textContent).toBe('Tags')
+    // Enter on the selected list still moves into its value.
+    await pointer('pointerdown', 150, 110)
+    await pointer('pointerup', 150, 110)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(titleEditor(container)).toBeNull()
+    expect(document.activeElement).toBe(embed().querySelector('button'))
+  })
+
+  // FR-CANVAS-191
+  it('renames a table object from its menu, in its text', async () => {
+    const table: CanvasBlockValue = {
+      type: 'table',
+      table: { columns: [], rows: [], cells: {} },
+    }
+    const { menu, container, onchange } = setupBlocks({
+      objects: [blockObject(blockId, { block: table, text: 'Plan' })],
+    })
+    await menu(150, 110)
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    expect(screen.queryByRole('menu', { name: 'Object actions' })).toBeNull()
+    const editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    expect(editor.value).toBe('Plan')
+    expect(document.activeElement).toBe(editor)
+    await fireEvent.input(editor, { target: { value: 'Roadmap' } })
+    await fireEvent.blur(editor)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { text: 'Roadmap' } },
+    ])
+  })
+
+  // FR-CANVAS-191
+  it('writes nothing for a cancelled or unchanged name', async () => {
+    const onrename = vi.fn()
+    const { surface, container, menu, onchange } = setupBlocks({
+      onrename,
+      objects: [listObject('Tags')],
+    })
+    // Escape leaves the name as it was.
+    await doubleClickBar(surface)
+    let editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    expect(editor.value).toBe('Tags')
+    await fireEvent.input(editor, { target: { value: 'Other' } })
+    await fireEvent.keyDown(editor, { key: 'Escape' })
+    expect(titleEditor(container)).toBeNull()
+    expect(document.activeElement).toBe(surface)
+    // The same name again is not a change.
+    await menu(150, 110)
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    await fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(onrename).not.toHaveBeenCalled()
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-191
+  it('offers no rename to a reader, nor of a list where nothing is renamed', async () => {
+    const onrename = vi.fn()
+    const reader = setupBlocks({
+      onrename,
+      canWrite: false,
+      objects: [listObject()],
+    })
+    await doubleClickBar(reader.surface)
+    expect(titleEditor(reader.container)).toBeNull()
+    await reader.menu(150, 110)
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull()
+    reader.unmount()
+    // A canvas without a way to store the name, such as a view of it.
+    const view = setupBlocks({ objects: [listObject()] })
+    await doubleClickBar(view.surface)
+    expect(titleEditor(view.container)).toBeNull()
+    await view.menu(150, 110)
+    expect(screen.getByRole('menuitem', { name: 'Properties…' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull()
+    expect(onrename).not.toHaveBeenCalled()
+    expect(reader.onchange).not.toHaveBeenCalled()
+  })
+
+  const tabNames = () =>
+    screen.getAllByRole('tab').map((tab) => tab.textContent?.trim())
+
+  // FR-CANVAS-195
+  it('offers a block object its frame style and no text alignment', async () => {
+    const { properties, onchange } = setupBlocks()
+    await properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Data'])
+    for (const name of ['Stroke blue', 'Background blue', 'No border', 'Straight corners']) {
+      expect(screen.getByRole('button', { name })).toBeTruthy()
+    }
+    await fireEvent.click(screen.getByRole('button', { name: 'Background blue' }))
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { fill: 'blue' } },
+    ])
+  })
+
+  // FR-CANVAS-195, FR-CANVAS-196
+  it('offers one image object its fit', async () => {
+    const onimagefit = vi.fn()
+    const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const { properties, onchange } = setupBlocks({
+      onimagefit,
+      objects: [blockObject(blockId, { block: image })],
+    })
+    await properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Image', 'Data'])
+    await fireEvent.click(screen.getByRole('tab', { name: 'Image' }))
+    const fit = screen.getByRole('button', { name: 'Fit image' })
+    expect(fit.getAttribute('aria-pressed')).toBe('true')
+    // The fit it has is no change.
+    await fireEvent.click(fit)
+    expect(onimagefit).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Fill with image' }))
+    expect(onimagefit).toHaveBeenCalledExactlyOnceWith(blockId, 'fill')
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-195
+  it('offers one link object its card layout', async () => {
+    const onlinklayout = vi.fn()
+    const link = { href: 'https://example.com/' }
+    const { properties } = setupBlocks({
+      onlinklayout,
+      objects: [blockObject(blockId, { block: { type: 'link', link } })],
+    })
+    await properties(150, 110, 'Link')
+    expect(tabNames()).toEqual(['Style', 'Link', 'Data'])
+    // A wide box without a stored layout shows the image beside the text.
+    const side = screen.getByRole('button', { name: 'Image beside text' })
+    expect(side.getAttribute('aria-pressed')).toBe('true')
+    await fireEvent.click(side)
+    expect(onlinklayout).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Image on top' }))
+    expect(onlinklayout).toHaveBeenCalledExactlyOnceWith(blockId, link, 'stacked')
+  })
+
+  // FR-CANVAS-195
+  it('offers no fit or layout where it cannot be stored, or to a link without one', async () => {
+    const image: CanvasBlockValue = { type: 'image', image: { blob: page } }
+    const view = setupBlocks({ objects: [blockObject(blockId, { block: image })] })
+    await view.properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Data'])
+    view.unmount()
+    const empty = setupBlocks({
+      onlinklayout: vi.fn(),
+      objects: [blockObject(blockId, { block: { type: 'link', link: null } })],
+    })
+    await empty.properties(150, 110)
+    expect(tabNames()).toEqual(['Style', 'Data'])
+  })
+
+  // FR-CANVAS-195
+  it('aligns the text of the shapes only, with block objects selected too', async () => {
+    const { surface, properties, onchange, selectedIds } = setupBlocks()
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await properties(550, 130, 'Text')
+    expect(selectedIds()).toEqual([blockId, second])
+    await fireEvent.click(screen.getByRole('button', { name: 'Align text left' }))
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: second, values: { text_align: 'left' } },
+    ])
+    // The style still changes both.
+    await fireEvent.click(screen.getByRole('tab', { name: 'Style' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Dashed border' }))
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { stroke_style: 'dashed' } },
+      { id: second, values: { stroke_style: 'dashed' } },
+    ])
+  })
+
+  /**
+   * Select what is under (150, 110), the top bar at any scale, and drag the
+   * selection's handles: `resize(handle, from, to)` presses the handle at
+   * `from` and lets go at `to`; `press` stops before letting go.
+   */
+  async function handles(view: ReturnType<typeof setupBlocks>) {
+    await view.pointer('pointerdown', 150, 110)
+    await view.pointer('pointerup', 150, 110)
+    const press = async (handle: string, from: Point, to: Point) => {
+      const node = view.container.querySelector(`[data-canvas-handle="${handle}"]`)
+      if (!node) throw new Error(`no ${handle} handle`)
+      await fireEvent(
+        node,
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          clientX: from.x,
+          clientY: from.y,
+        }),
+      )
+      await view.pointer('pointermove', to.x, to.y)
+    }
+    const resize = async (handle: string, from: Point, to: Point) => {
+      await press(handle, from, to)
+      await view.pointer('pointerup', to.x, to.y)
+    }
+    return { press, resize }
+  }
+
+  // FR-CANVAS-177
+  it('stops a resize from a side at the smallest block object, at its scale', async () => {
+    const view = setupBlocks()
+    const { resize } = await handles(view)
+    await resize('e', { x: 400, y: 200 }, { x: 150, y: 200 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 120, height: 200 } },
+    ])
+    await resize('s', { x: 250, y: 300 }, { x: 250, y: 120 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 300, height: 72 } },
+    ])
+    // From the left or the top, the opposite side stays where it is.
+    await resize('w', { x: 100, y: 200 }, { x: 390, y: 200 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 280, y: 100, width: 120, height: 200 } },
+    ])
+    await resize('n', { x: 250, y: 100 }, { x: 250, y: 290 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 228, width: 300, height: 72 } },
+    ])
+    view.unmount()
+    // At 50%, the smallest is half as big.
+    const half = setupBlocks({ objects: [blockObject(blockId, { scale: 0.5 })] })
+    const halfHandles = await handles(half)
+    await halfHandles.resize('e', { x: 400, y: 200 }, { x: 150, y: 200 })
+    expect(half.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 60, height: 200 } },
+    ])
+    await halfHandles.resize('s', { x: 250, y: 300 }, { x: 250, y: 120 })
+    expect(half.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 300, height: 36 } },
+    ])
+  })
+
+  // FR-CANVAS-200
+  it('scales a block object from a corner as a whole, in one change', async () => {
+    const view = setupBlocks()
+    const { press, resize } = await handles(view)
+    const inner = () =>
+      view.frame()?.querySelector<HTMLElement>('.canvas-block-frame')?.style
+    // Drawn while it is dragged, stored once it is let go.
+    await press('se', { x: 400, y: 300 }, { x: 350, y: 270 })
+    expect(view.frame()?.style.width).toBe('255px')
+    expect(view.frame()?.style.height).toBe('170px')
+    expect(inner()?.transform).toBe('scale(0.85)')
+    expect(view.onchange).not.toHaveBeenCalled()
+    await view.pointer('pointerup', 350, 270)
+    expect(view.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { x: 100, y: 100, width: 255, height: 170, scale: 0.85 } },
+    ])
+    // From the top left, the bottom right corner stays where it is.
+    await resize('nw', { x: 100, y: 100 }, { x: 130, y: 130 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 130, y: 120, width: 270, height: 180, scale: 0.9 } },
+    ])
+    await resize('ne', { x: 400, y: 100 }, { x: 700, y: 100 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: -100, width: 600, height: 400, scale: 2 } },
+    ])
+    await resize('sw', { x: 100, y: 300 }, { x: 160, y: 260 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 160, y: 100, width: 240, height: 160, scale: 0.8 } },
+    ])
+    // Never past 400% or below 25%.
+    await resize('se', { x: 400, y: 300 }, { x: 2000, y: 300 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 1200, height: 800, scale: 4 } },
+    ])
+    await resize('se', { x: 400, y: 300 }, { x: 110, y: 105 })
+    expect(view.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 75, height: 50, scale: 0.25 } },
+    ])
+    view.unmount()
+    // From 200%, it doubles at most.
+    const large = setupBlocks({ objects: [blockObject(blockId, { scale: 2 })] })
+    const largeHandles = await handles(large)
+    await largeHandles.resize('se', { x: 400, y: 300 }, { x: 2000, y: 300 })
+    expect(large.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 600, height: 400, scale: 4 } },
+    ])
+    // A side lays it out again and keeps its scale.
+    await largeHandles.resize('e', { x: 400, y: 200 }, { x: 500, y: 200 })
+    expect(large.onchange).toHaveBeenLastCalledWith([
+      { id: blockId, values: { x: 100, y: 100, width: 400, height: 200 } },
+    ])
+  })
+
+  // FR-CANVAS-200
+  it('scales every block object of a selection by the same factor from a corner', async () => {
+    const view = setupBlocks({
+      objects: [
+        blockObject(blockId),
+        blockObject(first, { x: 500, y: 100, width: 200, height: 100, scale: 2 }),
+      ],
+    })
+    await fireEvent.keyDown(view.surface, { key: 'a', ctrlKey: true })
+    expect(view.selectedIds()).toEqual([blockId, first])
+    const node = view.container.querySelector('[data-canvas-handle="se"]')
+    if (!node) throw new Error('no se handle')
+    // The selection is 600 by 200; three quarters of it.
+    await fireEvent(
+      node,
+      new MouseEvent('pointerdown', { bubbles: true, clientX: 700, clientY: 300 }),
+    )
+    await view.pointer('pointermove', 400, 250)
+    await view.pointer('pointerup', 400, 250)
+    expect(view.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { x: 100, y: 100, width: 225, height: 150, scale: 0.75 } },
+      { id: first, values: { x: 400, y: 100, width: 150, height: 75, scale: 1.5 } },
+    ])
+  })
+
+  // FR-CANVAS-200
+  it('lays a scaled block object out at its size before the scale', async () => {
+    const view = setupBlocks({ objects: [blockObject(blockId, { scale: 2 })] })
+    const inner = view.frame()?.querySelector<HTMLElement>('.canvas-block-frame')
+    expect(view.frame()?.style.width).toBe('300px')
+    expect(view.frame()?.style.height).toBe('200px')
+    expect(inner?.style.width).toBe('150px')
+    expect(inner?.style.height).toBe('100px')
+    expect(inner?.style.transform).toBe('scale(2)')
+    expect(inner?.querySelector('[data-canvas-block-bar]')).not.toBeNull()
+    expect(inner?.contains(view.embed())).toBe(true)
+    expect(view.embed().dataset.size).toBe('150x72')
+    expect(view.context(blockId)).toMatchObject({ width: 150, height: 72, zoom: 2 })
+    // Its top bar is 56 units tall: a press just below it is the content's.
+    view.surface.setPointerCapture = vi.fn()
+    const content = await view.inContent('pointerdown', 150, 157)
+    expect(content.defaultPrevented).toBe(false)
+    expect(view.selectedIds()).toEqual([])
+    await view.pointer('pointerup', 150, 157)
+    await view.inContent('pointerdown', 150, 140)
+    expect(view.selectedIds()).toEqual([blockId])
+    await view.pointer('pointerup', 150, 140)
+  })
+
+  // FR-CANVAS-201
+  it('shows a block object scale and sets it back to 100%', async () => {
+    const view = setupBlocks({ objects: [blockObject(blockId, { scale: 2 })] })
+    await view.properties(150, 110)
+    const shownScale = () =>
+      view.container.querySelector('[data-canvas-scale]')?.textContent?.trim()
+    expect(shownScale()).toBe('200%')
+    const reset = screen.getByRole<HTMLButtonElement>('button', { name: 'Reset to 100%' })
+    expect(reset.disabled).toBe(false)
+    await fireEvent.click(reset)
+    // The top left corner stays: the box is halved, x and y are kept.
+    expect(view.onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { width: 150, height: 100, scale: 1 } },
+    ])
+    await view.rerender({ objects: [blockObject(blockId, { width: 150, height: 100 })] })
+    expect(shownScale()).toBe('100%')
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Reset to 100%' }).disabled,
+    ).toBe(true)
+    view.unmount()
+    // A shape has no scale.
+    const shapes = setupBlocks()
+    await shapes.properties(550, 130)
+    expect(screen.queryByRole('button', { name: 'Reset to 100%' })).toBeNull()
+  })
+
+  // FR-CANVAS-173
+  it('inserts a block object of the kind chosen from Insert', async () => {
+    const oninsert = vi.fn()
+    const { container, insert, surface } = setupBlocks({ oninsert })
+    expect(insert().querySelector('.canvas-tool-key')?.textContent?.trim()).toBe('8')
+    expect(insert().getAttribute('aria-haspopup')).toBe('menu')
+    expect(insert().getAttribute('aria-expanded')).toBe('false')
+    await fireEvent.click(insert())
+    expect(insert().getAttribute('aria-expanded')).toBe('true')
+    const items = [
+      ...container.querySelectorAll<HTMLButtonElement>('[data-canvas-insert-kind]'),
+    ]
+    expect(items.map((item) => item.textContent?.trim())).toEqual([
+      'Image',
+      'Link',
+      'Table',
+      'Checklist',
+      'View',
+      'List',
+      'Dictionary',
+    ])
+    await fireEvent.click(items[2] as HTMLButtonElement)
+    // In the middle of the view.
+    expect(oninsert).toHaveBeenCalledExactlyOnceWith('table', { x: 400, y: 210 })
+    expect(insert().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(surface)
+  })
+
+  // FR-CANVAS-173
+  it('opens Insert at its first item with 8', async () => {
+    const oninsert = vi.fn()
+    const { container, insert, surface } = setupBlocks({ oninsert })
+    surface.focus()
+    await fireEvent.keyDown(surface, { key: '8' })
+    expect(insert().getAttribute('aria-expanded')).toBe('true')
+    const items = container.querySelectorAll<HTMLButtonElement>(
+      '[data-canvas-insert-kind]',
+    )
+    expect(document.activeElement).toBe(items[0])
+    // Escape closes it and gives the keys back to the canvas.
+    await fireEvent.keyDown(items[0] as HTMLButtonElement, { key: 'Escape' })
+    expect(insert().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(surface)
+    expect(oninsert).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-173
+  it('offers no Insert to a reader, nor to an 8 typed in a text', async () => {
+    const oninsert = vi.fn()
+    const reader = setupBlocks({ oninsert, canWrite: false })
+    expect(within(reader.container).queryByRole('button', { name: 'Insert' })).toBeNull()
+    await fireEvent.keyDown(reader.surface, { key: '8' })
+    expect(reader.container.querySelector('[data-canvas-insert-kind]')).toBeNull()
+    const writer = setupBlocks({ oninsert })
+    const editor = await writer.editRectangle()
+    await fireEvent.keyDown(editor, { key: '8' })
+    expect(writer.insert().getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(editor)
+    expect(oninsert).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-189
+  it('keeps the canvas keys from the content', async () => {
+    const { pointer, embed, selectedIds, onremove, onchange, container } =
+      setupBlocks()
+    await pointer('pointerdown', 150, 110)
+    await pointer('pointerup', 150, 110)
+    const field = embed().querySelector('input') as HTMLInputElement
+    field.focus()
+    for (const key of ['Delete', 'Backspace', 'r', 'ArrowLeft', 'Enter']) {
+      await fireEvent.keyDown(field, { key })
+    }
+    await fireEvent.keyDown(field, { key: 'a', ctrlKey: true })
+    expect(onremove).not.toHaveBeenCalled()
+    expect(selectedIds()).toEqual([blockId])
+    expect(
+      within(container)
+        .getByRole('button', { name: 'Selection' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    expect(container.querySelector('.canvas-block-title-editor')).toBeNull()
+    expect(document.activeElement).toBe(field)
+    // No arrow-key move is pending: the next press stores nothing.
+    await pointer('pointerdown', 20, 380)
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-189
+  it('gives an Escape the content does not use back to the canvas', async () => {
+    const { embed, selectedIds, surface } = setupBlocks()
+    const button = embed().querySelector('button') as HTMLButtonElement
+    button.focus()
+    await fireEvent.keyDown(button, { key: 'Escape' })
+    expect(document.activeElement).toBe(surface)
+    expect(selectedIds()).toEqual([blockId])
+  })
+
+  // FR-CANVAS-189
+  it('leaves an Escape the content uses to it', async () => {
+    const { embed, selectedIds } = setupBlocks()
+    const button = embed().querySelector('button') as HTMLButtonElement
+    button.addEventListener('keydown', (event) => event.preventDefault())
+    button.focus()
+    await fireEvent.keyDown(button, { key: 'Escape' })
+    expect(document.activeElement).toBe(button)
+    expect(selectedIds()).toEqual([])
+  })
+
+  // FR-CANVAS-179, FR-CANVAS-180
+  it('adds objects for image files or a lone link pasted onto the canvas', async () => {
+    const onpastefiles = vi.fn()
+    const onpastelink = vi.fn()
+    const { surface, editRectangle } = setupBlocks({ onpastefiles, onpastelink })
+    expect(surface.hasAttribute('data-canvas-paste')).toBe(true)
+    surface.focus()
+    const notes = new File(['notes'], 'notes.txt', { type: 'text/plain' })
+    const files = await paste(surface, { files: [png, notes] })
+    expect(files.defaultPrevented).toBe(true)
+    expect(onpastefiles).toHaveBeenCalledExactlyOnceWith([png], { x: 400, y: 210 })
+    const link = await paste(surface, { text: ' https://example.com/a ' })
+    expect(link.defaultPrevented).toBe(true)
+    expect(onpastelink).toHaveBeenCalledExactlyOnceWith('https://example.com/a', {
+      x: 400,
+      y: 210,
+    })
+    // Text that is more than a link is not taken.
+    const words = await paste(surface, { text: 'see https://example.com/a' })
+    expect(words.defaultPrevented).toBe(false)
+    // Nor is a paste while an object's text is edited.
+    const editor = await editRectangle()
+    await paste(editor, { files: [png] })
+    await paste(editor, { text: 'https://example.com/b' })
+    expect(onpastefiles).toHaveBeenCalledTimes(1)
+    expect(onpastelink).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-CANVAS-199
+  it('adds nothing for the selection a middle click pastes', async () => {
+    const onpastefiles = vi.fn()
+    const onpastelink = vi.fn()
+    const { surface } = setupBlocks({ onpastefiles, onpastelink })
+    surface.setPointerCapture = vi.fn()
+    surface.focus()
+    // A middle click (it pans the canvas), then the paste Linux follows it
+    // with.
+    await fireEvent.pointerDown(surface, { button: 1, buttons: 4, pointerId: 7 })
+    await fireEvent.pointerUp(surface, { button: 1, buttons: 0, pointerId: 7 })
+    const link = await paste(surface, { text: 'https://example.com/a' })
+    const files = await paste(surface, { files: [png] })
+    expect(link.defaultPrevented).toBe(true)
+    expect(files.defaultPrevented).toBe(true)
+    expect(onpastelink).not.toHaveBeenCalled()
+    expect(onpastefiles).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-179, FR-CANVAS-180, FR-CANVAS-189
+  it('adds nothing for a paste into a block object’s content', async () => {
+    const onpastefiles = vi.fn()
+    const onpastelink = vi.fn()
+    const { embed } = setupBlocks({ onpastefiles, onpastelink })
+    const field = embed().querySelector('input') as HTMLInputElement
+    field.focus()
+    const files = await paste(field, { files: [png] })
+    const link = await paste(field, { text: 'https://example.com/a' })
+    // The field takes the paste as the browser gives it.
+    expect(files.defaultPrevented).toBe(false)
+    expect(link.defaultPrevented).toBe(false)
+    expect(onpastefiles).not.toHaveBeenCalled()
+    expect(onpastelink).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-151, FR-CANVAS-176
+  it('scrolls and zooms with a finger in the content and another on the canvas', async () => {
+    const { embed, surface, container, selectedIds, onchange, frame } =
+      setupBlocks()
+    surface.setPointerCapture = vi.fn()
+    const world = () =>
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+    const finger = (
+      target: Element,
+      type: string,
+      id: number,
+      x: number,
+      y: number,
+      isPrimary = false,
+    ) =>
+      fireEvent(
+        target,
+        Object.assign(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            button: 0,
+          }),
+          { pointerType: 'touch', pointerId: id, isPrimary },
+        ),
+      )
+    const cell = embed().querySelector('button') as HTMLElement
+    // The first finger lands in the checklist's content, the second on the
+    // canvas below the object.
+    await finger(cell, 'pointerdown', 1, 150, 200, true)
+    await finger(surface, 'pointerdown', 2, 150, 380)
+    // Apart to twice the distance: twice the zoom.
+    await finger(surface, 'pointermove', 2, 150, 560)
+    expect(world()).toMatch(/scale\(2\)$/)
+    await finger(surface, 'pointerup', 2, 150, 560)
+    await finger(surface, 'pointerup', 1, 150, 200)
+    // Neither finger selected or moved anything.
+    expect(selectedIds()).toEqual([])
+    expect(frame()?.style.left).toBe('100px')
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-179
+  it('adds image objects where image files are dropped', async () => {
+    const onpastefiles = vi.fn()
+    const { surface, container } = setupBlocks({ onpastefiles })
+    // Zoomed, so the drop point is turned into canvas units.
+    await fireEvent.click(within(container).getByRole('button', { name: 'Zoom in' }))
+    const transform =
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform ?? ''
+    const [x, y, zoom] = (transform.match(/-?[\d.]+/g) ?? []).map(Number)
+    expect(zoom).toBeCloseTo(1.1)
+    const over = await dragFiles('dragover', surface, 250, 150, [png])
+    expect(over.defaultPrevented).toBe(true)
+    const dropped = await dragFiles('drop', surface, 250, 150, [png])
+    expect(dropped.defaultPrevented).toBe(true)
+    expect(onpastefiles).toHaveBeenCalledTimes(1)
+    const [given, at] = onpastefiles.mock.calls[0] as [File[], Point]
+    expect(given).toEqual([png])
+    expect(at.x).toBeCloseTo((250 - (x ?? 0)) / (zoom ?? 1))
+    expect(at.y).toBeCloseTo((150 - (y ?? 0)) / (zoom ?? 1))
+  })
+
+  // FR-CANVAS-179, FR-CANVAS-180
+  it('takes no paste or drop from a reader', async () => {
+    const onpastefiles = vi.fn()
+    const onpastelink = vi.fn()
+    const { surface } = setupBlocks({ canWrite: false, onpastefiles, onpastelink })
+    expect(surface.hasAttribute('data-canvas-paste')).toBe(false)
+    expect((await paste(surface, { files: [png] })).defaultPrevented).toBe(false)
+    expect(
+      (await paste(surface, { text: 'https://example.com/a' })).defaultPrevented,
+    ).toBe(false)
+    expect((await dragFiles('dragover', surface, 250, 150, [png])).defaultPrevented).toBe(
+      false,
+    )
+    expect((await dragFiles('drop', surface, 250, 150, [png])).defaultPrevented).toBe(
+      false,
+    )
+    expect(onpastefiles).not.toHaveBeenCalled()
+    expect(onpastelink).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-174, FR-CANVAS-173
+  it('selects what the app made once it is drawn, and only once', async () => {
+    const { rerender, selectedIds, surface, container } = setupBlocks({
+      objects: [shape(first)],
+    })
+    await fireEvent.keyDown(surface, { key: 'r' })
+    await rerender({ selectRequest: { ids: [blockId], key: 1 } })
+    expect(selectedIds()).toEqual([])
+    await rerender({ objects: [shape(first), blockObject(blockId)] })
+    await tick()
+    expect(selectedIds()).toEqual([blockId])
+    expect(
+      within(container)
+        .getByRole('button', { name: 'Selection' })
+        .getAttribute('aria-pressed'),
+    ).toBe('true')
+    await fireEvent.keyDown(surface, { key: 'Escape' })
+    expect(selectedIds()).toEqual([])
+    // The same request again selects nothing.
+    await rerender({ objects: [shape(first), blockObject(blockId, { x: 120 })] })
+    await tick()
+    expect(selectedIds()).toEqual([])
+    // A new one is taken.
+    await rerender({ selectRequest: { ids: [first, blockId], key: 2 } })
+    await tick()
+    expect(selectedIds()).toEqual([first, blockId])
+  })
+
+  // FR-CANVAS-188
+  it('lets the content change nothing in a view, for a reader, or when locked', () => {
+    const shownInView = setupBlocks({ inView: true })
+    expect(shownInView.context(blockId)).toMatchObject({ inView: true, canWrite: false })
+    expect(shownInView.embed().dataset).toMatchObject({
+      inView: 'true',
+      canWrite: 'false',
+    })
+    const reader = setupBlocks({ canWrite: false })
+    expect(reader.context(blockId)).toMatchObject({ inView: false, canWrite: false })
+    const locked = setupBlocks({
+      objects: [blockObject(blockId, { locked: ['shape'] })],
+    })
+    expect(locked.context(blockId)?.canWrite).toBe(false)
   })
 })

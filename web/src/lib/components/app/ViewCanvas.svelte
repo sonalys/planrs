@@ -1,6 +1,8 @@
 <script lang="ts">
   import CanvasBlock from '@/lib/components/canvas/CanvasBlock.svelte'
+  import CanvasEmbed from '@/lib/components/canvas/embeds/CanvasEmbed.svelte'
   import { CANVAS_DEFAULT_HEIGHT } from '@/lib/models/canvas'
+  import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'
   import { propertyLabel } from '@/lib/models/properties'
   import type { PageSectionEntry } from '@/lib/models/types'
@@ -40,6 +42,9 @@
   function ignore(): void {}
 </script>
 
+<!-- FR-CANVAS-188: block objects of a viewed canvas change nothing. -->
+{#snippet blockContent(ctx: CanvasEmbedContext)}<CanvasEmbed {ctx} />{/snippet}
+
 <CanvasBlock
   sectionId={section.id}
   objects={canvasObjects(canvas, false)}
@@ -70,4 +75,6 @@
   onenter={accessState.pageCanWrite
     ? () => void addSectionAfter(section.id)
     : undefined}
+  {blockContent}
+  inView
 />

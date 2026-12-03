@@ -12,6 +12,7 @@ import {
   canWriteReference,
   requirePageWrite,
 } from './access.svelte'
+import { canvasVirtualSections } from './canvasSections.svelte'
 import { unlinkChecklistBlock } from './checklistPaste'
 import { documentSummary, pageTitle } from './documents.svelte'
 import { pushPageHistory } from './pageHistory'
@@ -106,13 +107,18 @@ export function resolveViewTarget(view: ViewBlockConfig): ViewTarget {
 
 /**
  * FR-SECTION-079: hold a live copy of every page a view of the open page
- * shows. A change of the views or of the page lets go of the pages no view
- * shows any more; a page still shown keeps its stream, because the next run
- * holds it again before this run lets go.
+ * shows: its view blocks, and the view objects of its canvases
+ * (FR-CANVAS-183), which are listed as sections keyed by the object's id.
+ * A change of the views or of the page lets go of the pages no view shows any
+ * more; a page still shown keeps its stream, because the next run holds it
+ * again before this run lets go.
  */
 export function syncPageViews() {
   const pages = new Set<DocumentId>()
-  for (const section of pageSectionsState.pageSections) {
+  for (const section of [
+    ...pageSectionsState.pageSections,
+    ...canvasVirtualSections(),
+  ]) {
     if (section.type === 'view' && !section.draft && section.view) {
       pages.add(section.view.$ref)
     }
