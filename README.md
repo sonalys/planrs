@@ -3,10 +3,40 @@
 planrs is a collaborative, local-first workspace: a Rust server, a Yrs CRDT
 document model, and a Svelte web client that keeps working offline.
 
+## Install
+
+On a computer with [Docker](https://docs.docker.com/get-docker/), paste this
+into a terminal:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/sonalys/planrs/main/scripts/install.sh | sh
+```
+
+It creates `~/planrs` with a `compose.yml` (planrs and PostgreSQL) and a
+private `.env` holding a generated database password, then asks whether to
+start planrs. Open the address it prints (`http://localhost:3000`) and create
+the administrator account. Run the same line again at any time: it never
+changes an existing install, only reports whether planrs is running and offers
+to start it.
+
+planrs accepts connections from that computer only. To use it from other
+devices, serve it over HTTPS through a reverse proxy; the comments in the
+generated `compose.yml` show the other options.
+
+Settings go before `sh`, for example `curl -fsSL … | PLANRS_PORT=8080 sh`.
+`PLANRS_PORT`, `PLANRS_BIND` (the IPv4 address the port listens on), and
+`PLANRS_IMAGE` shape a new install; afterwards they live in `.env`.
+`PLANRS_DIR` (the install folder) and `PLANRS_START=yes|no` (answer the
+question without asking) apply to every run. A new install will not take over
+containers or volumes Docker already has under the same Compose project name,
+for example from a source checkout named `planrs`; pick another folder with
+`PLANRS_DIR` then. Behavior: [`scripts/install.spec.md`](scripts/install.spec.md).
+
 ## Run with PostgreSQL
 
-Docker Compose starts the app and PostgreSQL 19 with a persistent database
-volume. Its default credentials are for local development only.
+From a checkout, Docker Compose starts the app and PostgreSQL 19 with a
+persistent database volume. Its default credentials are for local development
+only; use the installer above to run planrs for real.
 
 ```sh
 make up-build   # build the server image and start the stack
