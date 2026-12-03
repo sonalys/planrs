@@ -156,9 +156,14 @@ describe('offline download of a page and what it links to', () => {
     const from = log.length
 
     setOfflinePolicy(page, 'pinned')
-    await vi.waitFor(() => {
-      for (const id of entries) expect(log).toContain(`close ${id}`)
-    })
+    // About a third of a second alone; the whole suite on a busy machine
+    // can take longer than the default second to build 300 documents.
+    await vi.waitFor(
+      () => {
+        for (const id of entries) expect(log).toContain(`close ${id}`)
+      },
+      { timeout: 5_000 },
+    )
 
     const steps = log.slice(from).filter((entry) => entries.some((id) => entry.endsWith(id)))
     const first = entries.slice(0, 256)
