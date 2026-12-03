@@ -1,6 +1,7 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { describe, expect, it } from 'vitest'
 import { userEvent } from 'vitest/browser'
+import { beginInternalDrag, endInternalDrag } from '@/lib/drag/internalDrag'
 import RichTextEditor from './RichTextEditor.svelte'
 
 /*
@@ -139,6 +140,48 @@ describe('RichTextEditor checklist label toolbar', () => {
 
     input.focus()
     await waitFor(() => expect(attachedToolbars()).toHaveLength(0))
+  })
+})
+
+describe('RichTextEditor drop cursor after a reorder drag', () => {
+  // FR-CHECK-066
+  it('leaves no drop cursor in a label the drag crossed once it ends', async () => {
+    const labels = [
+      renderChecklistLabel('first entry'),
+      renderChecklistLabel('second entry'),
+    ]
+    await waitFor(() => {
+      for (const label of labels) expect(label.querySelector('p')).not.toBeNull()
+    })
+    const cursors = () =>
+      document.querySelectorAll(
+        '.prosemirror-dropcursor-inline, .prosemirror-dropcursor-block',
+      )
+
+    beginInternalDrag(null)
+    try {
+      // The grip sits right of the entries, so a drag toward the first slot
+      // crosses each label past the end of its text. The synthetic mouse
+      // drag sends only dragover there, never a dragleave.
+      for (const label of labels) {
+        const text = label.querySelector('p')
+        if (!text) throw new Error('label text missing')
+        const box = text.getBoundingClientRect()
+        text.dispatchEvent(
+          new DragEvent('dragover', {
+            bubbles: true,
+            cancelable: true,
+            clientX: box.right - 1,
+            clientY: box.top + box.height / 2,
+          }),
+        )
+      }
+      expect(cursors()).toHaveLength(labels.length)
+    } finally {
+      endInternalDrag()
+    }
+
+    expect(cursors()).toHaveLength(0)
   })
 })
 
