@@ -28,7 +28,7 @@ import { documentId } from '@/lib/models/ids'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import { workspace } from './connection.svelte'
 import { documentsState } from './documents.svelte'
-import { noticesState } from './notices.svelte'
+import { clearNotices, noticesState } from './notices.svelte'
 
 /*
  * Requirements (FR-SYNC-037, DR-0051): when the server finally refuses
@@ -148,7 +148,7 @@ describe('changes the server refused', () => {
     const id = documentId('0190a000-0000-7000-8000-000000000b01')
     documentsState.pageTitles = { ...documentsState.pageTitles, [id]: 'Groceries' }
     const write = await writeOnServer(id)
-    noticesState.editorNotice = ''
+    clearNotices()
     try {
       write.refuse()
 
@@ -168,7 +168,7 @@ describe('changes the server refused', () => {
     void updateOutcome(write.key).then((outcome) => {
       if (outcome === 'refused') claimRefusal(write.key)
     })
-    noticesState.editorNotice = ''
+    clearNotices()
     try {
       write.refuse()
       expect(await updateOutcome(write.key)).toBe('refused')
@@ -197,7 +197,7 @@ describe('changes the server refused', () => {
     await writeNaming(list, entry)
     const heard: UpdatesRefused[] = []
     const stop = onUpdatesRefused((event) => heard.push(event))
-    noticesState.editorNotice = ''
+    clearNotices()
     try {
       await refuseCreation()
 
@@ -222,7 +222,7 @@ describe('changes the server refused', () => {
     void updateOutcome(key).then((outcome) => {
       if (outcome === 'refused') claimRefusal(key)
     })
-    noticesState.editorNotice = ''
+    clearNotices()
 
     await refuseCreation()
     await new Promise((resolve) => setTimeout(resolve, 25))

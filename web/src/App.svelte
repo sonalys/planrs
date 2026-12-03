@@ -11,7 +11,7 @@
   import SetupScreen from './lib/components/auth/SetupScreen.svelte'
   import SignInScreen from './lib/components/auth/SignInScreen.svelte'
   import UserProfile from './lib/components/auth/UserProfile.svelte'
-  import Banners from './lib/components/common/Banners.svelte'
+  import NoticeStack from './lib/components/common/NoticeStack.svelte'
   import EmptyWorkspace from './lib/components/page/EmptyWorkspace.svelte'
   import FolderView from './lib/components/page/FolderView.svelte'
   import {
@@ -72,7 +72,6 @@
     saveUserEdit,
     startUserEdit,
   } from './lib/app/members.svelte'
-  import { noticesState } from './lib/app/notices.svelte'
   import {
     confirmClearOfflinePages,
     loadOfflineStorage,
@@ -178,7 +177,7 @@
   >
     <AppTopbar />
 
-    <Banners bind:bootError={authState.bootError} bind:editorError={noticesState.editorError} editorNotice={noticesState.editorNotice} noticeTone={noticesState.noticeTone} />
+    <NoticeStack bind:bootError={authState.bootError} />
 
     {#if authState.booting}
       <div class="splash">

@@ -98,7 +98,7 @@ const { saveTableColumn, tableColumnsState, tableColumnTypeChangeChoicesFor } =
   await import('./tableColumns.svelte')
 const { saveTableConfig } = await import('./tableData.svelte')
 const { accessState } = await import('./access.svelte')
-const { noticesState } = await import('./notices.svelte')
+const { clearNotices, noticesState } = await import('./notices.svelte')
 
 /** A row document made for the table, holding `value` for `Estimate`. */
 function rowDocument(value: unknown, source = SECTION): DocumentId {
@@ -152,7 +152,7 @@ function editColumn(
 describe('saving a column type change', () => {
   beforeEach(() => {
     accessState.pageCanWrite = true
-    noticesState.editorNotice = ''
+    clearNotices()
     table.saved = []
     table.state.tableDocValues = {}
     stored.documents.clear()

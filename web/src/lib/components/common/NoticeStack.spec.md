@@ -1,0 +1,149 @@
+# Notice Stack Specification
+
+Status: implemented (2026-12-03)
+
+Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
+
+Scope: the short messages the app shows at the bottom of the window after an
+action finishes, fails, or needs attention (for example "Duplicated 1 page."
+or "Could not copy the cell value."), and the startup error. It covers how
+several messages stack, how each one looks and moves, how long it stays, how
+it is dismissed, and how it reaches assistive technology. What each feature
+reports stays in that feature's spec.
+
+Implemented by: `web/src/lib/app/notices.svelte.ts` (the queue, its timers,
+and the announcements), `web/src/lib/components/common/NoticeStack.svelte`,
+the `alert-triangle`, `alert-circle`, and `ring` icons in `icons.ts`,
+`.notice-*` in `web/src/app.css`, `App.svelte` (mounts the stack),
+`pageDocument.svelte.ts` (clears it on page change), and `boot.ts` (clears it
+on teardown).
+
+Related specs: [accessibility.spec.md](accessibility.spec.md) (modal dialogs
+and focus return).
+
+## Context
+
+Features report through `showNotice`, `showWarning`, and `showError`, and by
+assigning `noticesState.editorError`, which also reads the newest such error
+back. Before this spec the app kept one slot per kind: a second message
+replaced the first, and the panel was a tinted strip unlike the app's menus
+and popovers.
+
+## Actors
+
+- **Member** — sees, hovers, and dismisses notices.
+- **Keyboard user** — reaches the notices with Tab and dismisses them.
+- **Assistive technology user** — hears each notice when it appears.
+
+## Definitions
+
+- **Notice** — one message in the stack, with a tone: success, warning, or
+  error.
+- **Startup error** — the error shown when the app could not start, for
+  example when its WASM core failed to load.
+- **Notice stack** — the one place at the bottom centre of the window where
+  every notice is shown.
+
+## Functional requirements
+
+### Stacking
+
+- **FR-NOTICE-001** When a feature reports a message, the system shall show it
+  as a notice of its own at the bottom of the notice stack, below the notices
+  already shown, without replacing any of them.
+- **FR-NOTICE-002** The system shall show at most four notices at once besides
+  the startup error. When another notice arrives, the system shall first
+  remove the oldest one.
+- **FR-NOTICE-003** When a message arrives with the same text and tone as a
+  notice still shown, the system shall move that notice to the bottom of the
+  stack, show how many times it was reported, and restart its timer, instead of
+  adding a second notice.
+
+### Look and motion
+
+- **FR-NOTICE-004** The system shall draw each notice on the same raised surface
+  as the app's menus and popovers: the page background, a one-pixel border in
+  the border colour, rounded corners, and the shared shadow, with the message
+  in the body text colour.
+- **FR-NOTICE-005** The system shall mark a notice's tone with an icon of a
+  different shape per tone (a check for success, a triangle for a warning, a
+  circle for an error) drawn in the tone's colour, and shall give the tone in
+  text to assistive technology, so the tone never depends on colour alone.
+- **FR-NOTICE-006** The system shall wrap a long message inside its notice and
+  shall not cut it off; on a narrow window a notice shall span the window
+  width less a margin on each side.
+- **FR-NOTICE-007** The system shall draw the notice stack above the page and
+  its floating toolbars.
+- **FR-NOTICE-008** When a notice appears, the system shall pop it in with a CSS
+  transition: it fades in while it rises into place from slightly smaller.
+  When a notice leaves, the system shall fade it out while it sinks and
+  shrinks. Where the browser can animate to a content height, the stack shall
+  also open and close the room for the notice smoothly, so the other notices
+  slide instead of jumping. When the member asks for reduced motion, the
+  system shall only fade.
+
+### Timing and dismissal
+
+- **FR-NOTICE-009** The system shall dismiss every notice except the startup
+  error 5 seconds after it was shown, each on a timer of its own.
+- **FR-NOTICE-010** The system shall give every notice a Dismiss button that
+  removes that notice only.
+- **FR-NOTICE-011** While the pointer is over the notice stack or focus is
+  inside it, the system shall pause every notice's timer, and when both have
+  left, resume each timer with the time it had left.
+- **FR-NOTICE-012** When the member opens another page, the system shall remove
+  every notice except the startup error.
+- **FR-NOTICE-013** While a notice has a timer, the system shall show the time
+  it has left as a ring around its Dismiss button that empties as the time
+  runs out, starts full again when the timer restarts, and stands still while
+  the timers are paused.
+- **FR-NOTICE-014** The system shall keep the startup error until the member
+  dismisses it.
+
+### Assistive technology
+
+- **FR-NOTICE-015** The system shall keep every notice inside one region named
+  "Notifications".
+- **FR-NOTICE-016** When a notice is shown or reported again, the system shall
+  announce its message once to assistive technology, without the Dismiss
+  button's name, and shall announce errors ahead of other speech.
+- **FR-NOTICE-017** The system shall not move focus when a notice is shown.
+- **FR-NOTICE-018** When the member dismisses the notice that holds focus, the
+  system shall move focus to the Dismiss button of the notice that takes its
+  place, or, when no notice is left, back to where focus was before it entered
+  the stack, if that element is still on the page.
+
+## Out of scope
+
+- The wording of each message and when a feature reports it; each feature's
+  spec owns that.
+- Notices raised while a modal dialog is open stay behind that dialog until it
+  closes; the dialog's behavior is in
+  [accessibility.spec.md](accessibility.spec.md).
+- A history of dismissed notices.
+
+## Acceptance criteria
+
+- `FR-NOTICE-001`–`FR-NOTICE-003`, `FR-NOTICE-009`–`FR-NOTICE-012`,
+  `FR-NOTICE-016` — `web/src/lib/app/notices.test.ts` covers stacking order,
+  the four-notice limit, repeats, the 5-second timers (errors assigned to
+  `editorError` included), the exit before removal, pausing and resuming with
+  the time left, clearing on page change, and the announcements (`ariaNotify`
+  and the live-region fallback, errors with high priority).
+- `FR-NOTICE-001`, `FR-NOTICE-003`, `FR-NOTICE-005`, `FR-NOTICE-010`,
+  `FR-NOTICE-011`, `FR-NOTICE-013`–`FR-NOTICE-018` —
+  `web/src/lib/components/common/NoticeStack.test.ts` covers the named region,
+  one list item per notice in order, the tone text, the repeat count, a ring on
+  every notice but the startup error that restarts with the timer and is marked
+  paused while the timers are, Dismiss removing one notice and clearing the
+  startup error through its binding, holding timers on hover and focus, the
+  live-region fallback, focus staying put when a notice appears, and focus
+  moving to the next notice or back after a dismissal.
+- `FR-NOTICE-004`, `FR-NOTICE-006`–`FR-NOTICE-008`, `FR-NOTICE-013` —
+  `web/src/lib/components/common/NoticeStack.browser.test.ts` renders the stack
+  in a real browser and checks the surface against the app's popover tokens,
+  distinct tone icons and colours, wrapping at 320 pixels wide, the top layer,
+  the entry and exit transitions with and without reduced motion, and the ring
+  emptying and standing still while paused.
+- Running app: report a duplicate, a warning, and two errors in a row, and see
+  them stack, repeat, pause with their rings on hover, and leave one by one.

@@ -367,6 +367,47 @@ const iconDefinitions = {
     strokeLinejoin: 'round',
     shapes: [{ type: 'path', d: 'm3 8.5 3 3 7-7' }],
   },
+  // Warning tone of a notice (FR-NOTICE-005).
+  'alert-triangle': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      {
+        type: 'path',
+        d: 'M7.13 2.5a1 1 0 0 1 1.74 0l5.5 9.5a1 1 0 0 1-.87 1.5H2.5a1 1 0 0 1-.87-1.5Z',
+      },
+      { type: 'path', d: 'M8 6.25v3' },
+      { type: 'path', d: 'M8 11.25h.01' },
+    ],
+  },
+  // Error tone of a notice (FR-NOTICE-005).
+  'alert-circle': {
+    viewBox: '0 0 16 16',
+    width: 16,
+    height: 16,
+    strokeWidth: 1.5,
+    strokeLinecap: 'round',
+    strokeLinejoin: 'round',
+    shapes: [
+      { type: 'circle', cx: 8, cy: 8, r: 6.25 },
+      { type: 'path', d: 'M8 4.75v3.75' },
+      { type: 'path', d: 'M8 11h.01' },
+    ],
+  },
+  // A notice's time left around its Dismiss button (FR-NOTICE-013). The
+  // circumference, 2π × 10.5 ≈ 66, is the stroke dash length in app.css.
+  ring: {
+    viewBox: '0 0 24 24',
+    width: 24,
+    height: 24,
+    strokeWidth: 1.5,
+    strokeLinecap: 'butt',
+    shapes: [{ type: 'circle', cx: 12, cy: 12, r: 10.5 }],
+  },
   pin: {
     viewBox: '0 0 16 16',
     width: 16,
