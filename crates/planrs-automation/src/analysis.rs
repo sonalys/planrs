@@ -76,6 +76,25 @@ fn is_identifier(name: &str) -> bool {
         && name.len() <= 64
 }
 
+/// Whether any text of `automation` holds a NUL character.
+fn holds_nul(automation: &Automation) -> bool {
+    let nul = |text: &str| text.contains('\0');
+    nul(&automation.name)
+        || automation
+            .context
+            .iter()
+            .any(|(name, handle)| nul(name) || nul(handle.property()))
+        || automation.when.iter().any(|trigger| match trigger {
+            Trigger::Changed { handle } => nul(handle),
+            Trigger::Schedule { .. } => false,
+        })
+        || automation.conditions.iter().any(|condition| nul(condition))
+        || automation
+            .then
+            .iter()
+            .any(|action| nul(action.handle()) || nul(action.value()))
+}
+
 /// Checks `automation` and tells what it does; every problem found is
 /// returned, not only the first.
 pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
@@ -103,6 +122,14 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                 format!("holds at most {limit} {what}"),
             ));
         }
+    }
+    if holds_nul(automation) {
+        // The server stores definitions as PostgreSQL `jsonb`, which holds
+        // no NUL character; one would keep the update from being stored.
+        problems.push(Problem::new(
+            Part::Definition,
+            "holds a NUL character, which no text may hold",
+        ));
     }
     if automation.when.is_empty() {
         problems.push(Problem::new(Part::Definition, "needs a trigger: WHEN"));

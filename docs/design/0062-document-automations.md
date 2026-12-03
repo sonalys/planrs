@@ -185,6 +185,21 @@ understand (a newer trigger or action kind) instead of running part of it.
 - **Follow-up** — Fields of blocks as handles after DR-0060 stages 2–3;
   handles in referenced documents; cron expressions and time zones for
   schedules; online-only actions; a run history beyond the last server run.
+  From the review of the scheduler, left for after the proof of concept:
+  a scheduled run on a page nobody has open loads a new cached copy, so it
+  writes under a new server CRDT client each time, and a document's state
+  vector grows by one client per such run (reuse a server client the row
+  records); the claim moves the next run before the run, so a run cut off
+  by a crash or a storage error waits a whole interval (record a claim
+  time, back off and retry on infrastructure errors); one global claim of
+  64 per tick lets a few documents with many one-minute schedules delay
+  others (bound the claim per document); a clone takes its scheduled
+  automations from the source's rows rather than from the state it copied,
+  and keeps their authors where a batch copy gives them to its member (one
+  rule, from the copied state); a definition replaced between the claim and
+  the run runs under the claimed author (pass the claimed definition and
+  refuse a mismatch); and a run's update reaches the subscribers of the
+  server that ran it only, as every update does today.
 
 ## Alternatives considered
 

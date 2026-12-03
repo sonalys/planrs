@@ -342,6 +342,18 @@ mod tests {
         }
     }
 
+    // FR-AUTO-007: a NUL character, which the server's store cannot hold,
+    // keeps an automation from running.
+    #[test]
+    fn a_nul_character_is_a_problem() {
+        let mut automation = mark_done();
+        automation.name = "Mark\0done".into();
+        assert_eq!(analyze(&automation).unwrap_err()[0].part, Part::Definition);
+        let mut automation = mark_done();
+        automation.conditions = vec!["status != \"a\0b\"".into()];
+        assert!(analyze(&automation).is_err());
+    }
+
     // FR-AUTO-007: a word Rhai keeps for itself is no name for a value.
     #[test]
     fn a_reserved_word_is_no_name() {

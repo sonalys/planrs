@@ -88,8 +88,8 @@ server as their author, is
   no trigger, no action, a handle name that is no identifier or is
   reserved, a structural property, a trigger or action naming a handle the
   context lacks, an expression that does not compile against the context,
-  or a limit exceeded), the system shall refuse it and name every problem,
-  each with the part it is about.
+  a NUL character in any text, or a limit exceeded), the system shall
+  refuse it and name every problem, each with the part it is about.
 - **FR-AUTO-008** The system shall show an automation as one Rhai listing
   of its context, triggers, conditions, and actions.
 
@@ -297,5 +297,7 @@ server as their author, is
 ## Open questions
 
 - Should a scheduled automation keep running after its author leaves the
-  workspace, under another member who saves it again, or under the page's
-  owner? Today it fails until a writer saves it again (`FR-AUTO-022`).
+  workspace, under another member, or under the page's owner? Today it
+  fails (`FR-AUTO-022`) until a writer changes its definition, or turns it
+  off and on again, which makes them its author (`FR-AUTO-021`): saving
+  the same definition again writes nothing and changes no author.
