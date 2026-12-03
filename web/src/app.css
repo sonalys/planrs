@@ -5168,7 +5168,8 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
    text (no generated content), muted rather than the redacted look. */
 .rich-text-content .document-reference.reference-offline {
   background: transparent;
-  color: var(--muted);
+  /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
+  color: color-mix(in oklab, var(--muted), var(--text) 20%);
   cursor: help;
 }
 
@@ -5943,9 +5944,16 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
 }
 
 /* FR-CHECK-063: muted, not the redacted look; the text is the DOM's own. */
+.property-reference-offline {
+  /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
+  color: color-mix(in oklab, var(--muted), var(--text) 20%);
+  cursor: help;
+}
+
 .offline-checklist-label {
   padding: 3px 2px;
-  color: var(--muted);
+  /* FR-ACCESS-012: muted, but at least 4.5:1 on the page in both themes. */
+  color: color-mix(in oklab, var(--muted), var(--text) 20%);
   font-size: 15px;
   cursor: help;
 }
