@@ -176,51 +176,81 @@ function resetPage(
   } catch (error) {
     noticesState.editorError = errorText(error)
   }
+  // The title now shows the server's; a title still focused keeps being
+  // edited from there instead of being overwritten by the next snapshot.
+  pageTitleState.titleEditing =
+    typeof document !== 'undefined' &&
+    document.activeElement?.closest('.page-title-input') != null
   if (focus) void restoreFocusedBlock(focus, token)
 }
 
 /**
- * The block that held keyboard focus, by the attributes its rows and blocks
- * carry, so a remount can return focus there instead of to the body.
+ * The block that held the caret, by the attributes its rows and blocks
+ * carry, so a remount can return focus there instead of to the body. Found
+ * from the selection, not the focused element: in the page's one flow
+ * editor the focused element is the editor itself, not the block.
  */
 function focusedBlock(): string | null {
   if (typeof document === 'undefined') return null
   const active = document.activeElement
-  if (!(active instanceof HTMLElement)) return null
-  const row = active.closest<HTMLElement>('[data-checklist-key]')
-  if (row?.dataset.checklistKey) {
-    return `[data-checklist-key="${CSS.escape(row.dataset.checklistKey)}"]`
+  if (!(active instanceof HTMLElement) || active === document.body) return null
+  const anchor = window.getSelection()?.anchorNode ?? null
+  const from =
+    anchor instanceof Element
+      ? anchor
+      : anchor?.parentElement && active.contains(anchor.parentElement)
+        ? anchor.parentElement
+        : active
+  const selector = (element: Element | null, attribute: string): string | null => {
+    const value = element?.getAttribute(attribute)
+    return value ? `[${attribute}="${CSS.escape(value)}"]` : null
   }
-  const block = active.closest<HTMLElement>('[data-focus-key]')
-  if (block?.dataset.focusKey) {
-    return `[data-focus-key="${CSS.escape(block.dataset.focusKey)}"]`
-  }
-  if (active.closest('[data-page-root]')) return '[data-page-root]'
-  return null
+  return (
+    selector(from.closest('[data-checklist-key]'), 'data-checklist-key') ??
+    selector(from.closest('[data-page-section]'), 'data-page-section') ??
+    selector(from.closest('[data-focus-key]'), 'data-focus-key') ??
+    (active.closest('[data-page-root]') ? '[data-page-root]' : null)
+  )
 }
 
-/** Put the caret back at the end of that block once its editor is there. */
+/**
+ * Put the caret back at the end of that block once its editor is there.
+ * Stops as soon as the member clicks or types: focus is theirs then.
+ */
 async function restoreFocusedBlock(selector: string, token: number): Promise<void> {
-  await tick()
-  for (let attempt = 0; attempt < 30; attempt += 1) {
-    if (token !== connectToken) return
-    // The member moved on meanwhile: leave focus where they put it.
-    const active = document.activeElement
-    if (active && active !== document.body) return
-    const editable = document
-      .querySelector(selector)
-      ?.querySelector<HTMLElement>('[contenteditable="true"]')
-    if (editable) {
-      editable.focus({ preventScroll: true })
-      const range = document.createRange()
-      range.selectNodeContents(editable)
-      range.collapse(false)
-      const selection = window.getSelection()
-      selection?.removeAllRanges()
-      selection?.addRange(range)
-      return
+  let interrupted = false
+  const interrupt = () => {
+    interrupted = true
+  }
+  document.addEventListener('pointerdown', interrupt, { capture: true, once: true })
+  document.addEventListener('keydown', interrupt, { capture: true, once: true })
+  try {
+    await tick()
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (interrupted || token !== connectToken) return
+      // The member moved on meanwhile: leave focus where they put it.
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      const block = document.querySelector<HTMLElement>(selector)
+      const editable = block?.isContentEditable
+        ? block.closest<HTMLElement>('[contenteditable="true"]')
+        : block?.querySelector<HTMLElement>('[contenteditable="true"]')
+      if (block && editable) {
+        editable.focus({ preventScroll: true })
+        // Inside the block, not at the end of the whole editor.
+        const range = document.createRange()
+        range.selectNodeContents(editable.contains(block) ? block : editable)
+        range.collapse(false)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+        return
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve))
     }
-    await new Promise((resolve) => requestAnimationFrame(resolve))
+  } finally {
+    document.removeEventListener('pointerdown', interrupt, { capture: true })
+    document.removeEventListener('keydown', interrupt, { capture: true })
   }
 }
 

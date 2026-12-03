@@ -42,6 +42,7 @@ import {
   blockChecklistItems,
   checklistListFor,
   checklistListReady,
+  noteRefusedChecklistEntry,
   seedBlockChecklistEntry,
   setChecklistList,
   writeBlockChecklist,
@@ -340,7 +341,7 @@ function makeBlockChecklistEntry(
   sectionId: string,
   listId: DocumentId,
   plain: string,
-): ReferenceAnnotation {
+): { reference: ReferenceAnnotation; created: Promise<unknown> } {
   const id = newDocumentId()
   const done = checklistDoneProperty(false)
   const created = createLocalDocument(
@@ -354,21 +355,19 @@ function makeBlockChecklistEntry(
   )
   seedBlockChecklistEntry(sectionId, id, { properties: { title: plain, done } })
   documentsState.pageTitles = { ...documentsState.pageTitles, [id]: plain }
-  void created.then(
-    (document) => {
-      documentsState.documents = [
-        {
-          ...document,
-          properties: { ...document.properties, title: plain, done },
-        },
-        ...documentsState.documents.filter((entry) => entry.id !== id),
-      ]
-    },
-    (error) => {
-      noticesState.editorError = `Could not add "${plain}": ${errorText(error)}`
-    },
-  )
-  return { $ref: id, properties: { label: 'title', done: 'done' } }
+  const listed = created.then((document) => {
+    documentsState.documents = [
+      {
+        ...document,
+        properties: { ...document.properties, title: plain, done },
+      },
+      ...documentsState.documents.filter((entry) => entry.id !== id),
+    ]
+  })
+  return {
+    reference: { $ref: id, properties: { label: 'title', done: 'done' } },
+    created: listed,
+  }
 }
 
 /**
@@ -387,8 +386,11 @@ async function createChecklistEntry(
   if (block && !(await checklistListReady(block.sourceId))) {
     throw new Error('This checklist could not be created')
   }
-  const reference = block
+  const made = block
     ? makeBlockChecklistEntry(draft.sectionId, block.sourceId, plain)
+    : null
+  const reference = made
+    ? made.reference
     : await createChecklistDocument(
         plain,
         false,
@@ -430,14 +432,20 @@ async function createChecklistEntry(
     if (!written) throw new Error('The checklist could not be changed')
     // FR-CHECK-057: a final refusal rolls the list back (FR-SYNC-037); say
     // which entry went with it, unless it was already undone.
+    const refused = (reason: string) => {
+      step.refused = true
+      if (created) noteRefusedChecklistEntry(created)
+      if (!step.undone) {
+        noticesState.editorError = `Could not add "${plain}": ${reason}`
+      }
+    }
     void written.outcome.then((outcome) => {
       if (outcome !== 'refused') return
-      step.refused = true
       if (written.key) claimRefusal(written.key)
-      if (!step.undone) {
-        noticesState.editorError = `Could not add "${plain}": the server refused it`
-      }
+      refused('the server refused it')
     })
+    // The device could not keep the entry's document (storage failed).
+    made?.created.catch((error: unknown) => refused(errorText(error)))
   } else if (linkedChecklistState.checklistSourceId) {
     await updateLinkedChecklistArray(
       placed(linkedChecklistState.linkedChecklistAnnotations),

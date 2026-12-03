@@ -5,6 +5,7 @@ import {
   type Replica,
   type ReplicaWrite,
 } from '@/lib/api/replicas'
+import { isUnsyncedDocument } from '@/lib/api/offline'
 import { DocumentSocket } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
@@ -14,7 +15,7 @@ import {
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
 import { rebaseChecklistList } from '@/lib/models/checklistRebase'
 import { checklistViewItems } from '@/lib/models/checklistView'
-import type { DocumentId } from '@/lib/models/ids'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import {
   isReferenceAnnotation,
   type PageSectionEntry,
@@ -490,11 +491,29 @@ export async function setChecklistList(
     // already hold entries the screen does not show yet (one just added, or
     // a collaborator's), and they must survive this change.
     const base = checklistListFor(sectionId)
+    const shown = new Set(base.map((annotation) => annotation.$ref))
+    // FR-SYNC-038: an entry the server refused for good is never named again
+    // (an undo would otherwise put it back), and one the change brings back
+    // that is still being created goes with its creation if it is refused.
+    const wanted = normalized.filter(
+      (annotation) => !refusedChecklistEntries.has(annotation.$ref),
+    )
+    const requires = [
+      ...(options.requires ?? []),
+      ...wanted
+        .filter((annotation) => !shown.has(annotation.$ref))
+        .map((annotation) => tryDocumentId(annotation.$ref))
+        .filter((id): id is DocumentId => id !== null && isUnsyncedDocument(id)),
+    ]
     const written = await writeBlockChecklist(
       sectionId,
       (current) =>
-        normalizeChecklistIndents(rebaseChecklistList(base, normalized, current)),
-      options,
+        normalizeChecklistIndents(
+          rebaseChecklistList(base, wanted, current).filter(
+            (annotation) => !refusedChecklistEntries.has(annotation.$ref),
+          ),
+        ),
+      requires.length > 0 ? { requires } : {},
     )
     return written !== null
   }
@@ -585,6 +604,17 @@ function blockChecklistReplica(key: string, sourceId: DocumentId): Replica {
     blockChecklistReplicas.set(key, replica)
   }
   return replica
+}
+
+/**
+ * FR-SYNC-038: entries whose creation or place in their list the server
+ * refused for good. Their documents will never exist, so no later change
+ * of a list names them again.
+ */
+const refusedChecklistEntries = new Set<string>()
+
+export function noteRefusedChecklistEntry(id: DocumentId): void {
+  refusedChecklistEntries.add(id)
 }
 
 const blockChecklistReplicas = new Map<string, Replica>()

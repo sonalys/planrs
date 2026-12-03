@@ -14,6 +14,12 @@ import type { ReferenceAnnotation } from '@/lib/models/types'
 const blocks = vi.hoisted(() => ({
   lists: new Map<string, ReferenceAnnotation[]>(),
 }))
+const unsynced = vi.hoisted(() => new Set<string>())
+vi.mock('@/lib/api/offline', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/offline')>()),
+  isUnsyncedDocument: (id: string) => unsynced.has(id),
+}))
+
 const sections = vi.hoisted(() => ({
   added: [] as string[],
   blocks: [] as unknown[],
@@ -124,7 +130,7 @@ vi.mock('./pageSections.svelte', async (importOriginal) => {
 const { checklistEntriesState, handleChecklistDraftEnter } = await import(
   './checklistEntries.svelte'
 )
-const { blockChecklistItems, primeBlockChecklist } = await import(
+const { blockChecklistItems, primeBlockChecklist, setChecklistList } = await import(
   './blockChecklists.svelte'
 )
 const { noticesState } = await import('./notices.svelte')
@@ -159,6 +165,7 @@ beforeEach(() => {
   replicas.writes = []
   replicas.created = []
   replicas.outcome = 'stored'
+  unsynced.clear()
   noticesState.editorError = ''
   checklistEntriesState.checklistDraft = null
 })
@@ -292,6 +299,40 @@ describe('Enter in a new-entry row with text', () => {
     await stepPageHistory('redo')
     expect(replicas.writes.at(-1)).toEqual({ id: LIST, requires: [created] })
     expect(listRefs()).toEqual([ALPHA, created])
+  })
+
+  // FR-SYNC-038: an entry refused for good never comes back through another
+  // change of the list, such as undoing its removal.
+  it('never names an entry the server refused again', async () => {
+    blockWithAlpha()
+    replicas.outcome = 'refused'
+    handleChecklistDraftEnter(SECTION, '<p>zeta</p>')
+    await vi.waitFor(() => expect(noticesState.editorError).toContain('"zeta"'))
+    const refused = replicas.created[0]?.id
+    replicas.outcome = 'stored'
+
+    await setChecklistList(SECTION, [entry(ALPHA), entry(refused ?? '')])
+
+    const refs = (JSON.parse(replicas.lists.get(LIST) ?? '[]') as ReferenceAnnotation[]).map(
+      (annotation) => annotation.$ref,
+    )
+    expect(refs).not.toContain(refused)
+  })
+
+  // FR-SYNC-038: an entry put back while its creation is still queued is
+  // written with it, so a refusal of the creation takes the write along.
+  it('requires an entry it puts back that is still being created', async () => {
+    blockWithAlpha()
+    handleChecklistDraftEnter(SECTION, '<p>eta</p>')
+    await vi.waitFor(() => expect(rowTargets()).toHaveLength(2))
+    const created = replicas.created[0]?.id ?? ''
+    unsynced.add(created)
+
+    // Removed, then put back by an undo, while still queued for creation.
+    await setChecklistList(SECTION, [entry(ALPHA)])
+    await setChecklistList(SECTION, [entry(ALPHA), entry(created)])
+
+    expect(replicas.writes.at(-1)).toEqual({ id: LIST, requires: [created] })
   })
 
   // FR-SYNC-037, FR-CHECK-057: a refused entry is gone for good; its history
