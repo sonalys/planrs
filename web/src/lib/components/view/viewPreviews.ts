@@ -29,6 +29,7 @@ import {
 import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import { linkText, parseLinkValue } from '@/lib/models/link'
 import { propertyEntry, propertyValueAtPath } from '@/lib/models/properties'
+import { OFFLINE_REFERENCE } from '@/lib/models/references'
 import {
   type CanvasSectionConfig,
   isReferenceAnnotation,
@@ -79,11 +80,19 @@ async function readDocumentValues(
  * source page as a made-up parent; an unknown one is asked for and stays
  * hidden until the answer comes (as table cells are, `syncTableData`).
  */
-function previewReadable(id: DocumentId, parentId?: DocumentId): boolean {
-  if (parentId) return canReadReference(id, parentId)
-  const { visible, request } = referenceVisible(id, referenceAccess(id))
+function previewAccess(
+  id: DocumentId,
+  parentId?: DocumentId,
+): 'readable' | 'offline' | 'hidden' {
+  if (parentId) return canReadReference(id, parentId) ? 'readable' : 'hidden'
+  const { visible, request, offline } = referenceVisible(id, referenceAccess(id))
   if (request) ensureReferenceMetadata(id)
-  return visible
+  // FR-ACCESS-012: unknown while offline is not available offline.
+  return visible ? 'readable' : offline ? 'offline' : 'hidden'
+}
+
+function previewReadable(id: DocumentId, parentId?: DocumentId): boolean {
+  return previewAccess(id, parentId) === 'readable'
 }
 
 /**
@@ -197,8 +206,13 @@ export async function loadChecklistPreview(
   )
   const entries = shown.flatMap((annotation, index) => {
     const entry = values[index]
-    // An entry the viewer cannot read is left out of the preview.
-    if (!entry) return []
+    if (!entry) {
+      // FR-ACCESS-012: one hidden only because it is not available offline
+      // says so; one the viewer cannot read is left out of the preview.
+      return previewAccess(annotation.$ref) === 'offline'
+        ? [{ id: annotation.$ref, label: OFFLINE_REFERENCE, done: false }]
+        : []
+    }
     const record = { ...entry.sections, properties: entry.properties }
     const mapping = checklistEntryMapping(annotation)
     const label = checklistLabelValue(
@@ -251,9 +265,12 @@ export async function loadTablePreview(
     rows: cells.map((row) =>
       row.map((cell) => {
         const values = cell ? read.get(cell.$ref) : null
-        return values
-          ? previewValueText(propertyValueAtPath(values.properties, cell.path))
-          : ''
+        if (values && cell) {
+          return previewValueText(propertyValueAtPath(values.properties, cell.path))
+        }
+        // FR-ACCESS-012
+        const id = cell ? tryDocumentId(cell.$ref) : null
+        return id && previewAccess(id) === 'offline' ? OFFLINE_REFERENCE : ''
       }),
     ),
   }

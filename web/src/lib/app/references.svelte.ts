@@ -17,6 +17,7 @@ import {
   type PageReference,
   REDACTED_REASON,
   REDACTED_REFERENCE,
+  OFFLINE_REASON,
   OFFLINE_REFERENCE,
   referenceDisplayValue,
   referenceKey,
@@ -38,6 +39,7 @@ import {
   canReadReference,
   ensureReferenceMetadata,
   referenceOfflineUnavailable,
+  referenceReadState,
 } from './access.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
 import { connectionState, workspace } from './connection.svelte'
@@ -536,7 +538,7 @@ export function syncReferences(): void {
   const pending: ReferenceState[] = []
   for (const [key, info] of found) {
     let state = referencesState.references.find((item) => item.key === key)
-    if (!state || state.redacted) {
+    if (!state || state.redacted || state.offline) {
       const existing = referencesState.resolvers.get(key)
       if (existing) {
         existing.close()
@@ -587,7 +589,18 @@ function startReferenceResolver(state: ReferenceState): void {
     )
       ? (routingState.selectedId ?? undefined)
       : undefined
-  if (!canReadReference(targetId, checklistParent)) {
+  const read = referenceReadState(targetId, checklistParent)
+  if (read === 'offline') {
+    // FR-ACCESS-012: offline, a target missing from the local snapshot is
+    // not available offline, not redacted. `syncReferences` starts it again
+    // once the connection is back and the access model is rebuilt.
+    state.status = 'error'
+    state.error = OFFLINE_REASON
+    state.present = false
+    state.offline = true
+    return
+  }
+  if (read === 'unreadable') {
     // A target missing from the local snapshot may be readable; resolve it
     // on demand and retry once the metadata arrives. A known denial stays
     // redacted.

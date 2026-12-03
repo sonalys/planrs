@@ -584,6 +584,21 @@ export function referenceOfflineUnavailable(id: DocumentId): boolean {
 }
 
 /**
+ * FR-ACCESS-012: whether a reference target may be read, as
+ * `canReadReference` decides, and when not, whether it is hidden only
+ * because the device is offline and knows nothing of it (`offline`, shown
+ * as not available offline) or as a denial (`unreadable`, redacted).
+ */
+export function referenceReadState(
+  id: DocumentId,
+  parentId?: DocumentId,
+): 'readable' | 'offline' | 'unreadable' {
+  const access = referenceAccess(id, parentId)
+  if (access === 'readable' || access === 'unavailable') return 'readable'
+  return referenceVisible(id, access).offline ? 'offline' : 'unreadable'
+}
+
+/**
  * Read access used when subscribing to a table cell source. Unknown metadata
  * stays hidden while the on-demand fetch resolves it, so no subscription is
  * opened for an id the local snapshot cannot vouch for.

@@ -11,9 +11,13 @@ import type { DocumentSummary } from '@/lib/models/types'
  * as missing or unreadable is still remembered as denied.
  */
 
-const { accessState, ensureReferenceMetadata, referenceVisible } = await import(
-  './access.svelte'
-)
+const { initWasm } = await import('@/lib/api/wasm')
+const {
+  accessState,
+  ensureReferenceMetadata,
+  referenceReadState,
+  referenceVisible,
+} = await import('./access.svelte')
 const { authState } = await import('./auth.svelte')
 const { connectionState, workspace } = await import('./connection.svelte')
 
@@ -80,6 +84,21 @@ describe('resolving a page the device does not know', () => {
     expect(remote).toHaveBeenCalledTimes(2)
     expect(accessState.hydratedDocuments[id]?.id).toBe(id)
     expect(accessState.deniedReferenceIds[id]).toBeUndefined()
+  })
+
+  // FR-ACCESS-012: checklist entries, linked checklists, and page references
+  // decide with this; unknown while offline is not available offline, and a
+  // denial or the model saying no is still unreadable.
+  it('tells a target unknown offline from an unreadable one', async () => {
+    await initWasm()
+    const id = newDocumentId()
+    connectionState.networkOnline = false
+    expect(referenceReadState(id)).toBe('offline')
+    connectionState.networkOnline = true
+    expect(referenceReadState(id)).toBe('unreadable')
+    connectionState.networkOnline = false
+    accessState.deniedReferenceIds = { ...accessState.deniedReferenceIds, [id]: true }
+    expect(referenceReadState(id)).toBe('unreadable')
   })
 
   // FR-ACCESS-011

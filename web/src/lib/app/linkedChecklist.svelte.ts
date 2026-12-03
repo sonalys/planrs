@@ -14,8 +14,8 @@ import {
 } from '@/lib/models/types'
 import {
   accessState,
-  canReadReference,
   checklistSourceCanWrite,
+  referenceReadState,
 } from './access.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
 import { workspace } from './connection.svelte'
@@ -48,6 +48,11 @@ class LinkedChecklistState {
     Record<DocumentId, Record<string, unknown>>
   >({})
   linkedChecklistItemRedacted = $state<Record<DocumentId, boolean>>({})
+  /**
+   * FR-ACCESS-012: entries hidden only because the device is offline and
+   * knows nothing of them; shown as not available offline.
+   */
+  linkedChecklistItemOffline = $state<Record<DocumentId, boolean>>({})
   checklistMigrationPage = $state<DocumentId | null>(null)
 }
 
@@ -122,6 +127,18 @@ function stopLinkedChecklist(): void {
   linkedChecklistState.linkedChecklistAnnotations = []
   linkedChecklistState.linkedChecklistItemValues = {}
   linkedChecklistState.linkedChecklistItemRedacted = {}
+  linkedChecklistState.linkedChecklistItemOffline = {}
+}
+
+/** FR-ACCESS-012: mark or clear an entry as not available offline. */
+function setLinkedChecklistItemOffline(id: DocumentId, offline: boolean): void {
+  if ((linkedChecklistState.linkedChecklistItemOffline[id] === true) === offline) {
+    return
+  }
+  const next = { ...linkedChecklistState.linkedChecklistItemOffline }
+  if (offline) next[id] = true
+  else delete next[id]
+  linkedChecklistState.linkedChecklistItemOffline = next
 }
 
 export function syncLinkedChecklistItemSockets(
@@ -138,17 +155,21 @@ export function syncLinkedChecklistItemSockets(
     const redacted = { ...linkedChecklistState.linkedChecklistItemRedacted }
     delete redacted[id]
     linkedChecklistState.linkedChecklistItemRedacted = redacted
+    setLinkedChecklistItemOffline(id, false)
   }
   for (const id of active) {
     if (linkedChecklistItemSockets.has(id)) continue
-    if (
-      !canReadReference(
-        id,
-        linkedChecklistState.checklistSourceId ||
-          routingState.selectedId ||
-          undefined,
-      )
-    ) {
+    const read = referenceReadState(
+      id,
+      linkedChecklistState.checklistSourceId ||
+        routingState.selectedId ||
+        undefined,
+    )
+    // FR-ACCESS-012: no socket is opened, so the next sync (the access model
+    // is rebuilt when the connection returns) decides the entry again.
+    setLinkedChecklistItemOffline(id, read === 'offline')
+    if (read === 'offline') continue
+    if (read === 'unreadable') {
       linkedChecklistState.linkedChecklistItemRedacted = {
         ...linkedChecklistState.linkedChecklistItemRedacted,
         [id]: true,
