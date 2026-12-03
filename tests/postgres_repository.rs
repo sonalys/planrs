@@ -326,6 +326,154 @@ fn edit_as(client: u64, state: &[u8], name: &str, value: &str) -> Vec<u8> {
     peer.transact().encode_state_as_update_v1(&before)
 }
 
+/// An update, as CRDT client `client`, that registers `member` among the
+/// members the document tags, or with `tagged` false takes them out.
+fn mention_as(client: u64, state: &[u8], member: UserId, tagged: bool) -> Vec<u8> {
+    use yrs::{Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _};
+    let peer = yrs::Doc::with_client_id(client);
+    let mentions = peer.get_or_insert_map(planrs::crdt::MENTIONS_ROOT);
+    peer.transact_mut()
+        .apply_update(yrs::Update::decode_v1(state).unwrap())
+        .unwrap();
+    let before = peer.transact().state_vector();
+    if tagged {
+        mentions.insert(&mut peer.transact_mut(), member.to_string(), true);
+    } else {
+        mentions.remove(&mut peer.transact_mut(), &member.to_string());
+    }
+    peer.transact().encode_state_as_update_v1(&before)
+}
+
+/// The documents that tag `member`, newest first, with when they did.
+async fn tagging(
+    repository: &PostgresRepository,
+    member: UserId,
+) -> Vec<(DocumentId, chrono::DateTime<Utc>)> {
+    repository
+        .list_documents_mentioning(member, None, 50)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.document.id, entry.mentioned_at))
+        .collect()
+}
+
+// FR-COLLAB-031: whom a document tags is stored with the update that
+// changes it and survives a restart; a member still tagged keeps when they
+// were first tagged; a copy and a batch document tag whom their state
+// does; a document in trash is not listed.
+#[tokio::test]
+async fn who_a_document_tags_is_stored_with_the_update_that_changes_it() {
+    with_database(|database| async move {
+        let (author, ann, bob) = (UserId::new(), UserId::new(), UserId::new());
+        let id = database
+            .seed(author, json!({ "content_type": "page" }))
+            .await;
+        let tag = |state: Vec<u8>, member, tagged| mention_as(51, &state, member, tagged);
+        database
+            .repository
+            .append_update(id, author, &tag(database.state(id).await, ann, true))
+            .await
+            .unwrap()
+            .unwrap();
+        let tagged_ann = tagging(&database.repository, ann).await;
+        assert_eq!(
+            tagged_ann.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+            [id]
+        );
+
+        // Tagging Bob keeps when Ann was tagged.
+        database
+            .repository
+            .append_update(id, author, &tag(database.state(id).await, bob, true))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(tagging(&database.repository, ann).await, tagged_ann);
+        assert_eq!(tagging(&database.repository, bob).await.len(), 1);
+
+        // Untagging Ann takes her out; a property change leaves Bob.
+        database
+            .repository
+            .append_update(id, author, &tag(database.state(id).await, ann, false))
+            .await
+            .unwrap()
+            .unwrap();
+        database
+            .repository
+            .append_update(
+                id,
+                author,
+                &edit_as(52, &database.state(id).await, "title", "Retitled"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(tagging(&database.repository, ann).await.is_empty());
+        assert_eq!(tagging(&database.repository, bob).await.len(), 1);
+
+        // A copy tags whom its source does, and so does a batch document
+        // whose update tags someone.
+        let copy = DocumentId::new();
+        database
+            .repository
+            .clone_document_with_id(id, copy, &json!({}))
+            .await
+            .unwrap()
+            .unwrap();
+        let batched = DocumentId::new();
+        database
+            .repository
+            .apply_document_batch(
+                author,
+                &[DocumentBatchEntry {
+                    id: batched,
+                    source: None,
+                    properties: json!({ "content_type": "page" }),
+                    update: Some(mention_as(
+                        61,
+                        &CrdtDocument::new().encode_state(),
+                        ann,
+                        true,
+                    )),
+                    relations: Vec::new(),
+                }],
+            )
+            .await
+            .unwrap();
+        let restarted = database.restarted().await;
+        let mut tagging_bob = tagging(&restarted, bob)
+            .await
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect::<Vec<_>>();
+        tagging_bob.sort();
+        let mut expected = vec![id, copy];
+        expected.sort();
+        assert_eq!(tagging_bob, expected);
+        assert_eq!(
+            tagging(&restarted, ann)
+                .await
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [batched]
+        );
+
+        // In trash, the copy is not listed.
+        assert!(restarted.delete_document(copy, author).await.unwrap());
+        assert_eq!(
+            tagging(&restarted, bob)
+                .await
+                .into_iter()
+                .map(|(id, _)| id)
+                .collect::<Vec<_>>(),
+            [id]
+        );
+    })
+    .await;
+}
+
 // FR-COLLAB-024: who writes under a CRDT client is stored with the update
 // that first wrote under it, so a server that starts later still refuses
 // another member's update under it, and the server's own edits are nobody

@@ -28,7 +28,7 @@ use crate::{
     ports::repository::{
         ClientOwners, DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate,
         LoadedDocument, MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult, UpdateOutcome,
-        UserId, claim_clients,
+        UserId, claim_clients, tagged_members,
     },
 };
 
@@ -77,6 +77,10 @@ pub(crate) struct Append<'a> {
     /// The listing projection of the CRDT properties, when the change
     /// touched them and they project; `None` leaves the stored one.
     pub(crate) properties: Option<&'a Map<String, Value>>,
+    /// The members the document tags once the change is made, when the
+    /// change touched the register; `None` leaves the stored ones
+    /// (`FR-COLLAB-031`).
+    pub(crate) mentions: Option<&'a [UserId]>,
     /// The CRDT clients the change is the first to write under, and whose
     /// they are from now on: the actor's, or the server's (`None`). Stored
     /// with the update (`FR-COLLAB-024`).
@@ -148,8 +152,8 @@ pub(crate) trait DocumentStore: Send + Sync + 'static {
         }
         Ok(loaded)
     }
-    /// Appends one update to the log, durably, with the listing projection
-    /// and the actor's activity.
+    /// Appends one update to the log, durably, with the listing projection,
+    /// the members the document tags, and the actor's activity.
     async fn append(&self, append: Append<'_>) -> RepositoryResult<Appended>;
     /// Stores the document as its snapshot and moves the modification time
     /// forward.
@@ -290,6 +294,9 @@ struct Applied {
     delta: Vec<u8>,
     section_changes: Vec<DocumentSectionChange>,
     properties: Option<Map<String, Value>>,
+    /// The register of the members the document tags, when the change
+    /// touched it (`FR-COLLAB-031`).
+    mentions: Option<Vec<UserId>>,
 }
 
 /// A change to append to a document's log.
@@ -345,7 +352,8 @@ fn edit(document: &mut CrdtDocument, command: &DocumentCommand) -> RepositoryRes
 }
 
 /// What a change that made `delta` did: the sections it changed, read
-/// from `document`, and the listing projection of its properties.
+/// from `document`, the listing projection of its properties, and the
+/// members it tags when it changed who they are.
 fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied> {
     let section_changes = document
         .take_section_changes()
@@ -367,10 +375,16 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
         .then(|| document.get_properties().ok())
         .flatten()
         .and_then(|properties| crdt_properties(&Value::Object(properties)));
+    // FR-COLLAB-031: who the document tags is projected only when the
+    // register changed; `None` leaves the stored members as they are.
+    let mentions = document
+        .take_mentions_changed()
+        .then(|| tagged_members(document));
     Ok(Applied {
         delta,
         section_changes,
         properties,
+        mentions,
     })
 }
 
@@ -764,6 +778,7 @@ impl<S: DocumentStore> DocumentCache<S> {
                 update: &applied.delta,
                 after_event_id: entry.last_event_id,
                 properties: applied.properties.as_ref(),
+                mentions: applied.mentions.as_deref(),
                 claims: &claims,
             })
             .await?;
@@ -1051,6 +1066,9 @@ mod tests {
         updated_at: DateTime<Utc>,
         properties: Option<Map<String, Value>>,
         clients: ClientOwners,
+        /// The members the document tags, as the last append that carried
+        /// them said.
+        mentions: Vec<UserId>,
     }
 
     #[derive(Default)]
@@ -1062,6 +1080,8 @@ mod tests {
         loads: usize,
         /// How many appends carried a listing projection.
         projections: usize,
+        /// How many appends carried the members a document tags.
+        mention_projections: usize,
         /// The ids of each `load_many` call, in call order.
         batch_loads: Vec<Vec<DocumentId>>,
         write_backs: Vec<DocumentId>,
@@ -1128,6 +1148,14 @@ mod tests {
         fn properties(&self, id: DocumentId) -> Option<Map<String, Value>> {
             self.tables().rows[&id].properties.clone()
         }
+
+        fn mention_projections(&self) -> usize {
+            self.tables().mention_projections
+        }
+
+        fn mentions(&self, id: DocumentId) -> Vec<UserId> {
+            self.tables().rows[&id].mentions.clone()
+        }
     }
 
     #[async_trait::async_trait]
@@ -1181,6 +1209,10 @@ mod tests {
             if let Some(properties) = append.properties {
                 row.properties = Some(properties.clone());
                 tables.projections += 1;
+            }
+            if let Some(mentions) = append.mentions {
+                row.mentions = mentions.to_vec();
+                tables.mention_projections += 1;
             }
             row.clients.extend(append.claims.iter().copied());
             Ok(Appended::Stored {
@@ -1252,6 +1284,7 @@ mod tests {
             updated_at: created_at,
             properties: None,
             clients: ClientOwners::new(),
+            mentions: Vec::new(),
         }
     }
 
@@ -2534,6 +2567,59 @@ mod tests {
             cache.store().properties(id).unwrap().get("tags"),
             Some(&json!(["one", {"two": 2}]))
         );
+    }
+
+    // FR-COLLAB-031: an update that changes who a document tags carries
+    // every member it then tags, in ascending order and each once; any other
+    // update carries none, and an entry that is not a member's id is left
+    // out.
+    #[tokio::test]
+    async fn who_a_document_tags_is_stored_only_when_the_register_changed() {
+        let cache = cache(4);
+        let id = create(&cache);
+        let mut members = [UserId::new(), UserId::new()];
+        members.sort();
+        let [first, second] = members;
+
+        let tag = |state: &CrdtDocument, tagged: &[String], untagged: &[String]| {
+            let mut document = CrdtDocument::restore(&state.encode_state(), &[]).unwrap();
+            let before = state.state_vector();
+            for member in tagged {
+                document.set_mention(member).unwrap();
+            }
+            for member in untagged {
+                document.remove_mention(member);
+            }
+            document.encode_state_since(&before)
+        };
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let update = tag(
+            loaded.document(),
+            &[second.to_string(), first.to_string(), "not-a-member".into()],
+            &[],
+        );
+        cache
+            .append_update(id, UserId::new(), &update)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cache.store().mention_projections(), 1);
+        assert_eq!(cache.store().mentions(id), [first, second]);
+
+        // A property change leaves the members alone.
+        set(&cache, id, "status", json!("draft")).await;
+        assert_eq!(cache.store().mention_projections(), 1);
+
+        // Untagging one carries the one left.
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let update = tag(loaded.document(), &[], &[first.to_string()]);
+        cache
+            .append_update(id, UserId::new(), &update)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(cache.store().mention_projections(), 2);
+        assert_eq!(cache.store().mentions(id), [second]);
     }
 
     // NFR-RELIABILITY-019

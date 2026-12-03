@@ -152,6 +152,13 @@ export interface UserActivityEntry {
   activity_count: number
 }
 
+/** A document that tags a member, and when it did (FR-PROFILE-005). */
+export interface UserMentionEntry {
+  document: DocumentSummary
+  /** When the member was first tagged: the server's time, or offline when this device first saw it (FR-PROFILE-006). */
+  mentioned_at: string
+}
+
 export type AccessGrant = 'viewer' | 'editor' | 'owner'
 
 export interface AccessRelation {

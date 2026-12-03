@@ -121,6 +121,20 @@ struct GraphqlUserActivityPage {
     next_cursor: Option<String>,
 }
 
+/// A document that tags a member, and when it registered them
+/// (`FR-PROFILE-005`).
+#[derive(GraphQLObject)]
+struct GraphqlUserMentionEntry {
+    document: crate::local_graphql::Document,
+    mentioned_at: String,
+}
+
+#[derive(GraphQLObject)]
+struct GraphqlUserMentionPage {
+    items: Vec<GraphqlUserMentionEntry>,
+    next_cursor: Option<String>,
+}
+
 /// `firstName`, `lastName`, and `avatarUrl` come from single sign-on and are
 /// `null` for other accounts (`FR-OIDC-052`).
 #[derive(GraphQLObject)]
@@ -447,6 +461,36 @@ impl GraphqlQuery {
             .await
             .map_err(graphql_error)?;
         Ok(graphql_page(page))
+    }
+
+    /// The documents that tag the member and that the caller may read,
+    /// most recently tagged first (`FR-PROFILE-005`).
+    async fn user_mentions(
+        context: &GraphqlContext,
+        user_id: String,
+        before: Option<String>,
+        limit: Option<i32>,
+    ) -> FieldResult<GraphqlUserMentionPage> {
+        let user_id = UserId::parse(&user_id).map_err(|_| graphql_message("Invalid user id"))?;
+        let page = graphql_backend(context)
+            .user_mentions(UserPageQuery {
+                user_id,
+                before,
+                limit: Some(graphql_limit(limit.unwrap_or(20))),
+            })
+            .await
+            .map_err(graphql_error)?;
+        Ok(GraphqlUserMentionPage {
+            items: page
+                .items
+                .into_iter()
+                .map(|entry| GraphqlUserMentionEntry {
+                    document: graphql_document(entry.document),
+                    mentioned_at: entry.mentioned_at,
+                })
+                .collect(),
+            next_cursor: page.next_cursor,
+        })
     }
 
     async fn document_activity(

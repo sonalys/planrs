@@ -2,11 +2,13 @@ import { describe, expect, it, vi } from 'vitest'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import { documentId, subjectId } from '@/lib/models/ids'
 import { enqueueMutation, removeMutation } from './workspaceQueue'
+import { initWasm, WasmCrdtDocument } from './wasm'
 import {
   cacheJson,
   cacheLocalUpdate,
   clampOfflineDocumentLimit,
   cacheDocumentInitial,
+  cacheDocumentUpdate,
   clearDeviceData,
   discardForRollback,
   discardPendingFrom,
@@ -37,6 +39,7 @@ import {
   readPropertyPatches,
   readRecentOfflineDocuments,
   readRollbackMarker,
+  readTaggingDocuments,
   readTrashMutations,
   removeDocumentMutation,
   removeJson,
@@ -45,6 +48,7 @@ import {
   removeQueuedBlob,
   removeTrashMutation,
   resetWorkspaceCaches,
+  rollbackToConfirmed,
   SIGNED_OUT_KEY,
   touchRecentDocument,
   writeOfflineDependencyIds,
@@ -232,7 +236,8 @@ describe('the rollback marker (DR-0051)', () => {
           mode === 'readwrite' &&
           ([] as string[]).concat(stores as string | string[]).includes('pending'),
       )
-      expect(writes).toEqual([[['pending', 'documents'], 'readwrite']])
+      // FR-SYNC-044: whom the dropped copy tagged goes in the same one.
+      expect(writes).toEqual([[['pending', 'documents', 'mentions'], 'readwrite']])
     } finally {
       transactions.mockRestore()
     }
@@ -331,6 +336,153 @@ describe('pruneOfflineDocuments', () => {
     expect(cached).toContain(keepId)
     expect(cached).not.toContain(staleId)
     expect(await readPendingUpdates(staleId)).toEqual([])
+  })
+})
+
+describe('whom a stored copy tags (DR-0061)', () => {
+  // The database outlives each test: every test tags members of its own.
+
+  /** What the device's store answers, read as a reloaded page would. */
+  async function storedTagging(member: string) {
+    vi.resetModules()
+    const reloaded = await import('./offline')
+    return reloaded.readTaggingDocuments(member)
+  }
+
+  async function newDocument(): Promise<WasmCrdtDocument> {
+    await initWasm()
+    return new WasmCrdtDocument()
+  }
+
+  // FR-SYNC-044: whether the change came from the server or this device, the
+  // members a copy tags are written in the transaction that stores it.
+  it('stores whom a copy tags with the copy, from the server and from local edits', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a040'
+    const bob = '0190a000-0000-7000-8000-00000000b040'
+    const id = documentId('0190a000-0000-7000-8000-000000000f40')
+    const source = await newDocument()
+    source.setMention(alice, true)
+    await cacheDocumentInitial(id, source.encodeState())
+    // A copy waiting in memory to be written counts already.
+    expect((await readTaggingDocuments(alice)).map((entry) => entry.id)).toEqual([id])
+
+    const transactions = vi.spyOn(IDBDatabase.prototype, 'transaction')
+    try {
+      await waitForStateFlush()
+      const writes = transactions.mock.calls.filter(([, mode]) => mode === 'readwrite')
+      expect(writes).toContainEqual([['documents', 'mentions'], 'readwrite'])
+      expect(writes.filter(([stores]) => stores === 'mentions')).toEqual([])
+    } finally {
+      transactions.mockRestore()
+    }
+    const [stored] = await storedTagging(alice)
+    expect(stored?.id).toBe(id)
+    expect(Number.isNaN(Date.parse(stored?.since ?? ''))).toBe(false)
+
+    // The server's update tags Bob; a local edit takes Alice out.
+    await cacheDocumentUpdate(id, source.setMention(bob, true))
+    await cacheLocalUpdate(id, newUpdateKey(), source.setMention(alice, false))
+    // Memory wins over the store until the copy is written.
+    expect(await readTaggingDocuments(alice)).toEqual([])
+    await waitForStateFlush()
+
+    expect(await storedTagging(alice)).toEqual([])
+    expect((await storedTagging(bob)).map((entry) => entry.id)).toEqual([id])
+  })
+
+  // FR-SYNC-044: `since` is when the device first saw the member tagged.
+  it('keeps when a member was first seen tagged across later changes', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a041'
+    const bob = '0190a000-0000-7000-8000-00000000b041'
+    const id = documentId('0190a000-0000-7000-8000-000000000f41')
+    const source = await newDocument()
+    await cacheLocalUpdate(id, newUpdateKey(), source.setMention(alice, true))
+    await waitForStateFlush()
+    const [first] = await storedTagging(alice)
+
+    await cacheDocumentUpdate(id, source.setProperty('title', JSON.stringify('Plan')))
+    await cacheDocumentUpdate(id, source.setMention(bob, true))
+    await waitForStateFlush()
+
+    const [later] = await storedTagging(alice)
+    expect(first?.since).toBeDefined()
+    expect(later).toEqual(first)
+    const [tagged] = await storedTagging(bob)
+    expect(tagged?.since.localeCompare(first?.since ?? '')).toBe(1)
+  })
+
+  // FR-SYNC-044: removed with the copy, and stored again with the copy that
+  // replaces one a rollback dropped (FR-SYNC-037).
+  it('removes whom a copy tags with the copy', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a042'
+    const bob = '0190a000-0000-7000-8000-00000000b042'
+    const id = documentId('0190a000-0000-7000-8000-000000000f42')
+    const source = await newDocument()
+    source.setMention(bob, true)
+    const state = source.encodeState()
+    await cacheDocumentInitial(id, state)
+    await waitForStateFlush()
+    const refused = newUpdateKey()
+    await cacheLocalUpdate(id, refused, source.setMention(alice, true))
+
+    await discardForRollback(id, refused)
+    expect(await readTaggingDocuments(bob)).toEqual([])
+    expect(await storedTagging(bob)).toEqual([])
+
+    await cacheDocumentInitial(id, state)
+    expect((await storedTagging(bob)).map((entry) => entry.id)).toEqual([id])
+    expect(await storedTagging(alice)).toEqual([])
+
+    await forgetDocument(id)
+    expect(await readTaggingDocuments(bob)).toEqual([])
+    expect(await storedTagging(bob)).toEqual([])
+  })
+
+  // FR-SYNC-044, FR-SYNC-037: a rollback to the confirmed state stores whom
+  // that state tags in the same transaction.
+  it('projects the copy a rollback to the confirmed state stores', async () => {
+    const alice = '0190a000-0000-7000-8000-00000000a043'
+    const bob = '0190a000-0000-7000-8000-00000000b043'
+    const id = documentId('0190a000-0000-7000-8000-000000000f43')
+    const source = await newDocument()
+    source.setMention(bob, true)
+    const confirmed = source.encodeState()
+    await cacheDocumentInitial(id, confirmed)
+    const refused = newUpdateKey()
+    await cacheLocalUpdate(id, refused, source.setMention(alice, true))
+    await waitForStateFlush()
+    expect((await storedTagging(alice)).map((entry) => entry.id)).toEqual([id])
+    const [bobBefore] = await storedTagging(bob)
+
+    await rollbackToConfirmed(id, refused, confirmed)
+
+    expect(await readTaggingDocuments(alice)).toEqual([])
+    expect(await storedTagging(alice)).toEqual([])
+    expect(await storedTagging(bob)).toEqual([bobBefore])
+  })
+
+  // FR-SYNC-044: most recently tagged first, then by id.
+  it('lists the documents that tag a member newest first', async () => {
+    const older = documentId('0190a000-0000-7000-8000-000000000f44')
+    const newer = documentId('0190a000-0000-7000-8000-000000000f45')
+    const member = '0190a000-0000-7000-8000-00000000c044'
+    const clock = vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (const [index, id] of [older, newer].entries()) {
+        clock.setSystemTime(Date.UTC(2026, 11, 3, 10, index))
+        const source = await newDocument()
+        source.setMention(member, true)
+        await cacheDocumentInitial(id, source.encodeState())
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    await waitForStateFlush()
+
+    expect(await storedTagging(member)).toEqual([
+      { id: newer, since: '2026-12-03T10:01:00.000Z' },
+      { id: older, since: '2026-12-03T10:00:00.000Z' },
+    ])
   })
 })
 
@@ -773,7 +925,7 @@ describe('database upgrade', () => {
     const record = await offline.readQueuedBlobUpload(blob)
     expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
     expect(await offline.readQueuedBlobUploadKey(blob)).toBe(record?.key)
-    expect(await offlineDatabaseVersion()).toBe(5)
+    expect(await offlineDatabaseVersion()).toBe(6)
   })
 
   // DR-0045: version 5 indexes the queued records of a version 4 database by
@@ -818,7 +970,53 @@ describe('database upgrade', () => {
     const record = await offline.readQueuedBlobUpload(blob)
     expect(record?.kind).toBe('upload')
     expect(Array.from(new Uint8Array(record?.bytes ?? new ArrayBuffer(0)))).toEqual([4, 5])
-    expect(await offlineDatabaseVersion()).toBe(5)
+    expect(await offlineDatabaseVersion()).toBe(6)
+  })
+
+  // FR-SYNC-044, DR-0061: version 6 adds whom each copy tags, indexed by
+  // member, and keeps everything a version 5 database holds.
+  it('adds the store of whom each copy tags to a version 5 database and keeps its data', async () => {
+    vi.resetModules()
+    await deleteOfflineDatabase()
+    const id = documentId('0190a000-0000-7000-8000-000000000f14')
+    const member = '0190a000-0000-7000-8000-00000000d044'
+    const old = await openOfflineDatabase(5, (db) => {
+      db.createObjectStore('documents', { keyPath: 'id' })
+      const pending = db.createObjectStore('pending', { keyPath: 'key' })
+      pending.createIndex('document', 'id', { unique: false })
+      db.createObjectStore('workspaceCore', { keyPath: 'id' })
+      const blobs = db.createObjectStore('blobs', { keyPath: 'key' })
+      blobs.createIndex('blob', 'blob', { unique: false })
+      blobs.createIndex('kindBlob', ['kind', 'blob'], { unique: false })
+    })
+    await new Promise<void>((resolve, reject) => {
+      const transaction = old.transaction('pending', 'readwrite')
+      transaction.objectStore('pending').put({
+        key: 'k-1',
+        id,
+        update: new Uint8Array([1, 2]),
+        createdAt: 1,
+      })
+      transaction.oncomplete = () => resolve()
+      transaction.onerror = () => reject(transaction.error)
+    })
+    old.close()
+
+    const offline = await import('./offline')
+    expect((await offline.readPendingUpdates(id)).map((entry) => entry.key)).toEqual(['k-1'])
+    expect(await offline.readTaggingDocuments(member)).toEqual([])
+    expect(await offlineDatabaseVersion()).toBe(6)
+
+    const db = await openOfflineDatabase(6)
+    try {
+      const store = db.transaction('mentions', 'readonly').objectStore('mentions')
+      expect(store.keyPath).toBe('id')
+      const index = store.index('member')
+      expect(index.keyPath).toBe('members')
+      expect(index.multiEntry).toBe(true)
+    } finally {
+      db.close()
+    }
   })
 })
 
@@ -833,7 +1031,7 @@ describe('another version of the app in another tab', () => {
     offline.onOfflineStorageProblem((problem) => problems.push(problem))
     expect(await offline.queuedBlobCount()).toBe(0)
 
-    ;(await openOfflineDatabase(6)).close()
+    ;(await openOfflineDatabase(7)).close()
 
     expect(problems).toEqual(['stale'])
     await expect(offline.queuedBlobCount()).rejects.toThrow(/reload/)
@@ -845,7 +1043,7 @@ describe('another version of the app in another tab', () => {
   it('reports a database newer than this page', async () => {
     vi.resetModules()
     await deleteOfflineDatabase()
-    ;(await openOfflineDatabase(6)).close()
+    ;(await openOfflineDatabase(7)).close()
     const offline = await import('./offline')
     const problems: string[] = []
     offline.onOfflineStorageProblem((problem) => problems.push(problem))
@@ -870,7 +1068,7 @@ describe('another version of the app in another tab', () => {
     old.close()
 
     expect(await count).toBe(0)
-    expect(await offlineDatabaseVersion()).toBe(5)
+    expect(await offlineDatabaseVersion()).toBe(6)
     await deleteOfflineDatabase()
   })
 })

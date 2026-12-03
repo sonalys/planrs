@@ -84,6 +84,12 @@ export class WasmCrdtDocument {
      */
     placeInList(name: string, ids_json: string, before?: string | null): Uint8Array;
     /**
+     * Brings the register of the members this document tags in line
+     * with the members it mentions (FR-COLLAB-032); the update is empty
+     * when the register already was.
+     */
+    reconcileMentions(): Uint8Array;
+    /**
      * The register of the documents this one depends on, as a JSON
      * object from the target's id to `all` or `properties`.
      */
@@ -208,6 +214,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_new: () => number;
     readonly wasmcrdtdocument_patchBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
     readonly wasmcrdtdocument_references: (a: number, b: number) => void;
     readonly wasmcrdtdocument_removeBlock: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_removeBlockTrees: (a: number, b: number, c: number, d: number) => void;

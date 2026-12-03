@@ -28,6 +28,7 @@ import {
   readJson,
   readJsonArray,
   readOfflineDocumentIds,
+  readTaggingDocuments,
   removeDocumentMutation,
   type DocumentMutation,
 } from './offline'
@@ -73,6 +74,7 @@ import type {
   HistoryEvent,
   Page,
   UserActivityEntry,
+  UserMentionEntry,
 } from '@/lib/models/types'
 
 /**
@@ -180,6 +182,15 @@ export interface WorkspaceSocket {
     before: string | null,
     limit: number,
   ): Promise<Page<DocumentSummary>>
+  /**
+   * FR-PROFILE-005, FR-PROFILE-006: the documents that tag the member and
+   * that the signed-in member may read, most recently tagged first.
+   */
+  userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>>
 }
 
 function compactFilter(filter: DocumentFilter): Record<string, string> {
@@ -454,6 +465,11 @@ interface GraphqlUserActivityEntry {
   document: GraphqlDocument
   lastActivityAt: string
   activityCount: number
+}
+
+interface GraphqlUserMentionEntry {
+  document: GraphqlDocument
+  mentionedAt: string
 }
 
 const DOCUMENT_FIELDS = `
@@ -912,6 +928,41 @@ class RemoteWorkspaceSocket implements WorkspaceSocket {
     if (before === null) cacheJson(`profileDocuments:${userId}`, page)
     return page
   }
+
+  /**
+   * FR-PROFILE-005: the server's list. Not cached: offline, the device's
+   * own projection answers (FR-PROFILE-006).
+   */
+  async userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>> {
+    const data = await graphqlRequest<{
+      userMentions: {
+        items: GraphqlUserMentionEntry[]
+        nextCursor: string | null
+      }
+    }>(
+      `query UserMentions($userId: String!, $before: String, $limit: Int) {
+        userMentions(userId: $userId, before: $before, limit: $limit) {
+          items {
+            document { ${DOCUMENT_FIELDS} }
+            mentionedAt
+          }
+          nextCursor
+        }
+      }`,
+      { userId, before, limit },
+    )
+    return {
+      items: data.userMentions.items.map((entry) => ({
+        document: fromGraphqlDocument(entry.document),
+        mentioned_at: entry.mentionedAt,
+      })),
+      next_cursor: data.userMentions.nextCursor,
+    }
+  }
 }
 
 class LocalWorkspaceSocket implements WorkspaceSocket {
@@ -1307,6 +1358,64 @@ class LocalWorkspaceSocket implements WorkspaceSocket {
     }
     return cached
   }
+
+  /**
+   * FR-PROFILE-006, DR-0061: the documents this device holds that tag the
+   * member, among the summaries the server listed for the signed-in member
+   * (what they may read), leaving out the trash, most recently tagged first
+   * as the device saw it. Never unavailable: none is an empty page. The
+   * cursor is `<since>|<document id>`.
+   */
+  async userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>> {
+    const tagging = await readTaggingDocuments(userId)
+    if (tagging.length === 0) return { items: [], next_cursor: null }
+    const summaries = new Map(
+      cachedDocuments().map((document) => [document.id, document]),
+    )
+    const entries: UserMentionEntry[] = []
+    for (const { id, since } of tagging) {
+      const document = summaries.get(id)
+      if (!document || document.deleted_at) continue
+      entries.push({ document, mentioned_at: since })
+    }
+    const cursor = mentionCursorParts(before)
+    const remaining = cursor
+      ? entries.filter((entry) => mentionAfterCursor(entry, cursor))
+      : entries
+    const size = Math.max(1, Math.floor(limit))
+    const items = remaining.slice(0, size)
+    const last = items.at(-1)
+    return {
+      items,
+      next_cursor:
+        remaining.length > items.length && last
+          ? `${last.mentioned_at}|${last.document.id}`
+          : null,
+    }
+  }
+}
+
+/** The time and document of a `userMentions` cursor, `<time>|<id>`. */
+function mentionCursorParts(
+  cursor: string | null,
+): { at: string; id: string } | null {
+  if (cursor === null) return null
+  const split = cursor.lastIndexOf('|')
+  if (split < 0) return null
+  return { at: cursor.slice(0, split), id: cursor.slice(split + 1) }
+}
+
+/** Whether an entry comes after the cursor, newest first then by id. */
+function mentionAfterCursor(
+  entry: UserMentionEntry,
+  cursor: { at: string; id: string },
+): boolean {
+  const at = entry.mentioned_at.localeCompare(cursor.at)
+  return at < 0 || (at === 0 && entry.document.id.localeCompare(cursor.id) < 0)
 }
 
 export interface WorkspaceClientOptions {
@@ -2019,6 +2128,21 @@ export class WorkspaceClient implements WorkspaceSocket {
     return this.call(
       () => this.remote.userDocuments(userId, before, limit),
       () => this.local.userDocuments(userId, before, limit),
+    )
+  }
+
+  /**
+   * FR-PROFILE-005, FR-PROFILE-006: the server's list while online; the
+   * device's when offline or the request finds the network gone.
+   */
+  userMentions(
+    userId: UserId,
+    before: string | null,
+    limit: number,
+  ): Promise<Page<UserMentionEntry>> {
+    return this.call(
+      () => this.remote.userMentions(userId, before, limit),
+      () => this.local.userMentions(userId, before, limit),
     )
   }
 }

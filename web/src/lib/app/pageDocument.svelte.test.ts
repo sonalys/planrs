@@ -39,8 +39,13 @@ vi.mock('@/lib/api/socket', async (importOriginal) => ({
   DocumentSocket: pages.FakeSocket,
 }))
 
-const { closeSelectedPage, connectDocument, pageDocumentState, sendPageUpdate } =
-  await import('./pageDocument.svelte')
+const {
+  closeSelectedPage,
+  connectDocument,
+  MENTION_RECONCILE_DELAY,
+  pageDocumentState,
+  sendPageUpdate,
+} = await import('./pageDocument.svelte')
 
 beforeAll(async () => {
   await initWasm()
@@ -73,5 +78,57 @@ describe('sendPageUpdate', () => {
     const received = new Y.Doc()
     Y.applyUpdate(received, typed ?? new Uint8Array())
     expect(received.getText('typed').toString()).toBe('hello')
+  })
+})
+
+describe('the members the page tags', () => {
+  /** Whom the server's copy, built from everything sent, has registered. */
+  function registered(): string[] {
+    const copy = new WasmCrdtDocument()
+    for (const update of pages.state.sent) copy.applyUpdate(update)
+    const members = JSON.parse(copy.mentions()) as string[]
+    copy.free()
+    return members
+  }
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // FR-COLLAB-032
+  it('follow the mentions a while after the last edit, and when the page closes', async () => {
+    vi.useFakeTimers()
+    pages.state.initial = new WasmCrdtDocument().encodeState()
+    await connectDocument(newDocumentId())
+    const doc = pageDocumentState.collabDoc
+    const crdt = pageDocumentState.crdt
+    if (!doc || !crdt) throw new Error('the page was not opened')
+
+    // The editor mentions a member in the page's text, and a property names
+    // another.
+    const body = doc.getXmlFragment('text:body')
+    const paragraph = new Y.XmlElement('paragraph')
+    const mention = new Y.XmlElement('userMention')
+    mention.setAttribute('userId', 'ann')
+    paragraph.insert(0, [mention])
+    body.insert(0, [paragraph])
+    sendPageUpdate(
+      crdt.setProperty('owner', JSON.stringify({ type: 'user', value: { $user: 'bob' } })),
+    )
+    expect(JSON.parse(crdt.mentions())).toEqual([])
+
+    vi.advanceTimersByTime(MENTION_RECONCILE_DELAY)
+    expect(JSON.parse(crdt.mentions())).toEqual(['ann', 'bob'])
+    expect(registered()).toEqual(['ann', 'bob'])
+    // In line: the next pause writes nothing.
+    const sent = pages.state.sent.length
+    vi.advanceTimersByTime(MENTION_RECONCILE_DELAY * 2)
+    expect(pages.state.sent).toHaveLength(sent)
+
+    // The mention is deleted and the page closed at once: the member is
+    // taken out before the page goes.
+    body.delete(0, 1)
+    closeSelectedPage()
+    expect(registered()).toEqual(['bob'])
   })
 })

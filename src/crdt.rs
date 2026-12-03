@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
 
 use chrono::{DateTime, NaiveDate};
-#[cfg(not(target_arch = "wasm32"))]
-use std::collections::BTreeSet;
 
 use crate::update_skim;
 #[cfg(not(target_arch = "wasm32"))]
@@ -58,6 +56,16 @@ pub const REFERENCES_ROOT: &str = "map:references";
 /// writes the member here too, so who is tagged is known without reading
 /// the document's text.
 pub const MENTIONS_ROOT: &str = "map:mentions";
+
+/// The rich-text element that mentions a member, and the attribute naming
+/// the member by id: the editor's `userMention` node as its binding stores
+/// it (FR-COLLAB-032).
+const USER_MENTION_ELEMENT: &str = "userMention";
+const USER_MENTION_ATTRIBUTE: &str = "userId";
+
+/// The key of a plain value that names a member by id: a `user` property's
+/// value is `{ "$user": "<id>" }` (FR-COLLAB-032).
+const USER_VALUE_KEY: &str = "$user";
 
 /// How much of a document it depends on a reader needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -1647,6 +1655,83 @@ impl CrdtDocument {
             .is_some()
     }
 
+    /// The members this document mentions, by id, read from what it holds
+    /// rather than from its register (FR-COLLAB-032): a `userMention`
+    /// element of rich text names one by its `userId` attribute, and a plain
+    /// value of a map root by an object's `$user` string, however deep in
+    /// the value (a property, a block, a field, or a section).
+    #[must_use]
+    pub fn mentioned_members(&self) -> BTreeSet<String> {
+        use yrs::{Xml as _, XmlFragment as _};
+        let names: Vec<String> = self
+            .doc
+            .transact()
+            .root_refs()
+            .map(|(name, _)| name.to_owned())
+            .collect();
+        let mut members = BTreeSet::new();
+        for name in names {
+            if update_skim::is_text_root(&name) {
+                let fragment = self.doc.get_or_insert_xml_fragment(name.as_str());
+                let txn = self.doc.transact();
+                for node in fragment.successors(&txn) {
+                    let yrs::XmlOut::Element(element) = node else {
+                        continue;
+                    };
+                    if element.tag().as_ref() != USER_MENTION_ELEMENT {
+                        continue;
+                    }
+                    if let Some(yrs::Out::Any(Any::String(id))) =
+                        element.get_attribute(&txn, USER_MENTION_ATTRIBUTE)
+                        && !id.is_empty()
+                    {
+                        members.insert(id.to_string());
+                    }
+                }
+            } else if name.starts_with(update_skim::MAP_ROOT_PREFIX) && name != MENTIONS_ROOT {
+                let map = self.doc.get_or_insert_map(name.as_str());
+                let txn = self.doc.transact();
+                for (_, value) in map.iter(&txn) {
+                    if let yrs::Out::Any(value) = value {
+                        mentioned_in_value(&value, &mut members);
+                    }
+                }
+            }
+        }
+        members
+    }
+
+    /// Brings the register in line with the members the document mentions
+    /// (FR-COLLAB-032): registers each member it mentions and takes out each
+    /// it no longer does, in one transaction, keeping at most
+    /// [`MAX_REFERENCES`]. A register already in line writes nothing.
+    /// Returns whether it changed.
+    pub fn reconcile_mentions(&mut self) -> bool {
+        let mentioned: BTreeSet<String> = self
+            .mentioned_members()
+            .into_iter()
+            .take(MAX_REFERENCES)
+            .collect();
+        let mut txn = self.doc.transact_mut();
+        // An entry whose value is not `true` tags nobody (`mentions`).
+        let registered: BTreeSet<String> = self
+            .mentions
+            .iter(&txn)
+            .filter(|(_, value)| matches!(value, yrs::Out::Any(Any::Bool(true))))
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        let mut changed = false;
+        for id in registered.difference(&mentioned) {
+            self.mentions.remove(&mut txn, id);
+            changed = true;
+        }
+        for id in mentioned.difference(&registered) {
+            self.mentions.insert(&mut txn, id.as_str(), Any::Bool(true));
+            changed = true;
+        }
+        changed
+    }
+
     /// The ids a list root holds, in order, as stored. `name` is the name
     /// after `list:`.
     pub fn list_ids(&self, name: &str) -> Result<Vec<String>, CrdtError> {
@@ -2005,15 +2090,9 @@ impl CrdtDocument {
     }
 
     /// Whether the register of the members the document tags changed since
-    /// this was last asked.
+    /// this was last asked. The server projects the register when it did
+    /// (FR-COLLAB-031, DR-0061).
     #[cfg(not(target_arch = "wasm32"))]
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the server once it acts on who a document tags (DR-0060)"
-        )
-    )]
     pub(crate) fn take_mentions_changed(&self) -> bool {
         self.mentions_changed.swap(false, Ordering::Relaxed)
     }
@@ -2490,6 +2569,27 @@ pub fn update_hash_id(update: &[u8]) -> String {
     id
 }
 
+/// Adds to `members` every member a plain value names: an object's `$user`
+/// string, at any depth. Walked with a stack, so a deep value cannot
+/// exhaust the call stack.
+fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Any::Map(entries) => {
+                if let Some(Any::String(id)) = entries.get(USER_VALUE_KEY)
+                    && !id.is_empty()
+                {
+                    members.insert(id.to_string());
+                }
+                pending.extend(entries.values());
+            }
+            Any::Array(items) => pending.extend(items.iter()),
+            _ => {}
+        }
+    }
+}
+
 fn any_to_json(value: Any) -> Result<Value, CrdtError> {
     serde_json::to_value(value).map_err(|error| CrdtError::Serialization(error.to_string()))
 }
@@ -2802,6 +2902,15 @@ mod wasm {
             } else {
                 self.document.remove_mention(id);
             }
+            self.take_update()
+        }
+
+        /// Brings the register of the members this document tags in line
+        /// with the members it mentions (FR-COLLAB-032); the update is empty
+        /// when the register already was.
+        #[wasm_bindgen(js_name = reconcileMentions)]
+        pub fn reconcile_mentions(&mut self) -> Result<Vec<u8>, JsValue> {
+            self.document.reconcile_mentions();
             self.take_update()
         }
 
@@ -4338,6 +4447,73 @@ mod tests {
         let odd = peer.transact().encode_state_as_update_v1(&before);
         apply_delta(&mut server, &odd).unwrap();
         assert_eq!(server.mentions(), ["ann", "cid"]);
+    }
+
+    // FR-COLLAB-032: the register follows the members a document mentions,
+    // in rich text and in plain values at any depth, and a register already
+    // in line writes nothing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_register_follows_the_members_a_document_mentions() {
+        use yrs::{Xml as _, XmlElementPrelim, XmlFragment as _};
+        let mut document = CrdtDocument::new();
+        document.enable_update_recording();
+        assert!(!document.reconcile_mentions());
+
+        // A peer's editor mentions ann in a paragraph of a rich-text root,
+        // and the document holds bob as a property's value, nested.
+        let (peer, _) = raw_peer(&document);
+        let body = peer.get_or_insert_xml_fragment("text:body");
+        let before = peer.transact().state_vector();
+        let paragraph = {
+            let mut txn = peer.transact_mut();
+            let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            let mention =
+                paragraph.insert(&mut txn, 0, XmlElementPrelim::empty(USER_MENTION_ELEMENT));
+            mention.insert_attribute(&mut txn, USER_MENTION_ATTRIBUTE, "ann");
+            mention.insert_attribute(&mut txn, "label", "ann");
+            paragraph
+        };
+        let mentioned = peer.transact().encode_state_as_update_v1(&before);
+        apply_delta(&mut document, &mentioned).unwrap();
+        document
+            .set_property(
+                "owners",
+                &json!({ "type": "list", "value": [{ "type": "user", "value": { "$user": "bob" } }] }),
+            )
+            .unwrap();
+        assert_eq!(
+            document.mentioned_members(),
+            BTreeSet::from(["ann".to_string(), "bob".to_string()])
+        );
+        document.take_recorded_update().unwrap();
+        assert!(document.reconcile_mentions());
+        assert_eq!(document.mentions(), ["ann", "bob"]);
+
+        // In line already: nothing is written.
+        let vector = document.state_vector();
+        assert!(!document.reconcile_mentions());
+        assert_eq!(document.state_vector(), vector);
+
+        // The server learns who is tagged from the reconciling update.
+        let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        assert_eq!(server.mentions(), ["ann", "bob"]);
+
+        // The peer deletes the mention: ann leaves the register, bob stays,
+        // and the server is told the register changed.
+        let before = peer.transact().state_vector();
+        paragraph.remove_range(&mut peer.transact_mut(), 0, 1);
+        let unmentioned = peer.transact().encode_state_as_update_v1(&before);
+        apply_delta(&mut document, &unmentioned).unwrap();
+        apply_delta(&mut server, &unmentioned).unwrap();
+        assert!(!server.take_mentions_changed());
+        document.take_recorded_update().unwrap();
+        assert!(document.reconcile_mentions());
+        assert_eq!(document.mentions(), ["bob"]);
+        let reconciled = document.take_recorded_update().unwrap();
+        apply_delta(&mut server, &reconciled).unwrap();
+        assert!(server.take_mentions_changed());
+        assert_eq!(server.mentions(), ["bob"]);
     }
 
     // FR-COLLAB-027: a list of ids is changed one id at a time.

@@ -5,7 +5,8 @@ import {
   serverFrameEvent,
   updateFrameEvent,
 } from '@/test/wireFrames'
-import { documentId, folderKey, userId } from '@/lib/models/ids'
+import { type DocumentId, documentId, folderKey, userId } from '@/lib/models/ids'
+import type { DocumentSummary } from '@/lib/models/types'
 import { indexStateWithFolder } from '@/test/crdtFixtures'
 import {
   enqueueMutation,
@@ -35,6 +36,7 @@ import {
   readTrashMutations,
   resetUnsyncedDocuments,
   cacheDocumentInitial,
+  cacheJson,
 } from './offline'
 import { setSessionEndedHandler } from './sessionEnd'
 import { DocumentSocket, setReplayEnabled } from './socket'
@@ -98,6 +100,114 @@ describe('WorkspaceClient document lookups', () => {
       fromServer: false,
     })
     expect(graphqlRequest).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('WorkspaceClient documents that tag a member', () => {
+  const tagged = userId('0190a000-0000-7000-8000-00000000a7a0')
+
+  function summary(
+    suffix: string,
+    title: string,
+    deleted = false,
+  ): DocumentSummary {
+    return {
+      id: documentId(`0190a000-0000-7000-8000-0000000a70${suffix}`),
+      created_at: '2026-11-01T10:00:00Z',
+      updated_at: '2026-11-02T10:00:00Z',
+      deleted_at: deleted ? '2026-11-03T10:00:00Z' : null,
+      properties: { content_type: 'page', title },
+    }
+  }
+
+  /** The device stores a copy of `id` whose register tags `tagged`. */
+  async function storeTagging(id: DocumentId): Promise<void> {
+    await initWasm()
+    const copy = new WasmCrdtDocument()
+    copy.setMention(tagged, true)
+    await cacheDocumentInitial(id, copy.encodeState())
+    copy.free()
+  }
+
+  // FR-PROFILE-006, FR-SYNC-044: offline, the list comes from the device's
+  // store: only documents whose summaries the device holds for the member
+  // (what they may read), none in trash, newest first, a page at a time.
+  it('lists offline what the device holds that tags the member', async () => {
+    const older = summary('01', 'Older')
+    const trashed = summary('02', 'Trashed', true)
+    const newer = summary('03', 'Newer')
+    const unlisted = documentId('0190a000-0000-7000-8000-0000000a7004')
+    cacheJson('documents', [older, trashed, newer])
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      for (const [index, id] of [
+        older.id,
+        trashed.id,
+        unlisted,
+        newer.id,
+      ].entries()) {
+        vi.setSystemTime(new Date(Date.UTC(2026, 10, 10, 10, index)))
+        await storeTagging(id)
+      }
+    } finally {
+      vi.useRealTimers()
+    }
+    const client = new WorkspaceClient({ isOnline: () => false })
+
+    const first = await client.userMentions(tagged, null, 1)
+    expect(first.items.map((entry) => entry.document.id)).toEqual([newer.id])
+    expect(first.items[0]?.mentioned_at).toBe('2026-11-10T10:03:00.000Z')
+    const rest = await client.userMentions(tagged, first.next_cursor, 1)
+    expect(rest.items.map((entry) => entry.document.id)).toEqual([older.id])
+    expect(rest.next_cursor).toBeNull()
+
+    // Nobody tagged is no page, not an error.
+    await expect(client.userMentions(member, null, 20)).resolves.toEqual({
+      items: [],
+      next_cursor: null,
+    })
+    expect(graphqlRequest).not.toHaveBeenCalled()
+  })
+
+  // FR-PROFILE-005: online, the server answers; the device only when the
+  // network is gone.
+  it('asks the server while online', async () => {
+    const page = summary('05', 'From the server')
+    vi.mocked(graphqlRequest).mockResolvedValueOnce({
+      userMentions: {
+        items: [
+          {
+            document: {
+              id: page.id,
+              createdAt: page.created_at,
+              updatedAt: page.updated_at,
+              deletedAt: null,
+              deletedBy: null,
+              properties: JSON.stringify(page.properties),
+            },
+            mentionedAt: '2026-11-04T10:00:00Z',
+          },
+        ],
+        nextCursor: 'next',
+      },
+    })
+    const client = new WorkspaceClient({ isOnline: () => true })
+
+    const listed = await client.userMentions(tagged, null, 20)
+    expect(listed.items.map((entry) => entry.document.id)).toEqual([page.id])
+    expect(listed.items[0]?.mentioned_at).toBe('2026-11-04T10:00:00Z')
+    expect(listed.next_cursor).toBe('next')
+    expect(vi.mocked(graphqlRequest).mock.calls[0]?.[1]).toEqual({
+      userId: tagged,
+      before: null,
+      limit: 20,
+    })
+
+    vi.mocked(graphqlRequest).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await expect(client.userMentions(member, null, 20)).resolves.toEqual({
+      items: [],
+      next_cursor: null,
+    })
   })
 })
 

@@ -8,6 +8,7 @@ import type {
   DocumentSummary,
   Page,
   UserActivityEntry,
+  UserMentionEntry,
 } from '@/lib/models/types'
 import type { AccountControls } from '@/lib/models/users'
 
@@ -41,9 +42,19 @@ function account(overrides: Partial<AccountControls> = {}): AccountControls {
   }
 }
 
+function tagged(document: DocumentSummary): UserMentionEntry {
+  return { document, mentioned_at: '2026-11-03T10:00:00Z' }
+}
+
+/** None of a list, as every list of a profile answers it. */
+async function none<T>(): Promise<Page<T>> {
+  return { items: [], next_cursor: null }
+}
+
 function setup(overrides: Partial<ComponentProps<typeof UserProfile>> = {}) {
   const roadmap = page('01', 'Roadmap')
   const notes = page('02', 'Notes')
+  const standup = page('03', 'Standup')
   const workspace = {
     userActivity: vi.fn(
       async (): Promise<Page<UserActivityEntry>> => ({
@@ -57,6 +68,12 @@ function setup(overrides: Partial<ComponentProps<typeof UserProfile>> = {}) {
         next_cursor: null,
       }),
     ),
+    userMentions: vi.fn(
+      async (): Promise<Page<UserMentionEntry>> => ({
+        items: [tagged(standup)],
+        next_cursor: null,
+      }),
+    ),
   }
   const onOpenDocument = vi.fn()
   const view = render(UserProfile, {
@@ -66,7 +83,7 @@ function setup(overrides: Partial<ComponentProps<typeof UserProfile>> = {}) {
     onOpenDocument,
     ...overrides,
   })
-  return { ...view, workspace, onOpenDocument, roadmap, notes }
+  return { ...view, workspace, onOpenDocument, roadmap, notes, standup }
 }
 
 describe('UserProfile', () => {
@@ -97,8 +114,9 @@ describe('UserProfile', () => {
       .mockResolvedValueOnce({ items: [second], next_cursor: null })
     setup({
       workspace: {
-        userActivity: vi.fn(async () => ({ items: [], next_cursor: null })),
+        userActivity: vi.fn(none<UserActivityEntry>),
         userDocuments,
+        userMentions: vi.fn(none<UserMentionEntry>),
       },
     })
 
@@ -110,6 +128,78 @@ describe('UserProfile', () => {
     expect(screen.getByText('First')).toBeVisible()
     expect(userDocuments).toHaveBeenLastCalledWith(alice, 'cursor-1', 20)
     expect(screen.queryByRole('button', { name: 'Load more pages' })).toBeNull()
+  })
+
+  // FR-PROFILE-005, FR-PROFILE-002
+  it('lists the pages that tag the member, with when, and opens one', async () => {
+    const user = userEvent.setup()
+    const { onOpenDocument, standup, workspace } = setup()
+
+    const mentions = screen.getByRole('region', { name: 'Tagged in' })
+    const entry = await within(mentions).findByRole('button', { name: /Standup/ })
+    expect(workspace.userMentions).toHaveBeenCalledWith(alice, null, 20)
+    expect(within(entry).getByText('Tagged')).toBeVisible()
+    expect(entry.querySelector('time')).toHaveAttribute(
+      'datetime',
+      '2026-11-03T10:00:00Z',
+    )
+    expect(within(mentions).getByRole('list')).toBeVisible()
+
+    await user.click(entry)
+    expect(onOpenDocument).toHaveBeenCalledWith(standup.id)
+  })
+
+  // FR-PROFILE-003, FR-PROFILE-005
+  it('appends the next pages that tag the member when asked for more', async () => {
+    const user = userEvent.setup()
+    const userMentions = vi
+      .fn<() => Promise<Page<UserMentionEntry>>>()
+      .mockResolvedValueOnce({
+        items: [tagged(page('21', 'Newer'))],
+        next_cursor: 'cursor-2',
+      })
+      .mockResolvedValueOnce({
+        items: [tagged(page('22', 'Older'))],
+        next_cursor: null,
+      })
+    setup({
+      workspace: {
+        userActivity: vi.fn(none<UserActivityEntry>),
+        userDocuments: vi.fn(none<DocumentSummary>),
+        userMentions,
+      },
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: 'Load more tagged pages' }),
+    )
+
+    expect(await screen.findByText('Older')).toBeVisible()
+    expect(screen.getByText('Newer')).toBeVisible()
+    expect(userMentions).toHaveBeenLastCalledWith(alice, 'cursor-2', 20)
+  })
+
+  // FR-PROFILE-006
+  it('says no page tags the member, and offers a retry when the list fails', async () => {
+    const user = userEvent.setup()
+    const userMentions = vi
+      .fn<() => Promise<Page<UserMentionEntry>>>()
+      .mockRejectedValueOnce(new Error('Could not load.'))
+      .mockResolvedValueOnce({ items: [], next_cursor: null })
+    setup({
+      workspace: {
+        userActivity: vi.fn(none<UserActivityEntry>),
+        userDocuments: vi.fn(none<DocumentSummary>),
+        userMentions,
+      },
+    })
+    const mentions = screen.getByRole('region', { name: 'Tagged in' })
+
+    expect(await within(mentions).findByText('Could not load.')).toBeVisible()
+    await user.click(within(mentions).getByRole('button', { name: 'Retry' }))
+    expect(
+      await within(mentions).findByText('No pages you can read tag this member.'),
+    ).toBeVisible()
   })
 
   // FR-PROFILE-011

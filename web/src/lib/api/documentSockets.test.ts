@@ -364,4 +364,34 @@ describe('withDocumentSocket', () => {
     if (!next) throw new Error('the write did not run')
     expect(authorOf(next).client).not.toBe(kept.client)
   })
+
+  // FR-COLLAB-032
+  it('registers the members a write leaves the document mentioning', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000070a')
+    const member = '0190a000-0000-7000-8000-0000000007aa'
+    const send = vi.spyOn(DocumentSocket.prototype, 'sendUpdate')
+    const done = withDocumentSocket(id, (document, socket) => {
+      socket.sendUpdate(
+        document.setProperty(
+          'owner',
+          JSON.stringify({ type: 'user', value: { $user: member } }),
+        ),
+      )
+    })
+    await serveNext(id, subscribesOf(id))
+    await done
+
+    // The write, then the register in line with it.
+    const updates = send.mock.calls.map(([update]) => update)
+    expect(updates).toHaveLength(2)
+    const copy = new WasmCrdtDocument()
+    for (const update of updates) copy.applyUpdate(update)
+    expect(JSON.parse(copy.mentions())).toEqual([member])
+    copy.free()
+
+    // A write that leaves the mentions as they were sends nothing more.
+    send.mockClear()
+    await writeOnce(id, 'title')
+    expect(send).toHaveBeenCalledTimes(1)
+  })
 })

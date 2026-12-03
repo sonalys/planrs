@@ -414,6 +414,16 @@ pub trait DocumentRepository: Sync + Send {
         before: Option<(DateTime<Utc>, DocumentId)>,
         limit: i64,
     ) -> RepositoryResult<Vec<DocumentSummary>>;
+    /// The documents not in trash that tag `member` (`FR-COLLAB-031`), most
+    /// recently tagged first, each with when it tagged them; `before` is the
+    /// `(mentioned_at, id)` of the last one of the previous page. Who may
+    /// read them is the caller's to check.
+    async fn list_documents_mentioning(
+        &self,
+        member: UserId,
+        before: Option<(DateTime<Utc>, DocumentId)>,
+        limit: i64,
+    ) -> RepositoryResult<Vec<DocumentMention>>;
     async fn update_document_properties(
         &self,
         id: DocumentId,
@@ -532,6 +542,9 @@ pub struct PlannedDocument {
     pub clients: ClientOwners,
     /// Whether the entry's own update was applied, which moves `updated_at`.
     pub updated: bool,
+    /// The members the stored document tags (`FR-COLLAB-031`): what the
+    /// copied source and the entry's update registered.
+    pub mentions: Vec<UserId>,
 }
 
 impl PlannedDocument {
@@ -575,6 +588,7 @@ pub fn plan_batch_document(
     actor_id: UserId,
     source: Option<DocumentBatchSource<'_>>,
 ) -> Result<PlannedDocument, DocumentBatchError> {
+    let copied = source.is_some();
     let mut planned = match source {
         None => PlannedDocument {
             state: CrdtDocument::new().encode_state(),
@@ -583,6 +597,7 @@ pub fn plan_batch_document(
             events: Vec::new(),
             updated: false,
             clients: ClientOwners::new(),
+            mentions: Vec::new(),
         },
         // One synthetic event records the copied state as the source
         // author's work, so the clone's creator is not the cloning user.
@@ -597,13 +612,21 @@ pub fn plan_batch_document(
                 .collect(),
             updated: false,
             clients: ClientOwners::new(),
+            mentions: Vec::new(),
         },
     };
     let Some(update) = &entry.update else {
+        // FR-COLLAB-031: a copy tags whom its source tags.
+        if copied {
+            let document = CrdtDocument::restore(&planned.state, &[])
+                .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+            planned.mentions = tagged_members(&document);
+        }
         return Ok(planned);
     };
     let mut document = CrdtDocument::restore(&planned.state, &[])
         .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+    planned.mentions = tagged_members(&document);
     // An update that builds on changes the new document lacks can never
     // apply to it, so it is refused like any other invalid update.
     let invalid = |message: String| DocumentBatchError::InvalidUpdate { index, message };
@@ -643,6 +666,7 @@ pub fn plan_batch_document(
         planned.properties = Value::Object(next);
     }
     planned.state = document.encode_state();
+    planned.mentions = tagged_members(&document);
     planned.author_id = planned.author_id.or(Some(actor_id));
     planned.events.push((actor_id, delta));
     planned.updated = true;
@@ -674,6 +698,13 @@ pub struct UserDocumentActivity {
     pub last_activity_at: DateTime<Utc>,
     pub activity_count: i64,
     pub last_event_id: i64,
+}
+
+/// A document that tags a member, and when the update that registered the
+/// member was stored (`FR-COLLAB-031`).
+pub struct DocumentMention {
+    pub document: DocumentSummary,
+    pub mentioned_at: DateTime<Utc>,
 }
 
 /// Who writes under each CRDT client id of a document: the member who
@@ -716,6 +747,20 @@ pub fn claim_clients(
         claims.push(client);
     }
     Ok(claims)
+}
+
+/// The members `document` tags, from its register (`FR-COLLAB-031`), each
+/// once and in order. An entry that is not a member's id names nobody and
+/// is left out.
+#[must_use]
+pub fn tagged_members(document: &CrdtDocument) -> Vec<UserId> {
+    document
+        .mentions()
+        .iter()
+        .filter_map(|id| UserId::parse(id).ok())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// The largest encoded state a document may have (`FR-COLLAB-022`): what the

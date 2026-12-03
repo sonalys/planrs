@@ -222,10 +222,13 @@ function perform(
   const socket = entry.socket
   if (!doc || !socket) throw new Error('This document is not loaded')
   const result = change(doc)
-  const updates = (
-    result === undefined ? [] : Array.isArray(result) ? result : [result]
+  const updates = [
+    ...(result === undefined ? [] : Array.isArray(result) ? result : [result]),
+    // FR-COLLAB-032: the members the document tags follow the change, in
+    // the same write.
+    doc.reconcileMentions(),
     // A write that changes nothing is stored already.
-  ).filter((update) => !addsNothing(update))
+  ].filter((update) => !addsNothing(update))
   if (updates.length === 0) {
     return { key: null, outcome: Promise.resolve('stored') }
   }

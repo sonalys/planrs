@@ -12,8 +12,15 @@ import { WasmCrdtDocument, initWasm, normalizeSnapshot } from './wasm'
  * converge with the server instead of being discarded.
  */
 const DB_NAME = 'planrs-offline'
-const DB_VERSION = 5
+const DB_VERSION = 6
 const DOCUMENTS = 'documents'
+/**
+ * FR-SYNC-044, DR-0061: the members each stored copy tags (version 6), one
+ * record per document, written with the copy and removed with it.
+ */
+const MENTIONS = 'mentions'
+/** The documents that tag a member, by the member's id. */
+const MENTIONS_BY_MEMBER = 'member'
 const PENDING = 'pending'
 const WORKSPACE_CORE = 'workspaceCore'
 /** DR-0045: image uploads and blob references waiting for the server. */
@@ -87,6 +94,16 @@ interface DocumentRecord {
    * the server's state into, the edits that were discarded.
    */
   rolledBackFrom?: string
+}
+
+/** FR-SYNC-044: whom a stored copy's register tags. */
+interface MentionsRecord {
+  /** The document. */
+  id: string
+  /** The members' ids, ascending. */
+  members: string[]
+  /** For each member, when this device first saw them tagged (ISO time). */
+  since: Record<string, string>
 }
 
 let database: Promise<IDBDatabase> | null = null
@@ -230,6 +247,17 @@ function openDatabase(): Promise<IDBDatabase> {
       if (blobs && !blobs.indexNames.contains(BLOBS_BY_KIND)) {
         blobs.createIndex(BLOBS_BY_KIND, ['kind', 'blob'], { unique: false })
       }
+      // Version 6 (DR-0061) adds whom each copy tags. It starts empty: a
+      // copy is projected the next time it is stored.
+      const mentions = db.objectStoreNames.contains(MENTIONS)
+        ? request.transaction?.objectStore(MENTIONS)
+        : db.createObjectStore(MENTIONS, { keyPath: 'id' })
+      if (mentions && !mentions.indexNames.contains(MENTIONS_BY_MEMBER)) {
+        mentions.createIndex(MENTIONS_BY_MEMBER, 'members', {
+          unique: false,
+          multiEntry: true,
+        })
+      }
       if (db.objectStoreNames.contains('localGraphql')) {
         db.deleteObjectStore('localGraphql')
       }
@@ -355,9 +383,118 @@ async function readStateRaw(id: string): Promise<Uint8Array | null> {
   return record?.state ?? null
 }
 
-function writeStateRaw(id: string, state: Uint8Array): Promise<void> {
-  const record: DocumentRecord = { id, state, updatedAt: Date.now() }
-  return putRecord(DOCUMENTS, record)
+/**
+ * Replace the device's copy, and in the same transaction whom it tags
+ * (FR-SYNC-044); `members` null, unknown, removes the projection rather
+ * than keep the replaced copy's.
+ */
+function writeStateRaw(
+  id: string,
+  state: Uint8Array,
+  members: readonly string[] | null,
+): Promise<void> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction([DOCUMENTS, MENTIONS], 'readwrite')
+        const record: DocumentRecord = { id, state, updatedAt: Date.now() }
+        transaction.objectStore(DOCUMENTS).put(record)
+        replaceMentions(transaction.objectStore(MENTIONS), id, members)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () =>
+          reject(transaction.error ?? new Error('Offline write failed'))
+        transaction.onabort = () =>
+          reject(transaction.error ?? new Error('Offline write aborted'))
+      }),
+  )
+}
+
+/**
+ * The members a copy held in memory tags, with when this page first saw
+ * each tagged, until the copy is written (FR-SYNC-044).
+ */
+interface TaggedMembers {
+  members: string[]
+  seen: Record<string, string>
+}
+
+function taggedMembers(
+  members: readonly string[],
+  earlier?: TaggedMembers,
+): TaggedMembers {
+  const now = new Date().toISOString()
+  const seen: Record<string, string> = {}
+  for (const member of members) seen[member] = earlier?.seen[member] ?? now
+  return { members: [...members], seen }
+}
+
+/** The members a copy's register tags, or null when they cannot be read. */
+function membersOf(document: WasmCrdtDocument): string[] | null {
+  try {
+    const parsed: unknown = JSON.parse(document.mentions())
+    if (!Array.isArray(parsed)) return null
+    return parsed.filter((member): member is string => typeof member === 'string')
+  } catch {
+    return null
+  }
+}
+
+/** As `membersOf`, for an encoded state; needs the WASM module loaded. */
+function membersOfState(state: Uint8Array): string[] | null {
+  let document: WasmCrdtDocument | null = null
+  try {
+    document = new WasmCrdtDocument()
+    if (state.length > 0) document.loadSnapshot(state)
+    return membersOf(document)
+  } catch {
+    return null
+  } finally {
+    document?.free()
+  }
+}
+
+/**
+ * FR-SYNC-044: inside the transaction that stores a copy, make its record
+ * in `mentions` the members it tags. A member already recorded keeps when
+ * the device first saw them tagged; a document that tags nobody has none.
+ */
+function projectMentions(
+  store: IDBObjectStore,
+  id: string,
+  tagged: TaggedMembers,
+): void {
+  if (tagged.members.length === 0) {
+    store.delete(id)
+    return
+  }
+  const current = store.get(id)
+  current.onsuccess = () => {
+    const stored = current.result as MentionsRecord | undefined
+    if (
+      stored &&
+      stored.members.length === tagged.members.length &&
+      stored.members.every((member, index) => member === tagged.members[index])
+    ) {
+      return
+    }
+    const now = new Date().toISOString()
+    const since: Record<string, string> = {}
+    for (const member of tagged.members) {
+      since[member] = stored?.since?.[member] ?? tagged.seen[member] ?? now
+    }
+    const record: MentionsRecord = { id, members: [...tagged.members], since }
+    store.put(record)
+  }
+}
+
+/** As `projectMentions` for a replaced copy; null, unknown, removes it. */
+function replaceMentions(
+  store: IDBObjectStore,
+  id: string,
+  members: readonly string[] | null,
+): void {
+  if (members === null) store.delete(id)
+  else projectMentions(store, id, taggedMembers(members))
 }
 
 /**
@@ -368,6 +505,12 @@ function writeStateRaw(id: string, state: Uint8Array): Promise<void> {
  */
 const STATE_WRITE_DELAY = 600
 const stateCache = new Map<string, Uint8Array>()
+/**
+ * FR-SYNC-044: whom a copy in `stateCache` tags, while that copy waits to be
+ * written; the write projects it. A copy read from the database, or one
+ * whose members could not be read, has none and leaves its projection.
+ */
+const mentionsCache = new Map<string, TaggedMembers>()
 const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 async function loadState(id: string): Promise<Uint8Array | null> {
@@ -381,6 +524,7 @@ async function loadState(id: string): Promise<Uint8Array | null> {
 /** Forget the state held in memory, and its write still waiting. */
 function dropStateMemory(id: string): void {
   stateCache.delete(id)
+  mentionsCache.delete(id)
   const timer = stateWriteTimers.get(id)
   if (timer) {
     clearTimeout(timer)
@@ -388,8 +532,19 @@ function dropStateMemory(id: string): void {
   }
 }
 
-function publishState(id: string, state: Uint8Array): void {
+/**
+ * Hold a merged copy, and whom it tags, and write both a short while after
+ * the last change. `members` null: they could not be read, and the
+ * projection is left as it is.
+ */
+function publishState(
+  id: string,
+  state: Uint8Array,
+  members: readonly string[] | null,
+): void {
   stateCache.set(id, state)
+  if (members === null) mentionsCache.delete(id)
+  else mentionsCache.set(id, taggedMembers(members, mentionsCache.get(id)))
   const existing = stateWriteTimers.get(id)
   if (existing) clearTimeout(existing)
   stateWriteTimers.set(
@@ -405,12 +560,17 @@ function publishState(id: string, state: Uint8Array): void {
  * Write a coalesced copy, unless a rollback marked the document meanwhile,
  * maybe in another tab whose word has not arrived yet (FR-SYNC-037): the
  * copy then holds discarded edits, and goes. One transaction, so the check
- * and the write see the same record. True when written.
+ * and the write see the same record; whom the copy tags is written in it
+ * too (FR-SYNC-044). True when written.
  */
-async function writeUnlessMarked(id: string, state: Uint8Array): Promise<boolean> {
+async function writeUnlessMarked(
+  id: string,
+  state: Uint8Array,
+  tagged: TaggedMembers | null,
+): Promise<boolean> {
   const db = await openDatabase()
   return new Promise<boolean>((resolve, reject) => {
-    const transaction = db.transaction(DOCUMENTS, 'readwrite')
+    const transaction = db.transaction([DOCUMENTS, MENTIONS], 'readwrite')
     const documents = transaction.objectStore(DOCUMENTS)
     let written = false
     const current = documents.get(id)
@@ -419,6 +579,7 @@ async function writeUnlessMarked(id: string, state: Uint8Array): Promise<boolean
       if (record?.rolledBackFrom !== undefined) return
       const next: DocumentRecord = { id, state, updatedAt: Date.now() }
       documents.put(next)
+      if (tagged) projectMentions(transaction.objectStore(MENTIONS), id, tagged)
       written = true
     }
     transaction.oncomplete = () => resolve(written)
@@ -435,7 +596,10 @@ async function flushState(id: string): Promise<void> {
     await withLock(id, async () => {
       const state = stateCache.get(id)
       if (!state) return
-      if (!(await writeUnlessMarked(id, state))) dropStateMemory(id)
+      const tagged = mentionsCache.get(id) ?? null
+      if (!(await writeUnlessMarked(id, state, tagged))) dropStateMemory(id)
+      // Written: the store now answers whom this copy tags.
+      else if (tagged && mentionsCache.get(id) === tagged) mentionsCache.delete(id)
     })
   } catch {
     // Offline storage is best-effort; pending updates remain authoritative.
@@ -461,15 +625,24 @@ if (typeof window !== 'undefined') {
   }
 }
 
+interface MergedState {
+  state: Uint8Array
+  /**
+   * FR-SYNC-044: the members the merged copy's register tags; null when
+   * they could not be read.
+   */
+  members: string[] | null
+}
+
 async function mergedState(
   base: Uint8Array | null,
   updates: Uint8Array[],
-): Promise<Uint8Array> {
+): Promise<MergedState> {
   await initWasm()
   const document = new WasmCrdtDocument()
   if (base && base.length > 0) document.loadSnapshot(base)
   for (const update of updates) document.applyUpdate(update)
-  return document.encodeState()
+  return { state: document.encodeState(), members: membersOf(document) }
 }
 
 /** The time of the last key issued on this device, kept across reloads. */
@@ -591,16 +764,16 @@ async function installServerState(
   marked: boolean,
 ): Promise<{ state: Uint8Array; kept: PendingUpdate[] }> {
   const kept = await readPendingRaw(id)
-  const state = await mergedState(
+  const { state, members } = await mergedState(
     serverState,
     kept.map((entry) => entry.update),
   )
   if (marked) {
     dropStateMemory(id)
-    await writeStateRaw(id, state)
+    await writeStateRaw(id, state, members)
     stateCache.set(id, state)
   } else {
-    publishState(id, state)
+    publishState(id, state, members)
   }
   return { state, kept }
 }
@@ -627,16 +800,21 @@ export function cacheDocumentInitial(
  * transaction: remove it and every later update of the document, and
  * replace the device's copy of the document with a durable marker, so that
  * no session shows the discarded edits or merges the server's state into
- * them, and a tab closing midway leaves either all of it or none. Resolves
- * with the keys removed.
+ * them, and a tab closing midway leaves either all of it or none. Whom the
+ * dropped copy tagged goes with it (FR-SYNC-044). Resolves with the keys
+ * removed.
  */
 export function discardForRollback(id: string, floor: string): Promise<string[]> {
   return withLock(id, async () => {
     const db = await openDatabase()
     const removed = await new Promise<string[]>((resolve, reject) => {
-      const transaction = db.transaction([PENDING, DOCUMENTS], 'readwrite')
+      const transaction = db.transaction(
+        [PENDING, DOCUMENTS, MENTIONS],
+        'readwrite',
+      )
       const documents = transaction.objectStore(DOCUMENTS)
       const pending = transaction.objectStore(PENDING)
+      transaction.objectStore(MENTIONS).delete(id)
       const keys: string[] = []
       const current = documents.get(id)
       current.onsuccess = () => {
@@ -682,7 +860,8 @@ export function discardForRollback(id: string, floor: string): Promise<string[]>
  * confirmed state the tab holds. In one database transaction: remove it
  * and every later update of the document, and store as the device's copy
  * the confirmed state plus the updates that remain, so a tab closing
- * afterwards already has the right copy and no marker is needed. Resolves
+ * afterwards already has the right copy and no marker is needed; whom that
+ * copy tags is projected in the same transaction (FR-SYNC-044). Resolves
  * with the copy stored and the keys removed.
  */
 export function rollbackToConfirmed(
@@ -691,10 +870,15 @@ export function rollbackToConfirmed(
   confirmed: Uint8Array,
 ): Promise<{ state: Uint8Array; removed: string[] }> {
   return withLock(id, async () => {
+    // Loaded first: the copy's members are read inside the transaction.
+    await initWasm()
     const db = await openDatabase()
     const result = await new Promise<{ state: Uint8Array; removed: string[] }>(
       (resolve, reject) => {
-        const transaction = db.transaction([PENDING, DOCUMENTS], 'readwrite')
+        const transaction = db.transaction(
+          [PENDING, DOCUMENTS, MENTIONS],
+          'readwrite',
+        )
         const pending = transaction.objectStore(PENDING)
         const removed: string[] = []
         let state = confirmed
@@ -719,6 +903,11 @@ export function rollbackToConfirmed(
           document.destroy()
           const record: DocumentRecord = { id, state, updatedAt: Date.now() }
           transaction.objectStore(DOCUMENTS).put(record)
+          replaceMentions(
+            transaction.objectStore(MENTIONS),
+            id,
+            membersOfState(state),
+          )
         }
         transaction.oncomplete = () => resolve({ state, removed })
         transaction.onerror = () =>
@@ -760,8 +949,8 @@ export function cacheDocumentUpdate(
   return withLock(id, async () => {
     if ((await rollbackMarker(id)) !== null) return null
     const base = await loadState(id)
-    const state = await mergedState(base, [update])
-    publishState(id, state)
+    const { state, members } = await mergedState(base, [update])
+    publishState(id, state, members)
     return state
   })
 }
@@ -792,8 +981,9 @@ export function cacheLocalUpdate(
   const write = withLock(id, async () => {
     const marked = (await rollbackMarker(id)) !== null
     const base = marked ? null : await loadState(id)
-    const state = marked ? null : await mergedState(base, [update])
-    if (state) publishState(id, state)
+    const merged = marked ? null : await mergedState(base, [update])
+    if (merged) publishState(id, merged.state, merged.members)
+    const state = merged?.state ?? null
     const pending: PendingUpdate = {
       key,
       id,
@@ -1336,6 +1526,81 @@ export async function listCachedDocumentIds(): Promise<string[]> {
   }
 }
 
+/** A document this device holds that tags a member (FR-SYNC-044). */
+export interface TaggingDocument {
+  id: DocumentId
+  /** When this device first saw the member tagged in it (ISO time). */
+  since: string
+}
+
+/**
+ * FR-SYNC-044, FR-PROFILE-006: the documents whose copy on this device tags
+ * `member`, most recently tagged first (then by id, descending). A copy
+ * still waiting in memory to be written counts as it is now. Best-effort:
+ * without the offline database only those in memory are found.
+ */
+export async function readTaggingDocuments(
+  member: string,
+): Promise<TaggingDocument[]> {
+  // Read before the database: a copy written meanwhile is then still found.
+  const inMemory = [...mentionsCache]
+  const found = new Map<string, string>()
+  if (typeof indexedDB !== 'undefined') {
+    try {
+      const db = await openDatabase()
+      const records = await new Promise<MentionsRecord[]>((resolve, reject) => {
+        const transaction = db.transaction(MENTIONS, 'readonly')
+        const request = transaction
+          .objectStore(MENTIONS)
+          .index(MENTIONS_BY_MEMBER)
+          .getAll(IDBKeyRange.only(member))
+        request.onsuccess = () => resolve(request.result as MentionsRecord[])
+        request.onerror = () =>
+          reject(request.error ?? new Error('Offline mentions read failed'))
+      })
+      for (const record of records) {
+        const since = record.since?.[member]
+        if (typeof since === 'string') found.set(record.id, since)
+      }
+    } catch {
+      // Offline storage is best-effort; the list is then what memory holds.
+    }
+  }
+  for (const [id, tagged] of inMemory) {
+    if (!tagged.members.includes(member)) {
+      found.delete(id)
+      continue
+    }
+    const seen = tagged.seen[member]
+    if (!found.has(id) && seen !== undefined) found.set(id, seen)
+  }
+  const documents: TaggingDocument[] = []
+  for (const [id, since] of found) {
+    if (isDocumentId(id)) documents.push({ id, since })
+  }
+  return documents.sort(
+    (left, right) =>
+      right.since.localeCompare(left.since) || right.id.localeCompare(left.id),
+  )
+}
+
+/** Delete a document's copy and whom it tags in one transaction (FR-SYNC-044). */
+function deleteCopy(id: string): Promise<void> {
+  return openDatabase().then(
+    (db) =>
+      new Promise<void>((resolve, reject) => {
+        const transaction = db.transaction([DOCUMENTS, MENTIONS], 'readwrite')
+        transaction.objectStore(DOCUMENTS).delete(id)
+        transaction.objectStore(MENTIONS).delete(id)
+        transaction.oncomplete = () => resolve()
+        transaction.onerror = () =>
+          reject(transaction.error ?? new Error('Offline delete failed'))
+        transaction.onabort = () =>
+          reject(transaction.error ?? new Error('Offline delete aborted'))
+      }),
+  )
+}
+
 /**
  * Remove a document's cached state and pending updates. With `keepPending`,
  * abort before deleting anything when unsynced updates still exist.
@@ -1362,7 +1627,7 @@ async function removeCachedDocument(
         PENDING,
         pending.map((entry) => entry.key),
       )
-      await deleteRecords(DOCUMENTS, [id])
+      await deleteCopy(id)
       return true
     })
   } catch {
@@ -1730,6 +1995,7 @@ export function stopDeviceWrites(): void {
   for (const timer of stateWriteTimers.values()) clearTimeout(timer)
   stateWriteTimers.clear()
   stateCache.clear()
+  mentionsCache.clear()
 }
 
 /**
