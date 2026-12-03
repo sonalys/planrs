@@ -88,6 +88,9 @@ remain references.
   checklist, the system shall end that selection and place the caret on the
   entry's line as for any press beside the content (`FR-SECTION-070`), ready
   for typing.
+- **FR-CHECK-061** While a writer drags a checklist row by its grip with a
+  mouse, the system shall not select text or change the selection, wherever
+  the pointer moves; the press on the grip shall start only the reorder.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -385,6 +388,13 @@ remain references.
   focus, and that a typed character lands at the start of its label (the
   `PLACE_CARET_EVENT` listener in `ChecklistBlock.svelte` closes the
   checklist's selection bridge before the label takes the caret).
+- `FR-CHECK-061` — `PageSections.selection.browser.test.ts` presses a row's
+  grip with a mouse pointer and moves it over the next entry's label, and
+  asserts no text is selected and the checklist does not become editable
+  (the grip check in `activateSelectionBridge` in `ChecklistBlock.svelte`).
+  Verified in Chromium and Firefox against the running app: dragging a grip
+  across every entry and out into the left margin selects nothing, where it
+  used to select the labels it passed.
 - `FR-CHECK-047` — `PageSections.structure.browser.test.ts` cuts the whole
   "All features" structure and pastes it: the page's checklist comes back as an
   editable checklist block after the same paragraph with its three entries and

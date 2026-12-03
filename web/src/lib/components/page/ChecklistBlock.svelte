@@ -1028,7 +1028,16 @@
     // A touch that goes down may become a scroll, which must leave the
     // selection alone; a tap still arrives as the browser's mousedown.
     if ('pointerType' in event && event.pointerType === 'touch') return
-    const sourceEditor = eventElement(event)?.closest('.rich-text-content')
+    const pressed = eventElement(event)
+    // FR-CHECK-061: a press on a row's grip starts a reorder, not a
+    // selection. The grip sits inside the page editor, so it would otherwise
+    // anchor a selection there that the drag then extends over every label
+    // it passes.
+    if (pressed?.closest('[data-checklist-handle]')) {
+      bridgeAnchor = null
+      return
+    }
+    const sourceEditor = pressed?.closest('.rich-text-content')
     if (!sourceEditor) return
     const start = caretRangeAtPoint(event.clientX, event.clientY)
     bridgeAnchor = start

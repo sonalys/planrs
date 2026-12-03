@@ -966,6 +966,42 @@ describe('PageSections drag selection beside the content', () => {
     )
   })
 
+  // FR-CHECK-061
+  it('selects no text while a row is dragged by its grip across the labels', async () => {
+    const { labels } = await withMargins()
+    const [first, second] = labels
+    const row = first?.closest<HTMLElement>('.check-row')
+    const grip = row?.querySelector<HTMLElement>('.check-drag')
+    if (!first || !second || !row || !grip) throw new Error('grip missing')
+    const mouse = (type: string, target: Element, x: number, y: number) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: 'mouse',
+          button: 0,
+          buttons: 1,
+          clientX: x,
+          clientY: y,
+        }),
+      )
+    // The suite runs a touch profile, where the grip is hidden; a mouse
+    // presses it in the gutter right of the row.
+    const rowBox = row.getBoundingClientRect()
+    const box = second.getBoundingClientRect()
+    mouse('pointerdown', grip, rowBox.right + 8, rowBox.top + rowBox.height / 2)
+    for (const x of [box.left + 4, box.left + 30, box.right - 4]) {
+      mouse('pointermove', second, x, box.top + box.height / 2)
+    }
+
+    expect(window.getSelection()?.toString()).toBe('')
+    expect(row.closest('.checklist')?.hasAttribute('contenteditable')).toBe(
+      false,
+    )
+    mouse('pointerup', second, box.right - 4, box.top + box.height / 2)
+  })
+
   // FR-SECTION-070
   it('puts the caret at the end of the entry beside a press in the right margin', async () => {
     const { container, labels, beside } = await withMargins()
