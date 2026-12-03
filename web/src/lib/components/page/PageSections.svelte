@@ -78,7 +78,11 @@
     LinkBlockEditorSource,
   } from '@/lib/app/linkBlocks.svelte'
   import type { ViewTarget } from '@/lib/app/viewSource.svelte'
-  import type { LinkCardLayout } from '@/lib/models/link'
+  import {
+    linkBlockAlign,
+    type LinkCardAlign,
+    type LinkCardLayout,
+  } from '@/lib/models/link'
   import type {
     ImageBlockEditorSource,
     ImageLayout,
@@ -207,6 +211,12 @@
     setLinkBlockLayout?: (
       id: SectionId,
       layout: LinkCardLayout,
+      editor: LinkBlockEditorSource,
+    ) => unknown
+    /** FR-LINK-058: store the card alignment of a link block. */
+    setLinkBlockAlign?: (
+      id: SectionId,
+      align: LinkCardAlign,
       editor: LinkBlockEditorSource,
     ) => unknown
     /**
@@ -445,6 +455,7 @@
     requestLinkBlockPreview,
     showLinkBlockAsLink,
     setLinkBlockLayout,
+    setLinkBlockAlign,
     linkBlockAdded,
     setImageLayout,
     checklistSourceCanWrite,
@@ -1214,6 +1225,15 @@
     } catch {
       // The node was replaced under the key; the editor keeps its own caret.
     }
+  }
+
+  /**
+   * FR-LINK-056: where a link block's card sits in the page column, as its
+   * block says; the left, the default, is no value.
+   */
+  function linkAlignAttribute(link: unknown): 'center' | 'right' | undefined {
+    const align = linkBlockAlign(link)
+    return align === 'left' ? undefined : align
   }
 
   function caretRangeRect(point: SelectionPoint): DOMRect | null {
@@ -3447,6 +3467,7 @@
       class:arrange-active={pageReorderMode &&
         arrangeActiveSection === section.id}
       data-page-section={section.id}
+      data-align={linkAlignAttribute(section.link)}
       data-touch-drag={pageCanWrite ? 'hold' : undefined}
       ondragstart={pageCanWrite
         ? (event) => startSectionDrag(event, section.id)
@@ -3475,6 +3496,9 @@
             : undefined}
           onLayoutChange={setLinkBlockLayout
             ? (layout) => setLinkBlockLayout(section.id, layout, linkBlockEditor)
+            : undefined}
+          onAlignChange={setLinkBlockAlign
+            ? (align) => setLinkBlockAlign(section.id, align, linkBlockEditor)
             : undefined}
         />
       </div>

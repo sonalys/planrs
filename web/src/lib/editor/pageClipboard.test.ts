@@ -453,6 +453,66 @@ describe('copied link blocks', () => {
     ])
   })
 
+  // FR-LINK-059, FR-SECTION-063: a centre or right alignment comes along,
+  // through a copy and its paste; any other reads as left, which is stored
+  // by leaving the alignment out (DR-0059).
+  it('keeps a centre or right alignment and reads any other as left', async () => {
+    const pasted = parsePageClipboard(
+      JSON.stringify({
+        version: 1,
+        blocks: [
+          {
+            type: 'link',
+            link: {
+              href: 'https://example.com/a',
+              preview,
+              layout: 'stacked',
+              align: 'center',
+            },
+          },
+          { type: 'link', link: { href: 'https://example.com/b', align: 'right' } },
+          { type: 'link', link: { href: 'https://example.com/c', align: 'left' } },
+          { type: 'link', link: { href: 'https://example.com/d', align: 'justify' } },
+          { type: 'link', link: { href: 'https://example.com/e', align: { x: 1 } } },
+        ],
+      }),
+    )
+    expect(pasted).toEqual([
+      {
+        type: 'link',
+        link: {
+          href: 'https://example.com/a',
+          preview,
+          layout: 'stacked',
+          align: 'center',
+        },
+      },
+      { type: 'link', link: { href: 'https://example.com/b', align: 'right' } },
+      { type: 'link', link: { href: 'https://example.com/c' } },
+      { type: 'link', link: { href: 'https://example.com/d' } },
+      { type: 'link', link: { href: 'https://example.com/e' } },
+    ])
+    const sections = await pageSectionsFromClipboard(
+      parsePageClipboard(
+        serializePageClipboard([
+          { type: 'link', link: { href: 'https://example.com/a', align: 'right' } },
+        ]),
+      ) ?? [],
+      {
+        newSectionId,
+        createChecklist: async () => null,
+        cloneTable: async (table) => table,
+      },
+    )
+    expect(sections).toEqual([
+      {
+        id: expect.any(String),
+        type: 'link',
+        link: { href: 'https://example.com/a', align: 'right' },
+      },
+    ])
+  })
+
   // FR-LINK-031, FR-SECTION-063
   it('drops a link that is not http or https, and an invalid preview', () => {
     const pasted = parsePageClipboard(

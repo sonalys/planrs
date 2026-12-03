@@ -42,9 +42,10 @@ export type CanvasBlockKind = (typeof CANVAS_BLOCK_KINDS)[number]
 /**
  * A link object's link (FR-CANVAS-180): a link block's config, whose card
  * layout may also be `side` explicitly, since without one the object picks
- * the layout that suits its box.
+ * the layout that suits its box. Its frame places it, so it has no card
+ * alignment (DR-0059).
  */
-export type CanvasLinkConfig = Omit<LinkBlockConfig, 'layout'> & {
+export type CanvasLinkConfig = Omit<LinkBlockConfig, 'layout' | 'align'> & {
   layout?: 'stacked' | 'side'
 }
 

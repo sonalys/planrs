@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  linkBlockAlign,
   linkBlockLayout,
   linkDisplay,
   linkHost,
@@ -113,6 +114,21 @@ describe('link values', () => {
     ).toBe('side')
     expect(linkBlockLayout(null)).toBe('side')
     expect(linkBlockLayout('stacked')).toBe('side')
+  })
+
+  // FR-LINK-059, DR-0059: only `center` and `right` are kept; anything else
+  // is left.
+  it('reads a link block alignment, left unless it says center or right', () => {
+    const href = 'https://example.com/'
+    expect(linkBlockAlign({ href, align: 'center' })).toBe('center')
+    expect(linkBlockAlign({ href, align: 'right' })).toBe('right')
+    expect(linkBlockAlign({ href })).toBe('left')
+    for (const align of ['left', 'justify', 'start', 'CENTER', '', 1, null, { x: 1 }]) {
+      expect(linkBlockAlign({ href, align })).toBe('left')
+    }
+    expect(linkBlockAlign(null)).toBe('left')
+    expect(linkBlockAlign('center')).toBe('left')
+    expect(linkBlockAlign(['center'])).toBe('left')
   })
 
   it('reads hosts and thumbnails', () => {

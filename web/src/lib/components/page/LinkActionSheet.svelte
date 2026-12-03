@@ -3,7 +3,7 @@
   import type { IconName } from '@/lib/components/common/icons'
   import { modalDialog } from '@/lib/components/common/modalDialog'
   import { copyContent } from '@/lib/editor/clipboardCommands'
-  import type { LinkShownAs } from '@/lib/models/link'
+  import type { LinkCardAlign, LinkShownAs } from '@/lib/models/link'
   import { linkCopyContent } from './linkCopy'
 
   interface Props {
@@ -19,7 +19,12 @@
     canLoadPreview?: boolean
     /** The app's own formats Copy link adds (FR-LINK-049). */
     copyFormats?: Record<string, string>
+    /** FR-LINK-060: the card's alignment in force. */
+    align?: LinkCardAlign
+    /** FR-LINK-060: offer the alignments; only a writer of a page's block. */
+    alignable?: boolean
     onchoose?: (choice: LinkShownAs) => void
+    onalign?: (align: LinkCardAlign) => void
     onloadpreview?: () => void
     onclose: () => void
   }
@@ -31,7 +36,10 @@
     choices = [],
     canLoadPreview = false,
     copyFormats = {},
+    align = 'left',
+    alignable = false,
     onchoose,
+    onalign,
     onloadpreview,
     onclose,
   }: Props = $props()
@@ -43,6 +51,13 @@
     side: { icon: 'layout-side', label: 'Image beside text' },
     stacked: { icon: 'layout-stacked', label: 'Image on top' },
   }
+
+  /** FR-LINK-060: the alignments, as the card's panel names them. */
+  const ALIGNMENTS = [
+    { value: 'left', label: 'Align left' },
+    { value: 'center', label: 'Align centre' },
+    { value: 'right', label: 'Align right' },
+  ] as const satisfies ReadonlyArray<{ value: LinkCardAlign; label: string }>
 
   let copied = $state<'copied' | 'failed' | null>(null)
 
@@ -61,6 +76,12 @@
 
   function choose(choice: LinkShownAs): void {
     if (choice !== current) onchoose?.(choice)
+    onclose()
+  }
+
+  /** FR-LINK-060: the alignment in force stores nothing (FR-LINK-058). */
+  function chooseAlign(choice: LinkCardAlign): void {
+    if (choice !== align) onalign?.(choice)
     onclose()
   }
 
@@ -139,6 +160,27 @@
           <Icon name={CHOICES[choice].icon} size={18} />
           <span>{CHOICES[choice].label}</span>
           {#if current === choice}
+            <Icon name="check" size={18} class="link-sheet-current" />
+          {/if}
+        </button>
+      {/each}
+    </div>
+  {/if}
+  {#if alignable}
+    <div class="link-sheet-rows" role="group" aria-labelledby={`${id}-align`}>
+      <h2 id={`${id}-align`} class="link-sheet-section">Align</h2>
+      {#each ALIGNMENTS as choice (choice.value)}
+        <button
+          type="button"
+          class="link-sheet-row"
+          aria-pressed={align === choice.value}
+          onclick={() => chooseAlign(choice.value)}
+        >
+          <span class="link-sheet-glyph" aria-hidden="true">
+            <span class="align-glyph" data-align={choice.value}></span>
+          </span>
+          <span>{choice.label}</span>
+          {#if align === choice.value}
             <Icon name="check" size={18} class="link-sheet-current" />
           {/if}
         </button>

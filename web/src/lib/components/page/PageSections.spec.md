@@ -188,7 +188,8 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - **FR-SECTION-083** When a writer presses the mouse to the right of an opaque
   block (a checklist, table, view, canvas, image, or link), in the blank space
   beside its content at the block's height, whether inside the block's frame
-  (an image narrower than the page) or in the page margin, the system shall
+  (an image or a link card narrower than the page, `FR-LINK-056`) or in the
+  page margin, the system shall
   place the caret after that block, shown as in `FR-SECTION-050`, so that
   Backspace or Delete removes the block (`FR-SECTION-010`). Where a line of
   text is at the press's height, such as a checklist entry, `FR-SECTION-070`
@@ -309,7 +310,8 @@ between them as they move a text caret.
 - **FR-SECTION-090** When a writer presses the mouse to the left of an opaque
   block (a checklist, table, view, canvas, image, or link), in the blank space
   beside its content at the block's height, whether inside the block's frame
-  (an image that is centred or aligned right) or in the page margin, the
+  (an image or a link card that is centred or aligned right) or in the page
+  margin, the
   system shall place the caret before that block. Where a line of text is at
   the press's height, such as a checklist entry, `FR-SECTION-070` applies
   instead and the caret goes to the start of that line. A drag from such a

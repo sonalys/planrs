@@ -69,6 +69,7 @@
   import {
     linkBlockAdded,
     requestLinkBlockPreview,
+    setLinkBlockAlign,
     setLinkBlockLayout,
     showLinkBlockAsLink,
   } from '@/lib/app/linkBlocks.svelte'
@@ -253,6 +254,7 @@
   {requestLinkBlockPreview}
   {showLinkBlockAsLink}
   {setLinkBlockLayout}
+  {setLinkBlockAlign}
   {linkBlockAdded}
   {setImageLayout}
   checklistIndent={(item, direction, sectionId) =>

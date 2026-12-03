@@ -5,7 +5,11 @@ import {
 } from '@/lib/editor/checklistClipboard'
 import { inertHtml } from '@/lib/editor/richText'
 import { parseImageConfig } from '@/lib/models/image'
-import { linkBlockLayout, parseLinkValue } from '@/lib/models/link'
+import {
+  linkBlockAlign,
+  linkBlockLayout,
+  parseLinkValue,
+} from '@/lib/models/link'
 import {
   tryColumnId,
   tryDocumentId,
@@ -209,6 +213,10 @@ function linkBlockConfig(value: unknown): LinkBlockConfig | null {
   // FR-LINK-041, FR-LINK-045: the layout comes along; anything but
   // stacked is side.
   if (linkBlockLayout(value) === 'stacked') config.layout = 'stacked'
+  // FR-LINK-059: so does the alignment; anything but centre or right is
+  // left, which is no `align`.
+  const align = linkBlockAlign(value)
+  if (align !== 'left') config.align = align
   return config
 }
 

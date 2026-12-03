@@ -1,21 +1,22 @@
 # Link Block Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: links with previews in a page's text: pasting a link, the link block
 that shows a link's preview, asking for the preview, switching a link between
-compact (a link in the text) and preview (a block), the card's layout, and
-how link blocks behave as blocks (removal, undo, copy and paste,
-duplication).
+compact (a link in the text) and preview (a block), the card's layout and its
+alignment in the page column, and how link blocks behave as blocks (removal,
+undo, copy and paste, duplication).
 
-Implemented by: `LinkBlock.svelte` (the block and its actions),
-`LinkPreviewCard.svelte` (the card and its layouts, shared with property
-values), `models/link.ts` (the link value, its validation, and
-`linkBlockLayout`), `app/linkPreviews.svelte.ts` (asking for previews),
-`app/linkBlocks.svelte.ts` (writing previews and layouts into the block and
-switching between link and block), `client.ts` (`requestLinkPreview`),
+Implemented by: `LinkBlock.svelte` (the block, its actions, and its
+alignment button and panel), `LinkPreviewCard.svelte` (the card and its
+layouts, shared with property values), `models/link.ts` (the link value, its
+validation, `linkBlockLayout`, and `linkBlockAlign`),
+`app/linkPreviews.svelte.ts` (asking for previews), `app/linkBlocks.svelte.ts`
+(writing previews, layouts, and alignments into the block and switching
+between link and block), `client.ts` (`requestLinkPreview`),
 `icons.ts` (the layout icons),
 `LinkLayoutChoice.svelte` (the three choices of `FR-LINK-042`),
 `LinkActionSheet.svelte` and `longPress.ts` (the action sheet and press and
@@ -30,8 +31,10 @@ rendering, insertion, and the **Show as link** action), `PageBody.svelte`
 (link blocks on the clipboard), `imageUpload.svelte.ts` (references for
 pasted and duplicated blocks), `viewSource.svelte.ts` and `viewPreviews.ts`
 (no link view sources, labels), `types.ts` and `pageModel.ts` (the block
-type), and `.link-card`, `.link-card-actions`, and `.link-section` in
-`app.css`.
+type), and `.link-card`, `.link-card-actions`, `.link-align-toggle`,
+`.link-align-panel`, `.link-sheet-glyph`, `.link-section`, and
+`.link-section-block` (with the `--link-card-max-inline-size` caps the card
+and its block share) in `app.css`.
 
 Related specs: [`link_previews.spec.md`](../../../../../src/controller/link_previews.spec.md)
 (`FR-UNFURL`, the endpoint that makes previews),
@@ -40,8 +43,9 @@ Related specs: [`link_previews.spec.md`](../../../../../src/controller/link_prev
 follows), [`PageSections.spec.md`](PageSections.spec.md) (`FR-SECTION`),
 [`RichTextEditor.spec.md`](../editor/RichTextEditor.spec.md) (`FR-EDITOR`,
 links in text), [`properties.spec.md`](../../models/properties.spec.md)
-(`FR-PROP`, links in properties and table cells), DR-0047, and DR-0048 (the
-stored card layout).
+(`FR-PROP`, links in properties and table cells), DR-0047, DR-0048 (the
+stored card layout), DR-0049 (block alignment, as images have it), and
+DR-0059 (the stored card alignment).
 
 ## Context
 
@@ -62,9 +66,14 @@ the linked site (DR-0047).
 - **Link value** — `{ href, preview? }`; `preview` is
   `{ title, description?, site?, image?: { blob } }` (DR-0047).
 - **Link block** — a page block of type `link` whose value is a link value
-  and, optionally, its card layout: `{ href, preview?, layout? }` (DR-0048).
+  and, optionally, its card layout and its card alignment:
+  `{ href, preview?, layout?, align? }` (DR-0048, DR-0059).
 - **Card layout** — how a link block's card places its image: **side** (the
   default) puts the image beside the text; **stacked** puts it above.
+- **Card alignment** — where a link block's card sits in the page column:
+  **left** (the default, stored by leaving `align` out), **centre**
+  (`center`), or **right** (`right`), as an image block's alignment
+  (`FR-IMAGE-046`).
 - **Lone link** — pasted plain text that is, after trimming, exactly one
   `http` or `https` URL.
 
@@ -107,7 +116,8 @@ the linked site (DR-0047).
   (`/api/blobs/{id}`).
 - **FR-LINK-014** Link blocks shall show on read-only pages and to readers;
   the ways to change them (`FR-LINK-001`, `FR-LINK-020`–`FR-LINK-022`,
-  `FR-LINK-040`, `FR-LINK-042`) apply only where the page is writable.
+  `FR-LINK-040`, `FR-LINK-042`, `FR-LINK-057`, `FR-LINK-058`,
+  `FR-LINK-060`) apply only where the page is writable.
 - **FR-LINK-015** The view source picker shall not offer link blocks as a view
   source.
 - **FR-LINK-016** In the side layout, the card shall show its image at the
@@ -141,7 +151,8 @@ the linked site (DR-0047).
   undoable step.
 - **FR-LINK-024** On a device that can hover, the actions on a link block
   (**Copy link** of `FR-LINK-049`, and for a writer the choices of
-  `FR-LINK-042` and **Load preview**) shall be inside
+  `FR-LINK-042`, the alignment button of `FR-LINK-057`, and **Load
+  preview**) shall be inside
   the card, in its bottom corner at the end of the line (the bottom right in
   left-to-right text).
 - **FR-LINK-025** On a device that can hover, the actions shall show only
@@ -201,6 +212,49 @@ the linked site (DR-0047).
   preview; it shall work where the browser refuses the page the clipboard
   (`FR-SECTION-088`), and show whether the copy was made.
 
+### Card alignment
+
+A link block in a page may hold an alignment chosen by a writer (DR-0059),
+as an image block does (`FR-IMAGE-046`, DR-0049). Without one its card sits
+at the left of the page column.
+
+- **FR-LINK-056** The system shall place a link block's card at the left, in
+  the middle, or at the right of the page column, as the block's alignment
+  says, for every reader of the page, read-only pages included
+  (`FR-LINK-014`). The block shall be exactly as wide as its card and sit
+  where the card sits, as an image block hugs its image (`FR-IMAGE-010`), so
+  the positions before and after the block (`FR-SECTION-050`,
+  `FR-SECTION-089`) stand beside the card. A card that is as wide as the
+  page column, or that the column makes narrower than its own widest size
+  (`FR-LINK-019`), shall fill the column whatever its alignment.
+- **FR-LINK-057** On a device that can hover, a link block in a page the
+  member can write shall offer among the card's actions (`FR-LINK-024`,
+  `FR-LINK-025`) an **Alignment** button, which draws the alignment in force.
+  Activating it shall expand a panel above the actions, drawn as an image's
+  layout panel is (`FR-IMAGE-045`), that offers **Align left**, **Align
+  centre**, and **Align right**, with the alignment in force shown pressed.
+  While the panel is open the actions shall stay shown. The panel shall
+  close when the button is activated again, on Escape (focus goes back to
+  the button when it was in the panel), on a press outside the link block,
+  and when focus leaves the link block. Using the button or the panel shall
+  not open the link (`FR-LINK-027`). Readers shall see neither the button
+  nor the panel.
+- **FR-LINK-058** When a writer chooses an alignment other than the one in
+  force, the system shall store it in the block as one undoable step
+  (`FR-LINK-023`) and show it to every reader (`FR-LINK-056`); left is stored
+  by leaving `align` out. Choosing the alignment in force shall store
+  nothing.
+- **FR-LINK-059** A link block shall keep its alignment when its preview is
+  stored (`FR-LINK-003`, `FR-LINK-022`), when its layout changes
+  (`FR-LINK-040`), when it is copied with the page or with **Copy link** and
+  pasted (`FR-LINK-031`, `FR-LINK-049`), and when its page is duplicated. A
+  stored or pasted alignment other than centre or right shall be read as
+  left, as clipboard content is untrusted (`FR-SECTION-063`).
+- **FR-LINK-060** For a writer of a link block in a page, the action sheet
+  (`FR-LINK-052`) shall also list **Align left**, **Align centre**, and
+  **Align right** as rows, with the alignment in force marked; choosing one
+  shall do what `FR-LINK-058` says and close the sheet (`FR-LINK-053`).
+
 ### Touch
 
 - **FR-LINK-050** On a touch screen, when a member presses and holds a link
@@ -253,8 +307,51 @@ the linked site (DR-0047).
 - Refreshing a stored preview when the linked site changes.
 - Previews of links inside text, headings, and checklist entries.
 - Removing a page as a referrer of a thumbnail when its block is removed.
+- Aligning a link object on a canvas, which its frame places
+  (`FR-CANVAS-180`), or a `url` value's card in a property or table cell.
+- A width for a link block's card chosen by a writer.
 
 ## Acceptance criteria
+
+- `FR-LINK-059` — `web/src/lib/models/link.test.ts` reads `center` and
+  `right` and any other alignment as left (`linkBlockAlign`);
+  `web/src/lib/editor/pageClipboard.test.ts` pastes a link block with its
+  alignment and drops an invalid one. A duplicated page is cloned from its
+  source's whole state (`planDeepClone` in `deepClone.ts`, called by
+  `duplicate.ts`), so the alignment is kept as every other field of the
+  block's value is; no test of its own covers duplication.
+- `FR-LINK-058`, `FR-LINK-059`, `FR-LINK-023` —
+  `web/src/lib/app/linkBlocks.test.ts` stores centre and right through the
+  page editor and left by leaving `align` out, writes nothing for the
+  alignment in force or for a reader, records one step of the page's
+  history without an editor, and keeps the alignment when a preview is
+  stored and when the layout changes.
+- `FR-LINK-056`–`FR-LINK-058`, `FR-LINK-014`, `FR-LINK-049` —
+  `web/src/lib/components/page/LinkBlock.test.ts` offers a reader no
+  button or panel; offers a writer the
+  **Alignment** button with the panel closed, opens the panel from it with
+  the alignment in force pressed, reports only another choice, keeps the
+  panel open after a choice, and closes it from its button, on Escape (focus
+  back on the button), on a press outside the block, and when focus leaves
+  the block; **Copy link** copies the alignment.
+- `FR-LINK-060`, `FR-LINK-053` —
+  `web/src/lib/components/page/LinkPreviewCard.browser.test.ts` holds a
+  writer's card: the sheet lists the three alignments in rows at least 44
+  pixels tall with the one in force marked; choosing it again stores
+  nothing, another reaches the block, and either closes the sheet; a
+  reader's sheet lists none. Where nothing can hover, a writer's card that
+  offers alignment still shows **More** alone (`FR-LINK-026`,
+  `FR-LINK-057`): the **Alignment** button is in the sheet only.
+- `FR-LINK-056`, `FR-LINK-058`, `FR-LINK-060`, `FR-LINK-023`,
+  `FR-LINK-019` — `web/src/lib/components/page/LinkBlock.browser.test.ts`
+  (`aligning the card`) widens the window to 1280 pixels, chooses **Align
+  centre** and **Align right** from a card's sheet in a page, finds each
+  stored and the card in the middle and at the right of the column, the
+  block exactly as wide as the card and the caret after it beside the card,
+  and undoes each as one step back to the left; on a read-only page a
+  reader finds a right-aligned card at the right of the column and no
+  **Alignment** button (`FR-LINK-014`); in the 414-pixel window a
+  right-aligned card fills the column.
 
 - `FR-LINK-003`, `FR-LINK-004`, `FR-LINK-014`, `FR-LINK-022`, `FR-LINK-023` —
   `web/src/lib/app/linkBlocks.test.ts` asks with the page as `document` and
@@ -357,4 +454,8 @@ the linked site (DR-0047).
   member's open page shows the same layout. On a phone (`FR-LINK-050`,
   `FR-LINK-051`), holding a card or a link of the text opens the sheet
   without the browser's own link menu, and the sheet slides up from the
-  bottom.
+  bottom. With a mouse (`FR-LINK-056`–`FR-LINK-058`), the **Alignment**
+  button among the card's actions opens its panel above the actions, the
+  actions stay shown while it is open, **Align centre** and **Align right**
+  move the card and undo moves it back, and a reader of the page sees the
+  card where it was aligned.

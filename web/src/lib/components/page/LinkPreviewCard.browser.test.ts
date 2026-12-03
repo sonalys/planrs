@@ -211,7 +211,7 @@ describe('link card layouts', () => {
     expect(shapes[1]).toBe(shapes[0])
   })
 
-  // FR-LINK-026
+  // FR-LINK-026, FR-LINK-057, FR-LINK-060: alignment too is in the sheet.
   it('shows only More after the text where nothing can hover', async () => {
     expectTouchDevice()
     for (const layout of ['side', 'stacked'] as const) {
@@ -222,7 +222,9 @@ describe('link card layouts', () => {
           ...(layout === 'stacked' ? { layout } : {}),
         },
         400,
+        { onAlignChange: vi.fn() },
       )
+      expect(article.querySelector('.link-align-toggle')).not.toBeNull()
       const actions = article.querySelector<HTMLElement>('.link-card-actions')
       const more = actions?.querySelector<HTMLButtonElement>('.link-card-more')
       if (!actions || !more) throw new Error('More missing')
@@ -291,12 +293,15 @@ function openSheet(): Promise<HTMLDialogElement> {
   })
 }
 
+/** A sheet row's label: its first text that is not a drawing. */
+function rowLabel(row: Element): string | undefined {
+  return row.querySelector(':scope > span:not([aria-hidden="true"])')?.textContent?.trim()
+}
+
 /** The sheet's button named `name`, by its label or its text. */
 function within(sheet: HTMLElement, name: string): HTMLButtonElement {
   const found = [...sheet.querySelectorAll<HTMLButtonElement>('button')].find(
-    (button) =>
-      button.ariaLabel === name ||
-      button.querySelector('span')?.textContent?.trim() === name,
+    (button) => button.ariaLabel === name || rowLabel(button) === name,
   )
   if (!found) throw new Error(`${name} missing`)
   return found
@@ -391,6 +396,57 @@ describe('holding a link card', () => {
     await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
   })
 
+  // FR-LINK-060, FR-LINK-058, FR-LINK-053: a writer of a page's block finds
+  // the three alignments in the sheet, the one in force marked; choosing it
+  // again stores nothing, another reaches the block, and either closes the
+  // sheet.
+  it('offers a writer the alignments with the one in force marked', async () => {
+    const onAlignChange = vi.fn()
+    const { article } = await card(
+      { href: 'https://example.com/a', preview, align: 'center' },
+      400,
+      { onAlignChange },
+    )
+    let finger = touch(article)
+    await pause(LONG_PRESS_MS + 100)
+    let sheet = await openSheet()
+    finger.release()
+    const rows = [...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row')]
+    expect(rows.map(rowLabel)).toEqual([
+      'Open link',
+      'Copy link',
+      'Link',
+      'Image beside text',
+      'Image on top',
+      'Align left',
+      'Align centre',
+      'Align right',
+    ])
+    for (const row of rows) {
+      expect(row.getBoundingClientRect().height).toBeGreaterThanOrEqual(44)
+    }
+    const align = sheet.querySelector<HTMLElement>('[role="group"]:has(.align-glyph)')
+    expect(align?.querySelector('h2')?.textContent).toBe('Align')
+    expect(
+      ['Align left', 'Align centre', 'Align right'].map((name) =>
+        within(sheet, name).getAttribute('aria-pressed'),
+      ),
+    ).toEqual(['false', 'true', 'false'])
+    expect(within(sheet, 'Align centre').querySelector('.link-sheet-current')).not.toBeNull()
+
+    await userEvent.click(within(sheet, 'Align centre'))
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    expect(onAlignChange).not.toHaveBeenCalled()
+
+    finger = touch(article)
+    await pause(LONG_PRESS_MS + 100)
+    sheet = await openSheet()
+    finger.release()
+    await userEvent.click(within(sheet, 'Align right'))
+    expect(onAlignChange).toHaveBeenCalledExactlyOnceWith('right')
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+  })
+
   // FR-LINK-055: a quick tap, or a finger that moves, opens no sheet.
   it('opens nothing for a tap or a moving finger', async () => {
     const { title } = await card({ href: 'https://example.com/a', preview }, 400)
@@ -435,14 +491,15 @@ describe('holding a link card', () => {
       const { article } = await card(
         { href: 'https://example.com/a', preview },
         400,
-        { canWrite: false },
+        { canWrite: false, onAlignChange: vi.fn() },
       )
       const finger = touch(article)
       await pause(LONG_PRESS_MS + 100)
       let sheet = await openSheet()
       finger.release()
-      const rows = [...sheet.querySelectorAll('.link-sheet-row span:first-of-type')]
-      expect(rows.map((row) => row.textContent)).toEqual(['Open link', 'Copy link'])
+      // FR-LINK-060: no alignments for a reader either.
+      const rows = [...sheet.querySelectorAll('.link-sheet-row')]
+      expect(rows.map(rowLabel)).toEqual(['Open link', 'Copy link'])
       await userEvent.click(within(sheet, 'Copy link'))
       await waitFor(() => expect(sheet.querySelector('[role="status"]')?.textContent).toBe('Copied'))
       expect(copied).toEqual(['https://example.com/a'])
