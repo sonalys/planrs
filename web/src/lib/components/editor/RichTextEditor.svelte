@@ -14,6 +14,7 @@
   import { generateJSON } from '@tiptap/html'
   import { GapCursor } from '@tiptap/pm/gapcursor'
   import {
+    DOMSerializer,
     Fragment,
     type Node as ProseMirrorNode,
     type ResolvedPos,
@@ -87,6 +88,13 @@
   } from '@/lib/editor/clipboardHtml'
   import { carriesFiles, transferImageFiles } from '@/lib/editor/imageFiles'
   import {
+    caretInsertPlace,
+    type ImageDropPreview,
+    ImageDropPreviewExtension,
+    imageDropPreviewKey,
+    sameImageDropPreview,
+  } from '@/lib/editor/imageDropPreview'
+  import {
     PAGE_CLIPBOARD_MIME,
     pageClipboardHasStructure,
     parsePageClipboard,
@@ -118,6 +126,7 @@
     showExclusiveRichTextBubbleMenu,
   } from '@/lib/editor/richTextBubbleMenus'
   import type {
+    FileDragPoint,
     PlaceCaretDetail,
     RichTextSelectionHandle,
   } from '@/lib/editor/richTextSelection'
@@ -1997,7 +2006,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         view.focus()
       },
       dropFiles(files, y) {
-        return dropFilesBeside(view, files, y)
+        const previewed = takeFileDropPreview(view)
+        if (!flowMode || !view.editable) return false
+        const place = previewed ?? besideDropPlace(view, y)
+        return place ? dropFilesAt(view, files, place) : false
+      },
+      previewFileDrop(drag) {
+        return previewFileDrop(view, drag)
+      },
+      showsFileDropPreview() {
+        return imageDropPreviewKey.getState(view.state) != null
       },
       pasteAfter(data, files, after) {
         if (!flowMode || !view.editable) return false
@@ -2676,22 +2694,12 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       target.node.type.name === 'flowSection' &&
       caret > target.from &&
       caret < target.to
-    const holds = (from: number, to: number): boolean => {
-      let found = false
-      if (from < to) {
-        doc.nodesBetween(from, to, (node) => {
-          if (node.isLeaf) found = true
-          return !found
-        })
-      }
-      return found
-    }
+    // The drop preview of image files stands where this puts them
+    // (FR-IMAGE-052).
     const place: 'before' | 'split' | 'after' =
-      !within || !target || !holds(caret, target.to)
-        ? 'after'
-        : holds(target.from, caret)
-          ? 'split'
-          : 'before'
+      within && target
+        ? caretInsertPlace(doc, target.from, target.to, caret)
+        : 'after'
     const added = schema.nodeFromJSON(
       flowDocumentJSON(sections, flowContentExtensions()),
     ).content
@@ -3288,13 +3296,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     return true
   }
 
+  /** Where image files dropped at a point go, as a drop preview holds it. */
+  type FileDropPlace = Pick<ImageDropPreview, 'section' | 'caret'>
+
   /**
    * FR-IMAGE-003: image files dropped beside the text, onto a block such as
    * an image or a table, or below the last block. They go right after the
    * last block that starts above the drop point.
    */
-  function dropFilesBeside(view: EditorView, files: File[], y: number): boolean {
-    if (!flowMode || !view.editable) return false
+  function besideDropPlace(view: EditorView, y: number): FileDropPlace | null {
     const { doc } = view.state
     let section: string | null = null
     let offset = 0
@@ -3304,15 +3314,132 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       const dom = view.nodeDOM(offset)
       offset += node.nodeSize
       if (!id) continue
+      // The block the drop preview hides is where the preview stands, so
+      // the place does not flip with the room the preview makes.
+      const box =
+        dom instanceof Element && dom.getClientRects().length === 0
+          ? view.dom.querySelector('[data-image-drop-preview]')
+          : dom
       // Above the first block, they go after it.
       if (
         section === null ||
-        (dom instanceof Element && dom.getBoundingClientRect().top <= y)
+        (box instanceof Element && box.getBoundingClientRect().top <= y)
       ) {
         section = id
       }
     }
-    return section ? pasteFilesAt(files, { section, at: null }) : false
+    return section ? { section, caret: null } : null
+  }
+
+  /** FR-IMAGE-003: image files dropped on the text go to the drop point. */
+  function textDropPlace(
+    view: EditorView,
+    x: number,
+    y: number,
+  ): FileDropPlace | null {
+    const point = view.posAtCoords({ left: x, top: y })
+    if (!point) return null
+    const caret = TextSelection.near(view.state.doc.resolve(point.pos)).to
+    const section = sectionIdAt(view.state.doc, caret)
+    return section ? { section, caret } : null
+  }
+
+  /**
+   * Upload `files` and add them at `place`. A drop point in the text takes
+   * the caret, as a paste there would, and fixes the place (FR-IMAGE-003).
+   */
+  function dropFilesAt(
+    view: EditorView,
+    files: File[],
+    place: FileDropPlace,
+  ): boolean {
+    if (place.caret === null) {
+      return pasteFilesAt(files, { section: place.section, at: null })
+    }
+    const selection = TextSelection.near(view.state.doc.resolve(place.caret))
+    view.dispatch(view.state.tr.setSelection(selection))
+    return pasteFilesAt(files, blockPlaceAt(view, selection.to))
+  }
+
+  /** Whether this editor adds dropped image files to its page. */
+  function takesDroppedFiles(view: EditorView): boolean {
+    return (
+      flowMode && view.editable && !!onpastefiles && recordsPageStructure()
+    )
+  }
+
+  /**
+   * FR-IMAGE-052: the text block `id` holds nothing, so dropped images
+   * replace it, as `insertPageSections` decides. Only that block is read: a
+   * drag asks this as the pointer moves.
+   */
+  function emptyTextSection(doc: ProseMirrorNode, id: string): boolean {
+    const range = sectionRange(doc, id)
+    const node = range && !range.atom ? doc.nodeAt(range.from) : null
+    if (node?.type.name !== 'flowSection' || node.attrs.kind === 'heading') {
+      return false
+    }
+    const host = document.createElement('div')
+    host.appendChild(
+      DOMSerializer.fromSchema(doc.type.schema).serializeFragment(node.content),
+    )
+    return flowSectionValueEmpty({ id, type: 'text', value: host.innerHTML })
+  }
+
+  function setFileDropPreview(
+    view: EditorView,
+    preview: ImageDropPreview | null,
+  ): void {
+    const current = imageDropPreviewKey.getState(view.state) ?? null
+    if (sameImageDropPreview(current, preview)) return
+    view.dispatch(view.state.tr.setMeta(imageDropPreviewKey, { preview }))
+  }
+
+  /**
+   * FR-IMAGE-050–FR-IMAGE-054: show where the image files of a drag at
+   * `drag` would be added, the place a drop there takes.
+   */
+  function previewFileDrop(
+    view: EditorView,
+    drag: FileDragPoint | null,
+  ): boolean {
+    if (!drag || drag.count === 0 || !takesDroppedFiles(view)) {
+      setFileDropPreview(view, null)
+      return false
+    }
+    const current = imageDropPreviewKey.getState(view.state) ?? null
+    // FR-IMAGE-054: the room the preview makes does not move it.
+    if (drag.over === 'preview' && current) {
+      setFileDropPreview(view, { ...current, count: drag.count })
+      return true
+    }
+    const place =
+      drag.over === 'block'
+        ? besideDropPlace(view, drag.y)
+        : textDropPlace(view, drag.x, drag.y)
+    if (!place) {
+      setFileDropPreview(view, null)
+      return false
+    }
+    // The same place as shown: what it replaces is already known, and kept
+    // current as the document changes.
+    const same =
+      current?.section === place.section && current.caret === place.caret
+    setFileDropPreview(view, {
+      ...place,
+      replace: same
+        ? current.replace
+        : emptyTextSection(view.state.doc, place.section),
+      count: drag.count,
+    })
+    return true
+  }
+
+  /** FR-IMAGE-055: the place the drop preview shows, which it gives up. */
+  function takeFileDropPreview(view: EditorView): FileDropPlace | null {
+    const preview = imageDropPreviewKey.getState(view.state) ?? null
+    setFileDropPreview(view, null)
+    return preview
   }
 
 
@@ -4694,6 +4821,14 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         }),
         HardBreakFill,
         OpaqueInlineMarks,
+        // FR-IMAGE-050: the page shows where dragged image files would go.
+        ...(flowMode
+          ? [
+              ImageDropPreviewExtension.configure({
+                emptyBlock: emptyTextSection,
+              }),
+            ]
+          : []),
         Placeholder.configure({
           placeholder: ({ node }) =>
             flowMode && node.type.name === 'heading'
@@ -4906,6 +5041,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         },
         handleDrop: (view, event, _slice, moved) => {
           if (moved || !carriesFiles(event.dataTransfer)) return false
+          // FR-IMAGE-055: a drop on the page text or on the preview goes
+          // where the preview stands.
+          const previewed = flowMode ? takeFileDropPreview(view) : null
           // FR-IMAGE-004: files never land as text, and the browser never
           // opens them; only image files dropped on the page text are kept.
           const files = transferImageFiles(event.dataTransfer)
@@ -4917,18 +5055,11 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
           ) {
             return true
           }
-          const point = view.posAtCoords({
-            left: event.clientX,
-            top: event.clientY,
-          })
-          if (!point) return true
           // FR-IMAGE-003: the images go where they were dropped, a place
           // fixed now.
-          const selection = TextSelection.near(
-            view.state.doc.resolve(point.pos),
-          )
-          view.dispatch(view.state.tr.setSelection(selection))
-          pasteFilesAt(files, blockPlaceAt(view, selection.to))
+          const place =
+            previewed ?? textDropPlace(view, event.clientX, event.clientY)
+          if (place) dropFilesAt(view, files, place)
           return true
         },
         handlePaste: (view, event, slice) => {

@@ -75,6 +75,19 @@ export interface PlaceCaretDetail {
   placed: boolean
 }
 
+/** A drag of files over the page, as its drop preview needs it. */
+export interface FileDragPoint {
+  /** How many image files the drag carries (FR-IMAGE-051). */
+  count: number
+  x: number
+  y: number
+  /**
+   * What the pointer is over: the page text, a block or the page below its
+   * last block (FR-IMAGE-053), or the preview itself (FR-IMAGE-054).
+   */
+  over: 'text' | 'block' | 'preview'
+}
+
 export interface RichTextSelectionHandle {
   readonly dom: HTMLElement
   /** Serialize the part of `range` inside this editor, or null when none. */
@@ -107,10 +120,19 @@ export interface RichTextSelectionHandle {
   /**
    * Page editor only (FR-IMAGE-003): image files dropped on the page beside
    * its text, onto a block or below the last one, at the height `y`. They
-   * are added after the last block that starts above `y`. False when this
-   * editor cannot take them.
+   * are added where the drop preview stands (FR-IMAGE-055), or without one
+   * after the last block that starts above `y`. False when this editor
+   * cannot take them.
    */
   dropFiles?: (files: File[], y: number) => boolean
+  /**
+   * Page editor only (FR-IMAGE-050–FR-IMAGE-054): show where the image files
+   * of a drag at `drag` would be added; null hides the preview. Returns
+   * whether a preview is shown.
+   */
+  previewFileDrop?: (drag: FileDragPoint | null) => boolean
+  /** Page editor only: whether the drop preview is shown (FR-IMAGE-055). */
+  showsFileDropPreview?: () => boolean
   /**
    * Page editor only: a paste while the caret is not in the page text, added
    * right after the block `after`, or after the page's last block when it

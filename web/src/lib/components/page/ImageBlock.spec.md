@@ -1,6 +1,6 @@
 # Image Block Specification
 
-Status: implemented (2026-12-02)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -25,9 +25,12 @@ the page shows, by blob, which a copy takes), `sectionCommands.ts` and
 (paste and drop of image files, the place fixed when they arrive, and
 `pasteAfter` for a paste outside the page text), `imageBlocks.svelte.ts`
 (storing a size and alignment, DR-0049),
-`richTextSelection.ts` (`dropFiles`, a drop beside the text; `pasteAfter`),
+`richTextSelection.ts` (`dropFiles`, a drop beside the text;
+`previewFileDrop`, the drop preview; `pasteAfter`), `imageDropPreview.ts`
+(the drop preview: its place, its boxes, and the drop caret it replaces),
 `PageSections.svelte` (block rendering, insertion, the upload status, the
-file-drop guard, selecting and focusing an image block, its keys, and the
+file-drop guard and the drop preview's lifetime, selecting and focusing an
+image block, its keys, and the
 page's paste outside its text), `PageBody.svelte`,
 `pageSections.svelte.ts` (references for pasted blocks), `duplicate.ts`
 (references for a duplicated page), `virtualSections.ts` (the `image` widget
@@ -40,7 +43,7 @@ kind), `pageClipboard.ts` (image blocks on the clipboard,
 `.image-block-focus`, `.image-block-placeholder`, `.image-block-status`,
 `.image-block-badge`, `.image-block-progress`, `.image-block-retry`,
 `.image-block-resize`, `.image-block-layout-toggle`, `.image-block-layout`,
-and `.align-glyph` in `app.css`.
+`.align-glyph`, and `.image-drop-preview` in `app.css`.
 
 Related specs: [`session.spec.md`](../../app/session.spec.md) (`FR-SESSION`,
 unsent changes), [`blobs.spec.md`](../../../../../src/controller/blobs.spec.md)
@@ -103,7 +106,8 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   member can write, the page shall upload each image and insert one image
   block per image, in drop order: at the drop point when they are dropped on
   text, and right after the block when they are dropped on a block such as
-  an image, table, or canvas. The place is decided when the files are dropped;
+  an image, table, or canvas, also on the text inside such a block, such as
+  a checklist entry. The place is decided when the files are dropped;
   edits made while they upload shall not move them elsewhere.
 - **FR-IMAGE-004** Paste and drop shall ignore files that are not image files,
   and dropping any file onto the page shall never make the browser leave the
@@ -126,6 +130,51 @@ referrers, which is what lets the page's readers read it (`FR-BLOB-022`).
   inserted only after its upload succeeds, so collaborators do not see a
   block without an image. When the member has left the page by then, the
   page shall show an error naming the images that were not added.
+
+### Drop preview
+
+While image files are dragged over a page, the page shows where a drop
+would add them, so a writer can aim it. A browser reveals a dragged file's
+content only when it is dropped, so the preview cannot know an image's size;
+it shows the box an image block takes until its size is known
+(`FR-IMAGE-012`).
+
+- **FR-IMAGE-050** While a drag that carries image files is over the body of
+  a page the member can write, the page shall show a preview in the page at
+  the place where a drop at the pointer would add the image blocks
+  (`FR-IMAGE-003`), and shall move the content after that place down to
+  make room for it, as adding the blocks will.
+- **FR-IMAGE-051** The preview shall show one box per image file the drag
+  carries, each the size and at the side of an image block whose image size
+  is not known yet (`FR-IMAGE-012`): 320 pixels wide at four by three,
+  scaled down to the page column, at the left. When the browser does not
+  tell the dragged files' types, the preview shall count every dragged file
+  as an image, and when it does not list the files, one image.
+- **FR-IMAGE-052** Over the text of a block, the preview shall stand where
+  `FR-SECTION-075` places pasted blocks: dividing the block at the drop
+  point, with the text before the point above the preview and the text
+  after it below; before the block at the start of its text; and after it
+  at its end. Over an empty text block, or below the page's last block when
+  that block is an empty text block, the preview shall take that block's
+  place and hide it, as the images will replace it.
+- **FR-IMAGE-053** Over a block such as an image, table, or checklist, also
+  over the text of a checklist entry, the preview shall stand right after
+  that block, and below the page's last block it shall stand at the end of
+  the page.
+- **FR-IMAGE-054** While the pointer is over the preview, the preview shall
+  stay where it is, so the room it makes does not move it away from the
+  pointer.
+- **FR-IMAGE-055** A drop while the preview is shown shall add the image
+  blocks where the preview stands.
+- **FR-IMAGE-056** The preview shall go away when the drag leaves the page
+  body or the window, is cancelled, or ends.
+- **FR-IMAGE-057** While the preview is shown, the page shall not show the
+  text drop caret, which the preview replaces.
+- **FR-IMAGE-058** A drag that carries no image file shall show no preview.
+- **FR-IMAGE-059** A drag over a page the member can only read shall show no
+  preview.
+- **FR-IMAGE-060** Over a canvas that takes dropped images itself
+  (`FR-CANVAS-179`), the page shall show no preview.
 
 ### Offline
 
@@ -487,6 +536,25 @@ the left of the page column.
 - `FR-IMAGE-001`–`FR-IMAGE-004`, `FR-IMAGE-009`, `FR-IMAGE-020` — `web/src/lib/components/page/ImageBlock.browser.test.ts`
   inserts image blocks by slash command, paste, and drop with a stubbed
   upload, ignores other files, and removes and restores a block with undo.
+- `FR-IMAGE-050`–`FR-IMAGE-060`, `FR-IMAGE-003` (a checklist entry) —
+  `web/src/lib/components/page/ImageBlock.browser.test.ts` ("the drop
+  preview of dragged images") drags image files over a block's text, its
+  start and end, an empty block and below an empty last block, an image, a
+  checklist entry, the page below its last block, and the preview itself;
+  it checks that repeated drags over one place change nothing, one default box
+  per image, where the boxes stand, the room they make, the hidden drop
+  caret, that a drop lands where they stand, and that they go when the drag
+  leaves the page or the window, a block keeps the drag (as a canvas
+  does), or it ends, and that a drag without images and a read-only page
+  show none. `web/src/lib/editor/imageFiles.test.ts` counts the dragged
+  images, also when the browser tells no types or lists no files.
+  `web/src/lib/editor/imageDropPreview.test.ts` places the preview for each
+  insertion place, keeps it at its place through a change of the document,
+  shows a hidden block again once it holds text, and drops it with its
+  block.
+- Running-app check (drop preview): dragging image files over a page shows
+  the boxes where the drop adds them, dividing text at the pointer, and the
+  drop adds the images there; verified in Chromium against the running app.
 - Running-app check: pasting a screenshot and dropping an image file into a
   page show image blocks; reloading shows them again; a second member who can
   read the page sees them; an image block pasted into a page the second

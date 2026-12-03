@@ -55,6 +55,8 @@
     >['onPasteImageFiles']
     /** How many images are uploading, read on every render. */
     imageUploads?: () => number
+    /** Whether the member can write the page; true unless given. */
+    pageCanWrite?: boolean
     /** FR-LINK: what the app does for link blocks; nothing unless given. */
     linkPreviewPending?: ComponentProps<
       typeof PageSectionsHarness
@@ -86,6 +88,7 @@
     onTextSectionCommand,
     onPasteImageFiles,
     imageUploads = () => 0,
+    pageCanWrite = true,
     linkPreviewPending,
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
@@ -254,7 +257,7 @@
     user: { name: 'Writer', color: '#3366cc' },
   })}
   newSectionAfterKey={null}
-  pageCanWrite={true}
+  {pageCanWrite}
   checklistSupported={true}
   checklistItemsFor={itemsFor}
   viewTableConfigs={viewTables}
