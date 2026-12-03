@@ -3873,6 +3873,10 @@
         {#await import('@/lib/components/editor/RichTextEditor.svelte')}
           <div class="rich-text-loading skeleton" aria-hidden="true"></div>
         {:then { default: RichTextEditor }}
+          <!-- FR-SYNC-037: a rollback replaces the page's Y.Doc. Remount so
+               the editor binds to the new document; a stale binding would
+               send its edits nowhere. -->
+          {#key collaborationFor(section.id)?.doc ?? null}
           <RichTextEditor
             value={sectionDrafts.value[section.id] ?? section.value ?? ''}
             collaboration={pageReorderMode
@@ -3915,6 +3919,7 @@
             }}
             onblur={(html: string) => saveSection(section.id, html)}
           />
+          {/key}
         {/await}
       </div>
       </div>

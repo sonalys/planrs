@@ -12,6 +12,7 @@ import {
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
+import { rebaseChecklistList } from '@/lib/models/checklistRebase'
 import { checklistViewItems } from '@/lib/models/checklistView'
 import type { DocumentId } from '@/lib/models/ids'
 import {
@@ -478,13 +479,24 @@ export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
 export async function setChecklistList(
   sectionId: string | undefined,
   next: ReferenceAnnotation[],
+  options: { requires?: DocumentId[] } = {},
 ): Promise<boolean> {
   // Every write to a checklist array goes through here or through the
   // paste/draft paths, so normalize once to keep removed parents from
   // leaving orphaned indents.
   const normalized = normalizeChecklistIndents(next)
   if (sectionId && blockChecklistForSection(sectionId)) {
-    return updateBlockChecklistArray(sectionId, () => normalized)
+    // DR-0051: `next` was computed from the list on screen; the replica may
+    // already hold entries the screen does not show yet (one just added, or
+    // a collaborator's), and they must survive this change.
+    const base = checklistListFor(sectionId)
+    const written = await writeBlockChecklist(
+      sectionId,
+      (current) =>
+        normalizeChecklistIndents(rebaseChecklistList(base, normalized, current)),
+      options,
+    )
+    return written !== null
   }
   if (linkedChecklistState.checklistSourceId) {
     await updateLinkedChecklistArray(normalized)
@@ -502,7 +514,7 @@ export async function updateBlockChecklistArray(
 }
 
 /**
- * DR-0050: change a checklist block's list through the device's replica of
+ * DR-0051: change a checklist block's list through the device's replica of
  * it. The change applies to the replica at once and the block shows it in
  * the same frame; the server's answer comes later. A final refusal rolls the
  * list back to the server's (`FR-SYNC-037`), and the block follows. Null when
@@ -622,7 +634,7 @@ export function syncBlockChecklists() {
     if (!source) continue
     const key = blockChecklistKey(source.sourceId, source.section)
     wanted.add(key)
-    // DR-0050: a checklist block's list is written through a replica; open
+    // DR-0051: a checklist block's list is written through a replica; open
     // it with the block so the first entry does not wait for it. A view is
     // read-only and needs none.
     if (section.type === 'checklist') {

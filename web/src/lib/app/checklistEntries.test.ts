@@ -20,7 +20,7 @@ const sections = vi.hoisted(() => ({
 }))
 
 /*
- * The device's replicas (DR-0050), without a server: a write applies to the
+ * The device's replicas (DR-0051), without a server: a write applies to the
  * list held here at once, and its outcome is what the test says.
  */
 const replicas = vi.hoisted(() => ({
@@ -95,10 +95,15 @@ vi.mock('@/lib/models/referenceAccess', async (importOriginal) => ({
   referenceAccessKind: () => 'readable',
 }))
 
-vi.mock('./blockChecklists.svelte', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./blockChecklists.svelte')>()),
-  checklistListFor: (sectionId?: string) => blocks.lists.get(sectionId ?? '') ?? [],
-}))
+vi.mock('./blockChecklists.svelte', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./blockChecklists.svelte')>()
+  return {
+    ...original,
+    // A list the test pins, or the block's own list.
+    checklistListFor: (sectionId?: string) =>
+      blocks.lists.get(sectionId ?? '') ?? original.checklistListFor(sectionId),
+  }
+})
 
 vi.mock('./pageSections.svelte', async (importOriginal) => {
   const original = await importOriginal<typeof import('./pageSections.svelte')>()
@@ -123,6 +128,7 @@ const { blockChecklistItems, primeBlockChecklist } = await import(
   './blockChecklists.svelte'
 )
 const { noticesState } = await import('./notices.svelte')
+const { stepPageHistory } = await import('./pageHistory')
 const { PAGE_CONTENT_TYPE } = await import('./documents.svelte')
 
 const SECTION = '0190a000-0000-7000-8000-000000000e01'
@@ -266,5 +272,40 @@ describe('Enter in a new-entry row with text', () => {
     handleChecklistDraftEnter(SECTION, '<p>gamma</p>')
 
     await vi.waitFor(() => expect(noticesState.editorError).toContain('"gamma"'))
+  })
+
+  // FR-CHECK-039, FR-SYNC-038: undo takes the entry out; redo puts it back
+  // and, like the first write, needs the entry's document to exist.
+  it('redoes an entry with the document it needs', async () => {
+    blockWithAlpha()
+    handleChecklistDraftEnter(SECTION, '<p>delta</p>')
+    await vi.waitFor(() => expect(rowTargets()).toHaveLength(2))
+    const created = replicas.created[0]?.id
+
+    const listRefs = () =>
+      (JSON.parse(replicas.lists.get(LIST) ?? '[]') as ReferenceAnnotation[]).map(
+        (annotation) => annotation.$ref,
+      )
+    await stepPageHistory('undo')
+    expect(listRefs()).toEqual([ALPHA])
+
+    await stepPageHistory('redo')
+    expect(replicas.writes.at(-1)).toEqual({ id: LIST, requires: [created] })
+    expect(listRefs()).toEqual([ALPHA, created])
+  })
+
+  // FR-SYNC-037, FR-CHECK-057: a refused entry is gone for good; its history
+  // step writes nothing, and redo never names a document that will not exist.
+  it('leaves the list alone when a refused entry is undone or redone', async () => {
+    blockWithAlpha()
+    replicas.outcome = 'refused'
+    handleChecklistDraftEnter(SECTION, '<p>epsilon</p>')
+    await vi.waitFor(() => expect(noticesState.editorError).toContain('"epsilon"'))
+    const writes = replicas.writes.length
+
+    await stepPageHistory('undo')
+    await stepPageHistory('redo')
+
+    expect(replicas.writes).toHaveLength(writes)
   })
 })

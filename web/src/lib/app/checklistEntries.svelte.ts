@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { createLocalDocument } from '@/lib/api/replicas'
+import { claimRefusal } from '@/lib/api/socket'
 import { errorText } from '@/lib/api/wasm'
 import { isRichTextEmpty, richTextToPlainText } from '@/lib/editor/richText'
 import {
@@ -330,7 +331,7 @@ export function setChecklistDraftLabel(html: string, key: string): void {
 }
 
 /**
- * FR-CHECK-056, DR-0050: make a checklist block's new entry on this device.
+ * FR-CHECK-056, DR-0051: make a checklist block's new entry on this device.
  * The entry document is queued for creation at once, with its title and
  * checked state as its first content, so it is usable before the server has
  * it; its row shows what was written here instead of a placeholder.
@@ -412,6 +413,8 @@ async function createChecklistEntry(
     )
     return normalizeChecklistIndents(next)
   }
+  // What became of this entry, for its history step and its notice.
+  const step = { refused: false, undone: false }
   if (block) {
     // FR-SYNC-011, FR-SYNC-038: the list names the new entry, so it waits
     // for the entry's creation and goes with it if that is refused.
@@ -426,9 +429,12 @@ async function createChecklistEntry(
     })
     if (!written) throw new Error('The checklist could not be changed')
     // FR-CHECK-057: a final refusal rolls the list back (FR-SYNC-037); say
-    // which entry went with it.
+    // which entry went with it, unless it was already undone.
     void written.outcome.then((outcome) => {
-      if (outcome === 'refused') {
+      if (outcome !== 'refused') return
+      step.refused = true
+      if (written.key) claimRefusal(written.key)
+      if (!step.undone) {
         noticesState.editorError = `Could not add "${plain}": the server refused it`
       }
     })
@@ -448,10 +454,14 @@ async function createChecklistEntry(
   }
   if (created) draft.afterTargetId = created
   // FR-CHECK-039: a new entry is one step of the page history. The item
-  // document is kept, so redo puts the same entry back.
+  // document is kept, so redo puts the same entry back. An entry the server
+  // refused is gone for good: its step does nothing, and redo never names a
+  // document that will not exist (FR-SYNC-038).
   const sectionId = draft.sectionId
   pushPageHistory({
     undo: async () => {
+      step.undone = true
+      if (step.refused) return
       await setChecklistList(
         sectionId,
         checklistListFor(sectionId).filter(
@@ -460,9 +470,13 @@ async function createChecklistEntry(
       )
     },
     redo: async () => {
+      step.undone = false
+      if (step.refused) return
       const list = checklistListFor(sectionId)
       if (list.some((annotation) => annotation.$ref === entry.$ref)) return
-      await setChecklistList(sectionId, placed(list))
+      await setChecklistList(sectionId, placed(list), {
+        requires: created ? [created] : [],
+      })
     },
   })
 }

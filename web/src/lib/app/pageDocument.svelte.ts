@@ -1,3 +1,4 @@
+import { tick } from 'svelte'
 import {
   applyAwarenessUpdate,
   Awareness,
@@ -152,14 +153,74 @@ function resetPage(
   if (token !== connectToken) return
   for (const batcher of collabUpdateBatchers.values()) batcher.dispose()
   collabUpdateBatchers.clear()
+  // Typing kept as drafts or waiting to be saved came after the refused
+  // edit too; saving it on blur would write discarded text back.
+  if (pageTitleState.titleSaveTimer) {
+    clearTimeout(pageTitleState.titleSaveTimer)
+    pageTitleState.titleSaveTimer = null
+  }
+  pageTitleState.titleEditing = false
+  for (const timer of sectionSaveTimers.values()) clearTimeout(timer)
+  sectionSaveTimers.clear()
+  pageSectionsState.sectionDrafts.value = {}
+  pageSectionsState.headingDrafts.value = {}
+  const focus = focusedBlock()
   try {
+    // The old copy is freed by the bindings once nothing holds it.
     const nextDocument = new WasmCrdtDocument()
     nextDocument.loadSnapshot(state)
     pageDocumentState.crdt = nextDocument
+    // Editors bound to the old Y.Doc remount on the new one (keyed on it).
     createCollaboration(state, token, pageSocket)
     refreshSnapshot()
   } catch (error) {
     noticesState.editorError = errorText(error)
+  }
+  if (focus) void restoreFocusedBlock(focus, token)
+}
+
+/**
+ * The block that held keyboard focus, by the attributes its rows and blocks
+ * carry, so a remount can return focus there instead of to the body.
+ */
+function focusedBlock(): string | null {
+  if (typeof document === 'undefined') return null
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement)) return null
+  const row = active.closest<HTMLElement>('[data-checklist-key]')
+  if (row?.dataset.checklistKey) {
+    return `[data-checklist-key="${CSS.escape(row.dataset.checklistKey)}"]`
+  }
+  const block = active.closest<HTMLElement>('[data-focus-key]')
+  if (block?.dataset.focusKey) {
+    return `[data-focus-key="${CSS.escape(block.dataset.focusKey)}"]`
+  }
+  if (active.closest('[data-page-root]')) return '[data-page-root]'
+  return null
+}
+
+/** Put the caret back at the end of that block once its editor is there. */
+async function restoreFocusedBlock(selector: string, token: number): Promise<void> {
+  await tick()
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (token !== connectToken) return
+    // The member moved on meanwhile: leave focus where they put it.
+    const active = document.activeElement
+    if (active && active !== document.body) return
+    const editable = document
+      .querySelector(selector)
+      ?.querySelector<HTMLElement>('[contenteditable="true"]')
+    if (editable) {
+      editable.focus({ preventScroll: true })
+      const range = document.createRange()
+      range.selectNodeContents(editable)
+      range.collapse(false)
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      return
+    }
+    await new Promise((resolve) => requestAnimationFrame(resolve))
   }
 }
 
@@ -641,8 +702,14 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   nextSocket.connect()
 
   try {
-    const initial = await nextSocket.waitForInitial(30_000)
+    const loaded = await nextSocket.waitForInitial(30_000)
     if (token !== connectToken) return
+    // FR-SYNC-037: a rollback that arrived while the page was opening
+    // replaces the first state. Install from it, then apply what came after
+    // it (`onReset` dropped the updates that came before).
+    const reset = pendingReset?.token === token ? pendingReset : null
+    pendingReset = null
+    const initial = reset ? reset.state : loaded
     const nextDocument = new WasmCrdtDocument()
     nextDocument.loadSnapshot(initial)
     // Reads/writes are decided by the same WASM model online and offline.
@@ -671,11 +738,6 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     loadedToken = token
     for (const early of earlyUpdates.splice(0)) {
       if (early.token === token) handlers.onUpdate(early.update, null)
-    }
-    if (pendingReset) {
-      const reset = pendingReset
-      pendingReset = null
-      if (reset.token === token) resetPage(reset.state, token, nextSocket)
     }
     refreshSnapshot()
     recordOfflineAccess(id)

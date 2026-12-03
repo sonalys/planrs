@@ -141,7 +141,7 @@ remain references.
 - **FR-CHECK-056** When a writer presses Enter in a new entry that has text,
   the system shall show the new entry with its label in place at once, before
   the server has stored it, without a loading placeholder, and with the
-  new-entry row below it (DR-0050).
+  new-entry row below it (DR-0051).
 - **FR-CHECK-057** When the server finally refuses a new entry or its place in
   the checklist, the system shall remove the entry from the checklist and
   tell the writer which entry could not be added; an entry the server has not
@@ -397,7 +397,7 @@ remain references.
   part of the list with its title and checked state, and the list write
   requiring it (`makeBlockChecklistEntry` in `checklistEntries.svelte.ts`,
   `writeBlockChecklist` and `seedBlockChecklistEntry` in
-  `blockChecklists.svelte.ts`, DR-0050). Running-app check (Chromium): five
+  `blockChecklists.svelte.ts`, DR-0051). Running-app check (Chromium): five
   entries typed without pausing each show in the frame Enter is pressed,
   with no placeholder row, in entry order, and are still there after a
   reload.
