@@ -592,7 +592,7 @@ export async function loadBlockChecklist(
 
 /**
  * The list block `sectionId` shows: a page block, or a checklist or view
- * object on one of the page's canvases, keyed by its document id (DR-0056).
+ * object on one of the page's canvases, keyed by its document id (DR-0057).
  */
 function sectionChecklistSource(sectionId: string) {
   return blockChecklistSource(
@@ -883,7 +883,7 @@ export function syncBlockChecklists() {
   const page = routingState.selectedId
   if (!page) return
   const wanted = new Set<string>()
-  // DR-0056: the checklists and views on the page's canvases are read and
+  // DR-0057: the checklists and views on the page's canvases are read and
   // written as the page's own blocks are.
   for (const section of pageSectionsState.pageAndCanvasSections) {
     const source = blockChecklistSource(section)

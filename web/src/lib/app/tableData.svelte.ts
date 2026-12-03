@@ -29,7 +29,7 @@ class TableDataState {
   /**
    * DR-0037: the tables the open page's views show, by view block id, with
    * where their pages are in being read. A view object on a canvas is keyed
-   * by its document id (DR-0056).
+   * by its document id (DR-0057).
    */
   viewTables = $derived.by(() => {
     const configs: Record<string, TableSectionConfig> = {}
@@ -56,7 +56,7 @@ class TableDataState {
   viewTableStatuses = $derived(this.viewTables.statuses)
   viewTableErrors = $derived(this.viewTables.errors)
   activeTableSectionId = $state<string | null>(null)
-  // DR-0056: a table object on a canvas is a table like a page's.
+  // DR-0057: a table object on a canvas is a table like a page's.
   tableSection = $derived(
     pageSectionsState.pageAndCanvasSections.find(
       (section) =>

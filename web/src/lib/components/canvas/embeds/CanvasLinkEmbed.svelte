@@ -17,7 +17,7 @@
 
   /**
    * The content of a link block object on a canvas (FR-CANVAS-180,
-   * DR-0056): the link block's preview card, filling the content box, with
+   * DR-0057): the link block's preview card, filling the content box, with
    * its own actions (open, copy) for everyone and its layout choices for a
    * writer (FR-LINK-024–FR-LINK-027, FR-LINK-040). An object without a link
    * yet asks a writer for its address and tells a reader there is none; a

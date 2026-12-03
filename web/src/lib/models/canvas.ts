@@ -14,7 +14,7 @@ import { propertyEntry, propertyInputValue, propertyLabel } from './properties'
  * another document.
  */
 
-// `block` is a block object (FR-CANVAS-173, DR-0056): its content is in the
+// `block` is a block object (FR-CANVAS-173, DR-0057): its content is in the
 // document's `block` property. Its outline is a rectangle (FR-CANVAS-178).
 const CANVAS_SHAPES = [
   'rectangle',

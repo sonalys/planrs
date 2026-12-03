@@ -185,7 +185,7 @@ describe('offline download of a page and what it links to', () => {
 })
 
 describe('the documents the canvases of a page name', () => {
-  // DR-0056, FR-CANVAS-187: the list of a checklist object and the source
+  // DR-0057, FR-CANVAS-187: the list of a checklist object and the source
   // of a view object stay available offline, as those of page blocks do.
   it('keeps what the block objects of its canvases name', () => {
     vi.useFakeTimers()

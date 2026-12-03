@@ -35,7 +35,7 @@
 
   /**
    * The content of a table block object on a canvas (FR-CANVAS-181,
-   * DR-0056): the page's table, edited in place as a table block is
+   * DR-0057): the page's table, edited in place as a table block is
    * (FR-TABLE). The object is a virtual section whose id is its document
    * id, so the table modules find it, save it in the object's `block`
    * property, and make its rows parts of it. It fills the content box and
@@ -103,7 +103,7 @@
 
 <!-- The scroll box is a named region the keyboard can reach and scroll; the
      element names the virtual section, so the table's own focus moves stay
-     inside this table (DR-0056). -->
+     inside this table (DR-0057). -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <section
   class="canvas-table-embed"

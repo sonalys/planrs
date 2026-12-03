@@ -32,7 +32,7 @@ import { viewSourceBlock } from './viewSources.svelte'
 
 /**
  * Table, checklist, and view block objects on a canvas (FR-CANVAS-181,
- * FR-CANVAS-182, FR-CANVAS-183, DR-0056).
+ * FR-CANVAS-182, FR-CANVAS-183, DR-0057).
  *
  * Each such object is a **virtual section**: a page block entry whose id is
  * the object document's id. Looking a section up by id finds it
@@ -177,7 +177,7 @@ class CanvasSectionsState {
 export const canvasSectionsState = new CanvasSectionsState()
 
 /**
- * DR-0056: the virtual sections of the table, checklist, and view objects on
+ * DR-0057: the virtual sections of the table, checklist, and view objects on
  * the open page's canvases (and on the canvases its views show), keyed by
  * their objects' ids.
  */
@@ -199,7 +199,7 @@ export function isCanvasSection(id: string | null | undefined): boolean {
 }
 
 /**
- * DR-0056: store a virtual section as its object's `block` value, as one
+ * DR-0057: store a virtual section as its object's `block` value, as one
  * write and one step of the page's history. False when `section` is not a
  * block object this page may change, or the write failed.
  */

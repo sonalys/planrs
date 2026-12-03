@@ -118,7 +118,7 @@ class PageSectionsState {
     })
   })
   /**
-   * DR-0056: the page's blocks, then the virtual sections of the table,
+   * DR-0057: the page's blocks, then the virtual sections of the table,
    * checklist, and view objects on its canvases. What the table and
    * checklist modules walk; the page itself draws only `pageSections`.
    */
@@ -163,7 +163,7 @@ export function isReadOnlyView(sectionId: string | null | undefined): boolean {
 
 /**
  * The page block `id`, or the virtual section of a table, checklist, or view
- * object on one of the page's canvases whose document id is `id` (DR-0056).
+ * object on one of the page's canvases whose document id is `id` (DR-0057).
  */
 export function findPageSection(id: string): PageSectionEntry | null {
   return (
@@ -229,7 +229,7 @@ export function focusAdjacentPageSection(
   direction: -1 | 1,
   blocksOnly = false,
 ): boolean {
-  // DR-0056: a block on a canvas has no neighbouring page block; the caret
+  // DR-0057: a block on a canvas has no neighbouring page block; the caret
   // stays in it.
   if (canvasSectionEntry(id)) return false
   return focusAdjacentSection(pageSectionsState.pageSections, id, direction, {
@@ -329,7 +329,7 @@ async function applyPageSectionUpdate(
 export function savePageSection(section: PageSectionEntry): Promise<boolean> {
   const index = pageSectionIndex(section.id)
   if (index < 0) {
-    // DR-0056: a virtual section is stored in its canvas object's `block`
+    // DR-0057: a virtual section is stored in its canvas object's `block`
     // property, as one write and one step of the page's history.
     return canvasSectionEntry(section.id)
       ? saveCanvasSection(section)
@@ -874,7 +874,7 @@ export function forgetSectionState(section: PageSectionEntry): void {
 }
 
 export async function removeSection(section: PageSectionEntry): Promise<void> {
-  // DR-0056: a block on a canvas is an object of it, not a page block.
+  // DR-0057: a block on a canvas is an object of it, not a page block.
   if (pageSectionIndex(section.id) < 0 && canvasSectionEntry(section.id)) return
   forgetSectionState(section)
   // Never leave the page with zero sections. Clearing the only text section
@@ -903,7 +903,7 @@ export async function removeSection(section: PageSectionEntry): Promise<void> {
 }
 
 export async function removeBlockAtEnd(id: PageSectionKey): Promise<void> {
-  // DR-0056: only a page block; a block on a canvas is not one.
+  // DR-0057: only a page block; a block on a canvas is not one.
   if (pageSectionIndex(id) < 0) return
   const section = findPageSection(id)
   if (!section) return

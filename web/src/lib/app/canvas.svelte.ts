@@ -1375,7 +1375,7 @@ export function forgetCanvasState(sectionId: string): void {
 }
 
 // ---------------------------------------------------------------------------
-// Block objects (FR-CANVAS-173–FR-CANVAS-190, DR-0056). The per-kind modules
+// Block objects (FR-CANVAS-173–FR-CANVAS-190, DR-0057). The per-kind modules
 // import these.
 // ---------------------------------------------------------------------------
 

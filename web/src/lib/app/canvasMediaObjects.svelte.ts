@@ -30,7 +30,7 @@ import { routingState } from './routing.svelte'
 
 /**
  * Image and link block objects on a canvas (FR-CANVAS-179, FR-CANVAS-180,
- * DR-0056). An image object holds an image block's value, its blob uploaded
+ * DR-0057). An image object holds an image block's value, its blob uploaded
  * for the open page as an image block's is (FR-IMAGE-005, FR-IMAGE-030). A
  * link object holds a link block's value, or null until a writer gives it an
  * address; its preview's thumbnail is a blob the object document refers to

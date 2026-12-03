@@ -57,7 +57,7 @@ describe('checklist object', () => {
     const user = userEvent.setup()
     render(CanvasChecklistEmbed, { props: { ctx: context() } })
     const region = screen.getByRole('region', { name: 'Checklist' })
-    // The checklist modules find the list by the object's id (DR-0056).
+    // The checklist modules find the list by the object's id (DR-0057).
     expect(region.dataset.pageSection).toBe(OBJECT)
 
     await user.click(screen.getByRole('button', { name: /Add entry/ }))

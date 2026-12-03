@@ -139,7 +139,7 @@ vi.mock('./pageSections.svelte', async (importOriginal) => {
   return {
     ...original,
     // The page's blocks, and the same walked with the canvases' block
-    // objects, of which this test has none (DR-0056).
+    // objects, of which this test has none (DR-0057).
     pageSectionsState: new Proxy(original.pageSectionsState, {
       get: (target, property) =>
         property === 'pageSections' || property === 'pageAndCanvasSections'

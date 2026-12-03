@@ -225,7 +225,7 @@ export function floatCellEditor(node: HTMLElement, minWidth: number) {
   }
 
   place()
-  // DR-0056: a cell of a table on a canvas moves with the canvas's pan and
+  // DR-0057: a cell of a table on a canvas moves with the canvas's pan and
   // zoom, which neither scroll nor resize anything; follow it each frame
   // while the editor is open.
   let follow = 0

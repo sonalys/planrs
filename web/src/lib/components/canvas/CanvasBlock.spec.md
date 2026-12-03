@@ -25,7 +25,7 @@ in the page), `web/src/lib/collab/awareness.ts` and
 `web/src/lib/app/pageDocument.svelte.ts` (pointers and selections),
 `PresenceAvatars.svelte` (avatars in full screen), `deepClone.ts` and
 `pageClipboard.ts` (copies), and the `.canvas-*` rules in `web/src/app.css`.
-Block objects (DR-0056): `web/src/lib/models/canvasBlock.ts` (the `block`
+Block objects (DR-0057): `web/src/lib/models/canvasBlock.ts` (the `block`
 value), `web/src/lib/app/canvasBlocks.svelte.ts` (the Insert menu's kinds),
 `canvasMediaObjects.svelte.ts` (images and links),
 `canvasSections.svelte.ts` (table, checklist, and view objects as sections of
@@ -48,7 +48,7 @@ for connection points and right-angled arrows, and
 list of a canvas is merged, and
 [DR-0044](../../../../../docs/design/0044-canvas-named-inks.md) for the
 named inks, and
-[DR-0056](../../../../../docs/design/0056-canvas-block-objects.md) for block
+[DR-0057](../../../../../docs/design/0057-canvas-block-objects.md) for block
 objects; they build on
 [DR-0014](../../../../../docs/design/0014-sectionless-page-blocks.md) and
 [DR-0023](../../../../../docs/design/0023-part-ownership.md).
@@ -83,7 +83,7 @@ style panel for the selection, and zoom controls in a corner.
   diamond, an ellipse, a text, an arrow, or a block object.
 - **Block object** — an object whose `shape` is `block`: an image, a link,
   a table, a checklist, a view of another page's block, a list, or a
-  dictionary, kept in its document's `block` property (DR-0056) and drawn as
+  dictionary, kept in its document's `block` property (DR-0057) and drawn as
   a frame with a top bar (the handle it is selected and moved by) above the
   block's content.
 - **Canvas property** — one of `shape`, `x`, `y`, `width`, `height`, `text`,

@@ -12,7 +12,7 @@
 
   /**
    * The content of an image block object on a canvas (FR-CANVAS-179,
-   * DR-0056): the image block's own image, with its loading, uploading,
+   * DR-0057): the image block's own image, with its loading, uploading,
    * offline, and failed states and its Download button (FR-IMAGE-036–
    * FR-IMAGE-041), fitted inside the content box from edge to edge, or
    * filling it (FR-CANVAS-196). The box's size is the object's, so the page

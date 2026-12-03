@@ -22,7 +22,7 @@ const fake = vi.hoisted(() => ({
   values: {} as Record<string, Record<string, unknown>>,
   options: [] as Array<{ id: string; title: string }>,
   summaries: {} as Record<string, { properties: Record<string, unknown> }>,
-  /** The sections the open page's block objects stand for (DR-0056). */
+  /** The sections the open page's block objects stand for (DR-0057). */
   objects: [] as PageSectionEntry[],
 }))
 

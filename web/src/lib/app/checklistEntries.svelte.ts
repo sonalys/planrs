@@ -89,7 +89,7 @@ export function focusAdjacentChecklistEntry(
   sectionId: string,
 ): void {
   focusAdjacentChecklist({
-    // DR-0056: a checklist on a canvas has no neighbouring page block; the
+    // DR-0057: a checklist on a canvas has no neighbouring page block; the
     // caret stays in it.
     sections: isCanvasSection(sectionId) ? [] : pageSectionsState.pageSections,
     sectionId,
@@ -154,7 +154,7 @@ async function removeEmptyChecklistBlock(sectionId: string): Promise<void> {
   const section = findPageSection(sectionId)
   // A view shows another page's entries; emptying it is no reason to drop it.
   if (section?.type !== 'checklist') return
-  // DR-0056: a checklist object stays on its canvas when emptied.
+  // DR-0057: a checklist object stays on its canvas when emptied.
   if (isCanvasSection(sectionId)) return
   if (!requirePageWrite()) return
   // Land in a neighboring block first: this one is about to disappear.

@@ -1,4 +1,4 @@
-# DR-0056: A canvas block object keeps its block in the object's document
+# DR-0057: A canvas block object keeps its block in the object's document
 
 Status: accepted (2026-12-03)
 

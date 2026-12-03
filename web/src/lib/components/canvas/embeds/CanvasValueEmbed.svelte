@@ -27,7 +27,7 @@
 
   /**
    * The content of a list or dictionary block object on a canvas
-   * (FR-CANVAS-184, FR-CANVAS-185, DR-0056). The value is the object's text:
+   * (FR-CANVAS-184, FR-CANVAS-185, DR-0057). The value is the object's text:
    * a typed value of its own, or one read through its link to a property of
    * another page. It is shown as a list or dictionary property is shown, and
    * a writer edits it in place with the property editors; each committed

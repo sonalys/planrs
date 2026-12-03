@@ -19,7 +19,7 @@ import type {
 
 /*
  * Requirements: a table, checklist, or view object on a canvas is a virtual
- * section whose id is the object's id (DR-0056). Looking it up finds it and
+ * section whose id is the object's id (DR-0057). Looking it up finds it and
  * saving it writes the object's block value, refused for a canvas another
  * page's view shows (FR-CANVAS-188). A canvas table's new rows are parts of
  * the object (FR-CANVAS-181); a canvas checklist's list is read and written
@@ -353,7 +353,7 @@ describe('virtual sections of block objects', () => {
     expect(pageSectionsState.pageAndCanvasSections).toHaveLength(9)
   })
 
-  // DR-0056, FR-CANVAS-181
+  // DR-0057, FR-CANVAS-181
   it('keeps its sections while no object block changes', () => {
     const s = setup()
     const sections = canvasVirtualSections()
@@ -403,7 +403,7 @@ describe('virtual sections of block objects', () => {
     expect(canvasSectionEntry(s.viewedCanvasChecklist)?.viewed).toBe(true)
   })
 
-  // DR-0056
+  // DR-0057
   it('finds a virtual section by its object id and leaves the page blocks alone', () => {
     const s = setup()
     expect(findPageSection(s.table)).toMatchObject({

@@ -22,7 +22,7 @@ import {
 import { workspace } from './connection.svelte'
 
 /**
- * Adding block objects to a canvas (FR-CANVAS-173, DR-0056): each kind is
+ * Adding block objects to a canvas (FR-CANVAS-173, DR-0057): each kind is
  * made by its own module, which is handed the canvas's creator so it does
  * not depend on the canvas module.
  */

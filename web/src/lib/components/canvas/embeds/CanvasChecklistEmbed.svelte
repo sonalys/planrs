@@ -61,7 +61,7 @@
 
   /**
    * The content of a checklist block object on a canvas (FR-CANVAS-182,
-   * DR-0056): the page's checklist, edited in place as a checklist block is
+   * DR-0057): the page's checklist, edited in place as a checklist block is
    * (FR-CHECK): entries added, checked, edited, indented, and reordered. The
    * object is a virtual section whose id is its document id, so the
    * checklist modules find its list as a block's. It fills the content box
@@ -91,7 +91,7 @@
 
 {#snippet editorPanel()}
   <!-- The entry editor is placed against the window; in the canvas's scaled
-       world it is lifted into the top layer to be (DR-0056). -->
+       world it is lifted into the top layer to be (DR-0057). -->
   <div class="canvas-embed-layer" use:liftToTopLayer>
     <PageChecklistEntryEditor />
   </div>
@@ -99,7 +99,7 @@
 
 <!-- The scroll box is a named region the keyboard can reach and scroll; the
      element names the virtual section, so moves between entries stay inside
-     this checklist (DR-0056). -->
+     this checklist (DR-0057). -->
 <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
 <section
   class="canvas-checklist-embed"

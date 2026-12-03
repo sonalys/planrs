@@ -8,7 +8,7 @@
   import CanvasViewEmbed from './CanvasViewEmbed.svelte'
 
   /**
-   * The content of a block object (FR-CANVAS-175, DR-0056): the component of
+   * The content of a block object (FR-CANVAS-175, DR-0057): the component of
    * its kind, given the object, its value, and what the viewer may change.
    */
   let { ctx }: { ctx: CanvasEmbedContext } = $props()

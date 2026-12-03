@@ -7,7 +7,7 @@ import type {
 } from './types'
 
 /**
- * Block objects of a canvas (FR-CANVAS-173–FR-CANVAS-190, DR-0056).
+ * Block objects of a canvas (FR-CANVAS-173–FR-CANVAS-190, DR-0057).
  *
  * A block object is a canvas object (a document, DR-0029) whose `shape` is
  * `block`. Its kind and content are kept in the object document's `block`

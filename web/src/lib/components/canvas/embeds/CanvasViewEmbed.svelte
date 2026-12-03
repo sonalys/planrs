@@ -43,7 +43,7 @@
 
   /**
    * The content of a view block object on a canvas (FR-CANVAS-183,
-   * DR-0056): one block of another page, read only and live, drawn as a view
+   * DR-0057): one block of another page, read only and live, drawn as a view
    * block draws it (FR-SECTION-077). The object is keyed by its document id
    * wherever a view block is keyed by its section id. Until a block is
    * chosen, a writer gets the view's block picker (FR-SECTION-078); nothing

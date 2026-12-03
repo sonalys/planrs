@@ -10,7 +10,7 @@ import { retainViewSource, viewSourceBlock } from './viewSources.svelte'
 
 /**
  * View, list, and dictionary block objects on a canvas (FR-CANVAS-183–
- * FR-CANVAS-185, DR-0056).
+ * FR-CANVAS-185, DR-0057).
  */
 
 /** FR-CANVAS-183: a new view object has no source until one is chosen. */

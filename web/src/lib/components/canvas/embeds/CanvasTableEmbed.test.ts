@@ -52,7 +52,7 @@ describe('table object', () => {
       props: { ctx: context() },
     })
     const region = screen.getByRole('region', { name: 'Tasks' })
-    // The table modules find the table by the object's id (DR-0056).
+    // The table modules find the table by the object's id (DR-0057).
     expect(region.dataset.pageSection).toBe(OBJECT)
     expect(screen.getByRole('button', { name: 'Add row' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Add column' })).toBeTruthy()

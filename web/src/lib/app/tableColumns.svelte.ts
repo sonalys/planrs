@@ -711,7 +711,7 @@ export function removeTableColumn(
   const section = tableDataState.tableSection
   if (!columnId || !section) return
   if (tableDataState.tableConfig.columns.length <= 1) {
-    // DR-0056: a table object stays on its canvas; the object itself is
+    // DR-0057: a table object stays on its canvas; the object itself is
     // taken off the canvas, as any object is.
     if (isCanvasSection(section.id)) {
       showWarning('A table needs at least one column.')
