@@ -92,6 +92,20 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
 - **A document stays sendable.** The server refuses finally an update that
   would make the document's state larger than the largest update it can
   send.
+- **The device sends oldest first.** An update names the items it was made
+  next to, so the server can only store it after its predecessors. The hub
+  sends an update of a document only when every older unanswered update of
+  that document is awaiting its answer on the connection. When older ones
+  are not (after a reconnect, when a creation queue has just emptied, or
+  another tab showed them here before sending them), it sends those first,
+  oldest first, then the new one; a repeat the server already holds costs
+  one acknowledgement and stores nothing. It holds the new update instead
+  while the device's stored updates of the document are unread, while an
+  update refused for now waits for its retry, or before the device owner is
+  confirmed; the next replay sends everything, oldest first, from the hub's
+  own list of unanswered updates, so an update whose record is still being
+  written is not skipped. The page flushes typing it was still coalescing
+  before it sends a structural change made after it.
 
 ## Consequences
 

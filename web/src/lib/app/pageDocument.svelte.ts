@@ -874,7 +874,11 @@ export function applySectionValues(entries: Array<[string, unknown]>): void {
  */
 export function sendPageUpdate(update: Uint8Array): void {
   if (update.length === 0) return
-  pageDocumentState.socket?.sendUpdate(update)
+  const socket = pageDocumentState.socket
+  // FR-SYNC-043: typing still batched was made first, and this update may
+  // build on it: it is stored, and sent, first.
+  if (socket) collabUpdateBatchers.get(socket)?.flush()
+  socket?.sendUpdate(update)
   if (pageDocumentState.collabDoc)
     Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
 }

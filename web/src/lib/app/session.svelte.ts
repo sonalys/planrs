@@ -10,7 +10,7 @@ import {
 import { isSessionEndedError } from '@/lib/api/sessionEnd'
 import {
   reconnectAccess,
-  replayDevicePendingUpdates,
+  replayPendingContent,
   setReplayEnabled,
 } from '@/lib/api/socket'
 import type { WhoAmI } from '@/lib/models/types'
@@ -80,8 +80,10 @@ let reconnectCheck: Promise<boolean> | null = null
 function confirmOwner(confirmed: boolean): void {
   ownerConfirmed = confirmed
   setReplayEnabled(confirmed)
-  // FR-SYNC-035: the owner's updates for documents no view holds go now.
-  if (confirmed) void replayDevicePendingUpdates()
+  // FR-SYNC-035, FR-SYNC-043: the owner's updates go now, oldest first:
+  // those an open document held behind its stored ones, and those of
+  // documents no view holds.
+  if (confirmed) void replayPendingContent()
 }
 
 /**

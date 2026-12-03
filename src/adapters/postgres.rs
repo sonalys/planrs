@@ -25,11 +25,12 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository, DocumentSummary,
-        DocumentUpdate, Invitation, InvitationId, InvitationRepository, LoadedDocument,
-        OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult, RoleDeletion,
-        RoleSummary, SessionRepository, SubjectId, UpdateOutcome, User, UserDocumentActivity,
-        UserId, UserProfile, UserRepository, UserSummary, clone_properties, plan_batch_document,
+        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId, DocumentRepository,
+        DocumentSummary, DocumentUpdate, Invitation, InvitationId, InvitationRepository,
+        LoadedDocument, OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult,
+        RoleDeletion, RoleSummary, SessionRepository, SubjectId, UpdateOutcome, User,
+        UserDocumentActivity, UserId, UserProfile, UserRepository, UserSummary, clone_properties,
+        plan_batch_document,
     },
 };
 
@@ -1740,7 +1741,7 @@ impl DocumentRepository for PostgresRepository {
         let Some(loaded) = self.load_document(source).await? else {
             return Ok(None);
         };
-        let state = loaded.document.encode_state();
+        let state = loaded.state();
         // `created by` stays with the source author instead of the cloning
         // user. The author is read from the row: the source's first event
         // may have been compacted away.
@@ -1768,7 +1769,7 @@ impl DocumentRepository for PostgresRepository {
              RETURNING id, created_at, updated_at, deleted_at, deleted_by, properties",
         )
         .bind(id.as_uuid())
-        .bind(&state)
+        .bind(state)
         .bind(Json(merged))
         .bind(author.map(|id| id.as_uuid()))
         .fetch_one(&mut *transaction)
@@ -1788,7 +1789,7 @@ impl DocumentRepository for PostgresRepository {
             )
             .bind(id.as_uuid())
             .bind(author.as_uuid())
-            .bind(&state)
+            .bind(state)
             .fetch_one(&mut *transaction)
             .await
             .map_err(RepositoryError::storage(
@@ -1936,6 +1937,16 @@ impl DocumentRepository for PostgresRepository {
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>> {
         self.documents.append_update(id, actor_id, update).await
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn apply_command(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        command: DocumentCommand,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        self.documents.apply_command(id, actor_id, &command).await
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]

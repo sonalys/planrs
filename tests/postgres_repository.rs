@@ -254,7 +254,7 @@ impl Database {
             .await
             .unwrap()
             .unwrap()
-            .document
+            .document()
             .get_properties()
             .unwrap()
     }
@@ -317,7 +317,7 @@ async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
                 .await
                 .unwrap()
                 .unwrap()
-                .document
+                .document()
                 .encode_state();
             last = database
                 .repository
@@ -337,7 +337,7 @@ async fn an_acknowledged_update_survives_a_restart_without_a_write_back() {
         let restarted = database.restarted().await;
         let loaded = restarted.load_document(id).await.unwrap().unwrap();
         assert_eq!(loaded.last_event_id, last);
-        let properties = loaded.document.get_properties().unwrap();
+        let properties = loaded.document().get_properties().unwrap();
         assert_eq!(properties.get("title"), Some(&json!("Seed")));
         assert_eq!(properties.get("status"), Some(&json!("three")));
         // The restarted server writes the snapshot back at its first flush.
@@ -413,7 +413,7 @@ async fn a_write_back_stores_an_update_committed_while_it_waited() {
             .unwrap();
         assert_eq!(cached.last_event_id, late_event_id);
         assert_eq!(
-            cached.document.get_properties().unwrap().get("status"),
+            cached.document().get_properties().unwrap().get("status"),
             Some(&json!("late")),
             "the cached copy did not take the merged update"
         );
@@ -470,7 +470,7 @@ async fn two_servers_appending_at_once_lose_no_update() {
             let loaded = repository.load_document(id).await.unwrap().unwrap();
             assert_eq!(loaded.last_event_id, second.id, "{name}");
             assert_eq!(
-                loaded.document.get_properties().unwrap().get("status"),
+                loaded.document().get_properties().unwrap().get("status"),
                 Some(&json!("first")),
                 "{name} lost the other server's update"
             );
@@ -636,7 +636,7 @@ async fn an_update_stores_its_listing_data_and_a_flush_the_rest() {
             .await
             .unwrap()
             .unwrap()
-            .document
+            .document()
             .encode_state();
         let second = database
             .repository
@@ -843,7 +843,7 @@ async fn a_load_reads_the_row_and_its_tail_from_one_snapshot() {
 
         let loaded = reader.await.unwrap().unwrap().unwrap();
         assert_eq!(loaded.last_event_id, event.id);
-        let properties = loaded.document.get_properties().unwrap();
+        let properties = loaded.document().get_properties().unwrap();
         assert_eq!(properties.get("title"), Some(&json!("Seed")));
         assert_eq!(
             properties.get("status"),
@@ -923,7 +923,7 @@ async fn summaries_and_documents_are_read_as_a_batch() {
             loaded[&behind].last_event_id,
             newest_event(&database.pool, behind).await
         );
-        let properties = loaded[&behind].document.get_properties().unwrap();
+        let properties = loaded[&behind].document().get_properties().unwrap();
         assert_eq!(properties.get("title"), Some(&json!("Seed")));
         assert_eq!(
             properties.get("status"),
@@ -946,8 +946,8 @@ async fn summaries_and_documents_are_read_as_a_batch() {
             let one = alone.load_document(id).await.unwrap().unwrap();
             assert_eq!(one.last_event_id, loaded[&id].last_event_id, "{id}");
             assert_eq!(
-                one.document.get_properties().unwrap(),
-                loaded[&id].document.get_properties().unwrap(),
+                one.document().get_properties().unwrap(),
+                loaded[&id].document().get_properties().unwrap(),
                 "{id}"
             );
         }
@@ -1625,7 +1625,7 @@ async fn a_timed_out_write_back_keeps_the_document_for_the_next_flush() {
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(loaded.last_event_id > snapshot_event_id);
         assert_eq!(
-            loaded.document.get_properties().unwrap().get("title"),
+            loaded.document().get_properties().unwrap().get("title"),
             Some(&json!("Seed"))
         );
 

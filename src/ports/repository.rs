@@ -361,6 +361,20 @@ pub trait DocumentRepository: Sync + Send {
         actor_id: UserId,
         update: &[u8],
     ) -> RepositoryResult<Option<UpdateOutcome>>;
+    /// Makes `command` on the document and appends what it changed to the
+    /// log, as [`Self::append_update`] does for a client's update; `None`
+    /// when the document does not exist. The stored update holds only this
+    /// edit (`NFR-RELIABILITY-015`), and the edits made on one copy the
+    /// repository holds in memory share one CRDT client
+    /// (`NFR-RELIABILITY-018`). A command that changes nothing is stored
+    /// nowhere and answered with the newest event. One the document refuses
+    /// fails with [`RepositoryError::InvalidCommand`], storing nothing.
+    async fn apply_command(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        command: DocumentCommand,
+    ) -> RepositoryResult<Option<UpdateOutcome>>;
     async fn list_updates(
         &self,
         id: DocumentId,
@@ -632,9 +646,81 @@ pub struct UserDocumentActivity {
     pub last_event_id: i64,
 }
 
+/// A document as the repository holds it: its encoded state, encoded once,
+/// and the newest event it holds. The document itself is built from the
+/// state only when something reads it (`NFR-RELIABILITY-019`).
 pub struct LoadedDocument {
-    pub document: CrdtDocument,
+    state: Vec<u8>,
+    document: OnceLock<CrdtDocument>,
     pub last_event_id: i64,
+}
+
+impl LoadedDocument {
+    /// The document whose encoded state is `state`. `state` must be the
+    /// state of a document the repository holds, valid already: it is not
+    /// validated again.
+    pub(crate) fn new(state: Vec<u8>, last_event_id: i64) -> Self {
+        Self {
+            state,
+            document: OnceLock::new(),
+            last_event_id,
+        }
+    }
+
+    /// `document`, built already, and its encoded state.
+    #[cfg(test)]
+    pub(crate) fn from_document(document: CrdtDocument, last_event_id: i64) -> Self {
+        Self {
+            state: document.encode_state(),
+            document: OnceLock::from(document),
+            last_event_id,
+        }
+    }
+
+    /// The document's encoded state, as a subscriber receives it.
+    pub fn state(&self) -> &[u8] {
+        &self.state
+    }
+
+    /// The document, built from [`Self::state`] the first time it is read.
+    pub fn document(&self) -> &CrdtDocument {
+        self.document
+            .get_or_init(|| CrdtDocument::rebuild(&self.state))
+    }
+
+    /// The document, to change as a copy of its own: the repository's
+    /// state does not move with it.
+    pub fn into_document(self) -> CrdtDocument {
+        let Self {
+            state, document, ..
+        } = self;
+        document
+            .into_inner()
+            .unwrap_or_else(|| CrdtDocument::rebuild(&state))
+    }
+}
+
+/// An edit the server makes to a document itself, on behalf of a client's
+/// WebSocket command.
+#[derive(Clone, Debug)]
+pub enum DocumentCommand {
+    DefineShape {
+        name: String,
+        sections: BTreeMap<String, SectionType>,
+    },
+    SetSection(SetSection),
+}
+
+impl DocumentCommand {
+    /// Makes the command on `document`.
+    pub(crate) fn edit(&self, document: &mut CrdtDocument) -> Result<(), CrdtError> {
+        match self {
+            Self::DefineShape { name, sections } => document
+                .define_shape(name.clone(), sections.clone())
+                .map(drop),
+            Self::SetSection(operation) => document.set_section(operation),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -745,7 +831,9 @@ impl User {
         self
     }
 }
+use std::sync::OnceLock;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::crdt::CrdtDocument;
+use crate::crdt::{CrdtDocument, CrdtError, SectionType, SetSection};

@@ -34,6 +34,11 @@ pub enum RepositoryError {
     /// it has sent what it depends on (`FR-COLLAB-021`).
     #[error("The update depends on changes the server does not have")]
     MissingPredecessors,
+    /// A client's document command the document refused, such as a value
+    /// of the wrong type for its section. Nothing was stored; the text is
+    /// the document's reason.
+    #[error("{0}")]
+    InvalidCommand(String),
     /// Stored data failed to decode; a bug or corruption, never the caller's
     /// fault.
     #[error("{context}")]
@@ -81,6 +86,7 @@ impl RepositoryError {
                 | Self::IdentityTaken
                 | Self::InvalidUpdate(_)
                 | Self::MissingPredecessors
+                | Self::InvalidCommand(_)
         )
     }
 
@@ -138,6 +144,7 @@ mod tests {
             RepositoryError::IdentityTaken,
             RepositoryError::InvalidUpdate("truncated".to_string()),
             RepositoryError::MissingPredecessors,
+            RepositoryError::InvalidCommand("shape 'task' is not defined".to_string()),
         ] {
             assert!(error.is_caller_error());
         }

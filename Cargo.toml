@@ -148,3 +148,10 @@ debug = 1
 [profile.release]
 lto = "thin"
 strip = true
+
+# Yrs decodes and integrates updates clients send. Its clock and length
+# arithmetic is unchecked in a release build, so a crafted update can wrap a
+# counter and read freed memory (y-crdt PR #787, open). With the checks on,
+# the same update panics instead, and the panic is contained (DR-0056).
+[profile.release.package.yrs]
+overflow-checks = true

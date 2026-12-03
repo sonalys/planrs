@@ -17,7 +17,7 @@ use crate::{
     crdt::CrdtDocument,
     ports::repository::{
         AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentId, DocumentRepository,
+        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId, DocumentRepository,
         DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
         InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
         RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
@@ -899,6 +899,11 @@ struct MemoryDocument {
     /// Who wrote the first update. Kept apart from `events`, which compaction
     /// trims, like `documents.author_id` in PostgreSQL.
     author_id: Option<UserId>,
+    /// The copy commands are made on, kept from one command to the next so
+    /// they share one CRDT client, as on the server's document cache
+    /// (`NFR-RELIABILITY-018`). `None` until a command, and again once
+    /// anything else changes the stored state.
+    live: Option<CrdtDocument>,
 }
 
 impl MemoryDocument {
@@ -913,17 +918,32 @@ impl MemoryDocument {
         }
     }
 
-    fn loaded(&self) -> RepositoryResult<LoadedDocument> {
-        let last_event_id = self
-            .events
+    /// The newest event the document holds.
+    fn last_event_id(&self) -> i64 {
+        self.events
             .last()
-            .map_or(self.snapshot_event_id, |event| event.id);
+            .map_or(self.snapshot_event_id, |event| event.id)
+    }
+
+    fn loaded(&self) -> RepositoryResult<LoadedDocument> {
         let document = CrdtDocument::restore(&self.snapshot, &[])
             .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-        Ok(LoadedDocument {
+        Ok(LoadedDocument::from_document(
             document,
-            last_event_id,
-        })
+            self.last_event_id(),
+        ))
+    }
+
+    /// The document with every event after its snapshot applied.
+    fn restored(&self) -> RepositoryResult<CrdtDocument> {
+        let updates = self
+            .events
+            .iter()
+            .filter(|event| event.id > self.snapshot_event_id)
+            .map(|event| event.update.clone())
+            .collect::<Vec<_>>();
+        CrdtDocument::restore(&self.snapshot, &updates)
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))
     }
 }
 
@@ -960,10 +980,9 @@ impl InMemoryDocumentRepository {
     /// corruption would: loading it fails, while its summary still reads.
     pub async fn corrupt_document(&self, id: DocumentId) {
         let mut documents = self.documents.lock().await;
-        documents
-            .get_mut(&id)
-            .expect("the document exists")
-            .snapshot = vec![0xff, 0xff, 0xff, 0xff, 0xff];
+        let document = documents.get_mut(&id).expect("the document exists");
+        document.snapshot = vec![0xff, 0xff, 0xff, 0xff, 0xff];
+        document.live = None;
     }
 
     fn is_workspace_page(document: &MemoryDocument) -> bool {
@@ -978,6 +997,62 @@ impl InMemoryDocumentRepository {
                 .get("folder")
                 .and_then(Value::as_str)
                 .is_some()
+    }
+
+    /// Stores `delta`, a change `crdt`, restored from `document`, made, as
+    /// the document's next event, with what it did to the sections and the
+    /// listing properties.
+    async fn store_change(
+        &self,
+        document: &mut MemoryDocument,
+        crdt: &CrdtDocument,
+        actor_id: UserId,
+        delta: Vec<u8>,
+    ) -> RepositoryResult<UpdateOutcome> {
+        let section_changes = crdt
+            .take_section_changes()
+            .into_iter()
+            .map(|section| {
+                Ok(DocumentSectionChange {
+                    value: crdt
+                        .get_section(&section)
+                        .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?,
+                    section,
+                })
+            })
+            .collect::<RepositoryResult<Vec<_>>>()?;
+        if let Some(projected) = crdt
+            .get_properties()
+            .ok()
+            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
+        {
+            let mut next = serde_json::Map::new();
+            if let Value::Object(current) = &document.properties {
+                for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
+                    if let Some(value) = current.get(key) {
+                        next.insert(key.to_string(), value.clone());
+                    }
+                }
+            }
+            next.extend(projected);
+            document.properties = Value::Object(next);
+        }
+        let mut next_event_id = self.next_event_id.lock().await;
+        *next_event_id += 1;
+        let event = DocumentUpdate {
+            id: *next_event_id,
+            actor_id,
+            created_at: Utc::now(),
+            update: delta,
+            section_changes,
+        };
+        document.events.push(event.clone());
+        document.author_id.get_or_insert(actor_id);
+        document.updated_at = event.created_at;
+        document.snapshot = crdt.encode_state();
+        document.snapshot_event_id = event.id;
+        document.live = None;
+        Ok(UpdateOutcome::Stored(event))
     }
 }
 
@@ -1004,6 +1079,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 deleted_by: None,
                 properties: properties.clone(),
                 author_id: None,
+                live: None,
             },
         );
         Ok(DocumentSummary {
@@ -1063,6 +1139,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 deleted_by: None,
                 properties: merged.clone(),
                 author_id: author,
+                live: None,
             },
         );
         Ok(Some(DocumentSummary {
@@ -1159,69 +1236,62 @@ impl DocumentRepository for InMemoryDocumentRepository {
         if document.deleted_at.is_some() {
             return Err(RepositoryError::DocumentTrashed);
         }
-        let updates = document
-            .events
-            .iter()
-            .filter(|event| event.id > document.snapshot_event_id)
-            .map(|event| event.update.clone())
-            .collect::<Vec<_>>();
-        let mut crdt = CrdtDocument::restore(&document.snapshot, &updates)
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        let mut crdt = document.restored()?;
         let Some(delta) = crate::crdt::decode_update(update)
             .and_then(|decoded| crdt.apply_update_and_encode_delta(decoded))
             .map_err(RepositoryError::from_update_error)?
         else {
             // The document already holds all of it: no event, no activity
             // (`FR-COLLAB-020`).
-            let last_event_id = document
-                .events
-                .last()
-                .map_or(document.snapshot_event_id, |event| event.id);
-            return Ok(Some(UpdateOutcome::Unchanged { last_event_id }));
+            return Ok(Some(UpdateOutcome::Unchanged {
+                last_event_id: document.last_event_id(),
+            }));
         };
-        let section_changes = crdt
-            .take_section_changes()
-            .into_iter()
-            .map(|section| {
-                Ok(DocumentSectionChange {
-                    value: crdt
-                        .get_section(&section)
-                        .map_err(|error| RepositoryError::InvalidUpdate(error.to_string()))?,
-                    section,
-                })
-            })
-            .collect::<RepositoryResult<Vec<_>>>()?;
-        if let Some(projected) = crdt
-            .get_properties()
-            .ok()
-            .and_then(|properties| crate::crdt::crdt_properties(&Value::Object(properties)))
-        {
-            let mut next = serde_json::Map::new();
-            if let Value::Object(current) = &document.properties {
-                for key in crate::crdt::STRUCTURAL_PROPERTY_KEYS {
-                    if let Some(value) = current.get(key) {
-                        next.insert(key.to_string(), value.clone());
-                    }
-                }
-            }
-            next.extend(projected);
-            document.properties = Value::Object(next);
+        self.store_change(document, &crdt, actor_id, delta)
+            .await
+            .map(Some)
+    }
+
+    async fn apply_command(
+        &self,
+        id: DocumentId,
+        actor_id: UserId,
+        command: DocumentCommand,
+    ) -> RepositoryResult<Option<UpdateOutcome>> {
+        let mut documents = self.documents.lock().await;
+        let Some(document) = documents.get_mut(&id) else {
+            return Ok(None);
+        };
+        if document.deleted_at.is_some() {
+            return Err(RepositoryError::DocumentTrashed);
         }
-        let mut next_event_id = self.next_event_id.lock().await;
-        *next_event_id += 1;
-        let event = DocumentUpdate {
-            id: *next_event_id,
-            actor_id,
-            created_at: Utc::now(),
-            update: delta,
-            section_changes,
+        // The copy the last command was made on, so commands share one
+        // client (`NFR-RELIABILITY-018`); only the edit's own update is
+        // stored (`NFR-RELIABILITY-015`).
+        let mut crdt = match document.live.take() {
+            Some(crdt) => crdt,
+            None => document.restored()?,
         };
-        document.events.push(event.clone());
-        document.author_id.get_or_insert(actor_id);
-        document.updated_at = event.created_at;
-        document.snapshot = crdt.encode_state();
-        document.snapshot_event_id = event.id;
-        Ok(Some(UpdateOutcome::Stored(event)))
+        let delta = match crdt.edit_and_encode_delta(|crdt| command.edit(crdt)) {
+            (Ok(()), Some(delta)) => delta,
+            (Ok(()), None) => {
+                document.live = Some(crdt);
+                return Ok(Some(UpdateOutcome::Unchanged {
+                    last_event_id: document.last_event_id(),
+                }));
+            }
+            (Err(error), None) => {
+                document.live = Some(crdt);
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+            // Changed before it failed: the copy is dropped.
+            (Err(error), Some(_)) => {
+                return Err(RepositoryError::InvalidCommand(error.to_string()));
+            }
+        };
+        let outcome = self.store_change(document, &crdt, actor_id, delta).await?;
+        document.live = Some(crdt);
+        Ok(Some(outcome))
     }
 
     async fn list_updates(
@@ -1725,6 +1795,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     deleted_by: None,
                     properties: plan.properties.clone(),
                     author_id: plan.author_id,
+                    live: None,
                 },
             );
             for (subject_id, relation) in &entry.relations {
@@ -1842,7 +1913,7 @@ mod tests {
 
         assert_eq!(loaded.last_event_id, event.id);
         assert_eq!(
-            loaded.document.get_section("title").unwrap(),
+            loaded.document().get_section("title").unwrap(),
             Some(json!("latest"))
         );
         assert_eq!(
@@ -1896,7 +1967,7 @@ mod tests {
         assert!(updated.properties.get("blocks").is_none());
 
         let loaded = repository.load_document(summary.id).await.unwrap().unwrap();
-        let snapshot = loaded.document.snapshot().unwrap();
+        let snapshot = loaded.document().snapshot().unwrap();
         assert_eq!(
             snapshot.blocks,
             vec![
@@ -2371,6 +2442,120 @@ mod tests {
         assert_eq!(loaded.last_event_id, stored.id);
     }
 
+    // NFR-RELIABILITY-015, NFR-RELIABILITY-018: a command stores an update
+    // that holds only its own edit, not the document it was made on; the
+    // next command is made by the same CRDT client; a command refused
+    // before it changes anything stores nothing.
+    #[tokio::test]
+    async fn a_command_stores_only_its_edit_and_a_refused_one_nothing() {
+        let repository = InMemoryDocumentRepository::default();
+        let document = repository
+            .create_document(&json!({"content_type": "page"}))
+            .await
+            .unwrap();
+        let mut client = CrdtDocument::new();
+        client
+            .define_shape(
+                "note".into(),
+                [
+                    ("title".into(), SectionType::String),
+                    ("done".into(), SectionType::Boolean),
+                ]
+                .into(),
+            )
+            .unwrap();
+        for round in 0..20 {
+            client
+                .set_property("status", &json!(format!("draft {round}")))
+                .unwrap();
+        }
+        client
+            .set_property("notes", &json!("a long note ".repeat(40)))
+            .unwrap();
+        repository
+            .append_update(document.id, actor_id(), &client.encode_state())
+            .await
+            .unwrap()
+            .unwrap();
+        let state = repository
+            .load_document(document.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .state()
+            .len();
+
+        let set = |section: &str, value| {
+            DocumentCommand::SetSection(SetSection {
+                section: section.into(),
+                value,
+            })
+        };
+        let stored = repository
+            .apply_command(document.id, actor_id(), set("title", json!("Only")))
+            .await
+            .unwrap()
+            .unwrap()
+            .stored()
+            .expect("stored");
+        let inserted = |update: &[u8]| {
+            crate::crdt::decode_update(update)
+                .unwrap()
+                .insertions(true)
+                .iter()
+                .flat_map(|(client, ranges)| {
+                    ranges
+                        .iter()
+                        .map(|range| (client.get(), range.end - range.start))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let items = inserted(&stored.update);
+        assert_eq!(items.len(), 1, "one new map entry: {items:?}");
+        assert_eq!(items[0].1, 1, "one new map entry: {items:?}");
+        assert!(
+            stored.update.len() < 100 && stored.update.len() * 4 < state,
+            "an update of {} bytes next to a state of {state}",
+            stored.update.len()
+        );
+        // The stored update alone brings the client's copy to the edit.
+        client.apply_update(&stored.update).unwrap();
+        assert_eq!(client.get_section("title").unwrap(), Some(json!("Only")));
+        // The next command is made by the same CRDT client.
+        let stored = repository
+            .apply_command(document.id, actor_id(), set("title", json!("Again")))
+            .await
+            .unwrap()
+            .unwrap()
+            .stored()
+            .expect("stored");
+        assert_eq!(inserted(&stored.update)[0].0, items[0].0, "one client");
+
+        let error = repository
+            .apply_command(document.id, actor_id(), set("done", json!("yes")))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::InvalidCommand(_)),
+            "{error:?}"
+        );
+        let events = repository
+            .list_updates(document.id, None, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(events.len(), 3, "the refused command stored nothing");
+        assert_eq!(events[0].id, stored.id);
+        let loaded = repository
+            .load_document(document.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(loaded.last_event_id, stored.id);
+        assert_eq!(loaded.document().get_section("done").unwrap(), None);
+    }
+
     // Same contract as `sessions_resolve_expire_and_are_revoked` in
     // `tests/postgres_repository.rs`.
     #[tokio::test]
@@ -2711,7 +2896,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let properties = loaded.document.get_properties().unwrap();
+        let properties = loaded.document().get_properties().unwrap();
         assert_eq!(properties.get("p0"), Some(&json!(0)));
         assert_eq!(properties.get("p5"), Some(&json!(5)));
 

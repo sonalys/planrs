@@ -451,7 +451,7 @@ async fn document_snapshot(
         .await
         .unwrap()
         .unwrap()
-        .document
+        .document()
         .snapshot()
         .unwrap()
 }
@@ -467,7 +467,7 @@ async fn queued_title_update(state: &AppState, document_id: DocumentId, value: &
         .await
         .unwrap()
         .unwrap()
-        .document;
+        .into_document();
     let before = document.state_vector();
     document
         .set_section(&SetSection {
@@ -643,7 +643,7 @@ impl TestServer {
             .await
             .unwrap()
             .unwrap()
-            .document
+            .document()
             .get_section(section)
             .unwrap()
     }
@@ -2611,7 +2611,7 @@ async fn stored_title(state: &AppState, id: DocumentId) -> Option<Value> {
         .await
         .unwrap()
         .unwrap()
-        .document
+        .document()
         .get_properties()
         .unwrap()
         .get("title")
@@ -3018,7 +3018,7 @@ async fn edit_update(state: &AppState, id: DocumentId, name: &str, value: Value)
         .await
         .unwrap()
         .unwrap()
-        .document;
+        .into_document();
     let before = document.state_vector();
     document.set_property(name, &value).unwrap();
     document.encode_state_since(&before)
@@ -3244,7 +3244,7 @@ async fn document_batch_deep_copies_a_read_only_page() {
             .await
             .unwrap()
             .unwrap()
-            .document
+            .document()
             .get_properties()
             .unwrap();
         assert_eq!(stored.get("title"), Some(&json!(title)));
@@ -3275,7 +3275,7 @@ async fn document_batch_deep_copies_a_read_only_page() {
         .await
         .unwrap()
         .unwrap()
-        .document
+        .document()
         .get_properties()
         .unwrap();
     assert_eq!(original.get("title"), Some(&json!("Page")));
@@ -3790,7 +3790,7 @@ async fn cloning_preserves_source_author_and_direct_relations() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        copied.document.get_section("scratch").unwrap(),
+        copied.document().get_section("scratch").unwrap(),
         Some(json!("copied"))
     );
 }
@@ -4619,6 +4619,89 @@ async fn websocket_document_events_carry_actor_and_timestamp() {
     assert!(!receive_binary(&mut socket).await.is_empty());
 }
 
+// NFR-RELIABILITY-018: section commands sent over the WebSocket are made on
+// the repository's own copy of the document, so two of them are stored under
+// one CRDT client; a subscriber still receives each change.
+#[tokio::test]
+async fn websocket_section_commands_are_stored_under_one_crdt_client() {
+    let server = TestServer::start().await;
+    let (_, editor_token) = server.session("editor", "admin").await;
+    let page = server
+        .document(json!({
+            "content_type": "page",
+            "folder": WORKSPACE_FOLDER,
+            "title": "Clients"
+        }))
+        .await;
+    let mut editor = server.connect(&editor_token).await;
+    consume_initial_access(&mut editor).await;
+    let subscribed = subscribe_outcome(&mut editor, page.id, json!({"kind": "document"})).await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+    let _initial = receive_binary(&mut editor).await;
+    send_json(
+        &mut editor,
+        json!({
+            "type": "define_shape",
+            "document_id": page.id,
+            "name": "page",
+            "sections": { "title": "string" }
+        }),
+    )
+    .await;
+    let _shape_event = next_text_of_type(&mut editor, "document_event").await;
+    let _shape_update = receive_binary(&mut editor).await;
+
+    let mut watcher = server.connect(&editor_token).await;
+    consume_initial_access(&mut watcher).await;
+    let subscribed = subscribe_outcome(
+        &mut watcher,
+        page.id,
+        json!({"kind": "sections", "sections": ["title"]}),
+    )
+    .await;
+    assert_eq!(subscribed["type"], json!("subscribed"));
+    let initial = next_text_of_type(&mut watcher, "section_event").await;
+    assert_eq!(initial["section"], json!("title"));
+
+    for title in ["One", "Two"] {
+        send_json(
+            &mut editor,
+            json!({
+                "type": "set_section",
+                "document_id": page.id,
+                "operation": { "section": "title", "value": title }
+            }),
+        )
+        .await;
+        let _event = next_text_of_type(&mut editor, "document_event").await;
+        assert!(!receive_binary(&mut editor).await.is_empty());
+        let change = next_text_of_type(&mut watcher, "section_event").await;
+        assert_eq!(change["section"], json!("title"), "{change}");
+        assert_eq!(change["value"], json!(title), "{change}");
+    }
+
+    let events = server
+        .documents
+        .list_updates(page.id, None, 2)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(events.len(), 2);
+    let clients = events
+        .iter()
+        .map(|event| {
+            crate::crdt::decode_update(&event.update)
+                .unwrap()
+                .insertions(true)
+                .iter()
+                .map(|(client, _)| client.get())
+                .collect::<std::collections::BTreeSet<_>>()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(clients[0].len(), 1, "{clients:?}");
+    assert_eq!(clients[0], clients[1], "one client made both commands");
+}
+
 // Requirement: open one authenticated WebSocket at `/api/ws` and subscribe
 // with `mode`:
 //   {"kind":"stream"}                       binary Yrs updates
@@ -4672,26 +4755,25 @@ async fn websocket_subscriptions_emit_document_and_selected_section_events() {
         .unwrap();
     assert_eq!(loaded.last_event_id, 2);
     let initial_values =
-        initial_section_values(&loaded.document, &["displayName".to_string()]).unwrap();
+        initial_section_values(loaded.document(), &["displayName".to_string()]).unwrap();
     assert_eq!(initial_values.len(), 1);
     assert_eq!(initial_values[0].value, Some(serde_json::json!("Alice")));
 
-    let mut loaded = state
+    let mut copy = state
         .dependencies
         .document_repository
         .load_document(document.id)
         .await
         .unwrap()
-        .unwrap();
-    let before = loaded.document.state_vector();
-    loaded
-        .document
-        .set_section(&SetSection {
-            section: "displayName".into(),
-            value: serde_json::json!("Bob"),
-        })
-        .unwrap();
-    let update = loaded.document.encode_state_since(&before);
+        .unwrap()
+        .into_document();
+    let before = copy.state_vector();
+    copy.set_section(&SetSection {
+        section: "displayName".into(),
+        value: serde_json::json!("Bob"),
+    })
+    .unwrap();
+    let update = copy.encode_state_since(&before);
     let event = persist_update(&state, document.id, UserId::new(), &update)
         .await
         .unwrap()
@@ -4879,7 +4961,7 @@ async fn websocket_persists_and_recovers_binary_yrs_updates() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        loaded.document.snapshot().unwrap().shape.unwrap().name,
+        loaded.document().snapshot().unwrap().shape.unwrap().name,
         "note"
     );
 }
@@ -5024,7 +5106,7 @@ async fn consecutive_title_updates(
         .await
         .unwrap()
         .unwrap()
-        .document;
+        .into_document();
     let mut edit = |value: &str| {
         let before = document.state_vector();
         document
@@ -7599,25 +7681,24 @@ async fn subscription_replies_and_relays_share_frames() {
     }
 
     // One update that changes both sections.
-    let mut loaded = server
+    let mut copy = server
         .state
         .dependencies
         .document_repository
         .load_document(page.id)
         .await
         .unwrap()
-        .unwrap();
-    let before = loaded.document.state_vector();
+        .unwrap()
+        .into_document();
+    let before = copy.state_vector();
     for (section, value) in [("title", "New title"), ("subtitle", "New subtitle")] {
-        loaded
-            .document
-            .set_section(&SetSection {
-                section: section.into(),
-                value: json!(value),
-            })
-            .unwrap();
+        copy.set_section(&SetSection {
+            section: section.into(),
+            value: json!(value),
+        })
+        .unwrap();
     }
-    let update = loaded.document.encode_state_since(&before);
+    let update = copy.encode_state_since(&before);
     send_binary_frame(&mut stream, page.id, &update).await;
 
     // FR-WS-009: the event travels with its update.
