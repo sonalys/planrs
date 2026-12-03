@@ -16,7 +16,8 @@ a page with one checklist of 300 entries and one table of 200 rows:
 | SQL statements the server ran | about 7,200 | 47 |
 | Server time for a frame of 300 subscriptions | — | about 0.1 s |
 | Authorization models the browser built | 619 | 2 |
-| Time until every entry and row showed | about 20 s | about 6 s, mostly mounting 300 rich-text rows and 200 table rows |
+| Time until every entry and row showed, first open | about 20 s | about 6 s, with the offline download of 500 documents beside it |
+| Time until every entry and row showed, later opens | about 19 s, entries one by one | about 1.6 s, all at once |
 
 (Debug server build, Vite dev server, same machine; one sample each.)
 
@@ -73,6 +74,15 @@ model, not by the size of the page. The server does not read block contents.
   once per value.
 - **The offline cache downloads a level at a time** (`FR-SYNC-042`): every
   document of one level at once, then the documents those link to.
+- **A checklist draws once per frame** (`FR-CHECK-062`). Values still
+  arrive on many tasks: while the page's own work keeps the main thread past
+  a subscription's offline grace (300 ms), each entry reads its device copy
+  on a task of its own before the server's one frame is handled. Every
+  arrival used to rebuild every row and the sidebar's folder access model,
+  about 50 ms each, so 300 entries left their skeletons one by one over
+  15 s. The block now rebuilds its rows once per frame for whatever arrived,
+  a row update is linear and writes only what changed, and the folder model
+  no longer follows checklist entries.
 - **One access model per batch.** A batch decides access with one model
   over every chain it read, as the offline client does with one model over
   every document it holds: the engine stops after `MAX_ANCESTORS` parent
@@ -115,8 +125,9 @@ model, not by the size of the page. The server does not read block contents.
   every row shown (`FR-TABLE-087`, found by this run).
 - **Follow-up** — the number of frames grows by one for about every 3,000
   subscriptions made in one task, the frame limit divided by the size of a
-  `subscribe`. Mounting a rich-text editor per checklist row now dominates
-  the time to show a large checklist.
+  `subscribe`; the server answers them 256 at a time. Mounting a rich-text
+  editor per checklist row, and on a first open the offline download beside
+  it, now dominate the time to show a large checklist.
 
 ## Alternatives considered
 
