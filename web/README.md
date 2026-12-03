@@ -111,6 +111,13 @@ worktree on the machine. The service worker precaches the
 binary for offline use. The installed `wasm-bindgen` must match the crate
 version in `Cargo.lock` (currently 0.2.130).
 
+The tests do this themselves: the Vitest global setup
+(`src/test/global-setup.ts`) runs `bun run build:wasm --if-stale`, which
+builds the package only when `src/wasm/planrs_bg.wasm` is missing or older
+than a Rust source or manifest, and returns at once otherwise. `bun run
+test`, `test:watch`, and `test:browser` also run `bun install` first when
+`node_modules` is missing.
+
 ## Checks
 
 ```sh
