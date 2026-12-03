@@ -1,7 +1,7 @@
-import { render, screen } from '@testing-library/svelte'
+import { render, screen, waitFor } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import type { ComponentProps } from 'svelte'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import Sidebar from './Sidebar.svelte'
 import type { ResolvedFolder } from '@/lib/models/folders'
 import type { DocumentSummary } from '@/lib/models/types'
@@ -295,6 +295,206 @@ describe('Sidebar', () => {
     )
     expect(screen.getByRole('button', { name: 'First' })).not.toHaveAttribute(
       'aria-current',
+    )
+  })
+})
+
+describe('Sidebar keyboard', () => {
+  const alpha = tryDocumentId('0190a000-0000-7000-8000-000000000031')
+  const beta = tryDocumentId('0190a000-0000-7000-8000-000000000032')
+  const old = tryDocumentId('0190a000-0000-7000-8000-000000000033')
+  if (!alpha || !beta || !old) throw new Error('invalid test ids')
+  const titles: Record<string, string> = {
+    [alpha]: 'Alpha',
+    [beta]: 'Beta',
+    [old]: 'Old',
+  }
+  const projects = folder({
+    id: 'projects',
+    name: 'Projects',
+    pages: [{ id: alpha } as DocumentSummary, { id: beta } as DocumentSummary],
+  })
+  const archive = folder({
+    id: 'archive',
+    name: 'Archive',
+    pages: [{ id: old } as DocumentSummary],
+  })
+  const pageRow = (id: typeof alpha, folderId: string, hidden = false) => ({
+    kind: 'page' as const,
+    id,
+    depth: 1,
+    folderId,
+    page: { id } as DocumentSummary,
+    hidden,
+  })
+  // Archive is collapsed, so its page is not shown.
+  const rows = [
+    { kind: 'folder' as const, id: 'projects', depth: 0, folder: projects },
+    pageRow(alpha, 'projects'),
+    pageRow(beta, 'projects'),
+    { kind: 'folder' as const, id: 'archive', depth: 0, folder: archive },
+    pageRow(old, 'archive', true),
+  ]
+
+  function keyboardProps(
+    overrides: Partial<ComponentProps<typeof Sidebar>> = {},
+  ): ComponentProps<typeof Sidebar> {
+    return props({
+      sidebarRows: rows,
+      selectedId: beta,
+      collapsedFolderIds: ['archive'],
+      pageTitle: (id) => titles[id] ?? 'Page',
+      ...overrides,
+    })
+  }
+
+  /** Page text outside the sidebar with the caret in it. */
+  function pageText(): { editor: HTMLElement; text: Text } {
+    const editor = document.createElement('div')
+    editor.contentEditable = 'true'
+    // jsdom does not focus a bare contenteditable element; the browser does.
+    editor.tabIndex = 0
+    editor.textContent = 'Some page text'
+    document.body.append(editor)
+    const text = editor.firstChild
+    if (!(text instanceof Text)) throw new Error('text missing')
+    editor.focus()
+    document.getSelection()?.collapse(text, 5)
+    return { editor, text }
+  }
+
+  function mockNarrow(narrow: boolean): void {
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({
+          matches: narrow && query.includes('860px'),
+          media: query,
+          onchange: null,
+          addListener: () => {},
+          removeListener: () => {},
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          dispatchEvent: () => false,
+        }) as MediaQueryList,
+    )
+  }
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    document.body.replaceChildren()
+  })
+
+  // FR-SIDEBAR-076
+  it('moves focus to the current page with Ctrl+[ and back with it', async () => {
+    mockNarrow(false)
+    render(Sidebar, keyboardProps())
+    const { editor, text } = pageText()
+
+    await userEvent.keyboard('{Control>}[[{/Control}')
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        screen.getByRole('button', { name: 'Beta' }),
+      ),
+    )
+
+    await userEvent.keyboard('{Control>}[[{/Control}')
+    expect(document.activeElement).toBe(editor)
+    expect(document.getSelection()?.focusNode).toBe(text)
+    expect(document.getSelection()?.focusOffset).toBe(5)
+  })
+
+  // FR-SIDEBAR-076
+  it('goes back on Escape unless Escape clears a multi-selection', async () => {
+    mockNarrow(false)
+    const clearSelection = vi.fn()
+    const view = render(Sidebar, keyboardProps({ clearSelection }))
+    const { editor } = pageText()
+    const betaRow = screen.getByRole('button', { name: 'Beta' })
+
+    await userEvent.keyboard('{Control>}[[{/Control}')
+    await waitFor(() => expect(document.activeElement).toBe(betaRow))
+    await view.rerender({ selectedPageIds: [beta] })
+    await userEvent.keyboard('{Escape}')
+    expect(clearSelection).toHaveBeenCalled()
+    expect(document.activeElement).toBe(betaRow)
+
+    await view.rerender({ selectedPageIds: [] })
+    await userEvent.keyboard('{Escape}')
+    expect(document.activeElement).toBe(editor)
+  })
+
+  // FR-SIDEBAR-076
+  it('opens and closes the drawer with Ctrl+[ on a narrow screen', async () => {
+    mockNarrow(true)
+    const { container } = render(Sidebar, keyboardProps())
+    const sidebar = container.querySelector('.sidebar')
+    pageText()
+    expect(sidebar).not.toHaveClass('mobile-open')
+
+    await userEvent.keyboard('{Control>}[[{/Control}')
+    await waitFor(() => expect(sidebar).toHaveClass('mobile-open'))
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Beta' }),
+    )
+
+    await userEvent.keyboard('{Control>}[[{/Control}')
+    await waitFor(() => expect(sidebar).not.toHaveClass('mobile-open'))
+  })
+
+  // FR-SIDEBAR-076
+  it('does nothing while the sidebar is hidden', async () => {
+    mockNarrow(false)
+    const { container } = render(Sidebar, keyboardProps())
+    const sidebar = container.querySelector<HTMLElement>('.sidebar')
+    if (!sidebar) throw new Error('sidebar missing')
+    sidebar.style.display = 'none'
+    const { editor } = pageText()
+
+    await userEvent.keyboard('{Control>}[[{/Control}')
+    expect(document.activeElement).toBe(editor)
+  })
+
+  // FR-SIDEBAR-077, FR-SIDEBAR-078
+  it('moves over the shown rows with the arrow keys and opens with Enter', async () => {
+    mockNarrow(false)
+    const handlePageClick = vi.fn()
+    const toggleFolderCollapsed = vi.fn()
+    render(
+      Sidebar,
+      keyboardProps({ handlePageClick, toggleFolderCollapsed }),
+    )
+    pageText()
+    const projectsRow = screen.getByRole('button', { name: 'Folder Projects' })
+    const archiveRow = screen.getByRole('button', { name: 'Folder Archive' })
+    const alphaRow = screen.getByRole('button', { name: 'Alpha' })
+
+    await userEvent.keyboard('{Control>}[[{/Control}')
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(alphaRow)
+    await userEvent.keyboard('{ArrowUp}{ArrowUp}')
+    expect(document.activeElement).toBe(projectsRow)
+    // The collapsed folder's page is skipped.
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(archiveRow)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(archiveRow)
+
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(toggleFolderCollapsed).not.toHaveBeenCalled()
+    await userEvent.keyboard('{ArrowRight}')
+    expect(toggleFolderCollapsed).toHaveBeenLastCalledWith('archive')
+    await userEvent.keyboard('{Home}')
+    expect(document.activeElement).toBe(projectsRow)
+    await userEvent.keyboard('{ArrowRight}')
+    expect(toggleFolderCollapsed).toHaveBeenCalledTimes(1)
+    await userEvent.keyboard('{ArrowLeft}')
+    expect(toggleFolderCollapsed).toHaveBeenLastCalledWith('projects')
+
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+    expect(handlePageClick).toHaveBeenCalledWith(
+      expect.anything(),
+      alpha,
+      'projects',
     )
   })
 })

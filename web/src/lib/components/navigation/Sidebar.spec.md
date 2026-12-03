@@ -4,8 +4,9 @@ Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-Scope: sidebar selection, drag-and-drop movement, manual ordering, drop
-feedback, the empty-folder row layout, and the footer's sync indicator.
+Scope: sidebar selection, keyboard focus and movement, drag-and-drop
+movement, manual ordering, drop feedback, the empty-folder row layout, and the
+footer's sync indicator.
 
 Implemented by: `Sidebar.svelte`, the sidebar orchestration in
 `web/src/lib/app/` (`workspaceTree.svelte.ts`, `sidebarSelection.svelte.ts`,
@@ -64,6 +65,24 @@ for the folder dialog actions.
   toolbar shall **not** clear selection, because those surfaces act on it.
 - **FR-SIDEBAR-014** Closing the mobile sidebar through its close button or
   backdrop shall clear multi-selection.
+
+### Keyboard
+
+- **FR-SIDEBAR-076** When a member presses Ctrl+[ outside the sidebar, the
+  system shall move focus to the current page's row in the
+  sidebar (else the selected folder's row, else the first row), opening the
+  sidebar first on a narrow screen. When the member presses Ctrl+[ inside
+  the sidebar, or Escape there with nothing multi-selected, the system shall
+  return focus, with the caret, to where it was before (else to the page
+  text) and close a narrow screen's sidebar. The sidebar toggle shall name
+  the shortcut.
+- **FR-SIDEBAR-077** While focus is on a page or folder row, ArrowDown and
+  ArrowUp shall move focus to the next and previous shown row, Home and End
+  to the first and last, and Enter shall open the row as a click does
+  (`FR-SIDEBAR-001`).
+- **FR-SIDEBAR-078** While focus is on a folder row with pages or folders in
+  it, ArrowRight shall expand the folder when it is collapsed and ArrowLeft
+  shall collapse it when it is expanded.
 
 ### Drag movement
 
@@ -219,6 +238,21 @@ the server has not stored yet.
   settle before it changes").
 - `FR-SIDEBAR-075` — `syncProgress.svelte.test.ts` ("keeps what it showed
   when the device storage cannot be read").
+- `FR-SIDEBAR-076` — `Sidebar.test.ts` presses Ctrl+[ with the caret in a
+  page text outside the sidebar: focus moves to the current page's row;
+  Ctrl+[ again returns focus and the caret; on a narrow screen the shortcut
+  opens and closes the drawer; Escape with nothing selected goes back, and
+  with a multi-selection only clears it; the shortcut does nothing while the
+  sidebar is hidden. `Topbar.svelte` names the shortcut on the toggle.
+  Running app: Ctrl+[ from the page text focuses "Feature tour" in the
+  sidebar and returns with the caret where it was, wide and in a 390-pixel
+  frame, where it also opens the drawer after it has slid in far enough to
+  take focus, closes the contents drawer, and returns to the page text when
+  it came from a contents entry that has since closed.
+- `FR-SIDEBAR-077`, `FR-SIDEBAR-078` — `Sidebar.test.ts` moves with
+  ArrowUp, ArrowDown, Home, and End over the shown rows, skipping rows of a
+  collapsed folder, opens a page with Enter, and expands and collapses a
+  folder with ArrowRight and ArrowLeft.
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

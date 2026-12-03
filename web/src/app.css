@@ -220,11 +220,44 @@ pre {
 
 /* Shell */
 
+/* FR-NAV-005: the top bar and the page's scroller share the page column's
+   cell. The bar lies over the scroller's top, scrollbar included, so the
+   page scrolls under the blurred bar and its scrollbar shows only below
+   the bar. Column -2 is the page column with or without the sidebar. */
 .app-shell {
   display: grid;
   grid-template-columns: min(var(--sidebar-width, 260px), 50vw) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+}
+
+.app-shell > .sidebar {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.app-shell > .topbar {
+  grid-column: -2 / -1;
+  grid-row: 1;
+  align-self: start;
+}
+
+.app-shell > .main {
+  grid-column: -2 / -1;
+  grid-row: 1;
+  padding-top: 44px;
+}
+
+.app-shell.auth-mode > .main {
+  padding-top: 0;
+}
+
+/* FR-NAV-006: while a block, checklist entry, or table row is dragged, the
+   bar lets the drag through to the page under it, which scrolls up near its
+   top edge and takes the drop there. */
+.app-shell.page-dragging > .topbar {
+  pointer-events: none;
 }
 
 .app-shell.auth-mode {
@@ -1307,14 +1340,14 @@ button.folder-icon {
 }
 
 .topbar {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 5;
   display: flex;
   flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
+  min-width: 0;
   height: 44px;
   padding: 0 18px;
   background: color-mix(in srgb, var(--page) 86%, transparent);
@@ -9450,11 +9483,10 @@ th {
 }
 
 @media (max-width: 860px) {
+  /* The sidebar is a drawer here, so the page column is the only column;
+     the top bar still lies over the scroller's top (FR-NAV-005). */
   .app-shell {
-    display: block;
-    height: 100vh;
-    min-height: 0;
-    overflow: hidden;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .sidebar {
@@ -9516,13 +9548,17 @@ th {
     background: rgba(15, 15, 15, 0.35);
   }
 
-  .app-shell.sidebar-open .main {
+  /* The page holds still under an open drawer: the sidebar, or the contents
+     (FR-SECTION-105). */
+  .app-shell.sidebar-open .main,
+  .main:has(.page-toc.open) {
     overflow: hidden;
   }
 
+  /* Keep the scrollbar's room while a drawer holds the page, so the page
+     does not shift sideways where scrollbars take room. */
   .main {
-    height: 100vh;
-    overflow-y: auto;
+    scrollbar-gutter: stable;
   }
 
   .page {
@@ -9536,10 +9572,6 @@ th {
 
   .page-title-input {
     font-size: 32px;
-  }
-
-  .topbar {
-    position: sticky;
   }
 
   .legacy-section {

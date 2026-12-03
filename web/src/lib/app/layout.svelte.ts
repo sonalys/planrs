@@ -1,3 +1,4 @@
+import { untrack } from 'svelte'
 import { cacheJson, readJson } from '@/lib/api/offline'
 
 const SIDEBAR_DEFAULT_WIDTH = 260
@@ -100,6 +101,23 @@ export function handleSidebarResizeKeydown(event: KeyboardEvent): void {
     layoutState.sidebarWidth + (event.key === 'ArrowRight' ? step : -step),
   )
   persistSidebarWidth()
+}
+
+/**
+ * Record what the contents panel reports. FR-SECTION-104: on a narrow screen
+ * the sidebar and the contents are both drawers, and the one opened last
+ * stays, so the contents opening closes the sidebar. (The sidebar opening
+ * closes the contents in `PageToc.svelte`.)
+ */
+export function noteContentsState(state: {
+  open: boolean
+  available: boolean
+}): void {
+  // Read without tracking: the panel reports from inside its own effect.
+  const opening = state.open && !untrack(() => layoutState.tocOpen)
+  if (opening) layoutState.mobileSidebarOpen = false
+  layoutState.tocOpen = state.open
+  layoutState.tocAvailable = state.available
 }
 
 export function handleWindowResize(): void {

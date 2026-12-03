@@ -5,7 +5,8 @@ Status: implemented (2026-12-03)
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: how a page renders its ordered blocks, the single rich-text root that
-owns the authored body, and the drag preview used by other block drags. The page
+owns the authored body, the contents panel that lists its headings, and the
+drag preview used by other block drags. The page
 body is one `page-body` Yjs fragment; `page_blocks` is a seed and layout
 summary. The page has no separate block map, order index, or section-arrangement
 mode. Block content editing, slash commands, and the per-kind editors
@@ -14,7 +15,14 @@ mode. Block content editing, slash commands, and the per-kind editors
 Implemented by: `PageSections.svelte`, the page section drag handlers in
 `web/src/lib/app/sectionDrag.svelte.ts`, the preview helper in `web/src/lib/drag/dragImage.ts`, the shared
 overlay in `web/src/lib/drag/dragPreview.ts`, the page root in
-`RichTextEditor.svelte`, and `web/src/lib/editor/virtualSections.ts`.
+`RichTextEditor.svelte`, and `web/src/lib/editor/virtualSections.ts`. The
+contents panel is `PageToc.svelte`, which reads the page headings through
+`web/src/lib/navigation/pageHeadings.ts`; `restoreFocusKey` in
+`web/src/lib/app/presence.svelte.ts` scrolls to the heading an entry names;
+`noteContentsState` in `web/src/lib/app/layout.svelte.ts` closes the sidebar
+drawer when the contents opens, and `.main:has(.page-toc.open)` in
+`web/src/app.css` holds the page still under the open drawer on a narrow
+screen.
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
 for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
@@ -291,6 +299,51 @@ between them as they move a text caret.
   block, the system shall add an empty text block above that block and place
   the caret in the new block.
 
+### Contents panel
+
+The contents panel is the **Contents** tab at the right edge of a page and the
+list of headings it opens. `FR-SECTION-013` names what it lists.
+
+- **FR-SECTION-099** When a member chooses an entry in the contents panel, the
+  system shall scroll the page to that entry's heading and briefly highlight
+  its block, and shall leave the caret and keyboard focus where they were.
+- **FR-SECTION-100** The contents panel shall list only headings with text in
+  the page's own text and heading blocks, and shall not list a heading shown
+  by a view, a heading elsewhere on the screen such as the properties panel,
+  or a heading without text. While the page has no such heading, the system
+  shall not show the **Contents** tab.
+- **FR-SECTION-101** While the contents panel is open, the system shall mark
+  one entry, for both sight and assistive technology: the entry the member
+  chose, until the page has finished scrolling to its heading or the member
+  scrolls the page; after the
+  member moves the caret or focus in the page, the last heading at or before
+  it; and otherwise, and once the page scrolls, the last heading at or above
+  the top of the page view.
+- **FR-SECTION-102** When a member chooses an entry in the contents panel, the
+  system shall name that entry's heading in the page's section anchor
+  (`FR-NAV-001`), also when the caret was in the page text before the choice.
+- **FR-SECTION-103** The contents panel shall indent and emphasise each entry
+  by its heading's level relative to the highest heading level on the page,
+  so that the entries of the highest level are flush and strongest.
+- **FR-SECTION-104** On a narrow screen, where the sidebar and the contents
+  panel open as drawers over the page, the system shall keep at most one of
+  them open: opening either shall close the other.
+- **FR-SECTION-105** On a narrow screen, while the contents panel is open, it
+  shall reach the window's right edge, over the page's scrollbar, and the
+  page shall not scroll under it.
+- **FR-SECTION-106** When a member presses Ctrl+] on a page that has a
+  **Contents** tab, wherever focus is, the system shall open a collapsed
+  contents panel and move focus to the entry for the current section: the
+  section that holds the caret while the caret is in view, otherwise the
+  entry marked for the page view (`FR-SECTION-101`). It shall collapse an
+  open panel that has focus and
+  return focus, with the caret, to where it was before the panel opened. The
+  tab shall name the shortcut. Escape in the panel shall collapse it and
+  return focus the same way.
+- **FR-SECTION-107** While focus is on a contents entry, ArrowDown and
+  ArrowUp shall move focus to the next and previous entry, Home and End to
+  the first and last, and Enter shall choose the entry (`FR-SECTION-099`).
+
 ### Undo and redo
 
 - **FR-SECTION-051** When a writer presses the undo shortcut anywhere on a
@@ -516,8 +569,57 @@ between them as they move a text caret.
 - `FR-SECTION-012` — the checklist clipboard test and the live app paste
   entries carrying item references; toggling one block updates the shared item
   document seen by the other block.
-- `FR-SECTION-013` — `PageToc.test.ts` covers heading levels and section focus
-  keys; seeded pages store headings as `<h1>`–`<h3>` inside text blocks.
+- `FR-SECTION-013` — `PageToc.browser.test.ts` renders the page editor and
+  lists its heading block and the `h2` and `h3` inside a text block, in page
+  order with their levels, and follows a heading renamed by typing;
+  `PageToc.test.ts` covers the same on the editor's DOM shape. Seeded pages
+  store headings as `<h1>`–`<h3>` inside text blocks. Running app: the
+  **Contents** tab of the seeded "Feature tour" lists its five `h2`
+  headings.
+- `FR-SECTION-099` — `PageToc.test.ts` asserts an entry opens the
+  `toc:<block>:<index>` focus of its heading, the second heading of a block
+  included, without focusing the page editor; `PageToc.browser.test.ts`
+  finds the editor's heading again from that key (`pageHeadingForFocusKey`
+  in `pageHeadings.ts`, which `restoreFocusKey` in `presence.svelte.ts`
+  scrolls to). Running app: choosing the last entry of "Feature tour"
+  scrolls its heading into view with the caret left unchanged.
+- `FR-SECTION-100` — `PageToc.test.ts` leaves out a properties-panel heading,
+  a heading inside a view block, a heading outside the page, and an empty
+  heading, and shows no tab for a page whose text has none.
+- `FR-SECTION-101` — `PageToc.test.ts` moves the mark from the reading-line
+  entry to the heading before the caret, with `aria-current="location"`, and
+  keeps a chosen entry marked through the scroll it starts until that scroll
+  ends, and follows the reading line again once the member turns the wheel;
+  `PageToc.browser.test.ts` keeps the mark on a heading while typing in it
+  and moves it when the caret moves to a later block.
+- `FR-SECTION-102` — `presence.svelte.test.ts` takes focus out of the page
+  text to an entry, opens the entry before the focus change's clear runs,
+  and asserts the route focus stays the entry's `toc:` key and the heading
+  was scrolled to without taking focus. Running app: with the caret in the
+  page text, choosing "Offline first" leaves `/s/toc:<block>:0` in the URL.
+- `FR-SECTION-103` — `PageToc.test.ts` lists a page whose headings start at
+  `h2` with its `h2` entries flush and strongest and its `h3` entry one step
+  in; the first test keeps `h1`, `h2`, and `h3` at three steps.
+- `FR-SECTION-104` — `PageToc.test.ts` closes the open contents on a narrow
+  screen when the sidebar drawer opens, without changing the desktop
+  preference, and keeps it open on a wide one; `layout.svelte.test.ts`
+  closes the sidebar drawer when the contents opens (`noteContentsState`).
+  Running app (390-pixel frame): the open sidebar's backdrop covers the
+  **Contents** tab.
+- `FR-SECTION-105` — `PageToc.browser.test.ts` opens the contents in a
+  390-pixel window over a page that scrolls and asserts the drawer reaches
+  the window's right edge and the page's scroller stops scrolling until the
+  drawer closes.
+- `FR-SECTION-106` — `PageToc.test.ts` puts the caret in the second section
+  and presses Ctrl+]: focus moves to that section's entry; Ctrl+] again
+  collapses the panel and puts focus and the caret back; the open preference
+  follows, a plain `]` does nothing, Escape returns focus the same way, and
+  the tab carries `aria-keyshortcuts="Control+]"`. `PageToc.browser.test.ts`
+  does the same on the page editor with a real keyboard.
+- `FR-SECTION-107` — `PageToc.test.ts` moves focus with ArrowDown, ArrowUp,
+  Home, and End and stops at the ends; `PageToc.browser.test.ts` presses
+  Ctrl+], ArrowUp, and Enter on the page editor and asserts the entry above
+  the caret's section is chosen.
 - `FR-SECTION-014` — the live app unlinks a copied checklist block, toggles the
   clone, and the original block keeps its previous checked value; the server
   test `cloning_preserves_source_author_and_direct_relations` covers authorship

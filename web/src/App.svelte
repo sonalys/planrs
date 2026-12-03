@@ -98,6 +98,7 @@
   import {
     handlePageDragOver,
     handlePageDrop,
+    pageDragActive,
   } from './lib/app/sectionDrag.svelte'
   import {
     closeSettings,
@@ -169,17 +170,20 @@
   class:auth-mode={authState.authMode}
   class:sidebar-resizing={layoutState.sidebarResizing}
   class:sidebar-open={layoutState.mobileSidebarOpen}
+  class:page-dragging={pageDragActive()}
   style={`--sidebar-width: ${layoutState.sidebarWidth}px`}
 >
   <AppSidebar />
+
+  <!-- FR-NAV-005: the top bar lies over the page's scroller, outside it, so
+       the page scrolls under the bar and its scrollbar shows only below. -->
+  <AppTopbar />
 
   <main
     class="main"
     ondragovercapture={handlePageDragOver}
     ondropcapture={handlePageDrop}
   >
-    <AppTopbar />
-
     <NoticeStack bind:bootError={authState.bootError} />
 
     {#if authState.booting}
