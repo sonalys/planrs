@@ -221,7 +221,9 @@ when its task is closed. A read-only look needs no worktree of its own.
 blocks without a browser. For API checks, use the session's cookie jar:
 `curl -b /tmp/opencode/deployments/<checkout>.cookies "<url>api/..."`. Leave
 the task running when you finish; it is an OpenCode task the user closes.
-Run `bash scripts/agent-env.sh down` only when asked. For a workspace
+Run `bash scripts/agent-env.sh down` only when asked, or after merging when
+you remove the worktree the preview runs from (see "Merging: verify
+once"); a preview cannot outlive its checkout. For a workspace
 without the demo content, use `bash scripts/agent-env.sh up --empty` as
 step 1.
 Never start the backend, Vite, or Postgres by hand when this works; the
@@ -318,6 +320,12 @@ If `main` moved after the rebase, rebase again in the worktree. Re-run
 `make check` if the rebase had conflicts or the new `main` commits touch the
 same crates or `web/` modules; otherwise re-run only the narrow tests for your
 change. Never resolve conflicts or run the gate in the main checkout.
+
+After the merge, clean up in this order: stop the worktree's preview with
+`bash scripts/agent-env.sh down` (run in the worktree, without asking: the
+preview cannot outlive its checkout), close its browser tabs, remove the
+worktree, delete the merged branch, then run
+`bash scripts/worktree-target.sh --prune` from the main checkout.
 
 ## Repository notes
 
