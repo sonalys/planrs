@@ -35,7 +35,10 @@ export async function graphqlRequest<T>(
     | GraphqlResponse<T>
     | null
   if (!response.ok || (body?.errors && body.errors.length > 0)) {
-    const code = body?.errors?.[0]?.extensions?.code
+    // A failure to store anything is the answer that matters: the request
+    // may be sent again (FR-SYNC-038).
+    const codes = (body?.errors ?? []).map((error) => error.extensions?.code)
+    const code = codes.includes('INTERNAL') ? 'INTERNAL' : codes[0]
     throw new ApiError(
       response.status,
       body?.errors?.map((error) => error.message).join('; ') ||

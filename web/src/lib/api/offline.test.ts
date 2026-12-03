@@ -5,7 +5,9 @@ import {
   cacheJson,
   cacheLocalUpdate,
   clampOfflineDocumentLimit,
+  cacheDocumentInitial,
   clearDeviceData,
+  discardForRollback,
   discardPendingFrom,
   effectiveOfflineDocumentIds,
   findPendingRequiring,
@@ -28,6 +30,7 @@ import {
   readOfflinePagePolicies,
   readPendingUpdates,
   readRecentOfflineDocuments,
+  readRollbackMarker,
   removeJson,
   removePendingUpdates,
   resetWorkspaceCaches,
@@ -125,6 +128,64 @@ describe('pending updates after a refusal (DR-0051)', () => {
       [list, first],
       [page, second],
     ])
+  })
+})
+
+describe('the rollback marker (DR-0051)', () => {
+  // FR-SYNC-037: a tab closing midway leaves all of the rollback or none.
+  it('discards the refused updates and drops the copy in one transaction', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000240')
+    const { initial, update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheDocumentInitial(id, initial)
+    const keys = [newUpdateKey(), newUpdateKey(), newUpdateKey()]
+    for (const key of keys) await cacheLocalUpdate(id, key, update)
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('planrs-offline')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const transactions = vi.spyOn(Object.getPrototypeOf(db), 'transaction')
+    db.close()
+    try {
+      expect(await discardForRollback(id, keys[1] ?? '')).toEqual(keys.slice(1))
+      const writes = transactions.mock.calls.filter(
+        ([stores, mode]) =>
+          mode === 'readwrite' &&
+          ([] as string[]).concat(stores as string | string[]).includes('pending'),
+      )
+      expect(writes).toEqual([[['pending', 'documents'], 'readwrite']])
+    } finally {
+      transactions.mockRestore()
+    }
+    expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([
+      keys[0],
+    ])
+    expect(await readCachedState(id)).toBeNull()
+    expect(await readRollbackMarker(id)).toBe(keys[1])
+  })
+
+  // FR-SYNC-037: the refusal discarded what it had to; an update stored
+  // since is an edit made after the rollback, and is kept.
+  it("installs the server's state over the marker without discarding anything", async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000241')
+    const { initial, update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheDocumentInitial(id, initial)
+    const older = newUpdateKey()
+    await cacheLocalUpdate(id, older, update)
+    const refused = newUpdateKey()
+    await cacheLocalUpdate(id, refused, update)
+    await discardForRollback(id, refused)
+    const after = newUpdateKey()
+    await cacheLocalUpdate(id, after, update)
+    // The marked document still has no copy to serve.
+    expect(await readCachedState(id)).toBeNull()
+
+    const installed = await cacheDocumentInitial(id, initial)
+
+    expect(installed.reset).toBe(true)
+    expect(installed.pending.map((entry) => entry.key)).toEqual([older, after])
+    expect(await readRollbackMarker(id)).toBeNull()
+    expect(await readCachedState(id)).toEqual(installed.state)
   })
 })
 

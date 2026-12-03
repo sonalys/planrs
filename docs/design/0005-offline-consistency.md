@@ -1,6 +1,8 @@
 # DR-0005: Offline cache, last-writer-wins outbox, and write-gated replay
 
-Status: accepted (2026-11-28)
+Status: accepted (2026-11-28); CRDT replay amended by DR-0051 (2026-12-03):
+the device sends an update it holds whatever it believes about its write
+grant, and the server's answer settles it
 
 ## Context
 

@@ -431,11 +431,13 @@ describe('replicas', () => {
     // While the dependent write is discarded, the refused creation is still
     // queued, so nothing holding content back lets the write go first.
     const queuedMeanwhile: boolean[] = []
-    stops.push(
-      onUpdatesRefused(() => {
-        queuedMeanwhile.push(isUnsyncedDocument(entry) && hasQueuedCreations())
-      }),
-    )
+    void written.outcome.then(() => {
+      queuedMeanwhile.push(isUnsyncedDocument(entry) && hasQueuedCreations())
+    })
+    // One notice tells of the refused creation; the rollback it causes is
+    // not told again.
+    const heard: unknown[] = []
+    stops.push(onUpdatesRefused((event) => heard.push(event)))
     vi.mocked(graphqlRequest).mockRejectedValueOnce(
       new ApiError(200, 'Forbidden', 'FORBIDDEN'),
     )
@@ -443,6 +445,7 @@ describe('replicas', () => {
     await client.flushDocumentMutations()
 
     expect(queuedMeanwhile).toEqual([true])
+    expect(heard).toEqual([])
     expect(isUnsyncedDocument(entry)).toBe(false)
     expect(await written.outcome).toBe('refused')
     // The refused document's own changes are discarded with it.

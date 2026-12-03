@@ -88,9 +88,6 @@ interface DocumentRecord {
   rolledBackFrom?: string
 }
 
-/** This page's view of the rollback markers it wrote or read. */
-const rolledBack = new Map<string, string>()
-
 let database: Promise<IDBDatabase> | null = null
 let keySequence = 0
 const locks = new Map<string, Promise<unknown>>()
@@ -292,10 +289,7 @@ function withLock<T>(id: string, action: () => Promise<T>): Promise<T> {
 async function readStateRaw(id: string): Promise<Uint8Array | null> {
   const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
   // Rolled back: the device keeps no copy until the server's state comes.
-  if (record?.rolledBackFrom !== undefined) {
-    rolledBack.set(id, record.rolledBackFrom)
-    return null
-  }
+  if (record?.rolledBackFrom !== undefined) return null
   return record?.state ?? null
 }
 
@@ -315,7 +309,6 @@ const stateCache = new Map<string, Uint8Array>()
 const stateWriteTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
 async function loadState(id: string): Promise<Uint8Array | null> {
-  if (rolledBack.has(id)) return null
   const cached = stateCache.get(id)
   if (cached) return cached
   const stored = await readStateRaw(id)
@@ -334,8 +327,6 @@ function dropStateMemory(id: string): void {
 }
 
 function publishState(id: string, state: Uint8Array): void {
-  // A part of a rolled-back document is not a copy of it.
-  if (rolledBack.has(id)) return
   stateCache.set(id, state)
   const existing = stateWriteTimers.get(id)
   if (existing) clearTimeout(existing)
@@ -348,12 +339,41 @@ function publishState(id: string, state: Uint8Array): void {
   )
 }
 
+/**
+ * Write a coalesced copy, unless a rollback marked the document meanwhile,
+ * maybe in another tab whose word has not arrived yet (FR-SYNC-037): the
+ * copy then holds discarded edits, and goes. One transaction, so the check
+ * and the write see the same record. True when written.
+ */
+async function writeUnlessMarked(id: string, state: Uint8Array): Promise<boolean> {
+  const db = await openDatabase()
+  return new Promise<boolean>((resolve, reject) => {
+    const transaction = db.transaction(DOCUMENTS, 'readwrite')
+    const documents = transaction.objectStore(DOCUMENTS)
+    let written = false
+    const current = documents.get(id)
+    current.onsuccess = () => {
+      const record = current.result as DocumentRecord | undefined
+      if (record?.rolledBackFrom !== undefined) return
+      const next: DocumentRecord = { id, state, updatedAt: Date.now() }
+      documents.put(next)
+      written = true
+    }
+    transaction.oncomplete = () => resolve(written)
+    transaction.onerror = () =>
+      reject(transaction.error ?? new Error('Offline write failed'))
+    transaction.onabort = () =>
+      reject(transaction.error ?? new Error('Offline write aborted'))
+  })
+}
+
 async function flushState(id: string): Promise<void> {
   if (deviceWritesStopped) return
   try {
     await withLock(id, async () => {
       const state = stateCache.get(id)
-      if (state) await writeStateRaw(id, state)
+      if (!state) return
+      if (!(await writeUnlessMarked(id, state))) dropStateMemory(id)
     })
   } catch {
     // Offline storage is best-effort; pending updates remain authoritative.
@@ -464,37 +484,30 @@ export interface CachedInitial {
    * device: `state` replaces what a subscriber holds instead of merging.
    */
   reset: boolean
-  /** Updates a rollback discarded while installing this state. */
-  removed: string[]
 }
 
-/** The rollback marker of a document, read inside its lock. */
+/**
+ * The rollback marker of a document, read inside its lock. The database is
+ * the only record of it: every tab of the device reads the same answer, and
+ * a marker cleared by any tab is cleared for all (FR-SYNC-037). A copy held
+ * in memory is never one of a marked document, since marking drops it.
+ */
 async function rollbackMarker(id: string): Promise<string | null> {
-  const known = rolledBack.get(id)
-  if (known !== undefined) return known
-  // A copy in memory is never one of a rolled-back document.
   if (stateCache.has(id)) return null
   const record = await readRecord<DocumentRecord>(DOCUMENTS, id)
-  if (record?.rolledBackFrom === undefined) return null
-  rolledBack.set(id, record.rolledBackFrom)
-  return record.rolledBackFrom
+  return record?.rolledBackFrom ?? null
 }
 
 /** A rollback floor that discards every update of the document. */
 export const ROLLBACK_ALL = '0'
 
 /**
- * FR-SYNC-037: another tab rolled the document back from `floor`. Its
- * marker is in the database; this page's copy in memory goes too.
+ * FR-SYNC-037: another tab rolled the document back. Its marker is in the
+ * database; this page's copy in memory goes, so the next read finds it.
  */
-export function noteRollback(id: string, floor: string): Promise<void> {
+export function noteRollback(id: string): Promise<void> {
   return withLock(id, async () => {
     dropStateMemory(id)
-    const known = rolledBack.get(id)
-    rolledBack.set(
-      id,
-      known !== undefined && known.localeCompare(floor) < 0 ? known : floor,
-    )
   })
 }
 
@@ -504,40 +517,30 @@ export function readRollbackMarker(id: string): Promise<string | null> {
 }
 
 /**
- * Install the server's state in place of the device's copy, merged with
- * the updates that remain; one from `floor` on is discarded first. The
- * state is written at once, and only then is a rollback marker cleared.
+ * Install the server's state as the device's copy, merged with every update
+ * still pending. With `marked`, it replaces a copy a rollback dropped: it is
+ * written at once, and only then is the marker cleared. Nothing is discarded
+ * here: the refused update and those after it went when it was refused, and
+ * an update stored since is an edit made after the rollback (FR-SYNC-037).
  */
 async function installServerState(
   id: string,
   serverState: Uint8Array,
-  floor: string | null,
-): Promise<{ state: Uint8Array; kept: PendingUpdate[]; removed: string[] }> {
-  const pending = await readPendingRaw(id)
-  const kept =
-    floor !== null
-      ? pending.filter((entry) => entry.key.localeCompare(floor) < 0)
-      : pending
-  const removed =
-    floor !== null
-      ? pending
-        .filter((entry) => entry.key.localeCompare(floor) >= 0)
-          .map((entry) => entry.key)
-      : []
-  await deleteRecords(PENDING, removed)
+  marked: boolean,
+): Promise<{ state: Uint8Array; kept: PendingUpdate[] }> {
+  const kept = await readPendingRaw(id)
   const state = await mergedState(
     serverState,
     kept.map((entry) => entry.update),
   )
-  if (floor !== null) {
+  if (marked) {
     dropStateMemory(id)
     await writeStateRaw(id, state)
-    rolledBack.delete(id)
     stateCache.set(id, state)
   } else {
     publishState(id, state)
   }
-  return { state, kept, removed }
+  return { state, kept }
 }
 
 /**
@@ -551,62 +554,78 @@ export function cacheDocumentInitial(
   serverState: Uint8Array,
 ): Promise<CachedInitial> {
   return withLock(id, async () => {
-    const floor = await rollbackMarker(id)
-    const { state, kept, removed } = await installServerState(
-      id,
-      serverState,
-      floor,
-    )
-    return { state, pending: kept, reset: floor !== null, removed }
+    const marked = (await rollbackMarker(id)) !== null
+    const { state, kept } = await installServerState(id, serverState, marked)
+    return { state, pending: kept, reset: marked }
   })
 }
 
 /**
- * FR-SYNC-037: a final refusal of the update `floor`. In one step: remove
- * it and every later update of the document, drop the device's copy of the
- * document, and leave a durable marker, so that no session shows the
- * discarded edits or merges the server's state into them. Resolves with the
- * keys removed.
+ * FR-SYNC-037: a final refusal of the update `floor`. In one database
+ * transaction: remove it and every later update of the document, and
+ * replace the device's copy of the document with a durable marker, so that
+ * no session shows the discarded edits or merges the server's state into
+ * them, and a tab closing midway leaves either all of it or none. Resolves
+ * with the keys removed.
  */
 export function discardForRollback(id: string, floor: string): Promise<string[]> {
   return withLock(id, async () => {
-    const earlier = await rollbackMarker(id)
-    const marker =
-      earlier !== null && earlier.localeCompare(floor) < 0 ? earlier : floor
-    const removed = (await readPendingRaw(id))
-      .filter((entry) => entry.key.localeCompare(marker) >= 0)
-      .map((entry) => entry.key)
-    await deleteRecords(PENDING, removed)
+    const db = await openDatabase()
+    const removed = await new Promise<string[]>((resolve, reject) => {
+      const transaction = db.transaction([PENDING, DOCUMENTS], 'readwrite')
+      const documents = transaction.objectStore(DOCUMENTS)
+      const pending = transaction.objectStore(PENDING)
+      const keys: string[] = []
+      const current = documents.get(id)
+      current.onsuccess = () => {
+        const earlier = (current.result as DocumentRecord | undefined)
+          ?.rolledBackFrom
+        const marker =
+          earlier !== undefined && earlier.localeCompare(floor) < 0
+            ? earlier
+            : floor
+        const records = pending.index('document').getAll(IDBKeyRange.only(id))
+        records.onsuccess = () => {
+          for (const entry of records.result as PendingUpdate[]) {
+            if (entry.key.localeCompare(marker) < 0) continue
+            keys.push(entry.key)
+            pending.delete(entry.key)
+          }
+          const record: DocumentRecord = {
+            id,
+            state: new Uint8Array(),
+            updatedAt: Date.now(),
+            rolledBackFrom: marker,
+          }
+          documents.put(record)
+        }
+      }
+      transaction.oncomplete = () => {
+        keys.sort((left, right) => left.localeCompare(right))
+        resolve(keys)
+      }
+      transaction.onerror = () =>
+        reject(transaction.error ?? new Error('Offline rollback failed'))
+      transaction.onabort = () =>
+        reject(transaction.error ?? new Error('Offline rollback aborted'))
+    })
     dropStateMemory(id)
-    rolledBack.set(id, marker)
-    const record: DocumentRecord = {
-      id,
-      state: new Uint8Array(),
-      updatedAt: Date.now(),
-      rolledBackFrom: marker,
-    }
-    await putRecord(DOCUMENTS, record)
     return removed
   })
 }
 
 /**
- * FR-SYNC-037: the device's copy rebuilt after a final refusal. In one step,
- * so no local edit slips in between: remove the update `floor` and every
- * later one of the document, then replace the stored state with the
- * server's state plus the updates that remain, and clear the marker.
+ * FR-SYNC-037: the device's copy rebuilt after a final refusal: the
+ * server's state plus the updates that remain replaces it, and the marker
+ * is cleared.
  */
 export function rebuildDocumentState(
   id: string,
   serverState: Uint8Array,
-  floor: string,
-): Promise<{ state: Uint8Array; removed: string[] }> {
+): Promise<{ state: Uint8Array }> {
   return withLock(id, async () => {
-    const marker = await rollbackMarker(id)
-    const lowest =
-      marker !== null && marker.localeCompare(floor) < 0 ? marker : floor
-    const { state, removed } = await installServerState(id, serverState, lowest)
-    return { state, removed }
+    const { state } = await installServerState(id, serverState, true)
+    return { state }
   })
 }
 
@@ -1207,7 +1226,6 @@ async function removeCachedDocument(
 ): Promise<boolean> {
   const clearMemory = () => {
     dropStateMemory(id)
-    rolledBack.delete(id)
   }
   if (typeof indexedDB === 'undefined') {
     clearMemory()

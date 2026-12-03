@@ -39,12 +39,25 @@ outcome later, without the member's help. The behavior is specified in
 
 ## Decision
 
-- **Every update gets exactly one answer, in order.** For each complete
-  binary update a connection sends, the server answers once, in the order it
-  received them: `update_ack { document_id, id }` when it stored the update,
-  or `update_rejected { document_id, message, retry }` when it did not. The
-  subscription stays open either way. `error` remains the answer to commands,
-  subscriptions, and malformed frames that name no document.
+- **Every answer names the update by its own id.** The update id is
+  computed from the update's bytes by the shared Rust core, natively on the
+  server and through WASM on the device, so both get the same id without
+  sending it: the CRDT id of the items the update adds, written
+  `client:from-to` for each client in the order of their ids and joined by
+  commas, or, for an update that only deletes and so adds no items,
+  `h:` and the first 16 hex digits of the SHA-256 of its bytes. The binary
+  frame stays the document id followed by the update or one chunk of it.
+  For each complete update the server answers once, in the order it received
+  them: `update_ack { document_id, update_id, id }` when it stored the
+  update, or `update_rejected { document_id, update_id, message, retry }`
+  when it did not. The client settles exactly the update an answer names, so
+  it always knows which edit was stored or refused; an answer naming an id
+  it does not have in flight is ignored. A replayed update has the same id
+  on every send and in every session. The subscription stays open either
+  way. `error` remains the answer to commands, subscriptions, and malformed
+  frames that name no document. The device refuses an update over the size
+  limit itself, finally, without sending it. Data and clients from before
+  update ids were pruned; there is no compatibility path.
 - **A refusal says whether it is final.** `retry: false` means the server
   will never store this update as sent: no write grant, the document is gone
   or in the trash, or the update cannot be applied. `retry: true` means the
@@ -55,13 +68,21 @@ outcome later, without the member's help. The behavior is specified in
 - **The pending queue is the device's only record of unanswered edits, and
   it is durable.** Every local update is stored in the IndexedDB pending
   queue before it is sent, as before. A record leaves the queue only on
-  `update_ack` or on `update_rejected` with `retry: false`. Answers are
-  matched to the sends of the current connection, per document, in order;
-  a connection that closes forgets its unanswered sends in memory, and their
-  records are sent again on the next subscription. Sending a stored update
+  `update_ack` or on `update_rejected` with `retry: false` that names it.
+  A connection that closes forgets its unanswered sends in memory, and
+  their records are sent again, with the same update id, on the next
+  subscription. Sending a stored update
   again is harmless, because CRDT updates merge idempotently, and an update
   refused finally is refused again, so a device that missed an answer reaches
   the same outcome on its next session.
+- **The server's answer, not the device's view of its access, settles a
+  held update.** An update the device holds is sent when its document is
+  next subscribed, also after the device learned that its write access was
+  taken away. The server refuses it finally and the device rolls back to the
+  server's state at once (`FR-SYNC-041`), instead of keeping an edit it may
+  never send and showing a document the server does not have. A new local
+  edit is still not made on a document the device may only read. This
+  replaces DR-0005's client-side hold of updates after a downgrade.
 - **A retryable refusal never undoes anything.** The record stays, the edit
   stays on screen, and the update is sent again on the next replay of that
   document (next subscription, reconnect, or replay window).
@@ -79,17 +100,23 @@ outcome later, without the member's help. The behavior is specified in
   claims the refusal (`claimRefusal`) and the generic notice stays away. The
   open page rebuilds its editor from the rebuilt state. Edits made while the
   state is on its way are discarded at once and not stored.
-- **A rollback survives the tab closing.** In the same IndexedDB step that
-  removes the records, the device drops its stored copy of the document and
-  marks the document record with the refused key (`rolledBackFrom`; no new
-  store, so the database version stays). While the marker is there, no
-  session serves a cached copy of the document or merges a server state into
-  one: the next server state for it, in this session or a later one, is
-  installed as a reset, rebuilding the server's state plus the records that
-  remain, and the marker is cleared only once that state is written. Other
-  tabs of the device are told over the same channel that carries local
-  updates between them; they drop their copy and take the next server state
-  the same way.
+- **A rollback survives the tab closing.** In one IndexedDB transaction
+  over the pending updates and the stored copies, the device removes the
+  records, drops its stored copy of the document, and marks the document
+  record with the refused key (`rolledBackFrom`; no new store, so the
+  database version stays). The database is the only record of the marker,
+  so every tab reads the same answer. While it is there, no session serves a
+  copy of the document or merges a server state into one, and a coalesced
+  write of a copy held in memory does not overwrite it: the next server state
+  for the document, in this session or a later one, from any tab, is
+  installed as a reset, rebuilding the server's state plus every record that
+  remains, and the marker is cleared only once that state is written.
+  Installing it discards nothing: the refusal removed what it had to, and a
+  record stored since is an edit made after the rollback. Other tabs of the
+  device are told over the same channel that carries local updates between
+  them; they drop their copy, take the next server state the same way,
+  write nothing to the document until a state of it is installed, and stay
+  silent: the tab that got the refusal tells the member.
 - **A refused subscription is a final answer too.** When the server refuses
   to subscribe the device to a document because it is gone, in the trash, or
   not readable, no update to it can be stored, so every record of that
@@ -104,21 +131,29 @@ outcome later, without the member's help. The behavior is specified in
   When the server finally refuses a queued creation (`FR-SYNC-012`), every
   record that requires it is treated as finally refused, with the rollback
   above; they are discarded while the creation is still queued, so nothing
-  holding content back lets them go first. A creation that fails because the
+  holding content back lets them go first. The member is told once, naming
+  the document that could not be made and that changes naming it went with
+  it, unless a writer that told the member itself claimed one of them. A
+  creation that fails because the
   server could not store it stays queued, like one that met no network, and
   is tried again with a growing wait; after a few failures in a row the
   member is told once. The server says which it is: every GraphQL error
   carries `extensions.code` (`INTERNAL` for a failure to store, otherwise
   `BAD_REQUEST`, `FORBIDDEN`, or `NOT_FOUND`), and the client keeps a
-  creation on `INTERNAL` or an HTTP status of 500 or more, never on the
-  wording of a message.
+  creation when any error of the answer says `INTERNAL`, or on an HTTP
+  status of 500 or more, 408, 425, or 429, never on the wording of a
+  message.
 - **Every document's records are replayed, not only the open ones.** When
   the transport opens, when the device owner is confirmed, and when the
   creation queue empties, the records of documents no view in the tab holds
   are sent through a subscription the hub opens for each, a few at a time;
   not before the owner is confirmed (`FR-SESSION-020`), after the session
-  ended, while a creation is queued, or for a document waiting for its
-  rollback state.
+  ended, while a creation is queued, or for a document this tab is rolling
+  back. A document a rollback left marked is subscribed like any other: its
+  state is installed as a reset, the marker cleared, and its remaining
+  records sent. A view that showed the device's copy before the server's
+  state came takes that state as a resync, merged with the records it then
+  sends.
 - **App code writes through long-lived replicas.** `openReplica(id)` in
   `web/src/lib/api/replicas.ts` keeps one local copy of a document for as long
   as anyone holds it, backed by the hub's `stream` subscription and replica.
@@ -201,9 +236,15 @@ outcome later, without the member's help. The behavior is specified in
   a round trip, but doubles what the device stores and must itself stay
   durable and consistent. Refusals are rare and only arrive while online,
   when the server's state is one subscription away.
-- **Client keys on every update** — would let answers arrive out of order,
-  but changes the binary frame format; the connection already processes
-  updates in order, so order is enough.
+- **Answers matched by order alone** — the connection does process updates
+  in order, but an answer then names no update: the client cannot tell which
+  edit was refused without trusting that nothing was lost or reordered on
+  the way, and one unmatched answer misaligns every later one. An explicit
+  update id is needed. A UUID the client puts in each frame would also work,
+  but costs 16 bytes per frame and a frame change; an id both sides compute
+  from the update costs nothing on the wire and is the same on every
+  replay. Plain CRDT ids alone cannot name an update that only deletes, as
+  it adds no items; those are named by a hash of their bytes.
 
 ## Code anchors
 

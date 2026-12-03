@@ -280,14 +280,23 @@ export function encodeCreationContent(update: Uint8Array): string {
 }
 
 /**
- * FR-SYNC-038: the server failed to store a request, rather than refusing
- * it: an HTTP server error, or a GraphQL error whose `extensions.code` says
- * the server failed (`INTERNAL`).
+ * HTTP answers that say "not now" rather than "no": a timeout, too early,
+ * or too many requests.
+ */
+const TRANSIENT_STATUSES = new Set([408, 425, 429])
+
+/**
+ * FR-SYNC-038: the server failed to store a request, or could not take it
+ * now, rather than refusing it: an HTTP server error or transient status,
+ * or a GraphQL error whose `extensions.code` says the server failed
+ * (`INTERNAL`).
  */
 function isServerFailure(error: unknown): boolean {
   if (error !== null && typeof error === 'object') {
     const { status, code } = error as { status?: unknown; code?: unknown }
-    if (typeof status === 'number' && status >= 500) return true
+    if (typeof status === 'number') {
+      if (status >= 500 || TRANSIENT_STATUSES.has(status)) return true
+    }
     if (code === 'INTERNAL') return true
   }
   return false
@@ -1317,8 +1326,16 @@ export interface WorkspaceClientOptions {
     action: 'delete' | 'restore',
     error: unknown,
   ) => void
-  /** The server refused one; the local copy cannot be kept. */
-  onDocumentRejected?: (id: DocumentId, error: unknown) => void
+  /**
+   * The server refused one; the local copy cannot be kept. `refusedKeys`
+   * are this tab's updates refused with it (FR-SYNC-038): its own, and the
+   * writes that named it. This is the one place the member is told.
+   */
+  onDocumentRejected?: (
+    id: DocumentId,
+    error: unknown,
+    refusedKeys: readonly string[],
+  ) => void
   /**
    * FR-SYNC-038: the server kept failing to store a queued creation, so
    * every change made on this device waits behind it. Told once per run of
@@ -1667,9 +1684,13 @@ export class WorkspaceClient implements WorkspaceSocket {
           // FR-SYNC-038: what this device wrote naming a refused document is
           // refused with it. Discarded while the creation is still queued,
           // so nothing holding it back (FR-SYNC-011) lets it go first.
+          const refusedKeys = new Map<DocumentId, string[]>()
           for (const entry of group) {
             try {
-              await discardUpdatesRequiring(entry.id, message)
+              refusedKeys.set(
+                entry.id,
+                await discardUpdatesRequiring(entry.id, message),
+              )
             } catch {
               // Offline storage failed: the records stay, and the server
               // decides on them.
@@ -1677,7 +1698,11 @@ export class WorkspaceClient implements WorkspaceSocket {
           }
           for (const entry of group) {
             removeDocumentMutation(entry.id)
-            this.options.onDocumentRejected?.(entry.id, error)
+            this.options.onDocumentRejected?.(
+              entry.id,
+              error,
+              refusedKeys.get(entry.id) ?? [],
+            )
           }
           continue
         }

@@ -117,19 +117,27 @@ export const workspace = new WorkspaceClient({
         : `A page restored offline could not be restored on the server: ${errorText(error)}`,
     )
   },
-  onDocumentRejected: (id, error) => {
+  onDocumentRejected: (id, error, refusedKeys) => {
     // FR-SESSION-011: a refusal because the session ended says nothing about
     // the document; the queue keeps it, and so must the device.
     if (isSessionEndedError(error)) return
+    const name = createdDocumentName(id)
     // The server will never hold this document, so its local copy and the
     // edits queued for it cannot be kept.
     documentsState.documents = documentsState.documents.filter(
       (document) => document.id !== id,
     )
     void forgetDocument(id)
-    showError(
-      `Something created offline could not be saved to the server and was removed: ${errorText(error)}`,
-    )
+    // FR-SYNC-038: one notice, naming what was lost. A writer that tells
+    // the member itself claims its refused write from its outcome handler,
+    // which runs before this.
+    setTimeout(() => {
+      if (refusedKeys.some((key) => refusalClaimed(key))) return
+      const named = refusedKeys.length > 0 ? ', with the changes that named it' : ''
+      showError(
+        `${name} could not be saved to the server and was removed${named}: ${errorText(error)}`,
+      )
+    }, 0)
   },
   // FR-SYNC-038: the creation stays queued and is tried again; until it is
   // stored, nothing made on this device is sent.
@@ -158,6 +166,17 @@ onUpdatesRefused(({ documentId, message, keys }) => {
     )
   }, 0)
 })
+
+/** FR-SYNC-038: a document made on this device, as the member knows it. */
+function createdDocumentName(id: DocumentId): string {
+  const summary = documentsState.documents.find((document) => document.id === id)
+  const title = summary?.properties.title
+  const known =
+    typeof title === 'string' && title.trim() !== ''
+      ? title.trim()
+      : documentsState.pageTitles[id]?.trim()
+  return known ? `“${known}”` : 'Something created on this device'
+}
 
 /** FR-SYNC-037: what the member is told could not be saved. */
 function refusedDocumentName(documentId: string): string {
