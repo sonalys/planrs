@@ -128,11 +128,16 @@ pub(super) fn subscribe_updates(
     state.updates.subscribe(document_id)
 }
 
-pub(super) fn publish_update(state: &AppState, document_id: DocumentId, update: DocumentUpdate) {
-    state.updates.publish(
-        &document_id,
-        Arc::new(PublishedUpdate::new(document_id, update)),
-    );
+/// Relays a stored update to the document's subscribers and returns it as
+/// they share it: the update's bytes are never copied for a relay.
+pub(super) fn publish_update(
+    state: &AppState,
+    document_id: DocumentId,
+    update: DocumentUpdate,
+) -> Arc<PublishedUpdate> {
+    let published = Arc::new(PublishedUpdate::new(document_id, update));
+    state.updates.publish(&document_id, published.clone());
+    published
 }
 
 pub(super) fn access_subject_key(subject_id: &SubjectId) -> String {

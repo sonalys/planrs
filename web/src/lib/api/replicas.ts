@@ -139,7 +139,7 @@ function install(entry: ReplicaEntry, state: Uint8Array, reset: boolean): void {
         doc.loadSnapshot(state)
         entry.doc = doc
       } else {
-        entry.doc.applyUpdate(state)
+        entry.doc.mergeTrustedUpdate(state)
       }
     } catch (error) {
       if (!entry.doc) {
@@ -193,7 +193,7 @@ function createEntry(id: DocumentId): ReplicaEntry {
       apply(entry, () => {
         if (!entry.doc) return
         try {
-          entry.doc.applyUpdate(update)
+          entry.doc.mergeTrustedUpdate(update)
         } catch {
           return
         }

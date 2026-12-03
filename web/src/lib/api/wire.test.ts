@@ -24,7 +24,7 @@ interface Vectors {
 const vectors = JSON.parse(vectorsText) as Vectors
 
 /** The bytes fields of the protocol, which the vectors write in base64. */
-const BYTES_FIELDS = ['payload', 'update']
+const BYTES_FIELDS = ['payload', 'update', 'state_vector']
 
 function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
@@ -172,6 +172,7 @@ describe('wire format', () => {
       type: 'subscribe',
       document_id: `019ad6c1-4f3e-7a10-9b2c-${String(index).padStart(12, '0')}`,
       mode: { kind: 'sections', sections: ['properties', 'label', 'done'] },
+      state_vector: new Uint8Array(),
     }))
     const big: ClientMessage = {
       type: 'update',

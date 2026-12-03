@@ -1,6 +1,7 @@
 # DR-0019: Live pages use one page-body fragment
 
-Status: accepted (2026-11-29)
+Status: accepted (2026-11-29); amended by DR-0058 (2026-12-03): the root is
+named `text:page-body`, as every rich-text root is `text:<name>`
 
 Implements the fragment cutover in DR-0015 step 1-2 and supersedes DR-0018's
 per-run fragment caveat. Existing page data is not migrated: the development

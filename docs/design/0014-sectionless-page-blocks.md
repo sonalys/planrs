@@ -1,6 +1,8 @@
 # DR-0014: Sectionless page body as one ordered block array
 
-Status: accepted (2026-11-29)
+Status: accepted (2026-11-29); how the blocks are stored is superseded by
+DR-0058 (2026-12-03): a map by id and an order list instead of one array,
+which did not resolve concurrent changes of one block to one value
 
 Supersedes DR-0002's page-layout decision and DR-0013's implementation choice.
 The page-root prototype from DR-0013 is retained behind its test harness but is

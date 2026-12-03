@@ -71,6 +71,11 @@ class AccessState {
   // access snapshot changes so a denied page is not requested on every render.
   deniedReferenceIds = $state<Record<DocumentId, true>>({})
   pageCanWrite = $state(true)
+  /**
+   * FR-EDITOR-048: the open page holds rich text this build cannot
+   * represent. Nothing writes to the page until it is opened again.
+   */
+  pageSchemaBlocked = $state(false)
   pageAccessCache = $state<
     Record<DocumentId, { read: boolean; write: boolean }>
   >(readJson('pageAccess', {}))
@@ -358,6 +363,10 @@ export function canWriteLocally(
 export function requireLocalWrite(
   documentId: DocumentId | null | undefined = routingState.selectedId,
 ): boolean {
+  if (accessState.pageSchemaBlocked && documentId === routingState.selectedId) {
+    showWarning('This page is read-only until it is reloaded.')
+    return false
+  }
   if (canWriteLocally(documentId)) return true
   showWarning(
     documentId && isDocumentTrashed(documentId)

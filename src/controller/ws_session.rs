@@ -561,16 +561,29 @@ impl WsSession<'_> {
                 // at most `MAX_SUBSCRIBE_BATCH` at a time; the next batch
                 // starts with the next turn of this loop, once this one's
                 // answers are sent.
-                Ok((WsClientMessage::Subscribe { document_id, mode }, bytes)) => {
-                    let mut requests = vec![(document_id, mode)];
+                Ok((
+                    WsClientMessage::Subscribe {
+                        document_id,
+                        mode,
+                        state_vector,
+                    },
+                    bytes,
+                )) => {
+                    let mut requests = vec![(document_id, mode, state_vector)];
                     let mut bytes = bytes;
                     while requests.len() < MAX_SUBSCRIBE_BATCH
-                        && let Some(Ok((WsClientMessage::Subscribe { document_id, mode }, more))) =
-                            messages.next_if(|item| {
-                                matches!(item, Ok((WsClientMessage::Subscribe { .. }, _)))
-                            })
+                        && let Some(Ok((
+                            WsClientMessage::Subscribe {
+                                document_id,
+                                mode,
+                                state_vector,
+                            },
+                            more,
+                        ))) = messages.next_if(|item| {
+                            matches!(item, Ok((WsClientMessage::Subscribe { .. }, _)))
+                        })
                     {
-                        requests.push((document_id, mode));
+                        requests.push((document_id, mode, state_vector));
                         bytes += more;
                     }
                     let span =
@@ -611,9 +624,13 @@ impl WsSession<'_> {
 
     async fn dispatch_message(&mut self, socket: &mut WebSocket, message: WsClientMessage) -> bool {
         match message {
-            WsClientMessage::Subscribe { document_id, mode } => {
+            WsClientMessage::Subscribe {
+                document_id,
+                mode,
+                state_vector,
+            } => {
                 return self
-                    .activate_subscriptions(socket, vec![(document_id, mode)])
+                    .activate_subscriptions(socket, vec![(document_id, mode, state_vector)])
                     .await;
             }
             WsClientMessage::Unsubscribe { document_id, mode } => {
@@ -659,14 +676,15 @@ impl WsSession<'_> {
     async fn activate_subscriptions(
         &mut self,
         socket: &mut WebSocket,
-        requests: Vec<(DocumentId, WsSubscriptionMode)>,
+        requests: Vec<(DocumentId, WsSubscriptionMode, Bytes)>,
     ) -> bool {
         let mut requests: Vec<SubscribeRequest> = requests
             .into_iter()
-            .map(|(document_id, mode)| SubscribeRequest {
+            .map(|(document_id, mode, state_vector)| SubscribeRequest {
                 refusal: invalid_subscription(&mode),
                 document_id,
                 mode,
+                state_vector,
             })
             .collect();
         let loaded = match start_subscriptions(
@@ -893,6 +911,9 @@ impl WsSession<'_> {
 struct SubscribeRequest {
     document_id: DocumentId,
     mode: WsSubscriptionMode,
+    /// The state vector of what the subscriber holds of the document, or
+    /// no bytes (`FR-COLLAB-023`).
+    state_vector: Bytes,
     /// The text of the `error` it is answered with, once it is refused.
     refusal: Option<String>,
 }
@@ -1020,7 +1041,31 @@ async fn start_subscriptions(
     // the rest of the batch is served (FR-WS-015).
     let mut loaded = HashMap::with_capacity(readable_ids.len());
     let mut failed = HashMap::new();
-    for (document_id, document) in repository.load_documents(&readable_ids).await? {
+    // FR-COLLAB-023: a document every request of the batch names a state
+    // vector for, the same one, is read as what that vector lacks. A
+    // `sections` request reads values, so it needs the whole document.
+    let mut known: HashMap<DocumentId, Option<&Bytes>> = HashMap::new();
+    for request in requests.iter().filter(|request| request.refusal.is_none()) {
+        let named = (!request.state_vector.is_empty()
+            && !matches!(request.mode, WsSubscriptionMode::Sections { .. }))
+        .then_some(&request.state_vector);
+        known
+            .entry(request.document_id)
+            .and_modify(|held| {
+                if *held != named {
+                    *held = None;
+                }
+            })
+            .or_insert(named);
+    }
+    let known: HashMap<DocumentId, Vec<u8>> = known
+        .into_iter()
+        .filter_map(|(id, vector)| Some((id, vector?.to_vec())))
+        .collect();
+    for (document_id, document) in repository
+        .load_documents_since(&readable_ids, &known)
+        .await?
+    {
         match document {
             Ok(document) => {
                 loaded.insert(document_id, document);
@@ -1092,6 +1137,7 @@ fn subscription_frames(
             WsSubscriptionMode::Sections { sections } => Some(sections.clone()),
             _ => None,
         },
+        since: loaded.is_since(),
     })?;
     match mode {
         // NFR-RELIABILITY-019: the state the repository encoded once.
@@ -1619,10 +1665,10 @@ pub(super) async fn process_ws_message(
     )
     .await?;
     Ok(match outcome {
-        UpdateOutcome::Stored(_) => WsReply::BroadcastUpdate,
+        Persisted::Stored(_) => WsReply::BroadcastUpdate,
         // The command changed nothing, such as defining the shape the
         // document already has (FR-COLLAB-020).
-        UpdateOutcome::Unchanged { .. } => WsReply::NoChange,
+        Persisted::Unchanged { .. } => WsReply::NoChange,
     })
 }
 
@@ -1636,7 +1682,7 @@ pub(super) async fn persist_update(
     document_id: DocumentId,
     actor_id: UserId,
     update: &[u8],
-) -> Result<UpdateOutcome, HandlerError> {
+) -> Result<Persisted, HandlerError> {
     let outcome = state
         .dependencies
         .document_repository
@@ -1644,6 +1690,33 @@ pub(super) async fn persist_update(
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
     Ok(publish_outcome(state, document_id, actor_id, outcome))
+}
+
+/// What became of a change: stored, and relayed as its subscribers share
+/// it, or already held (`FR-COLLAB-020`).
+pub(super) enum Persisted {
+    Stored(Arc<PublishedUpdate>),
+    Unchanged { last_event_id: i64 },
+}
+
+impl Persisted {
+    /// The event that holds the change: the stored one, or the newest the
+    /// document had when it already held it.
+    pub(super) fn event_id(&self) -> i64 {
+        match self {
+            Self::Stored(event) => event.id,
+            Self::Unchanged { last_event_id } => *last_event_id,
+        }
+    }
+
+    /// The stored update, if the change was stored.
+    #[cfg(test)]
+    pub(super) fn stored(&self) -> Option<&crate::ports::repository::DocumentUpdate> {
+        match self {
+            Self::Stored(event) => Some(event),
+            Self::Unchanged { .. } => None,
+        }
+    }
 }
 
 /// Makes a client's document command on the document the repository holds
@@ -1661,7 +1734,7 @@ async fn persist_command(
     document_id: DocumentId,
     actor_id: UserId,
     command: DocumentCommand,
-) -> Result<UpdateOutcome, HandlerError> {
+) -> Result<Persisted, HandlerError> {
     let outcome = state
         .dependencies
         .document_repository
@@ -1677,11 +1750,14 @@ fn publish_outcome(
     document_id: DocumentId,
     actor_id: UserId,
     outcome: UpdateOutcome,
-) -> UpdateOutcome {
+) -> Persisted {
     // FR-COLLAB-020: an update that added nothing was not stored, so there
     // is nothing to relay or audit.
-    let UpdateOutcome::Stored(event) = &outcome else {
-        return outcome;
+    let event = match outcome {
+        UpdateOutcome::Stored(event) => event,
+        UpdateOutcome::Unchanged { last_event_id } => {
+            return Persisted::Unchanged { last_event_id };
+        }
     };
     let metadata_sections = event
         .section_changes
@@ -1705,8 +1781,7 @@ fn publish_outcome(
     // content type, folder, parent, and a blob's referrers) is kept out of
     // the CRDT, so an update cannot change it; the paths that change it
     // publish the change themselves.
-    publish_update(state, document_id, event.clone());
-    outcome
+    Persisted::Stored(publish_update(state, document_id, event))
 }
 
 #[cfg(test)]

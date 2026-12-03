@@ -1,0 +1,76 @@
+import { describe, expect, it } from 'vitest'
+import { WIRE_VERSION } from '@/lib/api/wire'
+import fingerprints from './schemaFingerprint.json'
+import {
+  editorSchemaDescription,
+  editorSchemaFingerprint,
+} from './schemaFingerprint'
+
+/*
+ * FR-WS-016: a change to the editor's document schema raises the wire
+ * version, so a browser running an older schema is disconnected and reloads
+ * before it opens a document written with the newer one.
+ * `schemaFingerprint.json` is append-only: one entry per wire version that
+ * changed the schema.
+ */
+
+interface FingerprintEntry {
+  wire: number
+  fingerprint: string
+}
+
+const entries: FingerprintEntry[] = fingerprints
+
+describe('editor schema fingerprint', () => {
+  // FR-WS-016
+  it('matches the last recorded wire version', async () => {
+    const fingerprint = await editorSchemaFingerprint()
+    const last = entries.at(-1)
+    if (fingerprint !== last?.fingerprint) {
+      expect.fail(
+        [
+          'The editor schema changed: raise `version` in src/controller/websocket.protocol, ' +
+            'run `make wire`, and append { wire: <new version>, fingerprint: ' +
+            `${fingerprint} } to schemaFingerprint.json.`,
+          `Recorded: ${JSON.stringify(last)}`,
+          'Current schema description:',
+          JSON.stringify(JSON.parse(editorSchemaDescription()), null, 2),
+        ].join('\n'),
+      )
+    }
+  })
+
+  // FR-WS-016
+  it('lists wire versions in increasing order, ending at the current one', () => {
+    expect(entries.length).toBeGreaterThan(0)
+    for (let index = 1; index < entries.length; index += 1) {
+      expect(
+        entries[index].wire,
+        `entry ${index} must name a newer wire version than entry ${index - 1}`,
+      ).toBeGreaterThan(entries[index - 1].wire)
+    }
+    // The last entry names the version the build speaks: a version raised
+    // for any reason gets an entry, so a later change of the schema cannot
+    // be recorded under a version browsers already speak.
+    expect(
+      entries.at(-1)?.wire,
+      'add an entry for the current wire version, with the fingerprint it has',
+    ).toBe(WIRE_VERSION)
+    for (const entry of entries) {
+      expect(entry.fingerprint).toMatch(/^[0-9a-f]{64}$/)
+    }
+  })
+
+  // FR-WS-016
+  it('describes the schema without depending on extension order', () => {
+    const description = JSON.parse(editorSchemaDescription())
+    expect(Object.keys(description)).toEqual(['page', 'sectionContent', 'text'])
+    expect(Object.keys(description.page.nodes)).toEqual(
+      [...Object.keys(description.page.nodes)].sort(),
+    )
+    expect(description.page.nodes).toHaveProperty('flowSection')
+    expect(description.page.nodes).toHaveProperty('sectionWidget')
+    expect(description.text.nodes).not.toHaveProperty('heading')
+    expect(description.page.marks).toHaveProperty('link')
+  })
+})

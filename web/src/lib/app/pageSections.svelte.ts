@@ -4,12 +4,17 @@ import { readPageState } from '@/lib/api/documentSockets'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import { canvasOrders, remappedArrowEnds } from '@/lib/models/canvas'
 import {
-  insertPageBlock,
+  insertPageBlocks,
+  movePageBlock,
+  movePageBlocksAfter,
   PAGE_STRUCTURE_ORIGIN,
-  pageBlocksOf,
+  type PageBlockPlace,
+  type PageBlockRoots,
+  pageBlockRoots,
   removePageBlock,
+  repairPageBlocks,
   setPageBlock,
-  setPageBlocks,
+  shownPageBlocks,
 } from '@/lib/collab/pageBlocks'
 import {
   type PageClipboardBlock,
@@ -188,15 +193,11 @@ export function pageImageBlobs(): Set<string> {
   const blobs = new Set<string>()
   const doc = pageDocumentState.collabDoc
   if (!doc) return blobs
-  for (const encoded of pageBlocksOf(doc).toArray()) {
-    let block: { type?: unknown; image?: { blob?: unknown } | null } | null
-    try {
-      block = JSON.parse(encoded) as typeof block
-    } catch {
-      continue
-    }
-    const blob = block?.image?.blob
-    if (block?.type === 'image' && typeof blob === 'string') blobs.add(blob)
+  // FR-SECTION-112: each shown block once.
+  for (const shown of shownPageBlocks(doc)) {
+    const block = shown as { type?: unknown; image?: { blob?: unknown } | null }
+    const blob = block.image?.blob
+    if (block.type === 'image' && typeof blob === 'string') blobs.add(blob)
   }
   return blobs
 }
@@ -303,9 +304,14 @@ export function ensureMinimumPageSection() {
  * Change the page's block list. The change is made in the replica the
  * editor is bound to; that replica's update listener passes it to the WASM
  * replica and to the server (DR-0026).
+ *
+ * `change` finds what it changes by id in the list as it is now, not by a
+ * position read earlier (FR-SECTION-113), and returns false, writing
+ * nothing, when the block is gone. The same transaction removes the
+ * ids readers ignore from the order list (FR-SECTION-112, FR-SECTION-114).
  */
 async function applyPageSectionUpdate(
-  change: (blocks: Y.Array<string>) => void,
+  change: (roots: PageBlockRoots) => boolean,
 ): Promise<boolean> {
   if (!requireLocalWrite()) return false
   const doc = pageDocumentState.collabDoc
@@ -314,7 +320,13 @@ async function applyPageSectionUpdate(
     return false
   }
   try {
-    doc.transact(() => change(pageBlocksOf(doc)), PAGE_STRUCTURE_ORIGIN)
+    let changed = false
+    doc.transact(() => {
+      const roots = pageBlockRoots(doc)
+      changed = change(roots)
+      if (changed) repairPageBlocks(roots)
+    }, PAGE_STRUCTURE_ORIGIN)
+    if (!changed) return false
     // A structural change is sent at once, with any text typed before it.
     flushCollabUpdates()
     refreshSnapshot()
@@ -339,60 +351,67 @@ export function savePageSection(section: PageSectionEntry): Promise<boolean> {
   if (current && sameValue(current, section)) {
     return Promise.resolve(true)
   }
-  return applyPageSectionUpdate((blocks) =>
-    setPageBlock(blocks, index, section),
-  )
-}
-
-export function insertPageSection(
-  index: number,
-  section: PageSectionEntry,
-): Promise<boolean> {
-  return applyPageSectionUpdate((blocks) =>
-    insertPageBlock(blocks, index, section),
-  )
+  // FR-SECTION-113: the block where it is when the write is made.
+  return applyPageSectionUpdate((roots) => setPageBlock(roots, section))
 }
 
 /**
- * Insert `sections` at `index`, in their order, as one change of the block
+ * Insert `section` at a position among the page's blocks, or next to a
+ * block found by its id when the write is made (FR-SECTION-113). False when
+ * that block is gone.
+ */
+export function insertPageSection(
+  place: PageBlockPlace,
+  section: PageSectionEntry,
+): Promise<boolean> {
+  return insertPageSectionsAt(place, [section])
+}
+
+/**
+ * Insert `sections` at `place`, in their order, as one change of the block
  * list, so one undo takes them all back.
  */
 export function insertPageSectionsAt(
-  index: number,
+  place: PageBlockPlace,
   sections: readonly PageSectionEntry[],
 ): Promise<boolean> {
   if (sections.length === 0) return Promise.resolve(true)
-  return applyPageSectionUpdate((blocks) => {
-    let at = Math.max(0, Math.min(index, blocks.length))
-    for (const section of sections) {
-      insertPageBlock(blocks, at, section)
-      at += 1
-    }
-  })
+  return applyPageSectionUpdate((roots) =>
+    insertPageBlocks(roots, sections, place),
+  )
 }
 
 function removePageSection(id: string): Promise<boolean> {
-  const index = pageSectionIndex(id)
-  if (index < 0) return Promise.resolve(false)
-  return applyPageSectionUpdate((blocks) => removePageBlock(blocks, index))
+  if (pageSectionIndex(id) < 0) return Promise.resolve(false)
+  return applyPageSectionUpdate((roots) => removePageBlock(roots, id))
 }
 
 /**
- * Legacy arrange helper kept for the dormant keyboard path. The product no
- * longer exposes section reordering; if it is ever called it rewrites the
- * ordered block array in one update.
+ * Move block `id` to position `index` among the page's blocks: one removal
+ * and one insertion of that block, never a rewrite of the list
+ * (FR-SECTION-114). The keyboard path (`movePageSection`) uses it.
  */
 export function movePageSectionTo(id: string, index: number): Promise<boolean> {
-  const from = pageSectionIndex(id)
-  if (from < 0) return Promise.resolve(false)
-  const next = [...pageSectionsState.pageSections]
-  const [moved] = next.splice(from, 1)
-  if (!moved) return Promise.resolve(false)
-  next.splice(Math.min(index, next.length), 0, moved)
-  // Reordering is not in the page history: applying a whole-array snapshot
-  // would rebuild the editor document and move the caret. Drag remains a
-  // direct operation.
-  return applyPageSectionUpdate((blocks) => setPageBlocks(blocks, next))
+  if (pageSectionIndex(id) < 0) return Promise.resolve(false)
+  // Reordering is not in the page history: the editor follows the block
+  // list without rebuilding its document. Drag remains a direct operation.
+  return applyPageSectionUpdate((roots) => movePageBlock(roots, id, index))
+}
+
+/**
+ * Move blocks `ids`, in this order, to sit together right after block
+ * `after` (null: at the top of the page), as one transaction that moves
+ * only those blocks (FR-SECTION-114). What a drag of one or more blocks
+ * does. False when `after` is gone.
+ */
+export function movePageSectionsTo(
+  ids: readonly string[],
+  after: string | null,
+): Promise<boolean> {
+  if (ids.length === 0) return Promise.resolve(false)
+  return applyPageSectionUpdate((roots) =>
+    movePageBlocksAfter(roots, ids, after),
+  )
 }
 
 export async function addSectionAfter(
@@ -401,9 +420,10 @@ export async function addSectionAfter(
 ): Promise<void> {
   if (!requirePageWrite()) return
   const id = newSectionId()
-  const index = pageSectionIndex(afterKey)
   const saved = await insertPageSection(
-    index >= 0 ? index + 1 : pageSectionsState.pageSections.length,
+    pageSectionIndex(afterKey) >= 0
+      ? { after: afterKey }
+      : pageSectionsState.pageSections.length,
     { id, type: 'text', value },
   )
   if (!saved) return
@@ -420,15 +440,17 @@ export async function addSectionBefore(
   value = '',
 ): Promise<void> {
   if (!requirePageWrite()) return
-  const index = pageSectionIndex(beforeKey)
   // The block may be gone already (another writer removed it).
-  if (index < 0) return
+  if (pageSectionIndex(beforeKey) < 0) return
   const id = newSectionId()
-  const saved = await insertPageSection(index, {
-    id,
-    type: 'text',
-    value,
-  })
+  const saved = await insertPageSection(
+    { before: beforeKey },
+    {
+      id,
+      type: 'text',
+      value,
+    },
+  )
   if (!saved) return
   await tick()
   void focusTextSection(id)

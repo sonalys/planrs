@@ -16,13 +16,13 @@ use tokio::sync::Mutex;
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId, DocumentRepository,
-        DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
-        InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
+        AccessRelation, AccessRepository, ClientOwners, DocumentActivity, DocumentBatchEntry,
+        DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId,
+        DocumentRepository, DocumentSectionChange, DocumentSummary, DocumentUpdate, Invitation,
+        InvitationId, InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
         RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
         UpdateOutcome, User, UserDocumentActivity, UserId, UserProfile, UserRepository,
-        UserSummary, clone_properties, plan_batch_document,
+        UserSummary, claim_clients, clone_properties, plan_batch_document,
     },
 };
 
@@ -904,6 +904,8 @@ struct MemoryDocument {
     /// (`NFR-RELIABILITY-018`). `None` until a command, and again once
     /// anything else changes the stored state.
     live: Option<CrdtDocument>,
+    /// Who writes under each CRDT client id (`FR-COLLAB-024`).
+    clients: ClientOwners,
 }
 
 impl MemoryDocument {
@@ -1080,6 +1082,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 properties: properties.clone(),
                 author_id: None,
                 live: None,
+                clients: ClientOwners::new(),
             },
         );
         Ok(DocumentSummary {
@@ -1140,6 +1143,7 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 properties: merged.clone(),
                 author_id: author,
                 live: None,
+                clients: ClientOwners::new(),
             },
         );
         Ok(Some(DocumentSummary {
@@ -1201,6 +1205,26 @@ impl DocumentRepository for InMemoryDocumentRepository {
             .collect())
     }
 
+    async fn load_documents_since(
+        &self,
+        ids: &[DocumentId],
+        known: &HashMap<DocumentId, Vec<u8>>,
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
+        let mut loaded = self.load_documents(ids).await?;
+        for (id, bytes) in known {
+            let Some(vector) = crate::crdt::decode_state_vector(bytes) else {
+                continue;
+            };
+            if let Some(Ok(document)) = loaded.get(id)
+                && let Some(rest) = document.document().encode_rest(&vector)
+            {
+                let since = LoadedDocument::since(rest, document.last_event_id);
+                loaded.insert(*id, Ok(since));
+            }
+        }
+        Ok(loaded)
+    }
+
     async fn get_document_summary(
         &self,
         id: DocumentId,
@@ -1237,19 +1261,33 @@ impl DocumentRepository for InMemoryDocumentRepository {
             return Err(RepositoryError::DocumentTrashed);
         }
         let mut crdt = document.restored()?;
-        let Some(delta) = crate::crdt::decode_update(update)
-            .and_then(|decoded| crdt.apply_update_and_encode_delta(decoded))
-            .map_err(RepositoryError::from_update_error)?
-        else {
+        // A decoded update is not `Send`: it must not live across an await.
+        let (claims, delta) = {
+            let decoded =
+                crate::crdt::decode_update(update).map_err(RepositoryError::from_update_error)?;
+            let claims = claim_clients(
+                &document.clients,
+                decoded.clients(),
+                Some(actor_id),
+                crdt.held_clocks(),
+            )?;
+            let delta = crdt
+                .apply_update_and_encode_delta(decoded)
+                .map_err(RepositoryError::from_update_error)?;
+            (claims, delta)
+        };
+        let Some(delta) = delta else {
             // The document already holds all of it: no event, no activity
             // (`FR-COLLAB-020`).
             return Ok(Some(UpdateOutcome::Unchanged {
                 last_event_id: document.last_event_id(),
             }));
         };
-        self.store_change(document, &crdt, actor_id, delta)
-            .await
-            .map(Some)
+        let outcome = self.store_change(document, &crdt, actor_id, delta).await?;
+        document
+            .clients
+            .extend(claims.into_iter().map(|client| (client, Some(actor_id))));
+        Ok(Some(outcome))
     }
 
     async fn apply_command(
@@ -1290,6 +1328,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
             }
         };
         let outcome = self.store_change(document, &crdt, actor_id, delta).await?;
+        // The copy's client is the server's.
+        document.clients.entry(crdt.client_id()).or_insert(None);
         document.live = Some(crdt);
         Ok(Some(outcome))
     }
@@ -1796,6 +1836,7 @@ impl DocumentBatchWriter for InMemoryDocumentBatchWriter {
                     properties: plan.properties.clone(),
                     author_id: plan.author_id,
                     live: None,
+                    clients: plan.clients,
                 },
             );
             for (subject_id, relation) in &entry.relations {
@@ -1877,8 +1918,10 @@ mod tests {
     use crate::crdt::{CrdtError, SectionType, SetSection};
     use serde_json::json;
 
+    /// One member for a test's writes: a CRDT client is one member's
+    /// (`FR-COLLAB-024`).
     fn actor_id() -> UserId {
-        UserId::new()
+        UserId::from(uuid::Uuid::from_u128(0x0a))
     }
 
     #[tokio::test]
@@ -2299,7 +2342,7 @@ mod tests {
     async fn compaction_does_not_change_the_author() {
         let repository = InMemoryDocumentRepository::default();
         let first = actor_id();
-        let second = actor_id();
+        let second = UserId::new();
         assert!(
             repository
                 .get_document_activity(DocumentId::new())
@@ -2320,14 +2363,23 @@ mod tests {
         assert_eq!(unwritten.author_at, None);
         assert_eq!(unwritten.last_editor_id, None);
 
-        let mut client = CrdtDocument::new();
+        // Each member writes under a CRDT client of their own.
+        let mut clients = [CrdtDocument::new(), CrdtDocument::new()];
+        for client in &mut clients {
+            client.enable_update_recording();
+        }
         for index in 0..6 {
+            let (client, actor) = if index == 0 {
+                (&mut clients[0], first)
+            } else {
+                (&mut clients[1], second)
+            };
             client
                 .set_property(&format!("p{index}"), &json!(index))
                 .unwrap();
-            let actor = if index == 0 { first } else { second };
+            let update = client.take_recorded_update().unwrap();
             repository
-                .append_update(document.id, actor, &client.encode_state())
+                .append_update(document.id, actor, &update)
                 .await
                 .unwrap();
         }
@@ -2373,7 +2425,7 @@ mod tests {
     async fn a_replayed_update_records_no_event_activity_or_editor() {
         let repository = InMemoryDocumentRepository::default();
         let editor = actor_id();
-        let other = actor_id();
+        let other = UserId::new();
         let document = repository
             .create_document(&json!({"content_type": "page", "folder": "projects"}))
             .await
@@ -2395,8 +2447,26 @@ mod tests {
             .unwrap();
         assert_eq!(before.last_editor_id, Some(editor));
 
+        // FR-COLLAB-024: another member cannot write under the editor's
+        // CRDT client; what the document already holds adds nothing under
+        // it, so that is answered like any replay.
+        client.set_property("title", &json!("Twice")).unwrap();
+        assert!(matches!(
+            repository
+                .append_update(document.id, other, &client.encode_state())
+                .await,
+            Err(RepositoryError::ForeignClient)
+        ));
+        assert!(matches!(
+            repository
+                .append_update(document.id, other, &update)
+                .await
+                .unwrap()
+                .unwrap(),
+            UpdateOutcome::Unchanged { .. }
+        ));
         let replayed = repository
-            .append_update(document.id, other, &update)
+            .append_update(document.id, editor, &update)
             .await
             .unwrap()
             .unwrap();

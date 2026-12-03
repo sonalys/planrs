@@ -1,4 +1,5 @@
 import type * as Y from 'yjs'
+import { mapRoot } from './pageBody'
 
 /**
  * Which objects a canvas lists, in the page document (DR-0031).
@@ -10,7 +11,7 @@ import type * as Y from 'yjs'
  * replicas adding, removing, or restacking different objects never touch the
  * same entry. `<block>|#height` holds the height of the block.
  */
-const CANVAS_OBJECTS_ROOT = 'canvas_objects'
+const CANVAS_OBJECTS_ROOT = mapRoot('canvas-objects')
 const HEIGHT_KEY = '#height'
 
 export interface CanvasOverlay {

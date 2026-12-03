@@ -27,6 +27,7 @@ export const wasmcrdtdocument_encodeState: (a: number, b: number) => void;
 export const wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
+export const wasmcrdtdocument_mergeTrustedUpdate: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_new: () => number;
 export const wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number) => void;
 export const wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;

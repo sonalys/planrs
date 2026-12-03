@@ -230,6 +230,23 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   text, on a focused image or canvas, or with the caret before or after that
   block) shall never move focus to the page title or the page properties
   table.
+- **FR-SECTION-112** A page shall show each block once. The blocks are a
+  map from a block's id to the block and a list of ids that orders them
+  (DR-0058); when the list holds an id more than once, because two people
+  moved that block at once, every reader shall take its first place and
+  ignore the others, an id the map holds no block for shall be skipped, and
+  a block whose id is not in the list shall not be shown. Two people
+  changing one block shall leave one block, with one of the two values.
+- **FR-SECTION-113** Changing, removing, or inserting next to a block shall
+  find the block by its id when the write is made, never by a position read
+  earlier; when the block is no longer on the page, the write shall change
+  nothing and report failure as a missing block does.
+- **FR-SECTION-114** Moving a block shall change only its place in the
+  order list, in one transaction, also for several blocks dragged together,
+  so a change someone else makes to a moved block stays; it shall never
+  write a block the page does not own. A structural write shall remove, in
+  the same transaction, the ids the list holds more than once or holds no
+  block for.
 - **FR-SECTION-024** When a writer inserts a table block with a section
   command, the system shall move focus to the table's first cell.
 - **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
@@ -881,6 +898,18 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   first block meet directly, keeping the caret column; a row the keys reach
   near the top of the page stays below the top bar. A first image or canvas
   leaves through the same `focusAdjacentPageSection`.
+- `FR-SECTION-112`–`FR-SECTION-114` — `pageBlocks.test.ts` syncs two
+  documents: two changes of one block leave one entry; two moves of one
+  block leave its id twice, shown once at the same place on both, and the
+  next structural write leaves one; a block removed while it is edited stays
+  removed; a move and a change of one block both stay; two drags of
+  different blocks duplicate nothing; a move on a 200-block page is one
+  removal and one insertion under 64 bytes that leaves the map alone; a
+  write naming a missing block changes nothing. `pageSections.svelte.test.ts`
+  saves, removes, and inserts after a remote insert the shown list has not
+  picked up, and drags two blocks in one transaction.
+  `a_block_two_people_changed_or_moved_at_once_is_shown_once` in
+  `src/crdt.rs` holds the shared core to the same rules.
 - `FR-SECTION-111` — `PageSections.selection.browser.test.ts` presses
   ArrowLeft on a canvas that is the page's first block and from the caret
   after it and expects the canvas to keep the focus, then ArrowUp and expects

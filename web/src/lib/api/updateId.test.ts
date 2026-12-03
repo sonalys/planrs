@@ -34,28 +34,41 @@ describe('update ids', () => {
     await initWasm()
   })
 
+  /** The text of a rich-text root of `doc`, made when there is none. */
+  function bodyText(doc: Y.Doc): Y.XmlText {
+    const fragment = doc.getXmlFragment('text:page-body')
+    const existing = fragment.get(0)
+    if (existing instanceof Y.XmlText) return existing
+    const text = new Y.XmlText()
+    fragment.insert(0, [text])
+    return text
+  }
+
   it('match the ranges Yjs reads from updates Yjs made', () => {
     const left = new Y.Doc()
     left.clientID = 4_000_000_001
     const right = new Y.Doc()
     right.clientID = 17
-    const typed = yjsUpdate(left, () => left.getText('t').insert(0, 'hello'))
+    // The text itself, then five characters in it.
+    const typed = yjsUpdate(left, () => bodyText(left).insert(0, 'hello'))
     const more = yjsUpdate(left, () => {
-      left.getText('t').insert(5, ' world')
-      left.getMap('m').set('k', 1)
+      bodyText(left).insert(5, ' world')
+      left.getMap('map:properties').set('k', 1)
     })
     Y.applyUpdate(right, Y.mergeUpdates([typed, more]))
-    const other = yjsUpdate(right, () => right.getArray('a').insert(0, [1, 2, 3]))
+    const other = yjsUpdate(right, () =>
+      right.getArray('list:page-block-order').insert(0, ['1', '2', '3']),
+    )
     const merged = Y.mergeUpdates([typed, more, other])
     // A gap between this client's two runs: Yjs writes a skip between them.
     const gapped = Y.mergeUpdates([typed, other, yjsUpdate(left, () => {
-      left.getText('t').insert(0, '!')
+      bodyText(left).insert(0, '!')
     })])
 
     for (const update of [typed, more, other, merged, gapped]) {
       expect(updateId(update)).toBe(yjsId(update))
     }
-    expect(updateId(typed)).toBe('4000000001:0-5')
+    expect(updateId(typed)).toBe('4000000001:0-6')
     expect(updateId(merged)).toBe(`17:0-3,4000000001:0-${yjsId(more).split('-')[1]}`)
   })
 
@@ -77,8 +90,8 @@ describe('update ids', () => {
 
   it('name an update that only deletes by the hash of its bytes', () => {
     const doc = new Y.Doc()
-    yjsUpdate(doc, () => doc.getText('t').insert(0, 'hello'))
-    const deleted = yjsUpdate(doc, () => doc.getText('t').delete(1, 2))
+    yjsUpdate(doc, () => bodyText(doc).insert(0, 'hello'))
+    const deleted = yjsUpdate(doc, () => bodyText(doc).delete(1, 2))
     expect(Y.parseUpdateMeta(deleted).from.size).toBe(0)
 
     const id = updateId(deleted)

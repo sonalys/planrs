@@ -12,6 +12,7 @@ vi.mock('./chunks', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./chunks')>()),
   MAX_UPDATE_SIZE: 4096,
 }))
+import { chunkFrames } from './chunks'
 import { documentId, newDocumentId } from '@/lib/models/ids'
 import { decodeClientFrame } from '@/test/wireCodec'
 import type { ClientMessage } from './wire'
@@ -243,16 +244,19 @@ describe('document sockets', () => {
         type: 'subscribe',
         document_id: titleTarget,
         mode: { kind: 'sections', sections: ['title'] },
+        state_vector: new Uint8Array(),
       },
       {
         type: 'subscribe',
         document_id: propertyTarget,
         mode: { kind: 'sections', sections: ['properties'] },
+        state_vector: new Uint8Array(),
       },
       {
         type: 'subscribe',
         document_id: sectionTarget,
         mode: { kind: 'sections', sections: ['overview'] },
+        state_vector: new Uint8Array(),
       },
     ])
 
@@ -337,6 +341,7 @@ describe('document sockets', () => {
         type: 'subscribe',
         document_id: indexId,
         mode: { kind: 'stream' },
+        state_vector: new Uint8Array(),
       },
     ])
     transport.receiveJSON({
@@ -396,6 +401,7 @@ describe('document sockets', () => {
         type: 'subscribe',
         document_id: target,
         mode: { kind: 'document' },
+        state_vector: new Uint8Array(),
       },
     ])
     transport.receiveJSON({
@@ -546,6 +552,7 @@ describe('document sockets', () => {
         type: 'subscribe',
         document_id: indexId,
         mode: { kind: 'stream' },
+        state_vector: new Uint8Array(),
       },
     ])
     transport.receiveJSON({
@@ -643,7 +650,7 @@ describe('document sockets', () => {
     const transport = await openedSocket()
     await subscriptions(transport)
     const doc = new Y.Doc()
-    doc.getMap('properties').set('title', 'First')
+    doc.getMap('map:properties').set('title', 'First')
     const state = Y.encodeStateAsUpdate(doc)
     // The acknowledgement and the first state share a frame (FR-WS-008).
     transport.receiveFrame(
@@ -653,7 +660,7 @@ describe('document sockets', () => {
     await vi.waitFor(() => expect(states).toHaveLength(1))
     // An event and the update it announces share a frame (FR-WS-009).
     const before = Y.encodeStateVector(doc)
-    doc.getMap('properties').set('title', 'Second')
+    doc.getMap('map:properties').set('title', 'Second')
     transport.receiveFrame(
       { type: 'document_event', document_id: target, id: 2, resync: false },
       { type: 'update', document_id: target, payload: Y.encodeStateAsUpdate(doc, before) },
@@ -720,7 +727,7 @@ describe('document sockets', () => {
     const transport = await openedSocket()
     await subscriptions(transport)
     const doc = new Y.Doc()
-    doc.getMap('properties').set('title', 'State')
+    doc.getMap('map:properties').set('title', 'State')
     transport.receiveFrame(
       { type: 'subscribed', document_id: target, scope: 'stream', last_event_id: 1 },
       { type: 'update', document_id: target, payload: Y.encodeStateAsUpdate(doc) },
@@ -1198,13 +1205,31 @@ describe('update answers', () => {
       .length
   }
 
-  function acknowledge(transport: FakeWebSocket, id: string, scope: string): void {
+  /**
+   * The server acknowledges a subscription; with `since`, the state that
+   * follows holds only what its state vector lacked (FR-COLLAB-023).
+   */
+  function acknowledge(
+    transport: FakeWebSocket,
+    id: string,
+    scope: string,
+    since = false,
+  ): void {
     transport.receiveJSON({
       type: 'subscribed',
       document_id: id,
       scope,
       last_event_id: 0,
+      since,
     })
+  }
+
+  /** The state vector each subscription of the document named, in order. */
+  function sentStateVectors(transport: FakeWebSocket, id: string): Uint8Array[] {
+    return transport
+      .jsonMessages()
+      .filter((message) => message.type === 'subscribe' && message.document_id === id)
+      .map((message) => message.state_vector as Uint8Array)
   }
 
   let eventId = 100
@@ -2532,6 +2557,222 @@ describe('update answers', () => {
       ack(transport, id)
       ack(transport, id)
       await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+    })
+  })
+
+  // FR-COLLAB-023: a subscription names what the device holds of the
+  // document as the server stored it, and the server sends only the rest.
+  describe('subscriptions that name what the device holds', () => {
+    /**
+     * A stream socket holding state A, another member's C, and its own U the
+     * server stored, with its own L unanswered when the connection drops.
+     * Returns once the next connection subscribed; `server` is what the
+     * server stored: A, C, and U.
+     */
+    async function reconnectedHolder(id: ReturnType<typeof documentId>) {
+      const { socket, transport, writer, doc } = await streamWithStateA(id)
+      const A = doc.encodeState()
+      const server = new Y.Doc()
+      Y.applyUpdate(server, A)
+      const remote = copyOf(A)
+      const C = remote.setProperty('remote', '"C"')
+      relay(transport, id, C)
+      Y.applyUpdate(server, C)
+      await vi.waitFor(() => expect(contentOf(doc).properties.remote).toBe('C'))
+      const U = doc.setProperty('kept', '"U"')
+      const kept = socket.sendUpdate(U)
+      ack(transport, id)
+      expect(await updateOutcome(kept ?? '')).toBe('stored')
+      Y.applyUpdate(server, U)
+      const L = doc.setProperty('local', '"L"')
+      expect(socket.sendUpdate(L)).not.toBeNull()
+
+      transport.close()
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), {
+        timeout: 4_000,
+      })
+      const next = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(next, id)).toBe(1))
+      const [vector] = sentStateVectors(next, id)
+      if (!vector) throw new Error('no subscription')
+      return { transport, next, writer, doc, server, remote, L, vector }
+    }
+
+    /** The properties every view ends with in `reconnectedHolder`. */
+    const STORED = { title: 'A', remote: 'C', kept: 'U' }
+
+    // FR-COLLAB-023
+    it('names the confirmed copy, and no unanswered update, when it subscribes again', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000360')
+      const { transport, server, L, vector } = await reconnectedHolder(id)
+
+      // The first subscription held nothing.
+      expect(sentStateVectors(transport, id).map((sent) => sent.length)).toEqual([0])
+      expect(Y.decodeStateVector(vector)).toEqual(
+        Y.decodeStateVector(Y.encodeStateVector(server)),
+      )
+      // The update the server never answered is not named as held.
+      const withLocal = new Y.Doc()
+      Y.applyUpdate(withLocal, Y.encodeStateAsUpdate(server))
+      Y.applyUpdate(withLocal, L)
+      expect(Y.decodeStateVector(vector)).not.toEqual(
+        Y.decodeStateVector(Y.encodeStateVector(withLocal)),
+      )
+    })
+
+    // FR-COLLAB-023: whole or in chunks, every view gets the whole state.
+    it.each([
+      { chunked: false, since: true },
+      { chunked: true, since: true },
+      { chunked: true, since: false },
+    ])('completes a state sent since what it holds (%o)', async ({ chunked, since }) => {
+      const id = documentId(
+        `0190a000-0000-7000-8000-00000000036${chunked ? (since ? 2 : 3) : 1}`,
+      )
+      const { next, writer, doc, server, remote, L, vector } = await reconnectedHolder(id)
+      // Another member wrote while the connection was down.
+      const during = chunked ? 'D'.repeat(300_000) : 'D'
+      Y.applyUpdate(server, remote.setProperty('during', JSON.stringify(during)))
+      const state = since
+        ? Y.encodeStateAsUpdate(server, vector)
+        : Y.encodeStateAsUpdate(server)
+      if (since) {
+        expect(state.length).toBeLessThan(Y.encodeStateAsUpdate(server).length)
+      }
+      const frames = chunkFrames(state)
+      expect(frames.length > 1).toBe(chunked)
+
+      acknowledge(next, id, 'stream', since)
+      for (const frame of frames) next.receiveBinary(binaryFrame(id, frame))
+
+      const expected = { ...STORED, during }
+      await vi.waitFor(() =>
+        expect(contentOf(writer.state.doc ?? doc).properties).toMatchObject({
+          ...expected,
+          local: 'L',
+        }),
+      )
+      // The unanswered update goes again on the new connection.
+      await vi.waitFor(() => expect(next.binaryFrames()).toHaveLength(1))
+      expect([...(next.binaryFrames()[0]?.subarray(16) ?? [])]).toEqual([...L])
+      // The device's copy and a subscriber that joins hold the whole document.
+      const blocks = contentOf(copyOf(Y.encodeStateAsUpdate(server))).blocks
+      expect(blocks).toHaveLength(2)
+      await vi.waitFor(async () => {
+        const copy = await readCachedState(id)
+        if (!copy) throw new Error('no copy')
+        const content = contentOf(copyOf(copy))
+        expect(content.properties).toMatchObject(expected)
+        expect(content.blocks).toEqual(blocks)
+      })
+      const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
+      const content = contentOf(copyOf(await joined.waitForInitial()))
+      expect(content.properties).toMatchObject(expected)
+      expect(content.blocks).toEqual(blocks)
+    })
+
+    // FR-COLLAB-023
+    it('asks for the whole state when it holds no copy to complete one with', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000364')
+      const writer = holder()
+      const socket = open(new DocumentSocket(id, { kind: 'stream' }, writer.handlers))
+      const transport = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(1))
+      const whole = copyOf(stateA())
+      const rest = whole.setProperty('extra', '"E"')
+
+      acknowledge(transport, id, 'stream', true)
+      transport.receiveBinary(binaryFrame(id, rest))
+
+      await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
+      expect(sentStateVectors(transport, id).map((sent) => sent.length)).toEqual([0, 0])
+      expect(socket.hasInitialState()).toBe(false)
+      expect(writer.state.doc).toBeNull()
+
+      acknowledge(transport, id, 'stream')
+      transport.receiveBinary(binaryFrame(id, whole.encodeState()))
+      await vi.waitFor(() => expect(writer.state.doc).not.toBeNull())
+      expect(contentOf(writer.state.doc ?? whole)).toEqual(contentOf(whole))
+    })
+
+    // FR-COLLAB-023
+    it('asks for the whole state when what it is sent misses what it builds on', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000365')
+      const { next, writer, doc, server } = await reconnectedHolder(id)
+      // E2 builds on E1, which the device never got.
+      const other = copyOf(Y.encodeStateAsUpdate(server))
+      other.setProperty('extra', '"E1"')
+      const dependent = other.setProperty('extra', '"E2"')
+      expect(acceptedOn(Y.encodeStateAsUpdate(server), dependent)).toBe(false)
+
+      acknowledge(next, id, 'stream', true)
+      next.receiveBinary(binaryFrame(id, dependent))
+
+      await vi.waitFor(() => expect(subscribeCount(next, id)).toBe(2))
+      expect(sentStateVectors(next, id)[1]).toEqual(new Uint8Array())
+      expect(contentOf(writer.state.doc ?? doc).properties.extra).toBeUndefined()
+
+      acknowledge(next, id, 'stream')
+      next.receiveBinary(binaryFrame(id, other.encodeState()))
+      await vi.waitFor(() =>
+        expect(contentOf(writer.state.doc ?? doc).properties).toMatchObject({
+          ...STORED,
+          extra: 'E2',
+        }),
+      )
+    })
+
+    // FR-COLLAB-023
+    it('names nothing for a sections subscription', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000366')
+      const { transport } = await streamWithStateA(id)
+      open(new DocumentSocket(id, { kind: 'sections', sections: ['title'] }, {}))
+      await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
+
+      transport.close()
+      await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2), {
+        timeout: 4_000,
+      })
+      const next = await openedSocket()
+      await vi.waitFor(() => expect(subscribeCount(next, id)).toBe(2))
+
+      const named = (sent: FakeWebSocket) =>
+        sent
+          .jsonMessages()
+          .filter((message) => message.type === 'subscribe' && message.document_id === id)
+          .map((message) => ({
+            kind: (message.mode as { kind: string }).kind,
+            named: (message.state_vector as Uint8Array).length > 0,
+          }))
+      expect(named(transport)).toEqual([
+        { kind: 'stream', named: false },
+        { kind: 'sections', named: false },
+      ])
+      expect(named(next)).toEqual([
+        { kind: 'stream', named: true },
+        { kind: 'sections', named: false },
+      ])
+    })
+
+    // FR-COLLAB-023: the state a rollback asks for replaces what it holds.
+    it('names nothing for a document being rolled back', async () => {
+      const id = documentId('0190a000-0000-7000-8000-000000000367')
+      const { transport, writer, doc } = await streamWithStateA(id)
+      const A = doc.encodeState()
+      // Another tab rolled the document back.
+      const peer = new BroadcastChannel('planrs-local-updates')
+      try {
+        peer.postMessage({ documentId: id, rollback: newUpdateKey() })
+        await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
+        expect(sentStateVectors(transport, id).map((sent) => sent.length)).toEqual([
+          0, 0,
+        ])
+        acknowledge(transport, id, 'stream')
+        transport.receiveBinary(binaryFrame(id, A))
+        await vi.waitFor(() => expect(writer.state.resets).toBe(1))
+      } finally {
+        peer.close()
+      }
     })
   })
 })

@@ -2,7 +2,10 @@
 
 Status: accepted (2026-12-03); amends DR-0051 (missing predecessors are a
 retryable refusal), DR-0006 (what a log row holds), and DR-0050 (refusals
-that do not let go of the cached document, the server's own edits)
+that do not let go of the cached document, the server's own edits); amended
+by DR-0058 (2026-12-03): the reader checks updates against the document
+grammar, and client ids, state vectors on subscribe, and root kinds, listed
+here as follow-ups, are decided there
 
 ## Context
 

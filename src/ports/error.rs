@@ -44,6 +44,11 @@ pub enum RepositoryError {
     /// stored.
     #[error("The document would be larger than a document may be")]
     DocumentTooLarge,
+    /// A client's update adds items under a CRDT client id that another
+    /// member, or nobody, writes under (`FR-COLLAB-024`). Nothing was
+    /// stored.
+    #[error("The update writes under another editing session's identity")]
+    ForeignClient,
     /// Stored data failed to decode; a bug or corruption, never the caller's
     /// fault.
     #[error("{context}")]
@@ -93,6 +98,7 @@ impl RepositoryError {
                 | Self::MissingPredecessors
                 | Self::InvalidCommand(_)
                 | Self::DocumentTooLarge
+                | Self::ForeignClient
         )
     }
 
@@ -150,6 +156,7 @@ mod tests {
             RepositoryError::IdentityTaken,
             RepositoryError::InvalidUpdate("truncated".to_string()),
             RepositoryError::DocumentTooLarge,
+            RepositoryError::ForeignClient,
             RepositoryError::MissingPredecessors,
             RepositoryError::InvalidCommand("shape 'task' is not defined".to_string()),
         ] {

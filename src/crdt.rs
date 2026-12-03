@@ -16,8 +16,8 @@ use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use yrs::types::Event;
 use yrs::{
-    Any, Array, ArrayRef, DeepObservable, Doc, In, Map, MapRef, Number, ReadTxn, StateVector,
-    Transact, Update, WriteTxn, types::ToJson, updates::decoder::Decode,
+    Any, Array, ArrayRef, DeepObservable, Doc, Map, MapRef, Number, ReadTxn, StateVector, Transact,
+    Update, WriteTxn, types::ToJson, updates::decoder::Decode,
 };
 
 const SHAPE_DEFINITION: &str = "definition";
@@ -32,11 +32,31 @@ pub const PROPERTIES_SECTION: &str = "properties";
 /// `properties` section.
 pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "parent"];
 
-/// A page body is one ordered array of opaque JSON blocks. The server never
-/// interprets a block: text HTML, headings, checklists, tables, and views are
-/// all just values in the same array. Block order is array order, so there is
-/// no separate section map or order index to keep in sync.
-pub const PAGE_BLOCKS_ROOT: &str = "page_blocks";
+/// A page's blocks: a flat map from a block's id to the block, a plain
+/// object the server never interprets (text, headings, checklists, tables,
+/// and views alike). Two people changing one block resolve to one value;
+/// there is never a second block with its id (DR-0058).
+pub const PAGE_BLOCKS_ROOT: &str = "map:page-blocks";
+
+/// The order of a page's blocks: a list of their ids. Only this list
+/// changes when a block is inserted, removed, or moved.
+pub const PAGE_BLOCK_ORDER_ROOT: &str = "list:page-block-order";
+
+/// The root that holds a document's shape. The name of every root starts
+/// with its kind (`map:`, `list:`, `text:`; DR-0058); these are the roots
+/// the core reads, and the only ones it knows by name.
+pub const SHAPE_ROOT: &str = "map:shape";
+
+/// The root that holds a document's sections, by name.
+pub const SECTIONS_ROOT: &str = "map:sections";
+
+/// The root that holds a document's properties, by name.
+pub const PROPERTIES_ROOT: &str = "map:properties";
+
+/// How many roots a document may have (NFR-RELIABILITY-029). Every root
+/// stays in memory for as long as the document does, whatever became of
+/// its content.
+pub const MAX_ROOTS: usize = 65_536;
 
 /// The v1 encoding of an update that adds and deletes nothing.
 const EMPTY_UPDATE: [u8; 2] = [0, 0];
@@ -97,11 +117,29 @@ fn json_to_any(value: &Value) -> Result<Any, CrdtError> {
     Any::deserialize(value).map_err(|error| CrdtError::Serialization(error.to_string()))
 }
 
+/// A page block's id, when it has one.
+fn page_block_id(block: &Value) -> Option<&str> {
+    block.get("id").and_then(Value::as_str)
+}
+
 fn validate_page_blocks(blocks: &[Value]) -> Result<(), CrdtError> {
-    if blocks.iter().any(|block| !block.is_object()) {
-        return Err(CrdtError::InvalidSnapshot(
-            "page blocks must be objects".into(),
-        ));
+    let mut ids = std::collections::HashSet::new();
+    for block in blocks {
+        if !block.is_object() {
+            return Err(CrdtError::InvalidSnapshot(
+                "page blocks must be objects".into(),
+            ));
+        }
+        let Some(id) = page_block_id(block).filter(|id| !id.is_empty()) else {
+            return Err(CrdtError::InvalidSnapshot(
+                "a page block must have an id".into(),
+            ));
+        };
+        if !ids.insert(id) {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "two page blocks have the id '{id}'"
+            )));
+        }
     }
     Ok(())
 }
@@ -422,7 +460,8 @@ pub struct CrdtDocument {
     shape: MapRef,
     sections: MapRef,
     properties: MapRef,
-    page_blocks: ArrayRef,
+    page_blocks: MapRef,
+    page_block_order: ArrayRef,
     /// Set whenever a structural root (shape, sections, properties, page
     /// layout) changes. Rich-text fragments are separate roots, so ordinary
     /// typing does not set it. Used to skip full snapshot validation on the
@@ -519,10 +558,11 @@ impl Default for CrdtDocument {
 impl CrdtDocument {
     pub fn new() -> Self {
         let doc = Doc::new();
-        let shape = doc.get_or_insert_map("shape");
-        let sections = doc.get_or_insert_map("sections");
-        let properties = doc.get_or_insert_map(PROPERTIES_SECTION);
-        let page_blocks = doc.get_or_insert_array(PAGE_BLOCKS_ROOT);
+        let shape = doc.get_or_insert_map(SHAPE_ROOT);
+        let sections = doc.get_or_insert_map(SECTIONS_ROOT);
+        let properties = doc.get_or_insert_map(PROPERTIES_ROOT);
+        let page_blocks = doc.get_or_insert_map(PAGE_BLOCKS_ROOT);
+        let page_block_order = doc.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
         let structure_changed = Arc::new(AtomicBool::new(false));
         // Any event below a structural root counts, whatever shared type
         // raised it. A value in these roots may itself be a shared type, and
@@ -540,6 +580,10 @@ impl CrdtDocument {
         }
         let observed_structure = structure_changed.clone();
         page_blocks.observe_deep("page_blocks_structure", move |_txn, _events| {
+            observed_structure.store(true, Ordering::Relaxed);
+        });
+        let observed_structure = structure_changed.clone();
+        page_block_order.observe_deep("page_block_order_structure", move |_txn, _events| {
             observed_structure.store(true, Ordering::Relaxed);
         });
         let shape_stale = Arc::new(AtomicBool::new(true));
@@ -582,6 +626,7 @@ impl CrdtDocument {
             sections,
             properties,
             page_blocks,
+            page_block_order,
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
@@ -825,20 +870,99 @@ impl CrdtDocument {
         Ok(value.as_object().cloned().unwrap_or_default())
     }
 
-    fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Result<Vec<Value>, CrdtError> {
-        // One walk over the array; reading by index walks from its start
-        // for every block.
-        self.page_blocks
+    /// The ids in the order list, as stored: an id two people moved at once
+    /// is there twice.
+    fn stored_block_order<T: ReadTxn>(&self, txn: &T) -> Result<Vec<String>, CrdtError> {
+        self.page_block_order
             .iter(txn)
-            .map(|value| {
-                let value = any_to_json(value.to_json(txn))?;
-                let text = value.as_str().ok_or_else(|| {
-                    CrdtError::InvalidSnapshot("page blocks must be JSON strings".into())
-                })?;
-                serde_json::from_str(text)
-                    .map_err(|error| CrdtError::InvalidSnapshot(error.to_string()))
+            .map(|value| match value {
+                yrs::Out::Any(Any::String(id)) => Ok(id.to_string()),
+                _ => Err(CrdtError::InvalidSnapshot(
+                    "the block order must be a list of ids".into(),
+                )),
             })
             .collect()
+    }
+
+    /// The blocks the page shows, in order: each id of the order list once,
+    /// at its first place (FR-SECTION-112), with the block the map holds
+    /// under it. An id without a block is skipped; a block whose id is not
+    /// in the list is not shown.
+    fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Result<Vec<Value>, CrdtError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut shown = Vec::new();
+        for id in self.stored_block_order(txn)? {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            let Some(stored) = self.page_blocks.get(txn, &id) else {
+                continue;
+            };
+            // A block is a plain value: the map holds no shared type
+            // (DR-0058).
+            let yrs::Out::Any(block) = stored else {
+                return Err(CrdtError::InvalidSnapshot(
+                    "a page block must be a plain object".into(),
+                ));
+            };
+            check_js_integers(&block, "a page block")?;
+            let block = any_to_json(block)?;
+            if page_block_id(&block) != Some(id.as_str()) {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "the page block stored under '{id}' has another id"
+                )));
+            }
+            shown.push(block);
+        }
+        Ok(shown)
+    }
+
+    /// The id of the block shown at `index`.
+    fn shown_block_id<T: ReadTxn>(&self, txn: &T, index: u32) -> Result<String, CrdtError> {
+        self.page_blocks_value(txn)?
+            .get(index as usize)
+            .and_then(page_block_id)
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                CrdtError::InvalidSnapshot(format!("page block index {index} is out of range"))
+            })
+    }
+
+    /// Takes every place of `id` out of the order list and returns the
+    /// first, if it had one.
+    fn remove_from_order(
+        &self,
+        txn: &mut yrs::TransactionMut<'_>,
+        id: &str,
+    ) -> Result<Option<u32>, CrdtError> {
+        let places: Vec<u32> = (0u32..)
+            .zip(self.stored_block_order(txn)?)
+            .filter(|(_, stored)| stored == id)
+            .map(|(place, _)| place)
+            .collect();
+        // From the end, so earlier places stay what they were.
+        for place in places.iter().rev() {
+            self.page_block_order.remove(txn, *place);
+        }
+        Ok(places.first().copied())
+    }
+
+    /// Where in the stored order list the block shown at `index` is; the
+    /// end of the list when fewer are shown.
+    fn order_place<T: ReadTxn>(&self, txn: &T, index: u32) -> Result<u32, CrdtError> {
+        let mut seen = std::collections::HashSet::new();
+        let mut shown = 0u32;
+        let order = self.stored_block_order(txn)?;
+        for (place, id) in (0u32..).zip(&order) {
+            if !seen.insert(id.as_str()) || self.page_blocks.get(txn, id).is_none() {
+                continue;
+            }
+            if shown == index {
+                return Ok(place);
+            }
+            shown += 1;
+        }
+        Ok(self.page_block_order.len(txn))
     }
 
     /// Returns the ordered page body as one vector of opaque blocks.
@@ -848,59 +972,89 @@ impl CrdtDocument {
     )]
     pub fn get_page_blocks(&self) -> Result<Vec<Value>, CrdtError> {
         let txn = self.doc.transact();
-        let blocks = self.page_blocks_value(&txn)?;
-        validate_page_blocks(&blocks)?;
-        Ok(blocks)
+        self.page_blocks_value(&txn)
     }
 
-    fn encoded_page_block(value: &Value) -> Result<String, CrdtError> {
-        if !value.is_object() {
-            return Err(CrdtError::InvalidSnapshot(
-                "page blocks must be objects".into(),
-            ));
-        }
-        serde_json::to_string(value).map_err(|error| CrdtError::Serialization(error.to_string()))
+    /// A block as the map stores it, and its id.
+    fn stored_page_block(value: &Value) -> Result<(String, Any), CrdtError> {
+        validate_page_blocks(std::slice::from_ref(value))?;
+        let block = json_to_any(value)?;
+        check_js_integers(&block, "a page block")?;
+        // Checked above: the block has an id.
+        let id = page_block_id(value).unwrap_or_default().to_owned();
+        Ok((id, block))
     }
 
-    /// Replaces one block in place. No id lookup and no separate order index:
-    /// the array position is the block position.
+    /// Replaces the block shown at `index`, in its place. A block of
+    /// another id takes that place under its own id.
     pub fn set_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
-        let json = Self::encoded_page_block(value)?;
+        let (id, block) = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
-        if index >= self.page_blocks.len(&txn) {
-            return Err(CrdtError::InvalidSnapshot(format!(
-                "page block index {index} is out of range"
-            )));
+        let shown = self.shown_block_id(&txn, index)?;
+        if shown != id {
+            if self.page_blocks.get(&txn, &id).is_some() {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "two page blocks have the id '{id}'"
+                )));
+            }
+            // A place the list kept for a block that is gone.
+            self.remove_from_order(&mut txn, &id)?;
+            let place = self.remove_from_order(&mut txn, &shown)?.unwrap_or(0);
+            self.page_blocks.remove(&mut txn, &shown);
+            self.page_block_order.insert(&mut txn, place, id.clone());
         }
-        self.page_blocks.remove(&mut txn, index);
-        self.page_blocks.insert(&mut txn, index, In::from(json));
+        // Writing the block it already is changes nothing
+        // (NFR-RELIABILITY-021).
+        self.page_blocks.try_update(&mut txn, id, block);
         Ok(())
     }
 
-    /// Inserts a block at the requested position.
+    /// Inserts a block before the one shown at `index`, or at the end.
     pub fn insert_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
-        let json = Self::encoded_page_block(value)?;
+        let (id, block) = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
-        let len = self.page_blocks.len(&txn);
-        self.page_blocks
-            .insert(&mut txn, index.min(len), In::from(json));
+        if self.page_blocks.get(&txn, &id).is_some() && self.stored_block_order(&txn)?.contains(&id)
+        {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "two page blocks have the id '{id}'"
+            )));
+        }
+        // A place the list kept for a block that is gone is not this
+        // block's: it goes where it was asked to.
+        self.remove_from_order(&mut txn, &id)?;
+        let place = self.order_place(&txn, index)?;
+        self.page_blocks.try_update(&mut txn, id.clone(), block);
+        self.page_block_order.insert(&mut txn, place, id);
         Ok(())
     }
 
     pub fn remove_page_block(&mut self, index: u32) -> Result<(), CrdtError> {
         let mut txn = self.doc.transact_mut();
-        let len = self.page_blocks.len(&txn);
-        if index >= len {
-            return Err(CrdtError::InvalidSnapshot(format!(
-                "page block index {index} is out of range"
-            )));
-        }
-        self.page_blocks.remove(&mut txn, index);
+        let id = self.shown_block_id(&txn, index)?;
+        self.remove_from_order(&mut txn, &id)?;
+        self.page_blocks.remove(&mut txn, &id);
         Ok(())
     }
 
-    /// Replaces the whole page body in one update. Used to seed a new page and
-    /// by the prototype when the editor document is authoritative.
+    /// Moves the block shown at `index` to be the one shown at `to`. Only
+    /// the order list changes, so a change someone else makes to the block
+    /// meanwhile stays (FR-SECTION-114).
+    pub fn move_page_block(&mut self, index: u32, to: u32) -> Result<(), CrdtError> {
+        let mut txn = self.doc.transact_mut();
+        let id = self.shown_block_id(&txn, index)?;
+        if index == to {
+            return Ok(());
+        }
+        self.remove_from_order(&mut txn, &id)?;
+        let place = self.order_place(&txn, to)?;
+        self.page_block_order.insert(&mut txn, place, id);
+        Ok(())
+    }
+
+    /// Makes `blocks` the page body, changing only what differs: a block is
+    /// written when it is new or changed, removed when it is gone, and the
+    /// order list is rewritten only when the order shown differs. Used to
+    /// seed a new page.
     #[cfg_attr(
         not(target_arch = "wasm32"),
         tracing::instrument(name = "crdt.set_page_blocks", skip_all)
@@ -910,17 +1064,35 @@ impl CrdtDocument {
             CrdtError::InvalidSnapshot("page blocks must be an array".to_string())
         })?;
         validate_page_blocks(blocks)?;
-        let encoded = blocks
+        let stored = blocks
             .iter()
-            .map(Self::encoded_page_block)
+            .map(Self::stored_page_block)
             .collect::<Result<Vec<_>, _>>()?;
         let mut txn = self.doc.transact_mut();
-        let len = self.page_blocks.len(&txn);
-        if len > 0 {
-            self.page_blocks.remove_range(&mut txn, 0, len);
+        let kept: std::collections::HashSet<&str> =
+            stored.iter().map(|(id, _)| id.as_str()).collect();
+        let gone: Vec<String> = self
+            .page_blocks
+            .keys(&txn)
+            .filter(|id| !kept.contains(id))
+            .map(str::to_owned)
+            .collect();
+        for id in gone {
+            self.page_blocks.remove(&mut txn, &id);
         }
-        // One insertion for the whole body; an empty one inserts nothing.
-        self.page_blocks.insert_range(&mut txn, 0, encoded);
+        let order: Vec<String> = stored.iter().map(|(id, _)| id.clone()).collect();
+        for (id, block) in stored {
+            self.page_blocks.try_update(&mut txn, id, block);
+        }
+        if self.stored_block_order(&txn)? != order {
+            let len = self.page_block_order.len(&txn);
+            if len > 0 {
+                self.page_block_order.remove_range(&mut txn, 0, len);
+            }
+            // One insertion for the whole order; an empty one inserts
+            // nothing.
+            self.page_block_order.insert_range(&mut txn, 0, order);
+        }
         Ok(())
     }
 
@@ -984,6 +1156,23 @@ impl CrdtDocument {
     fn read_snapshot(&self, check_integers: bool) -> Result<CrdtSnapshot, CrdtError> {
         let shape = self.shape_snapshot()?;
         let txn = self.doc.transact();
+        // Maps hold plain values: a shared type is never an entry (DR-0058).
+        // Read entry by entry, so nothing is serialized by recursion first.
+        for (map, what) in [
+            (&self.shape, "the shape"),
+            (&self.sections, "a section"),
+            (&self.properties, "a property"),
+            (&self.page_blocks, "a page block"),
+        ] {
+            if map
+                .iter(&txn)
+                .any(|(_, value)| !matches!(value, yrs::Out::Any(_)))
+            {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "{what} must be a plain value, not a shared type"
+                )));
+            }
+        }
         let sections_any = self.sections.to_json(&txn);
         let properties_any = self.properties.to_json(&txn);
         if check_integers {
@@ -1027,6 +1216,23 @@ impl CrdtDocument {
             .encode_state_as_update_v1(&StateVector::default())
     }
 
+    /// The clock the document's items of a client end at, zero when it
+    /// holds none. The state vector is read on the first call only.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn held_clocks(&self) -> impl Fn(u64) -> u32 + '_ {
+        let held = std::cell::OnceCell::new();
+        move |client| {
+            held.get_or_init(|| self.doc.transact().state_vector())
+                .get(&yrs::block::ClientID::new(client))
+        }
+    }
+
+    /// The CRDT client this copy's own edits are made under.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn client_id(&self) -> u64 {
+        self.doc.client_id().get()
+    }
+
     #[cfg_attr(
         not(target_arch = "wasm32"),
         tracing::instrument(name = "crdt.state_vector", skip_all)
@@ -1041,6 +1247,28 @@ impl CrdtDocument {
     )]
     pub fn encode_state_since(&self, state_vector: &StateVector) -> Vec<u8> {
         self.doc.transact().encode_state_as_update_v1(state_vector)
+    }
+
+    /// What the document holds beyond `known`, for a reader that holds the
+    /// rest (`FR-COLLAB-023`). `None` when the reader is to get the whole
+    /// state instead: `known` names nothing of this document, so the rest
+    /// is all of it, or it names clocks this document lacks, so the reader
+    /// holds something that was never stored here and a difference would
+    /// leave it there unnoticed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tracing::instrument(name = "crdt.encode_rest", skip_all)]
+    pub(crate) fn encode_rest(&self, known: &StateVector) -> Option<Vec<u8>> {
+        let txn = self.doc.transact();
+        let held = txn.state_vector();
+        let mut shared = false;
+        for (client, clock) in known.iter() {
+            let ours = held.get(client);
+            if *clock > ours {
+                return None;
+            }
+            shared |= *clock > 0 && ours > 0;
+        }
+        shared.then(|| txn.encode_state_as_update_v1(known))
     }
 
     /// The sections changed since this was last asked.
@@ -1064,7 +1292,8 @@ impl CrdtDocument {
     /// the document and the update itself hold. An item whose origin is
     /// another client's missing item only shows once applied.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn check_update(&self, update: &Update) -> Result<(), CrdtError> {
+    pub(crate) fn check_update(&self, update: &ClientUpdate) -> Result<(), CrdtError> {
+        self.check_type_places(&update.type_anchors)?;
         let known = self.state_vector();
         // A client's clock once the update's items are integrated. Items
         // and garbage-collected ranges count; skipped ranges do not.
@@ -1093,6 +1322,42 @@ impl CrdtDocument {
         Ok(())
     }
 
+    /// Refuses an update that places a shared type next to an item of a
+    /// root of plain values, where it would become an entry of that root
+    /// (NFR-RELIABILITY-025). Such an item names no root: only the document
+    /// tells where the item beside it lies. Shared types lie in rich text
+    /// only, so an item that lies in a type lies in rich text.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn check_type_places(&self, anchors: &[update_skim::Id]) -> Result<(), CrdtError> {
+        if anchors.is_empty() {
+            return Ok(());
+        }
+        let txn = self.doc.transact();
+        for &(client, clock) in anchors {
+            let beside = yrs::ID::new(yrs::block::ClientID::new(client), clock);
+            // No place: the item is missing, which is refused as such, or
+            // was collected, and what is placed next to it is dropped.
+            let Some(place) = yrs::StickyIndex::from_id(beside, yrs::Assoc::After).get_offset(&txn)
+            else {
+                continue;
+            };
+            if let yrs::branch::BranchID::Root(name) = place.branch.id()
+                && !update_skim::is_text_root(&name)
+            {
+                return Err(CrdtError::InvalidUpdate(
+                    "a shared type is placed in a root of plain values".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// How many roots the document has.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn root_count(&self) -> usize {
+        self.doc.transact().root_refs().count()
+    }
+
     /// Applies a client's update and returns what it added to this document:
     /// `None` when it added nothing (FR-COLLAB-020), otherwise the update its
     /// transaction made, carrying only its own deletions
@@ -1115,9 +1380,11 @@ impl CrdtDocument {
         self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
         self.structure_changed.store(false, Ordering::Relaxed);
+        let roots_before = update.names_root.then(|| self.root_count());
         let ClientUpdate {
             update,
             new_type_depth,
+            ..
         } = update;
         // The transaction is dropped by hand: its drop commits, and after a
         // panic inside Yrs that would run on a half-changed document.
@@ -1168,6 +1435,16 @@ impl CrdtDocument {
         // in every later encoded state, so refuse it instead of storing it.
         if self.doc.transact().has_missing_updates() {
             return Err(CrdtError::MissingPredecessors);
+        }
+        // NFR-RELIABILITY-029: only an item placed in a root by name makes
+        // a root, so the roots are counted only then.
+        if let Some(before) = roots_before {
+            let after = self.root_count();
+            if after > before && after > MAX_ROOTS {
+                return Err(CrdtError::InvalidUpdate(format!(
+                    "a document holds at most {MAX_ROOTS} roots"
+                )));
+            }
         }
         // Rich-text fragments live in their own roots, so a typing update
         // leaves every structural root untouched. Skip the full JSON snapshot
@@ -1237,6 +1514,22 @@ impl CrdtDocument {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn merge_stored_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
         self.apply_update_unchecked(update_bytes)
+    }
+
+    /// Merges an update that is part of the document whatever this copy
+    /// makes of it: one the server stored, or one the editor bound to this
+    /// copy already holds. Unlike [`Self::apply_update`] it keeps no copy of
+    /// the document to fall back to and validates nothing, so its cost is
+    /// the update's, not the document's. Returns whether the update changed
+    /// anything outside rich text (the shape, sections, properties, or page
+    /// blocks), which is when a reader of the snapshot has to read it again.
+    pub fn merge_trusted_update(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
+        self.structure_changed.store(false, Ordering::Relaxed);
+        let merged = self.apply_update_unchecked(update_bytes);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.take_section_changes();
+        let changed = self.structure_changed.swap(false, Ordering::Relaxed);
+        merged.map(|()| changed)
     }
 
     // Yrs documents use interior mutability, so nothing here needs `&mut`.
@@ -1331,6 +1624,22 @@ pub(crate) struct ClientUpdate {
     update: Update,
     /// How deep the shared types it adds nest among themselves.
     new_type_depth: u32,
+    /// The CRDT clients it holds items of, ascending, each with the clock
+    /// its items end at.
+    clients: Vec<(u64, u32)>,
+    /// Whether an item of it is placed in a root by name.
+    names_root: bool,
+    /// The items of the document its new shared types are placed next to.
+    type_anchors: Vec<update_skim::Id>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ClientUpdate {
+    /// The CRDT clients the update holds items of, each with the clock its
+    /// items end at (`FR-COLLAB-024`). One that only deletes names none.
+    pub(crate) fn clients(&self) -> &[(u64, u32)] {
+        &self.clients
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1373,7 +1682,31 @@ pub(crate) fn decode_update(update: &[u8]) -> Result<ClientUpdate, CrdtError> {
     Ok(ClientUpdate {
         update: decoded,
         new_type_depth: skim.new_type_depth,
+        clients: skim
+            .ranges
+            .iter()
+            .map(|(client, (_, end))| (*client, *end))
+            .collect(),
+        names_root: skim.names_root,
+        type_anchors: skim.type_anchors,
     })
+}
+
+/// The longest state vector a subscription may name: one entry for each of
+/// some thousands of editing sessions.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_STATE_VECTOR_BYTES: usize = 64 * 1024;
+
+/// A state vector a client sent, or `None` when it has none, or the bytes
+/// are not one: the caller then answers with the whole state.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn decode_state_vector(bytes: &[u8]) -> Option<StateVector> {
+    if bytes.is_empty() || bytes.len() > MAX_STATE_VECTOR_BYTES {
+        return None;
+    }
+    std::panic::catch_unwind(|| StateVector::decode_v1(bytes))
+        .ok()?
+        .ok()
 }
 
 /// Decodes a v1 update this side stored or made itself: it was checked
@@ -1523,6 +1856,20 @@ mod wasm {
             Ok(())
         }
 
+        /// Merges an update the server stored, or one the editor bound to
+        /// this copy already holds, without the copy of the whole document
+        /// `applyUpdate` keeps to fall back to. Returns whether anything
+        /// outside rich text changed.
+        #[wasm_bindgen(js_name = mergeTrustedUpdate)]
+        pub fn merge_trusted_update(&mut self, update: &[u8]) -> Result<bool, JsValue> {
+            let changed = self
+                .document
+                .merge_trusted_update(update)
+                .map_err(js_error)?;
+            self.document.clear_recorded_updates();
+            Ok(changed)
+        }
+
         #[wasm_bindgen(js_name = loadSnapshot)]
         pub fn load_snapshot(&mut self, snapshot: &[u8]) -> Result<(), JsValue> {
             self.document.apply_update(snapshot).map_err(js_error)?;
@@ -1574,8 +1921,9 @@ mod tests {
     //!   concurrent/offline edits merge per key. Structural keys
     //!   (`content_type`, `folder`, `parent`) are rejected and never enter the
     //!   CRDT.
-    //! - A page body is one ordered array of opaque blocks. Snapshot order is
-    //!   array order. The server does not interpret block contents.
+    //! - A page body is a map of opaque blocks by id and a list of ids that
+    //!   orders them (DR-0058). Snapshot order is the list's, each id at its
+    //!   first place. The server does not interpret block contents.
     //! - Section types are `string`, `number`, `boolean`, `array`, `reference`,
     //!   `date`, `datetime_tz`, and `view`; `null` is not a type. Dates use
     //!   `YYYY-MM-DD`, timezone-aware datetimes use RFC 3339.
@@ -1937,21 +2285,32 @@ mod tests {
 
     /// A peer that writes Yrs directly, without the validating API.
     #[cfg(not(target_arch = "wasm32"))]
+    /// The text of a rich-text root of `peer`, made when there is none.
+    fn body_text(peer: &Doc) -> yrs::XmlTextRef {
+        use yrs::XmlFragment as _;
+        let fragment = peer.get_or_insert_xml_fragment("text:body");
+        let existing = fragment.get(&peer.transact(), 0);
+        match existing {
+            Some(yrs::XmlOut::Text(text)) => text,
+            _ => fragment.insert(&mut peer.transact_mut(), 0, yrs::XmlTextPrelim::new("")),
+        }
+    }
+
     fn raw_peer(server: &CrdtDocument) -> (Doc, MapRef) {
         let peer = Doc::new();
-        let sections = peer.get_or_insert_map("sections");
+        let sections = peer.get_or_insert_map(SECTIONS_ROOT);
         peer.transact_mut()
             .apply_update(Update::decode_v1(&server.encode_state()).unwrap())
             .unwrap();
         (peer, sections)
     }
 
-    // Requirement: every stored update keeps the document valid. A value in a
-    // structural root may be a shared type; an edit inside it changes the
-    // section's value without touching the root, and must still be validated.
+    // NFR-RELIABILITY-025: maps hold plain values. A shared type is refused
+    // as an entry of one, whether the update names the map or puts the type
+    // in the place of an entry the map already has.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn edits_inside_a_nested_shared_type_are_validated() {
+    fn a_shared_type_is_never_an_entry_of_a_map() {
         let mut server = CrdtDocument::new();
         server
             .define_shape(
@@ -1959,29 +2318,143 @@ mod tests {
                 BTreeMap::from([("refs".into(), SectionType::Array)]),
             )
             .unwrap();
-        let (peer, sections) = raw_peer(&server);
-
-        // An empty nested array is a valid value for an array section.
+        server
+            .set_section(&SetSection {
+                section: "refs".into(),
+                value: json!([]),
+            })
+            .unwrap();
+        server.set_property("status", &json!("draft")).unwrap();
+        server
+            .set_page_blocks(&json!([{ "id": "b", "type": "text", "value": "" }]))
+            .unwrap();
+        // Roots the core knows nothing of, as a browser makes them: a map
+        // and a list, each holding a plain value.
+        let (peer, _) = raw_peer(&server);
         let before = peer.transact().state_vector();
-        let nested = sections.insert(
+        peer.get_or_insert_map("map:anything")
+            .insert(&mut peer.transact_mut(), "k", "plain");
+        peer.get_or_insert_array("list:anything")
+            .push_back(&mut peer.transact_mut(), "plain");
+        let plain = peer.transact().encode_state_as_update_v1(&before);
+        apply_delta(&mut server, &plain).unwrap();
+        let state = server.encode_state();
+
+        // A new entry: its update names the map, and is refused unread.
+        let (peer, sections) = raw_peer(&server);
+        let before = peer.transact().state_vector();
+        sections.insert(
             &mut peer.transact_mut(),
-            "refs",
+            "more",
             yrs::ArrayPrelim::default(),
         );
-        let insert = peer.transact().encode_state_as_update_v1(&before);
-        apply_delta(&mut server, &insert).unwrap();
-
-        // Pushing an embedded object into it is not, and raises no event on
-        // the `sections` map itself.
-        let before = peer.transact().state_vector();
-        nested.push_back(
-            &mut peer.transact_mut(),
-            Any::from_json(r#"{"embedded":true}"#).unwrap(),
-        );
-        let push = peer.transact().encode_state_as_update_v1(&before);
+        let named = peer.transact().encode_state_as_update_v1(&before);
         assert!(matches!(
-            apply_delta(&mut server, &push),
-            Err(CrdtError::InvalidValue { .. })
+            apply_delta(&mut server, &named),
+            Err(CrdtError::InvalidUpdate(_))
+        ));
+        assert_eq!(server.encode_state(), state);
+
+        // In the place of an entry, or next to an element: the update names
+        // only the item it follows, so the document tells where that lies.
+        // Refused before anything is applied, whatever the root is called.
+        let beside = |root: &str, key: Option<&str>| {
+            let (peer, _) = raw_peer(&server);
+            let before = peer.transact().state_vector();
+            let text = yrs::XmlTextPrelim::new("text");
+            match key {
+                Some(key) => {
+                    peer.get_or_insert_map(root)
+                        .insert(&mut peer.transact_mut(), key, text);
+                }
+                None => {
+                    peer.get_or_insert_array(root)
+                        .insert(&mut peer.transact_mut(), 1, text);
+                }
+            }
+            peer.transact().encode_state_as_update_v1(&before)
+        };
+        for (root, key) in [
+            (SECTIONS_ROOT, Some("refs")),
+            (PROPERTIES_ROOT, Some("status")),
+            (PAGE_BLOCKS_ROOT, Some("b")),
+            ("map:anything", Some("k")),
+            (PAGE_BLOCK_ORDER_ROOT, None),
+            ("list:anything", None),
+        ] {
+            let replaced = beside(root, key);
+            let mut copy = CrdtDocument::restore(&state, &[]).unwrap();
+            assert!(
+                matches!(
+                    copy.check_update(&decode_update(&replaced).unwrap()),
+                    Err(CrdtError::InvalidUpdate(message)) if message.contains("plain values")
+                ),
+                "{root}"
+            );
+            assert!(apply_delta(&mut copy, &replaced).is_err(), "{root}");
+            assert_eq!(held(&copy), held(&server), "{root}");
+        }
+        // A device, which reads no update before Yrs does, still refuses
+        // one in the roots its snapshot reads.
+        for (root, key) in [(SECTIONS_ROOT, "refs"), (PROPERTIES_ROOT, "status")] {
+            let mut device = CrdtDocument::restore(&state, &[]).unwrap();
+            assert!(
+                device.apply_update(&beside(root, Some(key))).is_err(),
+                "{root}"
+            );
+            assert_eq!(held(&device), held(&server), "{root}");
+        }
+
+        // Next to an element of rich text, a type is where types belong.
+        let (peer, _) = raw_peer(&server);
+        body_text(&peer);
+        let first = peer
+            .transact()
+            .encode_state_as_update_v1(&server.state_vector());
+        apply_delta(&mut server, &first).unwrap();
+        let before = peer.transact().state_vector();
+        {
+            use yrs::XmlFragment as _;
+            peer.get_or_insert_xml_fragment("text:body").insert(
+                &mut peer.transact_mut(),
+                1,
+                yrs::XmlTextPrelim::new("second"),
+            );
+        }
+        let second = peer.transact().encode_state_as_update_v1(&before);
+        assert!(!decode_update(&second).unwrap().type_anchors.is_empty());
+        apply_delta(&mut server, &second).unwrap();
+    }
+
+    // NFR-RELIABILITY-029
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_document_holds_a_bounded_number_of_roots() {
+        let mut server = CrdtDocument::new();
+        let peer = Doc::new();
+        let held = server.root_count();
+        // As many roots as fit, each holding one value.
+        {
+            let mut txn = peer.transact_mut();
+            for index in held..MAX_ROOTS {
+                txn.get_or_insert_map(format!("map:{index}"))
+                    .insert(&mut txn, "k", 1);
+            }
+        }
+        let full = peer
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        apply_delta(&mut server, &full).unwrap();
+        assert_eq!(server.root_count(), MAX_ROOTS);
+
+        // One more is refused; a value in a root it has is not.
+        let before = peer.transact().state_vector();
+        peer.get_or_insert_map("map:one-more")
+            .insert(&mut peer.transact_mut(), "k", 1);
+        let more = peer.transact().encode_state_as_update_v1(&before);
+        assert!(matches!(
+            apply_delta(&mut server, &more),
+            Err(CrdtError::InvalidUpdate(message)) if message.contains("roots")
         ));
     }
 
@@ -2041,7 +2514,7 @@ mod tests {
 
         let mut server = note_document();
         let (peer, _) = raw_peer(&server);
-        let text = peer.get_or_insert_text("body");
+        let text = body_text(&peer);
         text.push(&mut peer.transact_mut(), &"x".repeat(200));
         for index in (0..100).rev() {
             text.remove_range(&mut peer.transact_mut(), index * 2, 1);
@@ -2096,8 +2569,8 @@ mod tests {
 
         let mut server = note_document();
         let (peer, _) = raw_peer(&server);
-        let text = peer.get_or_insert_text("body");
         let before = peer.transact().state_vector();
+        let text = body_text(&peer);
         text.push(&mut peer.transact_mut(), "hello");
         text.remove_range(&mut peer.transact_mut(), 0, 1);
         let update = peer.transact().encode_state_as_update_v1(&before);
@@ -2122,7 +2595,7 @@ mod tests {
 
         let mut server = note_document();
         let (peer, _) = raw_peer(&server);
-        let text = peer.get_or_insert_text("body");
+        let text = body_text(&peer);
         text.push(&mut peer.transact_mut(), "first");
         let before = peer.transact().state_vector();
         text.push(&mut peer.transact_mut(), " second");
@@ -2147,8 +2620,8 @@ mod tests {
         }
 
         let (other, _) = raw_peer(&server);
-        let text = other.get_or_insert_text("body");
         let before = other.transact().state_vector();
+        let text = body_text(&other);
         {
             let mut txn = other.transact_mut();
             text.push(&mut txn, "abc");
@@ -2173,9 +2646,7 @@ mod tests {
         let mut server = note_document();
         let (author, _) = raw_peer(&server);
         let (editor, _) = raw_peer(&server);
-        author
-            .get_or_insert_text("body")
-            .push(&mut author.transact_mut(), "first");
+        body_text(&author).push(&mut author.transact_mut(), "first");
         let typed = author
             .transact()
             .encode_state_as_update_v1(&server.state_vector());
@@ -2183,10 +2654,9 @@ mod tests {
             .transact_mut()
             .apply_update(Update::decode_v1(&typed).unwrap())
             .unwrap();
+        let text = body_text(&editor);
         let before = editor.transact().state_vector();
-        editor
-            .get_or_insert_text("body")
-            .push(&mut editor.transact_mut(), " second");
+        text.push(&mut editor.transact_mut(), " second");
         let built_on =
             decode_update(&editor.transact().encode_state_as_update_v1(&before)).unwrap();
 
@@ -2209,7 +2679,7 @@ mod tests {
         let base = server.encode_state();
         let base_held = held(&server);
         let (peer, _) = raw_peer(&server);
-        let text = peer.get_or_insert_text("body");
+        let text = body_text(&peer);
         text.push(&mut peer.transact_mut(), "first");
         let before = peer.transact().state_vector();
         text.push(&mut peer.transact_mut(), " second");
@@ -2321,7 +2791,7 @@ mod tests {
 
         let mut server = note_document();
         let (peer, _) = raw_peer(&server);
-        let text = peer.get_or_insert_text("body");
+        let text = body_text(&peer);
 
         text.push(&mut peer.transact_mut(), "first");
         let before = peer.transact().state_vector();
@@ -2484,6 +2954,51 @@ mod tests {
         assert_eq!(document.snapshot().unwrap(), before);
     }
 
+    // FR-SECTION-112: a place the order list kept for a block that is gone
+    // is not where a new block of that id goes.
+    #[test]
+    fn a_block_written_under_a_listed_id_without_a_block_goes_where_asked() {
+        let block = |id: &str| json!({ "id": id, "type": "text", "value": "" });
+        let mut document = CrdtDocument::new();
+        document
+            .set_page_blocks(&json!([block("a"), block("b")]))
+            .unwrap();
+        // The list names `x` last, and no block: one person removed it
+        // while another moved it.
+        document
+            .page_block_order
+            .push_back(&mut document.doc.transact_mut(), "x");
+        let ids = |document: &CrdtDocument| {
+            document
+                .get_page_blocks()
+                .unwrap()
+                .iter()
+                .map(|block| block["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&document), ["a", "b"]);
+
+        document.insert_page_block(0, &block("x")).unwrap();
+        assert_eq!(ids(&document), ["x", "a", "b"]);
+        assert_eq!(
+            document
+                .stored_block_order(&document.doc.transact())
+                .unwrap(),
+            ["x", "a", "b"]
+        );
+
+        document
+            .page_block_order
+            .push_back(&mut document.doc.transact_mut(), "y");
+        document.set_page_block(1, &block("y")).unwrap();
+        assert_eq!(
+            document
+                .stored_block_order(&document.doc.transact())
+                .unwrap(),
+            ["x", "y", "b"]
+        );
+    }
+
     #[test]
     fn page_blocks_keep_array_order_and_allow_an_empty_page() {
         let mut document = CrdtDocument::new();
@@ -2518,12 +3033,48 @@ mod tests {
 
     /// Inserts `text` at `at` and returns the update that made it.
     fn typed(doc: &Doc, at: u32, text: &str) -> Vec<u8> {
-        let root = doc.get_or_insert_text("t");
+        // One clock a character, as typing takes.
+        let root = doc.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
         let before = doc.transact().state_vector();
         let mut txn = doc.transact_mut();
-        yrs::Text::insert(&root, &mut txn, at, text);
+        root.insert_range(&mut txn, at, text.chars().map(String::from));
         drop(txn);
         doc.transact().encode_state_as_update_v1(&before)
+    }
+
+    // NFR-RELIABILITY-028: merging a trusted update says whether anything
+    // outside rich text changed, so typing does not make a reader read the
+    // snapshot again.
+    #[test]
+    fn a_trusted_merge_tells_typing_from_a_change_of_structure() {
+        use yrs::Text as _;
+        let mut source = CrdtDocument::new();
+        let mut mirror = CrdtDocument::new();
+
+        let peer = Doc::with_client_id(21);
+        let text = body_text(&peer);
+        text.insert(&mut peer.transact_mut(), 0, "typed");
+        let typing = peer
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default());
+        assert!(!mirror.merge_trusted_update(&typing).unwrap());
+
+        source.enable_update_recording();
+        source.set_property("status", &json!("draft")).unwrap();
+        let property = source.take_recorded_update().unwrap();
+        assert!(mirror.merge_trusted_update(&property).unwrap());
+        assert_eq!(mirror.get_properties().unwrap()["status"], json!("draft"));
+        // The same update again changes nothing.
+        assert!(!mirror.merge_trusted_update(&property).unwrap());
+
+        source
+            .set_page_blocks(&json!([{ "id": "a", "type": "text", "value": "" }]))
+            .unwrap();
+        let blocks = source.take_recorded_update().unwrap();
+        assert!(mirror.merge_trusted_update(&blocks).unwrap());
+
+        assert!(mirror.merge_trusted_update(b"invalid").is_err());
+        assert_eq!(mirror.get_page_blocks().unwrap().len(), 1);
     }
 
     // FR-COLLAB-018: an update is named by the CRDT ids of the items it adds.
@@ -2553,12 +3104,12 @@ mod tests {
     #[test]
     fn a_delete_only_update_is_named_by_its_hash() {
         let doc = Doc::with_client_id(5);
-        let root = doc.get_or_insert_text("t");
+        let root = doc.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
         typed(&doc, 0, "hello");
         let before = doc.transact().state_vector();
         {
             let mut txn = doc.transact_mut();
-            yrs::Text::remove_range(&root, &mut txn, 1, 2);
+            root.remove_range(&mut txn, 1, 2);
         }
         let deleted = doc.transact().encode_state_as_update_v1(&before);
         let id = update_id(&deleted).unwrap();
@@ -2588,63 +3139,64 @@ mod tests {
             const { std::cell::Cell::new(false) };
     }
 
-    /// Adds `count` maps to `peer`, each inside the one before, starting
-    /// inside `top`; returns the update and the innermost map.
-    fn nest_maps(peer: &Doc, top: &MapRef, count: u32) -> (Vec<u8>, MapRef) {
+    /// Adds `count` elements to `peer`'s rich text, each inside the one
+    /// before, starting inside `top` (the root when there is none); returns
+    /// the update and the innermost element.
+    fn nest_elements(
+        peer: &Doc,
+        top: Option<&yrs::XmlElementRef>,
+        count: u32,
+    ) -> (Vec<u8>, yrs::XmlElementRef) {
+        use yrs::XmlFragment as _;
+        let root = peer.get_or_insert_xml_fragment("text:body");
         let before = peer.transact().state_vector();
-        let mut current = top.clone();
-        {
-            let mut txn = peer.transact_mut();
-            for _ in 0..count {
-                current = current.insert(&mut txn, "k", yrs::MapPrelim::default());
-            }
+        let mut txn = peer.transact_mut();
+        let element = || yrs::XmlElementPrelim::empty("list");
+        let mut current = match top {
+            Some(top) => top.insert(&mut txn, 0, element()),
+            None => root.insert(&mut txn, 0, element()),
+        };
+        for _ in 1..count {
+            current = current.insert(&mut txn, 0, element());
         }
+        drop(txn);
         (peer.transact().encode_state_as_update_v1(&before), current)
     }
 
     // NFR-RELIABILITY-022
     #[test]
     fn shared_types_nest_no_deeper_than_the_limit_across_updates() {
-        // A root nothing validates, and one that is projected to JSON.
-        for root in ["extra", PROPERTIES_SECTION] {
-            let mut server = CrdtDocument::new();
-            let peer = Doc::new();
-            let top = peer.get_or_insert_map(root);
-            let (first, innermost) = nest_maps(&peer, &top, 60);
-            assert!(
-                server
-                    .apply_update_and_encode_delta(decode_update(&first).unwrap())
-                    .unwrap()
-                    .is_some(),
-                "{root}: 60 deep is stored"
-            );
-            // 30 more below the innermost: 90 deep in all.
-            let (second, innermost) = nest_maps(&peer, &innermost, 30);
+        let mut server = CrdtDocument::new();
+        let peer = Doc::new();
+        let (first, innermost) = nest_elements(&peer, None, 60);
+        assert!(
             server
-                .apply_update_and_encode_delta(decode_update(&second).unwrap())
-                .unwrap();
-            assert!(
-                server.validate().is_ok(),
-                "{root}: read without overflowing"
-            );
+                .apply_update_and_encode_delta(decode_update(&first).unwrap())
+                .unwrap()
+                .is_some(),
+            "60 deep is stored"
+        );
+        // 30 more below the innermost: 90 deep in all.
+        let (second, innermost) = nest_elements(&peer, Some(&innermost), 30);
+        server
+            .apply_update_and_encode_delta(decode_update(&second).unwrap())
+            .unwrap();
+        assert!(server.validate().is_ok());
 
-            // 20 more would make it 110 deep: counted with what the
-            // document holds, and refused.
-            let (third, _) = nest_maps(&peer, &innermost, 20);
-            let mut copy = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
-            let refused = copy.apply_update_and_encode_delta(decode_update(&third).unwrap());
-            assert_eq!(
-                refused,
-                Err(CrdtError::InvalidUpdate(
-                    "content nests deeper than a document may hold".into()
-                )),
-                "{root}"
-            );
-        }
+        // 20 more would make it 110 deep: counted with what the document
+        // holds, and refused.
+        let (third, _) = nest_elements(&peer, Some(&innermost), 20);
+        let mut copy = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+        let refused = copy.apply_update_and_encode_delta(decode_update(&third).unwrap());
+        assert_eq!(
+            refused,
+            Err(CrdtError::InvalidUpdate(
+                "content nests deeper than a document may hold".into()
+            ))
+        );
+
         // Too deep in one update: refused before the Yrs decoder reads it.
-        let lone = Doc::new();
-        let top = lone.get_or_insert_map("extra");
-        let (deep, _) = nest_maps(&lone, &top, MAX_TYPE_DEPTH + 1);
+        let (deep, _) = nest_elements(&Doc::new(), None, MAX_TYPE_DEPTH + 1);
         assert!(matches!(
             decode_update(&deep),
             Err(CrdtError::InvalidUpdate(_))
@@ -2682,7 +3234,7 @@ mod tests {
         // What the product writes still reads: a value nested as deep as
         // one may be.
         let peer = Doc::new();
-        let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+        let properties = peer.get_or_insert_map(PROPERTIES_ROOT);
         let mut value = Any::Null;
         for _ in 0..update_skim::MAX_VALUE_DEPTH {
             value = Any::Array(vec![value].into());
@@ -2724,6 +3276,91 @@ mod tests {
         assert_eq!(server.state_vector(), StateVector::default());
         assert!(server.get_properties().unwrap().is_empty());
         drop(server);
+    }
+
+    // FR-SECTION-112
+    #[test]
+    fn a_block_two_people_changed_or_moved_at_once_is_shown_once() {
+        let block = |id: &str, v: &str| json!({"id": id, "type": "text", "v": v});
+        let ids = |document: &CrdtDocument| -> Vec<String> {
+            document
+                .get_page_blocks()
+                .unwrap()
+                .iter()
+                .map(|block| block["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let mut origin = CrdtDocument::new();
+        origin
+            .set_page_blocks(&json!([block("a", ""), block("b", ""), block("c", "")]))
+            .unwrap();
+        let state = origin.encode_state();
+        let sync = |left: &mut CrdtDocument, right: &mut CrdtDocument| {
+            let (left_state, right_state) = (left.encode_state(), right.encode_state());
+            left.apply_update(&right_state).unwrap();
+            right.apply_update(&left_state).unwrap();
+        };
+
+        // Two people change one block: one value, one block.
+        let mut left = CrdtDocument::restore(&state, &[]).unwrap();
+        let mut right = CrdtDocument::restore(&state, &[]).unwrap();
+        left.set_page_block(1, &block("b", "left")).unwrap();
+        right.set_page_block(1, &block("b", "right")).unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(
+            left.get_page_blocks().unwrap(),
+            right.get_page_blocks().unwrap()
+        );
+        assert_eq!(ids(&left), ["a", "b", "c"]);
+        assert_eq!(left.page_block_order.len(&left.doc.transact()), 3);
+
+        // Two people move one block: its id is in the list twice, and shown
+        // once, at the same place.
+        left.move_page_block(0, 1).unwrap();
+        right.move_page_block(0, 2).unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(left.page_block_order.len(&left.doc.transact()), 4);
+        assert_eq!(ids(&left), ids(&right));
+        assert_eq!(ids(&left).iter().filter(|id| *id == "a").count(), 1);
+        assert_eq!(ids(&left).len(), 3);
+
+        // A change to a block and a move of it both stay.
+        let mut editor = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        let at = ids(&left).iter().position(|id| id == "c").unwrap();
+        editor
+            .set_page_block(u32::try_from(at).unwrap(), &block("c", "edited"))
+            .unwrap();
+        left.move_page_block(u32::try_from(at).unwrap(), 0).unwrap();
+        sync(&mut left, &mut editor);
+        assert_eq!(ids(&left)[0], "c");
+        assert_eq!(left.get_page_blocks().unwrap()[0]["v"], "edited");
+        assert_eq!(
+            left.get_page_blocks().unwrap(),
+            editor.get_page_blocks().unwrap()
+        );
+
+        // A write removes the ids the list holds twice; writing a block
+        // what it already is changes nothing.
+        let at = ids(&left).iter().position(|id| id == "a").unwrap();
+        left.remove_page_block(u32::try_from(at).unwrap()).unwrap();
+        assert_eq!(left.page_block_order.len(&left.doc.transact()), 2);
+        let before = left.encode_state();
+        left.set_page_block(0, &block("c", "edited")).unwrap();
+        assert_eq!(left.encode_state(), before);
+
+        // Every block has an id of its own.
+        assert!(left.insert_page_block(0, &json!({"type": "text"})).is_err());
+        assert!(left.insert_page_block(0, &block("c", "again")).is_err());
+        assert!(left.remove_page_block(9).is_err());
+        assert!(
+            left.set_page_blocks(&json!([block("x", ""), block("x", "")]))
+                .is_err()
+        );
+        // Seeding the same body again changes nothing.
+        let body = Value::Array(left.get_page_blocks().unwrap());
+        let before = left.encode_state();
+        left.set_page_blocks(&body).unwrap();
+        assert_eq!(left.encode_state(), before);
     }
 
     // NFR-RELIABILITY-018, NFR-RELIABILITY-015
@@ -2897,7 +3534,7 @@ mod tests {
         // A peer writing Yrs directly.
         let peer_update = |document: &CrdtDocument, key: &str, value: Any| {
             let (peer, _) = raw_peer(document);
-            let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+            let properties = peer.get_or_insert_map(PROPERTIES_ROOT);
             let before = peer.transact().state_vector();
             properties.insert(&mut peer.transact_mut(), key, value);
             peer.transact().encode_state_as_update_v1(&before)
@@ -2926,21 +3563,6 @@ mod tests {
                 Err(CrdtError::InvalidSnapshot(message)) if message.contains("JavaScript")
             ));
         }
-        // Inside a nested shared type too.
-        let (peer, _) = raw_peer(&document);
-        let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
-        let before = peer.transact().state_vector();
-        properties.insert(
-            &mut peer.transact_mut(),
-            "shared",
-            yrs::MapPrelim::from_iter([("deep", Any::Number(Number::Int(UNSAFE)))]),
-        );
-        let update = peer.transact().encode_state_as_update_v1(&before);
-        assert!(matches!(
-            document.apply_update(&update),
-            Err(CrdtError::InvalidSnapshot(message)) if message.contains("JavaScript")
-        ));
-
         for (key, value) in [
             ("safe", Any::Number(Number::Int(1 << 53))),
             ("min", Any::Number(Number::Int(i64::MIN))),
@@ -3064,9 +3686,9 @@ mod tests {
 
         // Typing and a property leave the shape root alone.
         let (peer, _) = raw_peer(&server);
-        let body = peer.get_or_insert_text("body");
-        let properties = peer.get_or_insert_map(PROPERTIES_SECTION);
+        let properties = peer.get_or_insert_map(PROPERTIES_ROOT);
         let before = peer.transact().state_vector();
+        let body = body_text(&peer);
         {
             let mut txn = peer.transact_mut();
             yrs::Text::push(&body, &mut txn, "typing");
@@ -3086,7 +3708,7 @@ mod tests {
         // A peer redefining the shape is refused, even when the sections
         // still fit the new one.
         let (rival, _) = raw_peer(&server);
-        let shape_root = rival.get_or_insert_map("shape");
+        let shape_root = rival.get_or_insert_map(SHAPE_ROOT);
         let before = rival.transact().state_vector();
         let redefined = ObjectShape {
             name: "note".into(),

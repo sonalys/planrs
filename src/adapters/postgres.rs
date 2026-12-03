@@ -24,13 +24,13 @@ use super::{
 use crate::{
     crdt::CrdtDocument,
     ports::repository::{
-        AccessRelation, AccessRepository, DocumentActivity, DocumentBatchEntry, DocumentBatchError,
-        DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId, DocumentRepository,
-        DocumentSummary, DocumentUpdate, Invitation, InvitationId, InvitationRepository,
-        LoadedDocument, OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult,
-        RoleDeletion, RoleSummary, SessionRepository, SubjectId, UpdateOutcome, User,
-        UserDocumentActivity, UserId, UserProfile, UserRepository, UserSummary, clone_properties,
-        plan_batch_document,
+        AccessRelation, AccessRepository, ClientOwners, DocumentActivity, DocumentBatchEntry,
+        DocumentBatchError, DocumentBatchSource, DocumentBatchWriter, DocumentCommand, DocumentId,
+        DocumentRepository, DocumentSummary, DocumentUpdate, Invitation, InvitationId,
+        InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
+        RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, SessionRepository, SubjectId,
+        UpdateOutcome, User, UserDocumentActivity, UserId, UserProfile, UserRepository,
+        UserSummary, clone_properties, plan_batch_document,
     },
 };
 
@@ -309,6 +309,11 @@ macro_rules! projected_properties {
 /// it, so `live.state_current` is never older than the write-back that set
 /// it; a condition on the statement's own snapshot of the row could be, and
 /// would leave the row current behind this event.
+///
+/// The clients the change claims (`$7`, `FR-COLLAB-024`) are merged under
+/// the ones the row records, read as the row is locked for the update: a
+/// client another server process claimed meanwhile stays its first
+/// owner's.
 const APPEND_UPDATE: &str = concat!(
     "WITH live AS ( \
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
@@ -336,11 +341,12 @@ const APPEND_UPDATE: &str = concat!(
          UPDATE documents SET state_current = false, \
              author_id = COALESCE(documents.author_id, $2), \
              updated_at = now(), \
+             crdt_clients = COALESCE($7::jsonb, '{}'::jsonb) || documents.crdt_clients, \
              properties = ",
     projected_properties!("documents.properties"),
     " FROM live \
          WHERE documents.id = live.id AND EXISTS (SELECT 1 FROM event) \
-           AND (live.state_current OR live.unauthored \
+           AND (live.state_current OR live.unauthored OR $7::jsonb IS NOT NULL \
                 OR documents.properties IS DISTINCT FROM ",
     projected_properties!("documents.properties"),
     ") \
@@ -368,7 +374,7 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let row = sqlx::query(
-            "SELECT snapshot, snapshot_event_id, state_current, created_at \
+            "SELECT snapshot, snapshot_event_id, state_current, created_at, crdt_clients \
              FROM documents WHERE id = $1",
         )
         .bind(id.as_uuid())
@@ -414,7 +420,7 @@ impl DocumentStore for PgDocumentStore {
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
         let rows = sqlx::query(
-            "SELECT id, snapshot, snapshot_event_id, state_current, created_at \
+            "SELECT id, snapshot, snapshot_event_id, state_current, created_at, crdt_clients \
              FROM documents WHERE id = ANY($1)",
         )
         .bind(&uuids)
@@ -472,6 +478,13 @@ impl DocumentStore for PgDocumentStore {
             .bind(append.after_event_id)
             .bind(append.properties.map(Json))
             .bind(append.created_at)
+            // FR-COLLAB-024: who writes under the clients this change is
+            // the first to write under; null when it claims none.
+            .bind((!append.claims.is_empty()).then(|| {
+                Json(client_owners_json(
+                    append.claims.iter().map(|(client, owner)| (client, owner)),
+                ))
+            }))
             .fetch_optional(&self.pool)
             .await
             .map_err(RepositoryError::storage(
@@ -1892,6 +1905,19 @@ impl DocumentRepository for PostgresRepository {
         self.documents.load_many(ids).await
     }
 
+    async fn load_documents_since(
+        &self,
+        ids: &[DocumentId],
+        known: &HashMap<DocumentId, Vec<u8>>,
+    ) -> RepositoryResult<HashMap<DocumentId, RepositoryResult<LoadedDocument>>> {
+        // A state vector that does not decode is answered the whole state.
+        let known = known
+            .iter()
+            .filter_map(|(id, bytes)| Some((*id, crate::crdt::decode_state_vector(bytes)?)))
+            .collect();
+        self.documents.load_many_since(ids, &known).await
+    }
+
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_document_summary(
         &self,
@@ -2679,7 +2705,7 @@ struct BatchRows {
 
 const COPY_DOCUMENTS: &str = "COPY documents \
      (id, snapshot, snapshot_event_id, state_current, properties, created_at, updated_at, \
-      author_id) \
+      author_id, crdt_clients) \
      FROM STDIN WITH (FORMAT binary)";
 const COPY_DOCUMENT_UPDATES: &str = "COPY document_updates \
      (id, document_id, actor_id, update_data, created_at) \
@@ -2708,7 +2734,7 @@ fn batch_rows(
     edited_at: DateTime<Utc>,
 ) -> RepositoryResult<BatchRows> {
     let mut rows = BatchRows {
-        documents: BinaryCopy::new(8),
+        documents: BinaryCopy::new(9),
         updates: BinaryCopy::new(5),
         activity: BinaryCopy::new(5),
         relations: BinaryCopy::new(5),
@@ -2770,7 +2796,8 @@ fn batch_rows(
         match plan.author_id {
             Some(author) => document.uuid(author.as_uuid())?,
             None => document.null()?,
-        };
+        }
+        .jsonb(&client_owners_json(&plan.clients))?;
 
         let object_id = entry.id.to_string();
         let mut granted: Vec<(&SubjectId, &str)> = Vec::with_capacity(entry.relations.len());
@@ -3109,7 +3136,41 @@ fn stored_document(row: &PgRow, tail: Vec<TailUpdate>) -> RepositoryResult<Store
         tail: events,
         snapshot_current: column(row, "state_current")?,
         newest_update_at,
+        clients: client_owners(&column::<Json<Value>>(row, "crdt_clients")?.0),
     })
+}
+
+/// The `crdt_clients` column: a client id, as decimal text, to the id of the
+/// member who writes under it, or null for the server (`FR-COLLAB-024`). An
+/// entry that does not read is nobody's.
+fn client_owners(stored: &Value) -> ClientOwners {
+    stored
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(client, owner)| {
+            let owner = owner
+                .as_str()
+                .and_then(|owner| Uuid::parse_str(owner).ok())
+                .map(UserId::from);
+            Some((client.parse().ok()?, owner))
+        })
+        .collect()
+}
+
+/// [`client_owners`] the other way, for the entries a change claims.
+fn client_owners_json<'a>(
+    claims: impl IntoIterator<Item = (&'a u64, &'a Option<UserId>)>,
+) -> Value {
+    Value::Object(
+        claims
+            .into_iter()
+            .map(|(client, owner)| {
+                let owner = owner.map_or(Value::Null, |owner| Value::String(owner.to_string()));
+                (client.to_string(), owner)
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -3172,6 +3233,7 @@ mod tests {
                 author_id: None,
                 events: Vec::new(),
                 updated: false,
+                clients: ClientOwners::new(),
             },
             PlannedDocument {
                 state: vec![1, 0, 92, 10],
@@ -3179,6 +3241,8 @@ mod tests {
                 author_id: Some(author),
                 events: vec![(author, vec![1]), (actor, vec![2])],
                 updated: true,
+                // The entry's writer, and the server.
+                clients: ClientOwners::from([(7, Some(actor)), (9, None)]),
             },
             PlannedDocument {
                 state: vec![3],
@@ -3186,6 +3250,7 @@ mod tests {
                 author_id: Some(actor),
                 events: vec![(actor, vec![3]), (actor, vec![4])],
                 updated: true,
+                clients: ClientOwners::new(),
             },
         ];
         let ids = entries
@@ -3205,7 +3270,7 @@ mod tests {
         let current = field(|copy| copy.bool(true));
 
         // id, snapshot, snapshot_event_id, state_current, properties,
-        // created_at, updated_at, author_id
+        // created_at, updated_at, author_id, crdt_clients
         assert_eq!(
             decode(&rows.documents.finish().unwrap()),
             vec![
@@ -3218,6 +3283,7 @@ mod tests {
                     created.clone(),
                     created.clone(),
                     None,
+                    jsonb(json!({})),
                 ],
                 vec![
                     uuid(ids[1]),
@@ -3228,6 +3294,7 @@ mod tests {
                     created.clone(),
                     edited.clone(),
                     uuid(author.as_uuid()),
+                    jsonb(json!({ "7": actor.to_string(), "9": null })),
                 ],
                 vec![
                     uuid(ids[2]),
@@ -3238,6 +3305,7 @@ mod tests {
                     created.clone(),
                     edited,
                     uuid(actor.as_uuid()),
+                    jsonb(json!({})),
                 ],
             ]
         );
@@ -3349,6 +3417,7 @@ mod tests {
             author_id: Some(actor),
             events: vec![(actor, vec![1]), (actor, vec![2])],
             updated: true,
+            clients: ClientOwners::new(),
         }];
         let now = Utc::now();
         assert!(batch_rows(&[entry(&[])], planned, &[1], now, now).is_err());

@@ -377,7 +377,7 @@ export function planDemoWorkspace(
     blocks: [
       heading(2, 'A tour of the page model'),
       text(
-        `<p>Every block is an opaque entry in one ordered <code>page_blocks</code> array. This page links to the ${reference(launch, '🚀 Launch checklist')}.</p>`,
+        `<p>Every block is an opaque entry of the <code>map:page-blocks</code> map, placed by the <code>list:page-block-order</code> list. This page links to the ${reference(launch, '🚀 Launch checklist')}.</p>`,
       ),
       heading(2, 'Views and checklists'),
       text(

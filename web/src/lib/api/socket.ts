@@ -228,6 +228,27 @@ export interface UpdatesRefused {
 
 const refusalListeners = new Set<(event: UpdatesRefused) => void>()
 
+const rollbackListeners = new Set<(documentId: string) => void>()
+
+/**
+ * FR-SYNC-037: hear of every rollback of a document on this device, also one
+ * another tab made and one nobody is told about. Whoever keeps a copy of
+ * the document of its own lets go of it: it may hold what was discarded.
+ * Returns the function that stops listening.
+ */
+export function onDocumentRolledBack(
+  listener: (documentId: string) => void,
+): () => void {
+  rollbackListeners.add(listener)
+  return () => {
+    rollbackListeners.delete(listener)
+  }
+}
+
+function tellRolledBack(documentId: string): void {
+  for (const listener of rollbackListeners) listener(documentId)
+}
+
 const claimedRefusals = new Set<string>()
 const CLAIMED_REFUSAL_LIMIT = 2_000
 
@@ -326,6 +347,11 @@ interface HubGroup {
    */
   stateDue: boolean
   /**
+   * FR-COLLAB-023: while the state is due, whether it holds only what the
+   * subscription's state vector lacked.
+   */
+  stateSince: boolean
+  /**
    * For a `sections` group: the JSON of the last value each section was
    * given, so a projection sends only what changed.
    */
@@ -339,6 +365,9 @@ interface HubGroup {
 }
 
 const NO_GROUPS: ReadonlySet<HubGroup> = new Set()
+
+/** FR-COLLAB-023: a subscription that holds nothing of its document. */
+const NO_STATE_VECTOR = new Uint8Array()
 
 /**
  * The hub's groups by key, and by document. A page with thousands of
@@ -702,6 +731,7 @@ class DocumentHub {
         sockets: new Set(),
         serverSubscribed: false,
         stateDue: false,
+        stateSince: false,
         emitted: new Map(),
         unanswered: 0,
       }
@@ -1551,9 +1581,41 @@ class DocumentHub {
       type: 'subscribe',
       document_id: group.documentId,
       mode: group.mode,
+      state_vector: this.heldStateVector(group),
     })
     group.serverSubscribed = true
     group.unanswered += 1
+  }
+
+  /**
+   * FR-COLLAB-023: what this tab holds of the document as the server stored
+   * it, so the server sends only the rest: the confirmed copy's state
+   * vector. Empty for a `sections` group, without a confirmed copy, and for
+   * a document being rolled back, whose next state replaces what it holds.
+   */
+  private heldStateVector(group: HubGroup): Uint8Array {
+    if (group.mode.kind === 'sections') return NO_STATE_VECTOR
+    if (this.discardsWrites(group.documentId)) return NO_STATE_VECTOR
+    const confirmed = this.confirmed.get(group.documentId)
+    return confirmed ? Y.encodeStateVector(confirmed) : NO_STATE_VECTOR
+  }
+
+  /**
+   * FR-COLLAB-023: the document's whole state from a state that holds only
+   * what the subscription's state vector lacked: applied to the confirmed
+   * copy, which is the whole state then. Null when there is no copy to
+   * apply it to, or applying it leaves dependencies missing; such a copy
+   * is dropped, so nothing of it is used.
+   */
+  private completeState(documentId: string, update: Uint8Array): Uint8Array | null {
+    const confirmed = this.confirmed.get(documentId)
+    if (!confirmed) return null
+    Y.applyUpdate(confirmed, update, 'hub')
+    if (confirmed.store.pendingStructs !== null || confirmed.store.pendingDs !== null) {
+      this.confirmed.delete(documentId)
+      return null
+    }
+    return Y.encodeStateAsUpdate(confirmed)
   }
 
   /**
@@ -1715,6 +1777,38 @@ class DocumentHub {
       return
     }
     if (!update) return
+    // FR-COLLAB-023: a state that holds only what the subscription's state
+    // vector lacked becomes the whole state before anything uses it.
+    let inConfirmed = false
+    const partial = [...this.groups.ofDocument(documentId)].filter(
+      (group) =>
+        group.documentId === documentId &&
+        group.mode.kind !== 'sections' &&
+        group.stateDue &&
+        group.stateSince,
+    )
+    if (partial.length > 0) {
+      const whole = this.completeState(documentId, update)
+      if (!whole) {
+        // Nothing of it is used: the server is asked for the whole state,
+        // for every subscription of the document still waiting for one. One
+        // that named no vector would otherwise take the next state for its
+        // own, whichever subscription that state answers.
+        const due = [...this.groups.ofDocument(documentId)].filter(
+          (group) =>
+            group.documentId === documentId &&
+            group.mode.kind !== 'sections' &&
+            group.stateDue,
+        )
+        for (const group of due) group.stateDue = false
+        if (this.ws?.readyState === WebSocket.OPEN) {
+          for (const group of due) this.sendSubscribe(group)
+        }
+        return
+      }
+      update = whole
+      inConfirmed = true
+    }
     // FR-SYNC-037: the state the rollback asked for is installed in place of
     // what the subscribers hold; updates that follow it wait until it is.
     const rollback = this.rollbacks.get(documentId)
@@ -1739,11 +1833,18 @@ class DocumentHub {
         return
       }
     }
-    this.deliverFrame(documentId, update)
+    this.deliverFrame(documentId, update, inConfirmed)
   }
 
-  /** A complete document frame from the server, to the hub and subscribers. */
-  private deliverFrame(documentId: string, update: Uint8Array): void {
+  /**
+   * A complete document frame from the server, to the hub and subscribers.
+   * `inConfirmed`: the confirmed copy holds it already.
+   */
+  private deliverFrame(
+    documentId: string,
+    update: Uint8Array,
+    inConfirmed = false,
+  ): void {
     const existingReplica = this.replica.get(documentId)
     // FR-COLLAB-016: with no state of this document here and none due, this
     // is an update relayed to a subscription that has ended. Nothing can
@@ -1768,8 +1869,9 @@ class DocumentHub {
     // Merged, never replaced: the confirmed copy holds only what the server
     // stored, and an ack may have added an update the state predates.
     const confirmed = this.confirmed.get(documentId)
-    if (confirmed) Y.applyUpdate(confirmed, update, 'hub')
-    else if (isState) this.confirmed.set(documentId, documentFrom(update))
+    if (confirmed) {
+      if (!inConfirmed) Y.applyUpdate(confirmed, update, 'hub')
+    } else if (isState) this.confirmed.set(documentId, documentFrom(update))
     this.applyReplica(documentId, update)
     const replica = this.replica.get(documentId)
     const coreUpdate =
@@ -1813,6 +1915,7 @@ class DocumentHub {
             group.mode.kind !== 'sections'
           ) {
             group.stateDue = true
+            group.stateSince = message.since
           }
         }
         for (const socket of this.socketsForDocument(message.document_id)) {
@@ -2101,6 +2204,7 @@ class DocumentHub {
     if (existing && key.localeCompare(existing.floor) >= 0) {
       return Promise.resolve(this.refuseDiscarded(documentId, [key]))
     }
+    tellRolledBack(documentId)
     const confirmed = this.confirmed.get(documentId)
     if (!existing && confirmed && this.hasLiveReplica(documentId)) {
       return this.rollbackAtOnce(documentId, key, message, notify, confirmed)
@@ -2231,6 +2335,7 @@ class DocumentHub {
     } catch {
       return
     }
+    tellRolledBack(documentId)
     this.refuseHeld(documentId, floor)
     this.forgetUnacked(
       documentId,

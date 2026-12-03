@@ -2,6 +2,7 @@ import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import type { PageBlockPlace } from '@/lib/collab/pageBlocks'
 import {
   type ChecklistClipboardEntry,
   insertChecklistEntriesAfter,
@@ -289,6 +290,14 @@ export function newChecklistBlock(sectionId: SectionId): PageSectionEntry {
 }
 
 /**
+ * Right after page block `id`, found where it is when the write is made
+ * (FR-SECTION-113); the top of the page when `id` is not a page block.
+ */
+function afterSection(id: PageSectionKey): PageBlockPlace {
+  return pageSectionIndex(id) >= 0 ? { after: id } : 0
+}
+
+/**
  * Pasting copied checklist entries always creates a new checklist block. Its
  * content lives in a checklist document of its own, so the copied rows are
  * independent of the page's existing checklist or linked view.
@@ -307,7 +316,6 @@ export function pasteChecklistSection(
     )
     if (!createdSource) return null
     if (routingState.selectedId !== pageId) return null
-    const index = pageSectionIndex(sectionId)
     // FR-CHECK-041, FR-CHECK-054: a checklist block of this page that names
     // the list just made.
     const block: PageSectionEntry = {
@@ -315,7 +323,7 @@ export function pasteChecklistSection(
       type: 'checklist',
       checklist: { $ref: createdSource.id },
     }
-    const inserted = await insertPageSection(index + 1, block)
+    const inserted = await insertPageSection(afterSection(sectionId), block)
     if (!inserted) return null
     // Seed the block from the annotations just written. Reading the new
     // document back over a fresh socket can race the server persistence.
@@ -344,8 +352,7 @@ export function pasteChecklistSection(
         },
         redo: async () => {
           if (routingState.selectedId !== pageId) return
-          const index = pageSectionIndex(sectionId)
-          await insertPageSection(index + 1, block)
+          await insertPageSection(afterSection(sectionId), block)
           const source = block.checklist?.$ref
           if (source) void loadBlockChecklist(block.id, source, 'checklist')
         },

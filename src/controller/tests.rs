@@ -4774,11 +4774,10 @@ async fn websocket_subscriptions_emit_document_and_selected_section_events() {
     })
     .unwrap();
     let update = copy.encode_state_since(&before);
-    let event = persist_update(&state, document.id, UserId::new(), &update)
+    let persisted = persist_update(&state, document.id, UserId::new(), &update)
         .await
-        .unwrap()
-        .stored()
-        .expect("stored");
+        .unwrap();
+    let event = persisted.stored().expect("stored");
     assert_eq!(event.section_changes.len(), 1);
     assert_eq!(event.section_changes[0].section, "displayName");
     assert_eq!(
@@ -5554,6 +5553,182 @@ async fn an_update_missing_its_predecessors_is_rejected_for_now() {
     );
 }
 
+// FR-COLLAB-024
+#[tokio::test]
+async fn an_update_under_another_members_crdt_client_is_refused() {
+    /// An update that sets a property, written under `client` on `state`.
+    fn edit_as(client: u64, state: &[u8], name: &str) -> Vec<u8> {
+        use yrs::{Map as _, ReadTxn as _, Transact as _};
+        let peer = yrs::Doc::with_client_id(client);
+        let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_ROOT);
+        peer.transact_mut()
+            .apply_update(yrs::Update::decode_v1(state).unwrap())
+            .unwrap();
+        let before = peer.transact().state_vector();
+        properties.insert(&mut peer.transact_mut(), name, "x");
+        peer.transact().encode_state_as_update_v1(&before)
+    }
+
+    let server = TestServer::start().await;
+    let (ann_id, ann_token) = server.session("ann", "member").await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    for member in [ann_id, bob_id] {
+        server
+            .grant(
+                &SubjectId::user(member),
+                "document",
+                &page.id.to_string(),
+                "editor",
+            )
+            .await;
+    }
+    let mut ann = server.connect(&ann_token).await;
+    consume_initial_access(&mut ann).await;
+    let state = subscribe_stream(&mut ann, page.id).await[16..].to_vec();
+    let mut bob = server.connect(&bob_token).await;
+    consume_initial_access(&mut bob).await;
+    let _ = subscribe_stream(&mut bob, page.id).await;
+
+    // Ann writes under client 41.
+    let first = edit_as(41, &state, "ann");
+    send_binary_frame(&mut ann, page.id, &first).await;
+    assert_eq!(
+        next_update_answer(&mut ann).await["type"],
+        json!("update_ack")
+    );
+    next_relayed_update(&mut bob, page.id).await;
+    let stored = stored_event_ids(&server.state, page.id).await;
+
+    // Bob writing under it, as her next clocks, is refused finally, and
+    // the subscription stays.
+    let mut held = CrdtDocument::restore(&state, &[]).unwrap();
+    held.apply_update(&first).unwrap();
+    let spoofed = edit_as(41, &held.encode_state(), "bob");
+    send_binary_frame(&mut bob, page.id, &spoofed).await;
+    let rejected = expect_update_rejected(&mut bob).await;
+    assert_eq!(rejected["retry"], json!(false), "{rejected}");
+    assert_eq!(rejected["update_id"], update_id_of(&spoofed));
+    assert_eq!(
+        rejected["message"],
+        json!("The update writes under another editing session's identity")
+    );
+    assert_eq!(stored_event_ids(&server.state, page.id).await, stored);
+
+    // Under a client of his own it is stored, and Ann goes on under hers.
+    send_binary_frame(&mut bob, page.id, &edit_as(42, &held.encode_state(), "bob")).await;
+    assert_eq!(
+        next_update_answer(&mut bob).await["type"],
+        json!("update_ack")
+    );
+    send_binary_frame(
+        &mut ann,
+        page.id,
+        &edit_as(41, &held.encode_state(), "more"),
+    )
+    .await;
+    assert_eq!(
+        next_update_answer(&mut ann).await["type"],
+        json!("update_ack")
+    );
+}
+
+// FR-COLLAB-023
+#[tokio::test]
+async fn a_subscription_naming_what_the_device_holds_gets_only_the_rest() {
+    use base64::Engine as _;
+    use yrs::updates::encoder::Encode as _;
+
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.id.to_string(),
+            "editor",
+        )
+        .await;
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+
+    // The device takes the whole state once.
+    let whole = subscribe_stream(&mut socket, page.id).await[16..].to_vec();
+    let device = CrdtDocument::restore(&whole, &[]).unwrap();
+    let held = base64::engine::general_purpose::STANDARD.encode(device.state_vector().encode_v1());
+    send_json(
+        &mut socket,
+        json!({"type": "unsubscribe", "document_id": page.id, "mode": {"kind": "stream"}}),
+    )
+    .await;
+
+    // Someone edits; the device subscribes again, naming what it holds.
+    let (first, _) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    persist_update(&server.state, page.id, bob_id, &first)
+        .await
+        .unwrap();
+    let subscribe_since = |vector: &str| {
+        json!({
+            "type": "subscribe",
+            "document_id": page.id,
+            "mode": {"kind": "stream"},
+            "state_vector": vector,
+        })
+    };
+    send_json(&mut socket, subscribe_since(&held)).await;
+    let subscribed = next_text_of_type(&mut socket, "subscribed").await;
+    assert_eq!(subscribed["since"], json!(true), "{subscribed}");
+    let rest = receive_binary(&mut socket).await;
+    let rest = &rest[16..];
+    assert!(
+        rest.len() * 2 < whole.len(),
+        "{} bytes for one edit, {} for the document",
+        rest.len(),
+        whole.len()
+    );
+    // What it held plus the rest is what the server holds.
+    let mut merged = CrdtDocument::restore(&whole, &[]).unwrap();
+    merged.apply_update(rest).unwrap();
+    assert_eq!(
+        merged.get_section("title").unwrap(),
+        server.snapshot_section(page.id, "title").await
+    );
+    assert_eq!(merged.get_section("title").unwrap(), Some(json!("One")));
+
+    // Bytes that are no state vector are answered the whole state.
+    send_json(
+        &mut socket,
+        json!({"type": "unsubscribe", "document_id": page.id, "mode": {"kind": "stream"}}),
+    )
+    .await;
+    // So is a vector that holds nothing of the document, and one that
+    // holds what the server never stored: a difference would leave that on
+    // the device unnoticed.
+    let mut ahead = CrdtDocument::restore(&whole, &[]).unwrap();
+    ahead.set_property("local", &json!("only")).unwrap();
+    let ahead = base64::engine::general_purpose::STANDARD.encode(ahead.state_vector().encode_v1());
+    for vector in ["/////w==", "AA==", ahead.as_str()] {
+        send_json(&mut socket, subscribe_since(vector)).await;
+        let subscribed = next_text_of_type(&mut socket, "subscribed").await;
+        assert_eq!(subscribed["since"], json!(false), "{vector}: {subscribed}");
+        let state = receive_binary(&mut socket).await;
+        let fresh = CrdtDocument::restore(&state[16..], &[]).unwrap();
+        assert_eq!(fresh.get_section("title").unwrap(), Some(json!("One")));
+        send_json(
+            &mut socket,
+            json!({"type": "unsubscribe", "document_id": page.id, "mode": {"kind": "stream"}}),
+        )
+        .await;
+    }
+}
+
 // NFR-RELIABILITY-022
 #[tokio::test]
 async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
@@ -5578,9 +5753,9 @@ async fn an_update_nested_too_deep_is_refused_and_the_connection_goes_on() {
 
     // One value of 50,000 nested lists: a decoder that recurses would
     // overflow its stack, and the process with it.
-    let mut deep = vec![1, 1, 1, 0, 8, 1, 10];
+    let mut deep = vec![1, 1, 1, 0, 8 | 0x20, 1, 10];
     deep.extend_from_slice(b"properties");
-    deep.push(1);
+    deep.extend([1, b'k', 1]);
     deep.extend(std::iter::repeat_n([117, 1], 50_000).flatten());
     deep.extend([126, 0]);
     send_binary_frame(&mut socket, page.id, &deep).await;
@@ -7801,7 +7976,11 @@ fn title_sections() -> WsSubscriptionMode {
 }
 
 fn subscribe(document_id: DocumentId, mode: WsSubscriptionMode) -> WsClientMessage {
-    WsClientMessage::Subscribe { document_id, mode }
+    WsClientMessage::Subscribe {
+        document_id,
+        mode,
+        state_vector: bytes::Bytes::new(),
+    }
 }
 
 // FR-WS-015, FR-COLLAB-011, FR-SYNC-040: the subscriptions of one frame are

@@ -57,8 +57,16 @@ impl ClientSocket {
     /// a frame of its own.
     pub(super) async fn send(&mut self, message: Message) -> Result<(), Error> {
         let message = match message {
-            Message::Text(text) => serde_json::from_str(&text)
-                .unwrap_or_else(|error| panic!("{text} is not a message: {error}")),
+            Message::Text(text) => {
+                let mut value: serde_json::Value = serde_json::from_str(&text)
+                    .unwrap_or_else(|error| panic!("{text} is not JSON: {error}"));
+                // A subscription names no state vector unless the test does.
+                if value["type"] == "subscribe" && value.get("state_vector").is_none() {
+                    value["state_vector"] = serde_json::Value::String(String::new());
+                }
+                serde_json::from_value(value)
+                    .unwrap_or_else(|error| panic!("{text} is not a message: {error}"))
+            }
             Message::Binary(bytes) => {
                 let (id, payload) = bytes.split_at(16);
                 WsClientMessage::Update {
