@@ -46,6 +46,7 @@ function props(
     indexReady: true,
     isAdmin: false,
     pendingSyncLabel: '',
+    pendingSyncStatus: '',
     publicMode: false,
     renamingFolderId: null,
     renamingPageId: null,

@@ -38,6 +38,7 @@ import {
   readRecentOfflineDocuments,
   readRollbackMarker,
   readTrashMutations,
+  removeDocumentMutation,
   removeJson,
   removePendingUpdates,
   removePropertyPatch,
@@ -135,11 +136,16 @@ describe('the unsent change notice', () => {
       expect(heard).toHaveBeenCalledTimes(9)
       removeMutation(relation.id)
       expect(heard).toHaveBeenCalledTimes(10)
+
+      queueDocumentMutation({ kind: 'create', id, properties: {} })
+      expect(heard).toHaveBeenCalledTimes(11)
+      removeDocumentMutation(id)
+      expect(heard).toHaveBeenCalledTimes(12)
     } finally {
       stop()
     }
     queuePropertyPatch(id, { title: 'Unheard' })
-    expect(heard).toHaveBeenCalledTimes(10)
+    expect(heard).toHaveBeenCalledTimes(12)
     const unheard = readPropertyPatches().find((entry) => entry.id === id)
     if (unheard) removePropertyPatch(unheard)
   })

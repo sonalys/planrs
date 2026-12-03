@@ -46,7 +46,6 @@
   } from './lib/app/checklistReorder.svelte'
   import {
     connectionState,
-    pollPendingSyncCount,
     scheduleWorkspaceCache,
     syncTransportWithNetwork,
     watchSyncProgress,
@@ -134,7 +133,6 @@
 
   $effect(syncTransportWithNetwork)
   $effect(syncTabTitle)
-  $effect(pollPendingSyncCount)
   $effect(watchSyncProgress)
   $effect(trackOfflineDependencies)
   $effect(focusFirstFolderDocument)

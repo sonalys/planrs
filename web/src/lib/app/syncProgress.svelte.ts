@@ -46,7 +46,7 @@ export class SyncProgress {
   /** Record how many unsent changes wait now. */
   record(waiting: number): void {
     if (!this.#online) return
-    const count = Math.max(0, Math.floor(waiting))
+    const count = Number.isFinite(waiting) ? Math.max(0, Math.floor(waiting)) : 0
     // FR-SIDEBAR-068: a change queued during the run adds to what is left.
     if (count > this.#waiting) this.#total += count - this.#waiting
     this.#waiting = count

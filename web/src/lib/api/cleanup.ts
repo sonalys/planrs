@@ -1,6 +1,7 @@
 import {
   cacheJson,
   listJsonKeys,
+  notifyUnsentChange,
   pruneSyncedOfflineDocuments,
   readJson,
   readOfflinePagePolicies,
@@ -53,17 +54,25 @@ function relationIsValid(
   return false
 }
 
-/** Prune an array-valued cache key, removing the key when nothing remains. */
-function pruneList(key: string, isKept: (value: unknown) => boolean): void {
+/**
+ * Prune an array-valued cache key, removing the key when nothing remains.
+ * Whether anything was removed.
+ */
+function pruneList(key: string, isKept: (value: unknown) => boolean): boolean {
   const value = readJson<unknown>(key, null)
-  if (value === null) return
+  if (value === null) return false
   if (!Array.isArray(value)) {
     removeJson(key)
-    return
+    return true
   }
   const kept = value.filter(isKept)
-  if (kept.length === 0) removeJson(key)
-  else if (kept.length !== value.length) cacheJson(key, kept)
+  if (kept.length === 0) {
+    removeJson(key)
+    return value.length > 0
+  }
+  if (kept.length === value.length) return false
+  cacheJson(key, kept)
+  return true
 }
 
 /** Prune an object-valued cache keyed by id, removing the key when empty. */
@@ -234,10 +243,12 @@ function pruneRelationAndDocumentCaches(
   })
   pruneRecord('pageTitles', (id) => keepDocumentIds.has(id))
   pruneRecord('pageAccess', (id) => keepDocumentIds.has(id))
-  pruneList('propertyPatches', (patch) => {
+  const patchesPruned = pruneList('propertyPatches', (patch) => {
     const id = documentIdOf(patch)
     return id !== null && keepDocumentIds.has(id)
   })
+  // FR-SIDEBAR-073: the sync indicator counts the queue again.
+  if (patchesPruned) notifyUnsentChange()
   pruneOfflineRotation(options)
   pruneList('offlineDependencies', (id) => {
     return typeof id === 'string' && keepDocumentIds.has(id)

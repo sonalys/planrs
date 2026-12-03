@@ -86,6 +86,7 @@
   indexReady={workspaceIndexState.indexReady}
   isAdmin={authState.isAdmin}
   pendingSyncLabel={connectionState.pendingSyncLabel}
+  pendingSyncStatus={connectionState.pendingSyncStatus}
   publicMode={authState.publicMode}
   renamingFolderId={workspaceTreeState.renamingFolderId}
   renamingPageId={workspaceTreeState.renamingPageId}

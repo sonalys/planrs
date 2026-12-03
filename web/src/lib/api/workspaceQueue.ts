@@ -184,12 +184,16 @@ export function pruneRelationCaches(
   const queue = readMutations()
   if (!Array.isArray(queue)) {
     cacheJson(QUEUE_KEY, [])
+    notifyUnsentChange()
     return
   }
   const kept = queue.filter(
     (entry) => entry && !relationIsStale(entry.mutation, options),
   )
-  if (kept.length !== queue.length) cacheJson(QUEUE_KEY, kept)
+  if (kept.length !== queue.length) {
+    cacheJson(QUEUE_KEY, kept)
+    notifyUnsentChange()
+  }
 }
 
 function objectRelationsKey(

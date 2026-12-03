@@ -1212,6 +1212,10 @@ button.folder-icon {
     transparent calc(var(--sync-hole) - 0.5px),
     #000 var(--sync-hole)
   );
+  /* Colour changes are not motion: they ease whatever the preference. */
+  transition:
+    --sync-track 220ms ease,
+    --sync-fill 220ms ease;
 }
 
 .connection-dot.online {
@@ -1226,8 +1230,9 @@ button.folder-icon {
   scale: 1.5;
 }
 
-/* FR-SIDEBAR-072: only animated when motion is welcome. The fill eases a
-   little longer than the shape; SYNC_RING_FULL_MS waits for it. */
+/* FR-SIDEBAR-072: the shape and the fill only move when motion is welcome.
+   The fill eases a little longer than the shape; SYNC_RING_FULL_MS waits
+   for it. */
 @media (prefers-reduced-motion: no-preference) {
   .connection-dot {
     transition:

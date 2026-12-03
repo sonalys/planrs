@@ -167,7 +167,15 @@ the server has not stored yet.
   an animated transition.
 - **FR-SIDEBAR-073** The indicator's accessible name shall state the
   connection state and the number of unsent changes, kept current while the
-  popover is closed.
+  popover is closed, including changes queued or sent by the device's other
+  tabs.
+- **FR-SIDEBAR-074** The connection popover's status shall show a new number
+  of unsent changes once that number has held for one second, so a run of
+  changes is announced once; on opening, the popover shall show the number
+  last counted.
+- **FR-SIDEBAR-075** When the device's storage cannot be read, the indicator,
+  its accessible name, and the popover shall keep what they last showed
+  rather than report that everything is synced.
 
 ## Acceptance criteria
 
@@ -189,18 +197,28 @@ the server has not stored yet.
 - `FR-SIDEBAR-066`–`FR-SIDEBAR-071` — `syncProgress.svelte.test.ts` covers the
   dot, the ring after 400 ms, no ring for changes sent sooner, the fill share
   with changes queued meanwhile, the full ring before it shrinks, the next run
-  starting empty, and the dot while offline with a fresh count on reconnect;
-  its app case follows a queued image upload from the ring back to the dot.
-  `Sidebar.test.ts` covers the dot's connection colour and the ring's class
-  and fill. Verified in the running app: a queued image upload opens the
-  ring, which fills and shrinks back into the dot.
-- `FR-SIDEBAR-072` — `.connection-dot` in `web/src/app.css` sets its
-  transitions only under `prefers-reduced-motion: no-preference`; verified in
-  the running app.
+  starting empty, a count that is not a number, and the dot while offline
+  with a fresh count on reconnect; its app cases follow a queued image upload
+  from the ring back to the dot, run the watch as an effect through a lost
+  and returned connection, stop counting once the watch is cleaned up, and
+  count again, less often while the count holds, what changed without a
+  notice. `Sidebar.test.ts` covers the dot's connection colour and the ring's
+  class and fill. Verified in the running app: queued changes open the ring,
+  which fills as they are sent and shrinks back into the dot; offline it
+  stays the grey dot, and the ring starts empty once the connection returns.
+- `FR-SIDEBAR-072` — `.connection-dot` in `web/src/app.css` sets its shape and
+  fill transitions only under `prefers-reduced-motion: no-preference`;
+  verified in the running app.
 - `FR-SIDEBAR-073` — `Sidebar.test.ts` covers the indicator's accessible name;
   `syncProgress.svelte.test.ts` covers the count kept current with the popover
-  closed, and `offline.test.ts` ("the unsent change notice") covers the
-  notice every queue gives when it changes.
+  closed and every change heard while a count runs, and `offline.test.ts`
+  ("the unsent change notice") covers the notice every queue gives when it
+  changes. The other tabs hear it over a `BroadcastChannel`
+  (`notifyUnsentChange` in `offline.ts`).
+- `FR-SIDEBAR-074` — `syncProgress.svelte.test.ts` ("lets the popover status
+  settle before it changes").
+- `FR-SIDEBAR-075` — `syncProgress.svelte.test.ts` ("keeps what it showed
+  when the device storage cannot be read").
 - Other sidebar selection and drag requirements are exercised through the
   sidebar orchestration in `web/src/lib/app/` and the folder tree tests; browser-only
   pointer behavior remains covered by the existing browser test suite.

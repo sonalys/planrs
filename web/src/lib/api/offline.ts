@@ -133,26 +133,53 @@ function reportStorageProblem(problem: OfflineStorageProblem): void {
 
 const unsentChangeListeners = new Set<() => void>()
 
-/**
- * FR-SIDEBAR-073: hear when this tab queued, or took off a queue, a change
- * the server has not stored yet, so the sync indicator counts them again
- * without polling. Returns a function that stops listening.
- */
-export function onUnsentChange(listener: () => void): () => void {
-  unsentChangeListeners.add(listener)
-  return () => {
-    unsentChangeListeners.delete(listener)
-  }
+/** Carries the notice of `notifyUnsentChange` to the device's other tabs. */
+let unsentChangeChannel: BroadcastChannel | null | undefined
+
+function unsentChannel(): BroadcastChannel | null {
+  if (unsentChangeChannel !== undefined) return unsentChangeChannel
+  unsentChangeChannel =
+    typeof BroadcastChannel === 'undefined'
+      ? null
+      : new BroadcastChannel('planrs-unsent-changes')
+  unsentChangeChannel?.addEventListener('message', tellUnsentChangeListeners)
+  return unsentChangeChannel
 }
 
-/** Tell the listeners of `onUnsentChange`; a failing listener stops none. */
-export function notifyUnsentChange(): void {
+function tellUnsentChangeListeners(): void {
   for (const listener of unsentChangeListeners) {
     try {
       listener()
     } catch {
       // The indicator is advisory; a queue write never fails because of it.
     }
+  }
+}
+
+/**
+ * FR-SIDEBAR-073: hear when a tab of this device queued, or took off a
+ * queue, a change the server has not stored yet, so the sync indicator
+ * counts them again without polling. Returns a function that stops
+ * listening.
+ */
+export function onUnsentChange(listener: () => void): () => void {
+  unsentChannel()
+  unsentChangeListeners.add(listener)
+  return () => {
+    unsentChangeListeners.delete(listener)
+  }
+}
+
+/**
+ * Tell the listeners of `onUnsentChange`, in this tab and the device's
+ * others; a failing listener stops none.
+ */
+export function notifyUnsentChange(): void {
+  tellUnsentChangeListeners()
+  try {
+    unsentChannel()?.postMessage(null)
+  } catch {
+    // A closed channel only means the other tabs count on their own poll.
   }
 }
 
@@ -645,6 +672,7 @@ export function discardForRollback(id: string, floor: string): Promise<string[]>
         reject(transaction.error ?? new Error('Offline rollback aborted'))
     })
     dropStateMemory(id)
+    if (removed.length > 0) notifyUnsentChange()
     return removed
   })
 }
@@ -701,6 +729,7 @@ export function rollbackToConfirmed(
     )
     dropStateMemory(id)
     stateCache.set(id, result.state)
+    if (result.removed.length > 0) notifyUnsentChange()
     return result
   })
 }

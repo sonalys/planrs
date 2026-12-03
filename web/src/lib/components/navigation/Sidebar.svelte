@@ -40,6 +40,11 @@
     indexReady: boolean
     isAdmin: boolean
     pendingSyncLabel: string
+    /**
+     * The popover's live status: the unsent-change label once it has
+     * settled (FR-SIDEBAR-074).
+     */
+    pendingSyncStatus: string
     publicMode: boolean
     renamingFolderId: string | null
     renamingPageId: DocumentId | null
@@ -155,6 +160,7 @@
     indexReady,
     isAdmin,
     pendingSyncLabel,
+    pendingSyncStatus,
     publicMode,
     renamingFolderId,
     renamingPageId,
@@ -720,7 +726,7 @@
           </summary>
           <div class="connection-popover" role="status" aria-live="polite">
             <strong>{connectionLabel}</strong>
-            <p>{pendingSyncLabel}</p>
+            <p>{pendingSyncStatus}</p>
             {#if transportDetail || connectionDetail}
               <p class="muted small">{transportDetail || connectionDetail}</p>
             {/if}
