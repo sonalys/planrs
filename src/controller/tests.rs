@@ -500,8 +500,12 @@ pub(super) fn test_blob_store() -> Arc<FilesystemBlobStore> {
 }
 
 pub(super) fn test_state() -> Arc<AppState> {
+    test_state_with(Arc::new(InMemoryDocumentRepository::default()))
+}
+
+/// [`test_state`] over `documents`, for tests that look at what it served.
+pub(super) fn test_state_with(documents: Arc<InMemoryDocumentRepository>) -> Arc<AppState> {
     let users = Arc::new(InMemoryUserRepository::new());
-    let documents = Arc::new(InMemoryDocumentRepository::default());
     // Role levels written through the users fake reach access checks.
     let access = Arc::new(InMemoryAccessRepository::sharing(&users));
     Arc::new(AppState::new(Dependencies {
@@ -531,6 +535,7 @@ async fn grant_admin_relations(state: &AppState) {
 /// state exactly as the running server would.
 struct TestServer {
     state: Arc<AppState>,
+    documents: Arc<InMemoryDocumentRepository>,
     access: Arc<InMemoryAccessRepository>,
     url: String,
     server: tokio::task::JoinHandle<()>,
@@ -568,6 +573,7 @@ impl TestServer {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
             state,
+            documents,
             access,
             url: format!("ws://{address}/api/ws"),
             server,
@@ -7454,4 +7460,238 @@ async fn subscription_replies_and_relays_share_frames() {
     // FR-WS-010: both section events in one frame.
     let frame = next_frame(&mut sections).await;
     assert_eq!(message_types(&frame), ["section_event", "section_event"]);
+}
+
+/// Sends `messages` in one frame, as the browser sends what one step makes
+/// (FR-WS-013).
+async fn send_together(socket: &mut ClientSocket, messages: &[WsClientMessage]) {
+    let mut frame = Vec::new();
+    for message in messages {
+        frame.extend_from_slice(&client_frame(message));
+    }
+    socket
+        .raw()
+        .send(ClientMessage::Binary(frame.into()))
+        .await
+        .unwrap();
+}
+
+/// The messages of the frames the server sends next, until `count` came,
+/// and how many frames they took.
+async fn next_messages(socket: &mut ClientSocket, count: usize) -> (Vec<WsServerMessage>, usize) {
+    let mut messages = Vec::new();
+    let mut frames = 0;
+    while messages.len() < count {
+        messages.extend(next_frame(socket).await);
+        frames += 1;
+    }
+    assert_eq!(
+        messages.len(),
+        count,
+        "{}",
+        message_types(&messages).join(", ")
+    );
+    (messages, frames)
+}
+
+fn title_sections() -> WsSubscriptionMode {
+    WsSubscriptionMode::Sections {
+        sections: vec!["title".to_string()],
+    }
+}
+
+fn subscribe(document_id: DocumentId, mode: WsSubscriptionMode) -> WsClientMessage {
+    WsClientMessage::Subscribe { document_id, mode }
+}
+
+// FR-WS-015, FR-COLLAB-011, FR-SYNC-040: the subscriptions of one frame are
+// each answered as if they came alone, in order, in shared frames; an
+// unknown or unreadable document and an invalid request get their own
+// error, and a key asked for twice keeps one subscription.
+#[tokio::test]
+async fn subscriptions_in_one_frame_are_answered_together() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let mut pages = Vec::new();
+    for title in ["First", "Second", "Third"] {
+        let page = server
+            .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": title}))
+            .await;
+        seed_page_shape(&server.state, page.id, title).await;
+        server
+            .grant(
+                &SubjectId::user(bob_id),
+                "document",
+                &page.id.to_string(),
+                "viewer",
+            )
+            .await;
+        pages.push(page.id);
+    }
+    let hidden = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER}))
+        .await
+        .id;
+    let unknown = DocumentId::new();
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+
+    let requests = [
+        subscribe(pages[0], title_sections()),
+        subscribe(pages[1], title_sections()),
+        subscribe(pages[2], WsSubscriptionMode::Stream),
+        subscribe(unknown, title_sections()),
+        subscribe(pages[0], title_sections()),
+        subscribe(hidden, title_sections()),
+        subscribe(
+            pages[1],
+            WsSubscriptionMode::Sections {
+                sections: Vec::new(),
+            },
+        ),
+    ];
+    send_together(&mut socket, &requests).await;
+    let (messages, frames) = next_messages(&mut socket, 11).await;
+    assert!(frames < requests.len(), "{frames} frames");
+    assert_eq!(
+        message_types(&messages),
+        [
+            "subscribed",
+            "section_event",
+            "subscribed",
+            "section_event",
+            "subscribed",
+            "update",
+            "error",
+            "subscribed",
+            "section_event",
+            "error",
+            "error",
+        ]
+    );
+    let messages: Vec<Value> = messages
+        .iter()
+        .map(|message| serde_json::to_value(message).unwrap())
+        .collect();
+    let named: Vec<&Value> = messages
+        .iter()
+        .map(|message| &message["document_id"])
+        .collect();
+    let expected: Vec<Value> = [
+        pages[0], pages[0], pages[1], pages[1], pages[2], pages[2], unknown, pages[0], pages[0],
+        hidden, pages[1],
+    ]
+    .iter()
+    .map(|id| json!(id))
+    .collect();
+    assert_eq!(named, expected.iter().collect::<Vec<_>>());
+    assert_eq!(messages[1]["value"], json!("First"));
+    assert_eq!(messages[3]["value"], json!("Second"));
+    assert_eq!(messages[8]["value"], json!("First"));
+    for (index, text) in [
+        (6, "Document not found"),
+        (9, "Document not found"),
+        (10, "At least one section is required"),
+    ] {
+        assert_eq!(
+            messages[index]["message"],
+            json!(text),
+            "{}",
+            messages[index]
+        );
+    }
+
+    // The key asked for twice has one subscription: each change reaches it
+    // once.
+    for title in ["Renamed", "Renamed again"] {
+        process_ws_message(
+            &server.state,
+            "session",
+            pages[0],
+            command(
+                pages[0],
+                json!({
+                    "type": "set_section",
+                    "operation": { "section": "title", "value": title }
+                }),
+            ),
+            Some(UserId::new()),
+            true,
+        )
+        .await
+        .unwrap();
+        let frame = next_frame(&mut socket).await;
+        assert_eq!(message_types(&frame), ["section_event"]);
+        assert_eq!(
+            serde_json::to_value(&frame[0]).unwrap()["value"],
+            json!(title)
+        );
+    }
+}
+
+// NFR-WS-005: a frame of 3 subscriptions and one of 30, to entries under the
+// same chain of ancestors, read summaries, grants, and documents the same
+// number of times.
+#[tokio::test]
+async fn a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER}))
+        .await
+        .id;
+    let list = server
+        .document(json!({"content_type": "page", "parent": page}))
+        .await
+        .id;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.to_string(),
+            "viewer",
+        )
+        .await;
+    let mut entries = Vec::new();
+    for index in 0..33 {
+        let entry = server
+            .document(json!({"content_type": "page", "parent": list}))
+            .await
+            .id;
+        seed_page_shape(&server.state, entry, &format!("Entry {index}")).await;
+        entries.push(entry);
+    }
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+
+    let reads = || {
+        (
+            server.documents.summary_reads(),
+            server.access.subject_reads(),
+            server.documents.document_loads(),
+        )
+    };
+    let mut costs = Vec::new();
+    for batch in [&entries[..3], &entries[3..]] {
+        let before = reads();
+        let requests: Vec<WsClientMessage> = batch
+            .iter()
+            .map(|entry| subscribe(*entry, title_sections()))
+            .collect();
+        send_together(&mut socket, &requests).await;
+        let (messages, _) = next_messages(&mut socket, 2 * batch.len()).await;
+        assert!(
+            message_types(&messages)
+                .iter()
+                .all(|kind| kind == "subscribed" || kind == "section_event"),
+            "{}",
+            message_types(&messages).join(", ")
+        );
+        let after = reads();
+        costs.push((after.0 - before.0, after.1 - before.1, after.2 - before.2));
+    }
+    assert_eq!(costs[0], costs[1], "3 and 30 subscriptions");
+    // The entries' summaries and one read per ancestor level (the list,
+    // then the page); the member's grants and their role's; one load.
+    assert_eq!(costs[1], (3, 2, 1));
 }

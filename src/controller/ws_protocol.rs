@@ -202,6 +202,61 @@ pub(super) fn frames_with_update(
     Ok(frames)
 }
 
+/// Packs answers, each a frame or a chunked transfer's frames, into shared
+/// frames in order (FR-WS-015). A frame is its messages one after the other,
+/// so two frames joined are one frame with the messages of both. An answer
+/// of one frame joins the current frame unless that would take it past one
+/// chunk; an answer of several frames, a chunked state, keeps them
+/// (FR-WS-007).
+#[derive(Default)]
+pub(super) struct FramePacker {
+    frames: Vec<Bytes>,
+    /// The answers of the frame being filled.
+    parts: Vec<Bytes>,
+    len: usize,
+}
+
+impl FramePacker {
+    pub(super) fn push(&mut self, answer: Vec<Bytes>) {
+        let mut answer = answer.into_iter();
+        match (answer.next(), answer.len()) {
+            (None, _) => {}
+            (Some(frame), 0) => {
+                if !self.parts.is_empty() && self.len + frame.len() > WS_CHUNK_SIZE {
+                    self.flush();
+                }
+                self.len += frame.len();
+                self.parts.push(frame);
+            }
+            (Some(first), _) => {
+                self.flush();
+                self.frames.push(first);
+                self.frames.extend(answer);
+            }
+        }
+    }
+
+    fn flush(&mut self) {
+        match self.parts.len() {
+            0 => {}
+            1 => self.frames.extend(self.parts.pop()),
+            _ => {
+                let mut frame = Vec::with_capacity(self.len);
+                for part in self.parts.drain(..) {
+                    frame.extend_from_slice(&part);
+                }
+                self.frames.push(Bytes::from(frame));
+            }
+        }
+        self.len = 0;
+    }
+
+    pub(super) fn finish(mut self) -> Vec<Bytes> {
+        self.flush();
+        self.frames
+    }
+}
+
 /// The frame of one awareness update, the same for every subscriber.
 pub(super) fn awareness_frame(document_id: DocumentId, update: &[u8]) -> Result<Bytes, String> {
     let mut writer = FrameWriter::new();
@@ -923,5 +978,51 @@ mod tests {
                 payload: Bytes::from_static(&[1, 2, 3]),
             }]
         );
+    }
+
+    // FR-WS-015, FR-WS-007: answers share a frame up to one chunk; an
+    // answer past it has a frame of its own, and a chunked state keeps its
+    // frames.
+    #[test]
+    fn answers_share_frames_up_to_a_chunk_and_chunked_states_keep_theirs() {
+        let document_id = document();
+        let error = |text: &str| WsServerMessage::Error {
+            document_id: Some(document_id),
+            message: text.to_string(),
+        };
+        let answer = |text: &str| {
+            let mut writer = FrameWriter::new();
+            writer.message(&error(text)).unwrap();
+            vec![writer.finish()]
+        };
+        let state = |len: usize| {
+            frames_with_update(FrameWriter::new(), document_id, &vec![7u8; len]).unwrap()
+        };
+        let mut packer = FramePacker::default();
+        packer.push(answer("one"));
+        packer.push(answer("two"));
+        packer.push(state(WS_CHUNK_SIZE));
+        packer.push(answer("three"));
+        packer.push(state(WS_CHUNK_SIZE + 1));
+        packer.push(answer("four"));
+        packer.push(Vec::new());
+        packer.push(answer("five"));
+        let frames: Vec<Vec<WsServerMessage>> = packer
+            .finish()
+            .iter()
+            .map(|frame| decode_server_frame(frame).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 6);
+        assert_eq!(frames[0], [error("one"), error("two")]);
+        assert!(
+            matches!(&frames[1][..], [WsServerMessage::Update { payload, .. }] if payload.len() == WS_CHUNK_SIZE)
+        );
+        assert_eq!(frames[2], [error("three")]);
+        for chunk in &frames[3..5] {
+            assert!(
+                matches!(&chunk[..], [WsServerMessage::Update { payload, .. }] if payload.starts_with(WS_CHUNK_MAGIC))
+            );
+        }
+        assert_eq!(frames[5], [error("four"), error("five")]);
     }
 }

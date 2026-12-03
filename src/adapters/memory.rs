@@ -4,7 +4,10 @@
     reason = "test fakes fail loudly"
 )]
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use chrono::{DateTime, Utc};
 use serde_json::Value;
@@ -379,6 +382,8 @@ impl UserRepository for InMemoryUserRepository {
 #[derive(Default)]
 pub struct InMemoryAccessRepository {
     relations: RelationStore,
+    /// Calls of `list_subject_relations`, each one query in PostgreSQL.
+    subject_reads: AtomicUsize,
 }
 
 impl InMemoryAccessRepository {
@@ -388,7 +393,13 @@ impl InMemoryAccessRepository {
     pub fn sharing(users: &InMemoryUserRepository) -> Self {
         Self {
             relations: users.relations.clone(),
+            subject_reads: AtomicUsize::new(0),
         }
+    }
+
+    /// How many times a subject's grants were read (`NFR-WS-005`).
+    pub fn subject_reads(&self) -> usize {
+        self.subject_reads.load(Ordering::Relaxed)
     }
 }
 
@@ -418,6 +429,7 @@ impl AccessRepository for InMemoryAccessRepository {
         &self,
         subject_id: &SubjectId,
     ) -> RepositoryResult<Vec<AccessRelation>> {
+        self.subject_reads.fetch_add(1, Ordering::Relaxed);
         let relations = self.relations.lock().await;
         let mut results = relations
             .iter()
@@ -889,13 +901,61 @@ struct MemoryDocument {
     author_id: Option<UserId>,
 }
 
+impl MemoryDocument {
+    fn summary(&self, id: DocumentId) -> DocumentSummary {
+        DocumentSummary {
+            id,
+            created_at: self.created_at,
+            updated_at: self.updated_at,
+            deleted_at: self.deleted_at,
+            deleted_by: self.deleted_by,
+            properties: self.properties.clone(),
+        }
+    }
+
+    fn loaded(&self) -> RepositoryResult<LoadedDocument> {
+        let last_event_id = self
+            .events
+            .last()
+            .map_or(self.snapshot_event_id, |event| event.id);
+        let document = CrdtDocument::restore(&self.snapshot, &[])
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
+        Ok(LoadedDocument {
+            document,
+            last_event_id,
+        })
+    }
+}
+
+/// How many reads the document repository served, each counted as the one
+/// query it is in PostgreSQL, for tests that bound what a request reads
+/// (`NFR-WS-005`).
+#[derive(Default)]
+struct DocumentReads {
+    /// `get_document_summary` and `get_document_summaries` calls.
+    summaries: AtomicUsize,
+    /// `load_document` and `load_documents` calls.
+    document_loads: AtomicUsize,
+}
+
 #[derive(Default)]
 pub struct InMemoryDocumentRepository {
     documents: Mutex<HashMap<DocumentId, MemoryDocument>>,
     next_event_id: Mutex<i64>,
+    reads: DocumentReads,
 }
 
 impl InMemoryDocumentRepository {
+    /// How many summary reads were served, one per call.
+    pub fn summary_reads(&self) -> usize {
+        self.reads.summaries.load(Ordering::Relaxed)
+    }
+
+    /// How many document loads were served, one per call.
+    pub fn document_loads(&self) -> usize {
+        self.reads.document_loads.load(Ordering::Relaxed)
+    }
+
     fn is_workspace_page(document: &MemoryDocument) -> bool {
         document.deleted_at.is_none()
             && document
@@ -1037,35 +1097,43 @@ impl DocumentRepository for InMemoryDocumentRepository {
     }
 
     async fn load_document(&self, id: DocumentId) -> RepositoryResult<Option<LoadedDocument>> {
+        self.reads.document_loads.fetch_add(1, Ordering::Relaxed);
         let documents = self.documents.lock().await;
-        let Some(document) = documents.get(&id) else {
-            return Ok(None);
-        };
-        let last_event_id = document
-            .events
-            .last()
-            .map_or(document.snapshot_event_id, |event| event.id);
-        let crdt = CrdtDocument::restore(&document.snapshot, &[])
-            .map_err(RepositoryError::corrupt("Stored document is invalid"))?;
-        Ok(Some(LoadedDocument {
-            document: crdt,
-            last_event_id,
-        }))
+        documents.get(&id).map(MemoryDocument::loaded).transpose()
+    }
+
+    async fn load_documents(
+        &self,
+        ids: &[DocumentId],
+    ) -> RepositoryResult<HashMap<DocumentId, LoadedDocument>> {
+        self.reads.document_loads.fetch_add(1, Ordering::Relaxed);
+        let documents = self.documents.lock().await;
+        ids.iter()
+            .filter_map(|id| documents.get(id).map(|document| (*id, document)))
+            .map(|(id, document)| Ok((id, document.loaded()?)))
+            .collect()
     }
 
     async fn get_document_summary(
         &self,
         id: DocumentId,
     ) -> RepositoryResult<Option<DocumentSummary>> {
+        self.reads.summaries.fetch_add(1, Ordering::Relaxed);
         let documents = self.documents.lock().await;
-        Ok(documents.get(&id).map(|document| DocumentSummary {
-            id,
-            created_at: document.created_at,
-            updated_at: document.updated_at,
-            deleted_at: document.deleted_at,
-            deleted_by: document.deleted_by,
-            properties: document.properties.clone(),
-        }))
+        Ok(documents.get(&id).map(|document| document.summary(id)))
+    }
+
+    async fn get_document_summaries(
+        &self,
+        ids: &[DocumentId],
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        self.reads.summaries.fetch_add(1, Ordering::Relaxed);
+        let documents = self.documents.lock().await;
+        let ids: HashSet<DocumentId> = ids.iter().copied().collect();
+        Ok(ids
+            .into_iter()
+            .filter_map(|id| documents.get(&id).map(|document| document.summary(id)))
+            .collect())
     }
 
     async fn append_update(

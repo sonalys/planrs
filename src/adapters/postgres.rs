@@ -377,34 +377,88 @@ impl DocumentStore for PgDocumentStore {
         let Some(row) = row else {
             return Ok(None);
         };
-        let snapshot: Vec<u8> = column(&row, "snapshot")?;
-        let snapshot_event_id: i64 = column(&row, "snapshot_event_id")?;
-        let state_current: bool = column(&row, "state_current")?;
-        let tail = if state_current {
+        let tail = if column(&row, "state_current")? {
             Vec::new()
         } else {
-            load_updates_after(&mut *transaction, id, snapshot_event_id).await?
+            load_updates_after(&mut *transaction, id, column(&row, "snapshot_event_id")?).await?
         };
         transaction
             .commit()
             .await
             .map_err(RepositoryError::storage(CONTEXT))?;
-        let newest_update_at = tail.last().map(|update| update.created_at);
-        let (events, updates): (Vec<i64>, Vec<Vec<u8>>) = tail
-            .into_iter()
-            .map(|update| (update.id, update.update))
-            .unzip();
-        // A load stores nothing (`NFR-RELIABILITY-006`); a snapshot behind
-        // the log is written back with the next flush.
-        Ok(Some(StoredDocument {
-            document: CrdtDocument::restore(&snapshot, &updates)
-                .map_err(RepositoryError::corrupt("Stored document is invalid"))?,
-            created_at: column(&row, "created_at")?,
-            snapshot_event_id,
-            tail: events,
-            snapshot_current: state_current,
-            newest_update_at,
-        }))
+        stored_document(&row, tail).map(Some)
+    }
+
+    /// `load` for several documents in one read-only snapshot: one query for
+    /// the rows and one for the tails of those behind their log
+    /// (`NFR-WS-005`).
+    #[tracing::instrument(
+        skip_all,
+        fields(db.system.name = "postgresql", otel.kind = "client", documents = ids.len())
+    )]
+    async fn load_many(
+        &self,
+        ids: &[DocumentId],
+    ) -> RepositoryResult<HashMap<DocumentId, StoredDocument>> {
+        const CONTEXT: &str = "Failed to load documents";
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let uuids: Vec<Uuid> = ids.iter().map(DocumentId::as_uuid).collect();
+        // One snapshot for every row and tail, for the reason `load` gives.
+        let mut transaction = self
+            .pool
+            .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let rows = sqlx::query(
+            "SELECT id, snapshot, snapshot_event_id, state_current, created_at \
+             FROM documents WHERE id = ANY($1)",
+        )
+        .bind(&uuids)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage(CONTEXT))?;
+        let mut behind_ids: Vec<Uuid> = Vec::new();
+        let mut behind_event_ids: Vec<i64> = Vec::new();
+        for row in &rows {
+            if !column::<bool>(row, "state_current")? {
+                behind_ids.push(column(row, "id")?);
+                behind_event_ids.push(column(row, "snapshot_event_id")?);
+            }
+        }
+        let mut tails: HashMap<Uuid, Vec<TailUpdate>> = HashMap::new();
+        if !behind_ids.is_empty() {
+            let updates = sqlx::query(
+                "SELECT event.document_id, event.id, event.created_at, event.update_data \
+                 FROM unnest($1::uuid[], $2::bigint[]) AS behind(id, snapshot_event_id) \
+                 JOIN document_updates event \
+                   ON event.document_id = behind.id AND event.id > behind.snapshot_event_id \
+                 ORDER BY event.document_id, event.id",
+            )
+            .bind(&behind_ids)
+            .bind(&behind_event_ids)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage("Failed to load document updates"))?;
+            for row in &updates {
+                tails
+                    .entry(column(row, "document_id")?)
+                    .or_default()
+                    .push(tail_update_from_row(row)?);
+            }
+        }
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage(CONTEXT))?;
+        let mut loaded = HashMap::with_capacity(rows.len());
+        for row in &rows {
+            let id: Uuid = column(row, "id")?;
+            let tail = tails.remove(&id).unwrap_or_default();
+            loaded.insert(DocumentId::from(id), stored_document(row, tail)?);
+        }
+        Ok(loaded)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -1821,6 +1875,17 @@ impl DocumentRepository for PostgresRepository {
         self.documents.load(id).await
     }
 
+    #[tracing::instrument(
+        skip_all,
+        fields(db.system.name = "postgresql", otel.kind = "client", documents = ids.len())
+    )]
+    async fn load_documents(
+        &self,
+        ids: &[DocumentId],
+    ) -> RepositoryResult<HashMap<DocumentId, LoadedDocument>> {
+        self.documents.load_many(ids).await
+    }
+
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn get_document_summary(
         &self,
@@ -1835,6 +1900,31 @@ impl DocumentRepository for PostgresRepository {
         .await
         .map_err(RepositoryError::storage("Failed to load document summary"))?;
         row.map(|row| document_summary_from_row(&row)).transpose()
+    }
+
+    #[tracing::instrument(
+        skip_all,
+        fields(db.system.name = "postgresql", otel.kind = "client", documents = ids.len())
+    )]
+    async fn get_document_summaries(
+        &self,
+        ids: &[DocumentId],
+    ) -> RepositoryResult<Vec<DocumentSummary>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let uuids: Vec<Uuid> = ids.iter().map(DocumentId::as_uuid).collect();
+        let rows = sqlx::query(
+            "SELECT id, created_at, updated_at, deleted_at, deleted_by, properties \
+             FROM documents WHERE id = ANY($1)",
+        )
+        .bind(&uuids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to load document summaries",
+        ))?;
+        rows.iter().map(document_summary_from_row).collect()
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2973,15 +3063,37 @@ where
     .fetch_all(executor)
     .await
     .map_err(RepositoryError::storage("Failed to load document updates"))?;
-    rows.iter()
-        .map(|row| {
-            Ok(TailUpdate {
-                id: column(row, "id")?,
-                created_at: column(row, "created_at")?,
-                update: column(row, "update_data")?,
-            })
-        })
-        .collect()
+    rows.iter().map(tail_update_from_row).collect()
+}
+
+fn tail_update_from_row(row: &PgRow) -> RepositoryResult<TailUpdate> {
+    Ok(TailUpdate {
+        id: column(row, "id")?,
+        created_at: column(row, "created_at")?,
+        update: column(row, "update_data")?,
+    })
+}
+
+/// A document row (`snapshot`, `snapshot_event_id`, `state_current`,
+/// `created_at`) with the events of its log after the snapshot, oldest first.
+fn stored_document(row: &PgRow, tail: Vec<TailUpdate>) -> RepositoryResult<StoredDocument> {
+    let snapshot: Vec<u8> = column(row, "snapshot")?;
+    let newest_update_at = tail.last().map(|update| update.created_at);
+    let (events, updates): (Vec<i64>, Vec<Vec<u8>>) = tail
+        .into_iter()
+        .map(|update| (update.id, update.update))
+        .unzip();
+    // A load stores nothing (`NFR-RELIABILITY-006`); a snapshot behind the
+    // log is written back with the next flush.
+    Ok(StoredDocument {
+        document: CrdtDocument::restore(&snapshot, &updates)
+            .map_err(RepositoryError::corrupt("Stored document is invalid"))?,
+        created_at: column(row, "created_at")?,
+        snapshot_event_id: column(row, "snapshot_event_id")?,
+        tail: events,
+        snapshot_current: column(row, "state_current")?,
+        newest_update_at,
+    })
 }
 
 #[cfg(test)]
