@@ -33,7 +33,10 @@ import type {
   TableSectionConfig,
 } from '@/lib/models/types'
 import { focusTextSection } from '@/lib/navigation/focusNavigation'
-import { focusAdjacentPageSection as focusAdjacentSection } from '@/lib/navigation/pageSectionFocus'
+import {
+  focusAdjacentPageSection as focusAdjacentSection,
+  moveFromPageHeader as moveFromHeader,
+} from '@/lib/navigation/pageSectionFocus'
 import { TABLE_CELL_FOCUS_PREFIX } from '@/lib/table/tableCells'
 import { sameValue } from '@/lib/utils/equality'
 import {
@@ -180,11 +183,31 @@ export function isFocusKeyAllowed(key: string): boolean {
   )
 }
 
+/**
+ * Move the caret into the block before or after `id`; above the first block
+ * it goes up into the page title or the properties table (FR-SECTION-109).
+ * Pass `blocksOnly` when the block is about to be removed (FR-SECTION-110).
+ */
 export function focusAdjacentPageSection(
   id: string,
   direction: -1 | 1,
+  blocksOnly = false,
 ): boolean {
-  return focusAdjacentSection(pageSectionsState.pageSections, id, direction)
+  return focusAdjacentSection(pageSectionsState.pageSections, id, direction, {
+    blocksOnly,
+  })
+}
+
+/**
+ * FR-SECTION-108, FR-PROP-072, FR-PROP-073: an arrow key on the page title
+ * or a row of the properties table moves to the next stop, or into the
+ * page's first block.
+ */
+export function moveFromPageHeader(
+  from: HTMLElement,
+  direction: -1 | 1,
+): boolean {
+  return moveFromHeader(pageSectionsState.pageSections, from, direction)
 }
 
 /**

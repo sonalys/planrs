@@ -13,6 +13,12 @@
     oncommit: () => void
     /** Enter in the title: the writer is done with it and wants the body. */
     onenter?: () => void
+    /**
+     * ArrowDown in the title (FR-SECTION-108): move to what is below it.
+     * Returns whether focus moved; when it did not, the key keeps its own
+     * behavior.
+     */
+    onarrowdown?: (input: HTMLInputElement) => boolean
     onfocus: () => void
     oniconclick: (anchor: HTMLElement) => void
   }
@@ -23,6 +29,7 @@
     onchange,
     oncommit,
     onenter,
+    onarrowdown,
     onfocus,
     oniconclick,
   }: Props = $props()
@@ -73,6 +80,20 @@
         event.preventDefault()
         ;(event.currentTarget as HTMLInputElement).blur()
         onenter?.()
+        return
+      }
+      if (
+        event.key === 'ArrowDown' &&
+        !event.isComposing &&
+        !event.defaultPrevented &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        onarrowdown?.(event.currentTarget as HTMLInputElement)
+      ) {
+        // Leaving the title saves it, as any other loss of focus does.
+        event.preventDefault()
       }
     }}
   />

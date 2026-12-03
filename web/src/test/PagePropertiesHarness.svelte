@@ -10,9 +10,11 @@
   interface Props {
     initial?: Record<string, unknown>
     onadd?: (name: string, value: unknown) => void
+    canWrite?: boolean
+    onarrow?: (from: HTMLElement, direction: -1 | 1) => boolean
   }
 
-  let { initial = {}, onadd }: Props = $props()
+  let { initial = {}, onadd, canWrite = true, onarrow }: Props = $props()
 
   // svelte-ignore state_referenced_locally
   let properties = $state<Record<string, unknown>>({ ...initial })
@@ -52,7 +54,7 @@
   bind:newPropertyValue
   bind:newPropertyReference
   properties={Object.entries(properties)}
-  pageCanWrite
+  pageCanWrite={canWrite}
   propertiesOpen
   {editingProperty}
   linkOptions={[
@@ -80,8 +82,20 @@
   }}
   confirmRemovePageProperty={() => {}}
   startPropertyEdit={async (name) => {
+    if (!canWrite) return
     editingProperty = name
     propertyNameDraft = name
+    // Focus the value as the page does (`startPropertyEdit`).
+    await tick()
+    const shell = document.querySelector<HTMLElement>(
+      `[data-property-editor="${CSS.escape(name)}"]`,
+    )
+    ;(
+      shell?.querySelector<HTMLElement>(
+        'input:not([readonly]), select, textarea',
+      ) ?? shell?.querySelector<HTMLElement>('button')
+    )?.focus()
   }}
   {addPageProperty}
+  {onarrow}
 />

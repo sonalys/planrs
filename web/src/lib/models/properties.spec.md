@@ -14,7 +14,9 @@ Implemented by: `web/src/lib/models/properties.ts`,
 `DictValueEditor.svelte`, `web/src/lib/models/compoundValues.ts`,
 `PropertyValueDisplay.svelte`, `ReferenceValuePicker.svelte`,
 `ReferencePicker.svelte`, `web/src/lib/forms/ColorPicker.svelte`,
-`ColorField.svelte`, `web/src/lib/models/colorSpace.ts`, the
+`ColorField.svelte`, `web/src/lib/models/colorSpace.ts`, the arrow-key
+stops of the table in `web/src/lib/navigation/pageHeaderFocus.ts` and
+`moveFromPageHeader` in `pageSectionFocus.ts`, the
 `.page-properties` and colour property rules in `web/src/app.css`,
 `web/src/lib/components/table/TableColumnEditorPanel.svelte`,
 `TableCellSetupPanel.svelte`, `web/src/lib/table/tableCells.ts`, and the table
@@ -153,6 +155,31 @@ cells, and lets a writer change the value in one gesture.
   focus, including a name or value text field, a type or user select, a
   boolean checkbox, a reference value trigger, and a colour picker button,
   the system shall mark that field with a visible focus indicator.
+
+### Arrow keys in the page properties table
+
+The rows of the expanded page properties table sit between the page title
+and the page's first block, and the arrow keys move through them as they
+move through the page's lines (`FR-SECTION-108`, `FR-SECTION-109`). A row
+counts as focused when the row itself or its edit control has focus; for a
+writer, the new-property name field is the table's last row. While the table
+is collapsed, the arrow keys pass over it.
+
+- **FR-PROP-072** While a row of the expanded page properties table is
+  focused, ArrowDown and ArrowUp without a modifier shall move keyboard focus
+  to the next and previous row, and shall scroll that row into view.
+- **FR-PROP-073** While the first row of the page properties table is
+  focused, ArrowUp shall move focus to the page title, and while its last row
+  is focused, ArrowDown shall move focus to the page's first block.
+- **FR-PROP-074** While a property row itself has keyboard focus, the system
+  shall mark the whole row with a visible focus indicator.
+- **FR-PROP-075** When a writer presses Enter while a property row itself has
+  keyboard focus, the system shall open that row for editing with focus in
+  its value, as a press on the value does; for a reader, Enter shall do
+  nothing.
+- **FR-PROP-076** While a property row is open for editing, ArrowUp and
+  ArrowDown in its name, type, and value fields shall keep the behavior those
+  fields have and shall not move focus to another row.
 
 ### List and dictionary editing
 
@@ -458,6 +485,15 @@ one-field-per-line editors; see the open questions.
   tabs to the type select and expects a solid ring that leaves the border
   alone; the boolean checkbox, the reference trigger, and the colour button
   were checked in the running app.
+- `FR-PROP-072`–`FR-PROP-076` — `propertyTable.browser.test.ts` renders the
+  title, the table, and a first block, and with real keys walks from the
+  title through each row and the new-property name field into the block and
+  back to the title, expects a row to be no Tab stop and to show a solid
+  focus ring, opens a focused row with Enter with focus in its value, keeps
+  ArrowUp and ArrowDown in that value, closes it with Escape and moves on
+  from its edit control, and takes a reader from the last property row
+  (Enter opens nothing) into the block; `pageSectionFocus.browser.test.ts`
+  walks the stops in `pageHeaderStops` (`pageHeaderFocus.ts`) both ways.
 - `FR-PROP-057`, `FR-PROP-058` — `propertyTable.browser.test.ts` chooses
   `color` in the new-property row, opens the popup, enters `#1971C2`, and
   expects the property added as `#1971c2` with focus in the name field;

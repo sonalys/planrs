@@ -327,7 +327,16 @@
       direction: -1 | 1,
       sectionId: string,
     ) => void
-    focusAdjacentPageSection: (id: string, direction: -1 | 1) => boolean
+    /**
+     * The block before or after `id`; above the first block, the page title
+     * or the properties table (FR-SECTION-109) unless `blocksOnly` is set
+     * for a block that is about to be removed (FR-SECTION-110).
+     */
+    focusAdjacentPageSection: (
+      id: string,
+      direction: -1 | 1,
+      blocksOnly?: boolean,
+    ) => boolean
     handleChecklistDraftEnter: (
       sectionId: string,
       html: string,
@@ -2159,8 +2168,9 @@
     range.setStartBefore(frame)
     range.setEndAfter(frame)
     // Land in a neighboring block first: this one is about to disappear.
-    if (!focusAdjacentPageSection(sectionId, 1)) {
-      focusAdjacentPageSection(sectionId, -1)
+    // Never above the page's blocks (FR-SECTION-110).
+    if (!focusAdjacentPageSection(sectionId, 1, true)) {
+      focusAdjacentPageSection(sectionId, -1, true)
     }
     const undo = handle.cutPageRange(range)
     if (undo) registerPageCutUndo(undo)
@@ -2891,11 +2901,12 @@
     // Land in a neighboring block first: this one is about to disappear.
     const landedAfter =
       (isOpaqueSection(next) && focusBlockStart(next?.id ?? '')) ||
-      focusAdjacentPageSection(sectionId, 1)
+      focusAdjacentPageSection(sectionId, 1, true)
     if (!landedAfter) {
       const landedBefore =
         isOpaqueSection(previous) && focusBlockEndOf(previous?.id ?? '')
-      if (!landedBefore) focusAdjacentPageSection(sectionId, -1)
+      // Never above the page's blocks (FR-SECTION-110).
+      if (!landedBefore) focusAdjacentPageSection(sectionId, -1, true)
     }
     onRemoveBlockEnd(sectionId)
   }
@@ -2925,7 +2936,13 @@
         handled()
         const index = pageSections.findIndex((entry) => entry.id === sectionId)
         const previous = index > 0 ? pageSections[index - 1] : undefined
-        if (!previous) return
+        // Before the first block, ArrowLeft stays and ArrowUp goes up into
+        // the page title or the properties table (FR-SECTION-092,
+        // FR-SECTION-109).
+        if (!previous) {
+          if (event.key === 'ArrowUp') focusAdjacentPageSection(sectionId, -1)
+          return
+        }
         if (
           event.key === 'ArrowLeft' &&
           isOpaqueSection(previous) &&
@@ -3563,8 +3580,9 @@
         event.stopPropagation()
         // Land in a neighboring block first: this one is about to disappear.
         // The caret sat just before the next block, so that is where it stays.
-        if (!focusAdjacentPageSection(sectionId, 1)) {
-          focusAdjacentPageSection(sectionId, -1)
+        // Never above the page's blocks (FR-SECTION-110).
+        if (!focusAdjacentPageSection(sectionId, 1, true)) {
+          focusAdjacentPageSection(sectionId, -1, true)
         }
         onRemoveBlockEnd(sectionId)
       }}

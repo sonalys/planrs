@@ -1750,12 +1750,47 @@ describe('PageSections caret before a block', () => {
     await userEvent.keyboard('{ArrowLeft}')
     expect(document.activeElement).toBe(caret('end', canvasAbove))
 
-    // Before the page's first block, Left, Up, and Backspace keep still.
+    // Before the page's first block, Left and Backspace keep still.
     const first = caret('start', canvasAbove)
     first.focus()
-    await userEvent.keyboard('{ArrowLeft}{ArrowUp}{Backspace}')
+    await userEvent.keyboard('{ArrowLeft}{Backspace}')
     expect(document.activeElement).toBe(first)
     expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+
+    // Up goes on above the page's blocks, to the page title (FR-SECTION-109).
+    const title = document.createElement('input')
+    title.className = 'page-title-input'
+    title.value = 'Page title'
+    document.body.prepend(title)
+    try {
+      first.focus()
+      await userEvent.keyboard('{ArrowUp}')
+      expect(document.activeElement).toBe(title)
+      expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+    } finally {
+      title.remove()
+    }
+  })
+
+  // FR-SECTION-109
+  it('goes up from the first line of the first block into the page title', async () => {
+    const { text } = await setupBefore([
+      section(above, { type: 'text', value: '<p>first line of the page</p>' }),
+      centredImage(picture),
+    ])
+    const title = document.createElement('input')
+    title.className = 'page-title-input'
+    title.value = 'A page title with words'
+    title.style.cssText = 'font:16px monospace;width:400px;'
+    document.body.prepend(title)
+    try {
+      await userEvent.click(text('first line of the page'))
+      await userEvent.keyboard('{Home}{ArrowUp}')
+      // The caret column is kept (pageSectionFocus.browser.test.ts).
+      await waitFor(() => expect(document.activeElement).toBe(title))
+    } finally {
+      title.remove()
+    }
   })
 
   // FR-SECTION-093, FR-SECTION-094

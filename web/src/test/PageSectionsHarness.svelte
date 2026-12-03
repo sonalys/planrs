@@ -295,8 +295,8 @@
         itemKey: item.key,
         direction,
       }),
-    focusAdjacentPageSection: (id, direction) =>
-      focusAdjacentPageSection(sections, id, direction),
+    focusAdjacentPageSection: (id, direction, blocksOnly) =>
+      focusAdjacentPageSection(sections, id, direction, { blocksOnly }),
     handleChecklistDraftEnter: () => undefined,
     handleChecklistReorderKeydown: () => {},
     handleNewSectionKeydown: () => {},

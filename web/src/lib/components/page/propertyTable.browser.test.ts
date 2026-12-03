@@ -1,7 +1,10 @@
 import { render, screen } from '@testing-library/svelte'
 import { page, userEvent } from 'vitest/browser'
 import { describe, expect, it, vi } from 'vitest'
+import type { PageSectionEntry } from '@/lib/models/types'
+import { moveFromPageHeader } from '@/lib/navigation/pageSectionFocus'
 import PagePropertiesHarness from '@/test/PagePropertiesHarness.svelte'
+import PageTitle from './PageTitle.svelte'
 
 /** The suite runs as a touch device; the hex field starts focused only for a
  * mouse (FR-PROP-060). */
@@ -392,5 +395,144 @@ describe('Property table', () => {
     ).toBe(getComputedStyle(typeLabel).fontSize)
 
     section.remove()
+  })
+})
+
+describe('Property table arrow keys', () => {
+  const firstBlockId = '0190a000-0000-7000-8000-000000000f01'
+  const sections = [
+    { id: firstBlockId, type: 'text' },
+  ] as unknown as PageSectionEntry[]
+  const onarrow = (from: HTMLElement, direction: -1 | 1) =>
+    moveFromPageHeader(sections, from, direction)
+
+  /** The page around the table: its title above and its first block below. */
+  function renderPage(options: { canWrite?: boolean } = {}) {
+    const title = render(PageTitle, {
+      value: 'Plan',
+      editable: true,
+      onchange: () => {},
+      oncommit: () => {},
+      onfocus: () => {},
+      oniconclick: () => {},
+      onarrowdown: (input: HTMLInputElement) => onarrow(input, 1),
+    })
+    const table = render(PagePropertiesHarness, {
+      initial: {
+        Status: { type: 'string', value: 'open' },
+        Owner: { type: 'string', value: 'me' },
+      },
+      canWrite: options.canWrite ?? true,
+      onarrow,
+    })
+    const block = document.createElement('div')
+    block.dataset.pageSection = firstBlockId
+    const editor = document.createElement('div')
+    editor.className = 'rich-text-content'
+    editor.contentEditable = 'true'
+    editor.textContent = 'the first block'
+    block.append(editor)
+    document.body.append(block)
+    const rows = [
+      ...document.querySelectorAll<HTMLElement>('tr[data-property-row]'),
+    ]
+    return {
+      title: screen.getByRole('textbox', { name: 'Page title' }),
+      rows,
+      editor,
+      cleanup: () => {
+        title.unmount()
+        table.unmount()
+        block.remove()
+      },
+    }
+  }
+
+  // FR-SECTION-108, FR-PROP-072, FR-PROP-073, FR-PROP-074
+  it('walks from the title through each row into the first block and back', async () => {
+    await page.viewport(1024, 768)
+    const { title, rows, editor, cleanup } = renderPage()
+    const newName = screen.getByLabelText('New property name')
+    expect(rows.map((row) => row.dataset.propertyRow)).toEqual([
+      'Status',
+      'Owner',
+    ])
+    // A row is an arrow-key stop, not a Tab stop.
+    expect(rows[0]?.tabIndex).toBe(-1)
+
+    await userEvent.click(title)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(rows[0])
+    // The row the keys moved to is marked whole (FR-PROP-074).
+    expect(rows[0]?.matches(':focus-visible')).toBe(true)
+    expect(getComputedStyle(rows[0] as Element).outlineStyle).toBe('solid')
+
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(rows[1])
+    // A writer's last row is the new-property name field.
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(newName)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(editor)
+
+    newName.focus()
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(rows[1])
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(rows[0])
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(title)
+
+    // A modifier leaves the key to the field.
+    await userEvent.keyboard('{Shift>}{ArrowDown}{/Shift}')
+    expect(document.activeElement).toBe(title)
+    cleanup()
+  })
+
+  // FR-PROP-075, FR-PROP-076, FR-PROP-020
+  it('opens a focused row with Enter and keeps the arrow keys in its fields', async () => {
+    await page.viewport(1024, 768)
+    const { title, rows, cleanup } = renderPage()
+
+    await userEvent.click(title)
+    await userEvent.keyboard('{ArrowDown}{Enter}')
+    const value = rows[0]?.querySelector<HTMLInputElement>(
+      '[data-property-editor="Status"] input',
+    )
+    await expect.poll(() => document.activeElement).toBe(value)
+
+    // The open row's fields keep their own arrow keys.
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(value)
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(value)
+
+    // Escape closes the row onto its edit control, which counts as the row.
+    await userEvent.keyboard('{Escape}')
+    await expect
+      .poll(() => document.activeElement)
+      .toBe(screen.getByRole('button', { name: 'Edit Status' }))
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(rows[1])
+    cleanup()
+  })
+
+  // FR-PROP-073, FR-PROP-075
+  it('takes a reader from the last property row into the first block', async () => {
+    await page.viewport(1024, 768)
+    const { title, rows, editor, cleanup } = renderPage({ canWrite: false })
+    expect(screen.queryByLabelText('New property name')).toBeNull()
+
+    await userEvent.click(title)
+    await userEvent.keyboard('{ArrowDown}{ArrowDown}')
+    expect(document.activeElement).toBe(rows[1])
+    // Enter opens nothing for a reader.
+    await userEvent.keyboard('{Enter}')
+    expect(document.activeElement).toBe(rows[1])
+    expect(document.querySelector('[data-property-editor]')).toBeNull()
+
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(editor)
+    cleanup()
   })
 })

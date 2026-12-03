@@ -4,7 +4,10 @@ import RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
 import { trySectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { fieldCaretX } from './caretColumn'
-import { focusAdjacentPageSection } from './pageSectionFocus'
+import {
+  focusAdjacentPageSection,
+  moveFromPageHeader,
+} from './pageSectionFocus'
 
 /*
  * Requirements: arrow navigation between page sections keeps the caret's
@@ -214,5 +217,178 @@ describe('page section caret navigation', () => {
     expect(document.activeElement).toBe(editor)
     expect(Math.abs(caretX() - before)).toBeLessThan(7)
     expect(flow.querySelector('.ProseMirror-gapcursor')).toBeNull()
+  })
+})
+
+/** The page title field, as `PageTitle.svelte` renders it. */
+function pageTitle(text: string): HTMLInputElement {
+  const input = document.createElement('input')
+  input.className = 'page-title-input'
+  input.value = text
+  input.style.cssText = 'font:16px monospace;width:400px;'
+  document.body.append(input)
+  return input
+}
+
+/** An expanded page properties table, as `PageProperties.svelte` renders it. */
+function propertiesTable(names: string[], newName = true) {
+  const table = document.createElement('table')
+  table.id = 'page-properties-table'
+  const body = document.createElement('tbody')
+  const rows = names.map((name) => {
+    const row = document.createElement('tr')
+    row.dataset.propertyRow = name
+    row.toggleAttribute('data-property-stop', true)
+    row.tabIndex = -1
+    const cell = document.createElement('td')
+    cell.textContent = name
+    row.append(cell)
+    body.append(row)
+    return row
+  })
+  let input: HTMLInputElement | null = null
+  if (newName) {
+    const row = document.createElement('tr')
+    const cell = document.createElement('td')
+    input = document.createElement('input')
+    input.toggleAttribute('data-property-stop', true)
+    input.style.cssText = 'font:16px monospace;width:400px;'
+    cell.append(input)
+    row.append(cell)
+    body.append(row)
+  }
+  table.append(body)
+  document.body.append(table)
+  return { rows, input }
+}
+
+describe('arrow keys above the page blocks', () => {
+  // FR-SECTION-109
+  it('goes up from the first block into the page title, keeping the column', () => {
+    const title = pageTitle('A page title with words')
+    const first = plainSection(textId, { text: 'the first block text' })
+    const editor = first.querySelector<HTMLElement>('.rich-text-content')
+    if (!editor) throw new Error('editor missing')
+    editor.focus()
+    caretAt(editor.firstChild as Text, 9)
+    const before = caretX()
+
+    expect(focusAdjacentPageSection([section(textId)], textId, -1)).toBe(true)
+
+    expect(document.activeElement).toBe(title)
+    const offset = title.selectionStart ?? 0
+    expect(offset).toBeGreaterThan(2)
+    expect(Math.abs((fieldCaretX(title, offset) ?? 0) - before)).toBeLessThan(7)
+  })
+
+  // FR-SECTION-109
+  it('goes up from the first block into the last row of an expanded properties table', () => {
+    pageTitle('Title')
+    const { input } = propertiesTable(['status', 'owner'])
+    const first = plainSection(textId, { text: 'the first block text' })
+    first.querySelector<HTMLElement>('.rich-text-content')?.focus()
+
+    expect(focusAdjacentPageSection([section(textId)], textId, -1)).toBe(true)
+    expect(document.activeElement).toBe(input)
+
+    // A reader's table has no new-property row: its last property row is it.
+    document.body.replaceChildren()
+    pageTitle('Title')
+    const { rows } = propertiesTable(['status', 'owner'], false)
+    plainSection(textId, { text: 'the first block text' })
+      .querySelector<HTMLElement>('.rich-text-content')
+      ?.focus()
+    expect(focusAdjacentPageSection([section(textId)], textId, -1)).toBe(true)
+    expect(document.activeElement).toBe(rows[1])
+  })
+
+  // FR-SECTION-109
+  it('goes up only from the first block', () => {
+    const title = pageTitle('Title')
+    plainSection(headingId, { text: 'A heading', heading: true })
+    const second = plainSection(textId, { text: 'the second block text' })
+    second.querySelector<HTMLElement>('.rich-text-content')?.focus()
+
+    expect(
+      focusAdjacentPageSection(
+        [section(headingId), section(textId)],
+        textId,
+        -1,
+      ),
+    ).toBe(true)
+    expect(document.activeElement).not.toBe(title)
+    expect(document.activeElement).toBe(
+      document.querySelector('.heading-input'),
+    )
+  })
+
+  // FR-SECTION-110
+  it('never lands above the blocks for a block that is being removed', () => {
+    const title = pageTitle('Title')
+    propertiesTable(['status'])
+    const first = plainSection(textId, { text: 'the first block text' })
+    const editor = first.querySelector<HTMLElement>('.rich-text-content')
+    editor?.focus()
+
+    expect(
+      focusAdjacentPageSection([section(textId)], textId, -1, {
+        blocksOnly: true,
+      }),
+    ).toBe(false)
+    expect(document.activeElement).toBe(editor)
+    expect(document.activeElement).not.toBe(title)
+  })
+
+  // FR-SECTION-108
+  it('goes down from the title into the first block while the table is collapsed, keeping the column', () => {
+    const title = pageTitle('A page title with words')
+    const first = plainSection(textId, { text: 'the first block text' })
+    const editor = first.querySelector<HTMLElement>('.rich-text-content')
+    title.focus()
+    title.setSelectionRange(9, 9)
+    const before = fieldCaretX(title, 9) ?? 0
+
+    expect(moveFromPageHeader([section(textId)], title, 1)).toBe(true)
+
+    expect(document.activeElement).toBe(editor)
+    expect(Math.abs(caretX() - before)).toBeLessThan(7)
+  })
+
+  // FR-SECTION-108, FR-PROP-072, FR-PROP-073
+  it('walks from the title through the expanded table into the first block and back', () => {
+    const title = pageTitle('Title')
+    const { rows, input } = propertiesTable(['status', 'owner'])
+    const first = plainSection(textId, { text: 'the first block text' })
+    const editor = first.querySelector<HTMLElement>('.rich-text-content')
+    const sections = [section(textId)]
+    title.focus()
+
+    const down = (): boolean => {
+      const from = document.activeElement as HTMLElement
+      return moveFromPageHeader(sections, from, 1)
+    }
+    const up = (): boolean => {
+      const from = document.activeElement as HTMLElement
+      return moveFromPageHeader(sections, from, -1)
+    }
+    expect(down()).toBe(true)
+    expect(document.activeElement).toBe(rows[0])
+    expect(down()).toBe(true)
+    expect(document.activeElement).toBe(rows[1])
+    expect(down()).toBe(true)
+    expect(document.activeElement).toBe(input)
+    expect(down()).toBe(true)
+    expect(document.activeElement).toBe(editor)
+
+    input?.focus()
+    expect(up()).toBe(true)
+    expect(document.activeElement).toBe(rows[1])
+    expect(up()).toBe(true)
+    expect(document.activeElement).toBe(rows[0])
+    expect(up()).toBe(true)
+    expect(document.activeElement).toBe(title)
+    // Nothing is above the title: the key is left to it.
+    expect(up()).toBe(false)
+    expect(document.activeElement).toBe(title)
   })
 })
