@@ -169,7 +169,16 @@ export async function saveCanvasViewPicker(): Promise<void> {
   editor.loading = true
   editor.error = ''
   try {
-    await saveCanvasBlock(picker.objectId, { type: 'view', view: next })
+    // A refused write keeps the picker open with the reason, rather than
+    // closing as if the block were shown (FR-CANVAS-188).
+    const saved = await saveCanvasBlock(picker.objectId, {
+      type: 'view',
+      view: next,
+    })
+    if (!saved) {
+      editor.error = 'The view could not be changed.'
+      return
+    }
     if (canvasViewPickerState.picker === picker) closeCanvasViewPicker()
   } catch (error) {
     editor.error = errorText(error)

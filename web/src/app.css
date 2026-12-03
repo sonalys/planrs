@@ -9728,7 +9728,8 @@ th {
   border-radius: 8px;
   background: var(--canvas-paper);
   color: var(--canvas-ink);
-  overflow: hidden;
+  /* Clipped, never scrolled: see .canvas-surface. */
+  overflow: clip;
   user-select: none;
   -webkit-user-select: none;
   font-family: var(--sans);
@@ -9748,7 +9749,10 @@ th {
 .canvas-surface {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  /* Clipped, never scrolled: a field focused inside a block object near the
+     edge would otherwise scroll the surface, and the objects would be drawn
+     away from where presses find them (FR-CANVAS-176). */
+  overflow: clip;
   outline: none;
   cursor: default;
   /* A canvas in the page lets a touch scroll the page until it is in use. */
@@ -10506,7 +10510,9 @@ th {
   align-items: stretch;
   justify-content: flex-start;
   box-sizing: border-box;
-  overflow: hidden;
+  /* Clipped, never scrolled, so the bar stays at the top whatever the
+     content focuses. */
+  overflow: clip;
   /* The content's own layers (a sticky table header, a column resizer, an
      open chip editor) stay inside the object, beneath the objects stacked
      above it; the selection and its handles are drawn after every object. */
@@ -10623,7 +10629,7 @@ th {
   position: relative;
   flex: 1;
   min-height: 0;
-  overflow: hidden;
+  overflow: clip;
   /* The content takes its own presses, scrolls, and selections. */
   pointer-events: auto;
   cursor: auto;

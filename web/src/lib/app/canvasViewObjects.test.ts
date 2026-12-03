@@ -16,6 +16,7 @@ const fake = vi.hoisted(() => ({
   saved: [] as Array<{ objectId: string; value: CanvasBlockValue }>,
   sectionPicker: { viewSourceEditor: null as unknown },
   sectionClosed: 0,
+  saveResult: true,
 }))
 
 vi.mock('./access.svelte', () => ({
@@ -29,6 +30,7 @@ vi.mock('./access.svelte', () => ({
 vi.mock('./canvas.svelte', () => ({
   saveCanvasBlock: async (objectId: string, value: CanvasBlockValue) => {
     fake.saved.push({ objectId, value })
+    return fake.saveResult
   },
 }))
 vi.mock('./viewSource.svelte', () => ({
@@ -73,6 +75,7 @@ beforeEach(() => {
   fake.held = {}
   fake.saved = []
   fake.sectionClosed = 0
+  fake.saveResult = true
   fake.sectionPicker.viewSourceEditor = null
   fake.blocks = {
     [PAGE]: [
@@ -143,6 +146,21 @@ describe('view object picker', () => {
     ])
     expect(canvasViewPickerState.picker).toBeNull()
     expect(fake.held[PAGE]).toBe(0)
+  })
+
+  // FR-CANVAS-188
+  it('stays open with the reason when the write is refused', async () => {
+    fake.saveResult = false
+    openCanvasViewPicker(OBJECT, null)
+    chooseCanvasViewPage(PAGE)
+    chooseCanvasViewBlock(text)
+
+    await saveCanvasViewPicker()
+
+    expect(fake.saved).toHaveLength(1)
+    expect(canvasViewPickerState.picker?.editor.error).toBe(
+      'The view could not be changed.',
+    )
   })
 
   // FR-SECTION-077
