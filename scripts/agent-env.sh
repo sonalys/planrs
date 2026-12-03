@@ -19,15 +19,16 @@
 #    close. It builds and starts everything on free ports, signs in
 #    (creating the administrator on a fresh database), and adds the demo
 #    content unless `--empty`. It prints `ready <url>`, `env: <file>`,
-#    `username: <name>`, `password: <password>`, `containers: <names>`, and
-#    how to stop it, or `failed: <step>` and the end of that step's log.
-#    When a preview of this checkout is already running, it starts nothing
-#    and prints what `wait` prints.
+#    `username: <name>`, `password: <password>`, `containers: <names>`,
+#    `pids: supervisor <pid>, backend <pid> (<addr>), vite <pid> (<addr>),
+#    reaper <pid>`, and how to stop it, or `failed: <step>` and the end of
+#    that step's log. When a preview of this checkout is already running,
+#    it starts nothing and prints what `wait` prints.
 # 2. `wait` blocks until the preview is ready and prints the same `ready`,
-#    `env`, `username`, `password`, and `containers` lines, then `browser:
-#    <snippet>`, a Code Mode snippet that opens a signed-in tab on the
-#    welcome page, or on the page `--page` names (case and a leading icon do
-#    not matter).
+#    `env`, `username`, `password`, `containers`, and `pids` lines, then
+#    `browser: <snippet>`, a Code Mode snippet that opens a signed-in tab on
+#    the welcome page, or on the page `--page` names (case and a leading
+#    icon do not matter).
 # 3. Paste the snippet into `execute`; it returns the tab's id.
 #
 # Without the in-app browser tools, `shot` replaces step 3: it opens the
@@ -194,15 +195,21 @@ read_credentials() {
   [[ -n $cred_user && -n $cred_password ]]
 }
 
-# What a ready preview offers, after its `ready` line: who to sign in as,
-# and the containers it runs. Printed, never logged: the logs are readable
-# by every user on the host, the credentials file only by its owner.
-access_lines() { # container db-port
+# What a ready preview offers, after its `ready` line, from its env file
+# (read into E): who to sign in as, the containers it runs, and the pids of
+# its processes, each the leader of the process group `down` stops. Printed,
+# never logged: the logs are readable by every user on the host, the
+# credentials file only by its owner.
+access_lines() {
   if read_credentials; then
     echo "username: $cred_user"
     echo "password: $cred_password"
   fi
-  echo "containers: $1 (postgres on 127.0.0.1:$2)"
+  echo "containers: ${E[PG_CONTAINER]:-$container} (postgres on 127.0.0.1:${E[DB_PORT]:-})"
+  echo "pids: supervisor ${E[SUPERVISOR_PID]:-}," \
+    "backend ${E[BACKEND_PID]:-} (127.0.0.1:${E[APP_PORT]:-})," \
+    "vite ${E[VITE_PID]:-} (${E[WEB_HOST]:-}:${E[WEB_PORT]:-})," \
+    "reaper ${E[REAPER_PID]:-}"
 }
 
 # --- Processes --------------------------------------------------------------
@@ -452,7 +459,7 @@ print_ready() { # [page]
   browser=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --browser-only "${args[@]}") ||
     return 1
   ready_line "${E[WEB_URL]}"
-  access_lines "${E[PG_CONTAINER]:-$container}" "${E[DB_PORT]:-}"
+  access_lines
   printf '%s\n' "$browser"
 }
 
@@ -744,8 +751,9 @@ cmd_up() {
   # ignored signal is inherited by the servers started above otherwise.
   trap '' PIPE
   say "$(ready_line "$web_url")"
-  # To the task output only, as the password must stay out of the log.
-  access_lines "$pg_container" "$db_port" 2>/dev/null || true
+  # To the task output only, as the password must stay out of the log; from
+  # the env file just written, as `wait` prints it.
+  { read_env && access_lines; } 2>/dev/null || true
   say "close this task, or run 'bash scripts/agent-env.sh down', to stop it"
 
   # Serve until signalled; a server that exits ends the preview.
