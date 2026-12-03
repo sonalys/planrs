@@ -77,6 +77,14 @@ and log paths are in the env file; `status` prints `running <url>`,
 of that step's log. `make preview` and `make preview-down` run the same
 commands. The steps below are the reference for what it does.
 
+After `wait`, `bash scripts/agent-session.sh --demo` (or
+`make preview-session`) creates the administrator and adds the demo
+content through the API, with the app's own seed code, and prints
+`signed in as …` and a `browser:` line: paste that line's snippet into
+`execute` to get a signed-in tab on the welcome page, instead of step 6 and
+the demo click. For API checks, use its cookie jar:
+`curl -b /tmp/opencode/deployments/<worktree>.cookies "$WEB_URL/api/…"`.
+
 1. **Session-owned Postgres container.** Start a container of your own, named
    after your worktree, on a free port, and record it in your env file:
 

@@ -14,6 +14,7 @@ import {
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   type DocumentId,
   newDocumentId,
@@ -50,7 +51,6 @@ import {
   updateLinkedChecklistArray,
 } from './linkedChecklist.svelte'
 import { noticesState, showWarning } from './notices.svelte'
-import { PAGE_TEMPLATE_SECTIONS } from './pageCreate.svelte'
 import { applySectionValues } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import {

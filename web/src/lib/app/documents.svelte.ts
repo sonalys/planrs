@@ -5,6 +5,7 @@ import {
   readJsonArray,
 } from '@/lib/api/offline'
 import { type DocumentEventMessage, DocumentSocket } from '@/lib/api/socket'
+import { PAGE_CONTENT_TYPE } from '@/lib/models/documentShapes'
 import {
   type DocumentId,
   tryDocumentId,
@@ -37,7 +38,7 @@ import {
 import { pageTitleState } from './pageTitle.svelte'
 import { routingState } from './routing.svelte'
 
-export const PAGE_CONTENT_TYPE = 'page'
+export { PAGE_CONTENT_TYPE }
 
 class DocumentsState {
   pageActivity = $state<DocumentActivity | null>(null)

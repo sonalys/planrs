@@ -47,6 +47,9 @@ container=$name-pg
 backend_bin=$deploy/$name.planrs
 supervisor_log=$deploy/$name.agent-env.log
 reaper_log=$deploy/$name.reaper.log
+# Written by scripts/agent-session.sh; they only open this database.
+credentials_file=$deploy/$name.credentials
+cookie_jar=$deploy/$name.cookies
 pg_log=$deploy/$name.pg.log
 install_log=$deploy/$name.install.log
 build_server_log=$deploy/$name.build-server.log
@@ -239,8 +242,10 @@ step_marker() { # step
 }
 
 # Remove this checkout's container, and confirm it is gone: a removal that
-# a killed supervisor started may still be in flight.
+# a killed supervisor started may still be in flight. The session
+# credentials and cookies go with the database they open.
 remove_container() {
+  rm -f "$credentials_file" "$cookie_jar"
   for _ in {1..10}; do
     "$docker" rm -f -v "$container" >/dev/null 2>&1 8<&- || true
     "$docker" container inspect "$container" >/dev/null 2>&1 8<&- || return 0
@@ -380,6 +385,7 @@ teardown() {
   if [[ -n $pg_owned ]]; then
     setsid "$docker" rm -f -v "$container" >/dev/null 2>&1 </dev/null &
     rm_pid=$!
+    rm -f "$credentials_file" "$cookie_jar"
   fi
   t=$(owned_target "$step_pid" "$(step_marker "$step")")
   [[ -z $t ]] || targets+=("$t")

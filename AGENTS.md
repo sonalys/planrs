@@ -249,6 +249,9 @@ Start a preview with `bash scripts/agent-env.sh up` (shell tool
 `bash scripts/agent-env.sh wait` for its URL. It is an OpenCode task the
 user can close; closing or killing it, or `down`, removes everything it
 started. Do not start the backend or Vite by hand with `setsid` instead.
+Then `bash scripts/agent-session.sh --demo` signs in and adds the demo
+content: paste its `browser:` line into `execute` for a signed-in tab, and
+use its cookie jar for `curl -b` API checks.
 
 ## Definition of done
 

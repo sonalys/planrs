@@ -29,7 +29,7 @@ endif
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
 	web-browser-test web-storybook web-cache wire wire-check check verify lsp-check \
-	preview preview-down
+	preview preview-down preview-session
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*##"; printf "Usage: make <target>\n\n"} \
@@ -120,6 +120,9 @@ preview: ## Serve this checkout on session-owned ports until stopped (run as a b
 
 preview-down: ## Stop this checkout's preview and remove its database container
 	@bash scripts/agent-env.sh down
+
+preview-session: ## Sign in to this checkout's preview, add the demo content, print a browser snippet
+	@bash scripts/agent-session.sh --demo
 
 lsp-check: ## Install and smoke-test the agent LSP bridge (local only)
 	bash scripts/setup-agent-lsp.sh

@@ -6,6 +6,7 @@ import {
 } from '@/lib/api/documentSockets'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { errorText, type WasmCrdtDocument } from '@/lib/api/wasm'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   firstFolderWithFilter,
   type ResolvedFolder,
@@ -17,7 +18,6 @@ import type {
   PageSectionEntry,
   PageTemplateOptions,
   ReferenceAnnotation,
-  SectionType,
 } from '@/lib/models/types'
 import { canCreateFolderKey } from './access.svelte'
 import { workspace } from './connection.svelte'
@@ -32,11 +32,6 @@ import {
   expandSidebarFolderPath,
   workspaceTreeState,
 } from './workspaceTree.svelte'
-
-export const PAGE_TEMPLATE_SECTIONS: Record<string, SectionType> = {
-  checklist: 'array',
-  scratch: 'string',
-}
 
 class PageCreateState {
   creatingPage = $state(false)
