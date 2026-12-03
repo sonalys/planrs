@@ -185,20 +185,29 @@ pub(super) async fn document_access_context(
     principal: &AccessPrincipal,
     document: &DocumentSummary,
 ) -> RepositoryResult<(AccessControl, Vec<DocumentMeta>)> {
-    let mut contexts =
+    let (control, mut chains) =
         document_access_contexts(state, principal, std::slice::from_ref(document)).await?;
-    contexts.pop().ok_or_else(|| {
+    let chain = chains.pop().ok_or_else(|| {
         RepositoryError::storage("Failed to resolve document access")(
             "no access context for the document".to_string(),
         )
-    })
+    })?;
+    Ok((control, chain))
 }
 
-/// [`document_access_context`] for each of `documents`, in order. The
-/// member's grants are read once, and the ancestors and blob referrers of
-/// all the documents are read a level at a time, one query per level, so
+/// The metadata [`document_access_context`] finds for each of `documents`,
+/// in order, and one [`AccessControl`] that decides access to all of them.
+/// The member's grants are read once, and the ancestors and blob referrers
+/// of all the documents are read a level at a time, one query per level, so
 /// the queries grow with the depth of the deepest chain and not with how
 /// many documents there are (`NFR-WS-005`).
+///
+/// The control is built once, over every chain, as the offline client
+/// builds one over every document it holds: building it costs as much as
+/// the grants, and one per document made a batch cost the number of
+/// documents times the grants. The engine stops after `MAX_ANCESTORS`
+/// parent hops whatever it holds, so documents of other chains change no
+/// decision.
 #[tracing::instrument(
     name = "access.document_contexts",
     skip_all,
@@ -208,9 +217,12 @@ pub(super) async fn document_access_contexts(
     state: &AppState,
     principal: &AccessPrincipal,
     documents: &[DocumentSummary],
-) -> RepositoryResult<Vec<(AccessControl, Vec<DocumentMeta>)>> {
+) -> RepositoryResult<(AccessControl, Vec<Vec<DocumentMeta>>)> {
     if documents.is_empty() {
-        return Ok(Vec::new());
+        return Ok((
+            AccessControl::new(principal.role, Vec::new(), []),
+            Vec::new(),
+        ));
     }
     let relations = effective_relations(state, principal).await?;
     let metas: Vec<DocumentMeta> = documents
@@ -218,13 +230,17 @@ pub(super) async fn document_access_contexts(
         .map(|document| DocumentMeta::from_properties(document.id, &document.properties))
         .collect();
     let mut known = KnownDocuments::prefetch(state, &metas).await?;
-    let mut contexts = Vec::with_capacity(metas.len());
+    let mut chains = Vec::with_capacity(metas.len());
+    let mut held = HashMap::new();
     for meta in metas {
         let chain = known.chain(state, meta).await?;
-        let control = AccessControl::new(principal.role, relations.clone(), chain.clone());
-        contexts.push((control, chain));
+        for meta in &chain {
+            held.entry(meta.id).or_insert_with(|| meta.clone());
+        }
+        chains.push(chain);
     }
-    Ok(contexts)
+    let control = AccessControl::new(principal.role, relations, held.into_values());
+    Ok((control, chains))
 }
 
 /// The parent a document names, if it is a document id.
@@ -735,8 +751,22 @@ mod tests {
             role: Role::Member,
             role_name: Role::Member.as_str().to_string(),
         };
+        // Grants along the chains, so the decisions below differ.
+        for (object, relation) in [(p2, "editor"), (deep[8], "viewer"), (x, "viewer")] {
+            state
+                .dependencies
+                .access_repository
+                .set_relation(
+                    &principal.subject_id,
+                    "document",
+                    &object.to_string(),
+                    relation,
+                )
+                .await
+                .unwrap();
+        }
         let before = documents.summary_reads();
-        let contexts = document_access_contexts(state, &principal, &all)
+        let (control, contexts) = document_access_contexts(state, &principal, &all)
             .await
             .unwrap();
         // One read per level, however many documents.
@@ -747,7 +777,8 @@ mod tests {
         );
         assert_eq!(contexts.len(), all.len());
         let mut chains = HashMap::new();
-        for (summary, (_, metas)) in all.iter().zip(&contexts) {
+        let mut decisions = HashSet::new();
+        for (summary, metas) in all.iter().zip(&contexts) {
             let ids: Vec<DocumentId> = metas.iter().map(|meta| meta.id).collect();
             assert_eq!(ids, walk(state, summary).await, "{}", summary.id);
             for meta in metas {
@@ -761,7 +792,7 @@ mod tests {
                     .unwrap()
                 );
             }
-            let (_, alone) = document_access_context(state, &principal, summary)
+            let (alone_control, alone) = document_access_context(state, &principal, summary)
                 .await
                 .unwrap();
             assert_eq!(
@@ -770,8 +801,19 @@ mod tests {
                 "{}",
                 summary.id
             );
+            // The one control of the batch decides as the document's own.
+            let decision = control.document_access(&metas[0]);
+            assert_eq!(
+                decision,
+                alone_control.document_access(&alone[0]),
+                "{}",
+                summary.id
+            );
+            decisions.insert(format!("{decision:?}"));
             chains.insert(summary.id, ids);
         }
+        // Readable, writable, and neither all occur.
+        assert_eq!(decisions.len(), 3, "{decisions:?}");
 
         // The orders themselves, so the walk above is pinned too.
         assert_eq!(chains[&entries[0]], [entries[0], p2, p1, root]);

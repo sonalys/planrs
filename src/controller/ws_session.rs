@@ -918,9 +918,9 @@ async fn start_subscriptions(
         .iter()
         .filter_map(|id| summaries.remove(id))
         .collect();
-    let contexts = document_access_contexts(state, principal, &found).await?;
+    let (control, chains) = document_access_contexts(state, principal, &found).await?;
     let mut readable = HashMap::with_capacity(found.len());
-    for (summary, (control, metas)) in found.iter().zip(contexts) {
+    for (summary, metas) in found.iter().zip(chains) {
         let deleted = summary.deleted_at.is_some();
         let access = effective_access(control.document_access(&metas[0]), deleted);
         if access.can_read() {
