@@ -58,18 +58,21 @@ The backend serves the API and WebSocket; Vite serves the UI with HMR.
 
 **Fast path.** `scripts/agent-env.sh` does every step below for this
 checkout: its own Postgres container, ports, loopback host, server build,
-WASM core, backend, and Vite.
+WASM core, backend, and Vite. Do not start the backend or Vite by hand
+with `setsid` when it can be used.
 
 ```sh
-bash scripts/agent-env.sh up      # launch as a background shell job; stays up
+bash scripts/agent-env.sh up      # shell tool: background: true, workdir: checkout root, no timeout
 bash scripts/agent-env.sh wait    # blocks, then: ready http://127.0.x.y:<port>/ (env: <file>)
-bash scripts/agent-env.sh down    # or kill the job; removes everything it started
+bash scripts/agent-env.sh down    # or close the task
 ```
 
-Stopping removes the database container, so a new start begins at the
-setup screen (step 6); only a killed supervisor's container is reused, and
-`up --fresh` discards it. `up --rebuild` regenerates the WASM core. Ports,
-PIDs, and log paths are in the env file; `status` prints `running <url>`,
+Launched that way, `up` shows as an OpenCode background task the user can
+close; a `timeout` would stop it. Closing the task, killing it, or `down`
+removes everything it started, so each start begins at the setup screen
+(step 6). `up --fresh` discards a container left behind anyway (by a
+reboot, say), and `up --rebuild` regenerates the WASM core. Ports, PIDs,
+and log paths are in the env file; `status` prints `running <url>`,
 `starting`, or `stopped`. On failure it prints `failed: <step>` and the end
 of that step's log. `make preview` and `make preview-down` run the same
 commands. The steps below are the reference for what it does.

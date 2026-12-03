@@ -244,8 +244,11 @@ unless it is kept apart.
   of stopping it.
 
 The browser-testing guide has the full recipe under "Run the real app".
-Start a preview with `bash scripts/agent-env.sh up` as a background job and
-`bash scripts/agent-env.sh wait` for its URL; stop it with `down`.
+Start a preview with `bash scripts/agent-env.sh up` (shell tool
+`background: true`, `workdir` at the checkout root, no `timeout`) and
+`bash scripts/agent-env.sh wait` for its URL. It is an OpenCode task the
+user can close; closing or killing it, or `down`, removes everything it
+started. Do not start the backend or Vite by hand with `setsid` instead.
 
 ## Definition of done
 
