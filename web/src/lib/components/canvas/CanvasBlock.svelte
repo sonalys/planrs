@@ -67,6 +67,8 @@
     type CanvasShape,
     type CanvasStyle,
     type CanvasValues,
+    canvasBlockNamedApart,
+    canvasBlockTitle,
     canvasObjectAt,
     diamondClipPaths,
     diamondCorners,
@@ -190,6 +192,11 @@
     values?: CanvasValueContext
     /** FR-CANVAS-131: store an edited typed value of an object's text. */
     onvalue?: (objectId: DocumentId, value: unknown) => void
+    /**
+     * FR-CANVAS-191: store the name of a list or dictionary object, which is
+     * kept apart from its value. Left out where nothing may be renamed.
+     */
+    onrename?: (objectId: DocumentId, title: string) => void
     /** FR-CANVAS-175: what a block object's content is drawn with. */
     blockContent?: Snippet<[CanvasEmbedContext]>
     /** FR-CANVAS-141, FR-CANVAS-188: drawn in a view on another page. */
@@ -250,6 +257,7 @@
     linkForm,
     values = { documents: [] },
     onvalue,
+    onrename,
     nextStyle,
     onstyle,
     blockContent,
@@ -968,20 +976,22 @@
     }
   }
 
-  /**
-   * FR-CANVAS-175: the title in a block object's top bar: its text, or the
-   * kind; a list or dictionary is named by its kind or the property it is
-   * read from.
-   */
+  /** FR-CANVAS-175, FR-CANVAS-191: the title in a block object's top bar. */
   function blockTitle(object: CanvasObject, block: CanvasBlockValue): string {
-    if (block.type === 'list' || block.type === 'dict') {
-      return object.links.text
-        ? linkLabel(object.links.text)
-        : CANVAS_BLOCK_LABELS[block.type]
+    return canvasBlockTitle(object, block, linkLabel)
+  }
+
+  /**
+   * FR-CANVAS-191: whether the viewer may rename a block object from its top
+   * bar: a list or a dictionary in its own document, anything else in its
+   * text.
+   */
+  function canRename(object: CanvasObject | null): boolean {
+    if (!canWrite || !object?.block) return false
+    if (canvasBlockNamedApart(object.block)) {
+      return !!onrename && !isLocked(object, 'shape')
     }
-    return object.text.trim() === ''
-      ? CANVAS_BLOCK_LABELS[block.type]
-      : object.text
+    return !isLocked(object, 'text') && object.textValue === undefined
   }
 
   /** Move the focus to the first control in a block object's content. */
@@ -1128,8 +1138,17 @@
   function handlePointerDown(event: PointerEvent): void {
     const target = event.target as HTMLElement | null
     if (target?.closest('.canvas-text-editor')) return
-    // FR-CANVAS-176: a press in a block object's content is its own.
-    if (blockContentAt(event)) return
+    // FR-CANVAS-176: a press in a block object's content is its own. A
+    // finger there still counts toward two: with another one down, the two
+    // scroll and zoom the canvas (FR-CANVAS-151).
+    if (blockContentAt(event)) {
+      if (event.pointerType !== 'touch') return
+      if (event.isPrimary) touches.clear()
+      touches.set(event.pointerId, screenPoint(event))
+      if (touches.size < 2) touchSelection = selection
+      else if (gesture?.kind !== 'pinch') startPinch()
+      return
+    }
     flushNudge()
     if (editing) commitEditing()
     menu = null
@@ -1642,7 +1661,8 @@
     const point = canvasPoint(event)
     const hit = objectAt(point)
     if (hit) {
-      if (hit.shape !== 'arrow') startEditing(hit)
+      // FR-CANVAS-191: on a block object, it is on its top bar: a rename.
+      if (hit.shape !== 'arrow') startEditing(hit, true)
       return
     }
     // FR-CANVAS-026: a double click on empty canvas starts a text there.
@@ -1817,9 +1837,20 @@
     openMenu(screenPoint(event), hit)
   }
 
-  function startEditing(object: CanvasObject): void {
-    // FR-CANVAS-184: a list or a dictionary is edited in its content.
-    if (object.block?.type === 'list' || object.block?.type === 'dict') {
+  /**
+   * Edit an object's text. `rename` (a double click, or Rename) edits a
+   * list's or dictionary's name rather than its value (FR-CANVAS-191).
+   */
+  function startEditing(object: CanvasObject, rename = false): void {
+    if (object.block && canvasBlockNamedApart(object.block)) {
+      if (rename) {
+        if (!canRename(object)) return
+        selection = [object.id]
+        menu = null
+        editing = { id: object.id, value: object.title ?? '' }
+        return
+      }
+      // FR-CANVAS-184: a list or a dictionary is edited in its content.
       selection = grouped([object.id])
       focusBlockContent(object.id)
       return
@@ -1874,6 +1905,14 @@
     // Only a commit from the keyboard keeps the focus in the canvas: a blur
     // means the focus is already wanted somewhere else.
     if (refocus) surface?.focus({ preventScroll: true })
+    // FR-CANVAS-191: a list or a dictionary keeps its name apart from its
+    // value; an unchanged name writes nothing.
+    if (object.block && canvasBlockNamedApart(object.block)) {
+      if (current.value !== (object.title ?? '')) {
+        onrename?.(object.id, current.value)
+      }
+      return
+    }
     // FR-CANVAS-026: a text that is left empty is not kept.
     if (
       object.shape === 'text' &&
@@ -2159,7 +2198,10 @@
     if (event.key === ' ') spaceHeld = false
   }
 
-  /** FR-CANVAS-175: Enter keeps a block object's title on one line. */
+  /**
+   * FR-CANVAS-175: Enter keeps a block object's title on one line.
+   * FR-CANVAS-191: Escape leaves the title as it was.
+   */
   function handleTitleKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault()
@@ -2167,7 +2209,23 @@
       commitEditing(true)
       return
     }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      // Cleared first, so the blur that the focus moving brings commits
+      // nothing.
+      editing = null
+      surface?.focus({ preventScroll: true })
+      return
+    }
     handleEditorKeydown(event)
+  }
+
+  /** FR-CANVAS-191: Rename, from the menu, edits the title in the top bar. */
+  function renameSelected(): void {
+    const object = single
+    menu = null
+    if (object && canRename(object)) startEditing(object, true)
   }
 
   // FR-CANVAS-173: the Insert menu (the `menu` pattern: a popover after its
@@ -3282,6 +3340,13 @@
           <Icon name="palette" size={14} />
           <span>Properties…</span>
         </button>
+        {#if canRename(single)}
+          <!-- FR-CANVAS-191: rename a block object from its top bar. -->
+          <button type="button" role="menuitem" onclick={renameSelected}>
+            <Icon name="pencil" size={14} />
+            <span>Rename</span>
+          </button>
+        {/if}
         {#if canGroup}
           <button
             type="button"

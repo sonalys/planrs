@@ -196,15 +196,16 @@ export function canvasBlockStoredValue(value: CanvasBlockValue): unknown {
  * Creates a block object on the canvas the creator was made for, in `rect`
  * (canvas coordinates), selects it, and records one history step. `text` is
  * the object's starting `text` property value as stored (a typed list or
- * dictionary for those kinds, or a reference for a linked one). Resolves to
- * the new object's id, or null when nothing was created. Implemented by
- * `createCanvasBlockObject` in `canvas.svelte.ts`; passed to the per-kind
- * modules so they do not depend on it.
+ * dictionary for those kinds, or a reference for a linked one). `id` is the
+ * object's id when it was chosen in advance (a part made before it names
+ * it). Resolves to the new object's id, or null when nothing was created.
+ * Implemented by `createCanvasBlockObject` in `canvas.svelte.ts`; passed to
+ * the per-kind modules so they do not depend on it.
  */
 export type CreateCanvasBlock = (
   value: CanvasBlockValue,
   rect: { x: number; y: number; width: number; height: number },
-  init?: { text?: unknown },
+  init?: { text?: unknown; id?: DocumentId },
 ) => Promise<DocumentId | null>
 
 /**

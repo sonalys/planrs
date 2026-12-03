@@ -1,13 +1,20 @@
-import { errorText } from '@/lib/api/wasm'
+import * as Y from 'yjs'
+import { errorText, WasmCrdtDocument } from '@/lib/api/wasm'
+import { readCanvasValue } from '@/lib/models/canvas'
 import {
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockValue,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
 import {
+  PAGE_CONTENT_TYPE,
+  PAGE_TEMPLATE_SECTIONS,
+} from '@/lib/models/documentShapes'
+import {
   type DocumentId,
   isDocumentId,
   newColumnId,
+  newDocumentId,
   newLocalRowId,
   type SectionId,
 } from '@/lib/models/ids'
@@ -15,7 +22,7 @@ import { partSource } from '@/lib/models/properties'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { canvasBlockObjects, saveCanvasBlock } from './canvas.svelte'
-import { createChecklistSourceDocument } from './checklistPaste'
+import { workspace } from './connection.svelte'
 import { documentsState, documentSummary } from './documents.svelte'
 import { noticesState } from './notices.svelte'
 import { pageSectionsState } from './pageSections.svelte'
@@ -92,7 +99,17 @@ function canvasBlockOfSection(
 }
 
 class CanvasSectionsState {
+  /**
+   * The entries last made, so a document change that leaves every object's
+   * block value as it was yields the same entries, and the same array: what
+   * walks the page's sections does not run again for it.
+   */
+  #last: CanvasSectionEntry[] = []
+
   entries = $derived.by(() => {
+    const previous = new Map(
+      this.#last.map((entry) => [entry.objectId as string, entry]),
+    )
     const entries: CanvasSectionEntry[] = []
     const seen = new Set<string>()
     const pageCanvases = new Set(
@@ -106,16 +123,22 @@ class CanvasSectionsState {
       block: CanvasBlockValue,
     ) => {
       if (seen.has(objectId)) return
+      const viewed = !pageCanvases.has(canvasId)
+      const earlier = previous.get(objectId)
+      if (
+        earlier &&
+        earlier.canvasId === canvasId &&
+        earlier.viewed === viewed &&
+        sameValue(earlier.block, block)
+      ) {
+        seen.add(objectId)
+        entries.push(earlier)
+        return
+      }
       const section = canvasVirtualSection(objectId, block)
       if (!section) return
       seen.add(objectId)
-      entries.push({
-        section,
-        canvasId,
-        objectId,
-        block,
-        viewed: !pageCanvases.has(canvasId),
-      })
+      entries.push({ section, canvasId, objectId, block, viewed })
     }
     for (const { sectionId, objectId, block } of canvasBlockObjects()) {
       add(sectionId, objectId, block)
@@ -128,12 +151,21 @@ class CanvasSectionsState {
       const canvas = viewSourceBlock(section.view.$ref, section.view.block)
       if (canvas?.type !== 'canvas') continue
       for (const object of canvas.canvas?.objects ?? []) {
-        const block = readCanvasBlock(
-          tableDataState.tableDocValues[object.$ref]?.[CANVAS_BLOCK_PROPERTY],
-        )
+        const properties = tableDataState.tableDocValues[object.$ref]
+        if (!properties) continue
+        if (readCanvasValue('shape', properties.shape) !== 'block') continue
+        const block = readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])
         if (block) add(section.id, object.$ref, block)
       }
     }
+    const last = this.#last
+    if (
+      entries.length === last.length &&
+      entries.every((entry, index) => entry === last[index])
+    ) {
+      return last
+    }
+    this.#last = entries
     return entries
   })
   sections = $derived(this.entries.map((entry) => entry.section))
@@ -203,66 +235,108 @@ export function newCanvasTableBlock(): CanvasBlockValue {
   }
 }
 
+const CHECKLIST_TITLE = '📋 Checklist'
+
 /**
- * FR-CANVAS-182: the value of a new checklist object, after making its list
- * document under the page, as a checklist block's (FR-CHECK-054); null when
- * it could not be made.
+ * FR-CANVAS-182: the value of new checklist object `objectId` (its id chosen
+ * before it is made), after making its empty list under the page as a
+ * checklist block's (FR-CHECK-054). The list's `source` names the object, so
+ * it is a part of the object (FR-CANVAS-186), set in the same write that
+ * makes it. Null when it could not be made.
  */
-export async function newCanvasChecklistBlock(): Promise<CanvasBlockValue | null> {
+export async function newCanvasChecklistBlock(
+  objectId: DocumentId,
+): Promise<CanvasBlockValue | null> {
   const pageId = routingState.selectedId
+  if (!pageId) return null
+  const listId = newDocumentId()
+  const list = new WasmCrdtDocument()
+  const updates = [
+    list.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS)),
+    list.setProperty('title', JSON.stringify(CHECKLIST_TITLE)),
+    list.setProperty('source', JSON.stringify(objectId)),
+    list.setSection('checklist', JSON.stringify([])),
+  ].filter((update) => update.length > 0)
   try {
-    const created = await createChecklistSourceDocument(
-      [],
-      pageId ?? undefined,
-      { title: '📋 Checklist' },
-    )
-    return created
-      ? { type: 'checklist', checklist: { $ref: created.id } }
-      : null
+    const created = await workspace.applyDocumentBatch([
+      {
+        id: listId,
+        properties: { content_type: PAGE_CONTENT_TYPE, parent: pageId },
+        ...(updates.length > 0 ? { update: Y.mergeUpdates(updates) } : {}),
+      },
+    ])
+    const ids = new Set(created.map((document) => document.id))
+    // What the list is a part of, before its content is read back.
+    documentsState.documents = [
+      ...created.map((document) =>
+        document.id === listId
+          ? {
+              ...document,
+              properties: { ...document.properties, source: objectId },
+            }
+          : document,
+      ),
+      ...documentsState.documents.filter((document) => !ids.has(document.id)),
+    ]
+    documentsState.pageTitles = {
+      ...documentsState.pageTitles,
+      [listId]: CHECKLIST_TITLE,
+    }
+    return { type: 'checklist', checklist: { $ref: listId } }
   } catch (error) {
     noticesState.editorError = errorText(error)
     return null
   }
 }
 
-function documentProperties(
+/**
+ * Whether document `id` is a part of block object `objectId` on page
+ * `pageId` (DR-0023): made for the object (its `source`) and placed under
+ * the page. A document made for a page block, or placed elsewhere, is not.
+ */
+function isObjectPart(
   id: DocumentId,
-): Record<string, unknown> | undefined {
-  return tableDataState.tableDocValues[id] ?? documentSummary(id)?.properties
+  objectId: DocumentId,
+  pageId: unknown,
+): boolean {
+  const summary = documentSummary(id)?.properties
+  const source =
+    partSource(tableDataState.tableDocValues[id]) ?? partSource(summary)
+  if (source !== objectId) return false
+  const parent = summary?.parent ?? tableDataState.tableDocValues[id]?.parent
+  return typeof parent === 'string' && parent === pageId
 }
 
 /**
  * FR-CANVAS-186, FR-CANVAS-187: the documents a table or checklist object
  * owns, which go to the trash and are copied with it: a table's row
- * documents made for it (their `source` is the object), and a checklist's
- * list when it is a part of the object or of the page the object is on.
+ * documents and a checklist's list, each only when it was made for the
+ * object (its `source` is the object) and is placed under the object's page.
  */
 export function canvasBlockPartIds(
   objectId: DocumentId,
   block: CanvasBlockValue,
 ): DocumentId[] {
+  const pageId =
+    documentSummary(objectId)?.properties.parent ?? routingState.selectedId
   if (block.type === 'table') {
     const ids = new Set<DocumentId>()
     for (const row of block.table.rows) {
       if (!isDocumentId(row.$ref)) continue
-      if (partSource(documentProperties(row.$ref)) === objectId)
-        ids.add(row.$ref)
+      if (isObjectPart(row.$ref, objectId, pageId)) ids.add(row.$ref)
     }
     // A row made for the object that it no longer lists (another writer's
     // change in flight) is still one of its parts.
     for (const document of documentsState.documents) {
-      if (partSource(document.properties) === objectId) ids.add(document.id)
+      if (isObjectPart(document.id, objectId, pageId)) ids.add(document.id)
     }
     return [...ids]
   }
   if (block.type === 'checklist') {
     const list = block.checklist.$ref
-    const properties = documentSummary(list)?.properties
-    if (partSource(properties) === objectId) return [list]
-    const parent = properties?.parent
-    const objectParent =
-      documentSummary(objectId)?.properties.parent ?? routingState.selectedId
-    return typeof parent === 'string' && parent === objectParent ? [list] : []
+    return isDocumentId(list) && isObjectPart(list, objectId, pageId)
+      ? [list]
+      : []
   }
   return []
 }

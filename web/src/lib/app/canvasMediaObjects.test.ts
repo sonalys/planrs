@@ -35,6 +35,8 @@ const fake = vi.hoisted(() => ({
   objects: [] as Array<{ sectionId: string; objectId: string; block: unknown }>,
   previews: [] as Array<{ href: string; document: string }>,
   preview: null as unknown,
+  /** The next preview request waits for this before it answers. */
+  gate: null as Promise<void> | null,
   picked: null as ((files: File[]) => void) | null,
 }))
 
@@ -112,6 +114,9 @@ vi.mock('./canvas.svelte', () => ({
 vi.mock('./linkPreviews.svelte', () => ({
   fetchLinkPreview: async (href: string, document: string) => {
     fake.previews.push({ href, document })
+    const gate = fake.gate
+    fake.gate = null
+    if (gate) await gate
     return fake.preview
   },
 }))
@@ -121,6 +126,7 @@ const {
   canvasImageSize,
   canvasLinkAddress,
   canvasLinkAwaitingPreview,
+  canvasLinkLoading,
   cascadeRect,
   insertCanvasImages,
   insertCanvasLink,
@@ -165,6 +171,7 @@ beforeEach(() => {
   fake.objects = []
   fake.previews = []
   fake.preview = null
+  fake.gate = null
   fake.picked = null
 })
 
@@ -383,6 +390,67 @@ describe('link objects', () => {
     expect(fake.previews).toEqual([
       { href: 'https://example.com/', document: OBJECT },
     ])
+  })
+
+  // FR-CANVAS-192
+  it('replaces the link and its preview with a new address, keeping the layout; the same address changes nothing', async () => {
+    fake.objects = [
+      {
+        sectionId: 'canvas',
+        objectId: OBJECT,
+        block: {
+          type: 'link',
+          link: { href: 'https://example.com/a', preview, layout: 'stacked' },
+        },
+      },
+    ]
+    expect(await setCanvasLinkAddress(OBJECT, ' https://example.com/a ')).toBeNull()
+    expect(fake.saves).toEqual([])
+    expect(await setCanvasLinkAddress(OBJECT, 'example.com/b')).toBeNull()
+    expect(fake.saves).toEqual([
+      {
+        id: OBJECT,
+        value: {
+          type: 'link',
+          link: { href: 'https://example.com/b', layout: 'stacked' },
+        },
+      },
+    ])
+    await settle()
+    expect(fake.previews).toEqual([
+      { href: 'https://example.com/b', document: OBJECT },
+    ])
+  })
+
+  // FR-CANVAS-192, FR-LINK-004
+  it("asks for a new address's preview while the old one's is still loading, and stores only the new one", async () => {
+    const holding = (href: string) => [
+      { sectionId: 'canvas', objectId: OBJECT, block: { type: 'link', link: { href } } },
+    ]
+    fake.preview = preview
+    let release = () => {}
+    fake.gate = new Promise((resolve) => {
+      release = resolve
+    })
+    fake.objects = holding('https://old.example/')
+    const first = requestCanvasLinkPreview(OBJECT, 'https://old.example/')
+    await settle()
+    expect(canvasLinkLoading(OBJECT)).toBe(true)
+    fake.objects = holding('https://example.com/b')
+    expect(await requestCanvasLinkPreview(OBJECT, 'https://example.com/b')).toBe(true)
+    release()
+    expect(await first).toBe(false)
+    expect(fake.previews.map((asked) => asked.href)).toEqual([
+      'https://old.example/',
+      'https://example.com/b',
+    ])
+    expect(fake.saves).toEqual([
+      {
+        id: OBJECT,
+        value: { type: 'link', link: { href: 'https://example.com/b', preview } },
+      },
+    ])
+    expect(canvasLinkLoading(OBJECT)).toBe(false)
   })
 
   // FR-CANVAS-180, FR-LINK-004

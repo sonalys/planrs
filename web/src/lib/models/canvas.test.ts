@@ -39,6 +39,7 @@ import {
   reorderCanvasObjects,
   resizeRect,
   resolveCanvasObject,
+  canvasBlockTitle,
   scaleRectInto,
   stepZoom,
   toCanvasPoint,
@@ -1183,6 +1184,42 @@ describe('block objects', () => {
     expect(linked.textValue).toEqual(tags)
     expect(linked.links.text).toEqual({ $ref: page, property: 'tags' })
     expect(linked.locked).not.toContain('text')
+  })
+
+  // FR-CANVAS-191
+  it('names a list or dictionary by its title, apart from its value', () => {
+    const tags = { type: 'list', item_type: 'string', value: ['x'] }
+    const resolve = (properties: Record<string, unknown>) =>
+      resolveCanvasObject(object, { ...block, ...properties }, true, (id) =>
+        id === page ? { properties: { tags }, writable: true } : undefined,
+      )
+    const named = resolve({ block: { type: 'list' }, text: tags, title: 'Tags' })
+    expect(named.title).toBe('Tags')
+    expect(named.textValue).toEqual(tags)
+    expect(canvasBlockTitle(named, { type: 'list' })).toBe('Tags')
+    // Without a title: the property its value is read from, else its kind.
+    const linkedList = resolve({
+      block: { type: 'list' },
+      text: canvasLinkValue({ $ref: page, property: 'tags' }),
+    })
+    expect(linkedList.title).toBe('')
+    // The property's label, `tags`.
+    expect(canvasBlockTitle(linkedList, { type: 'list' })).toBe('tags')
+    expect(
+      canvasBlockTitle(linkedList, { type: 'list' }, (link) => `Page · ${link.property}`),
+    ).toBe('Page · tags')
+    const dict = resolve({ block: { type: 'dict' }, title: '  ' })
+    expect(canvasBlockTitle(dict, { type: 'dict' })).toBe('Dictionary')
+    // Any other kind is named by its text, whatever its title.
+    const table = resolve({ title: 'Ignored' })
+    expect(canvasBlockTitle(table, tableBlock as never)).toBe('Ship')
+    expect(canvasBlockTitle({ ...table, text: ' ' }, tableBlock as never)).toBe(
+      'Table',
+    )
+    // Another shape has no title.
+    expect(resolveCanvasObject(object, own, true, () => undefined).title).toBe(
+      undefined,
+    )
   })
 
   // FR-CANVAS-177

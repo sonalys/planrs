@@ -878,6 +878,10 @@ export async function duplicateCanvasObjects(
     // FR-CANVAS-187 copies of its parts, below).
     if (properties[CANVAS_BLOCK_PROPERTY] !== undefined) {
       copy[CANVAS_BLOCK_PROPERTY] = properties[CANVAS_BLOCK_PROPERTY]
+      // FR-CANVAS-191: and its name.
+      if (typeof properties.title === 'string' && properties.title !== '') {
+        copy.title = properties.title
+      }
     }
     // FR-CANVAS-110: the copies of a group are a group of their own.
     const group = (properties.group as { value?: unknown } | undefined)?.value
@@ -1393,33 +1397,51 @@ function canvasBlockAt(
 }
 
 /**
+ * FR-CANVAS-188: whether one of the open page's canvases lists `objectId`.
+ * An object of another page's canvas, drawn through a view, is not.
+ */
+function listedOnOpenPage(objectId: DocumentId): boolean {
+  return pageSectionsState.pageSections.some(
+    (section) =>
+      section.type === 'canvas' &&
+      (section.canvas?.objects ?? []).some((entry) => entry.$ref === objectId),
+  )
+}
+
+/**
  * Creates a block object on the canvas `sectionId` in `rect`, as a part of
  * it with every canvas property set, `shape` `block`, and `value` in its
  * `block` property, lists it on top, selects it, and records one history
- * step (FR-CANVAS-174). Matches `CreateCanvasBlock` once bound to a canvas.
+ * step (FR-CANVAS-174). `init.id` is the object's id when it was chosen in
+ * advance. Matches `CreateCanvasBlock` once bound to a canvas.
  */
 export async function createCanvasBlockObject(
   sectionId: string,
   value: CanvasBlockValue,
   rect: { x: number; y: number; width: number; height: number },
-  init: { text?: unknown } = {},
+  init: { text?: unknown; id?: DocumentId } = {},
 ): Promise<DocumentId | null> {
-  const [id] = await createObjects(sectionId, [
-    {
-      // FR-CANVAS-167: the looks the next object gets, as any other object.
-      ...storedValues({
-        ...canvasState.nextStyle,
-        shape: 'block',
-        x: rect.x,
-        y: rect.y,
-        // FR-CANVAS-177: never smaller than a block object may be.
-        width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width),
-        height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height),
-      }),
-      [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(value),
-      ...(init.text !== undefined ? { text: init.text } : {}),
-    },
-  ])
+  const [id] = await createObjects(
+    sectionId,
+    [
+      {
+        // FR-CANVAS-167: the looks the next object gets, as any other object.
+        ...storedValues({
+          ...canvasState.nextStyle,
+          shape: 'block',
+          x: rect.x,
+          y: rect.y,
+          // FR-CANVAS-177: never smaller than a block object may be.
+          width: Math.max(CANVAS_BLOCK_MIN_SIZE.width, rect.width),
+          height: Math.max(CANVAS_BLOCK_MIN_SIZE.height, rect.height),
+        }),
+        [CANVAS_BLOCK_PROPERTY]: canvasBlockStoredValue(value),
+        ...(init.text !== undefined ? { text: init.text } : {}),
+      },
+    ],
+    // A part made before the object names it by this id.
+    init.id ? [init.id] : [],
+  )
   if (!id) return null
   // FR-CANVAS-173: the canvas selects what was just made.
   selectKey += 1
@@ -1432,14 +1454,15 @@ export async function createCanvasBlockObject(
  * to its document, as one step of the page's history (FR-CANVAS-174). The
  * value is drawn at once, while it is on its way (FR-CANVAS-156). True when
  * the value is stored (or was already); false when the change is refused:
- * the viewer cannot write the object, it is not a loaded block object, or
- * the write failed.
+ * the viewer cannot write the object, it is not a loaded block object of the
+ * open page's canvases (FR-CANVAS-188), or the write failed.
  */
 export async function saveCanvasBlock(
   objectId: DocumentId,
   value: CanvasBlockValue,
 ): Promise<boolean> {
   if (!requirePageWrite() || !canWriteReference(objectId)) return false
+  if (!listedOnOpenPage(objectId)) return false
   const properties = tableDataState.tableDocValues[objectId]
   const previous = properties?.[CANVAS_BLOCK_PROPERTY]
   if (!properties || !readCanvasBlock(previous)) return false
@@ -1453,17 +1476,47 @@ export async function saveCanvasBlock(
 }
 
 /**
+ * FR-CANVAS-191: names a block object: stores `title` in its document's
+ * `title`, in one change, as one step of the page's history. True when the
+ * name is stored (or already was); false when the change is refused: the
+ * viewer cannot write the object, it is not a loaded block object of the
+ * open page's canvases (FR-CANVAS-188), or the write failed.
+ */
+export async function renameCanvasObject(
+  objectId: DocumentId,
+  title: string,
+): Promise<boolean> {
+  if (!requirePageWrite() || !canWriteReference(objectId)) return false
+  if (!listedOnOpenPage(objectId)) return false
+  const properties = tableDataState.tableDocValues[objectId]
+  if (!properties || !readCanvasBlock(properties[CANVAS_BLOCK_PROPERTY])) {
+    return false
+  }
+  const previous = typeof properties.title === 'string' ? properties.title : ''
+  if (previous === title) return true
+  recordHistory({
+    undo: () => writeProperties(objectId, { title: previous }),
+    redo: () => writeProperties(objectId, { title }),
+  })
+  return storeProperties(objectId, { title })
+}
+
+/**
  * Stores a typed value as an object's text: in the object's own `text`
  * property, or through its link in the referenced property (FR-CANVAS-052),
- * as one step of the page's history (FR-CANVAS-184, FR-CANVAS-185).
+ * as one step of the page's history (FR-CANVAS-184, FR-CANVAS-185). Nothing
+ * is stored for an object the open page's canvases do not list, or in a
+ * document the viewer cannot write: the object, or the one it links to
+ * (FR-CANVAS-188).
  */
 export async function setCanvasTextValue(
   objectId: DocumentId,
   value: unknown,
 ): Promise<void> {
-  if (!requirePageWrite()) return
+  if (!requirePageWrite() || !listedOnOpenPage(objectId)) return
   const own = tableDataState.tableDocValues[objectId]?.text
   const link = canvasLink(own)
+  // `writeTextValue` refuses a document the viewer cannot write.
   if (link) await writeTextValue(link.$ref, link.property, value)
   else await writeTextValue(objectId, 'text', value)
 }

@@ -1,4 +1,4 @@
-import { SvelteSet } from 'svelte/reactivity'
+import { SvelteMap, SvelteSet } from 'svelte/reactivity'
 import { dropQueuedUpload } from '@/lib/api/blobQueue'
 import { isUnsyncedDocument } from '@/lib/api/offline'
 import { imageFilesOf, pickImageFiles } from '@/lib/editor/imageFiles'
@@ -192,8 +192,11 @@ export async function insertCanvasImages(
   if (errors.length > 0) showError(errors.join(' '))
 }
 
-/** FR-CANVAS-180: link objects whose preview is being asked for and stored. */
-const loadingPreviews = new SvelteSet<DocumentId>()
+/**
+ * FR-CANVAS-180: link objects whose preview is being asked for and stored,
+ * with the link it is asked for: a new address asks again (FR-CANVAS-192).
+ */
+const loadingPreviews = new SvelteMap<DocumentId, string>()
 
 /**
  * FR-CANVAS-180: link objects given their link on this device while their
@@ -233,8 +236,9 @@ function linkBlockValue(link: CanvasLinkConfig | null): CanvasBlockValue {
  * is a blob of, and store it in the object while the open page still holds it
  * with the same link. Only a writer asks. Offline, or while the object is not
  * on the server yet, nothing is asked and the preview waits for the
- * connection; a refused request stores nothing and shows no error. Resolves
- * to whether a preview was stored.
+ * connection; a refused request stores nothing and shows no error. A
+ * request for another link of the object replaces one still running
+ * (FR-CANVAS-192). Resolves to whether a preview was stored.
  */
 export async function requestCanvasLinkPreview(
   objectId: DocumentId,
@@ -242,16 +246,19 @@ export async function requestCanvasLinkPreview(
 ): Promise<boolean> {
   const page = routingState.selectedId
   if (!page || !accessState.pageCanWrite) return false
-  if (loadingPreviews.has(objectId)) return false
+  if (loadingPreviews.get(objectId) === href) return false
   if (offline()) {
     awaitingPreviews.add(objectId)
     return false
   }
-  loadingPreviews.add(objectId)
+  loadingPreviews.set(objectId, href)
+  /** A later request for another link of the object took over. */
+  const replaced = () => loadingPreviews.get(objectId) !== href
   try {
     if (isUnsyncedDocument(objectId)) {
       // The endpoint needs a document the server has (FR-UNFURL-003).
       await workspace.flushDocumentMutations().catch(() => false)
+      if (replaced()) return false
       if (isUnsyncedDocument(objectId)) {
         awaitingPreviews.add(objectId)
         return false
@@ -263,6 +270,7 @@ export async function requestCanvasLinkPreview(
     } catch {
       preview = null
     }
+    if (replaced()) return false
     if (!preview) {
       if (offline()) awaitingPreviews.add(objectId)
       else awaitingPreviews.delete(objectId)
@@ -280,7 +288,7 @@ export async function requestCanvasLinkPreview(
   } catch {
     return false
   } finally {
-    loadingPreviews.delete(objectId)
+    if (!replaced()) loadingPreviews.delete(objectId)
   }
 }
 
@@ -303,9 +311,12 @@ export function canvasLinkAddress(text: string): string | null {
 }
 
 /**
- * FR-CANVAS-180: a writer gives link object `objectId` its address: the link
- * is stored, as one step of the page's history, and its preview asked for.
- * Resolves to the error to show for an address that is not a link, or null.
+ * FR-CANVAS-180, FR-CANVAS-192: a writer gives link object `objectId` its
+ * address, or a new one: the link is stored, as one step of the page's
+ * history, and its preview asked for. A new address replaces the old link
+ * and its preview; the card keeps a chosen layout (FR-LINK-041). The
+ * address the object already holds changes nothing. Resolves to the error
+ * to show for an address that is not a link, or null.
  */
 export async function setCanvasLinkAddress(
   objectId: DocumentId,
@@ -314,7 +325,12 @@ export async function setCanvasLinkAddress(
   const href = canvasLinkAddress(text)
   if (!href) return CANVAS_LINK_ADDRESS_ERROR
   if (!requirePageWrite()) return null
-  await saveCanvasBlock(objectId, linkBlockValue({ href }))
+  const old = currentLink(objectId)
+  if (old && linkHref(old.href) === href) return null
+  await saveCanvasBlock(
+    objectId,
+    linkBlockValue({ href, ...(old?.layout ? { layout: old.layout } : {}) }),
+  )
   void requestCanvasLinkPreview(objectId, href)
   return null
 }

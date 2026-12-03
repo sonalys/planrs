@@ -4,6 +4,7 @@ import {
   type CreateCanvasBlock,
   canvasBlockRect,
 } from '@/lib/models/canvasBlock'
+import { newDocumentId } from '@/lib/models/ids'
 import { createCanvasBlockObject } from './canvas.svelte'
 import {
   insertCanvasImages,
@@ -14,7 +15,11 @@ import {
   newCanvasChecklistBlock,
   newCanvasTableBlock,
 } from './canvasSections.svelte'
-import { newCanvasValueText, newCanvasViewBlock } from './canvasViewObjects.svelte'
+import {
+  newCanvasValueText,
+  newCanvasViewBlock,
+} from './canvasViewObjects.svelte'
+import { workspace } from './connection.svelte'
 
 /**
  * Adding block objects to a canvas (FR-CANVAS-173, DR-0056): each kind is
@@ -53,8 +58,18 @@ export async function insertCanvasBlock(
       await create(newCanvasTableBlock(), rect)
       return
     case 'checklist': {
-      const value = await newCanvasChecklistBlock()
-      if (value) await create(value, rect)
+      // The object's id is chosen first, so its list is made as its part
+      // (FR-CANVAS-186).
+      const id = newDocumentId()
+      const value = await newCanvasChecklistBlock(id)
+      if (!value) return
+      const created = await create(value, rect, { id })
+      // FR-CANVAS-182: no object, so its list goes to the trash.
+      if (created === null && value.type === 'checklist') {
+        await workspace
+          .deleteDocument(value.checklist.$ref)
+          .catch(() => undefined)
+      }
       return
     }
     case 'view':

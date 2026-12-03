@@ -28,6 +28,7 @@
     moveCanvasLayer,
     openCanvasLinkEditor,
     removeCanvasObjects,
+    renameCanvasObject,
     saveCanvasLink,
     setLinkedCanvasText,
     setCanvasHeight,
@@ -105,6 +106,7 @@
     loadReferenceTarget: (id) => loadReferenceTarget(id as DocumentId),
   }}
   onvalue={(objectId, value) => void setLinkedCanvasText(objectId, value)}
+  onrename={(objectId, title) => void renameCanvasObject(objectId, title)}
   linkLabel={(link) =>
     `${pageTitle(link.$ref)} · ${propertyLabel(link.property)}`}
   oncreate={(values) => createCanvasObject(section.id, values)}

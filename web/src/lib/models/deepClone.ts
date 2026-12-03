@@ -163,9 +163,13 @@ function partCopier(
    * copy of a block naming the list names: the list's copy, or the list
    * itself when it is not a part of `from` (a link). Null when the list
    * cannot be read: a copy that kept showing the original's list would not
-   * be a copy.
+   * be a copy. With `owner`, the list of a checklist object: it is a part
+   * only when its `source` names that object (FR-CANVAS-186, FR-CANVAS-187).
    */
-  const cloneList = async (listId: DocumentId): Promise<string | null> => {
+  const cloneList = async (
+    listId: DocumentId,
+    owner?: DocumentId,
+  ): Promise<string | null> => {
     // A second block naming a list that was already copied.
     const earlier = copies.get(listId)
     if (earlier) return earlier
@@ -175,9 +179,12 @@ function partCopier(
     if (!listState) return null
     const list = new WasmCrdtDocument()
     list.loadSnapshot(listState)
+    const snapshot = parseSnapshot(list)
+    if (owner !== undefined && partSource(snapshot.properties) !== owner) {
+      return listId
+    }
     // The list goes before its entries: it is their parent.
     const operation = clonePart(listId, from)
-    const snapshot = parseSnapshot(list)
     const copied = await cloneEntries(
       annotationsOf(snapshot.sections.checklist),
       listId,
@@ -221,7 +228,7 @@ function partCopier(
     if (block.type === 'checklist') {
       const listId = block.checklist.$ref
       if (!isDocumentId(listId)) return block
-      const list = await cloneList(listId)
+      const list = await cloneList(listId, objectId)
       if (list === null) return null
       return list === listId
         ? block

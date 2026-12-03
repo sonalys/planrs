@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte'
+  import { tick, untrack } from 'svelte'
   import {
     canvasLinkAddress,
     canvasLinkAwaitingPreview,
@@ -9,6 +9,7 @@
     setCanvasLinkLayout,
   } from '@/lib/app/canvasMediaObjects.svelte'
   import { connectionState } from '@/lib/app/connection.svelte'
+  import Icon from '@/lib/components/common/Icon.svelte'
   import LinkBlock from '@/lib/components/page/LinkBlock.svelte'
   import type { CanvasEmbedContext } from '@/lib/models/canvasBlock'
   import { type LinkCardLayout, linkHref } from '@/lib/models/link'
@@ -19,9 +20,10 @@
    * DR-0056): the link block's preview card, filling the content box, with
    * its own actions (open, copy) for everyone and its layout choices for a
    * writer (FR-LINK-024–FR-LINK-027, FR-LINK-040). An object without a link
-   * yet asks a writer for its address and tells a reader there is none.
-   * Where the viewer cannot change the object, nothing here changes it
-   * (FR-CANVAS-188).
+   * yet asks a writer for its address and tells a reader there is none; a
+   * writer changes the address of one with a link in the same field
+   * (FR-CANVAS-192). Where the viewer cannot change the object, nothing here
+   * changes it (FR-CANVAS-188).
    */
   let { ctx }: { ctx: CanvasEmbedContext } = $props()
 
@@ -76,24 +78,62 @@
   let address = $state('')
   let error = $state('')
   let input = $state<HTMLInputElement | null>(null)
+  let editButton = $state<HTMLButtonElement | null>(null)
   let saving = false
 
+  /** FR-CANVAS-192: a writer is changing the address of the object's link. */
+  let editing = $state(false)
+  const changing = $derived(editing && canWrite && link !== null)
+  /** The address field: for an object without a link, or one being changed. */
+  const asking = $derived(canWrite && (!link || changing))
+
   /**
-   * FR-CANVAS-180: Enter or Add stores the link. An address that is not a
-   * link keeps the field, says why, and keeps focus there, so the error is
-   * read with it.
+   * FR-CANVAS-192: Edit link shows the field holding the current address,
+   * selected, so typing replaces it.
+   */
+  async function edit(): Promise<void> {
+    if (!canWrite || !link) return
+    address = link.href
+    error = ''
+    editing = true
+    await tick()
+    input?.focus()
+    input?.select()
+  }
+
+  /** FR-CANVAS-192: back to the card, with the focus on Edit link. */
+  async function stopEditing(): Promise<void> {
+    editing = false
+    address = ''
+    error = ''
+    await tick()
+    editButton?.focus()
+  }
+
+  /**
+   * FR-CANVAS-180, FR-CANVAS-192: Enter, Add, or Save stores the link; the
+   * address the object already holds changes nothing. An address that is
+   * not a link keeps the field, says why, and keeps focus there, so the
+   * error is read with it.
    */
   async function submit(event: SubmitEvent): Promise<void> {
     event.preventDefault()
     if (saving || !canWrite) return
+    if (changing && href && canvasLinkAddress(address) === href) {
+      await stopEditing()
+      return
+    }
     saving = true
+    let stored = false
     try {
       const problem = await setCanvasLinkAddress(ctx.objectId, address)
       error = problem ?? ''
+      stored = !problem
       if (problem) input?.focus()
     } finally {
       saving = false
     }
+    if (stored && editing) await stopEditing()
   }
 
   /** The error goes as soon as the field holds a link. */
@@ -101,13 +141,30 @@
     if (error && canvasLinkAddress(address)) error = ''
   }
 
-  /** Keys and pastes in the field are the field's own, not the canvas's. */
+  /**
+   * FR-CANVAS-192, FR-CANVAS-189: Escape while changing the address cancels
+   * it, and is prevented so the canvas does not take it too. Without a link
+   * there is nothing to cancel: the canvas takes the Escape back.
+   */
+  function cancelKey(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || !changing) return
+    event.preventDefault()
+    void stopEditing()
+  }
+
+  /** Keys in the field are the field's own, not the canvas's (but Escape). */
+  function fieldKey(event: KeyboardEvent): void {
+    if (event.key === 'Escape') cancelKey(event)
+    else event.stopPropagation()
+  }
+
+  /** Pastes in the field are the field's own, not the canvas's. */
   function ownEvent(event: Event): void {
     event.stopPropagation()
   }
 </script>
 
-{#if link}
+{#if link && !asking}
   <div class="canvas-link-embed" data-canvas-embed="link">
     <LinkBlock
       link={shown}
@@ -117,8 +174,24 @@
       onLoadPreview={canWrite ? loadPreview : undefined}
       onLayoutChange={canWrite ? chooseLayout : undefined}
     />
+    {#if canWrite}
+      <!-- FR-CANVAS-192: a writer's way to change the address, shown with
+           the card's own actions: while it is hovered or holds focus. -->
+      <div class="canvas-link-actions">
+        <button
+          bind:this={editButton}
+          type="button"
+          class="canvas-link-edit"
+          aria-label="Edit link"
+          title="Edit link"
+          onclick={edit}
+        >
+          <Icon name="pencil" size={16} />
+        </button>
+      </div>
+    {/if}
   </div>
-{:else if canWrite}
+{:else if asking}
   <form
     class="canvas-link-embed canvas-link-form"
     data-canvas-embed="link"
@@ -139,10 +212,15 @@
         aria-invalid={error ? 'true' : 'false'}
         aria-describedby={error ? `${uid}-error` : undefined}
         oninput={typed}
-        onkeydown={ownEvent}
+        onkeydown={fieldKey}
         onpaste={ownEvent}
       />
-      <button type="submit">Add</button>
+      {#if changing}
+        <button type="submit" onkeydown={cancelKey}>Save</button>
+        <button type="button" onkeydown={cancelKey} onclick={stopEditing}>Cancel</button>
+      {:else}
+        <button type="submit">Add</button>
+      {/if}
     </div>
     <!-- One polite live region that is always there: its text changes, so
          a new error is read out; the field lists it only while it shows. -->
@@ -157,6 +235,7 @@
 <style>
   /* FR-CANVAS-180: the content fills its box with no space around it. */
   .canvas-link-embed {
+    position: relative;
     box-sizing: border-box;
     inline-size: 100%;
     block-size: 100%;
@@ -203,6 +282,75 @@
   @container (min-width: 20rem) {
     .canvas-link-embed :global(.link-card:not([data-layout='stacked']):has(> img)) {
       grid-template-rows: auto auto minmax(0, 1fr);
+    }
+  }
+
+  /* FR-CANVAS-192: Edit link, in a bar like the card's actions, in the top
+     corner the card's own actions leave free; shown, and taking the
+     pointer, while the card is hovered or holds focus. */
+  .canvas-link-actions {
+    position: absolute;
+    z-index: 1;
+    inset-block-start: 6px;
+    inset-inline-end: 6px;
+    display: flex;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--page);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 0.14);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms ease;
+  }
+
+  .canvas-link-embed:is(:hover, :focus-within) > .canvas-link-actions {
+    opacity: 1;
+  }
+
+  .canvas-link-embed:is(:hover, :focus-within) > .canvas-link-actions button {
+    pointer-events: auto;
+  }
+
+  .canvas-link-edit {
+    display: inline-grid;
+    place-items: center;
+    min-inline-size: 26px;
+    min-block-size: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+  }
+
+  @media (hover: hover) {
+    .canvas-link-edit:hover {
+      background: var(--hover);
+      color: var(--text);
+    }
+  }
+
+  .canvas-link-edit:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  /* Where nothing can hover, it always shows, as the card's More does. */
+  @media (hover: none) {
+    .canvas-link-actions {
+      opacity: 1;
+    }
+
+    .canvas-link-actions button {
+      pointer-events: auto;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .canvas-link-actions {
+      transition: none;
     }
   }
 
@@ -258,6 +406,11 @@
   @media (pointer: coarse) {
     .canvas-link-field :is(input, button) {
       min-block-size: 44px;
+    }
+
+    .canvas-link-edit {
+      min-inline-size: 32px;
+      min-block-size: 32px;
     }
   }
 </style>

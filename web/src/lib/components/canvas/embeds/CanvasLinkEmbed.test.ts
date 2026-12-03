@@ -1,4 +1,5 @@
 import { fireEvent, render, screen } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CanvasBlockValue, CanvasEmbedContext } from '@/lib/models/canvasBlock'
 import { documentId } from '@/lib/models/ids'
@@ -8,8 +9,9 @@ import { documentId } from '@/lib/models/ids'
  * stacked in a tall box and side by side in a wide one unless a layout is
  * stored, with open and copy for everyone (FR-CANVAS-180); without a link a
  * writer gets an address field and a reader a short text (FR-CANVAS-180);
- * where the viewer cannot change the object, nothing in it changes it
- * (FR-CANVAS-188).
+ * a writer changes the address from the card in the same field
+ * (FR-CANVAS-192); where the viewer cannot change the object, nothing in it
+ * changes it (FR-CANVAS-188).
  */
 
 const OBJECT = documentId('0190a000-0000-7000-8000-0000000000b1')
@@ -73,6 +75,37 @@ function context(
     selected: false,
     ...options,
   }
+}
+
+/** An Escape pressed in `target`, as the canvas would receive it. */
+function pressEscape(target: Element): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', {
+    key: 'Escape',
+    bubbles: true,
+    cancelable: true,
+  })
+  target.dispatchEvent(event)
+  return event
+}
+
+/** Wait for Edit link's form to open and take the focus. */
+async function openEdit(): Promise<HTMLInputElement> {
+  await fireEvent.click(screen.getByRole('button', { name: 'Edit link' }))
+  const field = (await screen.findByRole('textbox', {
+    name: 'Link address',
+  })) as HTMLInputElement
+  await vi.waitFor(() => expect(document.activeElement).toBe(field))
+  return field
+}
+
+/** Wait for the form to close, back to the card with Edit link focused. */
+async function closed(): Promise<void> {
+  await vi.waitFor(() => {
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Edit link' }),
+    )
+  })
 }
 
 beforeEach(() => {
@@ -186,6 +219,92 @@ describe('CanvasLinkEmbed', () => {
       expect(screen.queryByRole('textbox')).toBeNull()
       unmount()
     }
+  })
+
+  // FR-CANVAS-192
+  it('lets a writer edit the link in the field, holding the current address selected', async () => {
+    const link = { href: 'https://example.com/a', preview }
+    render(CanvasLinkEmbed, { ctx: context({ type: 'link', link }) })
+    const field = await openEdit()
+    expect(field.value).toBe('https://example.com/a')
+    expect(field.selectionStart).toBe(0)
+    expect(field.selectionEnd).toBe(field.value.length)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Add' })).toBeNull()
+    expect(screen.queryByRole('link', { name: 'Example article' })).toBeNull()
+  })
+
+  // FR-CANVAS-192
+  it('stores a new address once, and closes the field', async () => {
+    const link = { href: 'https://example.com/a', preview }
+    render(CanvasLinkEmbed, { ctx: context({ type: 'link', link }) })
+    const field = await openEdit()
+    await fireEvent.input(field, { target: { value: 'https://example.com/b' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await closed()
+    expect(fake.addresses).toEqual([{ id: OBJECT, text: 'https://example.com/b' }])
+  })
+
+  // FR-CANVAS-192
+  it('changes nothing for the same address, and closes the field', async () => {
+    const link = { href: 'https://example.com/a', preview }
+    render(CanvasLinkEmbed, { ctx: context({ type: 'link', link }) })
+    const field = await openEdit()
+    await fireEvent.submit(field.closest('form') as HTMLFormElement)
+    await closed()
+    expect(fake.addresses).toEqual([])
+  })
+
+  // FR-CANVAS-192, FR-CANVAS-189
+  it('cancels with Cancel, and with an Escape the canvas does not take', async () => {
+    const link = { href: 'https://example.com/a', preview }
+    render(CanvasLinkEmbed, { ctx: context({ type: 'link', link }) })
+    let field = await openEdit()
+    await fireEvent.input(field, { target: { value: 'https://example.com/b' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await closed()
+    field = await openEdit()
+    expect(field.value).toBe('https://example.com/a')
+    await fireEvent.input(field, { target: { value: 'https://example.com/c' } })
+    expect(pressEscape(field).defaultPrevented).toBe(true)
+    await closed()
+    expect(fake.addresses).toEqual([])
+  })
+
+  // FR-CANVAS-192
+  it('keeps the field with its error for a new address that is not a link', async () => {
+    const link = { href: 'https://example.com/a', preview }
+    render(CanvasLinkEmbed, { ctx: context({ type: 'link', link }) })
+    const field = await openEdit()
+    await fireEvent.input(field, { target: { value: 'nonsense' } })
+    await fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await vi.waitFor(() => expect(field.getAttribute('aria-invalid')).toBe('true'))
+    const error = document.getElementById(field.getAttribute('aria-describedby') ?? '')
+    expect(error?.textContent).toBe(ERROR)
+    expect(document.activeElement).toBe(field)
+    expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy()
+  })
+
+  // FR-CANVAS-192, FR-CANVAS-188
+  it('offers no Edit link to a reader or in a view', () => {
+    const link = { href: 'https://example.com/a', preview }
+    for (const options of [{ canWrite: false }, { inView: true }]) {
+      const { unmount } = render(CanvasLinkEmbed, {
+        ctx: context({ type: 'link', link }, options),
+      })
+      expect(screen.queryByRole('button', { name: 'Edit link' })).toBeNull()
+      unmount()
+    }
+  })
+
+  // FR-CANVAS-189
+  it('leaves an Escape in the empty field to the canvas', async () => {
+    render(CanvasLinkEmbed, { ctx: context({ type: 'link', link: null }) })
+    const field = screen.getByRole('textbox', { name: 'Link address' })
+    expect(pressEscape(field).defaultPrevented).toBe(false)
+    await tick()
+    expect(screen.getByRole('textbox', { name: 'Link address' })).toBe(field)
   })
 
   // FR-CANVAS-180

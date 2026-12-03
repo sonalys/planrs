@@ -1,10 +1,11 @@
 import {
+  CANVAS_BLOCK_LABELS,
   CANVAS_BLOCK_PROPERTY,
   type CanvasBlockValue,
   readCanvasBlock,
 } from './canvasBlock'
 import { tryDocumentId, type DocumentId } from './ids'
-import { propertyEntry, propertyInputValue } from './properties'
+import { propertyEntry, propertyInputValue, propertyLabel } from './properties'
 
 /**
  * The canvas block's model (FR-CANVAS, DR-0029). An object of a canvas is a
@@ -104,6 +105,12 @@ export interface CanvasObject extends CanvasValues {
    * rectangle instead.
    */
   block?: CanvasBlockValue | null
+  /**
+   * FR-CANVAS-191: the name a block object is given in its top bar, kept in
+   * its document's `title`. Present only on a block object; a list or a
+   * dictionary is named by it, any other kind by its text.
+   */
+  title?: string
 }
 
 /** New values for some canvas properties of one object. */
@@ -541,8 +548,42 @@ export function resolveCanvasObject(
     points: readPoints(properties.points),
     group: readGroup(properties.group),
     ...(textValue !== undefined ? { textValue } : {}),
-    ...(block ? { block } : {}),
+    ...(block
+      ? {
+          block,
+          title: typeof properties.title === 'string' ? properties.title : '',
+        }
+      : {}),
   }
+}
+
+/**
+ * FR-CANVAS-191: whether a block object's name is kept apart from its text:
+ * the text of a list or a dictionary is its value, not its name.
+ */
+export function canvasBlockNamedApart(block: CanvasBlockValue): boolean {
+  return block.type === 'list' || block.type === 'dict'
+}
+
+/**
+ * FR-CANVAS-175, FR-CANVAS-191: the title in a block object's top bar. A
+ * list or a dictionary is named by its title, else by the property its value
+ * is read from, else by its kind; any other kind by its text, else its kind.
+ */
+export function canvasBlockTitle(
+  object: Pick<CanvasObject, 'text' | 'title' | 'links'>,
+  block: CanvasBlockValue,
+  linkLabel: (link: CanvasLink) => string = (link) =>
+    propertyLabel(link.property),
+): string {
+  if (canvasBlockNamedApart(block)) {
+    const title = object.title ?? ''
+    if (title.trim() !== '') return title
+    return object.links.text
+      ? linkLabel(object.links.text)
+      : CANVAS_BLOCK_LABELS[block.type]
+  }
+  return object.text.trim() === '' ? CANVAS_BLOCK_LABELS[block.type] : object.text
 }
 
 /** Whether a stored value is a typed list or dictionary. */

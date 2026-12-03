@@ -424,6 +424,8 @@ describe('planDeepClone', () => {
         { $ref: objectEntry, properties: { label: 'title', done: 'done' } },
       ]),
     )
+    // The list was made for the checklist object (FR-CANVAS-186).
+    listDocument.setProperty('source', JSON.stringify(checklistObject))
     const rowState = documentWith({ source: tableObject, title: 'Row' })
     const states = new Map<DocumentId, Uint8Array>([
       [page, root.encodeState()],
@@ -677,6 +679,7 @@ describe('planCanvasBlockCopy', () => {
         { $ref: listEntry, properties: { label: 'title', done: 'done' } },
       ]),
     )
+    listDocument.setProperty('source', JSON.stringify(object))
     const parents = new Map<DocumentId, string>([
       [list, otherPage],
       [listEntry, list],
@@ -713,6 +716,32 @@ describe('planCanvasBlockCopy', () => {
     expect(
       applied(listDocument.encodeState(), listCopy?.update).sections.checklist,
     ).toMatchObject([{ $ref: entryCopy?.id }])
+  })
+
+  // FR-CANVAS-186, FR-CANVAS-187
+  it('shares a list under the page that was not made for the checklist object', async () => {
+    // A page checklist block's list: under the page, but not the object's.
+    const listDocument = new WasmCrdtDocument()
+    listDocument.defineShape('page', JSON.stringify({ checklist: 'array' }))
+    const block: CanvasBlockValue = {
+      type: 'checklist',
+      checklist: { $ref: list },
+    }
+    const planned = await planCanvasBlockCopy({
+      objectId: object,
+      copyId: objectCopy,
+      from: page,
+      to: page,
+      block,
+      placement,
+      state: async (documentId) =>
+        documentId === list ? listDocument.encodeState() : null,
+      parentOf: async (documentId) => (documentId === list ? page : null),
+      newId: fresh(),
+    })
+
+    expect(planned?.operations).toEqual([])
+    expect(planned?.block).toEqual(block)
   })
 
   // FR-CANVAS-187

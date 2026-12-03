@@ -36,11 +36,16 @@ vi.mock('./canvasViewObjects.svelte', () => ({
   ),
   newCanvasViewBlock: vi.fn(() => made.view),
 }))
+vi.mock('./connection.svelte', () => ({
+  workspace: { deleteDocument: vi.fn(async () => undefined) },
+}))
 
 const { insertCanvasBlock, pasteCanvasImages, pasteCanvasLink } = await import(
   './canvasBlocks.svelte'
 )
 const { createCanvasBlockObject } = await import('./canvas.svelte')
+const { newCanvasChecklistBlock } = await import('./canvasSections.svelte')
+const { workspace } = await import('./connection.svelte')
 const media = await import('./canvasMediaObjects.svelte')
 
 const at = { x: 400, y: 300 }
@@ -54,7 +59,7 @@ describe('inserting a block object', () => {
   // FR-CANVAS-173
   it.each([
     ['table', () => made.table, undefined],
-    ['checklist', () => made.checklist, undefined],
+    ['checklist', () => made.checklist, { id: expect.any(String) }],
     ['view', () => made.view, undefined],
     ['list', () => ({ type: 'list' }), { text: made.listText }],
     ['dict', () => ({ type: 'dict' }), { text: made.dictText }],
@@ -77,6 +82,24 @@ describe('inserting a block object', () => {
     made.checklist = null
     await insertCanvasBlock('canvas', 'checklist', at)
     expect(createCanvasBlockObject).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-182, FR-CANVAS-186
+  it('makes a checklist list for the object id it then creates', async () => {
+    await insertCanvasBlock('canvas', 'checklist', at)
+    const id = vi.mocked(newCanvasChecklistBlock).mock.calls[0]?.[0]
+    expect(id).toEqual(expect.any(String))
+    expect(vi.mocked(createCanvasBlockObject).mock.calls[0]?.[3]).toEqual({
+      id,
+    })
+    expect(workspace.deleteDocument).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-182
+  it('trashes the list it made when the checklist object is not created', async () => {
+    vi.mocked(createCanvasBlockObject).mockResolvedValueOnce(null)
+    await insertCanvasBlock('canvas', 'checklist', at)
+    expect(workspace.deleteDocument).toHaveBeenCalledWith('list')
   })
 
   // FR-CANVAS-173, FR-CANVAS-179

@@ -2504,6 +2504,122 @@ describe('block objects', () => {
     expect(screen.getByRole('menuitem', { name: 'Properties…' })).toBeTruthy()
   })
 
+  /** A list object of its own, named `title`. */
+  const listObject = (title = '') =>
+    blockObject(blockId, {
+      block: { type: 'list' },
+      text: 'alpha',
+      textValue: { type: 'list', item_type: 'string', value: ['alpha'] },
+      title,
+    })
+  const titleEditor = (container: HTMLElement) =>
+    container.querySelector<HTMLTextAreaElement>('.canvas-block-title-editor')
+  const doubleClickBar = (surface: HTMLElement) =>
+    fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 110 }),
+    )
+
+  // FR-CANVAS-191
+  it('renames a list object from its top bar, apart from its value', async () => {
+    const onrename = vi.fn()
+    const { surface, container, onchange, frame, rerender, pointer, embed } =
+      setupBlocks({ onrename, objects: [listObject()] })
+    expect(frame()?.querySelector('.canvas-block-title')?.textContent).toBe('List')
+    await doubleClickBar(surface)
+    const editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    expect(editor.value).toBe('')
+    expect(document.activeElement).toBe(editor)
+    await fireEvent.input(editor, { target: { value: 'Tags' } })
+    await fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(onrename).toHaveBeenCalledExactlyOnceWith(blockId, 'Tags')
+    expect(onchange).not.toHaveBeenCalled()
+    expect(titleEditor(container)).toBeNull()
+    expect(document.activeElement).toBe(surface)
+    await rerender({ objects: [listObject('Tags')] })
+    expect(frame()?.querySelector('.canvas-block-title')?.textContent).toBe('Tags')
+    // Enter on the selected list still moves into its value.
+    await pointer('pointerdown', 150, 110)
+    await pointer('pointerup', 150, 110)
+    await fireEvent.keyDown(surface, { key: 'Enter' })
+    expect(titleEditor(container)).toBeNull()
+    expect(document.activeElement).toBe(embed().querySelector('button'))
+  })
+
+  // FR-CANVAS-191
+  it('renames a table object from its menu, in its text', async () => {
+    const table: CanvasBlockValue = {
+      type: 'table',
+      table: { columns: [], rows: [], cells: {} },
+    }
+    const { menu, container, onchange } = setupBlocks({
+      objects: [blockObject(blockId, { block: table, text: 'Plan' })],
+    })
+    await menu(150, 110)
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    expect(screen.queryByRole('menu', { name: 'Object actions' })).toBeNull()
+    const editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    expect(editor.value).toBe('Plan')
+    expect(document.activeElement).toBe(editor)
+    await fireEvent.input(editor, { target: { value: 'Roadmap' } })
+    await fireEvent.blur(editor)
+    expect(onchange).toHaveBeenCalledExactlyOnceWith([
+      { id: blockId, values: { text: 'Roadmap' } },
+    ])
+  })
+
+  // FR-CANVAS-191
+  it('writes nothing for a cancelled or unchanged name', async () => {
+    const onrename = vi.fn()
+    const { surface, container, menu, onchange } = setupBlocks({
+      onrename,
+      objects: [listObject('Tags')],
+    })
+    // Escape leaves the name as it was.
+    await doubleClickBar(surface)
+    let editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    expect(editor.value).toBe('Tags')
+    await fireEvent.input(editor, { target: { value: 'Other' } })
+    await fireEvent.keyDown(editor, { key: 'Escape' })
+    expect(titleEditor(container)).toBeNull()
+    expect(document.activeElement).toBe(surface)
+    // The same name again is not a change.
+    await menu(150, 110)
+    await fireEvent.click(screen.getByRole('menuitem', { name: 'Rename' }))
+    editor = titleEditor(container)
+    if (!editor) throw new Error('no title editor')
+    await fireEvent.keyDown(editor, { key: 'Enter' })
+    expect(onrename).not.toHaveBeenCalled()
+    expect(onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-191
+  it('offers no rename to a reader, nor of a list where nothing is renamed', async () => {
+    const onrename = vi.fn()
+    const reader = setupBlocks({
+      onrename,
+      canWrite: false,
+      objects: [listObject()],
+    })
+    await doubleClickBar(reader.surface)
+    expect(titleEditor(reader.container)).toBeNull()
+    await reader.menu(150, 110)
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull()
+    reader.unmount()
+    // A canvas without a way to store the name, such as a view of it.
+    const view = setupBlocks({ objects: [listObject()] })
+    await doubleClickBar(view.surface)
+    expect(titleEditor(view.container)).toBeNull()
+    await view.menu(150, 110)
+    expect(screen.getByRole('menuitem', { name: 'Properties…' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'Rename' })).toBeNull()
+    expect(onrename).not.toHaveBeenCalled()
+    expect(reader.onchange).not.toHaveBeenCalled()
+  })
+
   // FR-CANVAS-177
   it('stops a resize at the smallest block object', async () => {
     const { pointer, onchange, container } = setupBlocks()
@@ -2668,6 +2784,66 @@ describe('block objects', () => {
     await paste(editor, { text: 'https://example.com/b' })
     expect(onpastefiles).toHaveBeenCalledTimes(1)
     expect(onpastelink).toHaveBeenCalledTimes(1)
+  })
+
+  // FR-CANVAS-179, FR-CANVAS-180, FR-CANVAS-189
+  it('adds nothing for a paste into a block object’s content', async () => {
+    const onpastefiles = vi.fn()
+    const onpastelink = vi.fn()
+    const { embed } = setupBlocks({ onpastefiles, onpastelink })
+    const field = embed().querySelector('input') as HTMLInputElement
+    field.focus()
+    const files = await paste(field, { files: [png] })
+    const link = await paste(field, { text: 'https://example.com/a' })
+    // The field takes the paste as the browser gives it.
+    expect(files.defaultPrevented).toBe(false)
+    expect(link.defaultPrevented).toBe(false)
+    expect(onpastefiles).not.toHaveBeenCalled()
+    expect(onpastelink).not.toHaveBeenCalled()
+  })
+
+  // FR-CANVAS-151, FR-CANVAS-176
+  it('scrolls and zooms with a finger in the content and another on the canvas', async () => {
+    const { embed, surface, container, selectedIds, onchange, frame } =
+      setupBlocks()
+    surface.setPointerCapture = vi.fn()
+    const world = () =>
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+    const finger = (
+      target: Element,
+      type: string,
+      id: number,
+      x: number,
+      y: number,
+      isPrimary = false,
+    ) =>
+      fireEvent(
+        target,
+        Object.assign(
+          new MouseEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            clientX: x,
+            clientY: y,
+            button: 0,
+          }),
+          { pointerType: 'touch', pointerId: id, isPrimary },
+        ),
+      )
+    const cell = embed().querySelector('button') as HTMLElement
+    // The first finger lands in the checklist's content, the second on the
+    // canvas below the object.
+    await finger(cell, 'pointerdown', 1, 150, 200, true)
+    await finger(surface, 'pointerdown', 2, 150, 380)
+    // Apart to twice the distance: twice the zoom.
+    await finger(surface, 'pointermove', 2, 150, 560)
+    expect(world()).toMatch(/scale\(2\)$/)
+    await finger(surface, 'pointerup', 2, 150, 560)
+    await finger(surface, 'pointerup', 1, 150, 200)
+    // Neither finger selected or moved anything.
+    expect(selectedIds()).toEqual([])
+    expect(frame()?.style.left).toBe('100px')
+    expect(onchange).not.toHaveBeenCalled()
   })
 
   // FR-CANVAS-179

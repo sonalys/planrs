@@ -10631,6 +10631,20 @@ th {
   -webkit-user-select: text;
 }
 
+/* The fields inside a block object look as the page's own fields do; the
+   canvas has no page around them to give them their font, colours, and the
+   colours of a select's options (FR-CANVAS-175). Without specificity, they
+   only replace the browser's defaults; every rule of the fields' own wins. */
+:where(.canvas-block-content) :where(input, select, textarea, button) {
+  color: var(--text);
+  font: inherit;
+}
+
+:where(.canvas-block-content) :where(select option) {
+  background: var(--page);
+  color: var(--text);
+}
+
 /* With another tool, or Space held to pan, the canvas takes the press. */
 .canvas-surface:not([data-tool="select"]) .canvas-block-content,
 .canvas-surface.panning .canvas-block-content {

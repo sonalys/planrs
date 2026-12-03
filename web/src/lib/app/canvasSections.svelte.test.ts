@@ -126,8 +126,12 @@ const {
   canvasBlockPartIds,
   canvasSectionEntry,
   canvasVirtualSections,
+  newCanvasChecklistBlock,
   newCanvasTableBlock,
 } = await import('./canvasSections.svelte')
+const { initWasm, parseSnapshot, WasmCrdtDocument } = await import(
+  '@/lib/api/wasm'
+)
 const { workspace } = await import('./connection.svelte')
 const { documentsState, documentSummary } = await import('./documents.svelte')
 const {
@@ -349,6 +353,56 @@ describe('virtual sections of block objects', () => {
     expect(pageSectionsState.pageAndCanvasSections).toHaveLength(9)
   })
 
+  // DR-0056, FR-CANVAS-181
+  it('keeps its sections while no object block changes', () => {
+    const s = setup()
+    const sections = canvasVirtualSections()
+    const walked = pageSectionsState.pageAndCanvasSections
+    const checklist = canvasSectionEntry(s.checklist)
+    // Another document changes, and an object's block is read again as an
+    // equal value: nothing that walks the sections runs again.
+    tableDataState.tableDocValues = {
+      ...tableDataState.tableDocValues,
+      [newDocumentId()]: { title: 'Elsewhere' },
+      [s.table]: {
+        shape: 'block',
+        block: { type: 'table', table: structuredClone(s.tableValue) },
+      },
+    }
+    expect(canvasVirtualSections()).toBe(sections)
+    expect(pageSectionsState.pageAndCanvasSections).toBe(walked)
+    expect(canvasSectionEntry(s.checklist)).toBe(checklist)
+
+    // The table object's block changes: its entry is new, the rest kept.
+    const changed = tableConfig([newDocumentId()])
+    tableDataState.tableDocValues = {
+      ...tableDataState.tableDocValues,
+      [s.table]: { shape: 'block', block: { type: 'table', table: changed } },
+    }
+    const next = canvasVirtualSections()
+    expect(next).not.toBe(sections)
+    expect(pageSectionsState.pageAndCanvasSections).not.toBe(walked)
+    expect(findPageSection(s.table)?.table).toEqual(changed)
+    expect(canvasSectionEntry(s.checklist)).toBe(checklist)
+    expect(next.find((section) => (section.id as string) === s.checklist)).toBe(
+      checklist?.section,
+    )
+  })
+
+  // FR-CANVAS-141, FR-CANVAS-188
+  it('reads only block objects of a canvas a view shows', () => {
+    const s = setup()
+    tableDataState.tableDocValues = {
+      ...tableDataState.tableDocValues,
+      [s.viewedCanvasTable]: {
+        shape: 'rect',
+        block: { type: 'table', table: tableConfig() },
+      },
+    }
+    expect(canvasSectionEntry(s.viewedCanvasTable)).toBeNull()
+    expect(canvasSectionEntry(s.viewedCanvasChecklist)?.viewed).toBe(true)
+  })
+
   // DR-0056
   it('finds a virtual section by its object id and leaves the page blocks alone', () => {
     const s = setup()
@@ -501,6 +555,39 @@ describe('a checklist object', () => {
     expect(fake.replicas).not.toContain(s.viewedList)
     expect(fake.replicas).not.toContain(s.viewedCanvasList)
   })
+
+  // FR-CANVAS-182, FR-CANVAS-186
+  it('makes its list under the page as a part of the object, in one write', async () => {
+    await initWasm()
+    const s = setup()
+    const objectId = newDocumentId()
+    const batch = vi
+      .spyOn(workspace, 'applyDocumentBatch')
+      .mockImplementation(async (operations) =>
+        operations.map(({ id, properties }) => summary(id, properties)),
+      )
+    const block = await newCanvasChecklistBlock(objectId)
+    expect(batch).toHaveBeenCalledTimes(1)
+    const [operation] = batch.mock.calls[0]?.[0] ?? []
+    expect(block).toEqual({
+      type: 'checklist',
+      checklist: { $ref: operation?.id },
+    })
+    expect(operation?.properties).toMatchObject({ parent: s.page })
+    const list = new WasmCrdtDocument()
+    list.applyUpdate(operation?.update ?? new Uint8Array())
+    const snapshot = parseSnapshot(list)
+    expect(snapshot.properties).toMatchObject({
+      source: objectId,
+      title: '📋 Checklist',
+    })
+    expect(snapshot.sections.checklist).toEqual([])
+    // Known as the object's part before it is read back.
+    expect(block && canvasBlockPartIds(objectId, block)).toEqual([
+      operation?.id,
+    ])
+    batch.mockRestore()
+  })
 })
 
 describe('the parts of a block object', () => {
@@ -510,35 +597,48 @@ describe('the parts of a block object', () => {
     const own = newDocumentId()
     const other = newDocumentId()
     const unlisted = newDocumentId()
+    const elsewhere = newDocumentId()
+    const ownList = newDocumentId()
+    const movedList = newDocumentId()
     tableDataState.tableDocValues = {
       ...tableDataState.tableDocValues,
       [own]: { source: s.table },
       [other]: { source: newSectionId() },
     }
     documentsState.documents = [
+      summary(own, { parent: s.page }),
+      summary(other, { parent: s.page }),
       summary(unlisted, { parent: s.page, source: s.table }),
+      // Made for the object, but placed under another page.
+      summary(elsewhere, { parent: newDocumentId(), source: s.table }),
+      // A checklist block of the page keeps its list under the page too.
       summary(s.list, { parent: s.page }),
+      summary(ownList, { parent: s.page, source: s.checklist }),
+      summary(movedList, { parent: newDocumentId(), source: s.checklist }),
       summary(s.viewedList, { parent: newDocumentId() }),
     ]
     expect(
       canvasBlockPartIds(s.table, {
         type: 'table',
-        table: tableConfig([own, other, s.localRow]),
+        table: tableConfig([own, other, elsewhere, s.localRow]),
       }),
     ).toEqual([own, unlisted])
     expect(
       canvasBlockPartIds(s.checklist, {
         type: 'checklist',
-        checklist: { $ref: s.list },
+        checklist: { $ref: ownList },
       }),
-    ).toEqual([s.list])
-    // A list that belongs elsewhere is not the object's.
-    expect(
-      canvasBlockPartIds(s.checklist, {
-        type: 'checklist',
-        checklist: { $ref: s.viewedList },
-      }),
-    ).toEqual([])
+    ).toEqual([ownList])
+    // A list under the page that was not made for the object (a page
+    // checklist's), one moved elsewhere, and another page's, are not its.
+    for (const list of [s.list, movedList, s.viewedList]) {
+      expect(
+        canvasBlockPartIds(s.checklist, {
+          type: 'checklist',
+          checklist: { $ref: list },
+        }),
+      ).toEqual([])
+    }
     expect(
       canvasBlockPartIds(s.image, {
         type: 'image',

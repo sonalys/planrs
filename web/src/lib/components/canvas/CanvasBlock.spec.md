@@ -640,6 +640,30 @@ style panel for the selection, and zoom controls in a corner.
   selected.
 - **FR-CANVAS-190** The miniature of a canvas in the view's block picker
   shall draw a block object as a frame with a top bar and its kind's name.
+- **FR-CANVAS-191** A writer shall rename any block object from its top
+  bar, by double clicking the title or choosing Rename from the object's
+  menu, and the system shall store the name as one step of the page's
+  history; a list or dictionary object shall keep its name apart from its
+  value.
+- **FR-CANVAS-192** A writer shall change a link object's address from its
+  card: an edit action shall show the address field holding the current
+  address, and saving a new address shall store it as one step of the page's
+  history and ask for its preview, keeping the card layout the writer chose;
+  cancelling, or saving the same address, shall change nothing.
+
+### Links to an object
+
+- **FR-CANVAS-193** While objects of a canvas are selected, one or several
+  (a group or any selection), the system shall name them in the address's
+  section anchor (`FR-NAV-001`), so the address links to that selection;
+  while the selection is empty, the anchor shall name the canvas block.
+- **FR-CANVAS-194** When the app opens a page at an address whose section
+  anchor names objects of one of its canvases, the system shall scroll the
+  page to that canvas, centre the canvas's view on those objects together
+  (zooming out until they fit when they are larger than the view), select
+  them, and give the canvas the focus; objects the canvas no longer lists
+  shall be left out, and when none is left it shall show and focus the
+  canvas as an anchor naming the block does.
 
 ## Non-functional requirements
 
