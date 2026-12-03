@@ -80,6 +80,8 @@
       aria-label={mobileSidebarOpen ? 'Close sidebar' : 'Open sidebar'}
       aria-expanded={mobileSidebarOpen}
       aria-controls="primary-sidebar"
+      aria-keyshortcuts="Control+["
+      title={`${mobileSidebarOpen ? 'Close sidebar' : 'Open sidebar'} (Ctrl+[)`}
       onclick={onmobiletoggle}
     >
       <Icon name="menu" />

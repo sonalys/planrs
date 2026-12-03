@@ -1,5 +1,13 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
+  import {
+    captureFocus,
+    type FocusReturn,
+    isCtrlBracket,
+    listKeyTarget,
+    restoreFocus,
+  } from '@/lib/navigation/keyboardPanels'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
   import InlineForm from '@/lib/forms/InlineForm.svelte'
   import SidebarMenuButton from './SidebarMenuButton.svelte'
@@ -256,7 +264,110 @@
   function folderExpanded(folderId: string): boolean {
     return !collapsedFolderIds.includes(folderId)
   }
+
+  let sidebar = $state<HTMLElement | null>(null)
+  // FR-SIDEBAR-076: where focus and the caret were before Ctrl+[ moved
+  // focus into the sidebar, to go back to.
+  let returnFocus: FocusReturn | null = null
+
+  function isNarrow(): boolean {
+    return window.matchMedia('(max-width: 860px)').matches
+  }
+
+  /** The page and folder rows the keyboard can reach, in order. */
+  function keyboardRows(): HTMLElement[] {
+    if (!sidebar) return []
+    return [
+      ...sidebar.querySelectorAll<HTMLElement>(
+        // Rows of a collapsed folder are hidden and inert.
+        '.page-list .sidebar-row-collapse:not(.hidden):not([inert]) .page-list-item',
+      ),
+    ]
+  }
+
+  /** The current page's row, else the selected folder's, else the first. */
+  function currentRow(): HTMLElement | null {
+    const rows = keyboardRows()
+    return (
+      rows.find((row) => row.getAttribute('aria-current') === 'page') ??
+      rows.find((row) => row.closest('.folder-row.selected-folder')) ??
+      rows[0] ??
+      null
+    )
+  }
+
+  async function enterSidebar(): Promise<void> {
+    returnFocus = captureFocus(sidebar)
+    if (isNarrow()) mobileSidebarOpen = true
+    await tick()
+    const row = currentRow()
+    if (!row) return
+    // The narrow-screen drawer slides in from `visibility: hidden`, and a
+    // hidden element takes no focus: wait the few frames until it shows.
+    for (
+      let frame = 0;
+      frame < 30 && getComputedStyle(row).visibility !== 'visible';
+      frame += 1
+    ) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    }
+    row.focus()
+  }
+
+  /** Focus where the member was, or else the page text or title. */
+  function leaveSidebar(): void {
+    const saved = returnFocus
+    returnFocus = null
+    if (isNarrow()) mobileSidebarOpen = false
+    if (restoreFocus(saved)) return
+    // That place is gone (another page, or the contents it was in closed):
+    // the page text keeps its own caret, so focus it, else the title.
+    const fallback =
+      document.querySelector<HTMLElement>('.main [data-flow-editor]') ??
+      document.querySelector<HTMLElement>('.main .page-title-input')
+    fallback?.focus({ preventScroll: true })
+  }
+
+  function handleWindowKeydown(event: KeyboardEvent): void {
+    if (!isCtrlBracket(event, '[') || !sidebar) return
+    // Signed out, the shell hides the sidebar.
+    if (getComputedStyle(sidebar).display === 'none') return
+    event.preventDefault()
+    const active = document.activeElement
+    if (active instanceof Node && sidebar.contains(active)) leaveSidebar()
+    else void enterSidebar()
+  }
+
+  // FR-SIDEBAR-077: the arrow keys, Home, and End move between the rows.
+  function handleRowsKeydown(event: KeyboardEvent): void {
+    const target = event.target
+    if (!(target instanceof HTMLElement)) return
+    if (!target.classList.contains('page-list-item')) return
+    const next = listKeyTarget(keyboardRows(), target, event.key)
+    if (!next) return
+    event.preventDefault()
+    next.focus()
+  }
+
+  // FR-SIDEBAR-078: ArrowRight opens a closed folder, ArrowLeft closes an
+  // open one.
+  function handleFolderArrow(event: KeyboardEvent, folder: ResolvedFolder) {
+    const hasRows = folder.pages.length > 0 || folder.children.length > 0
+    if (!hasRows) return false
+    const expanded = folderExpanded(folder.id)
+    if (
+      (event.key === 'ArrowRight' && !expanded) ||
+      (event.key === 'ArrowLeft' && expanded)
+    ) {
+      event.preventDefault()
+      toggleFolderCollapsed(folder.id)
+      return true
+    }
+    return false
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions (delegated selection clearing for the whole sidebar) -->
 <aside
@@ -265,10 +376,17 @@
   class:mobile-open={mobileSidebarOpen}
   tabindex="-1"
   aria-label="Sidebar"
+  aria-keyshortcuts="Control+["
+  bind:this={sidebar}
   onkeydown={(event) => {
     if (event.key !== 'Escape' || event.defaultPrevented) return
     event.preventDefault()
+    // FR-SIDEBAR-010 first: Escape clears a multi-selection. With none, it
+    // goes back to where Ctrl+[ came from (FR-SIDEBAR-076).
+    const selecting =
+      selectedPageIds.length > 0 || selectedFolderIds.length > 0
     clearSelection()
+    if (!selecting && returnFocus) leaveSidebar()
   }}
   onfocusout={(event) => {
     const next = event.relatedTarget
@@ -284,6 +402,8 @@
     ) {
       return
     }
+    // Leaving by hand ends the way back.
+    if (next !== null) returnFocus = null
     clearSelection()
   }}
 >
@@ -378,6 +498,7 @@
     <nav
       class="page-list"
       aria-label="Pages"
+      onkeydown={handleRowsKeydown}
       onscroll={closeContextMenu}
       oncontextmenu={(event) =>
         openContextMenu(event, { kind: 'root' })}
@@ -449,6 +570,7 @@
                   }}
                   onkeydown={(event) => {
                     if (event.target !== event.currentTarget) return
+                    if (handleFolderArrow(event, row.folder)) return
                     if (event.key !== 'Enter' && event.key !== ' ') return
                     event.preventDefault()
                     handleFolderClick(event, row.folder)

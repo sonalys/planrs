@@ -3,6 +3,13 @@
   import { cacheJson, readJson } from '@/lib/api/offline'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
+    captureFocus,
+    type FocusReturn,
+    isCtrlBracket,
+    listKeyTarget,
+    restoreFocus,
+  } from '@/lib/navigation/keyboardPanels'
+  import {
     type PageHeading as TocHeading,
     pageHeadings,
   } from '@/lib/navigation/pageHeadings'
@@ -34,38 +41,13 @@
 
   // FR-SECTION-106: where focus and the caret were before the shortcut
   // opened the panel, to go back to when it collapses.
-  let returnFocus: { element: HTMLElement; range: Range | null } | null = null
+  let returnFocus: FocusReturn | null = null
 
-  function rememberFocus(): void {
-    returnFocus = null
-    const active = document.activeElement
-    if (!(active instanceof HTMLElement) || active === document.body) return
-    if (root?.contains(active)) return
-    const selection = document.getSelection()
-    const range =
-      selection && selection.rangeCount > 0
-        ? selection.getRangeAt(0).cloneRange()
-        : null
-    returnFocus = {
-      element: active,
-      range: range && active.contains(range.startContainer) ? range : null,
-    }
-  }
-
-  /** Focus where the member was, or the tab; false when neither is there. */
+  /** Focus where the member was, or else the tab. */
   function returnFromPanel(): void {
-    const target = returnFocus
+    const saved = returnFocus
     returnFocus = null
-    if (target?.element.isConnected) {
-      target.element.focus({ preventScroll: true })
-      if (target.range) {
-        const selection = document.getSelection()
-        selection?.removeAllRanges()
-        selection?.addRange(target.range)
-      }
-      return
-    }
-    tabButton?.focus({ preventScroll: true })
+    if (!restoreFocus(saved)) tabButton?.focus({ preventScroll: true })
   }
 
   /** Focus the entry marked for the current section, or the first entry. */
@@ -108,7 +90,7 @@
       // view; otherwise the section at the reading line.
       const caret = caretPlaceInView()
       if (caret) place = caret
-      rememberFocus()
+      returnFocus = captureFocus(root)
       setOpen(true)
       void focusMarkedEntry()
       return
@@ -125,22 +107,10 @@
   function handleListKeydown(event: KeyboardEvent): void {
     if (!list) return
     const entries = [...list.querySelectorAll<HTMLButtonElement>('button')]
-    const index = entries.indexOf(document.activeElement as HTMLButtonElement)
-    if (index < 0) return
-    const last = entries.length - 1
-    const next =
-      event.key === 'ArrowDown'
-        ? Math.min(index + 1, last)
-        : event.key === 'ArrowUp'
-          ? Math.max(index - 1, 0)
-          : event.key === 'Home'
-            ? 0
-            : event.key === 'End'
-              ? last
-              : null
-    if (next === null) return
+    const next = listKeyTarget(entries, document.activeElement, event.key)
+    if (!next) return
     event.preventDefault()
-    entries[next]?.focus()
+    next.focus()
   }
 
   // Entries rank from the page's highest heading level, so a page whose
@@ -505,13 +475,7 @@
     // FR-SECTION-106: Ctrl+] opens the contents on the current section's
     // entry, or collapses it back to where the member was, from anywhere
     // on the page, the page text included.
-    if (
-      event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      (event.key === ']' || event.code === 'BracketRight') &&
-      headings.length > 0
-    ) {
+    if (isCtrlBracket(event, ']') && headings.length > 0) {
       event.preventDefault()
       toggleFromKeyboard()
       return
