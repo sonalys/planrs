@@ -220,6 +220,75 @@ describe('page section caret navigation', () => {
   })
 })
 
+/**
+ * A table block as a writer (with header controls) or a reader sees it,
+ * with `rows` rows of two cells.
+ */
+function tableSection(id: string, rows: number, headers = true) {
+  const wrapper = document.createElement('div')
+  wrapper.dataset.pageSection = id
+  const content = document.createElement('div')
+  content.className = 'page-block-content'
+  const columnHeaders = ['a', 'b'].map((column) => {
+    const header = document.createElement(headers ? 'button' : 'div')
+    header.className = 'table-column-button'
+    if (headers) header.dataset.tableColumn = column
+    content.append(header)
+    return header
+  })
+  const cells: HTMLElement[] = []
+  for (let row = 0; row < rows; row += 1) {
+    for (const column of ['a', 'b']) {
+      const cell = document.createElement('div')
+      cell.className = 'table-cell'
+      cell.tabIndex = -1
+      cell.dataset.tableCell = `${row}:${column}`
+      content.append(cell)
+      cells.push(cell)
+    }
+  }
+  wrapper.append(content)
+  document.body.append(wrapper)
+  return { headers: columnHeaders, cells }
+}
+
+describe('arrow keys into a table block', () => {
+  const tableId = '0190a000-0000-7000-8000-000000000704'
+
+  // FR-TABLE-091
+  it('enters on the first header from above and the last cell from below', () => {
+    const above = plainSection(textId, { text: 'above' })
+    const { headers, cells } = tableSection(tableId, 2)
+    const below = plainSection(checklistId, { text: 'below' })
+    const sections = [section(textId), section(tableId), section(checklistId)]
+
+    above.querySelector<HTMLElement>('.rich-text-content')?.focus()
+    expect(focusAdjacentPageSection(sections, textId, 1)).toBe(true)
+    expect(document.activeElement).toBe(headers[0])
+
+    below.querySelector<HTMLElement>('.rich-text-content')?.focus()
+    expect(focusAdjacentPageSection(sections, checklistId, -1)).toBe(true)
+    expect(document.activeElement).toBe(cells.at(-1))
+  })
+
+  // FR-TABLE-091
+  it('enters on the first cell for a reader, and on the last header of a table without rows', () => {
+    const above = plainSection(textId, { text: 'above' })
+    const reader = tableSection(tableId, 1, false)
+    const sections = [section(textId), section(tableId), section(checklistId)]
+    above.querySelector<HTMLElement>('.rich-text-content')?.focus()
+    expect(focusAdjacentPageSection(sections, textId, 1)).toBe(true)
+    expect(document.activeElement).toBe(reader.cells[0])
+
+    document.body.replaceChildren()
+    const empty = tableSection(tableId, 0)
+    const below = plainSection(checklistId, { text: 'below' })
+    below.querySelector<HTMLElement>('.rich-text-content')?.focus()
+    expect(focusAdjacentPageSection(sections, checklistId, -1)).toBe(true)
+    expect(document.activeElement).toBe(empty.headers.at(-1))
+  })
+})
+
 /** The page title field, as `PageTitle.svelte` renders it. */
 function pageTitle(text: string): HTMLInputElement {
   const input = document.createElement('input')

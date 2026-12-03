@@ -344,8 +344,10 @@
     onheight={() => {}}
     onlink={() => {}}
     onunlink={() => {}}
-    onexit={(direction) =>
-      focusAdjacentPageSection(sections, section.id, direction)}
+    onexit={(direction, sideways) =>
+      focusAdjacentPageSection(sections, section.id, direction, {
+        blocksOnly: sideways,
+      })}
     onblockend={() => focusBlockEnd(section.id)}
     onenter={pageCanWrite ? () => onAddSectionAfter?.(section.id) : undefined}
   />

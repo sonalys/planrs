@@ -141,6 +141,11 @@ describe('PageTitle', () => {
     press({ shiftKey: true })
     press({ altKey: true })
     expect(onarrowdown).not.toHaveBeenCalled()
+
+    // So does selected text, which the key collapses first, as in a heading.
+    ;(input as HTMLInputElement).setSelectionRange(0, 3)
+    press({})
+    expect(onarrowdown).not.toHaveBeenCalled()
   })
 
   it('disables the icon button for read-only pages', async () => {

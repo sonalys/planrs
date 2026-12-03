@@ -90,6 +90,9 @@
         !event.altKey &&
         !event.ctrlKey &&
         !event.metaKey &&
+        // A selection collapses first, as in a heading (FR-SECTION-108).
+        event.currentTarget.selectionStart ===
+          event.currentTarget.selectionEnd &&
         onarrowdown?.(event.currentTarget as HTMLInputElement)
       ) {
         // Leaving the title saves it, as any other loss of focus does.

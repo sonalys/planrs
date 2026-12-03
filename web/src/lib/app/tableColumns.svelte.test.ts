@@ -94,8 +94,12 @@ function useTable(config: TableSectionConfig): void {
   table.state.tableSection = { id: SECTION, type: 'table', table: config }
 }
 
-const { saveTableColumn, tableColumnsState, tableColumnTypeChangeChoicesFor } =
-  await import('./tableColumns.svelte')
+const {
+  handleTableColumnHeaderKeydown,
+  saveTableColumn,
+  tableColumnsState,
+  tableColumnTypeChangeChoicesFor,
+} = await import('./tableColumns.svelte')
 const { saveTableConfig } = await import('./tableData.svelte')
 const { accessState } = await import('./access.svelte')
 const { clearNotices, noticesState } = await import('./notices.svelte')
@@ -411,5 +415,115 @@ describe('saving a column type change', () => {
     expect(stored.writes).toEqual([
       { id: slow, path: 'Estimate', value: { type: 'integer', value: 1 } },
     ])
+  })
+})
+
+describe('column header keys', () => {
+  /**
+   * A table block's header row and first row, as `PageTableColumnHeader`
+   * and `PageTableCell` render them, with the header keys wired up.
+   */
+  function headerRow() {
+    const columns: TableColumnConfig[] = ['Name', 'Status', 'Due'].map(
+      (name) => ({ id: newColumnId(), name, type: 'string' }),
+    )
+    const row = newDocumentId()
+    useTable({ columns, rows: [{ $ref: row }], cells: {} })
+    const block = document.createElement('div')
+    block.dataset.pageSection = SECTION
+    const headers = columns.map((column) => {
+      const header = document.createElement('button')
+      header.dataset.tableColumn = column.id
+      header.addEventListener('keydown', (event) =>
+        handleTableColumnHeaderKeydown(event, column.id),
+      )
+      block.append(header)
+      return header
+    })
+    const cells = columns.map((column) => {
+      const cell = document.createElement('div')
+      cell.tabIndex = -1
+      cell.dataset.tableCell = tableCellKey(row, column.id)
+      block.append(cell)
+      return cell
+    })
+    document.body.append(block)
+    const press = (header: HTMLElement, key: string, init = {}) => {
+      const event = new KeyboardEvent('keydown', {
+        key,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      })
+      header.dispatchEvent(event)
+      return event
+    }
+    return { columns, headers, cells, press, block }
+  }
+
+  beforeEach(() => {
+    accessState.pageCanWrite = true
+    tableColumnsState.tableColumnEditor = null
+    tableColumnsState.tableColumnMenu = null
+    document.body.replaceChildren()
+  })
+
+  // FR-TABLE-090
+  it('edits the column on Enter instead of opening its menu', () => {
+    const { columns, headers, press } = headerRow()
+    const event = press(headers[1] as HTMLElement, 'Enter')
+
+    expect(event.defaultPrevented).toBe(true)
+    expect(tableColumnsState.tableColumnMenu).toBeNull()
+    expect(tableColumnsState.tableColumnEditor).toMatchObject({
+      mode: 'edit',
+      columnId: columns[1]?.id,
+      name: 'Status',
+    })
+
+    // A held key does not close the dialog it just opened.
+    press(headers[1] as HTMLElement, 'Enter', { repeat: true })
+    expect(tableColumnsState.tableColumnEditor?.columnId).toBe(columns[1]?.id)
+  })
+
+  // FR-TABLE-090
+  it('opens nothing on Enter for a reader', () => {
+    accessState.pageCanWrite = false
+    const { headers, press } = headerRow()
+    press(headers[0] as HTMLElement, 'Enter')
+    expect(tableColumnsState.tableColumnEditor).toBeNull()
+  })
+
+  // FR-TABLE-089
+  it('moves across the header row and down into the column', () => {
+    const { headers, cells, press } = headerRow()
+    const [first, second, third] = headers
+    if (!first || !second || !third) throw new Error('headers missing')
+    first.focus()
+
+    press(first, 'ArrowRight')
+    expect(document.activeElement).toBe(second)
+    press(second, 'ArrowRight')
+    expect(document.activeElement).toBe(third)
+    // The row's ends stop the keys.
+    press(third, 'ArrowRight')
+    expect(document.activeElement).toBe(third)
+    press(third, 'ArrowLeft')
+    expect(document.activeElement).toBe(second)
+
+    // Down is the column's first cell, not the menu.
+    expect(press(second, 'ArrowDown').defaultPrevented).toBe(true)
+    expect(document.activeElement).toBe(cells[1])
+    expect(tableColumnsState.tableColumnMenu).toBeNull()
+  })
+
+  // FR-TABLE-089
+  it('leaves Alt and Shift with the arrows to moving and sizing the column', () => {
+    const { headers, press } = headerRow()
+    const first = headers[0] as HTMLElement
+    first.focus()
+    press(first, 'ArrowRight', { shiftKey: true })
+    press(first, 'ArrowDown', { ctrlKey: true })
+    expect(document.activeElement).toBe(first)
   })
 })

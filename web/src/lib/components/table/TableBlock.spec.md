@@ -357,7 +357,8 @@ shows it outside edit mode.
 
 ### Column header and menu
 
-- **FR-TABLE-049** When a writer activates a column header, the system shall
+- **FR-TABLE-049** When a writer presses a column header, or presses Space
+  while it has focus, the system shall
   open a menu of that column's actions: edit its name and type, insert a
   column to its left or to its right, move it left or right, reset its width
   while it has one, reset all widths while any column has one, and delete it.
@@ -383,6 +384,11 @@ shows it outside edit mode.
   on its border for inserting a column; its right edge shall only resize the
   column.
 - **FR-TABLE-055** A reader's column header shall offer no menu.
+- **FR-TABLE-090** When a writer presses Enter while a column header has
+  focus, the system shall open the column dialog to edit that column's name
+  and type, as the menu's edit action does, and shall not open the menu;
+  cancelling or saving the dialog returns focus to the header
+  (`FR-TABLE-025`, `FR-TABLE-057`).
 - **FR-TABLE-056** When a writer chooses to reset all widths from a column
   menu, the system shall forget every remembered width of that table block,
   so the table sizes its own columns again.
@@ -422,7 +428,24 @@ shows it outside edit mode.
   local table or a linked table view, the system shall move focus to the
   adjacent cell of that same block, and from its first or last row to the
   neighboring page section, even when another block on the page shows the same
-  rows.
+  rows; for a writer of a local table, ArrowUp on the first row goes to the
+  column header instead (`FR-TABLE-088`).
+- **FR-TABLE-088** When a writer presses ArrowUp without a modifier on a cell
+  in the first row of a local table, the system shall move focus to that
+  column's header. A reader's column header is no control (`FR-TABLE-055`),
+  so for a reader the key leaves the block as `FR-TABLE-027` says.
+- **FR-TABLE-089** While a column header of a local table has focus,
+  ArrowDown without a modifier shall move focus to that column's cell in the
+  first row, or out of the block below as from its last row when the table
+  has no rows; ArrowUp shall move focus out of the block to the page section
+  above; and ArrowLeft and ArrowRight shall move focus to the header of the
+  column beside it, staying put at the first and the last column.
+- **FR-TABLE-091** When an arrow key moves focus into a local table from
+  above (ArrowDown from the block, the properties table, or the title above
+  it, or ArrowRight or ArrowDown from the caret before the table), the system
+  shall focus its first column's header for a writer and its first cell for a
+  reader; from below it shall focus the last cell, or the last column's
+  header when the table has no rows.
 
 ## Out of scope
 
@@ -609,6 +632,22 @@ shows it outside edit mode.
   `beginTableColumnDrag`) and verified in the running app, which opens the
   menu with the mouse and the keyboard and runs every action in Chromium and
   Firefox.
+- `FR-TABLE-088` — `tableCells.svelte.test.ts` presses ArrowUp on a
+  first-row cell and expects the column's header focused for a writer, and
+  passed over for a reader.
+- `FR-TABLE-089`, `FR-TABLE-090` — `tableColumns.svelte.test.ts` presses
+  Enter on a header and expects the column dialog for that column with no
+  menu (and nothing for a reader, and a held Enter not closing it), walks the
+  header row with ArrowLeft and ArrowRight stopping at its ends, presses
+  ArrowDown into the column's first cell with no menu, and leaves Shift and
+  Ctrl with the arrows alone; the running app checks ArrowUp out of the
+  block, Escape back onto the header, and Space and a press opening the menu
+  (`FR-TABLE-049`).
+- `FR-TABLE-091` — `pageSectionFocus.browser.test.ts` moves into a table
+  block from above and below and expects the first header and the last cell,
+  the first cell when the table shows no header control, and the last header
+  when it has no rows; the running app walks down from the properties table
+  onto the Release tracker table's first header.
 - `FR-TABLE-057` — verified in the running app: Escape in the column dialog
   opened from the menu focuses the header, and a confirmed delete focuses the
   neighboring header.

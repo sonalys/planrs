@@ -160,32 +160,37 @@ cells, and lets a writer change the value in one gesture.
 
 The rows of the expanded page properties table sit between the page title
 and the page's first block, and the arrow keys move through them as they
-move through the page's lines (`FR-SECTION-108`, `FR-SECTION-109`). A row
-counts as focused when the row itself or its edit control has focus; for a
+move through the page's lines (`FR-SECTION-108`, `FR-SECTION-109`). For a
 writer, the new-property row is the table's last row, which the arrow keys
 reach in its name field. While the table is collapsed, the arrow keys pass
 over it.
 
-- **FR-PROP-072** While a row of the expanded page properties table is
-  focused, ArrowDown and ArrowUp without a modifier shall move keyboard focus
-  to the next and previous row, and shall scroll that row into view.
-- **FR-PROP-073** While the first row of the page properties table is
-  focused, ArrowUp shall move focus to the page title, and while its last row
-  is focused, ArrowDown shall move focus to the page's first block.
+- **FR-PROP-072** When a member presses ArrowDown or ArrowUp without a
+  modifier while a property row of the expanded page properties table or
+  that row's edit control has focus, the system shall move keyboard focus to
+  the next or the previous row of the table.
+- **FR-PROP-078** When the arrow keys move focus to a row of the page
+  properties table, the system shall bring that row fully into view, below
+  the top bar that lies over the page.
+- **FR-PROP-073** When a member presses ArrowUp on the first row of the page
+  properties table, the system shall move focus to the page title, and when
+  a member presses ArrowDown on its last row, to the page's first block.
 - **FR-PROP-074** While a property row itself has keyboard focus, the system
   shall mark the whole row with a visible focus indicator.
 - **FR-PROP-075** When a writer presses Enter while a property row itself has
   keyboard focus, the system shall open that row for editing with focus in
-  its value, as a press on the value does; for a reader, Enter shall do
-  nothing.
+  its value, as a press on the value does.
 - **FR-PROP-076** While a property row is open for editing, ArrowUp and
   ArrowDown in its name, type, and value fields shall keep the behavior those
   fields have and shall not move focus to another row.
-- **FR-PROP-077** While the name field, a text value field, or the boolean
-  checkbox of the new-property row has focus, ArrowUp and ArrowDown without
-  a modifier shall move focus to the row above and to the page's first
-  block, as from any other row; the type select, a date field, and the
-  colour and reference controls of that row shall keep their own arrow keys.
+- **FR-PROP-077** When a member presses ArrowUp or ArrowDown without a
+  modifier in the name field or a text value field of the new-property row
+  with no text selected, or on its boolean checkbox, the system shall move
+  focus to the row above or to the page's first block, as from any other
+  row; the type select, a date field, and the colour and reference controls
+  of that row shall keep their own arrow keys.
+- **FR-PROP-079** While a property row is open for editing, a press on the
+  blank space of that row shall keep it open.
 
 ### List and dictionary editing
 
@@ -502,8 +507,18 @@ one-field-per-line editors; see the open questions.
   walks the stops in `pageHeaderStops` (`pageHeaderFocus.ts`) both ways.
 - `FR-PROP-077` — `propertyTable.browser.test.ts` presses ArrowUp and
   ArrowDown in the new-property row's text value field and boolean checkbox
-  and expects the last property row and the first block, and keeps them in
-  the type select and a date value field.
+  and expects the last property row and the first block, keeps them while
+  text is selected in the value, and keeps them in the type select and a
+  date value field.
+- `FR-PROP-075` — `propertyTable.browser.test.ts` also expects the row to
+  name Enter as its shortcut (`aria-keyshortcuts`) and Ctrl+Enter to open
+  nothing.
+- `FR-PROP-078` — `scroll-margin-top` on the rows and the title in `app.css`;
+  verified in the running app (Chromium): ArrowUp from a heading at the top
+  of the page view brings each row in below the 44px top bar.
+- `FR-PROP-079` — `propertyTable.browser.test.ts` presses the padding of an
+  open row's type cell and expects focus to stay in the row, which
+  `handlePropertyRowFocusOut` (`pageProperties.svelte.ts`) takes as staying.
 - `FR-PROP-057`, `FR-PROP-058` — `propertyTable.browser.test.ts` chooses
   `color` in the new-property row, opens the popup, enters `#1971C2`, and
   expects the property added as `#1971c2` with focus in the name field;

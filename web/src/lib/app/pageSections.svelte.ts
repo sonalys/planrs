@@ -186,7 +186,8 @@ export function isFocusKeyAllowed(key: string): boolean {
 /**
  * Move the caret into the block before or after `id`; above the first block
  * it goes up into the page title or the properties table (FR-SECTION-109).
- * Pass `blocksOnly` when the block is about to be removed (FR-SECTION-110).
+ * Pass `blocksOnly` when the block is about to be removed (FR-SECTION-110)
+ * or for a sideways move (FR-SECTION-111).
  */
 export function focusAdjacentPageSection(
   id: string,

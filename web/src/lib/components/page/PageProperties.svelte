@@ -203,7 +203,13 @@
   function leaveNewRow(event: KeyboardEvent): void {
     const direction = arrowDirection(event)
     if (direction === null) return
-    if (onarrow?.(event.currentTarget as HTMLElement, direction)) {
+    const field = event.currentTarget as HTMLInputElement
+    // A selection in a text field collapses first, as in a heading. A
+    // checkbox has none to collapse.
+    if (field.type === 'text' && field.selectionStart !== field.selectionEnd) {
+      return
+    }
+    if (onarrow?.(field, direction)) {
       event.preventDefault()
     }
   }
@@ -235,6 +241,11 @@
       onRow &&
       event.key === 'Enter' &&
       !event.repeat &&
+      !event.isComposing &&
+      !event.shiftKey &&
+      !event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
       pageCanWrite &&
       editingProperty !== name
     ) {
@@ -276,12 +287,16 @@
       <tbody>
         {#each properties as [name, value] (name)}
           {@const entry = propertyEntry(value)}
-          <!-- The row is an arrow-key stop, not a Tab stop (FR-PROP-072). -->
-          <!-- svelte-ignore a11y_click_events_have_key_events a11y_no_noninteractive_element_interactions -->
+          <!-- The row is an arrow-key stop, not a Tab stop (FR-PROP-072);
+               Enter opens it for a writer (FR-PROP-075). -->
+          <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
           <tr
             data-property-row={name}
             data-property-stop
             tabindex="-1"
+            aria-keyshortcuts={pageCanWrite && editingProperty !== name
+              ? 'Enter'
+              : undefined}
             class:property-editing={editingProperty === name}
             class:property-row-editable={pageCanWrite &&
               editingProperty !== name}

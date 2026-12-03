@@ -1585,12 +1585,16 @@ describe('PageSections caret before a block', () => {
     })
   }
 
-  async function setupBefore(sections: PageSectionEntry[]) {
+  async function setupBefore(
+    sections: PageSectionEntry[],
+    { realCanvas = false } = {},
+  ) {
     const onRemoveBlockEnd = vi.fn()
     const onRemoveEmptyTextSection = vi.fn()
     const onAddSectionBefore = vi.fn()
     const { container } = render(PageSectionsHarness, {
       sections,
+      realCanvas,
       singlePageRoot: true,
       newSectionAfterKey: null,
       onRemoveBlockEnd,
@@ -1767,6 +1771,58 @@ describe('PageSections caret before a block', () => {
       await userEvent.keyboard('{ArrowUp}')
       expect(document.activeElement).toBe(title)
       expect(onRemoveBlockEnd).not.toHaveBeenCalled()
+    } finally {
+      title.remove()
+    }
+  })
+
+  // FR-SECTION-109, FR-SECTION-111, FR-CANVAS-155
+  it('takes a first canvas up to the title with ArrowUp, never with ArrowLeft', async () => {
+    const { caret, container } = await setupBefore(
+      [
+        section(canvasAbove, { type: 'canvas', canvas: { objects: [] } }),
+        centredImage(picture),
+        section(below, { type: 'text', value: '<p>text below</p>' }),
+      ],
+      { realCanvas: true },
+    )
+    const title = document.createElement('input')
+    title.className = 'page-title-input'
+    document.body.prepend(title)
+    try {
+      const surface = container.querySelector<HTMLElement>(
+        `[data-page-section="${canvasAbove}"] .canvas-surface`,
+      )
+      if (!surface) throw new Error('canvas surface missing')
+      surface.focus()
+      await userEvent.keyboard('{ArrowLeft}')
+      expect(document.activeElement).toBe(surface)
+
+      // From the caret after it, Left goes back into the canvas.
+      caret('end', canvasAbove).focus()
+      await userEvent.keyboard('{ArrowLeft}')
+      expect(document.activeElement).toBe(surface)
+
+      await userEvent.keyboard('{ArrowUp}')
+      expect(document.activeElement).toBe(title)
+    } finally {
+      title.remove()
+    }
+  })
+
+  // FR-SECTION-110, FR-SECTION-094
+  it('never lands in the title when Delete removes the only block', async () => {
+    const { caret, onRemoveBlockEnd } = await setupBefore([
+      centredImage(picture),
+    ])
+    const title = document.createElement('input')
+    title.className = 'page-title-input'
+    document.body.prepend(title)
+    try {
+      caret('start', picture).focus()
+      await userEvent.keyboard('{Delete}')
+      expect(onRemoveBlockEnd).toHaveBeenCalledWith(picture)
+      expect(document.activeElement).not.toBe(title)
     } finally {
       title.remove()
     }

@@ -13,9 +13,9 @@ import {
 
 export interface AdjacentSectionOptions {
   /**
-   * Land in a neighbouring block only. A block that is about to be removed
-   * never sends the caret up into the page title or the properties table
-   * (FR-SECTION-110).
+   * Land in a neighbouring block only: a block that is about to be removed
+   * (FR-SECTION-110) and a sideways move (FR-SECTION-111) never send the
+   * caret up into the page title or the properties table.
    */
   blocksOnly?: boolean
   /** The caret column to keep; the focused element's caret when omitted. */
@@ -75,7 +75,8 @@ export function focusAdjacentPageSection(
     wrapper.querySelector<HTMLElement>('.page-block-content') ?? wrapper
   const candidates = [
     ...content.querySelectorAll<HTMLElement>(
-      '.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus',
+      // A writer's column headers come first in a table (FR-TABLE-091).
+      '.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus',
     ),
   ]
   const target =
@@ -107,7 +108,7 @@ export function moveFromPageHeader(
   from: HTMLElement,
   direction: -1 | 1,
 ): boolean {
-  const stops = pageHeaderStops()
+  const stops = pageHeaderStops(from)
   // A field of the new-property row moves as the row its name field stands
   // for (FR-PROP-077).
   const index = stops.findIndex(

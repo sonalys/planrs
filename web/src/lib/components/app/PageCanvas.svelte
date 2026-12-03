@@ -113,7 +113,8 @@
   onpointer={(point) =>
     reportCanvasPointer(point ? { block: section.id, ...point } : null)}
   onselection={(ids) => reportCanvasSelection(section.id, ids)}
-  onexit={(direction) => focusAdjacentPageSection(section.id, direction)}
+  onexit={(direction, sideways) =>
+    focusAdjacentPageSection(section.id, direction, sideways)}
   onblockend={() => focusBlockEnd(section.id)}
   onenter={accessState.pageCanWrite
     ? () => void addSectionAfter(section.id)

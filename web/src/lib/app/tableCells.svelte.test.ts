@@ -268,3 +268,65 @@ describe('saving a link in a table cell', () => {
     expect(server.requestLinkPreview).not.toHaveBeenCalled()
   })
 })
+
+describe('the arrow keys on a cell', () => {
+  const SECTION = 'table-block'
+
+  /** A one-row table block with its header controls, as a writer sees it. */
+  function firstRow(withHeaders: boolean) {
+    const column: TableColumnConfig = {
+      id: newColumnId(),
+      name: 'Status',
+      type: 'string',
+    }
+    const row = newDocumentId()
+    const config: TableSectionConfig = {
+      columns: [column],
+      rows: [{ $ref: row }],
+      cells: {},
+    }
+    table.state.tableConfig = config
+    table.state.tableSection = { id: SECTION, type: 'table', table: config }
+    const block = document.createElement('div')
+    block.dataset.pageSection = SECTION
+    const header = document.createElement('button')
+    header.dataset.tableColumn = column.id
+    if (withHeaders) block.append(header)
+    const cell = document.createElement('div')
+    cell.tabIndex = -1
+    cell.dataset.tableCell = tableCellKey(row, column.id)
+    cell.addEventListener('keydown', (event) =>
+      handleTableCellKeydown(event, row, column),
+    )
+    block.append(cell)
+    document.body.append(block)
+    return { header, cell }
+  }
+
+  beforeEach(() => {
+    accessState.pageCanWrite = true
+    document.body.replaceChildren()
+  })
+
+  // FR-TABLE-088
+  it('goes up from the first row to the column header', () => {
+    const { header, cell } = firstRow(true)
+    cell.focus()
+    cell.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }),
+    )
+    expect(document.activeElement).toBe(header)
+  })
+
+  // FR-TABLE-088, FR-TABLE-055
+  it('leaves the block from the first row for a reader, whose header is no control', () => {
+    accessState.pageCanWrite = false
+    // Even a header control left in the page is passed over.
+    const { header, cell } = firstRow(true)
+    cell.focus()
+    cell.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'ArrowUp', cancelable: true }),
+    )
+    expect(document.activeElement).not.toBe(header)
+  })
+})

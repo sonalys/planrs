@@ -495,7 +495,14 @@ describe('Property table arrow keys', () => {
     const { title, rows, cleanup } = renderPage()
 
     await userEvent.click(title)
-    await userEvent.keyboard('{ArrowDown}{Enter}')
+    await userEvent.keyboard('{ArrowDown}')
+    // A row names its shortcut, and Enter with a modifier opens nothing.
+    expect(rows[0]?.getAttribute('aria-keyshortcuts')).toBe('Enter')
+    await userEvent.keyboard('{Control>}{Enter}{/Control}')
+    expect(document.activeElement).toBe(rows[0])
+    expect(document.querySelector('[data-property-editor]')).toBeNull()
+
+    await userEvent.keyboard('{Enter}')
     const value = rows[0]?.querySelector<HTMLInputElement>(
       '[data-property-editor="Status"] input',
     )
@@ -506,6 +513,13 @@ describe('Property table arrow keys', () => {
     expect(document.activeElement).toBe(value)
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(value)
+
+    // FR-PROP-079: a press on the row's blank space keeps focus in the row,
+    // so the page does not take it as leaving the row.
+    const typeCell = rows[0]?.querySelector('td:nth-child(2)') as HTMLElement
+    await userEvent.click(typeCell, { position: { x: 2, y: 2 } })
+    expect(rows[0]?.contains(document.activeElement)).toBe(true)
+    value?.focus()
 
     // Escape closes the row onto its edit control, which counts as the row.
     await userEvent.keyboard('{Escape}')
@@ -523,8 +537,14 @@ describe('Property table arrow keys', () => {
     const { rows, editor, cleanup } = renderPage()
     const type = screen.getByLabelText('New property type')
 
-    // A text value moves as the name does.
-    screen.getByRole('textbox', { name: 'New property value' }).focus()
+    // A text value moves as the name does, once nothing is selected in it.
+    const text = screen.getByRole('textbox', { name: 'New property value' })
+    await userEvent.type(text, 'draft')
+    ;(text as HTMLInputElement).setSelectionRange(0, 5)
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(text)
+    await userEvent.clear(text)
+    text.focus()
     await userEvent.keyboard('{ArrowUp}')
     expect(document.activeElement).toBe(rows[1])
     screen.getByRole('textbox', { name: 'New property value' }).focus()

@@ -330,7 +330,8 @@
     /**
      * The block before or after `id`; above the first block, the page title
      * or the properties table (FR-SECTION-109) unless `blocksOnly` is set
-     * for a block that is about to be removed (FR-SECTION-110).
+     * for a block that is about to be removed (FR-SECTION-110) or a sideways
+     * move (FR-SECTION-111).
      */
     focusAdjacentPageSection: (
       id: string,
@@ -2241,8 +2242,9 @@
       event.stopPropagation()
       // Left is the caret position before the block (FR-SECTION-089); up is
       // the block above.
+      // Left stays among the blocks (FR-SECTION-111).
       if (event.key === 'ArrowUp' || !focusBlockStart(sectionId)) {
-        focusAdjacentPageSection(sectionId, -1)
+        focusAdjacentPageSection(sectionId, -1, event.key === 'ArrowLeft')
       }
       return
     }
@@ -2806,15 +2808,16 @@
   }
 
   /** Step from the caret target after a block into the block's last field. */
-  function focusBlockLastControl(sectionId: string): void {
+  function focusBlockLastControl(sectionId: string, sideways: boolean): void {
     const fields = document.querySelectorAll<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus)`,
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)`,
     )
     const last = fields[fields.length - 1]
     // A block with no field of its own is stepped over; an image block
     // takes focus itself (FR-IMAGE-028).
     if (last) last.focus()
-    else focusAdjacentPageSection(sectionId, -1)
+    // Left stays among the blocks (FR-SECTION-111).
+    else focusAdjacentPageSection(sectionId, -1, sideways)
   }
 
   /** Whether a block is an opaque widget, with carets before and after it. */
@@ -2857,7 +2860,7 @@
    */
   function focusBlockFirstControl(sectionId: string): void {
     const first = document.querySelector<HTMLElement>(
-      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, .table-cell, .canvas-surface, .image-block-focus)`,
+      `[data-page-section="${CSS.escape(sectionId)}"] :is(.rich-text-content, .heading-input, [data-table-column], .table-cell, .canvas-surface, .image-block-focus)`,
     )
     if (first) focusSectionTarget(first, 1)
     else focusBlockEndOf(sectionId)
@@ -3572,7 +3575,7 @@
         if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
           event.preventDefault()
           event.stopPropagation()
-          focusBlockLastControl(sectionId)
+          focusBlockLastControl(sectionId, event.key === 'ArrowLeft')
           return
         }
         if (event.key !== 'Backspace' && event.key !== 'Delete') return

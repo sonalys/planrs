@@ -2184,8 +2184,9 @@ describe('CanvasBlock', () => {
     // Right is the caret after the block; left the end of the block above.
     await fireEvent.keyDown(surface, { key: 'ArrowRight' })
     expect(onblockend).toHaveBeenCalledTimes(1)
+    // A sideways move stays among the page's blocks (FR-SECTION-111).
     await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
-    expect(onexit).toHaveBeenLastCalledWith(-1)
+    expect(onexit).toHaveBeenLastCalledWith(-1, true)
     // Down on the page's last block stops after it.
     onexit.mockReturnValueOnce(false)
     await fireEvent.keyDown(surface, { key: 'ArrowDown' })
@@ -2218,8 +2219,9 @@ describe('CanvasBlock', () => {
     surface.dispatchEvent(right)
     expect(onblockend).toHaveBeenCalledTimes(1)
     expect(right.defaultPrevented).toBe(true)
+    // A sideways move stays among the page's blocks (FR-SECTION-111).
     await fireEvent.keyDown(surface, { key: 'ArrowLeft' })
-    expect(onexit).toHaveBeenLastCalledWith(-1)
+    expect(onexit).toHaveBeenLastCalledWith(-1, true)
     await fireEvent.keyDown(surface, { key: 'Enter' })
     expect(oncreate).not.toHaveBeenCalled()
   })

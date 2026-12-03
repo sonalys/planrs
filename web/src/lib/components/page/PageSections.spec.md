@@ -211,11 +211,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - **FR-SECTION-023** When a writer presses Enter in the page title, the system
   shall save the title and move the caret to the first block of the page.
 - **FR-SECTION-108** When a member presses ArrowDown without a modifier in the
-  page title, the system shall move focus to the first row of the page
-  properties table while that table is expanded (`FR-PROP-072`), and
-  otherwise to the first block of the page, keeping the caret's horizontal
-  position when it lands in text; a writer's title is saved as when it loses
-  focus.
+  page title with no text selected, the system shall move focus to the first
+  row of the page properties table while that table is expanded
+  (`FR-PROP-072`), and otherwise to the first block of the page, keeping the
+  caret's horizontal position when it lands in text.
 - **FR-SECTION-109** When a member presses ArrowUp without a modifier at the
   top of the page's first block (on the first line of a text or heading
   block, in the first field or the first entry of an opaque block, on a
@@ -227,6 +226,10 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   being removed (`FR-SECTION-094`, `FR-CHECK-037`, removing a whole block),
   it shall move it to a neighbouring block only, never to the page title or
   the page properties table.
+- **FR-SECTION-111** ArrowLeft in the page's first block (at the start of its
+  text, on a focused image or canvas, or with the caret before or after that
+  block) shall never move focus to the page title or the page properties
+  table.
 - **FR-SECTION-024** When a writer inserts a table block with a section
   command, the system shall move focus to the table's first cell.
 - **FR-SECTION-025** The caret target after a block (FR-SECTION-010) shall not
@@ -861,7 +864,7 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   title, presses Enter, and types into the first block.
 - `FR-SECTION-108` — `PageTitle.test.ts` presses ArrowDown and expects the
   hand-off, the key kept when nothing below takes focus, and no hand-off
-  with Shift or Alt; `pageSectionFocus.browser.test.ts` moves from the title
+  with Shift or Alt or with text selected; `pageSectionFocus.browser.test.ts` moves from the title
   into the first block with the caret column kept while the table is
   collapsed (`moveFromPageHeader`); `propertyTable.browser.test.ts` presses
   ArrowDown in the title and lands on the table's first row.
@@ -878,7 +881,16 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   first block meet directly, keeping the caret column; a row the keys reach
   near the top of the page stays below the top bar. A first image or canvas
   leaves through the same `focusAdjacentPageSection`.
-- `FR-SECTION-110` — `pageSectionFocus.browser.test.ts` asks for the block
+- `FR-SECTION-111` — `PageSections.selection.browser.test.ts` presses
+  ArrowLeft on a canvas that is the page's first block and from the caret
+  after it and expects the canvas to keep the focus, then ArrowUp and expects
+  the title; `CanvasBlock.test.ts` expects ArrowLeft to ask for a sideways
+  exit; an image's ArrowLeft and the caret after a block pass `blocksOnly`
+  in `PageSections.svelte`.
+- `FR-SECTION-110` — `PageSections.selection.browser.test.ts` presses Delete
+  before the page's only block with a title on the page and expects the
+  block removed and the title not focused;
+  `pageSectionFocus.browser.test.ts` asks for the block
   above the first one with `blocksOnly` and expects nothing focused above the
   blocks; the removal paths in `PageSections.svelte` (`removeWholeBlock`,
   `deleteAfterBlockStart`, Backspace or Delete after a block) and
