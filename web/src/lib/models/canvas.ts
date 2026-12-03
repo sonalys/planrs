@@ -176,7 +176,73 @@ export function canvasPaint(
   return ink === 'transparent' ? 'transparent' : `var(--ink-${ink}-${part})`
 }
 
+/**
+ * FR-CANVAS-166: the background an object added from a page gets, the ink
+ * the canvas's objects use least as a background. Only the colours count:
+ * Ink and Grey are left out. A tie goes to the first in the palette.
+ */
+export function leastUsedInk(objects: readonly CanvasValues[]): CanvasInk {
+  const colours = CANVAS_INKS.map((ink) => ink.name).filter(
+    (name) => name !== 'ink' && name !== 'grey',
+  )
+  const uses = new Map<CanvasInk, number>(colours.map((name) => [name, 0]))
+  for (const object of objects) {
+    if (object.shape === 'arrow' || object.fill === 'transparent') continue
+    const count = uses.get(object.fill)
+    if (count !== undefined) uses.set(object.fill, count + 1)
+  }
+  let least = colours[0] as CanvasInk
+  for (const name of colours) {
+    if ((uses.get(name) ?? 0) < (uses.get(least) ?? 0)) least = name
+  }
+  return least
+}
+
 export const CANVAS_STROKE_WIDTHS = [1, 2, 4] as const
+
+/** The looks the style panel chooses for the next object (FR-CANVAS-035). */
+export type CanvasStyle = Pick<
+  CanvasValues,
+  | 'stroke'
+  | 'fill'
+  | 'stroke_width'
+  | 'stroke_style'
+  | 'corner'
+  | 'text_align'
+  | 'text_valign'
+>
+
+const CANVAS_STYLE_PROPERTIES = [
+  'stroke',
+  'fill',
+  'stroke_width',
+  'stroke_style',
+  'corner',
+  'text_align',
+  'text_valign',
+] as const satisfies ReadonlyArray<keyof CanvasStyle>
+
+/**
+ * FR-CANVAS-167: a remembered style read back from the device. Storage can
+ * hold anything, from an older build or edited by hand, so each look is
+ * checked and one that is not a choice the panel offers is the default.
+ */
+export function readCanvasStyle(raw: unknown): CanvasStyle {
+  const stored =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {}
+  const style: Record<string, unknown> = {}
+  for (const property of CANVAS_STYLE_PROPERTIES) {
+    const value = readCanvasValue(property, stored[property])
+    const offered =
+      property !== 'stroke_width' ||
+      (CANVAS_STROKE_WIDTHS as readonly unknown[]).includes(value)
+    style[property] =
+      value !== null && offered ? value : CANVAS_DEFAULTS[property]
+  }
+  return style as CanvasStyle
+}
 
 const CANVAS_MIN_SIZE = 8
 export const CANVAS_DEFAULT_HEIGHT = 420
@@ -432,7 +498,7 @@ export function resolveCanvasObject(
       locked.push(property)
     }
   }
-  // FR-CANVAS-159: an arrow always has a line.
+  // FR-CANVAS-165: an arrow always has a line.
   if (values.shape === 'arrow') {
     values.stroke_style = arrowLineStyle(
       values.stroke_style as CanvasValues['stroke_style'],
@@ -1321,8 +1387,9 @@ export function roundCanvas(value: number): number {
 }
 
 /**
- * FR-CANVAS-159: the line an arrow is drawn with for a border style; an
- * arrow without a line would be a head alone, so None is drawn solid.
+ * FR-CANVAS-164, FR-CANVAS-165: the line an arrow is drawn with for a
+ * border style; an arrow without a line would be a head alone, so None is
+ * drawn solid.
  */
 export function arrowLineStyle(
   style: CanvasValues['stroke_style'],
@@ -1331,9 +1398,10 @@ export function arrowLineStyle(
 }
 
 /**
- * FR-CANVAS-161: a box of a new size that keeps the point its text is
- * aligned to where it was: the left, centre, or right of the box across, and
- * its top, middle, or bottom down. A box of no size is that point itself.
+ * FR-CANVAS-161, FR-CANVAS-162: a box of a new size that keeps the point
+ * its text is aligned to where it was: the left, centre, or right of the box
+ * across, and its top, middle, or bottom down. A box of no size is that
+ * point itself.
  */
 export function fitTextBox(
   box: Rect,

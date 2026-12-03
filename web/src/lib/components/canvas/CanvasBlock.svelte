@@ -51,12 +51,14 @@
     type CanvasObjectInit,
     type CanvasProperty,
     type CanvasShape,
+    type CanvasStyle,
     type CanvasValues,
     canvasObjectAt,
     diamondClipPaths,
     diamondCorners,
     fitTextBox,
     followViewport,
+    leastUsedInk,
     nearestAnchor,
     pathBounds,
     type PathSegment,
@@ -64,6 +66,7 @@
     type Point,
     type Rect,
     rectContains,
+    readCanvasStyle,
     rectFromPoints,
     resizeRect,
     routeArrow,
@@ -83,16 +86,7 @@
   /** FR-CANVAS-099: where a dragged arrow end would be attached. */
   type Attachment = { id: DocumentId; anchor: CanvasAnchor | null }
   type Draft = Partial<CanvasValues> & { points?: Point[] }
-  type Style = Pick<
-    CanvasValues,
-    | 'stroke'
-    | 'fill'
-    | 'stroke_width'
-    | 'stroke_style'
-    | 'corner'
-    | 'text_align'
-    | 'text_valign'
-  >
+  type Style = CanvasStyle
 
   interface Props {
     sectionId: string
@@ -119,12 +113,24 @@
     onduplicate: (ids: DocumentId[]) => Promise<DocumentId[]>
     onlayer: (ids: DocumentId[], move: CanvasLayerMove) => void
     onheight: (height: number) => void
+    /**
+     * Open the link form. For a new object (no `objectId`), `init` holds the
+     * looks it starts with (FR-CANVAS-166, FR-CANVAS-168).
+     */
     onlink: (
       objectId: DocumentId | null,
       property: CanvasProperty,
       anchor: string,
       at: Point,
+      init?: Partial<CanvasStyle>,
     ) => void
+    /**
+     * FR-CANVAS-167: the style the next object gets, as the app remembers
+     * it, and where a new choice is sent. Without them the canvas keeps its
+     * own while it is shown.
+     */
+    nextStyle?: CanvasStyle
+    onstyle?: (style: CanvasStyle) => void
     onunlink: (objectId: DocumentId, property: CanvasProperty) => void
     onpointer?: (point: Point | null) => void
     /** FR-CANVAS-062: the objects this viewer has selected, as they change. */
@@ -192,6 +198,8 @@
     linkForm,
     values = { documents: [] },
     onvalue,
+    nextStyle,
+    onstyle,
   }: Props = $props()
 
   const TOOLS: Array<{ tool: Tool; label: string; key: string; digit?: string }> =
@@ -352,15 +360,10 @@
   let heightDraft = $state<number | null>(null)
   // FR-CANVAS-099: where the arrow tool hovers, to show the points there.
   let hover = $state<{ at: Point; target: Attachment | null } | null>(null)
-  let style = $state<Style>({
-    stroke: CANVAS_DEFAULTS.stroke,
-    fill: CANVAS_DEFAULTS.fill,
-    stroke_width: CANVAS_DEFAULTS.stroke_width,
-    stroke_style: CANVAS_DEFAULTS.stroke_style,
-    corner: CANVAS_DEFAULTS.corner,
-    text_align: CANVAS_DEFAULTS.text_align,
-    text_valign: CANVAS_DEFAULTS.text_valign,
-  })
+  // FR-CANVAS-167: the next object's style, as the app remembers it; a
+  // canvas given none keeps its own while it is shown.
+  let ownStyle = $state<Style>(readCanvasStyle(null))
+  const style = $derived(nextStyle ?? ownStyle)
   let ghostKey = 0
   let nudgeTimer: ReturnType<typeof setTimeout> | null = null
   let pointerSentAt = 0
@@ -634,7 +637,9 @@
   })
   const panning = $derived(tool === 'hand' || spaceHeld)
   const panelStyle = $derived(
-    menuOpen && selected[0] ? (selected[0] as Style) : style,
+    // A shape first: the border an arrow shows is always a line
+    // (FR-CANVAS-165), so it would hide a None the shapes have.
+    menuOpen && selected[0] ? ((selectedShapes[0] ?? selected[0]) as Style) : style,
   )
   const marquee = $derived(
     gesture?.kind === 'marquee'
@@ -1300,7 +1305,7 @@
         points: [],
         stroke: style.stroke,
         stroke_width: style.stroke_width,
-        // FR-CANVAS-159: a new arrow has a line, whatever shapes get.
+        // FR-CANVAS-164: a new arrow has a line, whatever shapes get.
         stroke_style: arrowLineStyle(style.stroke_style),
       })
       return
@@ -1599,12 +1604,17 @@
     const values: Partial<CanvasValues> = {}
     if (current.value !== object.text) values.text = current.value
     if (object.shape === 'text') {
-      // FR-CANVAS-161: the box fits its text and keeps the point the text
-      // is aligned to, so the text stays where it was typed.
+      // FR-CANVAS-162: the box fits its text and keeps the point the text
+      // is aligned to, so the text stays where it was typed. A size that
+      // cannot be written stays as it is, and so does the box across it.
+      const measured = measureText(current.value)
       const box = rounded(
         fitTextBox(
           object,
-          measureText(current.value),
+          {
+            width: isLocked(object, 'width') ? object.width : measured.width,
+            height: isLocked(object, 'height') ? object.height : measured.height,
+          },
           object.text_align,
           object.text_valign,
         ),
@@ -1679,13 +1689,16 @@
   }
 
   function applyStyle(values: Partial<Style>): void {
-    style = { ...style, ...values }
+    // FR-CANVAS-167: the choice is also the next object's style.
+    const next = { ...style, ...values }
+    ownStyle = next
+    onstyle?.(next)
     if (!menuOpen) return
     const changes = selected.flatMap((object): CanvasChange[] => {
       if (object.shape !== 'arrow' || values.stroke_style !== 'none') {
         return [{ id: object.id, values }]
       }
-      // FR-CANVAS-159: an arrow keeps its line.
+      // FR-CANVAS-163: an arrow keeps its line.
       const rest = { ...values }
       delete rest.stroke_style
       return Object.keys(rest).length > 0 ? [{ id: object.id, values: rest }] : []
@@ -1973,10 +1986,18 @@
       y: (rect?.height ?? 0) / 2,
     })
     const anchor = `[data-canvas="${CSS.escape(sectionId)}"] [data-canvas-add-page]`
-    onlink(null, 'text', anchor, {
-      x: roundCanvas(center.x - CANVAS_DEFAULTS.width / 2),
-      y: roundCanvas(center.y - CANVAS_DEFAULTS.height / 2),
-    })
+    onlink(
+      null,
+      'text',
+      anchor,
+      {
+        x: roundCanvas(center.x - CANVAS_DEFAULTS.width / 2),
+        y: roundCanvas(center.y - CANVAS_DEFAULTS.height / 2),
+      },
+      // FR-CANVAS-168: the next object's style; FR-CANVAS-166: on the
+      // background the canvas uses least.
+      { ...style, fill: leastUsedInk(objects) },
+    )
   }
 
   function valueText(object: CanvasObject, property: CanvasProperty): string {

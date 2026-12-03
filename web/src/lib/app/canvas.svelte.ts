@@ -15,6 +15,7 @@ import {
   type CanvasObjectInit,
   type CanvasObject,
   type CanvasProperty,
+  type CanvasStyle,
   anchorStoredValue,
   canvasLink,
   canvasLinkValue,
@@ -24,10 +25,12 @@ import {
   ordersForMove,
   objectRefStoredValue,
   pointsStoredValue,
+  readCanvasStyle,
   readCanvasValue,
   reorderCanvasObjects,
   resolveCanvasObject,
 } from '@/lib/models/canvas'
+import { cacheJson, readJson } from '@/lib/api/offline'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import { partSource, propertyLabel } from '@/lib/models/properties'
 import type { CanvasSectionConfig, PageSectionEntry } from '@/lib/models/types'
@@ -84,10 +87,22 @@ export interface CanvasLinkEditor {
   error: string
   /** Where a new object is placed, in canvas coordinates. */
   at: { x: number; y: number }
+  /** FR-CANVAS-166, FR-CANVAS-168: the looks a new object starts with. */
+  init: Partial<CanvasStyle>
 }
+
+/** The device preference that holds the style last chosen (FR-CANVAS-167). */
+const CANVAS_STYLE_KEY = 'canvasStyle'
 
 class CanvasState {
   linkEditor = $state<CanvasLinkEditor | null>(null)
+  /**
+   * FR-CANVAS-167: the style the next object gets, as last chosen on this
+   * device in any canvas. Kept on the device only, never in a page.
+   */
+  nextStyle = $state<CanvasStyle>(
+    readCanvasStyle(readJson<unknown>(CANVAS_STYLE_KEY, null)),
+  )
   linkDocOptions = $derived.by(() => {
     const editor = this.linkEditor
     if (!editor) return []
@@ -111,6 +126,12 @@ class CanvasState {
 }
 
 export const canvasState = new CanvasState()
+
+/** FR-CANVAS-167: remember a style chosen in the style panel on the device. */
+export function chooseCanvasStyle(style: CanvasStyle): void {
+  canvasState.nextStyle = style
+  cacheJson(CANVAS_STYLE_KEY, style)
+}
 
 function canvasConfig(sectionId: string): CanvasSectionConfig | null {
   const section = findPageSection(sectionId)
@@ -851,6 +872,7 @@ export function openCanvasLinkEditor(
   property: CanvasProperty,
   anchor: string,
   at = { x: 0, y: 0 },
+  init: Partial<CanvasStyle> = {},
 ): void {
   if (!requirePageWrite()) return
   const current = canvasState.linkEditor
@@ -877,6 +899,7 @@ export function openCanvasLinkEditor(
     loading: existing !== null,
     error: '',
     at,
+    init,
   }
   void loadLinkFields(existing?.$ref ?? null)
 }
@@ -927,7 +950,7 @@ export async function saveCanvasLink(): Promise<DocumentId | null> {
   if (!editor.objectId) {
     const [id] = await createObjects(editor.sectionId, [
       {
-        ...storedValues({ x: editor.at.x, y: editor.at.y }),
+        ...storedValues({ ...editor.init, x: editor.at.x, y: editor.at.y }),
         [editor.property]: stored,
       },
     ])

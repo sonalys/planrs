@@ -14,6 +14,7 @@
     canvasState,
     chooseCanvasLinkDocument,
     chooseCanvasLinkProperty,
+    chooseCanvasStyle,
     closeCanvasLinkEditor,
     createCanvasObject,
     duplicateCanvasObjects,
@@ -103,8 +104,10 @@
   onduplicate={(ids) => duplicateCanvasObjects(section.id, ids)}
   onlayer={(ids, move) => void moveCanvasLayer(section.id, ids, move)}
   onheight={(height) => void setCanvasHeight(section.id, height)}
-  onlink={(objectId, property, anchor, at) =>
-    openCanvasLinkEditor(section.id, objectId, property, anchor, at)}
+  onlink={(objectId, property, anchor, at, init) =>
+    openCanvasLinkEditor(section.id, objectId, property, anchor, at, init)}
+  nextStyle={canvasState.nextStyle}
+  onstyle={chooseCanvasStyle}
   onunlink={(objectId, property) =>
     void unlinkCanvasProperty(section.id, objectId, property)}
   onpointer={(point) =>

@@ -1,7 +1,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { tick } from 'svelte'
 import { describe, expect, it, vi } from 'vitest'
-import { CANVAS_INKS, type CanvasObject } from '@/lib/models/canvas'
+import {
+  CANVAS_INKS,
+  type CanvasObject,
+  type CanvasStyle,
+} from '@/lib/models/canvas'
 import { documentId, type DocumentId, userId } from '@/lib/models/ids'
 import CanvasBlock from './CanvasBlock.svelte'
 
@@ -624,7 +628,7 @@ describe('CanvasBlock', () => {
     expect(diamond[0]?.style.background).toContain('var(--ink-green-fill)')
   })
 
-  // FR-CANVAS-159
+  // FR-CANVAS-159, FR-CANVAS-163, FR-CANVAS-164
   it('keeps the line of an arrow when no border is chosen', async () => {
     const arrow = documentId('0190a000-0000-7000-8000-00000000d0a4')
     const { properties, pointer, drag, onchange, oncreate, surface } = setup({
@@ -661,6 +665,63 @@ describe('CanvasBlock', () => {
     await drag([150, 130], [350, 130])
     expect(oncreate).toHaveBeenCalledWith(
       expect.objectContaining({ shape: 'arrow', stroke_style: 'solid' }),
+    )
+  })
+
+  // FR-CANVAS-163
+  it('shows the shapes’ None when an arrow comes first in the selection', async () => {
+    const arrow = documentId('0190a000-0000-7000-8000-00000000d0a5')
+    const objects = [
+      shape(arrow, { shape: 'arrow', start: first, end: second }),
+      shape(first),
+      shape(second, { x: 300, y: 100 }),
+    ]
+    const { properties, onchange, surface, rerender } = setup({ objects })
+    await fireEvent.keyDown(surface, { key: 'a', ctrlKey: true })
+    await properties(150, 130)
+    await fireEvent.click(screen.getByRole('button', { name: 'No border' }))
+    const [changes] = onchange.mock.calls.at(-1) ?? []
+    await rerender({
+      objects: objects.map((object) => ({
+        ...object,
+        ...changes.find((change: { id: DocumentId }) => change.id === object.id)
+          ?.values,
+      })),
+    })
+    expect(
+      screen.getByRole('button', { name: 'No border', pressed: true }),
+    ).toBeTruthy()
+  })
+
+  // FR-CANVAS-167
+  it('offers the remembered style, draws with it, and reports a new choice', async () => {
+    const nextStyle: CanvasStyle = {
+      stroke: 'red',
+      fill: 'yellow',
+      stroke_width: 4,
+      stroke_style: 'dotted',
+      corner: 'sharp',
+      text_align: 'left',
+      text_valign: 'bottom',
+    }
+    const onstyle = vi.fn()
+    const { drag, oncreate } = setup({ nextStyle, onstyle })
+    await fireEvent.click(screen.getByRole('button', { name: 'Rectangle' }))
+    for (const name of [
+      'Stroke red',
+      'Background yellow',
+      'Stroke width 4',
+      'Dotted border',
+      'Straight corners',
+    ]) {
+      expect(screen.getByRole('button', { name, pressed: true })).toBeTruthy()
+    }
+    await fireEvent.click(screen.getByRole('button', { name: 'Background blue' }))
+    expect(onstyle).toHaveBeenLastCalledWith({ ...nextStyle, fill: 'blue' })
+    await drag([400, 200], [500, 280])
+    // The app had not handed back the new choice: the given style is drawn.
+    expect(oncreate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ...nextStyle, shape: 'rectangle' }),
     )
   })
 
@@ -719,7 +780,7 @@ describe('CanvasBlock', () => {
     )
   })
 
-  // FR-CANVAS-161
+  // FR-CANVAS-162
   it('keeps the centre of a text when its box fits the typed text', async () => {
     const { surface, onchange, container } = setup({
       objects: [
@@ -749,6 +810,36 @@ describe('CanvasBlock', () => {
     expect((values.x ?? 0) + (values.width ?? 0) / 2).toBe(160)
     // One line still: the height and the top stay.
     expect(values).not.toHaveProperty('y')
+  })
+
+  // FR-CANVAS-162
+  it('keeps a text box in place across a width it cannot write', async () => {
+    const { surface, onchange, container } = setup({
+      objects: [
+        shape(first, {
+          shape: 'text',
+          x: 100,
+          y: 100,
+          width: 120,
+          height: 28,
+          text: '',
+          locked: ['width'],
+        }),
+      ],
+    })
+    await fireEvent(
+      surface,
+      new MouseEvent('dblclick', { bubbles: true, clientX: 150, clientY: 110 }),
+    )
+    const editor = container.querySelector<HTMLTextAreaElement>(
+      '.canvas-text-editor',
+    )
+    if (!editor) throw new Error('no text editor')
+    await fireEvent.input(editor, { target: { value: 'Hi' } })
+    await fireEvent.keyDown(editor, { key: 'Escape' })
+    expect(onchange).toHaveBeenLastCalledWith([
+      { id: first, values: { text: 'Hi' } },
+    ])
   })
 
   // FR-CANVAS-035, FR-CANVAS-145, FR-CANVAS-146
@@ -1895,6 +1986,7 @@ describe('CanvasBlock', () => {
       'text',
       expect.stringContaining('data-canvas-add-page'),
       expect.objectContaining({ x: expect.any(Number) }),
+      expect.objectContaining({ fill: 'red' }),
     )
     await properties(150, 130, 'Data')
     expect(screen.getByText('Roadmap · Title')).toBeTruthy()
@@ -1909,6 +2001,37 @@ describe('CanvasBlock', () => {
     )
     await fireEvent.click(screen.getByRole('button', { name: 'Unlink Text' }))
     expect(onunlink).toHaveBeenCalledWith(first, 'text')
+  })
+
+  // FR-CANVAS-166, FR-CANVAS-168
+  it('asks for an object from a page in the next style on the least used colour', async () => {
+    const nextStyle: CanvasStyle = {
+      stroke: 'blue',
+      fill: 'yellow',
+      stroke_width: 4,
+      stroke_style: 'dashed',
+      corner: 'sharp',
+      text_align: 'left',
+      text_valign: 'top',
+    }
+    const { onlink } = setup({
+      objects: [
+        shape(first, { fill: 'red' }),
+        shape(second, { x: 300, fill: 'purple' }),
+      ],
+      nextStyle,
+    })
+    await fireEvent.click(
+      screen.getByRole('button', { name: 'Add an object from a page' }),
+    )
+    // Red and purple are taken; pink is the first colour used least.
+    expect(onlink).toHaveBeenLastCalledWith(
+      null,
+      'text',
+      expect.any(String),
+      expect.anything(),
+      { ...nextStyle, fill: 'pink' },
+    )
   })
 
   // FR-CANVAS-110, FR-CANVAS-111
