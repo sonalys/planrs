@@ -59,8 +59,11 @@ Three calls give a signed-in tab on a page of the demo workspace:
 1. Shell tool with `background: true`, `workdir` at the checkout root, and
    no `timeout` (a timeout stops it): `bash scripts/agent-env.sh up`
 2. Shell tool: `bash scripts/agent-env.sh wait --page "Feature tour"`, or
-   without `--page` for the welcome page. It prints `ready <url> (env:
-   <file>)` and `browser: <snippet>`.
+   without `--page` for the welcome page. It prints one line each:
+   `ready <url>`, `env: <file>`, `username: <name>`,
+   `password: <password>`, `containers: <names>`, and
+   `browser: <snippet>`. `up` prints the same lines but the snippet once
+   the preview is ready.
 3. `execute`: paste the snippet. It returns
    `{ tabID, login, shown, signedIn, title, blocks }` for a signed-in tab
    on that page.

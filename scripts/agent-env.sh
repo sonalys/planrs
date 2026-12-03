@@ -18,14 +18,16 @@
 #    timeout stops it); it then shows as a background task the user can
 #    close. It builds and starts everything on free ports, signs in
 #    (creating the administrator on a fresh database), and adds the demo
-#    content unless `--empty`. It prints `ready <url> (env: <file>)` and how
-#    to stop it, or `failed: <step>` and the end of that step's log. When a
-#    preview of this checkout is already running, it starts nothing and
-#    prints what `wait` prints.
-# 2. `wait` blocks until the preview is ready and prints two lines:
-#    `ready <url> (env: <file>)` and `browser: <snippet>`, a Code Mode
-#    snippet that opens a signed-in tab on the welcome page, or on the page
-#    `--page` names (case and a leading icon do not matter).
+#    content unless `--empty`. It prints `ready <url>`, `env: <file>`,
+#    `username: <name>`, `password: <password>`, `containers: <names>`, and
+#    how to stop it, or `failed: <step>` and the end of that step's log.
+#    When a preview of this checkout is already running, it starts nothing
+#    and prints what `wait` prints.
+# 2. `wait` blocks until the preview is ready and prints the same `ready`,
+#    `env`, `username`, `password`, and `containers` lines, then `browser:
+#    <snippet>`, a Code Mode snippet that opens a signed-in tab on the
+#    welcome page, or on the page `--page` names (case and a leading icon do
+#    not matter).
 # 3. Paste the snippet into `execute`; it returns the tab's id.
 #
 # Without the in-app browser tools, `shot` replaces step 3: it opens the
@@ -172,7 +174,35 @@ EOF
 }
 
 ready_line() { # url
-  echo "ready $1 (env: $env_file)"
+  echo "ready $1"
+  echo "env: $env_file"
+}
+
+# The administrator the session step signed in as, from its private
+# credentials file.
+cred_user='' cred_password=''
+read_credentials() {
+  cred_user='' cred_password=''
+  local line
+  [[ -r $credentials_file ]] || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    case $line in
+      USERNAME=*) cred_user=${line#USERNAME=} ;;
+      PASSWORD=*) cred_password=${line#PASSWORD=} ;;
+    esac
+  done <"$credentials_file"
+  [[ -n $cred_user && -n $cred_password ]]
+}
+
+# What a ready preview offers, after its `ready` line: who to sign in as,
+# and the containers it runs. Printed, never logged: the logs are readable
+# by every user on the host, the credentials file only by its owner.
+access_lines() { # container db-port
+  if read_credentials; then
+    echo "username: $cred_user"
+    echo "password: $cred_password"
+  fi
+  echo "containers: $1 (postgres on 127.0.0.1:$2)"
 }
 
 # --- Processes --------------------------------------------------------------
@@ -410,9 +440,10 @@ wait_ready() { # timeout [seen]
   done
 }
 
-# The two lines of a ready preview: its URL, and a browser snippet that
-# opens a signed-in tab on the welcome page, or on the page titled $1. The
-# page is looked up through the API with the session's cookie jar.
+# The lines of a ready preview: its URL, the administrator's username and
+# password, its containers, and a browser snippet that opens a signed-in tab
+# on the welcome page, or on the page titled $1. The page is looked up
+# through the API with the session's cookie jar.
 print_ready() { # [page]
   local args=() browser
   if [[ -n ${1:-} ]]; then
@@ -421,6 +452,7 @@ print_ready() { # [page]
   browser=$("${session_cmd[@]}" --url "${E[WEB_URL]}" --browser-only "${args[@]}") ||
     return 1
   ready_line "${E[WEB_URL]}"
+  access_lines "${E[PG_CONTAINER]:-$container}" "${E[DB_PORT]:-}"
   printf '%s\n' "$browser"
 }
 
@@ -712,6 +744,8 @@ cmd_up() {
   # ignored signal is inherited by the servers started above otherwise.
   trap '' PIPE
   say "$(ready_line "$web_url")"
+  # To the task output only, as the password must stay out of the log.
+  access_lines "$pg_container" "$db_port" 2>/dev/null || true
   say "close this task, or run 'bash scripts/agent-env.sh down', to stop it"
 
   # Serve until signalled; a server that exits ends the preview.
