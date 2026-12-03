@@ -36,7 +36,7 @@
 //!
 //! Audit events are emitted on the `audit` target for domain mutations:
 //! `user.created`, `user.updated`, `user.deleted`, `document.created`,
-//! `document.updated`, `document.metadata_changed`, `document.deleted`,
+//! `document.updated`, `document.deleted`,
 //! `document.restored`, `access.relation_set`,
 //! `access.relation_deleted`, `auth.login_succeeded`, and
 //! `auth.login_failed`. Session lifecycle events are emitted on the

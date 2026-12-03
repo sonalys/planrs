@@ -9,7 +9,13 @@ import { normalizeFolderIcon } from './pageModel'
 import type { DocumentSummary } from './types'
 
 export interface ResolvedFolder {
+  /** The folder's dotted tree path (`0.1`): routing, collapse, selection. */
   id: string
+  /**
+   * The id of the folder's block in the index document, which writes name
+   * it by (FR-INDEX-019).
+   */
+  blockId: string
   name: string
   icon: string
   depth: number
@@ -86,6 +92,7 @@ function resolveFolderNodes(
   seen: Set<string>,
   folderMap: Record<string, string>,
   allPages: DocumentSummary[],
+  rank: ReadonlyMap<string, number>,
 ): ResolvedFolder[] {
   const folders: ResolvedFolder[] = []
   for (let index = 0; index < nodes.length; index += 1) {
@@ -99,9 +106,8 @@ function resolveFolderNodes(
       folderMap[page.id] = id
     }
     pages.sort((left, right) => {
-      const order = node.order ?? []
-      const leftIndex = order.indexOf(left.id)
-      const rightIndex = order.indexOf(right.id)
+      const leftIndex = rank.get(left.id) ?? -1
+      const rightIndex = rank.get(right.id) ?? -1
       if (leftIndex !== -1 || rightIndex !== -1) {
         if (leftIndex === -1) return 1
         if (rightIndex === -1) return -1
@@ -116,9 +122,11 @@ function resolveFolderNodes(
       seen,
       folderMap,
       allPages,
+      rank,
     )
     folders.push({
       id,
+      blockId: node.id,
       name: node.name,
       icon: normalizeFolderIcon(node.icon),
       depth,
@@ -130,13 +138,26 @@ function resolveFolderNodes(
   return folders
 }
 
+/** Each id's first place in an order list. */
+function rankOf(order: readonly string[]): Map<string, number> {
+  const rank = new Map<string, number>()
+  order.forEach((id, index) => {
+    if (!rank.has(id)) rank.set(id, index)
+  })
+  return rank
+}
+
 /**
  * Turn the index tree into the sidebar folder tree. Callers pass only the
  * documents the session may read, so no page outside that set can appear.
+ * A folder's pages that `pageOrder` lists come first, in its order
+ * (FR-INDEX-006); the rest follow, most recently updated first
+ * (FR-INDEX-007).
  */
 export function resolveFolderTree(
   nodes: IndexNode[],
   allPages: DocumentSummary[],
+  pageOrder: readonly DocumentId[] = [],
 ): {
   folders: ResolvedFolder[]
   folderMap: Record<string, string>
@@ -144,7 +165,15 @@ export function resolveFolderTree(
 } {
   const seen = new Set<string>()
   const folderMap: Record<string, string> = {}
-  const folders = resolveFolderNodes(nodes, '', 0, seen, folderMap, allPages)
+  const folders = resolveFolderNodes(
+    nodes,
+    '',
+    0,
+    seen,
+    folderMap,
+    allPages,
+    rankOf(pageOrder),
+  )
   return {
     folders,
     folderMap,
@@ -333,20 +362,6 @@ export function topLevelFolderIds(ids: string[]): string[] {
   return unique.filter(
     (id) => !unique.some((other) => other !== id && id.startsWith(`${other}.`)),
   )
-}
-
-/** Sort dotted folder paths deepest-first so deletions can walk children. */
-export function sortPathsDescending(ids: string[]): string[] {
-  return ids.toSorted((left, right) => {
-    const a = left.split('.').map(Number)
-    const b = right.split('.').map(Number)
-    const length = Math.max(a.length, b.length)
-    for (let index = 0; index < length; index += 1) {
-      const difference = (b[index] ?? -1) - (a[index] ?? -1)
-      if (difference !== 0) return difference
-    }
-    return 0
-  })
 }
 
 /** Build the properties for a cloned folder, clearing inherited filter keys. */

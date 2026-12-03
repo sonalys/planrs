@@ -53,6 +53,7 @@ export function normalizeSnapshot(raw: Partial<Snapshot>): Snapshot {
     sections: raw.sections ?? {},
     properties: raw.properties ?? {},
     blocks: raw.blocks ?? null,
+    parents: raw.parents ?? {},
   }
 }
 

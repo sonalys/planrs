@@ -1,5 +1,4 @@
 import { ApiError } from '@/lib/api/client'
-import { withPageSocket } from '@/lib/api/documentSockets'
 import {
   cacheJson,
   isNetworkError,
@@ -7,11 +6,14 @@ import {
   readJsonArray,
 } from '@/lib/api/offline'
 import { DocumentSocket } from '@/lib/api/socket'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
-  INDEX_CONTENT_TYPE,
-  INDEX_TEMPLATE_SECTIONS,
-} from '@/lib/models/documentShapes'
+  errorText,
+  initWasm,
+  parseSnapshot,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
+import { readIndex, seedIndex } from '@/lib/collab/indexDocument'
+import { INDEX_CONTENT_TYPE } from '@/lib/models/documentShapes'
 import {
   findFolderById,
   firstFolderWithFilter,
@@ -19,17 +21,20 @@ import {
   type ResolvedFolder,
   resolveFolderTree,
 } from '@/lib/models/folders'
-import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import {
-  DEFAULT_INDEX_TREE_TEXT,
+  type DocumentId,
+  isDocumentId,
+  newDocumentId,
+  tryDocumentId,
+} from '@/lib/models/ids'
+import {
+  type IndexNode,
   type IndexTree,
-  parseIndexTree,
   renameResolvedFolders,
   treeStructureKey,
 } from '@/lib/models/indexTree'
 import type { DocumentSummary, Snapshot } from '@/lib/models/types'
 import { cacheRoute } from '@/lib/navigation/router'
-import { sameValue } from '@/lib/utils/equality'
 import { authState } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import {
@@ -39,7 +44,6 @@ import {
   syncDocuments,
 } from './documents.svelte'
 import { showNotice } from './notices.svelte'
-import { writeTemplateSection } from './pageCreate.svelte'
 import { closeSelectedPage } from './pageDocument.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
 import {
@@ -53,6 +57,40 @@ import { settingsState } from './settings.svelte'
 import { sidebarSelectionState } from './sidebarSelection.svelte'
 import { loadTrash } from './trash.svelte'
 
+function emptyIndexTree(): IndexTree {
+  return { nodes: [], pageOrder: [] }
+}
+
+/** Whether every folder of a cached tree names its block (DR-0060). */
+function cachedNodesUsable(value: unknown): value is IndexNode[] {
+  return (
+    Array.isArray(value) &&
+    value.every((node: unknown) => {
+      if (!node || typeof node !== 'object') return false
+      const { id, children } = node as Record<string, unknown>
+      return (
+        typeof id === 'string' &&
+        id !== '' &&
+        (children === undefined || cachedNodesUsable(children))
+      )
+    })
+  )
+}
+
+/**
+ * The tree this device cached for offline use, or null. A tree cached
+ * before folders were blocks names no folder by id, so nothing could be
+ * written through it; it is ignored.
+ */
+function cachedIndexTree(): IndexTree | null {
+  const cached = readJson<Partial<IndexTree> | null>('indexTree', null)
+  if (!cached || !cachedNodesUsable(cached.nodes)) return null
+  const pageOrder = Array.isArray(cached.pageOrder)
+    ? cached.pageOrder.filter(isDocumentId)
+    : []
+  return { nodes: cached.nodes, pageOrder }
+}
+
 class WorkspaceIndexState {
   indexId = $state<DocumentId | null>(
     tryDocumentId(readJson<string | null>('indexId', null)),
@@ -62,7 +100,7 @@ class WorkspaceIndexState {
   indexReady = $state(false)
   /** FR-SEED-012: no index exists and this session may not create one. */
   indexMissing = $state(false)
-  indexTree = $state<IndexTree>(readJson<IndexTree>('indexTree', { nodes: [] }))
+  indexTree = $state<IndexTree>(cachedIndexTree() ?? emptyIndexTree())
   indexSocket: DocumentSocket | null = null
   indexSnapshot: Snapshot | null = null
   indexResolveTimer: ReturnType<typeof setTimeout> | null = null
@@ -160,9 +198,18 @@ async function ensureIndexDocumentOnline(): Promise<{
   }
 
   const pages = await fetchAllPages({ content_type: PAGE_CONTENT_TYPE })
-  let index: DocumentSummary
+  // FR-INDEX-018, FR-INDEX-020: the index is created holding its folders as
+  // blocks and the title as a property, in the one write that creates it,
+  // so no other device can seed it; no shape, no section.
+  const id = newDocumentId()
   try {
-    index = await workspace.createDocument({ content_type: INDEX_CONTENT_TYPE })
+    await workspace.applyDocumentBatch([
+      {
+        id,
+        properties: { content_type: INDEX_CONTENT_TYPE },
+        update: await seededIndexState(),
+      },
+    ])
   } catch (error) {
     // A concurrent tab may have created the single workspace index first.
     const retry = await fetchAllPages({ content_type: INDEX_CONTENT_TYPE })
@@ -180,30 +227,23 @@ async function ensureIndexDocumentOnline(): Promise<{
     return { id: primary.id, created: false, pageCount: 0 }
   }
 
-  await withPageSocket(
-    index.id,
-    (document, pageSocket) => {
-      const shapeUpdate = document.defineShape(
-        'workspace-index',
-        JSON.stringify(INDEX_TEMPLATE_SECTIONS),
-      )
-      if (shapeUpdate.length > 0) pageSocket.sendUpdate(shapeUpdate)
-      writeTemplateSection(document, pageSocket, 'title', 'planrs')
-      writeTemplateSection(
-        document,
-        pageSocket,
-        'tree',
-        DEFAULT_INDEX_TREE_TEXT,
-      )
-      writeTemplateSection(document, pageSocket, 'scratch', '')
-    },
-    'tree',
-  )
   documentsState.pageTitles = {
     ...documentsState.pageTitles,
-    [index.id]: 'planrs',
+    [id]: 'planrs',
   }
-  return { id: index.id, created: true, pageCount: pages.length }
+  return { id, created: true, pageCount: pages.length }
+}
+
+/** FR-INDEX-018: the state a new index is created with (`seedIndex`). */
+async function seededIndexState(): Promise<Uint8Array> {
+  await initWasm()
+  const document = new WasmCrdtDocument()
+  try {
+    seedIndex(document)
+    return document.encodeState()
+  } finally {
+    document.free()
+  }
 }
 
 export async function connectIndex(id: DocumentId): Promise<void> {
@@ -287,7 +327,7 @@ export async function connectIndex(id: DocumentId): Promise<void> {
     await resolvePageTree(true)
   } catch (error) {
     if (workspaceIndexState.indexSocket !== metadataSocket) return
-    const cachedTree = readJson<IndexTree | null>('indexTree', null)
+    const cachedTree = cachedIndexTree()
     if (cachedTree && cachedTree.nodes.length > 0) {
       workspaceIndexState.indexTitle = readJson<string>('indexTitle', 'planrs')
       workspaceIndexState.indexTree = cachedTree
@@ -301,52 +341,43 @@ export async function connectIndex(id: DocumentId): Promise<void> {
   }
 }
 
+/**
+ * Reads the folder tree and the title from the held index document
+ * (FR-INDEX-020). True when what decides where pages go changed.
+ */
 function refreshIndexSnapshot(): boolean {
   if (!indexDocument) return false
+  let tree: IndexTree
   try {
     workspaceIndexState.indexSnapshot = parseSnapshot(indexDocument)
+    tree = readIndex(indexDocument)
   } catch (error) {
     workspaceIndexState.indexError = errorText(error)
     return false
   }
+  const title = workspaceIndexState.indexSnapshot.properties.title
   workspaceIndexState.indexTitle =
-    typeof workspaceIndexState.indexSnapshot.sections.title === 'string' &&
-    workspaceIndexState.indexSnapshot.sections.title.trim() !== ''
-      ? workspaceIndexState.indexSnapshot.sections.title
-      : 'planrs'
-  const raw =
-    typeof workspaceIndexState.indexSnapshot.sections.tree === 'string'
-      ? workspaceIndexState.indexSnapshot.sections.tree
-      : ''
-  if (raw.trim() === '') {
+    typeof title === 'string' && title.trim() !== '' ? title : 'planrs'
+  if (tree.nodes.length === 0) {
     workspaceIndexState.indexReady = false
-    workspaceIndexState.indexTree = { nodes: [] }
+    workspaceIndexState.indexTree = emptyIndexTree()
     lastIndexStructure = ''
-    workspaceIndexState.treeError = 'The page index has no tree.'
+    workspaceIndexState.treeError = 'The page index has no folder.'
     return false
   }
-  try {
-    const tree = parseIndexTree(raw)
-    const structure = treeStructureKey(tree.nodes)
-    const changed = structure !== lastIndexStructure
-    lastIndexStructure = structure
-    workspaceIndexState.indexTree = tree
-    workspaceIndexState.treeError = ''
-    workspaceIndexState.indexReady = true
-    if (!changed && workspaceIndexState.pageTree.length > 0) {
-      workspaceIndexState.pageTree = renameResolvedFolders(
-        tree.nodes,
-        workspaceIndexState.pageTree,
-      )
-    }
-    return changed
-  } catch (error) {
-    workspaceIndexState.indexReady = false
-    workspaceIndexState.indexTree = { nodes: [] }
-    lastIndexStructure = ''
-    workspaceIndexState.treeError = errorText(error)
-    return false
+  const structure = treeStructureKey(tree)
+  const changed = structure !== lastIndexStructure
+  lastIndexStructure = structure
+  workspaceIndexState.indexTree = tree
+  workspaceIndexState.treeError = ''
+  workspaceIndexState.indexReady = true
+  if (!changed && workspaceIndexState.pageTree.length > 0) {
+    workspaceIndexState.pageTree = renameResolvedFolders(
+      tree.nodes,
+      workspaceIndexState.pageTree,
+    )
   }
+  return changed
 }
 
 function scheduleResolveTree(): void {
@@ -433,7 +464,11 @@ export async function resolvePageTree(refetch = false): Promise<void> {
       folders,
       folderMap,
       resolvedPageIds: resolved,
-    } = resolveFolderTree(workspaceIndexState.indexTree.nodes, all)
+    } = resolveFolderTree(
+      workspaceIndexState.indexTree.nodes,
+      all,
+      workspaceIndexState.indexTree.pageOrder,
+    )
     workspaceIndexState.pageTree = folders
     workspaceIndexState.pageFolderMap = folderMap
     workspaceIndexState.resolvedPageIds = resolved
@@ -474,20 +509,32 @@ export async function resolvePageTree(refetch = false): Promise<void> {
   }
 }
 
-export async function saveTree(tree: IndexTree): Promise<boolean> {
-  if (!indexDocument || !workspaceIndexState.indexSocket) {
+/** Whether the index document is held, so `writeIndex` can write to it. */
+export function indexConnected(): boolean {
+  return indexDocument !== null && workspaceIndexState.indexSocket !== null
+}
+
+/**
+ * Changes the workspace index: `operation` writes to the held index
+ * document (one of `collab/indexDocument.ts`, naming folders by block id,
+ * FR-INDEX-019) and returns the updates it made, which are sent through the
+ * index socket in order; then the tree is read again. Resolves to whether
+ * anything was written: false when the operation changed nothing, or when
+ * the index is not connected or the write failed (the reason is in
+ * `indexError` or `treeError`).
+ */
+export async function writeIndex(
+  operation: (document: WasmCrdtDocument) => Uint8Array[],
+): Promise<boolean> {
+  const socket = workspaceIndexState.indexSocket
+  if (!indexDocument || !socket) {
     workspaceIndexState.indexError = 'The page index is not connected'
     return false
   }
   try {
-    const text = JSON.stringify(tree, null, 2)
-    const validated = parseIndexTree(text)
-    if (sameValue(validated, workspaceIndexState.indexTree)) return true
-    const update = indexDocument.setSection(
-      'tree',
-      JSON.stringify(JSON.stringify(validated, null, 2)),
-    )
-    if (update.length > 0) workspaceIndexState.indexSocket.sendUpdate(update)
+    const updates = operation(indexDocument)
+    for (const update of updates) socket.sendUpdate(update)
+    if (updates.length === 0) return false
     const changed = refreshIndexSnapshot()
     if (changed) await resolvePageTree()
     return true

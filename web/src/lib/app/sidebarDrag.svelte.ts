@@ -1,27 +1,22 @@
+import { moveFolders, placePages } from '@/lib/collab/indexDocument'
 import { endInternalDrag } from '@/lib/drag/internalDrag'
 import {
   findFolderById,
   type ResolvedFolder,
-  sortPathsDescending,
   topLevelFolderIds,
 } from '@/lib/models/folders'
 import type { DocumentId } from '@/lib/models/ids'
-import {
-  cloneTree,
-  findNodeAtPath,
-  findParentNode,
-  type IndexNode,
-  removeNodeAtPath,
-} from '@/lib/models/indexTree'
+import { pageOrderPlacement } from '@/lib/models/indexTree'
 import { sidebarDragIds } from '@/lib/navigation/sidebarDrag'
 import { authState } from './auth.svelte'
 import {
   moveFoldersToFolder,
   moveFoldersToRoot,
   movePagesToFolder,
+  shownFoldersAt,
 } from './sidebarActions.svelte'
 import { folderOrder, sidebarSelectionState } from './sidebarSelection.svelte'
-import { saveTree, workspaceIndexState } from './workspaceIndex.svelte'
+import { workspaceIndexState, writeIndex } from './workspaceIndex.svelte'
 
 class SidebarDragState {
   dragging = $state<
@@ -173,19 +168,34 @@ async function reorderFolders(
   const ordered = ids.toSorted(
     (left, right) => visualOrder.indexOf(left) - visualOrder.indexOf(right),
   )
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  const moving = ordered
-    .map((id) => findParentNode(tree.nodes, id)?.node)
-    .filter((node): node is IndexNode => node !== undefined)
+  const shown = new Map(
+    shownFoldersAt(ordered).map((folder) => [folder.id, folder.blockId]),
+  )
+  const moving = ordered.flatMap((id) => shown.get(id) ?? [])
   if (moving.length === 0) return
-  for (const id of sortPathsDescending(ordered)) {
-    removeNodeAtPath(tree.nodes, id)
-  }
-  const target = findParentNode(tree.nodes, targetId)
-  if (!target) return
-  const insert = target.index + (after ? 1 : 0)
-  target.parentArray.splice(insert, 0, ...moving)
-  await saveTree(tree)
+  // FR-INDEX-019: the target, its parent, and its siblings as the person
+  // saw them, named by block id.
+  const target = findFolderById(workspaceIndexState.pageTree, targetId)
+  if (!target?.blockId) return
+  const parentPath = targetId.includes('.')
+    ? targetId.slice(0, targetId.lastIndexOf('.'))
+    : null
+  const parent = parentPath
+    ? findFolderById(workspaceIndexState.pageTree, parentPath)
+    : null
+  if (parentPath !== null && !parent?.blockId) return
+  const siblings = parent?.children ?? workspaceIndexState.pageTree
+  // Before the target, or before its next sibling that is not moving.
+  const movingPaths = new Set(ordered)
+  const before = after
+    ? (siblings
+        .slice(siblings.findIndex((folder) => folder.id === targetId) + 1)
+        .find((folder) => !movingPaths.has(folder.id))?.blockId ?? null)
+    : target.blockId
+  const parentBlockId = parent?.blockId ?? null
+  await writeIndex((document) =>
+    moveFolders(document, moving, parentBlockId, before),
+  )
 }
 
 /**
@@ -211,17 +221,17 @@ async function reorderPages(
   if (targetOrder.length === 0) return
   if (!targetOrder.includes(targetPageId)) return
   const moving = targetOrder.filter((id) => pageIds.includes(id))
-  const remaining = targetOrder.filter((id) => !pageIds.includes(id))
-  const targetIndex = remaining.indexOf(targetPageId)
-  if (targetIndex < 0 || moving.length === 0) return
-  const insert = targetIndex + (after ? 1 : 0)
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  const node = findNodeAtPath(tree.nodes, folderId)
-  if (!node) return
-  node.order = [
-    ...remaining.slice(0, insert),
-    ...moving,
-    ...remaining.slice(insert),
-  ]
-  await saveTree(tree)
+  // FR-INDEX-021: only the moved pages, and the unlisted pages above the
+  // drop point, are written to the one page order.
+  const placement = pageOrderPlacement(
+    targetOrder,
+    workspaceIndexState.indexTree.pageOrder,
+    moving,
+    targetPageId,
+    after,
+  )
+  if (!placement) return
+  await writeIndex((document) =>
+    placePages(document, placement.ids, placement.before),
+  )
 }

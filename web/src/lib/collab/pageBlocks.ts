@@ -4,8 +4,8 @@ import { listRoot, mapRoot } from './pageBody'
 /**
  * The page's blocks in the page document (DR-0014, DR-0026).
  *
- * `map:page-blocks` maps each block's id to the block, a plain object whose
- * `id` is its key; `list:page-block-order` lists the ids in page order.
+ * `map:blocks` maps each block's id to the block, a plain object whose
+ * `id` is its key; `list:display-order` lists the ids in page order.
  * Changing a block sets its entry and never touches the order, so two people
  * who change one block at once leave one value. Inserting, removing, and moving
  * change the order list. Both live in the same CRDT document as the page
@@ -21,8 +21,8 @@ import { listRoot, mapRoot } from './pageBody'
  * These helpers mirror the Rust document API (`insert_page_block`,
  * `remove_page_block`, `set_page_block`, `set_page_blocks` in `src/crdt.rs`).
  */
-const PAGE_BLOCKS_ROOT = mapRoot('page-blocks')
-const PAGE_BLOCK_ORDER_ROOT = listRoot('page-block-order')
+const PAGE_BLOCKS_ROOT = mapRoot('blocks')
+const PAGE_BLOCK_ORDER_ROOT = listRoot('display-order')
 
 /** Origin of a structural write the app makes to the page document. */
 export const PAGE_STRUCTURE_ORIGIN = 'planrs-page-structure'

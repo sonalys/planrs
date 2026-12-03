@@ -2,6 +2,7 @@ import { tick } from 'svelte'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import { cacheJson, readJson } from '@/lib/api/offline'
 import { errorText } from '@/lib/api/wasm'
+import { addFolders, updateFolder } from '@/lib/collab/indexDocument'
 import {
   findFolderById,
   firstFolderWithFilter,
@@ -9,12 +10,7 @@ import {
   type ResolvedFolder,
 } from '@/lib/models/folders'
 import type { DocumentId } from '@/lib/models/ids'
-import {
-  cloneTree,
-  findNodeAtPath,
-  type IndexNode,
-  nextFolderKey,
-} from '@/lib/models/indexTree'
+import { newFolderBlock, pathOfFolder } from '@/lib/models/indexTree'
 import { requireLocalWrite } from './access.svelte'
 import { dialogsState } from './dialogs.svelte'
 import {
@@ -26,7 +22,7 @@ import { noticesState, showNotice } from './notices.svelte'
 import { newPage } from './pageCreate.svelte'
 import { pageTitleState } from './pageTitle.svelte'
 import { pushRoute, routingState } from './routing.svelte'
-import { saveTree, workspaceIndexState } from './workspaceIndex.svelte'
+import { workspaceIndexState, writeIndex } from './workspaceIndex.svelte'
 
 const storedSidebarCollapsedFolders = readJson<unknown>(
   'sidebarCollapsedFolders',
@@ -141,32 +137,24 @@ export async function createFolder(
 ): Promise<void> {
   const name = draftName.trim()
   if (name === '') return
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  let parentNode: IndexNode | null = null
+  // FR-INDEX-019: the parent the person saw, named by its block id.
+  let parent: ResolvedFolder | null = null
   if (parentId !== 'root') {
-    parentNode = findNodeAtPath(tree.nodes, parentId)
-    if (!parentNode) return
+    parent = findFolderById(workspaceIndexState.pageTree, parentId)
+    if (!parent?.blockId) return
   }
-  const key = nextFolderKey(parentNode?.filter ?? {})
-  const node: IndexNode = {
-    name,
-    icon: '📁',
-    filter: { folder: key },
-    children: [],
-  }
-  let newPath: string
-  if (parentNode) {
-    parentNode.children = [...(parentNode.children ?? []), node]
-    newPath = `${parentId}.${parentNode.children.length - 1}`
-  } else {
-    tree.nodes.push(node)
-    newPath = String(tree.nodes.length - 1)
-  }
+  const block = newFolderBlock(parent?.filter ?? {}, name, '📁')
+  const parentBlockId = parent?.blockId ?? null
   workspaceTreeState.creatingFolderParentId = null
-  const saved = await saveTree(tree)
+  const saved = await writeIndex((document) =>
+    addFolders(document, [{ block, parent: parentBlockId }]),
+  )
   if (!saved) return
-  routingState.selectedFolderId = newPath
-  pushRoute(routingState.selectedId, newPath)
+  const newPath = pathOfFolder(workspaceIndexState.indexTree.nodes, block.id)
+  if (newPath !== null) {
+    routingState.selectedFolderId = newPath
+    pushRoute(routingState.selectedId, newPath)
+  }
   showNotice(`Folder "${name}" created.`)
 }
 
@@ -181,12 +169,17 @@ export async function saveFolderRename(draftName: string): Promise<void> {
   if (!workspaceTreeState.renamingFolderId) return
   const name = draftName.trim()
   if (name === '') return
-  const tree = cloneTree(workspaceIndexState.indexTree)
-  const node = findNodeAtPath(tree.nodes, workspaceTreeState.renamingFolderId)
+  const folder = findFolderById(
+    workspaceIndexState.pageTree,
+    workspaceTreeState.renamingFolderId,
+  )
   workspaceTreeState.renamingFolderId = null
-  if (!node || node.name === name) return
-  node.name = name
-  const saved = await saveTree(tree)
+  if (!folder?.blockId || folder.name === name) return
+  const blockId = folder.blockId
+  // FR-INDEX-019: writes nothing when the index no longer shows the folder.
+  const saved = await writeIndex((document) =>
+    updateFolder(document, blockId, { name }),
+  )
   if (saved) showNotice(`Folder renamed to "${name}".`)
 }
 

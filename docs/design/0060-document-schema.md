@@ -1,0 +1,290 @@
+# DR-0060: A document is blocks by id, their order, their fields, properties, and a register of what it depends on; entries, rows, and canvas objects are blocks of the page, not documents; no shape, no sections; the server edits no document
+
+Status: accepted (2026-12-03); stage 1 is implemented and supersedes how
+DR-0009 stores the workspace index; the later stages follow and will
+supersede the shape and sections of DR-0001 and DR-0002, the server
+commands of DR-0056, and the `sections` subscription mode of DR-0052;
+builds on DR-0058
+
+## Context
+
+DR-0058 gave a document a grammar: a root's name starts with its kind, maps
+and lists hold plain values, an object with identity is an entry of a flat
+map by id, and order is a list of ids. A page's blocks follow it. The rest
+of a document does not:
+
+- **A document still has a shape and sections.** The server stores a shape
+  (`map:shape`), checks every section value against it, and edits
+  documents itself through two commands (`define_shape`, `set_section`).
+  It never interprets a section value: it carries them. The browser knows
+  what a document holds from its content type and from the type each block
+  names, so the shape tells nobody anything, and the commands are the only
+  reason the server writes to a document at all.
+- **Whole collections are one value.** A checklist's entries are one array
+  in a section, the workspace's folder tree one JSON string, a table's
+  columns, row order, and cell links one block value, a list or dictionary
+  property one value. Each is replaced whole, so two people who add an
+  entry, rename a folder while another moves one, or rename a column while
+  another adds a row, lose one of the two changes.
+- **Every entry, row, and shape is a document.** A checklist entry, a table
+  row, and a canvas object each have a document of their own, and a list
+  and a canvas checklist one more. A page with a table of two thousand rows
+  is two thousand documents: as many rows in the database, access checks,
+  and subscriptions, each asked for by itself in a mode of its own
+  (`sections`) that sends JSON values beside the CRDT. Adding a row is two
+  writes to two documents, with every state in between to recover from.
+  The specifications already tell these apart from what needs a document:
+  a row or an entry the table or list made for itself belongs to it alone
+  (DR-0023), as opposed to one that points at a page of its own.
+- **The server cannot help with what does cross documents**, because
+  nothing tells it what a document depends on.
+
+The requirements are added, stage by stage, to
+[`product.spec.md`](../specs/product.spec.md) and the feature specs named
+under "Stages".
+
+## Decision
+
+### What every document holds
+
+A document has these roots and, beyond rich text, no others the protocol
+knows:
+
+| Root | Holds |
+| --- | --- |
+| `map:properties` | The document's named values, one entry a name. |
+| `map:blocks` | Its blocks by id. A block is a plain object with its `id` and a `type`; the type tells the browser what the block holds. |
+| `map:parents` | For a block that lies inside another, the id of that block. A block with no entry is at the top. |
+| `list:display-order` | The ids of the blocks that are shown, in order. Blocks of one parent are shown in the order their ids have in this one list. |
+| `map:fields` | The values of a block that change by themselves, one entry a value, keyed by the block's id and the value's name (`<block>\|<name>`). |
+| `map:references` | The documents this one depends on: the target's id, and how much of it a reader needs (`all` or `properties`). |
+| `map:mentions` | The members this document tags: the member's id. |
+| `text:<name>` | Rich text. |
+
+- **No shape, no sections.** What was a section is a property or a set of
+  blocks. The server stores no shape, checks no value against one, and has
+  no command: only members' devices write to a document.
+- **A block is shown when the list names it and the map holds it.** It
+  lies where `map:parents` says and is shown at the first place its id has
+  in `list:display-order`; a block the list does not name is not shown.
+  So adding, removing, changing, moving, and reordering are separate
+  writes that merge: a change to a block and a move of it both stay, two
+  people adding blocks both succeed, and a block one person removed while
+  another changed it, or moved it, stays removed. (One the other both
+  changed and moved comes back as that person left it: they wrote the
+  block and its place anew, which is what adding it is.) A reader shows at the top a block
+  whose parent is gone, and one whose parents close a loop (two people
+  moved two blocks into each other).
+- **A document is changed by the core.** Every change to a document is an
+  operation of the shared core, called through WASM in the browser, that
+  makes the change in one transaction and returns the update: adding
+  blocks with where they lie, moving them, removing a block with what is
+  inside it, changing a block's fields, placing ids in a list. The rules
+  that keep a document sound (nothing moves into itself, nothing is
+  written to a block that is gone) are the core's, the same for the
+  browser, the device's offline copy, scripts, and the server's tests.
+  TypeScript decides what to do and never edits the CRDT itself, with one
+  exception: the rich-text editor writes its own transactions to the
+  JavaScript copy its binding needs, and a change of blocks that has to be
+  one step of the editor's history with the text is made there with it.
+- **Ids are generated.** A block's id is random, also for what a new
+  workspace is seeded with; nothing derives an id from a name or a place.
+  What is seeded is written in the write that creates its document, so two
+  devices cannot each seed it. (The workspace's root folder keeps the one
+  fixed id the access model names it by.)
+- **One place owns a piece of data.** A list, a table, or a block is
+  written where it lives. Anywhere else shows it through a view, and a
+  view never writes: there is no second document that links to a list and
+  edits it as its own. (The linked checklist, a page whose own list was
+  another page's, is removed with the sections that held it.)
+- **A block is replaced whole; its fields are not.** What a block is (its
+  type, what it points at) is one value. What two people change at the
+  same time without meaning to undo each other (a cell of a row, the tick
+  of an entry, where a shape is and what colour it has) is a field of the
+  block: an entry of `map:fields` of its own, so each is the last value
+  written to it and none replaces another. Removing a block removes its
+  fields; a field left behind by a block that is gone is not read.
+
+### What each kind of document does with it
+
+- **A page holds what it owns.** Its body is blocks, as today (`text`,
+  `heading`, `checklist`, `table`, `view`, `canvas`, `image`, `link`). What
+  a block of the page is made of is blocks inside that block, in the same
+  document: there is no document for a list, a table, an entry, a row, or
+  a shape. A page and all of it is one document, loaded and subscribed to
+  once, and a change to it is one write.
+- **Checklist.** Every entry is a block of its own inside the checklist
+  block (`entry`), with the schema of a checklist entry: `checked`, a
+  truth value, and `label`, its text; its `indent` beside them. Adding,
+  removing, indenting, reordering, ticking, and relabelling entries merge.
+- **Table.** Every row is a block of its own inside the table block
+  (`row`), and so is every column (`column`: its `name` and its `type`);
+  `list:display-order` orders each among its own kind. The columns are the
+  table's header, and the header is the schema of its rows: a row has one
+  value for each column, named by the column's id and of the column's
+  type. Adding a row, renaming a column, reordering either, and changing
+  two cells of one row merge.
+- **A block says which block owns it.** A block read from the core
+  carries `parent`, the id of the block it lies inside: an entry names its
+  checklist, a row and a column their table, an object its canvas. It is
+  the entry of `map:parents`, so it is there for every block that has an
+  owner and changes when the block is moved, without the block being
+  rewritten.
+- **A block is read whole and stored field by field.** The browser reads
+  and writes an entry as `{ id, type, parent, checked, label, indent }`
+  and a row as its id, its table, and its values by column. The core stores each of those values
+  as a field of the block (`map:fields`), so that ticking an entry while
+  someone relabels it, or filling two cells of one row at once, keeps
+  both; how a block is stored is the core's concern alone.
+- **Canvas.** An object is a block inside the canvas block (its kind);
+  where it is, its size, and how it is drawn are fields, one each, so
+  moving a shape and recolouring it both stay. Objects stack in the order
+  the list gives them. An object that holds a table or a checklist holds
+  its rows and entries as blocks inside it.
+- **A row or an entry may point at a page.** One that shows a page of its
+  own (its cells or its label and tick read from that page's properties)
+  names that page instead of holding values. That page keeps its identity,
+  its access, and its place in the workspace; it is the one case where an
+  entry or a row has a document.
+- **No document is part of another.** Today a list, an entry, a row, and a
+  shape are documents that name the page they belong to (`parent`) and the
+  block of it they were made for (`source`), and take their access from
+  that page (DR-0023). Once they are blocks, nothing sets either: a
+  document is a page, the workspace index, or a blob, placed by its folder
+  alone. `parent`, `source`, access inherited from a parent, and the
+  deletion of a page's parts with it are then removed.
+- **Workspace index.** A folder is a block (`folder`: name, icon, filter);
+  where it lies is its entry in `map:parents`; folders of one parent are
+  ordered by `list:display-order`. The manual order of pages is a list of
+  page ids (`list:page-order`), read the same way. Renaming a folder,
+  moving it, deleting it, adding one, and reordering pages are writes to
+  different entries: none undoes another.
+- **List and dictionary properties.** The property names a block
+  (`list` or `dict`); its items are blocks inside that block (an item's
+  value, and for a dictionary its key), ordered by `list:display-order`.
+  Two people adding items both succeed.
+
+### What the server does with the register
+
+- **A document says what it depends on.** Whoever writes a block or a
+  property that names another document also writes that document's id to
+  `map:references`, with `all` when a reader needs the whole document (the
+  page a view shows a block of) and `properties` when it needs its
+  properties (a page a row or an entry points at, a referenced value).
+  What a page is made of is in the page, so the register names only what
+  lies in another document. The key is the
+  target's id, so two people registering one target leave one entry.
+  A structural write reconciles the register with what the document names.
+- **A document says whom it tags.** Whoever writes a mention of a member,
+  in text or as a property's value, also writes that member's id to
+  `map:mentions`, and a structural write reconciles it with what the
+  document holds, as for references. The server knows from a stored update
+  that the register changed and reads who was added, without reading the
+  document's text: what it does with that (telling the member, listing
+  where a member is tagged) is for later, and needs no change to
+  documents then.
+- **A subscription may follow it.** A subscription that asks to follow is
+  answered with the document and, for every document its register names
+  that the member may read, that document too (and, for `all`, what that
+  one's register names), each as a subscription of its own, within a limit
+  on how many. When an update adds to a followed register, the server sends
+  and subscribes the new target; when the register lets go of one, the
+  server lets go of it. The browser may name what it already holds of each,
+  as it does for one document (DR-0058).
+- **One controller knows who needs a document.** The server keeps, for
+  every document somebody is subscribed to, the sessions that need its
+  updates, its register as last stored, and the sessions that follow that
+  register. A stored update is handed to its document's subscribers with
+  one lookup, with no task for each subscription. Whether an update
+  changed the register is known when it is stored, and what was added and
+  what was let go is worked out once, for every follower. What stays the
+  session's own is what differs from one member to the next: whether it may
+  read a target, the first state of a target it is newly given, and how
+  many documents it follows name each target, so that a target is let go
+  when the last of them lets go of it. A subscription the browser asked for
+  itself is never let go this way.
+- **What a followed document depends on stays in memory with it.** While
+  somebody follows a document, the server keeps the documents its register
+  names in its document cache, loaded with the document in one read and not
+  evicted before it: everyone who opens the page needs them, so they are
+  encoded once and handed to each. A target is let go of when no followed
+  document names it any more. The cache's limit then counts what is held
+  for followed documents, by size, so a page that names thousands of rows
+  cannot hold more than its share.
+- **`sections` becomes `properties`.** A subscription that needs a
+  document's properties, and not its state, gets them as one value.
+
+## Consequences
+
+- **Positive** — One way to hold a collection, in every kind of document,
+  that merges concurrent changes. A page is one document however many
+  rows, entries, and shapes it has: one load, one subscription, one access
+  check, and one write for a change. The server reads two roots
+  (`map:properties` for the listing, `map:references` to follow) and
+  checks the grammar and its limits; it stores no shape and writes to no
+  document. A page with its lists, tables, and their entries is one request.
+- **Negative** — Every reader has to tolerate what merging leaves: an id
+  listed twice, a listed id with no block, a block left in the map
+  unlisted, a parent that is gone or loops. A register can lag behind the document (a block that names a
+  target somebody just unregistered), so a reader still subscribes by
+  itself to what a document names and the register lacks. Typed checks of a
+  section's value are gone from the server; the browser validates what it
+  reads. A row, an entry, or a shape the page made has no trash and no
+  history of its own: removing one is an edit of the page, undone as one.
+  Everyone who reads a page receives all of it, a large table included.
+  Stored documents are not converted.
+- **Invariants** — A block is shown once. A block's content, its place, and
+  its order change independently. The register's key is the target's id.
+  The server writes to no document.
+- **Follow-up** — Content types of their own for lists, tables, rows, and
+  canvas objects, which are pages told apart by their parent today.
+
+## Stages
+
+Each stage is merged by itself and leaves the product working.
+
+1. Roots `map:blocks`, `list:display-order`, and `map:parents`, blocks
+   written by id, the register in the core; the workspace index as blocks.
+2. `map:fields`; checklist entries as blocks of the page.
+3. Table rows, columns, and cells as blocks of the page.
+4. Canvas objects as blocks of the page.
+5. `parent`, `source`, and what the server does for a document's parts
+   (access through the parent, their deletion with it) removed; DR-0023
+   superseded.
+6. Shape, sections, and the server's commands removed; `sections`
+   subscriptions become `properties`; wire version 3.
+7. List and dictionary properties as blocks.
+8. The registers of references and of mentions, followed subscriptions,
+   the controller, and what stays cached.
+
+## Alternatives considered
+
+- **Sections kept as entries of `map:properties`** — the smallest change,
+  and it keeps every whole-value collection as it is.
+- **A register keyed by an id of its own** — two people registering one
+  target at once would leave two entries; the target's id as the key
+  cannot.
+- **An order list for every parent** — a move would be a removal from one
+  list and an insertion into another, which two people can leave half
+  done, and every parent would be a root. One list orders all siblings.
+- **Fractional order keys in each block** — no list at all, at the cost of
+  a key generator in two languages and a move that rewrites the block.
+- **Entries, rows, and shapes as documents, each named by a block** — what
+  the product did, and the first form of this record. It keeps a trash and
+  a history for each, at the cost of a document, an access check, and a
+  subscription for each, and of every addition being two writes. What
+  needs an identity and access of its own is a page a row or an entry
+  points at, which stays.
+- **A list and a table as a document of their own, named by a block of the
+  page** — one document for each instead of one for each entry, but still
+  a second document to load, follow, and keep in step with its page.
+
+## Code anchors
+
+- Stage 1: `src/crdt.rs` (`set_block`, `add_block`, `remove_block`,
+  `move_block`, `set_block_parent`, `shown_block_parents`, `place_in_list`,
+  `references`, `set_reference`); `web/src/lib/models/indexTree.ts`
+  (`readIndexTree`, `pageOrderPlacement`),
+  `web/src/lib/collab/indexDocument.ts`,
+  `web/src/lib/app/workspaceIndex.svelte.ts` (`writeIndex`).
+- Later stages: to be filled in as each lands.

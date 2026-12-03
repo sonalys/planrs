@@ -22,6 +22,16 @@ export class WasmAccessControl {
 export class WasmCrdtDocument {
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * Adds a block inside the block `parent`, or at the top, before
+     * the block `before` or last, in one update.
+     */
+    addBlock(value_json: string, before?: string | null, parent?: string | null): Uint8Array;
+    /**
+     * Adds the blocks `blocks_json` lists (`{ block, parent?, before? }`
+     * each), in one update.
+     */
+    addBlocks(blocks_json: string): Uint8Array;
     applyUpdate(update: Uint8Array | number[]): void;
     defineShape(name: string, sections_json: string): Uint8Array;
     /**
@@ -31,6 +41,10 @@ export class WasmCrdtDocument {
     encodeState(): Uint8Array;
     getSection(section: string): string;
     insertPageBlock(index: number, value_json: string): Uint8Array;
+    /**
+     * The ids the list root `list:<name>` holds, as a JSON array.
+     */
+    listIds(name: string): string;
     loadSnapshot(snapshot: Uint8Array | number[]): void;
     /**
      * Merges an update the server stored, or one the editor bound to
@@ -39,12 +53,73 @@ export class WasmCrdtDocument {
      * outside rich text changed.
      */
     mergeTrustedUpdate(update: Uint8Array | number[]): boolean;
+    /**
+     * Moves a shown block before the block `before`, or last.
+     */
+    moveBlock(id: string, before?: string | null): Uint8Array;
+    /**
+     * Moves the shown blocks `ids_json` lists inside the block
+     * `parent`, or to the top, before the block `before` or last, in
+     * one update. Nothing moves into itself or into what lies in it.
+     */
+    moveBlocks(ids_json: string, parent?: string | null, before?: string | null): Uint8Array;
+    /**
+     * Moves an id in the list root `list:<name>` before `before`, or
+     * last, adding it when the list does not hold it.
+     */
+    moveInList(name: string, id: string, before?: string | null): Uint8Array;
     constructor();
+    /**
+     * Changes fields of a shown block (`null` removes a field); a
+     * block that is not shown is left alone.
+     */
+    patchBlock(id: string, patch_json: string): Uint8Array;
+    /**
+     * Puts the ids `ids_json` lists, in their order, in the list root
+     * `list:<name>` before `before`, or last, in one update.
+     */
+    placeInList(name: string, ids_json: string, before?: string | null): Uint8Array;
+    /**
+     * The register of the documents this one depends on, as a JSON
+     * object from the target's id to `all` or `properties`.
+     */
+    references(): string;
+    /**
+     * Removes the blocks `ids_json` lists and every block inside
+     * them, in one update.
+     */
+    removeBlockTrees(ids_json: string): Uint8Array;
+    /**
+     * Removes a block, its place, and where it lay.
+     */
+    removeBlock(id: string): Uint8Array;
+    /**
+     * Removes the blocks whose ids `ids_json` lists, in one update.
+     */
+    removeBlocks(ids_json: string): Uint8Array;
+    /**
+     * Removes an id from the list root `list:<name>`.
+     */
+    removeFromList(name: string, id: string): Uint8Array;
     removePageBlock(index: number): Uint8Array;
     removeProperty(name: string): Uint8Array;
+    /**
+     * Puts a block inside another, or at the top.
+     */
+    setBlockParent(id: string, parent?: string | null): Uint8Array;
+    /**
+     * Writes a block under its id; one the document does not show is
+     * placed before the block `before`, or last (DR-0060).
+     */
+    setBlock(value_json: string, before?: string | null): Uint8Array;
     setPageBlock(index: number, value_json: string): Uint8Array;
     setPageBlocks(blocks_json: string): Uint8Array;
     setProperty(name: string, value_json: string): Uint8Array;
+    /**
+     * Registers a document this one depends on, with `all` or
+     * `properties`; `null` takes it out of the register.
+     */
+    setReference(id: string, need?: string | null): Uint8Array;
     setSection(section: string, value_json: string): Uint8Array;
     snapshot(): string;
 }
@@ -107,19 +182,35 @@ export interface InitOutput {
     readonly wasmaccesscontrol_hasDocument: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_isAdmin: (a: number) => number;
     readonly wasmaccesscontrol_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly wasmcrdtdocument_addBlock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly wasmcrdtdocument_addBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly wasmcrdtdocument_listIds: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_mergeTrustedUpdate: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_moveBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_moveBlocks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly wasmcrdtdocument_moveInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasmcrdtdocument_new: () => number;
+    readonly wasmcrdtdocument_patchBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly wasmcrdtdocument_references: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_removeBlock: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_removeBlockTrees: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_removeBlocks: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_removeFromList: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_setReference: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;

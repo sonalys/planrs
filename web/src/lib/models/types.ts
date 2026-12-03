@@ -296,6 +296,8 @@ export interface Snapshot {
   sections: Record<string, unknown>
   properties: Record<string, unknown>
   blocks?: PageSectionEntry[] | null
+  /** The shown block each shown block lies inside, by id (DR-0060). */
+  parents?: Record<string, string>
 }
 
 export const MAX_REFERENCE_INDENT = 3

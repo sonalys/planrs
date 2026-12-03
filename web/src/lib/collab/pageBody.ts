@@ -29,7 +29,7 @@ export function mapRoot(name: string): string {
 
 /**
  * The name of a Yjs root that is a list of plain values, such as
- * `list:page-block-order`. Every `Y.Array` root the client creates or reads
+ * `list:display-order`. Every `Y.Array` root the client creates or reads
  * is named through this.
  */
 export function listRoot(name: string): string {

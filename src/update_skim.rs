@@ -770,7 +770,7 @@ mod tests {
     fn the_ranges_match_the_yrs_decoder_for_every_kind_of_content() {
         let doc = Doc::with_client_id(7);
         let map = doc.get_or_insert_map("map:properties");
-        let order = doc.get_or_insert_array("list:page-block-order");
+        let order = doc.get_or_insert_array("list:display-order");
         let fragment = doc.get_or_insert_xml_fragment("text:page-body");
         let text = {
             let mut txn = doc.transact_mut();
@@ -920,7 +920,7 @@ mod tests {
             assert!(named.names_root);
         }
         assert!(skim(&item(CONTENT_ANY, b"list:x", None, &value)).is_ok());
-        assert!(skim(&item(CONTENT_ANY, b"list:page-block-order", None, &value)).is_ok());
+        assert!(skim(&item(CONTENT_ANY, b"list:display-order", None, &value)).is_ok());
         assert!(skim(&item(CONTENT_TYPE, b"text:page-body", None, &element[1..])).is_ok());
         assert!(skim(&item(CONTENT_TYPE, b"text:x", None, &[TYPE_XML_TEXT])).is_ok());
         assert!(skim(&item(CONTENT_DELETED, b"map:properties", Some(b"k"), &[1])).is_ok());
@@ -957,7 +957,7 @@ mod tests {
             ),
             (
                 "an entry of a list",
-                item(CONTENT_ANY, b"list:page-block-order", Some(b"k"), &value),
+                item(CONTENT_ANY, b"list:display-order", Some(b"k"), &value),
             ),
             (
                 "an entry of rich text",
@@ -982,12 +982,7 @@ mod tests {
             ),
             (
                 "a shared type in a list",
-                item(
-                    CONTENT_TYPE,
-                    b"list:page-block-order",
-                    None,
-                    &[TYPE_XML_TEXT],
-                ),
+                item(CONTENT_TYPE, b"list:display-order", None, &[TYPE_XML_TEXT]),
             ),
             ("a nested map", item(CONTENT_TYPE, b"text:x", None, &[1])),
             ("a nested list", item(CONTENT_TYPE, b"text:x", None, &[0])),

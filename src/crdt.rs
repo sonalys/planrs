@@ -36,11 +36,65 @@ pub const STRUCTURAL_PROPERTY_KEYS: [&str; 3] = ["content_type", "folder", "pare
 /// object the server never interprets (text, headings, checklists, tables,
 /// and views alike). Two people changing one block resolve to one value;
 /// there is never a second block with its id (DR-0058).
-pub const PAGE_BLOCKS_ROOT: &str = "map:page-blocks";
+pub const PAGE_BLOCKS_ROOT: &str = "map:blocks";
 
 /// The order of a page's blocks: a list of their ids. Only this list
 /// changes when a block is inserted, removed, or moved.
-pub const PAGE_BLOCK_ORDER_ROOT: &str = "list:page-block-order";
+pub const PAGE_BLOCK_ORDER_ROOT: &str = "list:display-order";
+
+/// Where a block lies when it lies inside another: the block's id to its
+/// parent's (DR-0060). A block with no entry is at the top. Kept apart
+/// from the block itself, so moving a block and changing it both stay.
+pub const BLOCK_PARENTS_ROOT: &str = "map:parents";
+
+/// The documents a document depends on (DR-0060): the target's id to how
+/// much of it a reader needs. The key is the target's id, so two people
+/// registering one target leave one entry. A subscription that follows the
+/// document is given what this names.
+pub const REFERENCES_ROOT: &str = "map:references";
+
+/// How much of a document it depends on a reader needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ReferenceNeed {
+    /// Its properties.
+    Properties,
+    /// The whole document, and what that one depends on.
+    All,
+}
+
+impl ReferenceNeed {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Properties => "properties",
+            Self::All => "all",
+        }
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        match value {
+            "properties" => Some(Self::Properties),
+            "all" => Some(Self::All),
+            _ => None,
+        }
+    }
+}
+
+/// How many entries of a document's register are read: a document that
+/// names more is followed for these, the smallest ids.
+pub const MAX_REFERENCES: usize = 10_000;
+
+/// A block to add, with where it goes ([`CrdtDocument::add_blocks`]).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct NewBlock {
+    pub block: Value,
+    /// The block it lies inside; none for the top.
+    #[serde(default)]
+    pub parent: Option<String>,
+    /// The block it is shown before; none for last.
+    #[serde(default)]
+    pub before: Option<String>,
+}
 
 /// The root that holds a document's shape. The name of every root starts
 /// with its kind (`map:`, `list:`, `text:`; DR-0058); these are the roots
@@ -417,6 +471,9 @@ pub struct CrdtSnapshot {
     pub properties: serde_json::Map<String, Value>,
     #[serde(default)]
     pub blocks: Vec<Value>,
+    /// The parent of each shown block that lies inside another (DR-0060).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub parents: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -462,6 +519,11 @@ pub struct CrdtDocument {
     properties: MapRef,
     page_blocks: MapRef,
     page_block_order: ArrayRef,
+    block_parents: MapRef,
+    references: MapRef,
+    /// Set whenever the register of what the document depends on changes.
+    #[cfg(not(target_arch = "wasm32"))]
+    references_changed: Arc<AtomicBool>,
     /// Set whenever a structural root (shape, sections, properties, page
     /// layout) changes. Rich-text fragments are separate roots, so ordinary
     /// typing does not set it. Used to skip full snapshot validation on the
@@ -563,6 +625,17 @@ impl CrdtDocument {
         let properties = doc.get_or_insert_map(PROPERTIES_ROOT);
         let page_blocks = doc.get_or_insert_map(PAGE_BLOCKS_ROOT);
         let page_block_order = doc.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
+        let block_parents = doc.get_or_insert_map(BLOCK_PARENTS_ROOT);
+        let references = doc.get_or_insert_map(REFERENCES_ROOT);
+        #[cfg(not(target_arch = "wasm32"))]
+        let references_changed = Arc::new(AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let observed_references = references_changed.clone();
+            references.observe_deep("references_changed", move |_txn, _events| {
+                observed_references.store(true, Ordering::Relaxed);
+            });
+        }
         let structure_changed = Arc::new(AtomicBool::new(false));
         // Any event below a structural root counts, whatever shared type
         // raised it. A value in these roots may itself be a shared type, and
@@ -572,6 +645,7 @@ impl CrdtDocument {
             (&shape, "shape_changes"),
             (&sections, "section_structure"),
             (&properties, "property_structure"),
+            (&block_parents, "block_parents_structure"),
         ] {
             let observed_structure = structure_changed.clone();
             root.observe_deep(key, move |_txn, _events| {
@@ -627,6 +701,10 @@ impl CrdtDocument {
             properties,
             page_blocks,
             page_block_order,
+            block_parents,
+            references,
+            #[cfg(not(target_arch = "wasm32"))]
+            references_changed,
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
@@ -739,6 +817,7 @@ impl CrdtDocument {
     ) -> (Result<T, CrdtError>, Option<Vec<u8>>) {
         self.take_section_changes();
         self.properties_changed.store(false, Ordering::Relaxed);
+        self.references_changed.store(false, Ordering::Relaxed);
         let recorder = UpdateRecorder::default();
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
         let result = edit(self);
@@ -1051,6 +1130,575 @@ impl CrdtDocument {
         Ok(())
     }
 
+    /// Writes a block under its id (DR-0060): the block it already is
+    /// changes nothing, another value replaces it, and a block the document
+    /// does not show is placed before the block `before` or, when that is
+    /// none or not shown, last. Its place is otherwise left as it is.
+    pub fn set_block(&mut self, value: &Value, before: Option<&str>) -> Result<(), CrdtError> {
+        let (id, block) = Self::stored_page_block(value)?;
+        let mut txn = self.doc.transact_mut();
+        self.write_block(&mut txn, id, block, before)
+    }
+
+    /// Adds a block inside the block `parent`, or at the top, in one
+    /// transaction: the block, where it lies, and its place before the
+    /// block `before` or last. A block the document already shows is
+    /// changed and put there, keeping its place in the order.
+    pub fn add_block(
+        &mut self,
+        value: &Value,
+        before: Option<&str>,
+        parent: Option<&str>,
+    ) -> Result<(), CrdtError> {
+        let (id, block) = Self::stored_page_block(value)?;
+        if parent == Some(id.as_str()) {
+            return Err(CrdtError::InvalidSnapshot(
+                "a block cannot lie inside itself".to_string(),
+            ));
+        }
+        let mut txn = self.doc.transact_mut();
+        match parent {
+            Some(parent) => {
+                self.block_parents
+                    .try_update(&mut txn, id.as_str(), Any::String(parent.into()));
+            }
+            None => {
+                self.block_parents.remove(&mut txn, &id);
+            }
+        }
+        self.write_block(&mut txn, id, block, before)
+    }
+
+    fn write_block(
+        &self,
+        txn: &mut yrs::TransactionMut<'_>,
+        id: String,
+        block: Any,
+        before: Option<&str>,
+    ) -> Result<(), CrdtError> {
+        let order = self.stored_block_order(txn)?;
+        let shown = order.contains(&id) && self.page_blocks.get(txn, &id).is_some();
+        self.page_blocks.try_update(txn, id.clone(), block);
+        if !shown {
+            // A place the list kept for a block that was gone is not its.
+            self.remove_from_order(txn, &id)?;
+            let place = self.place_before(txn, before)?;
+            self.page_block_order.insert(txn, place, id);
+        }
+        Ok(())
+    }
+
+    /// Adds several blocks in one transaction, each inside the block it
+    /// names or at the top, before the block it names or last, in the order
+    /// given: what seeds a document, or copies a tree of blocks, is one
+    /// update. A block whose parent is neither shown nor added before it is
+    /// not added. Returns how many were.
+    pub fn add_blocks(&mut self, blocks: &[NewBlock]) -> Result<usize, CrdtError> {
+        let stored = blocks
+            .iter()
+            .map(|new| Self::stored_page_block(&new.block))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut shown: std::collections::HashSet<String> = self
+            .get_page_blocks()?
+            .iter()
+            .filter_map(page_block_id)
+            .map(str::to_owned)
+            .collect();
+        let mut txn = self.doc.transact_mut();
+        let mut added = 0;
+        for (new, (id, block)) in blocks.iter().zip(stored) {
+            let parent = new.parent.as_deref();
+            if parent == Some(id.as_str()) || parent.is_some_and(|parent| !shown.contains(parent)) {
+                continue;
+            }
+            match parent {
+                Some(parent) => {
+                    self.block_parents.try_update(
+                        &mut txn,
+                        id.as_str(),
+                        Any::String(parent.into()),
+                    );
+                }
+                None => {
+                    self.block_parents.remove(&mut txn, &id);
+                }
+            }
+            self.write_block(&mut txn, id.clone(), block, new.before.as_deref())?;
+            shown.insert(id);
+            added += 1;
+        }
+        Ok(added)
+    }
+
+    /// Moves shown blocks inside the block `parent`, or to the top, before
+    /// the block `before` or last, keeping their order, in one transaction.
+    /// A block is left where it is when it is not shown, when `parent` is
+    /// not shown, and when `parent` is the block itself or lies inside it.
+    /// Returns how many were moved.
+    pub fn move_blocks(
+        &mut self,
+        ids: &[String],
+        parent: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<usize, CrdtError> {
+        let blocks = self.get_page_blocks()?;
+        let shown: std::collections::HashSet<&str> =
+            blocks.iter().filter_map(page_block_id).collect();
+        if parent.is_some_and(|parent| !shown.contains(parent)) {
+            return Ok(0);
+        }
+        let parents = self.shown_block_parents(&blocks);
+        // The blocks `parent` lies inside, itself included.
+        let mut above = std::collections::HashSet::new();
+        let mut at = parent;
+        while let Some(id) = at {
+            if !above.insert(id) {
+                break;
+            }
+            at = parents.get(id).map(String::as_str);
+        }
+        let moving: Vec<&String> = ids
+            .iter()
+            .filter(|id| shown.contains(id.as_str()) && !above.contains(id.as_str()))
+            .collect();
+        if moving.is_empty() {
+            return Ok(0);
+        }
+        let mut txn = self.doc.transact_mut();
+        for id in &moving {
+            match parent {
+                Some(parent) => {
+                    self.block_parents.try_update(
+                        &mut txn,
+                        id.as_str(),
+                        Any::String(parent.into()),
+                    );
+                }
+                None => {
+                    self.block_parents.remove(&mut txn, id.as_str());
+                }
+            }
+        }
+        // Their place: before `before`, unless that is one of them.
+        let before = before.filter(|before| !moving.iter().any(|id| id.as_str() == *before));
+        let order = self.stored_block_order(&txn)?;
+        let target = before
+            .filter(|before| shown.contains(before))
+            .and_then(|before| order.iter().position(|other| other == before))
+            .unwrap_or(order.len());
+        let moved: std::collections::HashSet<&str> = moving.iter().map(|id| id.as_str()).collect();
+        let places: Vec<usize> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| moved.contains(other.as_str()))
+            .map(|(place, _)| place)
+            .collect();
+        // Already there, in this order, each once: the order is not written.
+        let in_place = places.len() == moving.len()
+            && places.last().is_none_or(|last| last + 1 == target)
+            && places.windows(2).all(|pair| pair[0] + 1 == pair[1])
+            && places
+                .iter()
+                .zip(&moving)
+                .all(|(place, id)| &order[*place] == *id);
+        if !in_place {
+            let removed_before = places.iter().filter(|place| **place < target).count();
+            for place in places.iter().rev() {
+                self.page_block_order
+                    .remove(&mut txn, u32::try_from(*place).unwrap_or(u32::MAX));
+            }
+            let place = u32::try_from(target - removed_before).unwrap_or(u32::MAX);
+            self.page_block_order.insert_range(
+                &mut txn,
+                place,
+                moving.iter().map(|id| id.as_str()),
+            );
+        }
+        Ok(moving.len())
+    }
+
+    /// Removes blocks and every block inside them, in one transaction.
+    /// Returns how many blocks were removed.
+    pub fn remove_block_trees(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
+        let mut doomed: Vec<String> = Vec::new();
+        {
+            let txn = self.doc.transact();
+            // By what the document stores, shown or not: nothing that lay
+            // inside a removed block is left pointing at it.
+            let mut inside: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            for (id, value) in self.block_parents.iter(&txn) {
+                if let yrs::Out::Any(Any::String(parent)) = value {
+                    inside
+                        .entry(parent.to_string())
+                        .or_default()
+                        .push(id.to_owned());
+                }
+            }
+            let mut seen = std::collections::HashSet::new();
+            let mut stack: Vec<String> = ids.to_vec();
+            while let Some(id) = stack.pop() {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                if let Some(children) = inside.get(&id) {
+                    stack.extend(children.iter().cloned());
+                }
+                doomed.push(id);
+            }
+        }
+        self.remove_blocks(&doomed)
+    }
+
+    /// Changes fields of a shown block: each entry of `patch` replaces the
+    /// field of its name, and `null` removes it. `false`, and nothing
+    /// written, when the block is not shown or already has these values;
+    /// its `id` is never changed.
+    pub fn patch_block(&mut self, id: &str, patch: &Value) -> Result<bool, CrdtError> {
+        let Some(patch) = patch.as_object() else {
+            return Err(CrdtError::InvalidSnapshot(
+                "a block is changed by an object of its fields".to_string(),
+            ));
+        };
+        let Some(mut block) = self
+            .get_page_blocks()?
+            .into_iter()
+            .find(|block| page_block_id(block) == Some(id))
+        else {
+            return Ok(false);
+        };
+        let before = block.clone();
+        if let Some(fields) = block.as_object_mut() {
+            for (name, value) in patch {
+                if name == "id" {
+                    continue;
+                }
+                if value.is_null() {
+                    fields.remove(name);
+                } else {
+                    fields.insert(name.clone(), value.clone());
+                }
+            }
+        }
+        if block == before {
+            return Ok(false);
+        }
+        self.set_block(&block, None)?;
+        Ok(true)
+    }
+
+    /// Removes several blocks in one transaction, as [`Self::remove_block`]
+    /// removes one. Returns how many the document held.
+    pub fn remove_blocks(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
+        let mut txn = self.doc.transact_mut();
+        let mut removed = 0;
+        for id in ids {
+            let listed = self.remove_from_order(&mut txn, id)?.is_some();
+            let held = self.page_blocks.remove(&mut txn, id).is_some();
+            self.block_parents.remove(&mut txn, id);
+            removed += usize::from(listed || held);
+        }
+        Ok(removed)
+    }
+
+    /// Removes a block, its place, and where it lay. `false` when the
+    /// document holds no such block. Blocks inside it are left: a reader
+    /// shows them at the top, and whoever removes a block removes them too
+    /// when they are to go.
+    pub fn remove_block(&mut self, id: &str) -> Result<bool, CrdtError> {
+        let mut txn = self.doc.transact_mut();
+        let listed = self.remove_from_order(&mut txn, id)?.is_some();
+        let held = self.page_blocks.remove(&mut txn, id).is_some();
+        self.block_parents.remove(&mut txn, id);
+        Ok(listed || held)
+    }
+
+    /// Moves a shown block before the block `before`, or last. Only the
+    /// order list changes, so a change someone else makes to the block
+    /// meanwhile stays. `false` when the block is not shown.
+    pub fn move_block(&mut self, id: &str, before: Option<&str>) -> Result<bool, CrdtError> {
+        let mut txn = self.doc.transact_mut();
+        if self.page_blocks.get(&txn, id).is_none() {
+            return Ok(false);
+        }
+        let order = self.stored_block_order(&txn)?;
+        if before == Some(id) {
+            return Ok(order.iter().any(|other| other == id));
+        }
+        let places: Vec<usize> = order
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| other.as_str() == id)
+            .map(|(place, _)| place)
+            .collect();
+        let Some(first) = places.first().copied() else {
+            return Ok(false);
+        };
+        // Where it already is, once: nothing to write
+        // (NFR-RELIABILITY-021).
+        let target = before
+            .filter(|before| self.page_blocks.get(&txn, before).is_some())
+            .and_then(|before| order.iter().position(|other| other == before))
+            .unwrap_or(order.len());
+        if places.len() == 1 && first + 1 == target {
+            return Ok(true);
+        }
+        self.remove_from_order(&mut txn, id)?;
+        let place = self.place_before(&txn, before)?;
+        self.page_block_order.insert(&mut txn, place, id);
+        Ok(true)
+    }
+
+    /// Puts a block inside another, or at the top with `None`. Only where
+    /// it lies changes: the block and its place in the order stay.
+    pub fn set_block_parent(&mut self, id: &str, parent: Option<&str>) -> Result<(), CrdtError> {
+        if parent == Some(id) {
+            return Err(CrdtError::InvalidSnapshot(
+                "a block cannot lie inside itself".to_string(),
+            ));
+        }
+        let mut txn = self.doc.transact_mut();
+        match parent {
+            Some(parent) => {
+                self.block_parents
+                    .try_update(&mut txn, id, Any::String(parent.into()));
+            }
+            None => {
+                self.block_parents.remove(&mut txn, id);
+            }
+        }
+        Ok(())
+    }
+
+    /// Where in the stored order list a block goes to be shown before
+    /// `before`: that block's first place, or the end.
+    fn place_before<T: ReadTxn>(&self, txn: &T, before: Option<&str>) -> Result<u32, CrdtError> {
+        let order = self.stored_block_order(txn)?;
+        // A block that is not shown has no place to go before.
+        let place = before
+            .filter(|before| self.page_blocks.get(txn, before).is_some())
+            .and_then(|before| order.iter().position(|id| id == before));
+        Ok(place.map_or_else(
+            || self.page_block_order.len(txn),
+            |place| u32::try_from(place).unwrap_or(u32::MAX),
+        ))
+    }
+
+    /// The parent of each of `blocks` that lies inside another shown block,
+    /// as a reader is to take it: a parent that is not shown, and one that
+    /// closes a loop, is left out, so that block is at the top.
+    fn shown_block_parents(&self, blocks: &[Value]) -> BTreeMap<String, String> {
+        let txn = self.doc.transact();
+        let shown: std::collections::HashSet<&str> =
+            blocks.iter().filter_map(page_block_id).collect();
+        let mut parents = BTreeMap::new();
+        for (id, value) in self.block_parents.iter(&txn) {
+            if let yrs::Out::Any(Any::String(parent)) = value
+                && shown.contains(id)
+                && shown.contains(parent.as_ref())
+                && id != parent.as_ref()
+            {
+                parents.insert(id.to_owned(), parent.to_string());
+            }
+        }
+        // Two people moved two blocks into each other. Every block is
+        // walked once: a walk that comes back to a block of its own path
+        // found a loop, which is opened at its smallest id, the same on
+        // every device.
+        // By id: `false` while the block is on the path being walked,
+        // `true` once its walk has ended.
+        let mut seen: std::collections::HashMap<String, bool> =
+            std::collections::HashMap::with_capacity(parents.len());
+        let mut opened: Vec<String> = Vec::new();
+        let starts: Vec<String> = parents.keys().cloned().collect();
+        for start in starts {
+            if seen.contains_key(&start) {
+                continue;
+            }
+            let mut path: Vec<String> = Vec::new();
+            let mut at = Some(start);
+            while let Some(id) = at {
+                match seen.get(&id) {
+                    Some(true) => break,
+                    Some(false) => {
+                        // The loop is the path from `id` on.
+                        let from = path.iter().position(|other| *other == id).unwrap_or(0);
+                        if let Some(first) = path[from..].iter().min() {
+                            opened.push(first.clone());
+                        }
+                        break;
+                    }
+                    None => {
+                        seen.insert(id.clone(), false);
+                        at = parents.get(&id).cloned();
+                        path.push(id);
+                    }
+                }
+            }
+            for id in path {
+                seen.insert(id, true);
+            }
+        }
+        for id in opened {
+            parents.remove(&id);
+        }
+        parents
+    }
+
+    /// The documents this one depends on, by id, and how much of each a
+    /// reader needs: the register as stored, in ascending order of id, at
+    /// most [`MAX_REFERENCES`]. An entry whose value is no need is skipped.
+    #[must_use]
+    pub fn references(&self) -> Vec<(String, ReferenceNeed)> {
+        let txn = self.doc.transact();
+        let mut references: Vec<(String, ReferenceNeed)> = self
+            .references
+            .iter(&txn)
+            .filter_map(|(id, value)| match value {
+                yrs::Out::Any(Any::String(need)) => {
+                    ReferenceNeed::parse(&need).map(|need| (id.to_owned(), need))
+                }
+                _ => None,
+            })
+            .collect();
+        references.sort_unstable();
+        references.truncate(MAX_REFERENCES);
+        references
+    }
+
+    /// Registers a document this one depends on, or changes how much of it
+    /// a reader needs. The need it already has writes nothing.
+    pub fn set_reference(&mut self, id: &str, need: ReferenceNeed) -> Result<(), CrdtError> {
+        if id.is_empty() {
+            return Err(CrdtError::EmptyName("reference"));
+        }
+        self.references.try_update(
+            &mut self.doc.transact_mut(),
+            id,
+            Any::String(need.as_str().into()),
+        );
+        Ok(())
+    }
+
+    /// Takes a document out of the register. `false` when it was not there.
+    pub fn remove_reference(&mut self, id: &str) -> bool {
+        self.references
+            .remove(&mut self.doc.transact_mut(), id)
+            .is_some()
+    }
+
+    /// The ids a list root holds, in order, as stored. `name` is the name
+    /// after `list:`.
+    pub fn list_ids(&self, name: &str) -> Result<Vec<String>, CrdtError> {
+        let list = self.id_list(name)?;
+        let txn = self.doc.transact();
+        Ok(Self::ids_of(&list, &txn))
+    }
+
+    /// Moves `id` in a list root before `before`, or last; an id the list
+    /// does not hold is added there. Every other place of it is removed.
+    pub fn move_in_list(
+        &mut self,
+        name: &str,
+        id: &str,
+        before: Option<&str>,
+    ) -> Result<(), CrdtError> {
+        self.place_in_list(name, &[id.to_owned()], before)
+    }
+
+    /// Puts `ids`, in their order, in a list root before `before`, or last,
+    /// in one transaction: each is taken from wherever the list held it.
+    /// Nothing else in the list is touched.
+    pub fn place_in_list(
+        &mut self,
+        name: &str,
+        ids: &[String],
+        before: Option<&str>,
+    ) -> Result<(), CrdtError> {
+        // An id cannot be placed before itself.
+        let before = before.filter(|before| !ids.iter().any(|id| id == before));
+        let list = self.id_list(name)?;
+        let mut txn = self.doc.transact_mut();
+        // Places are those of the list as stored: what is no id in it
+        // takes a place too.
+        let held = Self::stored_ids(&list, &txn);
+        let moved: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let target = before
+            .and_then(|before| {
+                held.iter()
+                    .position(|other| other.as_deref() == Some(before))
+            })
+            .unwrap_or(held.len());
+        // Already there, in this order, and nowhere else: nothing to write.
+        let places: Vec<usize> = held
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| other.as_deref().is_some_and(|other| moved.contains(other)))
+            .map(|(place, _)| place)
+            .collect();
+        let in_place = places.len() == ids.len()
+            && places.last().is_none_or(|last| last + 1 == target)
+            && places.windows(2).all(|pair| pair[0] + 1 == pair[1])
+            && places
+                .iter()
+                .zip(ids)
+                .all(|(place, id)| held[*place].as_deref() == Some(id.as_str()));
+        if in_place {
+            return Ok(());
+        }
+        let removed_before = places.iter().filter(|place| **place < target).count();
+        for place in places.iter().rev() {
+            list.remove(&mut txn, u32::try_from(*place).unwrap_or(u32::MAX));
+        }
+        let place = u32::try_from(target - removed_before).unwrap_or(u32::MAX);
+        list.insert_range(&mut txn, place, ids.iter().map(String::as_str));
+        Ok(())
+    }
+
+    /// Removes every place of `id` from a list root. `false` when it held
+    /// none.
+    pub fn remove_from_list(&mut self, name: &str, id: &str) -> Result<bool, CrdtError> {
+        let list = self.id_list(name)?;
+        let mut txn = self.doc.transact_mut();
+        let places: Vec<usize> = Self::stored_ids(&list, &txn)
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| other.as_deref() == Some(id))
+            .map(|(place, _)| place)
+            .collect();
+        for place in places.iter().rev() {
+            list.remove(&mut txn, u32::try_from(*place).unwrap_or(u32::MAX));
+        }
+        Ok(!places.is_empty())
+    }
+
+    /// The list root `list:<name>`.
+    fn id_list(&self, name: &str) -> Result<ArrayRef, CrdtError> {
+        let root = format!("{}{name}", update_skim::LIST_ROOT_PREFIX);
+        if name.is_empty() || root.len() > update_skim::MAX_ROOT_NAME_BYTES {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "'{name}' does not name a list"
+            )));
+        }
+        Ok(self.doc.get_or_insert_array(root))
+    }
+
+    /// The strings a list holds; anything else in it is skipped.
+    fn ids_of<T: ReadTxn>(list: &ArrayRef, txn: &T) -> Vec<String> {
+        Self::stored_ids(list, txn).into_iter().flatten().collect()
+    }
+
+    /// What a list holds, place by place: an id, or `None` for anything
+    /// that is no string.
+    fn stored_ids<T: ReadTxn>(list: &ArrayRef, txn: &T) -> Vec<Option<String>> {
+        list.iter(txn)
+            .map(|value| match value {
+                yrs::Out::Any(Any::String(id)) => Some(id.to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Makes `blocks` the page body, changing only what differs: a block is
     /// written when it is new or changed, removed when it is gone, and the
     /// order list is rewritten only when the order shown differs. Used to
@@ -1163,6 +1811,7 @@ impl CrdtDocument {
             (&self.sections, "a section"),
             (&self.properties, "a property"),
             (&self.page_blocks, "a page block"),
+            (&self.block_parents, "a block's parent"),
         ] {
             if map
                 .iter(&txn)
@@ -1190,11 +1839,13 @@ impl CrdtDocument {
             .ok_or_else(|| CrdtError::InvalidSnapshot("properties must be a map".to_string()))?;
         drop(txn);
         let blocks = self.get_page_blocks()?;
+        let parents = self.shown_block_parents(&blocks);
         Ok(CrdtSnapshot {
             shape,
             sections,
             properties,
             blocks,
+            parents,
         })
     }
 
@@ -1277,6 +1928,20 @@ impl CrdtDocument {
         std::mem::take(&mut *lock(&self.section_changes))
             .into_iter()
             .collect()
+    }
+
+    /// Whether the register of what the document depends on changed since
+    /// this was last asked.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the subscription controller once it follows registers (DR-0060)"
+        )
+    )]
+    pub(crate) fn take_references_changed(&self) -> bool {
+        self.references_changed.swap(false, Ordering::Relaxed)
     }
 
     /// Whether anything below the `properties` root changed since this was
@@ -1377,6 +2042,7 @@ impl CrdtDocument {
     ) -> Result<Option<Vec<u8>>, CrdtError> {
         self.take_section_changes();
         self.properties_changed.store(false, Ordering::Relaxed);
+        self.references_changed.store(false, Ordering::Relaxed);
         self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
         self.structure_changed.store(false, Ordering::Relaxed);
@@ -1846,6 +2512,236 @@ mod wasm {
         #[wasm_bindgen(js_name = removePageBlock)]
         pub fn remove_page_block(&mut self, index: u32) -> Result<Vec<u8>, JsValue> {
             self.document.remove_page_block(index).map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Writes a block under its id; one the document does not show is
+        /// placed before the block `before`, or last (DR-0060).
+        #[wasm_bindgen(js_name = setBlock)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn set_block(
+            &mut self,
+            value_json: &str,
+            before: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .set_block(
+                    &serde_json::from_str(value_json).map_err(js_error)?,
+                    before.as_deref(),
+                )
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Adds a block inside the block `parent`, or at the top, before
+        /// the block `before` or last, in one update.
+        #[wasm_bindgen(js_name = addBlock)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn add_block(
+            &mut self,
+            value_json: &str,
+            before: Option<String>,
+            parent: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .add_block(
+                    &serde_json::from_str(value_json).map_err(js_error)?,
+                    before.as_deref(),
+                    parent.as_deref(),
+                )
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Adds the blocks `blocks_json` lists (`{ block, parent?, before? }`
+        /// each), in one update.
+        #[wasm_bindgen(js_name = addBlocks)]
+        pub fn add_blocks(&mut self, blocks_json: &str) -> Result<Vec<u8>, JsValue> {
+            let blocks: Vec<super::NewBlock> =
+                serde_json::from_str(blocks_json).map_err(js_error)?;
+            self.document.add_blocks(&blocks).map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Moves the shown blocks `ids_json` lists inside the block
+        /// `parent`, or to the top, before the block `before` or last, in
+        /// one update. Nothing moves into itself or into what lies in it.
+        #[wasm_bindgen(js_name = moveBlocks)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn move_blocks(
+            &mut self,
+            ids_json: &str,
+            parent: Option<String>,
+            before: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
+            self.document
+                .move_blocks(&ids, parent.as_deref(), before.as_deref())
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Removes the blocks `ids_json` lists and every block inside
+        /// them, in one update.
+        #[wasm_bindgen(js_name = removeBlockTrees)]
+        pub fn remove_block_trees(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
+            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
+            self.document.remove_block_trees(&ids).map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Changes fields of a shown block (`null` removes a field); a
+        /// block that is not shown is left alone.
+        #[wasm_bindgen(js_name = patchBlock)]
+        pub fn patch_block(&mut self, id: &str, patch_json: &str) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .patch_block(id, &serde_json::from_str(patch_json).map_err(js_error)?)
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Removes the blocks whose ids `ids_json` lists, in one update.
+        #[wasm_bindgen(js_name = removeBlocks)]
+        pub fn remove_blocks(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
+            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
+            self.document.remove_blocks(&ids).map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Puts the ids `ids_json` lists, in their order, in the list root
+        /// `list:<name>` before `before`, or last, in one update.
+        #[wasm_bindgen(js_name = placeInList)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn place_in_list(
+            &mut self,
+            name: &str,
+            ids_json: &str,
+            before: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            let ids: Vec<String> = serde_json::from_str(ids_json).map_err(js_error)?;
+            self.document
+                .place_in_list(name, &ids, before.as_deref())
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Removes a block, its place, and where it lay.
+        #[wasm_bindgen(js_name = removeBlock)]
+        pub fn remove_block(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
+            self.document.remove_block(id).map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Moves a shown block before the block `before`, or last.
+        #[wasm_bindgen(js_name = moveBlock)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn move_block(&mut self, id: &str, before: Option<String>) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .move_block(id, before.as_deref())
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Puts a block inside another, or at the top.
+        #[wasm_bindgen(js_name = setBlockParent)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn set_block_parent(
+            &mut self,
+            id: &str,
+            parent: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .set_block_parent(id, parent.as_deref())
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// The register of the documents this one depends on, as a JSON
+        /// object from the target's id to `all` or `properties`.
+        #[wasm_bindgen(js_name = references)]
+        pub fn references(&self) -> Result<String, JsValue> {
+            let references: std::collections::BTreeMap<String, &'static str> = self
+                .document
+                .references()
+                .into_iter()
+                .map(|(id, need)| (id, need.as_str()))
+                .collect();
+            serde_json::to_string(&references).map_err(js_error)
+        }
+
+        /// Registers a document this one depends on, with `all` or
+        /// `properties`; `null` takes it out of the register.
+        #[wasm_bindgen(js_name = setReference)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn set_reference(
+            &mut self,
+            id: &str,
+            need: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            match need.as_deref() {
+                None => {
+                    self.document.remove_reference(id);
+                }
+                Some(need) => {
+                    let need = super::ReferenceNeed::parse(need)
+                        .ok_or_else(|| js_error(format!("'{need}' is no need of a reference")))?;
+                    self.document.set_reference(id, need).map_err(js_error)?;
+                }
+            }
+            self.take_update()
+        }
+
+        /// The ids the list root `list:<name>` holds, as a JSON array.
+        #[wasm_bindgen(js_name = listIds)]
+        pub fn list_ids(&self, name: &str) -> Result<String, JsValue> {
+            let ids = self.document.list_ids(name).map_err(js_error)?;
+            serde_json::to_string(&ids).map_err(js_error)
+        }
+
+        /// Moves an id in the list root `list:<name>` before `before`, or
+        /// last, adding it when the list does not hold it.
+        #[wasm_bindgen(js_name = moveInList)]
+        #[expect(
+            clippy::needless_pass_by_value,
+            reason = "wasm-bindgen hands an optional string over by value"
+        )]
+        pub fn move_in_list(
+            &mut self,
+            name: &str,
+            id: &str,
+            before: Option<String>,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .move_in_list(name, id, before.as_deref())
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Removes an id from the list root `list:<name>`.
+        #[wasm_bindgen(js_name = removeFromList)]
+        pub fn remove_from_list(&mut self, name: &str, id: &str) -> Result<Vec<u8>, JsValue> {
+            self.document.remove_from_list(name, id).map_err(js_error)?;
             self.take_update()
         }
 
@@ -2952,6 +3848,417 @@ mod tests {
         ));
         assert!(document.apply_update(b"invalid").is_err());
         assert_eq!(document.snapshot().unwrap(), before);
+    }
+
+    /// Two copies of one document that each hold what the other wrote.
+    fn synced_pair(blocks: &Value) -> (CrdtDocument, CrdtDocument) {
+        let mut left = CrdtDocument::new();
+        left.set_page_blocks(blocks).unwrap();
+        let right = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        (left, right)
+    }
+
+    /// Hands each copy what the other holds.
+    fn sync(left: &mut CrdtDocument, right: &mut CrdtDocument) {
+        let (from_left, from_right) = (left.encode_state(), right.encode_state());
+        left.apply_update(&from_right).unwrap();
+        right.apply_update(&from_left).unwrap();
+    }
+
+    fn shown_ids(document: &CrdtDocument) -> Vec<String> {
+        document
+            .get_page_blocks()
+            .unwrap()
+            .iter()
+            .map(|block| block["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    // FR-COLLAB-025: blocks are written by id, and what two people do to
+    // different blocks, or to one block's content and its place, all stays.
+    #[test]
+    fn blocks_written_by_id_merge() {
+        let block = |id: &str, name: &str| json!({ "id": id, "type": "folder", "name": name });
+        let (mut left, mut right) = synced_pair(&json!([block("a", "A"), block("b", "B")]));
+
+        // Each adds a block; one renames `a` while the other moves it last.
+        left.set_block(&block("c", "C"), Some("b")).unwrap();
+        left.set_block(&block("a", "Renamed"), None).unwrap();
+        right.set_block(&block("d", "D"), None).unwrap();
+        assert!(right.move_block("a", None).unwrap());
+        sync(&mut left, &mut right);
+        assert_eq!(shown_ids(&left), shown_ids(&right));
+        let mut ids = shown_ids(&left);
+        ids.sort();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+        let renamed = left.get_page_blocks().unwrap();
+        let a = renamed.iter().find(|block| block["id"] == "a").unwrap();
+        assert_eq!(a["name"], json!("Renamed"));
+        // Moved last among the blocks its mover knew.
+        let place = |id: &str| shown_ids(&left).iter().position(|other| other == id);
+        assert!(place("a") > place("b"));
+
+        // Writing the block it already is, or where it already is, makes no
+        // update (NFR-RELIABILITY-021).
+        let vector = left.state_vector();
+        left.set_block(&block("b", "B"), Some("a")).unwrap();
+        let last = shown_ids(&left).pop().unwrap();
+        assert!(left.move_block(&last, None).unwrap());
+        let ids = shown_ids(&left);
+        assert!(left.move_block(&ids[0], Some(&ids[1])).unwrap());
+        assert_eq!(left.state_vector(), vector);
+
+        // One removes a block the other changes: it stays removed, and its
+        // id can be written again.
+        assert!(left.remove_block("b").unwrap());
+        right.set_block(&block("b", "Changed"), None).unwrap();
+        sync(&mut left, &mut right);
+        assert!(!shown_ids(&left).contains(&"b".to_owned()));
+        assert_eq!(shown_ids(&left), shown_ids(&right));
+        assert!(!left.remove_block("missing").unwrap());
+        assert!(!left.move_block("b", None).unwrap());
+        assert!(!left.move_block("b", Some("b")).unwrap());
+        // Before a block that is not shown is last.
+        let first = shown_ids(&left)[0].clone();
+        assert!(left.move_block(&first, Some("b")).unwrap());
+        assert_eq!(shown_ids(&left).last(), Some(&first));
+
+        // A block one device removed comes back only when another both
+        // changed it and moved it meanwhile: it wrote the block and its
+        // place anew, as adding it would.
+        let (mut here, mut there) = synced_pair(&json!([block("x", "X"), block("y", "Y")]));
+        assert!(here.remove_block("x").unwrap());
+        there.set_block(&block("x", "Kept"), None).unwrap();
+        assert!(there.move_block("x", None).unwrap());
+        sync(&mut here, &mut there);
+        assert_eq!(shown_ids(&here), shown_ids(&there));
+        assert_eq!(shown_ids(&here), ["y", "x"]);
+        left.set_block(&block("b", "Again"), Some("a")).unwrap();
+        let place = |id: &str| shown_ids(&left).iter().position(|other| other == id);
+        assert!(place("b") < place("a"));
+    }
+
+    // FR-COLLAB-026: where a block lies is kept apart from the block, and a
+    // reader opens a loop two people's moves closed, the same way on every
+    // device.
+    #[test]
+    fn a_block_lies_inside_another_and_loops_are_opened() {
+        let block = |id: &str| json!({ "id": id, "type": "folder", "name": id });
+        let (mut left, mut right) = synced_pair(&json!([block("a"), block("b"), block("c")]));
+        let parents = |document: &CrdtDocument| document.snapshot().unwrap().parents;
+
+        // A move and a rename of one block both stay.
+        left.set_block_parent("c", Some("a")).unwrap();
+        right
+            .set_block(&json!({ "id": "c", "type": "folder", "name": "C" }), None)
+            .unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(parents(&left), BTreeMap::from([("c".into(), "a".into())]));
+        assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+        let blocks = left.get_page_blocks().unwrap();
+        assert_eq!(
+            blocks.iter().find(|block| block["id"] == "c").unwrap()["name"],
+            json!("C")
+        );
+
+        // Each moves one of two blocks into the other.
+        left.set_block_parent("a", Some("b")).unwrap();
+        right.set_block_parent("b", Some("a")).unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(parents(&left), parents(&right));
+        // The loop is opened at its smallest id; nothing else changes.
+        assert_eq!(
+            parents(&left),
+            BTreeMap::from([("b".into(), "a".into()), ("c".into(), "a".into())])
+        );
+
+        // A block is added inside another in one update, and several are
+        // removed in one.
+        left.enable_update_recording();
+        left.add_block(&block("d"), Some("c"), Some("a")).unwrap();
+        let added = left.take_recorded_update().unwrap();
+        right.apply_update(&added).unwrap();
+        assert_eq!(parents(&right).get("d"), Some(&"a".to_owned()));
+        assert_eq!(shown_ids(&right), ["a", "b", "d", "c"]);
+        assert_eq!(
+            left.remove_blocks(&["d".into(), "missing".into()]).unwrap(),
+            1
+        );
+        assert_eq!(shown_ids(&left), ["a", "b", "c"]);
+        sync(&mut left, &mut right);
+
+        // A loop of three with blocks hanging below it: opened once, at
+        // its smallest id, and what hangs below stays where it was.
+        let (mut ring, _) = synced_pair(&json!([
+            block("p"),
+            block("q"),
+            block("r"),
+            block("s"),
+            block("t"),
+        ]));
+        for (id, parent) in [("p", "r"), ("q", "p"), ("r", "q"), ("s", "q"), ("t", "s")] {
+            ring.set_block_parent(id, Some(parent)).unwrap();
+        }
+        assert_eq!(
+            parents(&ring),
+            BTreeMap::from([
+                ("q".into(), "p".into()),
+                ("r".into(), "q".into()),
+                ("s".into(), "q".into()),
+                ("t".into(), "s".into()),
+            ])
+        );
+
+        // A parent that is gone, and a block inside itself, are no parent.
+        assert!(left.set_block_parent("a", Some("a")).is_err());
+        left.remove_block("a").unwrap();
+        assert!(parents(&left).is_empty());
+        assert_eq!(shown_ids(&left), ["b", "c"]);
+        left.set_block_parent("c", None).unwrap();
+        let vector = left.state_vector();
+        left.set_block_parent("c", None).unwrap();
+        assert_eq!(left.state_vector(), vector);
+    }
+
+    // FR-COLLAB-029: a tree of blocks is changed by operations that are one
+    // update each and refuse what would leave the tree unsound.
+    #[test]
+    fn blocks_are_added_moved_and_removed_as_trees() {
+        let block = |id: &str| json!({ "id": id, "type": "folder", "name": id });
+        let new = |id: &str, parent: Option<&str>, before: Option<&str>| NewBlock {
+            block: block(id),
+            parent: parent.map(str::to_owned),
+            before: before.map(str::to_owned),
+        };
+        let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let parents = |document: &CrdtDocument| document.snapshot().unwrap().parents;
+        let mut document = CrdtDocument::new();
+        document.enable_update_recording();
+
+        // Several blocks and where they lie are one update; a block whose
+        // parent is neither shown nor added before it is left out.
+        let added = document
+            .add_blocks(&[
+                new("root", None, None),
+                new("a", Some("root"), None),
+                new("b", Some("root"), None),
+                new("a1", Some("a"), None),
+                new("lost", Some("nowhere"), None),
+            ])
+            .unwrap();
+        assert_eq!(added, 4);
+        let seeded = document.take_recorded_update().unwrap();
+        let mut peer = CrdtDocument::new();
+        peer.apply_update(&seeded).unwrap();
+        assert_eq!(shown_ids(&peer), ["root", "a", "b", "a1"]);
+        assert_eq!(parents(&peer).get("a1"), Some(&"a".to_owned()));
+
+        // A move is one update: where the blocks lie and their place.
+        assert_eq!(
+            document
+                .move_blocks(&ids(&["a1", "b"]), None, Some("root"))
+                .unwrap(),
+            2
+        );
+        let moved = document.take_recorded_update().unwrap();
+        peer.apply_update(&moved).unwrap();
+        assert_eq!(shown_ids(&peer), ["a1", "b", "root", "a"]);
+        assert_eq!(
+            parents(&peer),
+            BTreeMap::from([("a".into(), "root".into())])
+        );
+        // Where they are already: nothing is written.
+        let vector = document.state_vector();
+        document
+            .move_blocks(&ids(&["a1", "b"]), None, Some("root"))
+            .unwrap();
+        assert_eq!(document.state_vector(), vector);
+
+        // Nothing moves into itself, into what lies inside it, into a
+        // block that is not shown, or when it is not shown itself.
+        assert_eq!(
+            document
+                .move_blocks(&ids(&["root"]), Some("a"), None)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            document.move_blocks(&ids(&["a"]), Some("a"), None).unwrap(),
+            0
+        );
+        assert_eq!(
+            document
+                .move_blocks(&ids(&["a"]), Some("gone"), None)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            document
+                .move_blocks(&ids(&["gone"]), Some("a"), None)
+                .unwrap(),
+            0
+        );
+        assert_eq!(document.state_vector(), vector);
+        // Of several, the ones that can move do.
+        assert_eq!(
+            document
+                .move_blocks(&ids(&["root", "b"]), Some("a"), None)
+                .unwrap(),
+            1
+        );
+        assert_eq!(parents(&document).get("b"), Some(&"a".to_owned()));
+
+        // A field is changed only on a block that is shown, and a block's
+        // id never is.
+        assert!(
+            document
+                .patch_block("a", &json!({ "name": "A", "icon": "x", "id": "other" }))
+                .unwrap()
+        );
+        assert!(!document.patch_block("a", &json!({ "name": "A" })).unwrap());
+        assert!(document.patch_block("a", &json!({ "icon": null })).unwrap());
+        let a = document
+            .get_page_blocks()
+            .unwrap()
+            .into_iter()
+            .find(|block| block["id"] == "a")
+            .unwrap();
+        assert_eq!(a, json!({ "id": "a", "type": "folder", "name": "A" }));
+        assert!(
+            !document
+                .patch_block("gone", &json!({ "name": "x" }))
+                .unwrap()
+        );
+        assert!(document.patch_block("a", &json!("name")).is_err());
+
+        // A block goes with everything inside it, in one update.
+        document.take_recorded_update().unwrap();
+        assert_eq!(document.remove_block_trees(&ids(&["root"])).unwrap(), 3);
+        let removed = document.take_recorded_update().unwrap();
+        assert_eq!(shown_ids(&document), ["a1"]);
+        assert!(parents(&document).is_empty());
+        let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        peer.apply_update(&removed).unwrap();
+        assert_eq!(shown_ids(&peer), ["a1"]);
+    }
+
+    // FR-COLLAB-028: a document registers what it depends on by the
+    // target's id, so two people registering one target leave one entry.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_document_registers_what_it_depends_on_once() {
+        let (mut left, mut right) = synced_pair(&json!([]));
+        assert!(left.references().is_empty());
+        left.set_reference("list", ReferenceNeed::All).unwrap();
+        right.set_reference("list", ReferenceNeed::All).unwrap();
+        right
+            .set_reference("row", ReferenceNeed::Properties)
+            .unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(left.references(), right.references());
+        assert_eq!(
+            left.references(),
+            [
+                ("list".to_owned(), ReferenceNeed::All),
+                ("row".to_owned(), ReferenceNeed::Properties),
+            ]
+        );
+
+        // The need it has writes nothing; a change of the register is told.
+        let vector = left.state_vector();
+        left.set_reference("list", ReferenceNeed::All).unwrap();
+        assert_eq!(left.state_vector(), vector);
+        assert!(left.set_reference("", ReferenceNeed::All).is_err());
+
+        let mut server = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        right.enable_update_recording();
+        right.set_property("status", &json!("draft")).unwrap();
+        let typing = right.take_recorded_update().unwrap();
+        apply_delta(&mut server, &typing).unwrap();
+        assert!(!server.take_references_changed());
+        assert!(right.remove_reference("row"));
+        assert!(!right.remove_reference("row"));
+        let unregistered = right.take_recorded_update().unwrap();
+        apply_delta(&mut server, &unregistered).unwrap();
+        assert!(server.take_references_changed());
+        assert_eq!(
+            server.references(),
+            [("list".to_owned(), ReferenceNeed::All)]
+        );
+
+        // A value that is no need is not followed.
+        let (peer, _) = raw_peer(&server);
+        let before = peer.transact().state_vector();
+        peer.get_or_insert_map(REFERENCES_ROOT).insert(
+            &mut peer.transact_mut(),
+            "odd",
+            "everything",
+        );
+        let odd = peer.transact().encode_state_as_update_v1(&before);
+        apply_delta(&mut server, &odd).unwrap();
+        assert_eq!(server.references().len(), 1);
+    }
+
+    // FR-COLLAB-027: a list of ids is changed one id at a time.
+    #[test]
+    fn ids_move_in_a_list_one_at_a_time() {
+        let mut left = CrdtDocument::new();
+        for id in ["a", "b", "c"] {
+            left.move_in_list("page-order", id, None).unwrap();
+        }
+        let mut right = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        assert_eq!(left.list_ids("page-order").unwrap(), ["a", "b", "c"]);
+
+        left.move_in_list("page-order", "c", Some("a")).unwrap();
+        right.move_in_list("page-order", "d", Some("b")).unwrap();
+        assert!(right.remove_from_list("page-order", "a").unwrap());
+        sync(&mut left, &mut right);
+        assert_eq!(
+            left.list_ids("page-order").unwrap(),
+            right.list_ids("page-order").unwrap()
+        );
+        assert_eq!(left.list_ids("page-order").unwrap(), ["c", "d", "b"]);
+
+        // Where it already is: nothing is written.
+        let vector = left.state_vector();
+        left.move_in_list("page-order", "c", Some("d")).unwrap();
+        left.move_in_list("page-order", "b", None).unwrap();
+        assert_eq!(left.state_vector(), vector);
+        assert!(!left.remove_from_list("page-order", "missing").unwrap());
+        assert!(left.move_in_list("", "a", None).is_err());
+
+        // What is no id in the list keeps its place and is never taken for
+        // one: ids are found where the list stores them.
+        {
+            let list = left.doc.get_or_insert_array("list:page-order");
+            list.insert(&mut left.doc.transact_mut(), 0, 7_i64);
+        }
+        left.move_in_list("page-order", "b", Some("c")).unwrap();
+        assert_eq!(left.list_ids("page-order").unwrap(), ["b", "c", "d"]);
+        assert!(left.remove_from_list("page-order", "b").unwrap());
+        left.move_in_list("page-order", "b", None).unwrap();
+        assert_eq!(left.list_ids("page-order").unwrap(), ["c", "d", "b"]);
+        {
+            let list = left.doc.get_or_insert_array("list:page-order");
+            assert_eq!(list.len(&left.doc.transact()), 4);
+            list.remove(&mut left.doc.transact_mut(), 0);
+        }
+        left.move_in_list("page-order", "c", Some("b")).unwrap();
+        left.move_in_list("page-order", "d", Some("b")).unwrap();
+        left.move_in_list("page-order", "c", Some("d")).unwrap();
+        assert_eq!(left.list_ids("page-order").unwrap(), ["c", "d", "b"]);
+
+        // Several at once keep their order and leave the rest alone.
+        let ids = |ids: &[&str]| ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+        left.place_in_list("page-order", &ids(&["b", "e", "c"]), Some("d"))
+            .unwrap();
+        assert_eq!(left.list_ids("page-order").unwrap(), ["b", "e", "c", "d"]);
+        let vector = left.state_vector();
+        left.place_in_list("page-order", &ids(&["b", "e", "c"]), Some("d"))
+            .unwrap();
+        left.place_in_list("page-order", &ids(&["d"]), Some("d"))
+            .unwrap();
+        assert_eq!(left.state_vector(), vector);
     }
 
     // FR-SECTION-112: a place the order list kept for a block that is gone

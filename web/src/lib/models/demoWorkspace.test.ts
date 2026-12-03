@@ -3,24 +3,28 @@ import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import {
   addDemoContent,
+  findDemoFolders,
   isWorkspaceEmpty,
   planDemoWorkspace,
-  withDemoFolders,
 } from './demoWorkspace'
 import { CANVAS_INKS } from './canvas'
 import { linkHref, parseLinkValue } from './link'
 import { createDocumentAccessControl, documentMeta } from './documentAccess'
-import { userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
-import {
-  collectFolderKeys,
-  DEFAULT_INDEX_TREE_TEXT,
-  PROJECTS_FOLDER_KEY,
-  RESOURCES_FOLDER_KEY,
-  type IndexTree,
-} from './indexTree'
+import { folderKey, userId, WORKSPACE_FOLDER_KEY, type DocumentId } from './ids'
+import { readIndexTree } from './indexTree'
 import type { AccessRelation, Snapshot } from './types'
 
 const OWNER = userId('0190a000-0000-7000-8000-0000000000aa')
+
+/** The demo's folders: generated keys, found in the index. */
+const FOLDERS = {
+  projects: folderKey(
+    `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-0000000000c2`,
+  ),
+  resources: folderKey(
+    `${WORKSPACE_FOLDER_KEY}/0190a000-0000-7000-8000-0000000000c3`,
+  ),
+}
 
 const PAGE_NAMES = [
   '👋 Welcome to planrs',
@@ -47,11 +51,14 @@ interface Planned {
 }
 
 function plan() {
-  const planned = planDemoWorkspace({
-    owner: { id: OWNER, username: 'admin' },
-    pageContentType: 'page',
-    pageShape: { checklist: 'array', scratch: 'string' },
-  })
+  const planned = planDemoWorkspace(
+    {
+      owner: { id: OWNER, username: 'admin' },
+      pageContentType: 'page',
+      pageShape: { checklist: 'array', scratch: 'string' },
+    },
+    FOLDERS,
+  )
   const documents = planned.operations.map((operation): Planned => {
     const document = new WasmCrdtDocument()
     try {
@@ -132,10 +139,10 @@ describe('planDemoWorkspace', () => {
       value: 'Ready',
     })
     for (const title of ['🧭 Feature tour', '🔐 Private notes']) {
-      expect(page(title).operation.properties.folder).toBe(PROJECTS_FOLDER_KEY)
+      expect(page(title).operation.properties.folder).toBe(FOLDERS.projects)
     }
     for (const title of ['🌐 Shared resources', '🧪 All features']) {
-      expect(page(title).operation.properties.folder).toBe(RESOURCES_FOLDER_KEY)
+      expect(page(title).operation.properties.folder).toBe(FOLDERS.resources)
     }
   })
 
@@ -255,7 +262,7 @@ describe('planDemoWorkspace', () => {
         kind: 'set_relation',
         subject_id: '*',
         object_type: 'folder',
-        object_id: RESOURCES_FOLDER_KEY,
+        object_id: FOLDERS.resources,
         relation: 'viewer',
       },
       ...fixtures.flatMap((id) =>
@@ -488,6 +495,32 @@ describe('isWorkspaceEmpty', () => {
   })
 })
 
+describe('findDemoFolders', () => {
+  // FR-SEED-001: the demo's folders are found by name directly inside the
+  // Workspace folder, as their ids and keys are generated.
+  it('finds Projects and Resources inside the Workspace folder, or null', () => {
+    const folder = (id: string, name: string, key: string) => ({
+      id,
+      type: 'folder',
+      name,
+      filter: { folder: key },
+    })
+    const blocks = [
+      folder('w', 'Workspace', WORKSPACE_FOLDER_KEY),
+      folder('p', 'Projects', FOLDERS.projects),
+      folder('r', 'Resources', FOLDERS.resources),
+    ]
+    expect(
+      findDemoFolders(readIndexTree(blocks, { p: 'w', r: 'w' }, [])),
+    ).toEqual(FOLDERS)
+    // Resources is not directly inside the Workspace folder.
+    expect(
+      findDemoFolders(readIndexTree(blocks, { p: 'w', r: 'p' }, [])),
+    ).toBeNull()
+    expect(findDemoFolders(readIndexTree([], {}, []))).toBeNull()
+  })
+})
+
 describe('addDemoContent', () => {
   beforeAll(() => initWasm())
 
@@ -507,6 +540,7 @@ describe('addDemoContent', () => {
       }),
       ensureFolders: vi.fn(async () => {
         calls.push('folders')
+        return FOLDERS
       }),
       applyDocumentBatch: vi.fn(async () => {
         calls.push('batch')
@@ -535,6 +569,13 @@ describe('addDemoContent', () => {
     const [operations] = workspace.applyDocumentBatch.mock
       .calls[0] as unknown as [DocumentBatchOperation[]]
     expect(operations).toHaveLength(43)
+    // The pages go in the folders the port found.
+    const folders = new Set(
+      operations.map(({ properties }) => properties.folder).filter(Boolean),
+    )
+    expect(folders).toEqual(
+      new Set([WORKSPACE_FOLDER_KEY, FOLDERS.projects, FOLDERS.resources]),
+    )
     expect(outcome).toEqual({
       kind: 'seeded',
       welcomeId: expect.any(String),
@@ -604,70 +645,6 @@ describe('demo access fixtures', () => {
       )
     }
     control.free()
-  })
-})
-
-describe('withDemoFolders', () => {
-  const defaults = JSON.parse(DEFAULT_INDEX_TREE_TEXT) as IndexTree
-
-  // NFR-SEED-001
-  it('leaves a tree that already has the demo folders alone', () => {
-    const result = withDemoFolders(defaults)
-    expect(result.changed).toBe(false)
-    expect(result.tree).toEqual(defaults)
-  })
-
-  // NFR-SEED-001
-  it('adds only the missing demo folders and keeps the rest of the tree', () => {
-    const custom =
-      '0190a000-0000-7000-8000-000000000001/0190a000-0000-7000-8000-0000000000ff'
-    const tree: IndexTree = {
-      nodes: [
-        {
-          name: 'Home',
-          icon: '🏡',
-          filter: { folder: WORKSPACE_FOLDER_KEY },
-          children: [
-            {
-              name: 'Notes',
-              icon: '📝',
-              filter: { folder: custom },
-              children: [],
-            },
-            {
-              name: 'Projects',
-              icon: '🚀',
-              filter: { folder: PROJECTS_FOLDER_KEY },
-              children: [],
-            },
-          ],
-        },
-      ],
-    }
-    const result = withDemoFolders(tree)
-    expect(result.changed).toBe(true)
-    expect(result.tree.nodes[0].name).toBe('Home')
-    expect(result.tree.nodes[0].children?.map((node) => node.name)).toEqual([
-      'Notes',
-      'Projects',
-      'Resources',
-    ])
-    expect(tree.nodes[0].children).toHaveLength(2)
-  })
-
-  // NFR-SEED-001
-  it('adds the workspace root when the tree has none', () => {
-    const other = '0190a000-0000-7000-8000-0000000000ee'
-    const result = withDemoFolders({
-      nodes: [{ name: 'Other', filter: { folder: other }, children: [] }],
-    })
-    expect(result.changed).toBe(true)
-    expect(collectFolderKeys(result.tree.nodes)).toEqual([
-      WORKSPACE_FOLDER_KEY,
-      PROJECTS_FOLDER_KEY,
-      RESOURCES_FOLDER_KEY,
-      other,
-    ])
   })
 })
 

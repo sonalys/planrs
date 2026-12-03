@@ -1,10 +1,12 @@
 import { errorText } from '@/lib/api/wasm'
+import { addWorkspaceFolders } from '@/lib/collab/indexDocument'
 import {
   addDemoContent,
+  findDemoFolders,
   isWorkspaceEmpty,
-  withDemoFolders,
 } from '@/lib/models/demoWorkspace'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
+import { SEEDED_FOLDERS } from '@/lib/models/indexTree'
 import { refreshAccessRelations } from './access.svelte'
 import { authState } from './auth.svelte'
 import { connectionState, workspace } from './connection.svelte'
@@ -17,8 +19,8 @@ import { showNotice } from './notices.svelte'
 import { pushRoute, routingState, selectPage } from './routing.svelte'
 import {
   resolvePageTree,
-  saveTree,
   workspaceIndexState,
+  writeIndex,
 } from './workspaceIndex.svelte'
 import { loadWorkspace } from './workspaceLoad'
 
@@ -88,17 +90,23 @@ export async function seedDemoWorkspace(): Promise<void> {
           if (!connectionState.networkOnline) throw new Error(OFFLINE_MESSAGE)
           return pages
         },
+        // NFR-SEED-001: the Projects and Resources folders of the Workspace
+        // folder, adding only the missing ones, in one update.
         async ensureFolders() {
-          const { tree, changed } = withDemoFolders(
-            workspaceIndexState.indexTree,
-          )
-          if (changed && !(await saveTree(tree))) {
+          if (!findDemoFolders(workspaceIndexState.indexTree)) {
+            await writeIndex((document) =>
+              addWorkspaceFolders(document, SEEDED_FOLDERS),
+            )
+          }
+          const folders = findDemoFolders(workspaceIndexState.indexTree)
+          if (!folders) {
             throw new Error(
               workspaceIndexState.treeError ||
                 workspaceIndexState.indexError ||
                 'The demo folders could not be added to the page index.',
             )
           }
+          return folders
         },
         applyDocumentBatch: (operations) =>
           workspace.applyDocumentBatch(operations),

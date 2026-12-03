@@ -14,6 +14,7 @@ import { documentId } from '@/lib/models/ids'
 function folder(): ResolvedFolder {
   return {
     id: 'workspace',
+    blockId: 'workspace',
     name: 'Workspace',
     icon: '🏠',
     depth: 0,

@@ -26,23 +26,20 @@ import {
 import { parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { RelationMutation } from '@/lib/api/workspaceQueue'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import { readIndex, seedIndex } from '@/lib/collab/indexDocument'
 import {
   addDemoContent,
+  type DemoFolders,
   type DemoSeedPort,
-  withDemoFolders,
+  findDemoFolders,
 } from '@/lib/models/demoWorkspace'
 import {
   INDEX_CONTENT_TYPE,
-  INDEX_TEMPLATE_SECTIONS,
   PAGE_CONTENT_TYPE,
   PAGE_TEMPLATE_SECTIONS,
 } from '@/lib/models/documentShapes'
 import { newDocumentId, tryUserId } from '@/lib/models/ids'
-import {
-  DEFAULT_INDEX_TREE_TEXT,
-  type IndexTree,
-  parseIndexTree,
-} from '@/lib/models/indexTree'
+import type { IndexTree } from '@/lib/models/indexTree'
 import { splitPageName } from '@/lib/models/pageModel'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { initSync } from '@/wasm/planrs.js'
@@ -439,12 +436,11 @@ async function loadDocument(id: string): Promise<WasmCrdtDocument> {
   return document
 }
 
-/** The index's tree, from the document's stored updates. */
+/** The index's folder tree, from the document's stored updates. */
 async function readIndexTree(id: string): Promise<IndexTree> {
   const document = await loadDocument(id)
   try {
-    const tree = parseSnapshot(document).sections.tree
-    return parseIndexTree(typeof tree === 'string' ? tree : '')
+    return readIndex(document)
   } finally {
     document.free()
   }
@@ -536,37 +532,37 @@ async function applyRelationChanges(
 }
 
 /**
- * The workspace index with the demo folders. On a fresh workspace no index
- * exists until an administrator's client makes one; this makes it with its
- * shape, title, and tree in one stored update. An index without the demo
- * folders would need its tree edited live, which only the socket does.
+ * The demo folders of the workspace index, by key (`findDemoFolders`). On a
+ * fresh workspace no index exists until an administrator's client makes
+ * one; this makes it holding its folders as blocks and the title as a
+ * property (FR-INDEX-018, FR-INDEX-020) in the write that creates it. An
+ * index without the demo folders would need them added live, which only
+ * the socket does.
  */
-async function ensureFolders(): Promise<void> {
+async function ensureFolders(): Promise<DemoFolders> {
   const [index] = await listDocuments({ content_type: INDEX_CONTENT_TYPE })
   if (index) {
-    if (withDemoFolders(await readIndexTree(index.id)).changed) {
+    const folders = findDemoFolders(await readIndexTree(index.id))
+    if (!folders) {
       throw new Failure(
         'demo: the page index exists without the demo folders; restart with up --fresh',
         false,
       )
     }
-    return
+    return folders
   }
-  const { tree } = withDemoFolders(parseIndexTree(DEFAULT_INDEX_TREE_TEXT))
   const document = new WasmCrdtDocument()
   let update: Uint8Array
+  let folders: DemoFolders | null
   try {
-    document.defineShape(
-      'workspace-index',
-      JSON.stringify(INDEX_TEMPLATE_SECTIONS),
-    )
-    document.setSection('title', JSON.stringify('planrs'))
-    document.setSection('tree', JSON.stringify(JSON.stringify(tree, null, 2)))
-    document.setSection('scratch', JSON.stringify(''))
+    seedIndex(document)
     update = document.encodeState()
+    folders = findDemoFolders(readIndex(document))
   } finally {
     document.free()
   }
+  if (!folders)
+    throw new Failure('demo: the new page index has no demo folders')
   await applyDocumentBatch([
     {
       id: newDocumentId(),
@@ -574,6 +570,7 @@ async function ensureFolders(): Promise<void> {
       update,
     },
   ])
+  return folders
 }
 
 /** Add the demo when the workspace has no pages; the welcome page's id. */
