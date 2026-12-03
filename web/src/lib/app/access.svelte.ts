@@ -533,6 +533,11 @@ export function ensureReferenceMetadata(id: DocumentId): void {
         rebuildAccessControl()
         return
       }
+      // FR-ACCESS-011: a request that found the network gone is answered
+      // from the device's copy, which not knowing the page is no denial.
+      // Remember none; the page is asked for again once the connection is
+      // back and the access model is rebuilt.
+      if (!connectionState.networkOnline) return
       accessState.deniedReferenceIds = {
         ...accessState.deniedReferenceIds,
         [id]: true,

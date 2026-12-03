@@ -15,6 +15,10 @@ const opened: Array<{ id: string; mode: SubscriptionMode }> = []
 /** The documents whose full state was read. */
 const read: string[] = []
 const states = new Map<string, Uint8Array>()
+/** Why reading a document's state fails, by document. */
+const readFailures = new Map<string, Error>()
+/** Why a subscription's first answer does not come, by document. */
+const initialFailures = new Map<string, Error>()
 const entryValues = new Map<string, Record<string, unknown>>()
 /** Each subscription's handlers, by document. */
 const handlersOf = new Map<string, SocketHandlers>()
@@ -36,6 +40,8 @@ vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
   readPageState: async (id: DocumentId) => {
     read.push(id)
+    const failure = readFailures.get(id)
+    if (failure) throw failure
     const state = states.get(id)
     if (!state) throw new Error('Document not found')
     return state
@@ -73,6 +79,8 @@ vi.mock('@/lib/api/socket', async (importOriginal) => {
     }
     async waitForInitial(): Promise<Uint8Array> {
       await this.answered
+      const failure = initialFailures.get(this.documentId)
+      if (failure) throw failure
       return new Uint8Array()
     }
     close(): void {}
@@ -85,8 +93,56 @@ vi.mock('./access.svelte', async (importOriginal) => ({
   canReadReference: () => true,
 }))
 
-const { blockChecklistsState, blockChecklistKey, loadBlockChecklist } =
-  await import('./blockChecklists.svelte')
+const {
+  blockChecklistsState,
+  blockChecklistKey,
+  buildBlockChecklistItems,
+  loadBlockChecklist,
+} = await import('./blockChecklists.svelte')
+const { DOCUMENT_UNAVAILABLE } = await import('@/lib/api/socket')
+const { REDACTED_REFERENCE } = await import('@/lib/models/references')
+
+/** Store a list document naming `entries`, and return its id. */
+function storeList(entries: readonly DocumentId[]): DocumentId {
+  const list = newDocumentId()
+  const document = new WasmCrdtDocument()
+  document.defineShape('page', JSON.stringify({ checklist: 'array' }))
+  document.setSection(
+    'checklist',
+    JSON.stringify(
+      entries.map(($ref) => ({ $ref, properties: { label: 'title', done: 'done' } })),
+    ),
+  )
+  states.set(list, document.encodeState())
+  document.free()
+  return list
+}
+
+function rowsOf(list: DocumentId) {
+  return (
+    blockChecklistsState.blockChecklists[blockChecklistKey(list, 'checklist')]
+      ?.items ?? []
+  )
+}
+
+function rowOf(list: DocumentId, entry: DocumentId) {
+  return rowsOf(list).find((item) => item.targetId === entry)
+}
+
+/** Deliver an entry's values, as its subscription does when it answers. */
+function answer(entry: DocumentId, title: string): void {
+  handlersOf.get(entry)?.onSectionEvent?.({
+    type: 'section_event',
+    document_id: entry,
+    id: 3,
+    section: 'properties',
+    present: true,
+    value: { title, done: { type: 'boolean', value: false } },
+  })
+}
+
+/** Long enough for the once-per-frame refresh (FR-CHECK-062) to run. */
+const frame = () => new Promise((resolve) => setTimeout(resolve, 150))
 
 describe('opening a checklist block', () => {
   beforeAll(async () => {
@@ -170,5 +226,115 @@ describe('opening a checklist block', () => {
     expect(items.map((item) => item.label)).toEqual(
       entries.map((_, index) => `Late ${index + 1}`),
     )
+  })
+})
+
+/*
+ * FR-CHECK-063: a connection that is down, or slow to answer, is not a
+ * denial. An entry whose first answer does not come keeps waiting for it,
+ * unloaded, and is filled in when the connection returns; only the server
+ * refusing the entry's document redacts it.
+ */
+describe('checklist entries without a connection', () => {
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  // FR-CHECK-063
+  it('leaves an entry unanswered offline unloaded, not redacted, and fills it in later', async () => {
+    const [timedOut, notCached, refused, answered] = Array.from(
+      { length: 4 },
+      () => newDocumentId(),
+    )
+    const list = storeList([timedOut, notCached, refused, answered])
+    initialFailures.set(
+      timedOut,
+      new Error('Timed out waiting for the initial document state'),
+    )
+    initialFailures.set(
+      notCached,
+      new Error('This page is not cached for offline use'),
+    )
+    initialFailures.set(refused, new Error(DOCUMENT_UNAVAILABLE))
+    entryValues.set(answered, { title: 'Shown', done: { type: 'boolean', value: true } })
+
+    await loadBlockChecklist(newSectionId(), list, 'checklist')
+
+    for (const entry of [timedOut, notCached]) {
+      const row = rowOf(list, entry)
+      expect(row?.label).not.toBe(REDACTED_REFERENCE)
+      expect(row?.loaded).toBe(false)
+    }
+    expect(rowOf(list, refused)?.label).toBe(REDACTED_REFERENCE)
+    expect(rowOf(list, answered)?.label).toBe('Shown')
+
+    // The connection returns, and the subscriptions answer.
+    answer(timedOut, 'Back')
+    answer(notCached, 'Cached later')
+    await frame()
+    expect(rowOf(list, timedOut)?.label).toBe('Back')
+    expect(rowOf(list, notCached)?.label).toBe('Cached later')
+    expect(rowsOf(list).every((row) => row.loaded)).toBe(true)
+  })
+
+  // FR-CHECK-063
+  it('keeps shown entries through a closed connection and redacts a refused one', async () => {
+    const entries = Array.from({ length: 3 }, () => newDocumentId())
+    const list = storeList(entries)
+    entries.forEach((id, index) => {
+      entryValues.set(id, {
+        title: `Entry ${index + 1}`,
+        done: { type: 'boolean', value: false },
+      })
+    })
+    await loadBlockChecklist(newSectionId(), list, 'checklist')
+    expect(rowsOf(list).map((row) => row.label)).toEqual([
+      'Entry 1',
+      'Entry 2',
+      'Entry 3',
+    ])
+
+    // The connection closes, as when the server restarts.
+    for (const id of entries) handlersOf.get(id)?.onStatus?.('closed', 'code 1006')
+    for (const id of entries) handlersOf.get(id)?.onStatus?.('offline')
+    await frame()
+    expect(rowsOf(list).map((row) => row.label)).toEqual([
+      'Entry 1',
+      'Entry 2',
+      'Entry 3',
+    ])
+
+    // The server drops one entry's document, and refuses another.
+    const [dropped, denied, kept] = entries
+    if (!dropped || !denied || !kept) throw new Error('three entries expected')
+    handlersOf.get(dropped)?.onStatus?.('closed', DOCUMENT_UNAVAILABLE)
+    handlersOf.get(denied)?.onError?.('forbidden')
+    await frame()
+    expect(rowOf(list, dropped)?.label).toBe(REDACTED_REFERENCE)
+    expect(rowOf(list, denied)?.label).toBe(REDACTED_REFERENCE)
+    expect(rowOf(list, kept)?.label).toBe('Entry 3')
+  })
+
+  // FR-CHECK-063
+  it('does not redact an entry whose state cannot be read offline', async () => {
+    const [notCached, refused] = [newDocumentId(), newDocumentId()]
+    readFailures.set(notCached, new Error('This page is not cached for offline use'))
+    readFailures.set(refused, new Error(DOCUMENT_UNAVAILABLE))
+    const annotations = [notCached, refused].map(($ref) => ({
+      $ref,
+      properties: { label: 'title', done: 'done' },
+    }))
+
+    // A block built from entries it has no subscriptions for yet reads them.
+    const items = await buildBlockChecklistItems(
+      newSectionId(),
+      annotations,
+      blockChecklistKey(newDocumentId(), 'checklist'),
+    )
+
+    const [first, second] = items
+    expect(first?.label).not.toBe(REDACTED_REFERENCE)
+    expect(first?.loaded).toBe(false)
+    expect(second?.label).toBe(REDACTED_REFERENCE)
   })
 })

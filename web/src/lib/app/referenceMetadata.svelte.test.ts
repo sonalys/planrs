@@ -1,0 +1,96 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import type { DocumentSummary } from '@/lib/models/types'
+
+/*
+ * Requirements: FR-ACCESS-011. Asking the server for a page the device does
+ * not know yet can end on the device's own copy of the workspace, when the
+ * request finds the network gone. That copy knowing nothing of the page is
+ * not the server denying it: no denial is remembered, and the page is asked
+ * for again once the connection is back. A page the server itself answers
+ * as missing or unreadable is still remembered as denied.
+ */
+
+const { accessState, ensureReferenceMetadata, referenceVisible } = await import(
+  './access.svelte'
+)
+const { authState } = await import('./auth.svelte')
+const { connectionState, workspace } = await import('./connection.svelte')
+
+/** The adapters the workspace client picks between. */
+const adapters = workspace as unknown as {
+  remote: { getDocument(id: DocumentId): Promise<DocumentSummary | null> }
+  local: { getDocument(id: DocumentId): Promise<DocumentSummary | null> }
+}
+
+function summary(id: DocumentId): DocumentSummary {
+  return {
+    id,
+    created_at: '',
+    updated_at: '',
+    deleted_at: null,
+    properties: { content_type: 'page', title: 'Found' },
+  }
+}
+
+/** Let the request and its answer settle. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+describe('resolving a page the device does not know', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    connectionState.networkOnline = true
+  })
+
+  // FR-ACCESS-011
+  it('remembers no denial when the request finds the network gone, and asks again once back', async () => {
+    const id = newDocumentId()
+    authState.session = {
+      user_id: newDocumentId(),
+      username: 'member',
+      role: 'member',
+    } as typeof authState.session
+    connectionState.networkOnline = true
+    // The server cannot be reached; the device's copy has no such page.
+    const remote = vi
+      .spyOn(adapters.remote, 'getDocument')
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+    vi.spyOn(adapters.local, 'getDocument').mockResolvedValue(null)
+
+    ensureReferenceMetadata(id)
+    await settle()
+
+    expect(remote).toHaveBeenCalledTimes(1)
+    expect(connectionState.networkOnline).toBe(false)
+    expect(accessState.deniedReferenceIds[id]).toBeUndefined()
+
+    // The connection returns: the page is asked for again, not held back as
+    // denied, and shown once the server confirms it.
+    connectionState.networkOnline = true
+    expect(referenceVisible(id, 'unknown')).toEqual({ visible: false, request: true })
+    remote.mockResolvedValue(summary(id))
+    ensureReferenceMetadata(id)
+    await settle()
+    expect(remote).toHaveBeenCalledTimes(2)
+    expect(accessState.hydratedDocuments[id]?.id).toBe(id)
+    expect(accessState.deniedReferenceIds[id]).toBeUndefined()
+  })
+
+  // FR-ACCESS-011
+  it('remembers a denial the server answers', async () => {
+    const id = newDocumentId()
+    authState.session = {
+      user_id: newDocumentId(),
+      username: 'member',
+      role: 'member',
+    } as typeof authState.session
+    connectionState.networkOnline = true
+    vi.spyOn(adapters.remote, 'getDocument').mockResolvedValue(null)
+
+    ensureReferenceMetadata(id)
+    await settle()
+
+    expect(accessState.deniedReferenceIds[id]).toBe(true)
+    expect(referenceVisible(id, 'unknown')).toEqual({ visible: false, request: false })
+  })
+})

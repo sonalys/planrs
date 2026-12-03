@@ -6,7 +6,7 @@ import {
   type ReplicaWrite,
 } from '@/lib/api/replicas'
 import { isUnsyncedDocument } from '@/lib/api/offline'
-import { DocumentSocket } from '@/lib/api/socket'
+import { DOCUMENT_UNAVAILABLE, DocumentSocket } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   checklistEntryMapping,
@@ -125,6 +125,17 @@ function blockChecklistMaps(key: string): {
   return { values, redacted }
 }
 
+/**
+ * FR-CHECK-063: whether a failed read of an entry is the server refusing its
+ * document (gone, in the trash, or not readable). A connection that is down
+ * or slow to answer, or an entry this device has no copy of offline, is not:
+ * the entry waits for its subscription instead of being redacted.
+ */
+function entryRefused(error: unknown): boolean {
+  const message = errorText(error)
+  return message === DOCUMENT_UNAVAILABLE || /forbidden|not found/i.test(message)
+}
+
 const refreshesQueued = new Set<string>()
 let refreshScheduled = false
 
@@ -227,6 +238,14 @@ function syncBlockChecklistItemSockets(
       if (mapping.label !== '') paths.add(mapping.label)
       if (mapping.done !== '') paths.add(mapping.done)
     }
+    // FR-CHECK-063: the server refused the entry's document. Its socket stays
+    // in the map, so the next sync does not subscribe to it again.
+    const refuse = () => {
+      if (blockChecklistItemSockets.get(key)?.get(id) !== socket) return
+      redacted.add(id)
+      values.set(id, {})
+      queueBlockChecklistRefresh(key)
+    }
     const socket = new DocumentSocket(
       id,
       { kind: 'sections', sections: ['properties', ...paths] },
@@ -239,6 +258,15 @@ function syncBlockChecklistItemSockets(
           values.set(id, current)
           redacted.delete(id)
           queueBlockChecklistRefresh(key)
+        },
+        onError(message) {
+          if (entryRefused(message)) refuse()
+        },
+        onStatus(status, detail) {
+          // A closed connection is not a refusal: the entry keeps what it
+          // shows, and its subscription comes back with the connection. Only
+          // the server dropping the document closes it for good.
+          if (status === 'closed' && detail === DOCUMENT_UNAVAILABLE) refuse()
         },
       },
     )
@@ -329,13 +357,16 @@ async function readBlockChecklistItemValues(
       if (socket) {
         try {
           await socket.waitForInitial(15_000)
-        } catch {
-          // Unreadable, gone, or not cached offline: as a failed read. An
-          // entry removed meanwhile is no longer the block's concern.
+        } catch (error) {
+          // An entry removed meanwhile is no longer the block's concern.
           if (blockChecklistItemSockets.get(key)?.get(annotation.$ref) !== socket) {
             return
           }
           if (values.has(annotation.$ref)) return
+          // FR-CHECK-063: only the server refusing the entry redacts it. Not
+          // cached offline, or no answer in time, leaves it unloaded: its
+          // subscription fills it in once the connection returns.
+          if (!entryRefused(error)) return
           redacted.add(annotation.$ref)
           values.set(annotation.$ref, {})
         }
@@ -351,7 +382,10 @@ async function readBlockChecklistItemValues(
           properties: itemSnapshot.properties,
         })
         redacted.delete(annotation.$ref)
-      } catch {
+      } catch (error) {
+        // FR-CHECK-063: as above; the entry's subscription, opened when the
+        // block is synced, fills in an entry left unloaded here.
+        if (!entryRefused(error)) return
         redacted.add(annotation.$ref)
         values.set(annotation.$ref, {})
       }
