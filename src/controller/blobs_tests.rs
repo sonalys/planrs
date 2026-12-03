@@ -1565,8 +1565,15 @@ async fn a_blob_document_is_read_only_for_its_owner_and_administrators() {
         let message: Value = serde_json::from_str(&text).unwrap();
         match message["type"].as_str() {
             Some("subscribed") => subscribed = true,
+            // The command is refused with an error, the binary update with
+            // a final `update_rejected` (FR-COLLAB-018).
             Some("error") => {
                 assert_eq!(message["message"], json!("Forbidden"), "{message}");
+                refusals += 1;
+            }
+            Some("update_rejected") => {
+                assert_eq!(message["message"], json!("Forbidden"), "{message}");
+                assert_eq!(message["retry"], json!(false), "{message}");
                 refusals += 1;
             }
             _ => {}

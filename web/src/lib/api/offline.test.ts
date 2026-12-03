@@ -5,8 +5,12 @@ import {
   cacheJson,
   cacheLocalUpdate,
   clampOfflineDocumentLimit,
+  cacheDocumentInitial,
   clearDeviceData,
+  discardForRollback,
+  discardPendingFrom,
   effectiveOfflineDocumentIds,
+  findPendingRequiring,
   forgetDocument,
   forgetSyncedDocument,
   isUnsyncedDocument,
@@ -26,6 +30,7 @@ import {
   readOfflinePagePolicies,
   readPendingUpdates,
   readRecentOfflineDocuments,
+  readRollbackMarker,
   removeJson,
   removePendingUpdates,
   resetWorkspaceCaches,
@@ -64,6 +69,145 @@ describe('pending document update count', () => {
 
     await removePendingUpdates(id, [key])
     expect(await pendingDocumentUpdateCount()).toBe(before)
+  })
+})
+
+describe('pending updates after a refusal (DR-0051)', () => {
+  // FR-SYNC-038
+  it('stores the documents an update requires with its record', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000230')
+    const entry = documentId('0190a000-0000-7000-8000-000000000231')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const key = newUpdateKey()
+
+    await cacheLocalUpdate(id, key, update, [entry])
+    await cacheLocalUpdate(id, newUpdateKey(), update)
+
+    const [required, plain] = await readPendingUpdates(id)
+    expect(required).toMatchObject({ key, requires: [entry] })
+    expect(plain && 'requires' in plain).toBe(false)
+  })
+
+  // FR-SYNC-037
+  it('discards a refused update and every later one of the same document', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000232')
+    const other = documentId('0190a000-0000-7000-8000-000000000233')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const keys = [newUpdateKey(), newUpdateKey(), newUpdateKey()]
+    for (const key of keys) await cacheLocalUpdate(id, key, update)
+    const elsewhere = newUpdateKey()
+    await cacheLocalUpdate(other, elsewhere, update)
+
+    expect(await discardPendingFrom(id, keys[1] ?? '')).toEqual(keys.slice(1))
+
+    expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([
+      keys[0],
+    ])
+    expect((await readPendingUpdates(other)).map((entry) => entry.key)).toEqual([
+      elsewhere,
+    ])
+  })
+
+  // FR-SYNC-038
+  it('finds the updates of any document that require a document', async () => {
+    const list = documentId('0190a000-0000-7000-8000-000000000234')
+    const page = documentId('0190a000-0000-7000-8000-000000000235')
+    const entry = documentId('0190a000-0000-7000-8000-000000000236')
+    const unrelated = documentId('0190a000-0000-7000-8000-000000000237')
+    const { update } = await indexStateWithFolder('Projects', 'Programs')
+    const first = newUpdateKey()
+    await cacheLocalUpdate(list, first, update, [entry])
+    await cacheLocalUpdate(list, newUpdateKey(), update)
+    const second = newUpdateKey()
+    await cacheLocalUpdate(page, second, update, [unrelated, entry])
+    await cacheLocalUpdate(page, newUpdateKey(), update, [unrelated])
+
+    const requiring = await findPendingRequiring(entry)
+
+    expect(requiring.map((record) => [record.id, record.key])).toEqual([
+      [list, first],
+      [page, second],
+    ])
+  })
+})
+
+describe('the rollback marker (DR-0051)', () => {
+  // FR-SYNC-037: a tab closing midway leaves all of the rollback or none.
+  it('discards the refused updates and drops the copy in one transaction', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000240')
+    const { initial, update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheDocumentInitial(id, initial)
+    const keys = [newUpdateKey(), newUpdateKey(), newUpdateKey()]
+    for (const key of keys) await cacheLocalUpdate(id, key, update)
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('planrs-offline')
+      request.onsuccess = () => resolve(request.result)
+      request.onerror = () => reject(request.error)
+    })
+    const transactions = vi.spyOn(Object.getPrototypeOf(db), 'transaction')
+    db.close()
+    try {
+      expect(await discardForRollback(id, keys[1] ?? '')).toEqual(keys.slice(1))
+      const writes = transactions.mock.calls.filter(
+        ([stores, mode]) =>
+          mode === 'readwrite' &&
+          ([] as string[]).concat(stores as string | string[]).includes('pending'),
+      )
+      expect(writes).toEqual([[['pending', 'documents'], 'readwrite']])
+    } finally {
+      transactions.mockRestore()
+    }
+    expect((await readPendingUpdates(id)).map((entry) => entry.key)).toEqual([
+      keys[0],
+    ])
+    expect(await readCachedState(id)).toBeNull()
+    expect(await readRollbackMarker(id)).toBe(keys[1])
+  })
+
+  // FR-SYNC-037: the refusal discarded what it had to; an update stored
+  // since is an edit made after the rollback, and is kept.
+  it("installs the server's state over the marker without discarding anything", async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000241')
+    const { initial, update } = await indexStateWithFolder('Projects', 'Programs')
+    await cacheDocumentInitial(id, initial)
+    const older = newUpdateKey()
+    await cacheLocalUpdate(id, older, update)
+    const refused = newUpdateKey()
+    await cacheLocalUpdate(id, refused, update)
+    await discardForRollback(id, refused)
+    const after = newUpdateKey()
+    await cacheLocalUpdate(id, after, update)
+    // The marked document still has no copy to serve.
+    expect(await readCachedState(id)).toBeNull()
+
+    const installed = await cacheDocumentInitial(id, initial)
+
+    expect(installed.reset).toBe(true)
+    expect(installed.pending.map((entry) => entry.key)).toEqual([older, after])
+    expect(await readRollbackMarker(id)).toBeNull()
+    expect(await readCachedState(id)).toEqual(installed.state)
+  })
+})
+
+describe('update keys', () => {
+  // FR-SYNC-037: a rollback discards every update whose key sorts after the
+  // refused one, so keys follow the order updates were made.
+  it('sort in the order they were made when the clock steps back, also after a reload', async () => {
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      clock.mockReturnValue(Date.UTC(2026, 11, 3, 12))
+      const first = newUpdateKey()
+      clock.mockReturnValue(Date.UTC(2026, 11, 3, 11))
+      const second = newUpdateKey()
+      vi.resetModules()
+      const reloaded = await import('./offline')
+      const third = reloaded.newUpdateKey()
+      const keys = [first, second, third]
+      expect(keys.toSorted((left, right) => left.localeCompare(right))).toEqual(keys)
+      expect(new Set(keys).size).toBe(3)
+    } finally {
+      clock.mockRestore()
+    }
   })
 })
 

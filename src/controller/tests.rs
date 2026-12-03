@@ -29,9 +29,10 @@
 //!   mutations. Subscriptions support `stream`, `document`, and `sections`
 //!   modes and are refcounted per document and mode. Writes require a
 //!   subscription and a current write grant, rechecked at most every two
-//!   seconds and revalidated when relations change. Persisted updates are
-//!   acknowledged with `update_ack`; invalid messages produce a scoped
-//!   `error`.
+//!   seconds and revalidated when relations change. Every binary update is
+//!   answered once, in order: `update_ack` when it was stored,
+//!   `update_rejected` with `retry` when it was not. Invalid commands and
+//!   frames that name no document produce an `error`.
 //!
 //! Audit events are emitted on the `audit` target for domain mutations:
 //! `user.created`, `user.updated`, `user.deleted`, `document.created`,
@@ -62,7 +63,7 @@ use super::documents::{
     create_document_with_id_service, delete_document_service, restore_document_service,
     update_document_properties_service,
 };
-use super::error::ServiceError;
+use super::error::{HandlerError, INTERNAL_ERROR_MESSAGE, ServiceError};
 use super::events::{
     AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
     publish_subject_relations, publish_update, subscribe_access_events, subscribe_awareness,
@@ -84,8 +85,8 @@ use super::users::{
 };
 use super::workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend};
 use super::ws_protocol::{
-    DOCUMENT_ID_BYTES, UpdateAssembler, WS_CHUNK_MAGIC, WS_CHUNK_SIZE, WsClientMessage, WsReply,
-    WsServerMessage, WsSubscriptionMode,
+    DOCUMENT_ID_BYTES, UpdateAssembler, UpdateRefusal, WS_CHUNK_MAGIC, WS_CHUNK_SIZE,
+    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
 };
 use super::ws_session::{
     Subscription, initial_section_values, persist_update, process_ws_message,
@@ -95,7 +96,8 @@ use crate::{
     auth::{AccessLevel, Role},
     crdt::{CrdtDocument, SectionType, SetSection},
     ports::repository::{
-        DocumentId, DocumentSummary, DocumentUpdate, InvitationId, SubjectId, UserId,
+        DocumentId, DocumentSummary, DocumentUpdate, InvitationId, RepositoryError, SubjectId,
+        UserId,
     },
     seed::WORKSPACE_FOLDER,
 };
@@ -715,6 +717,25 @@ async fn subscribe_outcome(
 
 async fn expect_error(socket: &mut ClientSocket) -> Value {
     next_text_of_type(socket, "error").await
+}
+
+/// The next answer to a binary update: `update_ack` or `update_rejected`.
+/// A refused update is never answered with `error` (FR-COLLAB-018).
+async fn next_update_answer(socket: &mut ClientSocket) -> Value {
+    loop {
+        let message = next_text_message(socket).await;
+        assert_ne!(message["type"], json!("error"), "{message}");
+        if message["type"] == json!("update_ack") || message["type"] == json!("update_rejected") {
+            return message;
+        }
+    }
+}
+
+/// The next answer to a binary update, which must be a refusal.
+async fn expect_update_rejected(socket: &mut ClientSocket) -> Value {
+    let answer = next_update_answer(socket).await;
+    assert_eq!(answer["type"], json!("update_rejected"), "{answer}");
+    answer
 }
 
 async fn send_binary_frame(socket: &mut ClientSocket, document_id: DocumentId, payload: &[u8]) {
@@ -3599,6 +3620,8 @@ async fn graphql_applies_a_document_batch() {
         body["errors"][0]["message"],
         "Invalid update: not valid base64"
     );
+    // FR-SYNC-038: a refusal says it is one, so a device drops what it queued.
+    assert_eq!(body["errors"][0]["extensions"]["code"], "BAD_REQUEST");
     assert_eq!(stored_document_count(&state).await, 0);
 
     let response = execute_graphql(
@@ -4088,8 +4111,9 @@ async fn inaccessible_documents_look_missing() {
 
 // Requirement: after a binary update is persisted, the sending socket
 // receives `{"type":"update_ack","document_id":...,"id":<event-id>}` so
-// clients can clear queued offline updates. Invalid messages are returned
-// as `{"type":"error","document_id":...,"message":"..."}`.
+// clients can clear queued offline updates; an update that was not stored
+// gets `update_rejected` (FR-COLLAB-018). Invalid commands are returned as
+// `{"type":"error","document_id":...,"message":"..."}`.
 #[tokio::test]
 async fn websocket_commands_are_persisted_as_incremental_updates() {
     let state = test_state();
@@ -4315,11 +4339,12 @@ async fn read_only_subscribers_share_awareness_without_write_access() {
         json!("Forbidden")
     );
 
+    // FR-COLLAB-018: without a stream or document subscription the update
+    // is refused, and may be sent again once the client subscribes.
     send_binary_frame(&mut viewer, page.id, &[1, 2, 3]).await;
-    assert_eq!(
-        expect_error(&mut viewer).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut viewer).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+    assert_eq!(rejected["retry"], json!(true));
 }
 
 /// A base64 Yjs awareness update with `(client id, clock, JSON state)`
@@ -4631,7 +4656,6 @@ async fn websocket_subscriptions_emit_document_and_selected_section_events() {
     let update = loaded.document.encode_state_since(&before);
     let event = persist_update(&state, document.id, UserId::new(), &update)
         .await
-        .unwrap()
         .unwrap();
     assert_eq!(event.section_changes.len(), 1);
     assert_eq!(event.section_changes[0].section, "displayName");
@@ -4860,6 +4884,392 @@ fn chunk_assembler_rejects_out_of_order_chunks() {
     assert!(assembler.push(&frame).is_err());
 }
 
+// FR-COLLAB-018: a connection holds a document's transfer only while it is
+// in progress, so frames naming any number of documents leave nothing behind.
+#[test]
+fn a_connection_keeps_only_transfers_in_progress() {
+    let mut assemblers = std::collections::HashMap::new();
+    for _ in 0..1_000 {
+        let update = assemble_update(&mut assemblers, DocumentId::new(), &[0, 0]).unwrap();
+        assert_eq!(update, Some(vec![0, 0]));
+    }
+    assert!(assemblers.is_empty());
+
+    // A chunked transfer is kept until its last chunk, and not after.
+    let document = DocumentId::new();
+    let transfer = Uuid::now_v7();
+    let total = WS_CHUNK_SIZE as u64 + 1;
+    let first = chunk_frame(transfer, 0, 2, total, &vec![1; WS_CHUNK_SIZE]);
+    assert_eq!(
+        assemble_update(&mut assemblers, document, &first).unwrap(),
+        None
+    );
+    assert_eq!(assemblers.len(), 1);
+    let last = chunk_frame(transfer, 1, 2, total, &[1]);
+    assert!(
+        assemble_update(&mut assemblers, document, &last)
+            .unwrap()
+            .is_some()
+    );
+    assert!(assemblers.is_empty());
+
+    // Nor does a transfer that breaks off.
+    assert_eq!(
+        assemble_update(&mut assemblers, document, &first).unwrap(),
+        None
+    );
+    let stray = chunk_frame(Uuid::now_v7(), 1, 2, total, &[1]);
+    assert!(assemble_update(&mut assemblers, document, &stray).is_err());
+    assert!(assemblers.is_empty());
+}
+
+/// A `YRSCHNK1` frame: chunk `index` of `chunk_count` of a transfer that
+/// announces `total_len` bytes.
+fn chunk_frame(
+    transfer: Uuid,
+    index: u32,
+    chunk_count: u32,
+    total_len: u64,
+    payload: &[u8],
+) -> Vec<u8> {
+    let mut frame = Vec::new();
+    frame.extend_from_slice(WS_CHUNK_MAGIC);
+    frame.extend_from_slice(transfer.as_bytes());
+    frame.extend_from_slice(&index.to_be_bytes());
+    frame.extend_from_slice(&chunk_count.to_be_bytes());
+    frame.extend_from_slice(&total_len.to_be_bytes());
+    frame.extend_from_slice(payload);
+    frame
+}
+
+/// Sends an update as the client does: whole, or in chunks of
+/// `WS_CHUNK_SIZE` when it is larger.
+async fn send_update(socket: &mut ClientSocket, document_id: DocumentId, update: &[u8]) {
+    if update.len() <= WS_CHUNK_SIZE {
+        send_binary_frame(socket, document_id, update).await;
+        return;
+    }
+    let transfer = Uuid::now_v7();
+    let chunks: Vec<&[u8]> = update.chunks(WS_CHUNK_SIZE).collect();
+    let chunk_count = u32::try_from(chunks.len()).unwrap();
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let frame = chunk_frame(
+            transfer,
+            u32::try_from(index).unwrap(),
+            chunk_count,
+            update.len() as u64,
+            chunk,
+        );
+        send_binary_frame(socket, document_id, &frame).await;
+    }
+}
+
+/// The id an answer names an update by (FR-COLLAB-018).
+fn update_id_of(update: &[u8]) -> Value {
+    json!(crate::crdt::update_id(update).unwrap())
+}
+
+/// Two title edits made one after the other on a copy of the server's
+/// state, as a client sends them.
+async fn consecutive_title_updates(
+    state: &AppState,
+    document_id: DocumentId,
+    first: &str,
+    second: &str,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut document = state
+        .dependencies
+        .document_repository
+        .load_document(document_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .document;
+    let mut edit = |value: &str| {
+        let before = document.state_vector();
+        document
+            .set_section(&SetSection {
+                section: "title".into(),
+                value: json!(value),
+            })
+            .unwrap();
+        document.encode_state_since(&before)
+    };
+    (edit(first), edit(second))
+}
+
+// FR-COLLAB-018
+#[tokio::test]
+async fn binary_updates_get_one_answer_each_in_order() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Page"}))
+        .await;
+    let notes = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": "Notes"}))
+        .await;
+    seed_page_shape(&server.state, page.id, "Original").await;
+    seed_page_shape(&server.state, notes.id, "Read only").await;
+    let bob = SubjectId::user(bob_id);
+    server
+        .grant(&bob, "document", &page.id.to_string(), "editor")
+        .await;
+    server
+        .grant(&bob, "document", &notes.id.to_string(), "viewer")
+        .await;
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let _page_state = subscribe_stream(&mut socket, page.id).await;
+    let _notes_state = subscribe_stream(&mut socket, notes.id).await;
+
+    // A stored update, one the member may not make, and another stored
+    // one, sent back to back on one connection.
+    let (first, second) = consecutive_title_updates(&server.state, page.id, "One", "Two").await;
+    let refused = queued_title_update(&server.state, notes.id, "Hacked").await;
+    send_binary_frame(&mut socket, page.id, &first).await;
+    send_binary_frame(&mut socket, notes.id, &refused).await;
+    send_binary_frame(&mut socket, page.id, &second).await;
+
+    let answers = [
+        next_update_answer(&mut socket).await,
+        next_update_answer(&mut socket).await,
+        next_update_answer(&mut socket).await,
+    ];
+    // Each answer names its update by the id computed from its bytes.
+    assert_eq!(answers[0]["type"], json!("update_ack"), "{}", answers[0]);
+    assert_eq!(answers[0]["document_id"], json!(page.id));
+    assert_eq!(answers[0]["update_id"], update_id_of(&first));
+    assert_eq!(
+        answers[1],
+        json!({
+            "type": "update_rejected",
+            "document_id": notes.id,
+            "update_id": update_id_of(&refused),
+            "message": "Forbidden",
+            "retry": false
+        })
+    );
+    assert_eq!(answers[2]["type"], json!("update_ack"), "{}", answers[2]);
+    assert_eq!(answers[2]["document_id"], json!(page.id));
+    assert_eq!(answers[2]["update_id"], update_id_of(&second));
+    assert_ne!(answers[0]["update_id"], answers[2]["update_id"]);
+    assert!(answers[0]["id"].as_i64().unwrap() < answers[2]["id"].as_i64().unwrap());
+    assert_eq!(
+        server.snapshot_section(page.id, "title").await,
+        Some(json!("Two"))
+    );
+    assert_eq!(
+        server.snapshot_section(notes.id, "title").await,
+        Some(json!("Read only"))
+    );
+
+    // The refusal left the subscription open: a later update of the
+    // document still reaches the connection.
+    let later = queued_title_update(&server.state, notes.id, "Edited elsewhere").await;
+    persist_update(&server.state, notes.id, UserId::new(), &later)
+        .await
+        .unwrap();
+    loop {
+        // Echoes of the page's own updates may come first.
+        let frame = receive_binary(&mut socket).await;
+        if frame[..DOCUMENT_ID_BYTES] == *notes.id.as_uuid().as_bytes() {
+            break;
+        }
+    }
+}
+
+// FR-COLLAB-018
+#[tokio::test]
+async fn update_rejected_says_whether_to_retry() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let bob = SubjectId::user(bob_id);
+    let mut documents = Vec::new();
+    for (title, relation) in [
+        ("Editable", "editor"),
+        ("Readable", "viewer"),
+        ("Trashed", "editor"),
+        ("Watched", "editor"),
+        ("Unsubscribed", "editor"),
+    ] {
+        let document = server
+            .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER, "title": title}))
+            .await;
+        seed_page_shape(&server.state, document.id, "Original").await;
+        server
+            .grant(&bob, "document", &document.id.to_string(), relation)
+            .await;
+        documents.push(document.id);
+    }
+    let [editable, readable, trashed, watched, unsubscribed]: [DocumentId; 5] =
+        documents.try_into().unwrap();
+
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    for document_id in [editable, readable, trashed] {
+        let _state = subscribe_stream(&mut socket, document_id).await;
+    }
+    let watching = subscribe_outcome(
+        &mut socket,
+        watched,
+        json!({"kind": "sections", "sections": ["title"]}),
+    )
+    .await;
+    assert_eq!(watching["type"], json!("subscribed"));
+    let refusal = |answer: Value| (answer["message"].clone(), answer["retry"].clone());
+
+    // Final: the member may only read the document.
+    let update = queued_title_update(&server.state, readable, "Hacked").await;
+    send_binary_frame(&mut socket, readable, &update).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], update_id_of(&update));
+    assert_eq!(refusal(rejected), (json!("Forbidden"), json!(false)));
+
+    // Final: the update cannot be applied. Bytes that are no update are
+    // named by their hash.
+    send_binary_frame(&mut socket, editable, &[1, 2, 3]).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(
+        rejected["update_id"],
+        json!(crate::crdt::update_hash_id(&[1, 2, 3]))
+    );
+    let (message, retry) = refusal(rejected);
+    assert!(
+        message
+            .as_str()
+            .unwrap()
+            .starts_with("Invalid document update"),
+        "{message}"
+    );
+    assert_eq!(retry, json!(false));
+
+    // Final: the document is in the trash. Depending on whether the
+    // connection rechecked its grant first, the server says so or that the
+    // member may no longer write.
+    let update = queued_title_update(&server.state, trashed, "Too late").await;
+    assert!(
+        server
+            .state
+            .dependencies
+            .document_repository
+            .delete_document(trashed, bob_id)
+            .await
+            .unwrap()
+    );
+    send_binary_frame(&mut socket, trashed, &update).await;
+    let (message, retry) = refusal(expect_update_rejected(&mut socket).await);
+    assert!(
+        message == json!("Document is in the trash") || message == json!("Forbidden"),
+        "{message}"
+    );
+    assert_eq!(retry, json!(false));
+
+    // Retryable: the connection holds no stream or document subscription
+    // to the document, whatever the member's grant.
+    for document_id in [watched, unsubscribed] {
+        let update = queued_title_update(&server.state, document_id, "Early").await;
+        send_binary_frame(&mut socket, document_id, &update).await;
+        assert_eq!(
+            refusal(expect_update_rejected(&mut socket).await),
+            (json!("No writable subscription"), json!(true))
+        );
+    }
+
+    // A refused chunked transfer is collected to its last chunk and
+    // answered once, then, naming the whole update.
+    let long_title = "x".repeat(WS_CHUNK_SIZE + 1024);
+    let large = queued_title_update(&server.state, readable, &long_title).await;
+    assert!(large.len() > WS_CHUNK_SIZE);
+    send_update(&mut socket, readable, &large).await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], update_id_of(&large));
+    assert_eq!(refusal(rejected), (json!("Forbidden"), json!(false)));
+    // And a stored one is acknowledged by the same id.
+    let large = queued_title_update(&server.state, editable, &long_title).await;
+    send_update(&mut socket, editable, &large).await;
+    let answer = next_update_answer(&mut socket).await;
+    assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    assert_eq!(answer["update_id"], update_id_of(&large));
+    let total = WS_CHUNK_SIZE as u64 + 1;
+
+    // Final: a transfer over the size limit.
+    let over_limit = 256 * 1024 * 1024 + 1_u64;
+    let chunk_count = u32::try_from(over_limit.div_ceil(WS_CHUNK_SIZE as u64)).unwrap();
+    let transfer = Uuid::now_v7();
+    send_binary_frame(
+        &mut socket,
+        editable,
+        &chunk_frame(transfer, 0, chunk_count, over_limit, &[0]),
+    )
+    .await;
+    send_binary_frame(
+        &mut socket,
+        editable,
+        &chunk_frame(transfer, chunk_count - 1, chunk_count, over_limit, &[0]),
+    )
+    .await;
+    // No complete update arrived: there is no id to name it by.
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], Value::Null);
+    let (message, retry) = refusal(rejected);
+    assert!(
+        message.as_str().unwrap().contains("transfer limit"),
+        "{message}"
+    );
+    assert_eq!(retry, json!(false));
+
+    // Retryable: a chunked transfer that broke off.
+    send_binary_frame(
+        &mut socket,
+        editable,
+        &chunk_frame(Uuid::now_v7(), 1, 2, total, &[0]),
+    )
+    .await;
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["update_id"], Value::Null);
+    assert_eq!(
+        refusal(rejected),
+        (
+            json!("Yrs transfer did not start with the first chunk"),
+            json!(true)
+        )
+    );
+
+    // Each refusal above was the only answer to its update: the next
+    // answer belongs to the next update.
+    let update = queued_title_update(&server.state, editable, "Stored").await;
+    send_binary_frame(&mut socket, editable, &update).await;
+    let answer = next_update_answer(&mut socket).await;
+    assert_eq!(answer["type"], json!("update_ack"), "{answer}");
+    assert_eq!(answer["document_id"], json!(editable));
+    assert_eq!(answer["update_id"], update_id_of(&update));
+
+    // Retryable: the server could not store the update. Final: the
+    // document is gone or the update was refused for what it is.
+    let storage = RepositoryError::storage::<String>("Failed to append update")("disk full".into());
+    assert_eq!(
+        UpdateRefusal::from_error(storage.into()),
+        UpdateRefusal::for_now(INTERNAL_ERROR_MESSAGE)
+    );
+    assert_eq!(
+        UpdateRefusal::from_error(RepositoryError::DocumentTrashed.into()),
+        UpdateRefusal::of_update("Document is in the trash")
+    );
+    assert_eq!(
+        UpdateRefusal::from_error(HandlerError::from("Document not found".to_string())),
+        UpdateRefusal::of_update("Document not found")
+    );
+    assert!(
+        !UpdateRefusal::from_error(RepositoryError::InvalidUpdate("truncated".into()).into()).retry
+    );
+    // Only the frame that ends an update is answered.
+    assert!(ends_update(&[1, 2, 3]));
+    assert!(!ends_update(&chunk_frame(transfer, 0, 2, total, &[])));
+    assert!(ends_update(&chunk_frame(transfer, 1, 2, total, &[])));
+}
+
 #[tokio::test]
 async fn serves_built_frontend_beside_the_api() {
     let dir = std::env::temp_dir().join(format!("planrs-web-{}", Uuid::now_v7()));
@@ -5003,10 +5413,9 @@ async fn websocket_requires_read_access_to_subscribe_and_write_access_to_mutate(
     );
 
     send_binary_frame(&mut socket, page.id, &[1, 2, 3]).await;
-    assert_eq!(
-        expect_error(&mut socket).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    assert_eq!(rejected["retry"], json!(false));
     assert_eq!(
         server.snapshot_section(page.id, "title").await,
         Some(json!("Original"))
@@ -5090,10 +5499,9 @@ async fn websocket_revokes_subscription_when_access_is_removed() {
     assert_eq!(denied["type"], json!("error"));
 
     send_binary_frame(&mut socket, page.id, &[4, 5, 6]).await;
-    assert_eq!(
-        expect_error(&mut socket).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+    assert_eq!(rejected["retry"], json!(true));
 
     send_json(
         &mut socket,
@@ -5167,10 +5575,9 @@ async fn websocket_rejects_queued_offline_update_after_access_downgrade() {
     let mut socket = server.connect(&bob_token).await;
     let _initial = subscribe_stream(&mut socket, page.id).await;
     send_binary_frame(&mut socket, page.id, &offline_update).await;
-    assert_eq!(
-        expect_error(&mut socket).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    assert_eq!(rejected["retry"], json!(false));
     assert_eq!(
         server.snapshot_section(page.id, "title").await,
         Some(json!("Original")),
@@ -5250,17 +5657,17 @@ async fn websocket_rejects_queued_offline_update_after_access_revocation() {
     .unwrap();
 
     // Without read access the subscription itself is denied, so a queued
-    // update can never be applied.
+    // update is never applied: without a subscription it is refused before
+    // the server looks at it.
     let mut socket = server.connect(&bob_token).await;
     let denied = subscribe_outcome(&mut socket, page.id, json!({"kind": "stream"})).await;
     assert_eq!(denied["type"], json!("error"));
     assert_eq!(denied["message"], json!("Document not found"));
 
     send_binary_frame(&mut socket, page.id, &offline_update).await;
-    assert_eq!(
-        expect_error(&mut socket).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+    assert_eq!(rejected["retry"], json!(true));
     assert_eq!(
         server.snapshot_section(page.id, "title").await,
         Some(json!("Original"))
@@ -5342,10 +5749,9 @@ async fn websocket_revalidates_writes_when_relations_change() {
     );
 
     send_binary_frame(&mut socket, page.id, &[7, 8, 9]).await;
-    assert_eq!(
-        expect_error(&mut socket).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Forbidden"));
+    assert_eq!(rejected["retry"], json!(false));
     assert_eq!(
         server.snapshot_section(page.id, "title").await,
         Some(json!("One"))
@@ -5529,10 +5935,9 @@ async fn websocket_access_follows_document_folder_changes() {
     assert_eq!(error["message"], json!("Document not found"));
 
     send_binary_frame(&mut socket, page.id, &[1, 2]).await;
-    assert_eq!(
-        expect_error(&mut socket).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("No writable subscription"));
+    assert_eq!(rejected["retry"], json!(true));
     assert_eq!(
         server.snapshot_section(page.id, "title").await,
         Some(json!("Moved"))
@@ -5574,7 +5979,9 @@ async fn websocket_public_grants_never_allow_unauthenticated_writes() {
     );
 
     // FR-AUTH-005: even an editor grant is capped at read for a public
-    // principal, so the write is rejected as forbidden.
+    // principal. A binary update without a signed-in member is refused
+    // before any grant is weighed, and may be sent again once a member
+    // signs in (FR-COLLAB-018, FR-SESSION-011).
     server
         .grant(&SubjectId::public(), "folder", PUBLIC_FOLDER, "editor")
         .await;
@@ -5582,10 +5989,9 @@ async fn websocket_public_grants_never_allow_unauthenticated_writes() {
     assert_eq!(upgraded["relations"][0]["relation"], json!("editor"));
 
     send_binary_frame(&mut socket, page.id, &[3, 4]).await;
-    assert_eq!(
-        expect_error(&mut socket).await["message"],
-        json!("Forbidden")
-    );
+    let rejected = expect_update_rejected(&mut socket).await;
+    assert_eq!(rejected["message"], json!("Authentication required"));
+    assert_eq!(rejected["retry"], json!(true));
     assert_eq!(
         server.snapshot_section(page.id, "title").await,
         Some(json!("Original"))
@@ -6773,6 +7179,10 @@ async fn user_and_relation_endpoints_require_admin_privileges() {
     assert_eq!(
         denied["errors"][0]["message"],
         json!("You do not have access to this data.")
+    );
+    assert_eq!(
+        denied["errors"][0]["extensions"]["code"],
+        json!("FORBIDDEN")
     );
 
     let denied = graphql_call(

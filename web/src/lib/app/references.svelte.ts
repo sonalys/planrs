@@ -637,6 +637,25 @@ function startReferenceResolver(state: ReferenceState): void {
         patchReference(key, { status: 'error', error: errorText(error) })
       }
     },
+    // FR-SYNC-037: a rollback replaces the target instead of merging.
+    onReset(bytes) {
+      if (
+        epoch !== referenceEpoch ||
+        sections.length > 0 ||
+        state.property ||
+        !targetDocument
+      ) {
+        return
+      }
+      try {
+        const document = new WasmCrdtDocument()
+        document.loadSnapshot(bytes)
+        targetDocument = document
+        patchReference(key, { value: parseSnapshot(targetDocument) })
+      } catch (error) {
+        patchReference(key, { status: 'error', error: errorText(error) })
+      }
+    },
     onSectionEvent(event) {
       if (epoch !== referenceEpoch) return
       if (sections.length === 0 || !sections.includes(event.section)) return

@@ -5,7 +5,7 @@ use super::access::{
     AccessPrincipal, document_access_by_id, document_access_context, effective_access,
     effective_relations, effective_relations_for,
 };
-use super::error::{HandlerError, client_message};
+use super::error::HandlerError;
 use super::events::{
     AccessEvent, AwarenessEvent, HubEvent, access_document_key, access_subject_key,
     publish_awareness, publish_awareness_request, publish_document_access_change, publish_update,
@@ -15,9 +15,9 @@ use super::events::{
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
-    DOCUMENT_ID_BYTES, UpdateAssembler, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE, WsClientMessage,
-    WsReply, WsServerMessage, WsSubscriptionMode, section_event, send_doc_update, send_error,
-    send_ws_message,
+    DOCUMENT_ID_BYTES, UpdateAssembler, UpdateRefusal, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE,
+    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
+    section_event, send_doc_update, send_error, send_update_rejected, send_ws_message,
 };
 use crate::{
     auth::{AccessControl, AccessLevel, DocumentMeta},
@@ -553,87 +553,76 @@ impl WsSession<'_> {
                     .is_ok();
             }
         };
+        let payload = &frame[DOCUMENT_ID_BYTES..];
+        // FR-COLLAB-018: every update gets exactly one answer, in order,
+        // naming it by its update id. A chunked transfer is collected to its
+        // last chunk, also when it will be refused, so that the answer can
+        // name it; one that breaks off is answered on its last frame, with
+        // no id, since no complete update arrived.
+        let update = match assemble_update(self.assemblers, document_id, payload) {
+            Ok(None) => return true,
+            Ok(Some(update)) => update,
+            Err(_) if !ends_update(payload) => return true,
+            Err(refusal) => {
+                return send_update_rejected(socket, document_id, None, refusal)
+                    .await
+                    .is_ok();
+            }
+        };
+        // Bytes that are not an update are named by their hash; they are
+        // refused as invalid when stored.
+        let update_id = crate::crdt::update_id(&update)
+            .unwrap_or_else(|_| crate::crdt::update_hash_id(&update));
+        match self.store_update(document_id, &update).await {
+            Ok(id) => send_ws_message(
+                socket,
+                &WsServerMessage::UpdateAck {
+                    document_id,
+                    update_id,
+                    id,
+                },
+            )
+            .await
+            .is_ok(),
+            Err(refusal) => send_update_rejected(socket, document_id, Some(update_id), refusal)
+                .await
+                .is_ok(),
+        }
+    }
+
+    /// Stores a complete update and returns its event id.
+    async fn store_update(
+        &mut self,
+        document_id: DocumentId,
+        update: &[u8],
+    ) -> Result<i64, UpdateRefusal> {
         let has_writable_mode = self.subscriptions.values().any(|subscription| {
             subscription.document_id == document_id && subscription.mode.accepts_writes()
         });
-        if !has_writable_mode {
-            if send_error(socket, Some(document_id), "Forbidden".to_string())
-                .await
-                .is_err()
-            {
-                return false;
-            }
-            self.assemblers.remove(&document_id);
-            return true;
-        }
-        match revalidate_write_access(self.state, self.principal, document_id, self.subscriptions)
+        let actor_id = match (has_writable_mode, self.actor_id) {
+            // The client wrote before its subscription was in place or after
+            // it ended; it may send the update again once subscribed.
+            (false, _) => return Err(UpdateRefusal::for_now("No writable subscription")),
+            // The connection's session ended or never began
+            // (FR-SESSION-011): that says nothing about the update.
+            (true, None) => return Err(UpdateRefusal::for_now("Authentication required")),
+            (true, Some(actor_id)) => match revalidate_write_access(
+                self.state,
+                self.principal,
+                document_id,
+                self.subscriptions,
+            )
             .await
-        {
-            Ok(true) => {}
-            Ok(false) => {
-                if send_error(socket, Some(document_id), "Forbidden".to_string())
-                    .await
-                    .is_err()
-                {
-                    return false;
-                }
-                self.assemblers.remove(&document_id);
-                return true;
-            }
-            Err(error) => {
-                if send_error(socket, Some(document_id), client_message(error))
-                    .await
-                    .is_err()
-                {
-                    return false;
-                }
-                self.assemblers.remove(&document_id);
-                return true;
-            }
-        }
-        let assembler = self.assemblers.entry(document_id).or_default();
-        match assembler.push(&frame[DOCUMENT_ID_BYTES..]) {
-            Ok(Some(update)) => {
-                let Some(actor_id) = self.actor_id else {
-                    if send_error(
-                        socket,
-                        Some(document_id),
-                        "Authentication required".to_string(),
-                    )
-                    .await
-                    .is_err()
-                    {
-                        return false;
-                    }
-                    self.assemblers.remove(&document_id);
-                    return true;
-                };
-                match persist_update(self.state, document_id, actor_id, &update).await {
-                    Ok(Some(event)) => {
-                        return send_ws_message(
-                            socket,
-                            &WsServerMessage::UpdateAck {
-                                document_id,
-                                id: event.id,
-                            },
-                        )
-                        .await
-                        .is_ok();
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        return send_error(socket, Some(document_id), error.into_client_message())
-                            .await
-                            .is_ok();
-                    }
-                }
-            }
-            Ok(None) => {}
-            Err(message) => {
-                return send_error(socket, Some(document_id), message).await.is_ok();
-            }
-        }
-        true
+            {
+                Ok(true) => actor_id,
+                Ok(false) => return Err(UpdateRefusal::of_update("Forbidden")),
+                Err(error) => return Err(UpdateRefusal::from_error(error.into())),
+            },
+        };
+        let event = persist_update(self.state, document_id, actor_id, update)
+            .await
+            .map_err(UpdateRefusal::from_error)?;
+        Ok(event.id)
     }
 
     async fn handle_event(&mut self, socket: &mut WebSocket, event: HubEvent) -> bool {
@@ -1335,7 +1324,7 @@ pub(super) async fn persist_update(
     document_id: DocumentId,
     actor_id: UserId,
     update: &[u8],
-) -> Result<Option<DocumentUpdate>, HandlerError> {
+) -> Result<DocumentUpdate, HandlerError> {
     let event = state
         .dependencies
         .document_repository
@@ -1368,5 +1357,5 @@ pub(super) async fn persist_update(
     if access_changed {
         publish_document_access_change(state, document_id);
     }
-    Ok(Some(event))
+    Ok(event)
 }

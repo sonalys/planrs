@@ -341,6 +341,19 @@ members or public links.
   was being read, and shall not be sent again an update that state already
   holds. The same holds after the server resends the state to a subscriber
   that fell behind.
+- **FR-COLLAB-018** For every complete document update a connection sends,
+  the server shall answer exactly once, in the order it received the
+  updates, naming the update by its update id: with `update_ack` when it
+  stored the update, or with `update_rejected` when it did not. The update
+  id is computed from the update itself, the same way by the client and the
+  server: the CRDT id of the items it adds (each client's clock range), or,
+  for an update that only deletes, a hash of its bytes. `update_rejected`
+  shall carry the document, the update id, a message, and `retry`, which is
+  false only when the server will never store that update as sent (no write
+  grant, the document is gone or in the trash, the update cannot be applied
+  or is over the size limit), and the server shall keep the connection's
+  subscriptions open. The client shall settle exactly the update an answer
+  names (DR-0051).
 
 ## Offline and synchronization
 
@@ -443,6 +456,41 @@ members or public links.
   and shall tell the member to reload the page to keep saving changes on the
   device; when an older tab keeps the storage from being upgraded, the app
   shall tell the member to close or reload that tab.
+- **FR-SYNC-035** The client shall keep every local document update on the
+  device until the server answers it with `update_ack` or with a final
+  `update_rejected`; an update whose answer did not arrive, because the tab
+  closed, the connection dropped, or the session ended, shall be sent again
+  when the document is next subscribed, so the device reaches the outcome the
+  server gives (DR-0051).
+- **FR-SYNC-036** When the server refuses an update with `retry` set, the
+  client shall keep the update, keep showing it, and send it again later.
+- **FR-SYNC-037** When the server finally refuses an update, the client shall
+  discard it and every later update to the same document made on the device,
+  show that document as the server has it together with the device's
+  remaining updates, keep the document's subscriptions open, and tell the
+  user that changes could not be saved. When the device holds the state the
+  server confirmed for that document, it shall do so at once, without
+  waiting for the server (DR-0051).
+- **FR-SYNC-038** When the server finally refuses a queued creation, the
+  client shall also discard, as in `FR-SYNC-037`, every update that names the
+  refused document; when a creation fails because the server could not store
+  it, the client shall keep it queued and try again later.
+- **FR-SYNC-039** A local edit to a document shall show at once in every view
+  of that document in the tab, without waiting for the server, and an update
+  or section value from the server shall not show the document as it was
+  before an edit the server has not answered yet.
+- **FR-SYNC-040** When the server refuses a subscription to a document
+  because the document is gone, in the trash, or not readable, the client
+  shall treat every update to that document still on the device as finally
+  refused (`FR-SYNC-037`), so the device does not keep it forever; a
+  refusal because the session ended is not such a refusal
+  (`FR-SESSION-011`).
+- **FR-SYNC-041** When a document is subscribed again and the device holds
+  updates to it that the server has not answered, the client shall send them
+  whatever it believes about its write access, so that the server's answer
+  settles each one: one refused because write access was taken away is
+  dropped from the device at once and the document shows as the server has
+  it (`FR-SYNC-037`), instead of staying on the device unanswered.
 
 ## API and deployment
 
@@ -552,6 +600,7 @@ evidence is concentrated in these suites:
 | Reference redaction | [`referenceAccess.test.ts`](../../web/src/lib/models/referenceAccess.test.ts), [`staleReferenceRedaction.test.ts`](../../web/src/lib/components/table/staleReferenceRedaction.test.ts), [`PropertyValueDisplay.test.ts`](../../web/src/lib/components/page/PropertyValueDisplay.test.ts) |
 | Collaboration and sync | Router WebSocket tests (document event actor/timestamp); [`web/src/lib/api/socket.test.ts`](../../web/src/lib/api/socket.test.ts), [`web/src/lib/api/offline.test.ts`](../../web/src/lib/api/offline.test.ts), [`web/src/lib/collab/updateBatcher.test.ts`](../../web/src/lib/collab/updateBatcher.test.ts) |
 | Offline document creation (`FR-SYNC-009`–`018`) | `documents_can_be_created_and_cloned_under_client_chosen_ids` and, for the batch operation (`FR-SYNC-014`–`018`), `document_batch_creates_a_list_and_clones_entries_into_it`, `document_batch_clones_an_earlier_operation`, `document_batch_stores_nothing_when_an_operation_is_refused`, `replaying_a_document_batch_returns_the_stored_documents`, `document_batch_rejects_malformed_requests`, and `graphql_applies_a_document_batch` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters; the rows the PostgreSQL batch writer copies in the `batch_rows_*` tests of [`src/adapters/postgres.rs`](../../src/adapters/postgres.rs) and their encoding in [`src/adapters/postgres_copy.rs`](../../src/adapters/postgres_copy.rs); the PostgreSQL batch writer in [`tests/postgres_document_batch.rs`](../../tests/postgres_document_batch.rs) (stored rows, all-or-nothing on a storage failure, bytes and text that need escaping, a 500-operation batch), which runs only when `PLANRS_TEST_DATABASE_URL` names a PostgreSQL database and is skipped otherwise; the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); the queued-creation cases in [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (a document queued for creation is served locally; while any creation is queued no document's content is sent and the page is not shown offline, and the held content is sent once the queue is empty, also when another tab empties it); for `FR-SYNC-011`, the replay-order case of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts), which sees the queued creation, then the page update held for it, then the image upload; verified in the running app with the network cut: entries added, checked, edited, removed, and a checklist pasted and reordered offline appear in a second session after reconnecting |
+| Update answers, durable outcomes, rollback (`FR-COLLAB-018`, `FR-SYNC-035`–`041`) | `binary_updates_get_one_answer_each_in_order` and `update_rejected_says_whether_to_retry` in [`src/controller/tests.rs`](../../src/controller/tests.rs) (plain, chunked, refused, invalid, over-limit, and broken-off updates, each answer naming the update id); `an_update_is_named_by_the_clock_range_it_adds`, `a_merged_update_names_each_client_in_order`, `a_delete_only_update_is_named_by_its_hash`, and `bytes_that_are_not_an_update_have_no_crdt_id` in [`src/crdt.rs`](../../src/crdt.rs); [`updateId.test.ts`](../../web/src/lib/api/updateId.test.ts) (the core's id equals Yjs `parseUpdateMeta` for updates made by Yjs and by the core); and `error_code_tests` in [`src/controller/graphql.rs`](../../src/controller/graphql.rs) (every GraphQL error carries its `extensions.code`, `INTERNAL` for a failure to store); the "update answers" suite of [`socket.test.ts`](../../web/src/lib/api/socket.test.ts) (answers settle exactly the update they name, in whatever order they come, and an unknown id is ignored; an update that only deletes is matched by its hash id; an update over the size limit is refused without being sent; a record kept until a durable answer and sent again after a reconnect, a retryable refusal kept, a final refusal rolling the document back to the server's state and dropping later records, the device at state A pushing B and receiving C before B is refused ending at A + C at once, without asking the server again, in the writer, the page, a sections view, and a later subscriber, also with an earlier stored B0 kept, a later B2 discarded, a later update D, and when write access was taken away before B was sent; the rolled-back copy stored with the discard, so a closed tab never shows the refused edit; the rollback marker for a document the tab held no confirmed state of; a rollback kept when the tab closes so the next session shows no stale copy and ends at A + C, a rollback reaching the other tabs, a refused subscription discarding the document's records while an error answering a command keeps them, writes refused after the document is dropped or while it is rolled back, the records of documents no view holds sent once allowed, sections served from the replica); [`replicas.test.ts`](../../web/src/lib/api/replicas.test.ts) (writes show at once, outcomes, a refused creation rolling back a write that requires it and discarding its own changes while still queued, writes refused once the document is dropped); the creation cases of [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts) (the error code read from the server's answer, a server failure keeps a queued creation and tells the member once after repeated failures, a refusal without a failure code drops it); [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) (update keys ordered across a clock step back and a reload); [`connectionRefusals.test.ts`](../../web/src/lib/app/connectionRefusals.test.ts) (the notice names the document, a claimed refusal is not repeated) |
 | Deep copies of read-only documents (`FR-SYNC-030`–`032`) | `document_batch_deep_copies_a_read_only_page` (a reader copies a page with its checklist, entries, and table row: every copy mirrors its source's direct grants, the reader owns and can write none of them, and the reader's updates to the page and the list are stored) and `document_batch_refuses_a_creation_under_a_read_only_copy` in [`src/controller/tests.rs`](../../src/controller/tests.rs), run against the in-memory adapters |
 | Deep page duplication (`FR-DOC-011`) | [`deepClone.test.ts`](../../web/src/lib/models/deepClone.test.ts) plans the page, its checklist entries, a pasted list with its entries, and the row document made for its table, and leaves linked pages, a view of another page's pasted list, and a row document made for another table shared; verified in the running app: duplicating such a page sends one `ApplyDocumentBatch`, and ticking, renaming, and editing the copy's entries and row leaves the original unchanged after a reload |
 | Offline storage upgrades (`FR-SYNC-034`) | the upgrade, `stale`, and `blocked` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) and the reload warning in [`connection.svelte.test.ts`](../../web/src/lib/app/connection.svelte.test.ts) |

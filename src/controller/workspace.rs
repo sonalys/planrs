@@ -66,9 +66,17 @@ fn api_relation(relation: crate::auth::AccessRelation) -> ApiAccessRelation {
     }
 }
 
+/// A failed dependency of a workspace request. An error the caller caused is
+/// `Invalid` and keeps its text; anything else is logged and is a `Backend`
+/// failure the same request may get past later (`FR-SYNC-038`).
 fn workspace_backend_error(error: impl Into<HandlerError>) -> WorkspaceError {
-    WorkspaceError::Backend {
-        message: client_message(error),
+    match error.into() {
+        HandlerError::Repository(error) if !error.is_caller_error() => WorkspaceError::Backend {
+            message: client_message(error),
+        },
+        error => WorkspaceError::Invalid {
+            message: error.into_client_message(),
+        },
     }
 }
 

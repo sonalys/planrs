@@ -86,6 +86,12 @@
     </div>
   {:else if item.loaded}
     {#if RichTextEditor}
+      <!-- FR-SYNC-037: a rollback replaces the page's Y.Doc; a label stored in
+           the page rebinds to the new one instead of writing to the old. -->
+      {#key item.labelIsProperty
+        ? null
+        : (row.config.collaborationFor(`checklist:${item.targetId}`)?.doc ??
+          null)}
       <RichTextEditor
         value={item.label}
         collaboration={item.labelIsProperty
@@ -126,6 +132,7 @@
           }
         }}
       />
+      {/key}
     {:else}
       <div class="rich-text-loading skeleton" aria-hidden="true"></div>
     {/if}

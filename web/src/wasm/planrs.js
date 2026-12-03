@@ -811,6 +811,31 @@ export function localCredentialVerifier(password, salt) {
 }
 
 /**
+ * The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
+ * that are not an update are named by their hash, as the server does.
+ * @param {Uint8Array | number[]} update
+ * @returns {string}
+ */
+export function updateId(update) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.updateId(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred2_0 = r0;
+        deferred2_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export3(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * @param {string} password
  * @param {string} salt
  * @param {string} verifier

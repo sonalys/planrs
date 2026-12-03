@@ -24,6 +24,7 @@ import { checklistItemCanWrite, checklistSourceCanWrite } from './access.svelte'
 import {
   checklistListFor,
   refreshBlockChecklist,
+  setBlockChecklistEntryValue,
   setChecklistList,
 } from './blockChecklists.svelte'
 import { beginChecklistDraft } from './checklistEntries.svelte'
@@ -255,16 +256,35 @@ export async function toggleChecklist(
 ): Promise<void> {
   if (item.mapping.done === '' || isReadOnlyView(sectionId)) return
   const path = item.mapping.done
-  if (await updateChecklistValue(item, path, !item.done, false, true)) {
-    if (sectionId) await refreshBlockChecklist(sectionId)
+  // FR-CHECK-058: the row shows its new state at once; the write follows.
+  const show = (done: boolean) => {
+    if (!sectionId || !checklistItemCanWrite(item)) return
+    const isProperty = checklistEntryPathIsProperty(item, path)
+    setBlockChecklistEntryValue(
+      sectionId,
+      item.targetId,
+      path,
+      isProperty ? checklistDoneProperty(done) : done,
+      isProperty,
+    )
+  }
+  const set = async (done: boolean, force: boolean): Promise<boolean> => {
+    show(done)
+    if (await updateChecklistValue(item, path, done, force, true)) {
+      if (sectionId) await refreshBlockChecklist(sectionId, [item.targetId])
+      return true
+    }
+    // Not written: show what the entry holds again.
+    show(!done)
+    return false
+  }
+  if (await set(!item.done, false)) {
     pushPageHistory({
       undo: async () => {
-        await updateChecklistValue(item, path, item.done, true, true)
-        if (sectionId) await refreshBlockChecklist(sectionId)
+        await set(item.done, true)
       },
       redo: async () => {
-        await updateChecklistValue(item, path, !item.done, true, true)
-        if (sectionId) await refreshBlockChecklist(sectionId)
+        await set(!item.done, true)
       },
     })
   }
@@ -311,17 +331,18 @@ async function writeChecklistLabel(
     ? checklistEntryValue(item.values, item.mapping.label)
     : undefined
   if (!(await updateChecklistValue(item, item.mapping.label, next))) return
-  if (sectionId) await refreshBlockChecklist(sectionId)
+  const entry = [item.targetId]
+  if (sectionId) await refreshBlockChecklist(sectionId, entry)
   if (previous !== undefined) {
     const path = item.mapping.label
     pushPageHistory({
       undo: async () => {
         await updateChecklistValue(item, path, previous, true)
-        if (sectionId) await refreshBlockChecklist(sectionId)
+        if (sectionId) await refreshBlockChecklist(sectionId, entry)
       },
       redo: async () => {
         await updateChecklistValue(item, path, next, true)
-        if (sectionId) await refreshBlockChecklist(sectionId)
+        if (sectionId) await refreshBlockChecklist(sectionId, entry)
       },
     })
   }

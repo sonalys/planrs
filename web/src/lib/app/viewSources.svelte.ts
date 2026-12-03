@@ -230,6 +230,13 @@ function open(pageId: DocumentId, replica: Replica): void {
       onUpdate(update) {
         if (replica.socket === socket) receive(pageId, replica, update)
       },
+      // FR-SYNC-037: a rollback replaces the source instead of merging.
+      onReset(state) {
+        if (replica.socket !== socket) return
+        replica.doc?.destroy()
+        replica.doc = null
+        receive(pageId, replica, state)
+      },
       onError(message) {
         if (replica.socket !== socket) return
         // Only a denial or a missing page ends the stream; other errors are

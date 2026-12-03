@@ -1,3 +1,4 @@
+import { tick } from 'svelte'
 import {
   applyAwarenessUpdate,
   Awareness,
@@ -134,6 +135,125 @@ let loadedToken = -1
 
 let earlyUpdates: Array<{ token: number; update: Uint8Array }> = []
 
+// A rollback's state that arrived while the page was still being installed.
+let pendingReset: { token: number; state: Uint8Array } | null = null
+
+/**
+ * FR-SYNC-037: the device rolled the open page back to the server's state
+ * plus its remaining edits. Both replicas are rebuilt from that state, and
+ * the editor is bound to the new one; merging could not take the discarded
+ * edits out. Edits the editor has not handed over yet were made after the
+ * refused one, so they go with it.
+ */
+function resetPage(
+  state: Uint8Array,
+  token: number,
+  pageSocket: DocumentSocket,
+): void {
+  if (token !== connectToken) return
+  for (const batcher of collabUpdateBatchers.values()) batcher.dispose()
+  collabUpdateBatchers.clear()
+  // Typing kept as drafts or waiting to be saved came after the refused
+  // edit too; saving it on blur would write discarded text back.
+  if (pageTitleState.titleSaveTimer) {
+    clearTimeout(pageTitleState.titleSaveTimer)
+    pageTitleState.titleSaveTimer = null
+  }
+  pageTitleState.titleEditing = false
+  for (const timer of sectionSaveTimers.values()) clearTimeout(timer)
+  sectionSaveTimers.clear()
+  pageSectionsState.sectionDrafts.value = {}
+  pageSectionsState.headingDrafts.value = {}
+  const focus = focusedBlock()
+  try {
+    // The old copy is freed by the bindings once nothing holds it.
+    const nextDocument = new WasmCrdtDocument()
+    nextDocument.loadSnapshot(state)
+    pageDocumentState.crdt = nextDocument
+    // Editors bound to the old Y.Doc remount on the new one (keyed on it).
+    createCollaboration(state, token, pageSocket)
+    refreshSnapshot()
+  } catch (error) {
+    noticesState.editorError = errorText(error)
+  }
+  // The title now shows the server's; a title still focused keeps being
+  // edited from there instead of being overwritten by the next snapshot.
+  pageTitleState.titleEditing =
+    typeof document !== 'undefined' &&
+    document.activeElement?.closest('.page-title-input') != null
+  if (focus) void restoreFocusedBlock(focus, token)
+}
+
+/**
+ * The block that held the caret, by the attributes its rows and blocks
+ * carry, so a remount can return focus there instead of to the body. Found
+ * from the selection, not the focused element: in the page's one flow
+ * editor the focused element is the editor itself, not the block.
+ */
+function focusedBlock(): string | null {
+  if (typeof document === 'undefined') return null
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || active === document.body) return null
+  const anchor = window.getSelection()?.anchorNode ?? null
+  const from =
+    anchor instanceof Element
+      ? anchor
+      : anchor?.parentElement && active.contains(anchor.parentElement)
+        ? anchor.parentElement
+        : active
+  const selector = (element: Element | null, attribute: string): string | null => {
+    const value = element?.getAttribute(attribute)
+    return value ? `[${attribute}="${CSS.escape(value)}"]` : null
+  }
+  return (
+    selector(from.closest('[data-checklist-key]'), 'data-checklist-key') ??
+    selector(from.closest('[data-page-section]'), 'data-page-section') ??
+    selector(from.closest('[data-focus-key]'), 'data-focus-key') ??
+    (active.closest('[data-page-root]') ? '[data-page-root]' : null)
+  )
+}
+
+/**
+ * Put the caret back at the end of that block once its editor is there.
+ * Stops as soon as the member clicks or types: focus is theirs then.
+ */
+async function restoreFocusedBlock(selector: string, token: number): Promise<void> {
+  let interrupted = false
+  const interrupt = () => {
+    interrupted = true
+  }
+  document.addEventListener('pointerdown', interrupt, { capture: true, once: true })
+  document.addEventListener('keydown', interrupt, { capture: true, once: true })
+  try {
+    await tick()
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      if (interrupted || token !== connectToken) return
+      // The member moved on meanwhile: leave focus where they put it.
+      const active = document.activeElement
+      if (active && active !== document.body) return
+      const block = document.querySelector<HTMLElement>(selector)
+      const editable = block?.isContentEditable
+        ? block.closest<HTMLElement>('[contenteditable="true"]')
+        : block?.querySelector<HTMLElement>('[contenteditable="true"]')
+      if (block && editable) {
+        editable.focus({ preventScroll: true })
+        // Inside the block, not at the end of the whole editor.
+        const range = document.createRange()
+        range.selectNodeContents(editable.contains(block) ? block : editable)
+        range.collapse(false)
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(range)
+        return
+      }
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    }
+  } finally {
+    document.removeEventListener('pointerdown', interrupt, { capture: true })
+    document.removeEventListener('keydown', interrupt, { capture: true })
+  }
+}
+
 function makeHandlers(token: number) {
   return {
     canWrite: () => token === connectToken && accessState.pageCanWrite,
@@ -179,6 +299,17 @@ function makeHandlers(token: number) {
       } catch (error) {
         noticesState.editorError = errorText(error)
       }
+    },
+    onReset(state: Uint8Array) {
+      if (token !== connectToken) return
+      const pageSocket = pageDocumentState.socket
+      if (loadedToken !== token || !pageDocumentState.crdt || !pageSocket) {
+        // Still opening: the state replaces whatever is being installed.
+        earlyUpdates = earlyUpdates.filter((early) => early.token !== token)
+        pendingReset = { token, state }
+        return
+      }
+      resetPage(state, token, pageSocket)
     },
     onSubscribed() {
       if (token !== connectToken) return
@@ -601,8 +732,14 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   nextSocket.connect()
 
   try {
-    const initial = await nextSocket.waitForInitial(30_000)
+    const loaded = await nextSocket.waitForInitial(30_000)
     if (token !== connectToken) return
+    // FR-SYNC-037: a rollback that arrived while the page was opening
+    // replaces the first state. Install from it, then apply what came after
+    // it (`onReset` dropped the updates that came before).
+    const reset = pendingReset?.token === token ? pendingReset : null
+    pendingReset = null
+    const initial = reset ? reset.state : loaded
     const nextDocument = new WasmCrdtDocument()
     nextDocument.loadSnapshot(initial)
     // Reads/writes are decided by the same WASM model online and offline.

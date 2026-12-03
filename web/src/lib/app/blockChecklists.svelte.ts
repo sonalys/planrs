@@ -1,5 +1,11 @@
 import { untrack } from 'svelte'
-import { readPageState, withDocumentSocket } from '@/lib/api/documentSockets'
+import { readPageState } from '@/lib/api/documentSockets'
+import {
+  openReplica,
+  type Replica,
+  type ReplicaWrite,
+} from '@/lib/api/replicas'
+import { isUnsyncedDocument } from '@/lib/api/offline'
 import { DocumentSocket } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
@@ -7,8 +13,9 @@ import {
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
+import { rebaseChecklistList } from '@/lib/models/checklistRebase'
 import { checklistViewItems } from '@/lib/models/checklistView'
-import type { DocumentId } from '@/lib/models/ids'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import {
   isReferenceAnnotation,
   type PageSectionEntry,
@@ -291,6 +298,8 @@ async function readBlockChecklistItemValues(
 function stopBlockChecklist(key: string): void {
   blockChecklistSourceSockets.get(key)?.close()
   blockChecklistSourceSockets.delete(key)
+  blockChecklistReplicas.get(key)?.release()
+  blockChecklistReplicas.delete(key)
   const sockets = blockChecklistItemSockets.get(key)
   if (sockets) {
     for (const socket of sockets.values()) socket.close()
@@ -308,6 +317,7 @@ function stopBlockChecklist(key: string): void {
 function stopAllBlockChecklists(): void {
   for (const key of new Set([
     ...blockChecklistSourceSockets.keys(),
+    ...blockChecklistReplicas.keys(),
     ...blockChecklistItemSockets.keys(),
     ...Object.keys(blockChecklistsState.blockChecklists),
   ])) {
@@ -448,15 +458,73 @@ export function blockChecklistForSection(
   return source ? blockChecklist(source.sourceId, source.section) : null
 }
 
-export async function refreshBlockChecklist(sectionId: string): Promise<void> {
+/**
+ * FR-CHECK-032, FR-CHECK-058: read the given entries again and swap their
+ * values in place. The block keeps every value it has while the read runs:
+ * emptying them would draw each row as a placeholder until the read is
+ * back, and leave the entries' live subscriptions writing to values nobody
+ * reads. Without entries, the list itself is read again.
+ */
+export async function refreshBlockChecklist(
+  sectionId: string,
+  entryIds: readonly DocumentId[] = [],
+): Promise<void> {
   const state = blockChecklistForSection(sectionId)
   if (!state) return
   const key = blockChecklistKey(state.sourceId, state.section)
-  blockChecklistItemValues.delete(key)
-  blockChecklistItemRedacted.delete(key)
-  // Keep the rendered entries while the reload runs. Dropping them unmounts
-  // every label editor and the entry being typed, and takes focus with them.
-  await loadBlockChecklist(sectionId, state.sourceId, state.section)
+  if (entryIds.length === 0) {
+    await loadBlockChecklist(sectionId, state.sourceId, state.section)
+    return
+  }
+  const { values, redacted } = blockChecklistMaps(key)
+  await Promise.all(
+    entryIds.map(async (id) => {
+      try {
+        const itemDocument = new WasmCrdtDocument()
+        itemDocument.loadSnapshot(await readPageState(id))
+        const itemSnapshot = parseSnapshot(itemDocument)
+        values.set(id, {
+          ...itemSnapshot.sections,
+          properties: itemSnapshot.properties,
+        })
+        redacted.delete(id)
+      } catch {
+        // Keep what is shown; the entry's subscription brings changes.
+      }
+    }),
+  )
+  refreshBlockChecklistItems(key)
+}
+
+/**
+ * FR-CHECK-058: show a change to an entry's value at once, before the write
+ * that makes it is answered. A final refusal resets the entry's document,
+ * and its subscription brings the stored value back (FR-SYNC-037).
+ */
+export function setBlockChecklistEntryValue(
+  sectionId: string,
+  entryId: DocumentId,
+  path: string,
+  value: unknown,
+  isProperty: boolean,
+): void {
+  const state = blockChecklistForSection(sectionId)
+  // A nested path is left to the entry's subscription.
+  if (!state || path === '' || path.includes('.')) return
+  const key = blockChecklistKey(state.sourceId, state.section)
+  const { values } = blockChecklistMaps(key)
+  const current = values.get(entryId) ?? {}
+  const properties =
+    current.properties && typeof current.properties === 'object'
+      ? (current.properties as Record<string, unknown>)
+      : {}
+  values.set(
+    entryId,
+    isProperty
+      ? { ...current, properties: { ...properties, [path]: value } }
+      : { ...current, [path]: value },
+  )
+  refreshBlockChecklistItems(key)
 }
 
 export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
@@ -470,13 +538,42 @@ export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
 export async function setChecklistList(
   sectionId: string | undefined,
   next: ReferenceAnnotation[],
+  options: { requires?: DocumentId[] } = {},
 ): Promise<boolean> {
   // Every write to a checklist array goes through here or through the
   // paste/draft paths, so normalize once to keep removed parents from
   // leaving orphaned indents.
   const normalized = normalizeChecklistIndents(next)
   if (sectionId && blockChecklistForSection(sectionId)) {
-    return updateBlockChecklistArray(sectionId, () => normalized)
+    // DR-0051: `next` was computed from the list on screen; the replica may
+    // already hold entries the screen does not show yet (one just added, or
+    // a collaborator's), and they must survive this change.
+    const base = checklistListFor(sectionId)
+    const shown = new Set(base.map((annotation) => annotation.$ref))
+    // FR-SYNC-038: an entry the server refused for good is never named again
+    // (an undo would otherwise put it back), and one the change brings back
+    // that is still being created goes with its creation if it is refused.
+    const wanted = normalized.filter(
+      (annotation) => !refusedChecklistEntries.has(annotation.$ref),
+    )
+    const requires = [
+      ...(options.requires ?? []),
+      ...wanted
+        .filter((annotation) => !shown.has(annotation.$ref))
+        .map((annotation) => tryDocumentId(annotation.$ref))
+        .filter((id): id is DocumentId => id !== null && isUnsyncedDocument(id)),
+    ]
+    const written = await writeBlockChecklist(
+      sectionId,
+      (current) =>
+        normalizeChecklistIndents(
+          rebaseChecklistList(base, wanted, current).filter(
+            (annotation) => !refusedChecklistEntries.has(annotation.$ref),
+          ),
+        ),
+      requires.length > 0 ? { requires } : {},
+    )
+    return written !== null
   }
   if (linkedChecklistState.checklistSourceId) {
     await updateLinkedChecklistArray(normalized)
@@ -490,32 +587,109 @@ export async function updateBlockChecklistArray(
   sectionId: string,
   change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
 ): Promise<boolean> {
+  return (await writeBlockChecklist(sectionId, change)) !== null
+}
+
+/**
+ * DR-0051: change a checklist block's list through the device's replica of
+ * it. The change applies to the replica at once and the block shows it in
+ * the same frame; the server's answer comes later. A final refusal rolls the
+ * list back to the server's (`FR-SYNC-037`), and the block follows. Null when
+ * nothing was written.
+ */
+export async function writeBlockChecklist(
+  sectionId: string,
+  change: (current: ReferenceAnnotation[]) => ReferenceAnnotation[],
+  options: {
+    requires?: DocumentId[]
+    /** Runs in the same step that shows the change, before any render. */
+    applied?: (next: ReferenceAnnotation[]) => void
+  } = {},
+): Promise<ReplicaWrite | null> {
   const state = blockChecklistForSection(sectionId)
-  if (!state) return false
-  const next = change(state.annotations)
+  if (!state) return null
+  const key = blockChecklistKey(state.sourceId, state.section)
   try {
     if (!(await checklistListReady(state.sourceId))) {
       noticesState.editorError = 'This checklist could not be created'
-      return false
+      return null
     }
-    await withDocumentSocket(
-      state.sourceId,
-      (document, socket) => {
-        const update = document.setSection(state.section, JSON.stringify(next))
-        if (update.length > 0) socket.sendUpdate(update)
-      },
-      state.section,
-    )
-    applyBlockChecklistAnnotations(
-      blockChecklistKey(state.sourceId, state.section),
-      state.sourceId,
-      next,
-    )
-    return true
+    const replica = blockChecklistReplica(key, state.sourceId)
+    // Set by the change below; a closure assignment TypeScript cannot see.
+    let next = null as ReferenceAnnotation[] | null
+    const written = await replica.write((document) => {
+      // The replica holds the server's list and this device's unanswered
+      // changes to it, so a change made a moment ago is part of `current`.
+      const raw: unknown = JSON.parse(document.getSection(state.section) || 'null')
+      const current = Array.isArray(raw) ? raw.filter(isReferenceAnnotation) : []
+      next = change(current)
+      return document.setSection(state.section, JSON.stringify(next))
+    }, { requires: options.requires })
+    if (next) {
+      applyBlockChecklistAnnotations(key, state.sourceId, next)
+      options.applied?.(next)
+    }
+    return written
   } catch (error) {
     noticesState.editorError = errorText(error)
-    return false
+    return null
   }
+}
+
+/**
+ * FR-CHECK-056: what the device just wrote to a new entry, so its row has a
+ * label in the frame it is added instead of a placeholder while the entry's
+ * own subscription reads it back.
+ */
+export function seedBlockChecklistEntry(
+  sectionId: string,
+  entryId: DocumentId,
+  values: Record<string, unknown>,
+): void {
+  const state = blockChecklistForSection(sectionId)
+  if (!state) return
+  const { values: known } = blockChecklistMaps(
+    blockChecklistKey(state.sourceId, state.section),
+  )
+  if (!known.has(entryId)) known.set(entryId, values)
+}
+
+/** The device's replica of a block's list, open while the block is shown. */
+function blockChecklistReplica(key: string, sourceId: DocumentId): Replica {
+  let replica = blockChecklistReplicas.get(key)
+  if (!replica) {
+    replica = openReplica(sourceId)
+    blockChecklistReplicas.set(key, replica)
+  }
+  return replica
+}
+
+/**
+ * FR-SYNC-038: entries whose creation or place in their list the server
+ * refused for good. Their documents will never exist, so no later change
+ * of a list names them again.
+ */
+const refusedChecklistEntries = new Set<string>()
+
+export function noteRefusedChecklistEntry(id: DocumentId): void {
+  refusedChecklistEntries.add(id)
+}
+
+const blockChecklistReplicas = new Map<string, Replica>()
+
+/** Open a block's replica once its list exists, if the block is still shown. */
+async function openBlockChecklistReplica(
+  key: string,
+  sourceId: DocumentId,
+): Promise<void> {
+  if (blockChecklistReplicas.has(key)) return
+  if (!(await checklistListReady(sourceId))) return
+  if (blockChecklistReplicas.has(key)) return
+  const shown = pageSectionsState.pageSections.some((section) => {
+    const source = blockChecklistSource(section)
+    return source !== null && blockChecklistKey(source.sourceId, source.section) === key
+  })
+  if (shown) blockChecklistReplica(key, sourceId)
 }
 
 const blockChecklistLoads = new Set<string>()
@@ -548,6 +722,12 @@ export function syncBlockChecklists() {
     if (!source) continue
     const key = blockChecklistKey(source.sourceId, source.section)
     wanted.add(key)
+    // DR-0051: a checklist block's list is written through a replica; open
+    // it with the block so the first entry does not wait for it. A view is
+    // read-only and needs none.
+    if (section.type === 'checklist') {
+      void openBlockChecklistReplica(key, source.sourceId)
+    }
     const state = blockChecklistsState.blockChecklists[key]
     if (state) {
       connectBlockChecklistSource(key, state.sourceId, state.section)
@@ -556,9 +736,12 @@ export function syncBlockChecklists() {
     }
     void loadBlockChecklist(section.id, source.sourceId, source.section)
   }
-  const stale = Object.keys(blockChecklistsState.blockChecklists).filter(
-    (key) => !wanted.has(key),
-  )
+  const stale = [
+    ...new Set([
+      ...Object.keys(blockChecklistsState.blockChecklists),
+      ...blockChecklistReplicas.keys(),
+    ]),
+  ].filter((key) => !wanted.has(key))
   for (const key of stale) stopBlockChecklist(key)
 }
 

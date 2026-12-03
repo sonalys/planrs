@@ -68,6 +68,12 @@ export function authModel(): string;
  */
 export function localCredentialVerifier(password: string, salt: string): string;
 
+/**
+ * The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
+ * that are not an update are named by their hash, as the server does.
+ */
+export function updateId(update: Uint8Array | number[]): string;
+
 export function verifyLocalCredential(password: string, salt: string, verifier: string): boolean;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -79,6 +85,7 @@ export interface InitOutput {
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
     readonly authModel: (a: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly wasmaccesscontrol_canManageFolders: (a: number) => number;

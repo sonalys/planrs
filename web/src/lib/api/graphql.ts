@@ -11,6 +11,8 @@ import type {
  * real-time transport; everything transactional goes through here. */
 interface GraphqlError {
   message: string
+  /** DR-0051: `code` tells a refusal from a server that failed to store. */
+  extensions?: { code?: unknown } | null
 }
 
 interface GraphqlResponse<T> {
@@ -33,10 +35,15 @@ export async function graphqlRequest<T>(
     | GraphqlResponse<T>
     | null
   if (!response.ok || (body?.errors && body.errors.length > 0)) {
+    // A failure to store anything is the answer that matters: the request
+    // may be sent again (FR-SYNC-038).
+    const codes = (body?.errors ?? []).map((error) => error.extensions?.code)
+    const code = codes.includes('INTERNAL') ? 'INTERNAL' : codes[0]
     throw new ApiError(
       response.status,
       body?.errors?.map((error) => error.message).join('; ') ||
         response.statusText,
+      typeof code === 'string' ? code : undefined,
     )
   }
   return body?.data as T

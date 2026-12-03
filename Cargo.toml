@@ -90,6 +90,10 @@ postcard.workspace = true
 juniper.workspace = true
 thiserror = "2.0.21"
 yrs = "0.28.2"
+# Update ids (DR-0051): an update that adds no items is named by its SHA-256,
+# the same way on the server and in the browser. Blob storage (DR-0042) keys
+# bytes by it too.
+sha2.workspace = true
 chrono = { workspace = true, features = ["serde"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
@@ -101,11 +105,10 @@ rand = "0.10.4"
 sqlx = { workspace = true, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "migrate", "macros", "uuid", "chrono", "json"] }
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 # Blob storage (DR-0042): uploads and downloads stream through the blob store
-# in bounded chunks, and bytes are keyed by their SHA-256. The fake identity
-# provider in the tests also checks the PKCE challenge with it (FR-OIDC-010).
+# in bounded chunks. The fake identity provider in the tests checks the PKCE
+# challenge with SHA-256 (FR-OIDC-010).
 bytes = "1.12.2"
 futures-util = "0.3.34"
-sha2.workspace = true
 tokio-util = { version = "0.7.20", features = ["io"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }

@@ -1,6 +1,8 @@
-const CHUNK_SIZE = 256 * 1024
+/** An update larger than this is sent in chunks. */
+export const CHUNK_SIZE = 256 * 1024
 const CHUNK_HEADER_SIZE = 40
-const MAX_UPDATE_SIZE = 256 * 1024 * 1024
+/** The largest update the server takes (FR-COLLAB-018). */
+export const MAX_UPDATE_SIZE = 256 * 1024 * 1024
 
 const MAGIC = new Uint8Array([
   0x59, 0x52, 0x53, 0x43, 0x48, 0x4e, 0x4b, 0x31,

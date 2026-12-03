@@ -1,14 +1,25 @@
 import { tick } from 'svelte'
+import { createLocalDocument } from '@/lib/api/replicas'
+import { claimRefusal } from '@/lib/api/socket'
 import { errorText } from '@/lib/api/wasm'
 import { isRichTextEmpty, richTextToPlainText } from '@/lib/editor/richText'
-import type { ChecklistDraft, ChecklistItemState } from '@/lib/models/checklist'
+import {
+  type ChecklistDraft,
+  checklistDoneProperty,
+  type ChecklistItemState,
+} from '@/lib/models/checklist'
 import {
   checklistIndent,
   checklistSubtreeEnd,
   MAX_CHECKLIST_INDENT,
   normalizeChecklistIndents,
 } from '@/lib/models/checklistIndent'
-import { type DocumentId, tryDocumentId, uuidv7 } from '@/lib/models/ids'
+import {
+  type DocumentId,
+  newDocumentId,
+  tryDocumentId,
+  uuidv7,
+} from '@/lib/models/ids'
 import type { ReferenceAnnotation } from '@/lib/models/types'
 import { caretColumnX } from '@/lib/navigation/caretColumn'
 import {
@@ -31,8 +42,10 @@ import {
   blockChecklistItems,
   checklistListFor,
   checklistListReady,
+  noteRefusedChecklistEntry,
+  seedBlockChecklistEntry,
   setChecklistList,
-  updateBlockChecklistArray,
+  writeBlockChecklist,
 } from './blockChecklists.svelte'
 import {
   checklistItemsState,
@@ -43,6 +56,7 @@ import {
   linkedChecklistState,
   updateLinkedChecklistArray,
 } from './linkedChecklist.svelte'
+import { documentsState, PAGE_CONTENT_TYPE } from './documents.svelte'
 import { noticesState, showWarning } from './notices.svelte'
 import { applySectionValues } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
@@ -318,6 +332,45 @@ export function setChecklistDraftLabel(html: string, key: string): void {
 }
 
 /**
+ * FR-CHECK-056, DR-0051: make a checklist block's new entry on this device.
+ * The entry document is queued for creation at once, with its title and
+ * checked state as its first content, so it is usable before the server has
+ * it; its row shows what was written here instead of a placeholder.
+ */
+function makeBlockChecklistEntry(
+  sectionId: string,
+  listId: DocumentId,
+  plain: string,
+): { reference: ReferenceAnnotation; created: Promise<unknown> } {
+  const id = newDocumentId()
+  const done = checklistDoneProperty(false)
+  const created = createLocalDocument(
+    // DR-0023: an entry is a part of its list.
+    { content_type: PAGE_CONTENT_TYPE, parent: listId },
+    (document) => [
+      document.setProperty('title', JSON.stringify(plain)),
+      document.setProperty('done', JSON.stringify(done)),
+    ],
+    id,
+  )
+  seedBlockChecklistEntry(sectionId, id, { properties: { title: plain, done } })
+  documentsState.pageTitles = { ...documentsState.pageTitles, [id]: plain }
+  const listed = created.then((document) => {
+    documentsState.documents = [
+      {
+        ...document,
+        properties: { ...document.properties, title: plain, done },
+      },
+      ...documentsState.documents.filter((entry) => entry.id !== id),
+    ]
+  })
+  return {
+    reference: { $ref: id, properties: { label: 'title', done: 'done' } },
+    created: listed,
+  }
+}
+
+/**
  * Creates one checklist entry and inserts it after `draft.afterTargetId`,
  * then moves the draft below it so later entries keep their order.
  */
@@ -333,19 +386,27 @@ async function createChecklistEntry(
   if (block && !(await checklistListReady(block.sourceId))) {
     throw new Error('This checklist could not be created')
   }
-  const reference = await createChecklistDocument(
-    plain,
-    false,
-    block?.sourceId ||
-      linkedChecklistState.checklistSourceId ||
-      routingState.selectedId ||
-      undefined,
-  )
+  const made = block
+    ? makeBlockChecklistEntry(draft.sectionId, block.sourceId, plain)
+    : null
+  const reference = made
+    ? made.reference
+    : await createChecklistDocument(
+        plain,
+        false,
+        linkedChecklistState.checklistSourceId ||
+          routingState.selectedId ||
+          undefined,
+      )
   const entry = { ...reference, indent }
+  const created = tryDocumentId(reference.$ref)
+  // The entry follows the one the row followed when it was entered; redo
+  // puts it back there too, wherever the row is by then.
+  const after = draft.afterTargetId
   const placed = (annotations: ReferenceAnnotation[]) => {
     const next = [...annotations]
-    const index = draft.afterTargetId
-      ? next.findIndex((annotation) => annotation.$ref === draft.afterTargetId)
+    const index = after
+      ? next.findIndex((annotation) => annotation.$ref === after)
       : -1
     next.splice(
       index >= 0 ? checklistSubtreeEnd(next, index) : next.length,
@@ -354,8 +415,37 @@ async function createChecklistEntry(
     )
     return normalizeChecklistIndents(next)
   }
+  // What became of this entry, for its history step and its notice.
+  const step = { refused: false, undone: false }
   if (block) {
-    await updateBlockChecklistArray(draft.sectionId, placed)
+    // FR-SYNC-011, FR-SYNC-038: the list names the new entry, so it waits
+    // for the entry's creation and goes with it if that is refused.
+    const written = await writeBlockChecklist(draft.sectionId, placed, {
+      requires: created ? [created] : [],
+      // FR-CHECK-027: the row moves on to the new entry in the step that
+      // shows the entry, so one render draws the entry above the row and
+      // the focused row is never moved.
+      applied: () => {
+        if (created) draft.afterTargetId = created
+      },
+    })
+    if (!written) throw new Error('The checklist could not be changed')
+    // FR-CHECK-057: a final refusal rolls the list back (FR-SYNC-037); say
+    // which entry went with it, unless it was already undone.
+    const refused = (reason: string) => {
+      step.refused = true
+      if (created) noteRefusedChecklistEntry(created)
+      if (!step.undone) {
+        noticesState.editorError = `Could not add "${plain}": ${reason}`
+      }
+    }
+    void written.outcome.then((outcome) => {
+      if (outcome !== 'refused') return
+      if (written.key) claimRefusal(written.key)
+      refused('the server refused it')
+    })
+    // The device could not keep the entry's document (storage failed).
+    made?.created.catch((error: unknown) => refused(errorText(error)))
   } else if (linkedChecklistState.checklistSourceId) {
     await updateLinkedChecklistArray(
       placed(linkedChecklistState.linkedChecklistAnnotations),
@@ -370,13 +460,16 @@ async function createChecklistEntry(
       ],
     ])
   }
-  const created = tryDocumentId(reference.$ref)
   if (created) draft.afterTargetId = created
   // FR-CHECK-039: a new entry is one step of the page history. The item
-  // document is kept, so redo puts the same entry back.
+  // document is kept, so redo puts the same entry back. An entry the server
+  // refused is gone for good: its step does nothing, and redo never names a
+  // document that will not exist (FR-SYNC-038).
   const sectionId = draft.sectionId
   pushPageHistory({
     undo: async () => {
+      step.undone = true
+      if (step.refused) return
       await setChecklistList(
         sectionId,
         checklistListFor(sectionId).filter(
@@ -385,9 +478,13 @@ async function createChecklistEntry(
       )
     },
     redo: async () => {
+      step.undone = false
+      if (step.refused) return
       const list = checklistListFor(sectionId)
       if (list.some((annotation) => annotation.$ref === entry.$ref)) return
-      await setChecklistList(sectionId, placed(list))
+      await setChecklistList(sectionId, placed(list), {
+        requires: created ? [created] : [],
+      })
     },
   })
 }
