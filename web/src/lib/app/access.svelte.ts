@@ -407,14 +407,57 @@ function computeReferenceAccessControl(
       return undefined
     }
   }
-  const fresh = createAccessControl(undefined, undefined, extra)
+  const batch = parentId ? referenceAccessBatch(id, parentId) : []
+  const fresh = createAccessControl(
+    undefined,
+    undefined,
+    batch.length > 0
+      ? batch.map((other) =>
+          documentMeta(other, { content_type: PAGE_CONTENT_TYPE, parent: parentId }),
+        )
+      : extra,
+  )
   if (!fresh) return undefined
+  for (const other of batch) {
+    if (other !== id) referenceAccessCache.set(`${other}|${parentId}`, fresh)
+  }
   try {
     if (fresh.hasDocument(id)) return fresh
   } catch {
     return undefined
   }
   return null
+}
+
+/**
+ * NFR-WS-004: the checklist entries a model placed under `parentId` decides
+ * at once, so a checklist of hundreds of entries builds one model instead of
+ * one per entry, each serializing every document. An entry's decision
+ * follows its own place, its parent, and the parent's ancestors: the engine
+ * adds a document's place only as edges into that document. So placing the
+ * other entries changes it only when one of them is `parentId` or one of
+ * its ancestors; those are left out, and when `id` is one, it is decided
+ * alone, as before.
+ */
+function referenceAccessBatch(id: DocumentId, parentId: DocumentId): DocumentId[] {
+  const parents = new Map<string, string | null>()
+  for (const meta of accessDocumentMetas()) parents.set(meta.id, meta.parent)
+  const ancestors = new Set<string>()
+  for (
+    let current: string | null | undefined = parentId;
+    current && !ancestors.has(current);
+    current = parents.get(current)
+  ) {
+    ancestors.add(current)
+  }
+  if (ancestors.has(id)) return [id]
+  const batch = new Set<DocumentId>([id])
+  for (const other of checklistAccessTargets()) {
+    if (!ancestors.has(other) && !referenceAccessCache.has(`${other}|${parentId}`)) {
+      batch.add(other)
+    }
+  }
+  return [...batch]
 }
 
 /**
