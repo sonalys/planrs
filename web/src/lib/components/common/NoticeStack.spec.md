@@ -4,12 +4,12 @@ Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
-Scope: the short messages the app shows at the bottom of the window after an
-action finishes, fails, or needs attention (for example "Duplicated 1 page."
-or "Could not copy the cell value."), and the startup error. It covers how
-several messages stack, how each one looks and moves, how long it stays, how
-it is dismissed, and how it reaches assistive technology. What each feature
-reports stays in that feature's spec.
+Scope: the short messages the app shows in the bottom right corner of the
+window after an action finishes, fails, or needs attention (for example
+"Duplicated 1 page." or "Could not copy the cell value."), and the startup
+error. It covers where they appear, how several messages stack, how each one
+looks and moves, how long it stays, how it is dismissed, and how it reaches
+assistive technology. What each feature reports stays in that feature's spec.
 
 Implemented by: `web/src/lib/app/notices.svelte.ts` (the queue, its timers,
 and the announcements), `web/src/lib/components/common/NoticeStack.svelte`,
@@ -41,8 +41,8 @@ and popovers.
   error.
 - **Startup error** — the error shown when the app could not start, for
   example when its WASM core failed to load.
-- **Notice stack** — the one place at the bottom centre of the window where
-  every notice is shown.
+- **Notice stack** — the one place, in the bottom right corner of the window,
+  where every notice is shown.
 
 ## Functional requirements
 
@@ -141,8 +141,9 @@ and popovers.
   moving to the next notice or back after a dismissal.
 - `FR-NOTICE-004`, `FR-NOTICE-006`–`FR-NOTICE-008`, `FR-NOTICE-013` —
   `web/src/lib/components/common/NoticeStack.browser.test.ts` renders the stack
-  in a real browser and checks the surface against the app's popover tokens,
-  distinct tone icons and colours, wrapping at 320 pixels wide, the top layer,
+  in a real browser and checks the bottom right corner, the surface against
+  the app's popover tokens, distinct tone icons and colours, wrapping at 320
+  pixels wide, the top layer,
   the entry and exit transitions with and without reduced motion, and the ring
   emptying and standing still while paused.
 - Running app: report a duplicate, a warning, and two errors in a row, and see

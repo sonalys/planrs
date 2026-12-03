@@ -7608,15 +7608,16 @@ button[aria-disabled='true'] {
 
 /* Notices (FR-NOTICE in NoticeStack.spec.md) */
 
-/* One stack at the bottom centre. It is a manual popover in the top layer
-   where the browser has one, so the popover defaults are reset here. */
+/* One stack in the bottom right corner. It is a manual popover in the top
+   layer where the browser has one, so the popover defaults are reset here. */
 .notice-stack {
   position: fixed;
-  inset: auto 0 max(18px, env(safe-area-inset-bottom)) 0;
+  inset: auto max(20px, env(safe-area-inset-right))
+    max(20px, env(safe-area-inset-bottom)) auto;
   z-index: 40;
-  width: min(420px, 100vw - 24px);
+  width: min(380px, 100vw - 40px);
   height: auto;
-  margin: 0 auto;
+  margin: 0;
   padding: 0;
   overflow: visible;
   border: 0;
@@ -7637,7 +7638,7 @@ button[aria-disabled='true'] {
 /* Too short for four notices: scroll instead of hiding any (FR-NOTICE-006). */
 @media (max-height: 480px) {
   .notice-list {
-    max-block-size: calc(100dvh - 24px);
+    max-block-size: calc(100dvh - 40px);
     overflow-y: auto;
     overscroll-behavior: contain;
   }

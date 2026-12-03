@@ -99,9 +99,11 @@ describe('NoticeStack in a browser', () => {
 
     const stack = screen.getByRole('region', { name: 'Notifications' })
     expect(stack.matches(':popover-open')).toBe(true)
+    // The bottom right corner.
     const box = stack.getBoundingClientRect()
-    expect(Math.round(box.left + box.width / 2)).toBe(512)
-    expect(window.innerHeight - box.bottom).toBe(18)
+    expect(document.documentElement.clientWidth - box.right).toBe(20)
+    expect(window.innerHeight - box.bottom).toBe(20)
+    expect(box.width).toBe(380)
     // Newest at the bottom.
     expect(error.getBoundingClientRect().top).toBeGreaterThan(
       success.getBoundingClientRect().top,
@@ -118,7 +120,7 @@ describe('NoticeStack in a browser', () => {
     )
     const [notice] = await settledItems(1)
 
-    expect(notice.getBoundingClientRect().width).toBe(296)
+    expect(notice.getBoundingClientRect().width).toBe(280)
     const message = notice.querySelector('.notice-message') as HTMLElement
     expect(message.scrollWidth).toBeLessThanOrEqual(message.clientWidth)
     expect(message.getBoundingClientRect().height).toBeGreaterThan(40)

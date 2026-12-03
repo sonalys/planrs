@@ -12,7 +12,7 @@
   import type { IconName } from './icons'
 
   /*
-   * The notices at the bottom of the window (FR-NOTICE in NoticeStack.spec.md).
+   * The notices in the bottom right corner (FR-NOTICE in NoticeStack.spec.md).
    * The startup error comes in through `bootError`; every other notice comes
    * from `noticesState`.
    */

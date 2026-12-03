@@ -50,7 +50,7 @@ members or public links.
 | Table row drag ordering | `FR-TABLE` | [`TableBlock.spec.md`](../../web/src/lib/components/table/TableBlock.spec.md) | implemented |
 | Properties and typed values | `FR-PROP` | [`properties.spec.md`](../../web/src/lib/models/properties.spec.md) | implemented |
 | Page section arrangement preview | `FR-SECTION` | [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md) | implemented |
-| Notices at the bottom of the window | `FR-NOTICE` | [`NoticeStack.spec.md`](../../web/src/lib/components/common/NoticeStack.spec.md) | implemented |
+| Notices in the bottom right corner | `FR-NOTICE` | [`NoticeStack.spec.md`](../../web/src/lib/components/common/NoticeStack.spec.md) | implemented |
 | Loading placeholders | `FR-LOADING` | [`LoadingState.spec.md`](../../web/src/lib/components/page/LoadingState.spec.md) | implemented |
 | Blob storage: upload, download, retention | `FR-BLOB` | [`blobs.spec.md`](../../src/controller/blobs.spec.md) | implemented |
 | Image blocks | `FR-IMAGE` | [`ImageBlock.spec.md`](../../web/src/lib/components/page/ImageBlock.spec.md) | implemented |

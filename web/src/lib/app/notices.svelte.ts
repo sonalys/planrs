@@ -1,5 +1,5 @@
 /**
- * The notices shown at the bottom of the window (FR-NOTICE in
+ * The notices shown in the bottom right corner (FR-NOTICE in
  * `NoticeStack.spec.md`). Every report becomes a notice of its own in one
  * queue, oldest first, which `NoticeStack.svelte` draws.
  */
