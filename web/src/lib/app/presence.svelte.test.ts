@@ -52,4 +52,22 @@ describe('restoreFocusKey for a contents entry', () => {
     expect(scroll.mock.contexts[0]).toHaveTextContent('Risks')
     expect(document.activeElement).toBe(entry)
   })
+
+  // FR-SECTION-102
+  it('holds off a clear only briefly for a heading that never appears', () => {
+    const entry = document.querySelector<HTMLElement>('button')
+    if (!entry) throw new Error('fixture missing')
+    const missing = `toc:${blockId}:7`
+    routingState.focusedSectionKey = missing
+    restoreFocusKey(missing, 0, false)
+    // The lookup keeps retrying for a while; past the first quarter second
+    // a focus leaving for another control clears the anchor again.
+    vi.advanceTimersByTime(300)
+
+    entry.focus()
+    handleSectionFocusOut(new FocusEvent('focusout'))
+    vi.advanceTimersByTime(0)
+
+    expect(routingState.focusedSectionKey).toBeNull()
+  })
 })

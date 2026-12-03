@@ -98,6 +98,7 @@
   import {
     handlePageDragOver,
     handlePageDrop,
+    pageDragActive,
   } from './lib/app/sectionDrag.svelte'
   import {
     closeSettings,
@@ -169,6 +170,7 @@
   class:auth-mode={authState.authMode}
   class:sidebar-resizing={layoutState.sidebarResizing}
   class:sidebar-open={layoutState.mobileSidebarOpen}
+  class:page-dragging={pageDragActive()}
   style={`--sidebar-width: ${layoutState.sidebarWidth}px`}
 >
   <AppSidebar />

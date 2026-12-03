@@ -38,6 +38,8 @@ function buildPage(blocks: BlockSpec[]): HTMLElement {
   editor.className = 'tiptap ProseMirror rich-text-content'
   editor.dataset.flowEditor = ''
   editor.contentEditable = 'true'
+  // jsdom does not focus a bare contenteditable element; the browser does.
+  editor.tabIndex = 0
   for (const block of blocks) {
     const section = document.createElement('section')
     section.className = 'block page-block flow-section'
@@ -268,6 +270,16 @@ describe('PageToc', () => {
     main.dispatchEvent(new Event('scrollend'))
     main.dispatchEvent(new Event('scroll'))
     await waitFor(() => expect(second).toHaveAttribute('aria-current', 'location'))
+
+    // A wheel turn while the chosen entry's scroll runs is the member
+    // scrolling: the mark follows the reading line at once.
+    await userEvent.click(first)
+    main.dispatchEvent(new Event('scroll'))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+    expect(first).toHaveAttribute('aria-current', 'location')
+    main.dispatchEvent(new WheelEvent('wheel', { deltaY: 40 }))
+    main.dispatchEvent(new Event('scroll'))
+    await waitFor(() => expect(second).toHaveAttribute('aria-current', 'location'))
   })
 
   it('docks to the scrollbar and pulls the tab with the panel', async () => {
@@ -389,6 +401,96 @@ describe('PageToc', () => {
         screen.queryByRole('navigation', { name: 'Page headings' }),
       ).not.toBeInTheDocument(),
     )
+  })
+
+  // FR-SECTION-106
+  it('opens on the current section with Ctrl+] and goes back with it', async () => {
+    mockViewport(false)
+    buildPage([
+      { id: 'section-first', html: '<h2>First</h2><p>First body</p>' },
+      { id: 'section-second', html: '<h2>Second</h2><p>Second body</p>' },
+      { id: 'section-third', html: '<h2>Third</h2><p>Third body</p>' },
+    ])
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000317',
+      onopen: vi.fn(),
+    })
+    const tab = await screen.findByRole('button', { name: 'Open contents' })
+    expect(tab).toHaveAttribute('aria-keyshortcuts', 'Control+]')
+    const body = document.querySelector(
+      '[data-page-section="section-second"] p',
+    )?.firstChild
+    if (!(body instanceof Text)) throw new Error('second body missing')
+    pageEditor().focus()
+    document.getSelection()?.collapse(body, 4)
+    document.dispatchEvent(new Event('selectionchange'))
+
+    await userEvent.keyboard('{Control>}]{/Control}')
+    const second = await screen.findByRole('button', { name: 'Second' })
+    await waitFor(() => expect(document.activeElement).toBe(second))
+    expect(second).toHaveAttribute('aria-current', 'location')
+    expect(localStorage.getItem(TOC_STORAGE_KEY)).toBe('true')
+
+    await userEvent.keyboard('{Control>}]{/Control}')
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+    expect(document.activeElement).toBe(pageEditor())
+    expect(document.getSelection()?.focusNode).toBe(body)
+    expect(document.getSelection()?.focusOffset).toBe(4)
+    expect(localStorage.getItem(TOC_STORAGE_KEY)).toBe('false')
+
+    // Escape goes back the same way.
+    await userEvent.keyboard('{Control>}]{/Control}')
+    await waitFor(() => expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Second' }),
+    ))
+    await userEvent.keyboard('{Escape}')
+    await waitFor(() => expect(document.activeElement).toBe(pageEditor()))
+
+    // A plain ] is text, not the shortcut.
+    await userEvent.keyboard(']')
+    expect(
+      screen.queryByRole('navigation', { name: 'Page headings' }),
+    ).not.toBeInTheDocument()
+  })
+
+  // FR-SECTION-107
+  it('moves between entries with the arrow keys, Home, and End', async () => {
+    mockViewport(false)
+    buildPage([
+      { id: 'section-a', html: '<h2>Alpha</h2>' },
+      { id: 'section-b', html: '<h2>Beta</h2>' },
+      { id: 'section-c', html: '<h2>Gamma</h2>' },
+    ])
+    const onopen = vi.fn()
+    render(PageToc, {
+      pageId: '0190a000-0000-7000-8000-000000000318',
+      onopen,
+    })
+    await screen.findByRole('button', { name: 'Open contents' })
+
+    await userEvent.keyboard('{Control>}]{/Control}')
+    const alpha = await screen.findByRole('button', { name: 'Alpha' })
+    const beta = screen.getByRole('button', { name: 'Beta' })
+    const gamma = screen.getByRole('button', { name: 'Gamma' })
+    // Without layout or a caret the reading line marks the last heading.
+    await waitFor(() => expect(document.activeElement).toBe(gamma))
+
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(gamma)
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(beta)
+    await userEvent.keyboard('{Home}')
+    expect(document.activeElement).toBe(alpha)
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(alpha)
+    await userEvent.keyboard('{End}')
+    expect(document.activeElement).toBe(gamma)
+    await userEvent.keyboard('{ArrowUp}{Enter}')
+    expect(onopen).toHaveBeenLastCalledWith('toc:section-b:0')
   })
 
   it('keeps the panel open when Escape comes from outside the contents', async () => {

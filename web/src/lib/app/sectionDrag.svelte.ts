@@ -187,6 +187,19 @@ function checklistDropIndexAtY(clientY: number): number | null {
   return nearestDropCenter(centers, clientY)
 }
 
+/**
+ * Whether a block, a checklist entry, or a table row is being dragged on the
+ * page. While one is, the top bar lets the drag through to the page under it
+ * (FR-NAV-006).
+ */
+export function pageDragActive(): boolean {
+  return Boolean(
+    sectionDragState.pageSectionDrag ||
+      checklistReorderState.checklistDragKey ||
+      tableRowsState.tableRowDrag,
+  )
+}
+
 export function handlePageDragOver(event: DragEvent): void {
   if (
     !sectionDragState.pageSectionDrag &&

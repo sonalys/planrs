@@ -83,7 +83,9 @@ export function restoreFocusKey(
   if (key.startsWith(TOC_FOCUS_PREFIX)) {
     // FR-SECTION-102: choosing the entry took focus out of the page text, and
     // that focus change may still clear the section anchor; keep this one.
-    suppressFocusClearUntil = Date.now() + 250
+    // Only the first try: a heading that never appears must not hold off
+    // later clears.
+    if (attempt === 0) suppressFocusClearUntil = Date.now() + 250
     // FR-SECTION-099: a contents entry scrolls to its heading and leaves the
     // caret where it was.
     const target = pageHeadingForFocusKey(key)

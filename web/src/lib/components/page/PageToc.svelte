@@ -30,6 +30,118 @@
   let scrollbarWidth = $state(0)
   let root = $state<HTMLDivElement | null>(null)
   let list = $state<HTMLElement | null>(null)
+  let tabButton = $state<HTMLButtonElement | null>(null)
+
+  // FR-SECTION-106: where focus and the caret were before the shortcut
+  // opened the panel, to go back to when it collapses.
+  let returnFocus: { element: HTMLElement; range: Range | null } | null = null
+
+  function rememberFocus(): void {
+    returnFocus = null
+    const active = document.activeElement
+    if (!(active instanceof HTMLElement) || active === document.body) return
+    if (root?.contains(active)) return
+    const selection = document.getSelection()
+    const range =
+      selection && selection.rangeCount > 0
+        ? selection.getRangeAt(0).cloneRange()
+        : null
+    returnFocus = {
+      element: active,
+      range: range && active.contains(range.startContainer) ? range : null,
+    }
+  }
+
+  /** Focus where the member was, or the tab; false when neither is there. */
+  function returnFromPanel(): void {
+    const target = returnFocus
+    returnFocus = null
+    if (target?.element.isConnected) {
+      target.element.focus({ preventScroll: true })
+      if (target.range) {
+        const selection = document.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(target.range)
+      }
+      return
+    }
+    tabButton?.focus({ preventScroll: true })
+  }
+
+  /** Focus the entry marked for the current section, or the first entry. */
+  async function focusMarkedEntry(): Promise<void> {
+    markCurrent()
+    await tick()
+    const entries = list?.querySelectorAll<HTMLButtonElement>('button')
+    if (!entries || entries.length === 0) return
+    ;(entries[activeIndex] ?? entries[0])?.focus({ preventScroll: true })
+  }
+
+  /** The selection's focus as a node in the page: an element's child at the
+   * offset, or the text node. */
+  function selectionPlace(selection: Selection | null): Node | null {
+    const node = selection?.focusNode ?? null
+    const page = document.querySelector<HTMLElement>('.page')
+    if (!selection || !node || !page?.contains(node)) return null
+    // A caret between two elements points at the child after it.
+    return node.nodeType === Node.ELEMENT_NODE
+      ? (node.childNodes[selection.focusOffset] ?? node.lastChild ?? node)
+      : node
+  }
+
+  /** The caret's place in the page when it is on screen under the top bar. */
+  function caretPlaceInView(): Node | null {
+    const caret = selectionPlace(document.getSelection())
+    const host = document.querySelector<HTMLElement>('.main')
+    if (!caret || !host) return null
+    const element =
+      caret instanceof Element ? caret : (caret.parentElement ?? null)
+    if (!element) return null
+    const rect = element.getBoundingClientRect()
+    const view = host.getBoundingClientRect()
+    return rect.bottom > view.top + 44 && rect.top < view.bottom ? caret : null
+  }
+
+  function toggleFromKeyboard(): void {
+    if (!open) {
+      // FR-SECTION-106: the section that holds the caret while it is in
+      // view; otherwise the section at the reading line.
+      const caret = caretPlaceInView()
+      if (caret) place = caret
+      rememberFocus()
+      setOpen(true)
+      void focusMarkedEntry()
+      return
+    }
+    const inside =
+      document.activeElement instanceof Node &&
+      root?.contains(document.activeElement)
+    setOpen(false)
+    if (inside) returnFromPanel()
+    else returnFocus = null
+  }
+
+  // FR-SECTION-107: the arrow keys, Home, and End move between entries.
+  function handleListKeydown(event: KeyboardEvent): void {
+    if (!list) return
+    const entries = [...list.querySelectorAll<HTMLButtonElement>('button')]
+    const index = entries.indexOf(document.activeElement as HTMLButtonElement)
+    if (index < 0) return
+    const last = entries.length - 1
+    const next =
+      event.key === 'ArrowDown'
+        ? Math.min(index + 1, last)
+        : event.key === 'ArrowUp'
+          ? Math.max(index - 1, 0)
+          : event.key === 'Home'
+            ? 0
+            : event.key === 'End'
+              ? last
+              : null
+    if (next === null) return
+    event.preventDefault()
+    entries[next]?.focus()
+  }
 
   // Entries rank from the page's highest heading level, so a page whose
   // headings start at h2 lists them flush and in the strongest style.
@@ -187,38 +299,47 @@
     }, 120)
   }
 
+  /** Mark the entry for the current section now (FR-SECTION-101). */
+  function markCurrent(): void {
+    if (place?.isConnected) {
+      updateActiveFromNode(place)
+      return
+    }
+    const host = document.querySelector<HTMLElement>('.main')
+    if (!host) return
+    const list = headings
+    if (list.length === 0) {
+      activeIndex = -1
+      return
+    }
+    // The reading line, below the top bar over the scroller (FR-NAV-005):
+    // a little below where `scrollToTarget` puts a chosen heading.
+    const threshold = host.getBoundingClientRect().top + 90
+    const atBottom = host.scrollTop + host.clientHeight >= host.scrollHeight - 2
+    let next = -1
+    for (let index = 0; index < list.length; index += 1) {
+      const heading = list[index]
+      if (!heading?.element.isConnected) continue
+      if (heading.element.getBoundingClientRect().top <= threshold) {
+        next = index
+      } else {
+        break
+      }
+    }
+    // Before the first heading reaches the reading line, or when the page
+    // cannot scroll any further, keep a nearby entry marked so the contents
+    // still shows where the reader is.
+    if (next === -1) next = 0
+    if (atBottom) next = list.length - 1
+    if (next !== activeIndex) activeIndex = next
+  }
+
+  /** Mark the current entry on the next frame, once per frame. */
   function updateActive(): void {
     if (frame !== 0) return
     frame = requestAnimationFrame(() => {
       frame = 0
-      const host = document.querySelector<HTMLElement>('.main')
-      if (!host) return
-      const list = headings
-      if (list.length === 0) {
-        activeIndex = -1
-        return
-      }
-      // The reading line, below the top bar over the scroller (FR-NAV-005):
-      // a little below where `scrollToTarget` puts a chosen heading.
-      const threshold = host.getBoundingClientRect().top + 90
-      const atBottom =
-        host.scrollTop + host.clientHeight >= host.scrollHeight - 2
-      let next = -1
-      for (let index = 0; index < list.length; index += 1) {
-        const heading = list[index]
-        if (!heading?.element.isConnected) continue
-        if (heading.element.getBoundingClientRect().top <= threshold) {
-          next = index
-        } else {
-          break
-        }
-      }
-      // Before the first heading reaches the reading line, or when the page
-      // cannot scroll any further, keep a nearby entry marked so the contents
-      // still shows where the reader is.
-      if (next === -1) next = 0
-      if (atBottom) next = list.length - 1
-      if (next !== activeIndex) activeIndex = next
+      markCurrent()
     })
   }
 
@@ -277,7 +398,10 @@
 
   $effect(() => {
     pageId
+    let disposed = false
     void tick().then(() => {
+      // The panel may be gone before the page has rendered.
+      if (disposed) return
       scan()
       const page = document.querySelector<HTMLElement>('.page')
       observer?.disconnect()
@@ -301,6 +425,7 @@
       focusHandler = onFocusIn
     })
     return () => {
+      disposed = true
       if (focusTarget && focusHandler) {
         focusTarget.removeEventListener('focusin', focusHandler)
       }
@@ -323,15 +448,9 @@
   // fires no focus event: follow the caret through the selection instead.
   $effect(() => {
     const onSelectionChange = () => {
-      const selection = document.getSelection()
-      const node = selection?.focusNode ?? null
-      const page = document.querySelector<HTMLElement>('.page')
-      if (!selection || !node || !page?.contains(node)) return
-      // A caret between two elements points at the child after it.
-      place =
-        node.nodeType === Node.ELEMENT_NODE
-          ? (node.childNodes[selection.focusOffset] ?? node.lastChild ?? node)
-          : node
+      const caret = selectionPlace(document.getSelection())
+      if (!caret) return
+      place = caret
       updateActiveFromNode(place)
     }
     document.addEventListener('selectionchange', onSelectionChange)
@@ -342,14 +461,27 @@
   $effect(() => {
     const host = document.querySelector<HTMLElement>('.main')
     const onScroll = () => {
-      if (choosing) return
+      if (choosing) {
+        // The scroll to a chosen entry is still running; it has ended once
+        // no scroll follows for a moment (where `scrollend` is missing).
+        if (choosingTimer !== null) clearTimeout(choosingTimer)
+        choosingTimer = setTimeout(endChoosing, 250)
+        return
+      }
       place = null
       updateActive()
+    }
+    // A wheel or a touch is the member scrolling, not the chosen entry's
+    // scroll: the mark follows the page again.
+    const onUserScroll = () => {
+      if (choosing) endChoosing()
     }
     const onResize = () => measureScrollbar()
     measureScrollbar()
     host?.addEventListener('scroll', onScroll, { passive: true })
     host?.addEventListener('scrollend', endChoosing)
+    host?.addEventListener('wheel', onUserScroll, { passive: true })
+    host?.addEventListener('touchstart', onUserScroll, { passive: true })
     window.addEventListener('resize', onResize)
     const resize =
       typeof ResizeObserver === 'function' && host
@@ -359,6 +491,8 @@
     return () => {
       host?.removeEventListener('scroll', onScroll)
       host?.removeEventListener('scrollend', endChoosing)
+      host?.removeEventListener('wheel', onUserScroll)
+      host?.removeEventListener('touchstart', onUserScroll)
       window.removeEventListener('resize', onResize)
       resize?.disconnect()
       endChoosing()
@@ -368,11 +502,26 @@
 
 <svelte:window
   onkeydown={(event) => {
+    // FR-SECTION-106: Ctrl+] opens the contents on the current section's
+    // entry, or collapses it back to where the member was, from anywhere
+    // on the page, the page text included.
+    if (
+      event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey &&
+      (event.key === ']' || event.code === 'BracketRight') &&
+      headings.length > 0
+    ) {
+      event.preventDefault()
+      toggleFromKeyboard()
+      return
+    }
     if (event.key !== 'Escape' || !open) return
     const active = document.activeElement
     if (!(active instanceof Node) || !root?.contains(active)) return
     event.preventDefault()
     setOpen(false)
+    returnFromPanel()
   }}
 />
 
@@ -395,10 +544,12 @@
     <button
       type="button"
       class="page-toc-tab"
+      bind:this={tabButton}
       aria-expanded={open}
       aria-controls="page-toc-panel"
       aria-label={open ? 'Collapse contents' : 'Open contents'}
-      title={open ? 'Collapse contents' : 'Open contents'}
+      aria-keyshortcuts="Control+]"
+      title={`${open ? 'Collapse contents' : 'Open contents'} (Ctrl+])`}
       onclick={() => setOpen(!open)}
     >
       <Icon name="list" size={14} />
@@ -409,7 +560,13 @@
         <header class="page-toc-header">
           <span class="page-toc-title" title={pageName}>{pageName}</span>
         </header>
-        <nav class="page-toc-list" aria-label="Page headings" bind:this={list}>
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions (arrow keys move between the entry buttons inside) -->
+        <nav
+          class="page-toc-list"
+          aria-label="Page headings"
+          bind:this={list}
+          onkeydown={handleListKeydown}
+        >
           <ul>
             {#each headings as heading, index (heading.element)}
               <li>
@@ -604,15 +761,17 @@
     outline-offset: -2px;
   }
 
-  /* Font colour carries the entry's rank: the page's highest heading level
-     is the text colour, as sidebar rows are, and each level below fades
-     towards the muted text. */
-  .page-toc-list button.level-2 {
+  /* The entry's rank shows in its indent and text: the page's highest
+     heading level is the text colour, as sidebar rows are; the levels below
+     are the muted text colour (fainter would fall under 4.5:1), the lowest
+     also a little smaller. */
+  .page-toc-list button.level-2,
+  .page-toc-list button.level-3 {
     color: var(--muted);
   }
 
   .page-toc-list button.level-3 {
-    color: color-mix(in srgb, var(--muted) 78%, transparent);
+    font-size: 12px;
   }
 
   /* The marked entry looks like the sidebar's open page. */

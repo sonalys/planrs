@@ -52,6 +52,10 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
   its full width, over the page's scrollbar too, the page shall scroll under
   the translucent bar, and the page's scrollbar shall show only below the bar
   instead of running beside it.
+- **FR-NAV-006** While a block, a checklist entry, or a table row is being
+  dragged, the top bar shall let the drag through to the page under it, so
+  that dragging up to the top of the page scrolls it and a drop over the bar
+  lands in the page.
 
 ## Implementation notes
 
@@ -68,7 +72,11 @@ Canonical shapes:
 The top bar is a sibling of the page's scroller (`.main`) in the same grid
 cell of `.app-shell`, stacked above it; `.main` has a 44-pixel top padding so
 the page starts below the bar. A classic scrollbar's top arrow lies under the
-bar.
+bar, and so does the top of the scrollbar's thumb while the page is at its
+top: on a page so long that the thumb is 44 pixels or shorter, the thumb can
+be grabbed once the page has scrolled. `.app-shell.page-dragging` (from
+`pageDragActive` in `web/src/lib/app/sectionDrag.svelte.ts`) turns off the
+bar's pointer events during a page drag (`FR-NAV-006`).
 
 `syncRouteHash` only writes the hash when it differs from `location.hash`, so a
 focus that already matches the URL does not touch history. Checklist entries
@@ -91,6 +99,13 @@ key to the containing `[data-page-section]` for the URL.
   at 1280 and 390 pixels wide and asserts the scroller runs from the top of
   the window under the 44-pixel bar, the bar spans the scroller's width and
   is what lies over the scrollbar's top, the bar is blurred, and the page
-  starts below the bar and scrolls under it while the bar stays put. Running
-  app: on "Feature tour" the text scrolls under the blurred bar and the
-  scrollbar shows below it, wide and in a 390-pixel frame.
+  starts below the bar and scrolls under it while the bar stays put; signed
+  out, the shell has one column, no bar, and no top padding. Running app: on
+  "Feature tour" the text scrolls under the blurred bar and the scrollbar
+  shows below it, wide and in a 390-pixel frame.
+- `FR-NAV-006` — `appShell.browser.test.ts` asserts the point over the bar is
+  the bar's until a page drag starts and the page's while it runs. Running
+  app ("Release tracker"): a `dragstart` on a table row's grip sets
+  `.page-dragging` on the shell, the point over the bar is the page's until
+  `dragend`, then the bar's again. The browser's own scrolling during a real
+  mouse drag was not driven by the tools.

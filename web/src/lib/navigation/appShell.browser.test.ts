@@ -68,4 +68,33 @@ describe('app shell', () => {
       expect(topbar.getBoundingClientRect().top).toBe(0)
     })
   }
+
+  // FR-NAV-006
+  it('lets a page drag through the top bar to the page under it', async () => {
+    await page.viewport(1280, 800)
+    const { topbar, main } = renderShell()
+    const shell = topbar.parentElement
+    if (!shell) throw new Error('shell missing')
+    const x = main.getBoundingClientRect().left + 200
+
+    expect(topbar.contains(document.elementFromPoint(x, 20))).toBe(true)
+    shell.classList.add('page-dragging')
+    expect(main.contains(document.elementFromPoint(x, 20))).toBe(true)
+    shell.classList.remove('page-dragging')
+    expect(topbar.contains(document.elementFromPoint(x, 20))).toBe(true)
+  })
+
+  // FR-NAV-005
+  it('shows the signed-out screens in one column without the bar', async () => {
+    await page.viewport(1280, 800)
+    const { topbar, main } = renderShell()
+    topbar.parentElement?.classList.add('auth-mode')
+    const scroller = main.getBoundingClientRect()
+
+    expect(getComputedStyle(topbar).display).toBe('none')
+    expect(scroller.left).toBe(0)
+    expect(scroller.top).toBe(0)
+    expect(scroller.width).toBeCloseTo(window.innerWidth, 0)
+    expect(getComputedStyle(main).paddingTop).toBe('0px')
+  })
 })

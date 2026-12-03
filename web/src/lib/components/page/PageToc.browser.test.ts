@@ -116,6 +116,50 @@ describe('PageToc on the page editor', () => {
     expect(pageHeadingForFocusKey(`toc:${textBlock.id}:2`)).toBeNull()
   })
 
+  // FR-SECTION-106, FR-SECTION-107
+  it('opens on the caret section with Ctrl+], picks with the arrows, and goes back', async () => {
+    const page = await renderPage()
+    const onopen = vi.fn()
+    render(PageToc, { pageId: '0190a000-0000-7000-8000-000000000430', onopen })
+    await screen.findByRole('button', { name: 'Open contents' })
+    const risksBody = [
+      ...page.querySelectorAll<HTMLElement>('[data-flow-editor] p'),
+    ].find((paragraph) => paragraph.textContent === 'Risks body')
+    if (!risksBody) throw new Error('risks body missing')
+    await userEvent.click(risksBody)
+    // A scroll that keeps the caret in view hands the mark to the reading
+    // line; the shortcut still opens on the caret's section.
+    const main = page.parentElement
+    if (!main) throw new Error('main missing')
+    page.style.minHeight = '1600px'
+    main.scrollTop = 8
+    await waitFor(() => expect(main.scrollTop).toBe(8))
+    await new Promise((resolve) => requestAnimationFrame(resolve))
+
+    await userEvent.keyboard('{Control>}]{/Control}')
+    const risks = await screen.findByRole('button', { name: 'Risks' })
+    await waitFor(() => expect(document.activeElement).toBe(risks))
+
+    await userEvent.keyboard('{ArrowUp}')
+    expect(document.activeElement).toBe(
+      screen.getByRole('button', { name: 'Goals' }),
+    )
+    await userEvent.keyboard('{Enter}')
+    expect(onopen).toHaveBeenLastCalledWith(`toc:${textBlock.id}:0`)
+
+    await userEvent.keyboard('{Control>}]{/Control}')
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('navigation', { name: 'Page headings' }),
+      ).not.toBeInTheDocument(),
+    )
+    const editor = page.querySelector('[data-flow-editor]')
+    expect(document.activeElement).toBe(editor)
+    expect(risksBody.contains(document.getSelection()?.focusNode ?? null)).toBe(
+      true,
+    )
+  })
+
   // FR-SECTION-105
   it('covers the scrollbar and holds the page still while open on a phone', async () => {
     await browserPage.viewport(390, 700)
@@ -145,9 +189,9 @@ describe('PageToc on the page editor', () => {
     )
     expect(getComputedStyle(main).overflowY).toBe('hidden')
 
-    await userEvent.click(
-      screen.getByRole('button', { name: 'Collapse contents' }),
-    )
+    // A DOM click: this test is about layout, and a test that ran at desktop
+    // width can leave the runner's page scrolled past this narrow frame.
+    screen.getByRole('button', { name: 'Collapse contents' }).click()
     await waitFor(() => expect(getComputedStyle(main).overflowY).toBe('auto'))
   })
 

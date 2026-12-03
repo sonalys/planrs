@@ -314,7 +314,8 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   shall not show the **Contents** tab.
 - **FR-SECTION-101** While the contents panel is open, the system shall mark
   one entry, for both sight and assistive technology: the entry the member
-  chose, until the page has finished scrolling to its heading; after the
+  chose, until the page has finished scrolling to its heading or the member
+  scrolls the page; after the
   member moves the caret or focus in the page, the last heading at or before
   it; and otherwise, and once the page scrolls, the last heading at or above
   the top of the page view.
@@ -330,6 +331,18 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-105** On a narrow screen, while the contents panel is open, it
   shall reach the window's right edge, over the page's scrollbar, and the
   page shall not scroll under it.
+- **FR-SECTION-106** When a member presses Ctrl+] on a page that has a
+  **Contents** tab, wherever focus is, the system shall open a collapsed
+  contents panel and move focus to the entry for the current section: the
+  section that holds the caret while the caret is in view, otherwise the
+  entry marked for the page view (`FR-SECTION-101`). It shall collapse an
+  open panel that has focus and
+  return focus, with the caret, to where it was before the panel opened. The
+  tab shall name the shortcut. Escape in the panel shall collapse it and
+  return focus the same way.
+- **FR-SECTION-107** While focus is on a contents entry, ArrowDown and
+  ArrowUp shall move focus to the next and previous entry, Home and End to
+  the first and last, and Enter shall choose the entry (`FR-SECTION-099`).
 
 ### Undo and redo
 
@@ -576,7 +589,7 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - `FR-SECTION-101` — `PageToc.test.ts` moves the mark from the reading-line
   entry to the heading before the caret, with `aria-current="location"`, and
   keeps a chosen entry marked through the scroll it starts until that scroll
-  ends;
+  ends, and follows the reading line again once the member turns the wheel;
   `PageToc.browser.test.ts` keeps the mark on a heading while typing in it
   and moves it when the caret moves to a later block.
 - `FR-SECTION-102` — `presence.svelte.test.ts` takes focus out of the page
@@ -597,6 +610,16 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   390-pixel window over a page that scrolls and asserts the drawer reaches
   the window's right edge and the page's scroller stops scrolling until the
   drawer closes.
+- `FR-SECTION-106` — `PageToc.test.ts` puts the caret in the second section
+  and presses Ctrl+]: focus moves to that section's entry; Ctrl+] again
+  collapses the panel and puts focus and the caret back; the open preference
+  follows, a plain `]` does nothing, Escape returns focus the same way, and
+  the tab carries `aria-keyshortcuts="Control+]"`. `PageToc.browser.test.ts`
+  does the same on the page editor with a real keyboard.
+- `FR-SECTION-107` — `PageToc.test.ts` moves focus with ArrowDown, ArrowUp,
+  Home, and End and stops at the ends; `PageToc.browser.test.ts` presses
+  Ctrl+], ArrowUp, and Enter on the page editor and asserts the entry above
+  the caret's section is chosen.
 - `FR-SECTION-014` — the live app unlinks a copied checklist block, toggles the
   clone, and the original block keeps its previous checked value; the server
   test `cloning_preserves_source_author_and_direct_relations` covers authorship
