@@ -27,7 +27,7 @@ use crate::{
     crdt::{ClientUpdate, CrdtDocument, crdt_properties, decode_update},
     ports::repository::{
         DocumentCommand, DocumentId, DocumentSectionChange, DocumentUpdate, LoadedDocument,
-        RepositoryError, RepositoryResult, UpdateOutcome, UserId,
+        MAX_DOCUMENT_STATE_BYTES, RepositoryError, RepositoryResult, UpdateOutcome, UserId,
     },
 };
 
@@ -65,7 +65,8 @@ pub(crate) struct Append<'a> {
     /// The newest event the cached state holds. The store refuses the append
     /// when the log has a newer one.
     pub(crate) after_event_id: i64,
-    /// The listing projection of the CRDT properties, if they project.
+    /// The listing projection of the CRDT properties, when the change
+    /// touched them and they project; `None` leaves the stored one.
     pub(crate) properties: Option<&'a Map<String, Value>>,
 }
 
@@ -177,6 +178,10 @@ struct Entry {
     /// document changes, so the sessions that subscribe meanwhile share one
     /// encoding (`NFR-RELIABILITY-019`).
     encoded: Option<Arc<[u8]>>,
+    /// How large `document`'s encoded state is, or at most is: the size it
+    /// was last measured at plus the changes stored since
+    /// (`FR-COLLAB-022`). `None` until measured.
+    state_bytes: Option<usize>,
 }
 
 impl From<StoredDocument> for Entry {
@@ -194,6 +199,7 @@ impl From<StoredDocument> for Entry {
             dirty: !stored.snapshot_current,
             newest_update_at: stored.newest_update_at,
             encoded: None,
+            state_bytes: None,
         }
     }
 }
@@ -244,6 +250,8 @@ impl Index {
 struct Inner<S> {
     store: S,
     capacity: usize,
+    /// The largest encoded state a document may reach (`FR-COLLAB-022`).
+    max_state_bytes: usize,
     index: Mutex<Index>,
 }
 
@@ -335,9 +343,12 @@ fn applied(document: &CrdtDocument, delta: Vec<u8>) -> RepositoryResult<Applied>
             })
         })
         .collect::<RepositoryResult<Vec<_>>>()?;
+    // The listing projection is rebuilt only when a property changed;
+    // `None` leaves the stored one as it is. Typing changes none.
     let properties = document
-        .get_properties()
-        .ok()
+        .take_properties_changed()
+        .then(|| document.get_properties().ok())
+        .flatten()
         .and_then(|properties| crdt_properties(&Value::Object(properties)));
     Ok(Applied {
         delta,
@@ -360,10 +371,16 @@ fn loaded_copy(entry: &mut Entry) -> LoadedDocument {
 impl<S: DocumentStore> DocumentCache<S> {
     /// A cache of at most `capacity` documents not in use; at least one.
     pub(crate) fn new(store: S, capacity: usize) -> Self {
+        Self::with_state_limit(store, capacity, MAX_DOCUMENT_STATE_BYTES)
+    }
+
+    /// [`Self::new`] with another limit to a document's encoded state.
+    pub(crate) fn with_state_limit(store: S, capacity: usize, max_state_bytes: usize) -> Self {
         Self {
             inner: Arc::new(Inner {
                 store,
                 capacity: capacity.max(1),
+                max_state_bytes,
                 index: Mutex::new(Index::default()),
             }),
         }
@@ -623,6 +640,27 @@ impl<S: DocumentStore> DocumentCache<S> {
             };
             match made {
                 Made::Changed(applied) => {
+                    // FR-COLLAB-022: a state no subscriber could be sent is
+                    // not stored. Its size is at most what it was plus the
+                    // change; it is measured only when that crosses the
+                    // limit, or was never known.
+                    let limit = self.inner.max_state_bytes;
+                    let known = entry
+                        .state_bytes
+                        .or_else(|| entry.encoded.as_ref().map(|encoded| encoded.len()));
+                    let measure = |entry: &Entry| entry.document.encode_state().len();
+                    let mut size = known.map_or_else(
+                        || measure(&entry),
+                        |before| before.saturating_add(applied.delta.len()),
+                    );
+                    if known.is_some() && size > limit {
+                        size = measure(&entry);
+                    }
+                    if size > limit {
+                        // The entry is dropped with the change it holds.
+                        return Err(RepositoryError::DocumentTooLarge);
+                    }
+                    entry.state_bytes = Some(size);
                     // The document moved on: the next read encodes it again.
                     entry.encoded = None;
                     (entry, applied)
@@ -687,6 +725,7 @@ impl<S: DocumentStore> DocumentCache<S> {
         };
         // The store may merge log events this copy lacks into it.
         entry.encoded = None;
+        entry.state_bytes = None;
         let wrote = self
             .inner
             .store
@@ -939,6 +978,8 @@ mod tests {
         log: Vec<(DocumentId, i64, Vec<u8>)>,
         next_event: i64,
         loads: usize,
+        /// How many appends carried a listing projection.
+        projections: usize,
         /// The ids of each `load_many` call, in call order.
         batch_loads: Vec<Vec<DocumentId>>,
         write_backs: Vec<DocumentId>,
@@ -992,6 +1033,18 @@ mod tests {
         fn tables(&self) -> MutexGuard<'_, Tables> {
             self.tables.lock().unwrap()
         }
+
+        fn log_len(&self) -> usize {
+            self.tables().log.len()
+        }
+
+        fn projections(&self) -> usize {
+            self.tables().projections
+        }
+
+        fn properties(&self, id: DocumentId) -> Option<Map<String, Value>> {
+            self.tables().rows[&id].properties.clone()
+        }
     }
 
     #[async_trait::async_trait]
@@ -1041,7 +1094,11 @@ mod tests {
             tables
                 .log
                 .push((append.id, event_id, append.update.to_vec()));
-            row.properties = append.properties.cloned();
+            // As the SQL store: no projection leaves the stored one.
+            if let Some(properties) = append.properties {
+                row.properties = Some(properties.clone());
+                tables.projections += 1;
+            }
             Ok(Appended::Stored {
                 event_id,
                 created_at: Utc::now(),
@@ -2103,6 +2160,126 @@ mod tests {
             Some(&json!("draft"))
         );
         assert_eq!(loads(&cache), 1, "reading did not load from the store");
+    }
+
+    // FR-COLLAB-022
+    #[tokio::test]
+    async fn a_change_that_would_make_the_document_too_large_is_refused() {
+        let cache = DocumentCache::with_state_limit(FakeStore::default(), 4, 2_000);
+        let id = create_task(&cache);
+        set(&cache, id, "note", json!("a".repeat(600))).await;
+        set(&cache, id, "more", json!("b".repeat(600))).await;
+        let stored = cache.store().log_len();
+        let before = cache.load(id).await.unwrap().unwrap();
+
+        // 900 bytes more would pass 2,000: measured, refused, nothing kept.
+        let large = edit(before.document(), "last", &json!("c".repeat(900)));
+        let error = cache
+            .append_update(id, UserId::new(), &large)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::DocumentTooLarge),
+            "{error}"
+        );
+        assert!(error.is_caller_error(), "a final refusal");
+        assert_eq!(cache.store().log_len(), stored);
+        let after = cache.load(id).await.unwrap().unwrap();
+        // The stored state is served (encoded anew: the same content).
+        assert_eq!(
+            after.document().state_vector(),
+            before.document().state_vector()
+        );
+        assert!(
+            after
+                .document()
+                .get_properties()
+                .unwrap()
+                .get("last")
+                .is_none()
+        );
+
+        // A command is held to the same limit, and a change that fits is
+        // still stored.
+        let error = cache
+            .apply_command(
+                id,
+                UserId::new(),
+                &set_section("title", json!("d".repeat(900))),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, RepositoryError::DocumentTooLarge),
+            "{error}"
+        );
+        set(&cache, id, "last", json!("small")).await;
+        assert_eq!(cache.store().log_len(), stored + 1);
+    }
+
+    // NFR-RELIABILITY-024
+    #[tokio::test]
+    async fn the_listing_projection_is_stored_only_when_a_property_changed() {
+        let cache = cache(4);
+        let id = create_task(&cache);
+        set(&cache, id, "status", json!("draft")).await;
+        let projected = cache.store().properties(id);
+        assert_eq!(
+            projected
+                .as_ref()
+                .and_then(|properties| properties.get("status")),
+            Some(&json!("draft"))
+        );
+        assert_eq!(cache.store().projections(), 1);
+
+        // A section edit and a command leave the projection alone.
+        cache
+            .apply_command(id, UserId::new(), &set_section("title", json!("Read")))
+            .await
+            .unwrap();
+        assert_eq!(cache.store().projections(), 1);
+        assert_eq!(cache.store().properties(id), projected);
+
+        // A value nested in a property is a property change.
+        let loaded = cache.load(id).await.unwrap().unwrap();
+        let nested = {
+            use yrs::{
+                Array as _, Map as _, ReadTxn as _, Transact as _, updates::decoder::Decode as _,
+            };
+            let peer = yrs::Doc::new();
+            let properties = peer.get_or_insert_map(crate::crdt::PROPERTIES_SECTION);
+            peer.transact_mut()
+                .apply_update(yrs::Update::decode_v1(loaded.state()).unwrap())
+                .unwrap();
+            let tags: yrs::ArrayRef = properties.insert(
+                &mut peer.transact_mut(),
+                "tags",
+                yrs::ArrayPrelim::from(["one"]),
+            );
+            cache
+                .append_update(
+                    id,
+                    UserId::new(),
+                    &peer
+                        .transact()
+                        .encode_state_as_update_v1(&loaded.document().state_vector()),
+                )
+                .await
+                .unwrap();
+            let before = peer.transact().state_vector();
+            tags.push_back(&mut peer.transact_mut(), "two");
+            peer.transact().encode_state_as_update_v1(&before)
+        };
+        assert_eq!(cache.store().projections(), 2);
+        cache
+            .append_update(id, UserId::new(), &nested)
+            .await
+            .unwrap();
+        assert_eq!(cache.store().projections(), 3);
+        assert_eq!(
+            cache.store().properties(id).unwrap().get("tags"),
+            Some(&json!(["one", "two"]))
+        );
     }
 
     // NFR-RELIABILITY-019

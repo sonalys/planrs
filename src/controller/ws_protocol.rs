@@ -22,6 +22,8 @@ pub(super) const WS_CHUNK_SIZE: usize = 256 * 1024;
 pub(super) const WS_CHUNK_HEADER_SIZE: usize = 40;
 
 const MAX_WS_UPDATE_SIZE: usize = 256 * 1024 * 1024;
+// FR-COLLAB-022: every state a document may have can be sent.
+const _: () = assert!(MAX_WS_UPDATE_SIZE >= crate::ports::repository::MAX_DOCUMENT_STATE_BYTES);
 
 pub(super) const WS_CHUNK_MAGIC: &[u8; 8] = b"YRSCHNK1";
 

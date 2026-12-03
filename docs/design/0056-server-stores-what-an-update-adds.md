@@ -128,9 +128,16 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
   dropped, because dropping a transaction commits it; the cache reloads the
   document from storage on its next use. Yrs is built with overflow checks
   in release, so arithmetic that wraps panics instead of going on.
-- **A document stays sendable.** The server refuses finally an update that
-  would make the document's state larger than the largest update it can
-  send.
+- **A document stays sendable.** The server refuses finally an update or a
+  command that would make the document's state larger than the largest
+  update it can send. The cache keeps an upper bound of each cached
+  document's size (the size last measured plus the changes stored since)
+  and encodes the document to measure it only when that bound crosses the
+  limit.
+- **The listing projection follows the properties.** The JSONB projection
+  of a document's properties is rebuilt and written only when a change
+  touched the `properties` root, a value nested in a property included;
+  typing and section edits leave the stored one.
 - **The device sends oldest first.** An update names the items it was made
   next to, so the server can only store it after its predecessors. The hub
   sends an update of a document only when every older unanswered update of

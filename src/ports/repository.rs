@@ -646,6 +646,10 @@ pub struct UserDocumentActivity {
     pub last_event_id: i64,
 }
 
+/// The largest encoded state a document may have (`FR-COLLAB-022`): what the
+/// server can still send a subscriber as one update.
+pub const MAX_DOCUMENT_STATE_BYTES: usize = 256 * 1024 * 1024;
+
 /// A document as the repository holds it: its encoded state, encoded once
 /// and shared by every read until the document changes, and the newest
 /// event it holds. The document itself is built from the

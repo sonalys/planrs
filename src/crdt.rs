@@ -435,6 +435,11 @@ pub struct CrdtDocument {
     /// Set by the `shape` root's deep observer: the cached shape must be
     /// read again. Starts set, so a new document reads it once.
     shape_stale: Arc<AtomicBool>,
+    /// Set whenever anything below the `properties` root changes, a value
+    /// nested in a property included: the listing projection is rebuilt
+    /// only then.
+    #[cfg(not(target_arch = "wasm32"))]
+    properties_changed: Arc<AtomicBool>,
     #[cfg(not(target_arch = "wasm32"))]
     section_changes: Arc<Mutex<BTreeSet<String>>>,
     /// Records local edits as the updates their transactions made. Off
@@ -559,9 +564,14 @@ impl CrdtDocument {
             }
         });
         #[cfg(not(target_arch = "wasm32"))]
+        let properties_changed = Arc::new(AtomicBool::new(false));
+        #[cfg(not(target_arch = "wasm32"))]
+        let observed_properties = properties_changed.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         let observed_property_changes = section_changes.clone();
         #[cfg(not(target_arch = "wasm32"))]
         properties.observe_deep("property_changes", move |_txn, events| {
+            observed_properties.store(true, Ordering::Relaxed);
             if events.iter().any(|event| matches!(event, Event::Map(_))) {
                 lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
             }
@@ -575,6 +585,8 @@ impl CrdtDocument {
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
+            #[cfg(not(target_arch = "wasm32"))]
+            properties_changed,
             #[cfg(not(target_arch = "wasm32"))]
             section_changes,
             update_recorder: None,
@@ -681,6 +693,7 @@ impl CrdtDocument {
         edit: impl FnOnce(&mut Self) -> Result<T, CrdtError>,
     ) -> (Result<T, CrdtError>, Option<Vec<u8>>) {
         self.take_section_changes();
+        self.properties_changed.store(false, Ordering::Relaxed);
         let recorder = UpdateRecorder::default();
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
         let result = edit(self);
@@ -1030,11 +1043,19 @@ impl CrdtDocument {
         self.doc.transact().encode_state_as_update_v1(state_vector)
     }
 
+    /// The sections changed since this was last asked.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn take_section_changes(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.section_changes))
             .into_iter()
             .collect()
+    }
+
+    /// Whether anything below the `properties` root changed since this was
+    /// last asked, a value nested in a property included.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn take_properties_changed(&self) -> bool {
+        self.properties_changed.swap(false, Ordering::Relaxed)
     }
 
     /// Refuses, before anything is applied, an update that skips changes
@@ -1090,6 +1111,7 @@ impl CrdtDocument {
         update: ClientUpdate,
     ) -> Result<Option<Vec<u8>>, CrdtError> {
         self.take_section_changes();
+        self.properties_changed.store(false, Ordering::Relaxed);
         self.check_update(&update)?;
         let before_shape = self.shape_snapshot()?;
         self.structure_changed.store(false, Ordering::Relaxed);

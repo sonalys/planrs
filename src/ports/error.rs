@@ -39,6 +39,11 @@ pub enum RepositoryError {
     /// the document's reason.
     #[error("{0}")]
     InvalidCommand(String),
+    /// A client's change would make the document's stored state larger
+    /// than the server can send a subscriber (`FR-COLLAB-022`). Nothing was
+    /// stored.
+    #[error("The document would be larger than a document may be")]
+    DocumentTooLarge,
     /// Stored data failed to decode; a bug or corruption, never the caller's
     /// fault.
     #[error("{context}")]
@@ -87,6 +92,7 @@ impl RepositoryError {
                 | Self::InvalidUpdate(_)
                 | Self::MissingPredecessors
                 | Self::InvalidCommand(_)
+                | Self::DocumentTooLarge
         )
     }
 
