@@ -1,3 +1,4 @@
+import { untrack } from 'svelte'
 import { syncPendingUpdates } from '@/lib/api/documentSockets'
 import {
   cacheJson,
@@ -25,6 +26,7 @@ import {
   filterReadableDocuments,
   rebuildAccessControl,
   refreshAccessRelations,
+  syncReferenceTargets,
 } from './access.svelte'
 import { documentsState } from './documents.svelte'
 import { reportRejectedImages } from './imageUpload.svelte'
@@ -43,7 +45,23 @@ import {
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 
 class ConnectionState {
-  networkOnline = $state(typeof navigator === 'undefined' || navigator.onLine)
+  #networkOnline = $state(typeof navigator === 'undefined' || navigator.onLine)
+  /** Whether the device can reach the server, as the last request found. */
+  get networkOnline(): boolean {
+    return this.#networkOnline
+  }
+  /**
+   * FR-ACCESS-015: whichever path learns that the connection is back (the
+   * browser's online event, a socket reopening, a request answering), what
+   * was shown as not available offline is resolved again.
+   */
+  set networkOnline(online: boolean) {
+    // Untracked: a setter called from an effect must not make it depend on
+    // the value it writes.
+    const restored = online && !untrack(() => this.#networkOnline)
+    this.#networkOnline = online
+    if (restored) queueMicrotask(resolveAfterReconnect)
+  }
   connectionStatus = $state<SocketStatus | 'idle'>('idle')
   connectionDetail = $state('')
   transportStatus = $state<SocketStatus | 'idle'>('idle')
@@ -68,6 +86,16 @@ class ConnectionState {
 }
 
 export const connectionState = new ConnectionState()
+
+/**
+ * FR-ACCESS-015: resolve again the references and linked-checklist entries
+ * shown as not available offline. Run after the code that set the flag, so
+ * an access model it rebuilds is used; skipped if the connection was lost
+ * again meanwhile.
+ */
+function resolveAfterReconnect(): void {
+  if (connectionState.networkOnline) syncReferenceTargets()
+}
 
 // A cleared device keeps no workspace cache the timer would write back
 // (FR-SESSION-004).

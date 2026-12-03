@@ -186,6 +186,16 @@ const folderAccessControl = $derived.by(() =>
 export function rebuildAccessControl(): void {
   invalidateReferenceAccess()
   accessState.accessControl = createAccessControl()
+  syncReferenceTargets()
+}
+
+/**
+ * Decide again every reference and linked-checklist entry not yet resolved:
+ * one redacted by an older access model, or shown as not available offline
+ * (FR-ACCESS-012). Runs when the access model is rebuilt and when the
+ * connection returns (FR-ACCESS-015), whichever comes first.
+ */
+export function syncReferenceTargets(): void {
   if (pageDocumentState.snapshot.shape) {
     syncReferenceValueSubscriptions()
     syncReferences()
