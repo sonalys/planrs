@@ -459,6 +459,31 @@ describe('replicas', () => {
     })
   })
 
+  // FR-COLLAB-018, FR-SYNC-037: a final refusal naming no update (a
+  // transfer over the size limit, which never completed) settles the
+  // chunked update sent first, like any final refusal.
+  it('refuses the chunked update a final refusal without an id answers', async () => {
+    const id = documentId('0190a000-0000-7000-8000-00000000040b')
+    const { replica, transport } = await loaded(id)
+    const large = await replica.write((doc) =>
+      doc.setProperty('notes', JSON.stringify('x'.repeat(300_000))),
+    )
+    expect(transport.binaryFrames().length).toBeGreaterThan(1)
+
+    transport.receiveJSON({
+      type: 'update_rejected',
+      document_id: id,
+      update_id: null,
+      message: 'Yrs update exceeds the 256 MiB transfer limit',
+      retry: false,
+    })
+
+    expect(await large.outcome).toBe('refused')
+    expect(contentOf(replica.current()).properties.notes).toBeUndefined()
+    expect(transport.subscribes(id)).toBe(1)
+    await vi.waitFor(async () => expect(await readPendingUpdates(id)).toEqual([]))
+  })
+
   // FR-SYNC-038
   it('rolls back a write that requires a document whose creation is refused', async () => {
     const listId = documentId('0190a000-0000-7000-8000-000000000405')

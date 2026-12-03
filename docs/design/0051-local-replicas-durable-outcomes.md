@@ -91,10 +91,17 @@ outcome later, without the member's help. The behavior is specified in
   hub keeps a confirmed copy: the state the subscription installed, every
   update the server relayed since, and every update of this tab the server
   acknowledged (the ack moves the update from the unanswered list into the
-  confirmed copy). Next to it the hub keeps this tab's unanswered updates of
-  the document, in order. What the views show is the confirmed copy plus
-  those updates; the hub keeps it materialized as a cache, applying local and
-  relayed updates to it, and rebuilds it, never patches it, on a refusal.
+  confirmed copy). It only ever holds what the server stored, so a later
+  state from the server is merged into it, never replacing it: an update
+  acknowledged while that state was on its way stays. Next to it the hub
+  keeps the unanswered updates of the document, in order: this tab's, and
+  those another tab of the device showed here before sending them, until
+  that tab says the server stored them. What the views show is the confirmed
+  copy plus those updates; the hub keeps it materialized as a cache, applying
+  local and relayed updates to it, and rebuilds it, never patches it, on a
+  refusal. An update a rollback discarded that the server stores all the
+  same (it built on nothing the refused one added) goes back into the views
+  and the device's copy when its ack arrives.
 - **A final refusal rolls the document back at once.** The device removes
   the refused record and every record of the same document stored after it,
   because a later edit may build on the refused one (a Yjs update names the

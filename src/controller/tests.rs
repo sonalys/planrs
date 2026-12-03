@@ -86,7 +86,7 @@ use super::users::{
 use super::workspace::{MAX_PAGE_SCANS, PageScan, ServerWorkspaceBackend};
 use super::ws_protocol::{
     DOCUMENT_ID_BYTES, UpdateAssembler, UpdateRefusal, WS_CHUNK_MAGIC, WS_CHUNK_SIZE,
-    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, ends_update,
+    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
 };
 use super::ws_session::{
     Subscription, initial_section_values, persist_update, process_ws_message,
@@ -4882,6 +4882,45 @@ fn chunk_assembler_rejects_out_of_order_chunks() {
     frame.extend_from_slice(&((WS_CHUNK_SIZE + 1) as u64).to_be_bytes());
     frame.push(1);
     assert!(assembler.push(&frame).is_err());
+}
+
+// FR-COLLAB-018: a connection holds a document's transfer only while it is
+// in progress, so frames naming any number of documents leave nothing behind.
+#[test]
+fn a_connection_keeps_only_transfers_in_progress() {
+    let mut assemblers = std::collections::HashMap::new();
+    for _ in 0..1_000 {
+        let update = assemble_update(&mut assemblers, DocumentId::new(), &[0, 0]).unwrap();
+        assert_eq!(update, Some(vec![0, 0]));
+    }
+    assert!(assemblers.is_empty());
+
+    // A chunked transfer is kept until its last chunk, and not after.
+    let document = DocumentId::new();
+    let transfer = Uuid::now_v7();
+    let total = WS_CHUNK_SIZE as u64 + 1;
+    let first = chunk_frame(transfer, 0, 2, total, &vec![1; WS_CHUNK_SIZE]);
+    assert_eq!(
+        assemble_update(&mut assemblers, document, &first).unwrap(),
+        None
+    );
+    assert_eq!(assemblers.len(), 1);
+    let last = chunk_frame(transfer, 1, 2, total, &[1]);
+    assert!(
+        assemble_update(&mut assemblers, document, &last)
+            .unwrap()
+            .is_some()
+    );
+    assert!(assemblers.is_empty());
+
+    // Nor does a transfer that breaks off.
+    assert_eq!(
+        assemble_update(&mut assemblers, document, &first).unwrap(),
+        None
+    );
+    let stray = chunk_frame(Uuid::now_v7(), 1, 2, total, &[1]);
+    assert!(assemble_update(&mut assemblers, document, &stray).is_err());
+    assert!(assemblers.is_empty());
 }
 
 /// A `YRSCHNK1` frame: chunk `index` of `chunk_count` of a transfer that

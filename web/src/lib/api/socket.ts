@@ -580,11 +580,23 @@ class DocumentHub {
     if (this.localUpdates) {
       this.localUpdates.onmessage = (event) => {
         const data = event.data as
-          | { documentId?: unknown; update?: unknown; rollback?: unknown }
+          | {
+              documentId?: unknown
+              update?: unknown
+              key?: unknown
+              rollback?: unknown
+              acked?: unknown
+            }
           | null
         if (!data || typeof data.documentId !== 'string') return
         if (typeof data.rollback === 'string') {
           void this.applyPeerRollback(data.documentId, data.rollback)
+          return
+        }
+        // Another tab's update was stored: it is no longer one to keep on
+        // top of the confirmed state here.
+        if (typeof data.acked === 'string') {
+          this.forgetUnacked(data.documentId, [data.acked])
           return
         }
         // A typed array from another realm is not `instanceof` this one's.
@@ -598,7 +610,11 @@ class DocumentHub {
             ? new Uint8Array(data.update)
             : null
         if (!update) return
-        void this.applyPeerUpdate(data.documentId, update)
+        void this.applyPeerUpdate(
+          data.documentId,
+          update,
+          typeof data.key === 'string' ? data.key : null,
+        )
       }
     }
     if (typeof window !== 'undefined') {
@@ -1062,14 +1078,21 @@ class DocumentHub {
    * Send a local update no server echo will bring to the other tabs, so
    * offline edits converge across windows.
    */
-  broadcastToPeers(documentId: string, update: Uint8Array): void {
-    this.localUpdates?.postMessage({ documentId, update })
+  broadcastToPeers(documentId: string, update: Uint8Array, key: string): void {
+    this.localUpdates?.postMessage({ documentId, update, key })
   }
 
+  /**
+   * Another tab's local update, not sent: shown here too. It is that tab's
+   * unanswered update, so a rollback here keeps it when it is older than the
+   * refused one (FR-SYNC-037).
+   */
   private async applyPeerUpdate(
     documentId: string,
     update: Uint8Array,
+    key: string | null,
   ): Promise<void> {
+    if (key) this.noteUnacked(documentId, [{ key, update }])
     let state: Uint8Array | null
     try {
       state = await cacheDocumentUpdate(documentId, update)
@@ -1629,11 +1652,11 @@ class DocumentHub {
         group.mode.kind !== 'sections' &&
         group.stateDue,
     )
-    if (isState) this.confirmed.set(documentId, documentFrom(update))
-    else {
-      const confirmed = this.confirmed.get(documentId)
-      if (confirmed) Y.applyUpdate(confirmed, update, 'hub')
-    }
+    // Merged, never replaced: the confirmed copy holds only what the server
+    // stored, and an ack may have added an update the state predates.
+    const confirmed = this.confirmed.get(documentId)
+    if (confirmed) Y.applyUpdate(confirmed, update, 'hub')
+    else if (isState) this.confirmed.set(documentId, documentFrom(update))
     this.applyReplica(documentId, update)
     const replica = this.replica.get(documentId)
     const coreUpdate =
@@ -1805,11 +1828,21 @@ class DocumentHub {
       // An update this connection does not await: answered already, or
       // sent on an earlier connection.
       if (!entry) return
-      this.discardedInFlight.delete(entry.key)
+      const discarded = this.discardedInFlight.delete(entry.key)
       // FR-SYNC-037: stored, so part of the confirmed state from now on.
       const confirmed = this.confirmed.get(documentId)
       if (confirmed) Y.applyUpdate(confirmed, entry.update, 'hub')
       this.forgetUnacked(documentId, [entry.key])
+      // The other tabs keep it on top of their confirmed state no more.
+      this.localUpdates?.postMessage({ documentId, acked: entry.key })
+      // FR-SYNC-037: a rollback took it out of every view and off the
+      // device, but the server stored it (it did not build on the refused
+      // update). It is the server's now, and no echo brings it back to this
+      // connection: shown and kept like an update the server relays.
+      if (discarded) this.restoreStored(documentId, entry.update)
+      // The ack is the durable answer: settled now, before any rollback
+      // still finishing could take the update for a discarded one.
+      settleOutcome(entry.key, 'stored')
       void removePendingUpdates(documentId, [entry.key])
         .catch((error) => {
           entry.socket.hubLog(
@@ -1819,14 +1852,17 @@ class DocumentHub {
             }`,
           )
         })
-        .finally(() => settleOutcome(entry.key, 'stored'))
       // The document syncs again: a later retry starts from the first wait.
       const retry = this.retries.get(documentId)
       if (retry && !retry.timer) this.retries.delete(documentId)
       return
     }
     if (message.update_id === null) {
-      this.forgetBrokenTransfers(documentId)
+      // No complete update reached the server. A final refusal of one (a
+      // transfer over the size limit) settles the chunked update sent
+      // first; any other break releases them to be sent again.
+      if (message.retry) this.forgetBrokenTransfers(documentId)
+      else this.refuseFirstTransfer(documentId, message.message)
       return
     }
     // The document's subscriptions stay open either way.
@@ -1884,6 +1920,35 @@ class DocumentHub {
     if (kept.length > 0) this.acks.set(documentId, kept)
     else this.acks.delete(documentId)
     this.scheduleRetry(documentId)
+  }
+
+  /**
+   * A chunked transfer of the document was refused finally, unnamed: over
+   * the size limit (FR-COLLAB-018). The first chunked update awaiting an
+   * answer is the one; it is refused and rolled back.
+   */
+  private refuseFirstTransfer(documentId: string, message: string): void {
+    const list = this.acks.get(documentId)
+    const index = list?.findIndex((entry) => entry.chunked) ?? -1
+    if (!list || index < 0) return
+    const [entry] = list.splice(index, 1)
+    if (list.length === 0) this.acks.delete(documentId)
+    if (!entry) return
+    if (this.discardedInFlight.delete(entry.key)) {
+      settleOutcome(entry.key, 'refused')
+      return
+    }
+    void this.rollback(documentId, entry.key, message)
+  }
+
+  /**
+   * FR-SYNC-037: an update a rollback had discarded turned out stored: it
+   * goes back into every view of the document and into the device's copy,
+   * as an update the server relays would.
+   */
+  private restoreStored(documentId: string, update: Uint8Array): void {
+    const cached = cacheDocumentUpdate(documentId, update).catch(() => null)
+    this.fanOutUpdate(documentId, update, cached, null)
   }
 
   /**
@@ -2096,6 +2161,12 @@ class DocumentHub {
       return
     }
     this.refuseHeld(documentId, floor)
+    this.forgetUnacked(
+      documentId,
+      [...(this.unacked.get(documentId)?.keys() ?? [])].filter(
+        (candidate) => candidate.localeCompare(floor) >= 0,
+      ),
+    )
     if (![...this.groups.values()].some((group) => group.documentId === documentId)) {
       this.awaitingReset.add(documentId)
       return
@@ -2192,9 +2263,18 @@ class DocumentHub {
     this.rollbacks.delete(documentId)
     this.awaitingReset.delete(documentId)
     if ([...this.groups.values()].some((group) => group.documentId === documentId)) {
-      // The server's own state: the confirmed copy from now on.
-      this.confirmed.set(documentId, documentFrom(serverState))
-      this.resetViews(documentId, documentFrom(state))
+      // The server's state joins the confirmed copy. Merged, not replacing
+      // it: an update acknowledged while the state was installed may be
+      // newer than the state, and stays in the copy and in the views.
+      let confirmed = this.confirmed.get(documentId)
+      if (confirmed) Y.applyUpdate(confirmed, serverState, 'hub')
+      else {
+        confirmed = documentFrom(serverState)
+        this.confirmed.set(documentId, confirmed)
+      }
+      const rebuilt = documentFrom(state)
+      Y.applyUpdate(rebuilt, Y.encodeStateAsUpdate(confirmed), 'hub')
+      this.resetViews(documentId, rebuilt)
       for (const frame of rollback.frames) this.deliverFrame(documentId, frame)
       this.replayRemaining(documentId)
     }
@@ -2463,7 +2543,7 @@ export class DocumentSocket {
       if (sent === 'offline') this.handlers.onStatus?.('offline')
       // No server echo will bring it to the other tabs.
       void cached.then((state) => {
-        if (state) hub.broadcastToPeers(this.documentId, update)
+        if (state) hub.broadcastToPeers(this.documentId, update, key)
       })
     }
     return key

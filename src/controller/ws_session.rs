@@ -15,8 +15,8 @@ use super::events::{
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
 use super::ws_protocol::{
-    DOCUMENT_ID_BYTES, MAX_WS_BUFFERED, UpdateAssembler, UpdateRefusal, WS_CHUNK_HEADER_SIZE,
-    WS_CHUNK_SIZE, WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, ends_update,
+    DOCUMENT_ID_BYTES, UpdateAssembler, UpdateRefusal, WS_CHUNK_HEADER_SIZE, WS_CHUNK_SIZE,
+    WsClientMessage, WsReply, WsServerMessage, WsSubscriptionMode, assemble_update, ends_update,
     section_event, send_doc_update, send_error, send_update_rejected, send_ws_message,
 };
 use crate::{
@@ -559,7 +559,7 @@ impl WsSession<'_> {
         // last chunk, also when it will be refused, so that the answer can
         // name it; one that breaks off is answered on its last frame, with
         // no id, since no complete update arrived.
-        let update = match self.assemble(document_id, payload) {
+        let update = match assemble_update(self.assemblers, document_id, payload) {
             Ok(None) => return true,
             Ok(Some(update)) => update,
             Err(_) if !ends_update(payload) => return true,
@@ -588,31 +588,6 @@ impl WsSession<'_> {
                 .await
                 .is_ok(),
         }
-    }
-
-    /// Adds a binary frame's payload to the document's transfer. `Ok(None)`
-    /// while a chunked transfer awaits more chunks. The bytes the connection
-    /// holds of transfers in progress stay within `MAX_WS_BUFFERED`.
-    fn assemble(
-        &mut self,
-        document_id: DocumentId,
-        payload: &[u8],
-    ) -> Result<Option<Vec<u8>>, UpdateRefusal> {
-        let buffered: usize = self
-            .assemblers
-            .values()
-            .map(UpdateAssembler::buffered)
-            .sum();
-        if buffered.saturating_add(payload.len()) > MAX_WS_BUFFERED {
-            self.assemblers.remove(&document_id);
-            return Err(UpdateRefusal::for_now(
-                "Too many updates in transfer at once",
-            ));
-        }
-        self.assemblers
-            .entry(document_id)
-            .or_default()
-            .push(payload)
     }
 
     /// Stores a complete update and returns its event id.

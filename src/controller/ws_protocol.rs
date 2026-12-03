@@ -417,6 +417,32 @@ impl UpdateAssembler {
     }
 }
 
+/// Adds a binary frame's payload to its document's transfer on one
+/// connection (FR-COLLAB-018). `Ok(None)` while a chunked transfer awaits
+/// more chunks. A document has an entry only while a chunked transfer of it
+/// is in progress, so frames naming any number of documents leave nothing
+/// behind; and the bytes held of transfers in progress stay within
+/// `MAX_WS_BUFFERED`.
+pub(super) fn assemble_update(
+    assemblers: &mut HashMap<DocumentId, UpdateAssembler>,
+    document_id: DocumentId,
+    payload: &[u8],
+) -> Result<Option<Vec<u8>>, UpdateRefusal> {
+    let buffered: usize = assemblers.values().map(UpdateAssembler::buffered).sum();
+    if buffered.saturating_add(payload.len()) > MAX_WS_BUFFERED {
+        assemblers.remove(&document_id);
+        return Err(UpdateRefusal::for_now(
+            "Too many updates in transfer at once",
+        ));
+    }
+    let mut assembler = assemblers.remove(&document_id).unwrap_or_default();
+    let result = assembler.push(payload);
+    if matches!(result, Ok(None)) {
+        assemblers.insert(document_id, assembler);
+    }
+    result
+}
+
 /// The fields of a chunk frame between the magic and the payload: transfer
 /// id, chunk index, chunk count, and total length, big-endian.
 struct ChunkHeader {

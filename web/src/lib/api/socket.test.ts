@@ -1914,6 +1914,117 @@ describe('update answers', () => {
     }
   })
 
+  // FR-SYNC-037: the server's state a rollback installs joins the confirmed
+  // copy; an update acknowledged meanwhile, newer than that state, stays.
+  it('keeps an update acknowledged while a rollback installs the server state', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000330')
+    const { socket, transport, writer, doc } = await streamWithStateA(id)
+    const stored = socket.sendUpdate(doc.setProperty('kept', '"U"'))
+    // Another tab rolled the document back from an update newer than U.
+    const peer = new BroadcastChannel('planrs-local-updates')
+    try {
+      peer.postMessage({ documentId: id, rollback: newUpdateKey() })
+      await vi.waitFor(() => expect(subscribeCount(transport, id)).toBe(2))
+      acknowledge(transport, id, 'stream')
+      // The state predates U; U is acknowledged while it is installed.
+      transport.receiveBinary(binaryFrame(id, stateA()))
+      ack(transport, id)
+      expect(await updateOutcome(stored ?? '')).toBe('stored')
+      await vi.waitFor(() => expect(writer.state.resets).toBe(1))
+      expect(contentOf(writer.state.doc ?? doc).properties.kept).toBe('U')
+
+      // U is in the confirmed copy: a later refusal rolls back to it.
+      const refused = socket.sendUpdate(
+        (writer.state.doc ?? doc).setProperty('local', '"B"'),
+      )
+      reject(transport, id, false)
+      expect(await updateOutcome(refused ?? '')).toBe('refused')
+      const shown = contentOf(writer.state.doc ?? doc).properties
+      expect(shown.kept).toBe('U')
+      expect(shown.local).toBeUndefined()
+      const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
+      expect(contentOf(copyOf(await joined.waitForInitial())).properties.kept).toBe('U')
+    } finally {
+      peer.close()
+    }
+  })
+
+  // FR-SYNC-037: an update discarded with a refused one, which the server
+  // stores all the same (it builds on nothing the refused one added), comes
+  // back: the device ends as the server is.
+  it('shows an update a rollback discarded once the server stores it after all', async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000331')
+    const { socket, transport, writer, doc } = await streamWithStateA(id)
+    const server = copyOf(doc.encodeState())
+    socket.sendUpdate(doc.setProperty('local', '"B"'))
+    // Later, and independent of B: it only deletes.
+    const deleted = doc.removeProperty('title')
+    expect(updateId(deleted)).toMatch(/^h:[0-9a-f]{16}$/)
+    const later = socket.sendUpdate(deleted)
+
+    reject(transport, id, false)
+    expect(contentOf(writer.state.doc ?? doc).properties.title).toBe('A')
+
+    server.applyUpdate(deleted)
+    ack(transport, id)
+
+    expect(await updateOutcome(later ?? '')).toBe('stored')
+    const expected = contentOf(server)
+    expect(expected.properties.title).toBeUndefined()
+    expect(contentOf(writer.state.doc ?? doc)).toEqual(expected)
+    const joined = open(new DocumentSocket(id, { kind: 'stream' }, {}))
+    expect(contentOf(copyOf(await joined.waitForInitial()))).toEqual(expected)
+    await vi.waitFor(async () => {
+      const copy = await readCachedState(id)
+      if (!copy) throw new Error('no copy')
+      expect(contentOf(copyOf(copy))).toEqual(expected)
+    })
+    await vi.waitFor(async () => expect(await pendingKeys(id)).toEqual([]))
+  })
+
+  // FR-SYNC-037: another tab's unanswered update, shown here, is kept by a
+  // rollback here when it is older than the refused one.
+  it("keeps another tab's older unanswered update when this tab rolls back", async () => {
+    const id = documentId('0190a000-0000-7000-8000-000000000332')
+    const { socket, transport, writer, doc } = await streamWithStateA(id)
+    vi.resetModules()
+    const tab2 = await import('./socket')
+    tab2.setReplayEnabled(true)
+    const seen = holder()
+    const other = new tab2.DocumentSocket(id, { kind: 'stream' }, seen.handlers)
+    other.connect()
+    try {
+      const otherTransport = await openedSocket()
+      expect(otherTransport).not.toBe(transport)
+      await vi.waitFor(() => expect(subscribeCount(otherTransport, id)).toBe(1))
+      acknowledge(otherTransport, id, 'stream')
+      otherTransport.receiveBinary(binaryFrame(id, stateA()))
+      await vi.waitFor(() => expect(seen.state.doc).not.toBeNull())
+
+      // The other tab loses its connection and edits: held there, shown here.
+      otherTransport.close()
+      const held = (seen.state.doc ?? doc).setProperty('peer', '"P"')
+      expect(other.sendUpdate(held)).not.toBeNull()
+      await vi.waitFor(() =>
+        expect(contentOf(writer.state.doc ?? doc).properties.peer).toBe('P'),
+      )
+      await new Promise((resolve) => setTimeout(resolve, 5))
+
+      // An update of this tab, made after it, is refused.
+      const refused = socket.sendUpdate(
+        (writer.state.doc ?? doc).setProperty('local', '"B"'),
+      )
+      reject(transport, id, false)
+
+      const shown = contentOf(writer.state.doc ?? doc).properties
+      expect(shown.local).toBeUndefined()
+      expect(shown.peer).toBe('P')
+      expect(await updateOutcome(refused ?? '')).toBe('refused')
+    } finally {
+      other.close()
+    }
+  })
+
   /** Whether the fake server got a binary update for the document. */
   function sentFor(transport: FakeWebSocket, id: string): boolean {
     return transport
