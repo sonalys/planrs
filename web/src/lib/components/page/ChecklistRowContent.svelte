@@ -4,6 +4,7 @@
   import { remoteSelectionRects } from '@/lib/collab/textSelection'
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import type { ChecklistItemState } from '@/lib/models/checklist'
+  import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from '@/lib/editor/offlinePlaceholder'
   import {
     OFFLINE_REASON,
     OFFLINE_REFERENCE,
@@ -92,7 +93,11 @@
   {:else if item.offline}
     <!-- FR-CHECK-063: no copy on this device while offline. Visible text,
          not a redaction; the entry fills in when the connection returns. -->
-    <div class="offline-checklist-label" title={OFFLINE_REASON}>
+    <div
+      class="offline-checklist-label"
+      title={OFFLINE_REASON}
+      {...{ [OFFLINE_PLACEHOLDER_ATTRIBUTE]: '' }}
+    >
       {OFFLINE_REFERENCE}
     </div>
   {:else if item.loaded}

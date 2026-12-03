@@ -170,6 +170,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     type ReferenceTargetDetails,
     referencePickerRows,
   } from '@/lib/models/referencePicker'
+  import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from '@/lib/editor/offlinePlaceholder'
   import {
     CIRCULAR_REFERENCE,
     OFFLINE_REASON,
@@ -459,10 +460,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         }
         const render = (current: typeof node) => {
           currentNode = current
-          label.textContent =
-            typeof current.attrs.label === 'string'
-              ? current.attrs.label
-              : ''
+          storedReferenceLabels.set(
+            label,
+            typeof current.attrs.label === 'string' ? current.attrs.label : '',
+          )
+          showReferenceLabel(
+            label,
+            referenceValues[
+              `${current.attrs.docId ?? ''}|${current.attrs.docSection ?? ''}|${current.attrs.docProperty ?? ''}`
+            ] === OFFLINE_REFERENCE,
+          )
           updateTooltip?.(current)
           for (const [name, value] of [
             ['data-doc-ref', current.attrs.docId],
@@ -3823,6 +3830,22 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     onreferenceschange(references)
   }
 
+  /** The label each reference's node holds, by its label element. */
+  const storedReferenceLabels = new WeakMap<HTMLElement, string>()
+
+  /**
+   * FR-ACCESS-012: show a reference's stored label, or the not-available-
+   * offline placeholder in its place. The placeholder is only drawn here,
+   * marked so a copy leaves it out (`offlinePlaceholder.ts`).
+   */
+  function showReferenceLabel(label: HTMLElement, offline: boolean): void {
+    const text = offline
+      ? OFFLINE_REFERENCE
+      : (storedReferenceLabels.get(label) ?? label.textContent ?? '')
+    if (label.textContent !== text) label.textContent = text
+    label.toggleAttribute(OFFLINE_PLACEHOLDER_ATTRIBUTE, offline)
+  }
+
   function syncReferenceLabels(): void {
     if (!ready || !editor) return
     const { state } = editor
@@ -3852,7 +3875,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       if (
         next === undefined ||
         next === '' ||
-        next === node.attrs.label
+        next === node.attrs.label ||
+        // FR-ACCESS-012: the placeholder is drawn by the node view, never
+        // stored in the page (it would be saved, synced, and copied).
+        next === OFFLINE_REFERENCE
       ) {
         return
       }
@@ -3897,6 +3923,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       element.classList.toggle('reference-redacted', redacted)
       element.classList.toggle('reference-circular', circular)
       element.classList.toggle('reference-offline', offline)
+      const label = element.querySelector<HTMLElement>(
+        '.document-reference-label',
+      )
+      if (label) showReferenceLabel(label, offline)
       if (redacted) {
         element.setAttribute('title', REDACTED_REASON)
       } else if (offline) {

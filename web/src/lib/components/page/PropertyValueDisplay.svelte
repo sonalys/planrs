@@ -13,6 +13,7 @@
     normalizeColor,
     propertyLabel,
   } from '@/lib/models/properties'
+  import { OFFLINE_PLACEHOLDER_ATTRIBUTE } from '@/lib/editor/offlinePlaceholder'
   import {
     CIRCULAR_REFERENCE,
     OFFLINE_REASON,
@@ -353,7 +354,11 @@
         {REDACTED_REFERENCE}
       </span>
     {:else if id && referenceOffline(id, resolved.label)}
-      <span class="property-reference-offline muted" title={OFFLINE_REASON}>
+      <span
+        class="property-reference-offline muted"
+        title={OFFLINE_REASON}
+        {...{ [OFFLINE_PLACEHOLDER_ATTRIBUTE]: '' }}
+      >
         {OFFLINE_REFERENCE}
       </span>
     {:else if id && !referenceReadable(id)}
@@ -461,7 +466,11 @@
 
 {#snippet content()}
   {#if unavailableOffline}
-    <span class="property-reference-offline muted" title={OFFLINE_REASON}>
+    <span
+      class="property-reference-offline muted"
+      title={OFFLINE_REASON}
+      {...{ [OFFLINE_PLACEHOLDER_ATTRIBUTE]: '' }}
+    >
       {OFFLINE_REFERENCE}
     </span>
   {:else if redacted}

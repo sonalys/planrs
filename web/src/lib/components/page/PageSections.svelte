@@ -35,6 +35,11 @@
     type PlaceCaretDetail,
     type RichTextSelectionHandle,
   } from '@/lib/editor/richTextSelection'
+  import {
+    offlinePlaceholdersIn,
+    stripOfflinePlaceholders,
+    textWithoutOfflinePlaceholders,
+  } from '@/lib/editor/offlinePlaceholder'
   import { isRichTextEmpty } from '@/lib/editor/richText'
   import { shownImage } from '@/lib/editor/shownImages'
   import type { FlowSectionInput, SerializedFlowSection } from '@/lib/editor/virtualSections'
@@ -2013,6 +2018,9 @@
         for (const reference of contents.querySelectorAll('.reference-redacted')) {
           reference.replaceWith(reference.textContent ?? '')
         }
+        // FR-ACCESS-012: a reference not available offline keeps its target
+        // and loses the placeholder; other placeholders go entirely.
+        stripOfflinePlaceholders(contents)
         data.setData('text/html', contents.innerHTML)
       }
       // The browser must not delete DOM across independently owned editors;
@@ -2389,6 +2397,11 @@
       hidden.push([block, block.style.display])
       block.style.display = 'none'
     }
+    // FR-ACCESS-012: the not-available-offline text is not copied either.
+    for (const placeholder of offlinePlaceholdersIn(selectionBridgeElement, range)) {
+      hidden.push([placeholder, placeholder.style.display])
+      placeholder.style.display = 'none'
+    }
     try {
       return selection.toString()
     } finally {
@@ -2403,13 +2416,16 @@
   function renderedBlockText(frame: HTMLElement | null): string {
     if (!frame || frame.querySelector('.image-section')) return ''
     const rows = [...frame.querySelectorAll('tr, .check-row')]
-    if (rows.length === 0) return (frame.textContent ?? '').trim()
+    // FR-ACCESS-012: without the not-available-offline text.
+    if (rows.length === 0) return textWithoutOfflinePlaceholders(frame).trim()
     return rows
       .map((row) => {
         const cells = [...row.querySelectorAll('th, td')]
         const parts = cells.length > 0 ? cells : [row]
         return parts
-          .map((cell) => (cell.textContent ?? '').replace(/\s+/g, ' ').trim())
+          .map((cell) =>
+            textWithoutOfflinePlaceholders(cell).replace(/\s+/g, ' ').trim(),
+          )
           .join('\t')
       })
       .join('\n')
