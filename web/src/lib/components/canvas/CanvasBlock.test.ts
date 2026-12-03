@@ -3128,6 +3128,50 @@ describe('block objects', () => {
     expect(onpastefiles).not.toHaveBeenCalled()
   })
 
+  // FR-CANVAS-202, FR-CANVAS-176
+  it('only pans with the middle button in a block object’s content', async () => {
+    const { pointer, inContent, embed, selectedIds, onchange, surface, frame, container } =
+      setupBlocks()
+    surface.setPointerCapture = vi.fn()
+    const world = () =>
+      container.querySelector<HTMLElement>('.canvas-world')?.style.transform
+    const before = world()
+    const press = await inContent('pointerdown', 150, 200, { button: 1, buttons: 4 })
+    expect(press.defaultPrevented).toBe(true)
+    expect(surface.setPointerCapture).toHaveBeenCalled()
+    await pointer('pointermove', 190, 240, { button: -1, buttons: 4 })
+    expect(world()).not.toBe(before)
+    await pointer('pointerup', 190, 240, { button: 1, buttons: 0 })
+    expect(selectedIds()).toEqual([])
+    expect(frame()?.style.left).toBe('100px')
+    expect(onchange).not.toHaveBeenCalled()
+    // A middle click on a link in the content opens no tab and never reaches
+    // the block's own handler.
+    const link = document.createElement('a')
+    link.href = 'https://example.com/a'
+    link.textContent = 'Example'
+    const ownClick = vi.fn()
+    link.addEventListener('auxclick', ownClick)
+    embed().append(link)
+    const middle = new MouseEvent('auxclick', {
+      bubbles: true,
+      cancelable: true,
+      button: 1,
+    })
+    await fireEvent(link, middle)
+    expect(middle.defaultPrevented).toBe(true)
+    expect(ownClick).not.toHaveBeenCalled()
+    // Other buttons are left to the content.
+    const right = new MouseEvent('auxclick', {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+    })
+    await fireEvent(link, right)
+    expect(right.defaultPrevented).toBe(false)
+    expect(ownClick).toHaveBeenCalledOnce()
+  })
+
   // FR-CANVAS-179, FR-CANVAS-180, FR-CANVAS-189
   it('adds nothing for a paste into a block object’s content', async () => {
     const onpastefiles = vi.fn()
