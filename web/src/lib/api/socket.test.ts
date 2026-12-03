@@ -86,8 +86,9 @@ class FakeWebSocket {
     })
   }
 
+  /** A copy, as `WebSocket.send` takes one: the view it gets is reused. */
   send(data: unknown): void {
-    this.sent.push(data)
+    this.sent.push(data instanceof Uint8Array ? data.slice() : data)
   }
 
   close(): void {
@@ -656,6 +657,75 @@ describe('document sockets', () => {
       { type: 'update', document_id: target, payload: Y.encodeStateAsUpdate(doc, before) },
     )
     await vi.waitFor(() => expect(events).toEqual([2]))
+  })
+
+  // FR-WS-011
+  it('reports a frame it cannot read and handles none of its messages', async () => {
+    const target = documentId('0190a000-0000-7000-8000-00000000020b')
+    const errors: string[] = []
+    const subscribed: string[] = []
+    open(
+      new DocumentSocket(
+        target,
+        { kind: 'stream' },
+        {
+          onError(message) {
+            errors.push(message)
+          },
+          onSubscribed(scope) {
+            subscribed.push(scope)
+          },
+        },
+      ),
+    )
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    const event = serverFrameEvent({
+      type: 'subscribed',
+      document_id: target,
+      scope: 'stream',
+      last_event_id: 1,
+    })
+    // A readable acknowledgement, then a message cut short.
+    const frame = new Uint8Array(event.data as ArrayBuffer)
+    const truncated = new Uint8Array(frame.length + 3)
+    truncated.set(frame)
+    truncated.set([7, 1, 2], frame.length)
+    transport.onmessage?.(new MessageEvent('message', { data: truncated.buffer }))
+    await vi.waitFor(() => expect(errors).toHaveLength(1))
+    expect(subscribed).toEqual([])
+  })
+
+  // FR-WS-004, FR-WS-008, FR-WS-012, FR-COLLAB-016
+  it('installs the state that shares a frame with an acknowledgement whose subscriber failed', async () => {
+    const target = documentId('0190a000-0000-7000-8000-00000000020a')
+    const states: Uint8Array[] = []
+    const failure = vi.spyOn(console, 'error').mockImplementation(() => {})
+    open(
+      new DocumentSocket(
+        target,
+        { kind: 'stream' },
+        {
+          onSubscribed() {
+            throw new Error('subscriber failed')
+          },
+          onInitial(state) {
+            states.push(state)
+          },
+        },
+      ),
+    )
+    const transport = await openedSocket()
+    await subscriptions(transport)
+    const doc = new Y.Doc()
+    doc.getMap('properties').set('title', 'State')
+    transport.receiveFrame(
+      { type: 'subscribed', document_id: target, scope: 'stream', last_event_id: 1 },
+      { type: 'update', document_id: target, payload: Y.encodeStateAsUpdate(doc) },
+    )
+    await vi.waitFor(() => expect(states).toHaveLength(1))
+    expect(failure).toHaveBeenCalledOnce()
+    failure.mockRestore()
   })
 
   // FR-SYNC-013

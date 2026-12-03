@@ -32,7 +32,7 @@ import {
   type ClientMessage,
   type DocumentEventMessage,
   decodeServerFrame,
-  encodeClientMessage,
+  sendClientMessage,
   type SectionEventMessage,
   type SectionMessage,
   type ServerMessage,
@@ -52,8 +52,15 @@ export type {
   SubscriptionMode,
 }
 
-/** A command for one document; the hub adds the document. */
-export type DocumentCommand = ClientMessage extends infer Message
+/**
+ * A command a subscriber sends about its document; the hub adds the
+ * document. Updates, awareness, and subscriptions go through the hub's own
+ * paths, which track their answers.
+ */
+export type DocumentCommand = Extract<
+  ClientMessage,
+  { type: 'get_section' | 'set_section' | 'define_shape' }
+> extends infer Message
   ? Message extends ClientMessage
     ? Omit<Message, 'document_id'>
     : never
@@ -1368,7 +1375,7 @@ class DocumentHub {
     if (!ws || ws.readyState !== WebSocket.OPEN) {
       throw new Error('WebSocket is not open')
     }
-    ws.send(encodeClientMessage(message))
+    sendClientMessage(ws, message)
   }
 
   /** FR-WS-007: in `YRSCHNK1` chunks when it is over one chunk. */
@@ -1378,9 +1385,7 @@ class DocumentHub {
       throw new Error('WebSocket is not open')
     }
     for (const payload of chunkFrames(update)) {
-      ws.send(
-        encodeClientMessage({ type: 'update', document_id: documentId, payload }),
-      )
+      sendClientMessage(ws, { type: 'update', document_id: documentId, payload })
     }
   }
 
@@ -1436,12 +1441,18 @@ class DocumentHub {
       this.forEachSocket((socket) => socket.hubError(message))
       return
     }
-    // FR-WS-004: in the order the frame holds them.
+    // FR-WS-004: in the order the frame holds them. A subscriber that fails
+    // on one message must not cost the others, which share its frame (an
+    // acknowledgement and the state it announces, FR-WS-008).
     for (const message of messages) {
-      if (message.type === 'update') {
-        this.handleUpdate(message.document_id, message.payload)
-      } else {
-        this.handleServerMessage(message)
+      try {
+        if (message.type === 'update') {
+          this.handleUpdate(message.document_id, message.payload)
+        } else {
+          this.handleServerMessage(message)
+        }
+      } catch (error) {
+        console.error(`Could not handle a ${message.type} message`, error)
       }
     }
   }

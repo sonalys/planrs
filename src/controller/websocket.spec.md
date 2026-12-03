@@ -82,6 +82,12 @@ then the chunk's bytes.
   read, it shall answer with an `error` message without a document, skip
   the rest of that frame, and keep the connection and its subscriptions
   open.
+- **FR-WS-011** When the browser cannot read a frame from the server, it
+  shall report the error to its subscribers and handle none of that frame's
+  messages.
+- **FR-WS-012** When a subscriber fails while the browser handles one
+  message of a frame, the browser shall still handle the frame's later
+  messages.
 - **FR-WS-006** Document updates and awareness updates shall travel as raw
   bytes inside their messages, never in a text encoding.
 - **FR-WS-007** An update over 256 KiB shall travel as `YRSCHNK1` chunks of
@@ -127,7 +133,8 @@ then the chunk's bytes.
   socket URL carries the wire version; a `4426` close reloads once and a
   second one within a minute stops reconnecting.
 - `FR-WS-002` — `websocket_with_another_wire_version_is_closed` in
-  `src/controller/tests.rs`.
+  `src/controller/tests.rs`; `the_wire_version_is_the_first_wire_parameter`
+  in `src/controller/ws_session.rs`.
 - `FR-WS-004`, `FR-WS-006`, `NFR-WS-001` — `wire_vectors_match_the_shared_file`
   in `src/controller/ws_protocol.rs` and `web/src/lib/api/wire.test.ts`
   (every message of both directions against `wire.vectors.json`, and the
@@ -135,7 +142,13 @@ then the chunk's bytes.
   WebSocket tests in `src/controller/tests.rs` and the socket suites in
   `web/src/lib/api/socket.test.ts` exchange every message through the codecs.
 - `FR-WS-005` — `malformed_frames_get_an_error_and_keep_the_connection` in
-  `src/controller/tests.rs`.
+  `src/controller/tests.rs`; `a_frame_is_read_until_its_first_unreadable_message`
+  in `src/controller/ws_protocol.rs`.
+- `FR-WS-011`, `FR-WS-012` — `web/src/lib/api/socket.test.ts`: an unreadable
+  frame reaches `onError` and nothing else; the state that shares a frame
+  with an acknowledgement whose subscriber failed is still installed.
+  `wire.test.ts` refuses frames that end early, unknown tags, and flags
+  other than 0 and 1.
 - `FR-WS-007` — the chunked cases of `binary_updates_get_one_answer_each_in_order`
   in `src/controller/tests.rs`; `web/src/lib/api/socket.test.ts` chunked
   state and update cases.

@@ -1379,3 +1379,21 @@ pub(super) async fn persist_update(
     }
     Ok(event)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::wire_version;
+
+    // FR-WS-001, FR-WS-002
+    #[test]
+    fn the_wire_version_is_the_first_wire_parameter() {
+        assert_eq!(wire_version(None), None);
+        assert_eq!(wire_version(Some("")), None);
+        assert_eq!(wire_version(Some("wire=1")), Some(1));
+        assert_eq!(wire_version(Some("theme=dark&wire=7")), Some(7));
+        assert_eq!(wire_version(Some("wire=latest")), None);
+        assert_eq!(wire_version(Some("wired=1")), None);
+        assert_eq!(wire_version(Some("wire=1&wire=2")), Some(1));
+        assert_eq!(wire_version(Some("wire=-1")), None);
+    }
+}

@@ -124,6 +124,36 @@ describe('wire format', () => {
     expect(reader.done).toBe(true)
   })
 
+  it('refuses a flag that is neither 0 nor 1, and a value with no JSON text', () => {
+    const vector = vectors.server.find((entry) => entry.name === 'update_rejected')
+    if (!vector) throw new Error('missing vector')
+    const frame = fromHex(vector.hex)
+    // `retry` is the last byte.
+    frame[frame.length - 1] = 2
+    expect(() => decodeServerFrame(frame)).toThrow()
+    expect(() =>
+      encodeClientMessage({
+        type: 'set_section',
+        document_id: '019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40',
+        operation: { section: 'title', value: undefined },
+      }),
+    ).toThrow()
+  })
+
+  it('tells apart ids that share a slot of the id cache', () => {
+    // Only the first byte of each word reaches the slot: these two differ
+    // in the second byte, so they share one.
+    const first = '019ad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40'
+    const second = '01aad6c1-4f3e-7a10-9b2c-5d1e8f7a6b40'
+    const frames = [first, second].map((document_id) =>
+      encodeServerFrame([{ type: 'awareness_request', document_id }]),
+    )
+    for (let round = 0; round < 3; round += 1) {
+      expect(decodeServerFrame(frames[0])[0]).toMatchObject({ document_id: first })
+      expect(decodeServerFrame(frames[1])[0]).toMatchObject({ document_id: second })
+    }
+  })
+
   it('reads ids and numbers the same from a cached id or a new one', () => {
     const vector = vectors.server.find((entry) => entry.name === 'document_event')
     if (!vector) throw new Error('missing vector')

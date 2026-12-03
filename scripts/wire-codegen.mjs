@@ -261,7 +261,69 @@ function eachType(fields, visit) {
   for (const field of fields) walk(field.type)
 }
 
+/**
+ * Names a field may not take: Rust keywords, and the names the generated
+ * code gives its own parameters and locals (`r`, `w`, `v`, `valueN`,
+ * `itemN`). `type` is also the discriminator of every message object.
+ */
+const RESERVED = new Set([
+  'as', 'async', 'await', 'break', 'const', 'continue', 'crate', 'dyn', 'else',
+  'enum', 'extern', 'false', 'fn', 'for', 'if', 'impl', 'in', 'let', 'loop',
+  'match', 'mod', 'move', 'mut', 'pub', 'ref', 'return', 'self', 'Self',
+  'static', 'struct', 'super', 'trait', 'true', 'type', 'unsafe', 'use',
+  'where', 'while', 'abstract', 'become', 'box', 'do', 'final', 'gen',
+  'macro', 'override', 'priv', 'try', 'typeof', 'unsized', 'virtual',
+  'yield', 'r', 'w', 'v',
+])
+const CONSTANT_LIMITS = { u8: 0xff, u16: 0xffff, u32: 0xffffffff }
+
+function checkName(name, pattern, what) {
+  if (!pattern.test(name)) throw new SchemaError(`${what} ${name} must match ${pattern}`)
+  if (RESERVED.has(name) || /^(value|item)\d+$/.test(name)) {
+    throw new SchemaError(`${what} ${name} is reserved by the generated code`)
+  }
+}
+
+const FIELD_NAME = /^[a-z][a-z0-9_]*$/
+const TYPE_NAME = /^[A-Z][A-Za-z0-9]*$/
+const CONSTANT_NAME = /^[A-Z][A-Z0-9_]*$/
+
+function validateNames(schema) {
+  const checkFields = (fields, also = new Set()) => {
+    const seen = new Set()
+    for (const field of fields) {
+      checkName(field.name, FIELD_NAME, 'field')
+      if (seen.has(field.name)) throw new SchemaError(`field ${field.name} appears twice`)
+      if (also.has(field.name)) throw new SchemaError(`field ${field.name} is also the tag of its union`)
+      seen.add(field.name)
+    }
+  }
+  for (const constant of schema.constants) {
+    checkName(constant.name, CONSTANT_NAME, 'constant')
+    if (!Number.isInteger(constant.value) || constant.value > CONSTANT_LIMITS[constant.rust]) {
+      throw new SchemaError(`constant ${constant.name} does not fit ${constant.rust}`)
+    }
+  }
+  for (const definition of schema.types.values()) {
+    checkName(definition.name, TYPE_NAME, 'type')
+    if (definition.kind === 'struct') checkFields(definition.fields)
+    if (definition.kind === 'union') checkName(definition.tag, FIELD_NAME, 'union tag')
+    for (const variant of definition.variants ?? []) {
+      checkName(variant.name, FIELD_NAME, 'variant')
+      checkFields(variant.fields, new Set([definition.tag]))
+    }
+  }
+  for (const block of Object.values(schema.blocks)) {
+    checkName(block.name, TYPE_NAME, 'message type')
+    for (const message of block.messages) {
+      checkName(message.name, FIELD_NAME, 'message')
+      checkFields(message.fields)
+    }
+  }
+}
+
 function validate(schema) {
+  validateNames(schema)
   const all = [
     ...[...schema.types.values()].flatMap((type) => [
       ...(type.fields ?? []),
@@ -783,7 +845,7 @@ function tsGenerator(schema) {
   // ---- production file
   const main = []
   main.push(`/**\n * ${HEADER}\n *\n * The browser's side of the WebSocket wire format (FR-WS, DR-0052): it\n * reads server messages and writes its own. The tests' side is\n * \`src/test/wireCodec.ts\`.\n */\n`)
-  main.push(`import { FrameReader, FrameWriter } from './wireRuntime'\n`)
+  main.push(`import { FrameReader, type FrameSink, FrameWriter } from './wireRuntime'\n`)
   for (const line of schema.imports.ts) main.push(`import ${line}\n`)
   main.push('\n')
   main.push(`/** The layout this build speaks; the server's \`WIRE_VERSION\` is the same. */\nexport const WIRE_VERSION = ${schema.version}\n\n`)
@@ -810,7 +872,11 @@ function tsGenerator(schema) {
   }
   main.push(`function read${server.name}(r: FrameReader): ${server.name} {\n  const tag = r.u8()\n  switch (tag) {\n${server.messages.map((message) => `    case ${message.tag}:\n      return ${objectLiteral(`type: '${message.name}'`, message.fields)}`).join('\n')}\n    default:\n      throw new Error(\`The server sent an unknown message \${tag}\`)\n  }\n}\n\n`)
   main.push(`/**\n * Every message of a frame from the server, in order (FR-WS-004). Bytes are\n * views of \`frame\`, not copies. Throws when the frame cannot be read.\n */\nexport function decodeServerFrame(frame: Uint8Array): ${server.name}[] {\n  const r = new FrameReader(frame)\n  const messages: ${server.name}[] = []\n  while (!r.done) messages.push(read${server.name}(r))\n  return messages\n}\n\n`)
-  main.push(`/** One message in a frame of its own (FR-WS-004). */\nexport function encode${client.name}(message: ${client.name}): Uint8Array<ArrayBuffer> {\n  switch (message.type) {\n${client.messages.map((message) => `    case '${message.name}': {\n      const w = new FrameWriter(${capacity(message.fields, 'message')})\n      w.u8(${message.tag})\n${message.fields.map((field) => `      ${write(field.type, `message.${field.name}`)}\n`).join('')}      return w.finish()\n    }`).join('\n')}\n  }\n}\n`)
+  const sized = client.messages.filter((message) => capacity(message.fields, 'message') !== '64')
+  main.push(`/** Room for the bytes and text a message carries at its top level. */\nfunction capacityOf(message: ${client.name}): number {\n  switch (message.type) {\n${sized.map((message) => `    case '${message.name}':\n      return ${capacity(message.fields, 'message')}`).join('\n')}\n    default:\n      return 64\n  }\n}\n\n`)
+  main.push(`function write${client.name}(w: FrameWriter, message: ${client.name}): void {\n  switch (message.type) {\n${client.messages.map((message) => `    case '${message.name}':\n      w.u8(${message.tag})\n${message.fields.map((field) => `      ${write(field.type, `message.${field.name}`)}\n`).join('')}      break`).join('\n')}\n  }\n}\n\n`)
+  main.push(`/** One message in a frame of its own, as bytes of its own (FR-WS-004). */\nexport function encode${client.name}(message: ${client.name}): Uint8Array<ArrayBuffer> {\n  const w = new FrameWriter(capacityOf(message))\n  write${client.name}(w, message)\n  return w.finish()\n}\n\n`)
+  main.push(`/**\n * Sends one message in a frame of its own (FR-WS-004). \`socket.send\` gets a\n * view of the writer's buffer and must copy it before returning, as\n * \`WebSocket.send\` does: no bytes are made for the frame.\n */\nexport function send${client.name}(\n  socket: FrameSink,\n  message: ${client.name},\n): void {\n  const w = new FrameWriter(capacityOf(message))\n  write${client.name}(w, message)\n  w.sendTo(socket)\n}\n`)
 
   // ---- tests' file
   const test = []
@@ -836,7 +902,14 @@ function tsGenerator(schema) {
 
 // ---------------------------------------------------------------------------
 
-const schema = parse(readFileSync(join(root, SCHEMA), 'utf8'))
+let schema
+try {
+  schema = parse(readFileSync(join(root, SCHEMA), 'utf8'))
+} catch (error) {
+  if (!(error instanceof SchemaError)) throw error
+  console.error(error.message)
+  process.exit(1)
+}
 const ts = tsGenerator(schema)
 const outputs = [
   [RUST_OUT, formatRust(rustGenerator(schema))],

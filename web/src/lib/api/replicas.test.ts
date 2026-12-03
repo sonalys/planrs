@@ -81,8 +81,9 @@ class FakeWebSocket {
     })
   }
 
+  /** A copy, as `WebSocket.send` takes one: the view it gets is reused. */
   send(data: unknown): void {
-    this.sent.push(data)
+    this.sent.push(data instanceof Uint8Array ? data.slice() : data)
   }
 
   close(): void {

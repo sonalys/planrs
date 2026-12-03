@@ -5,7 +5,7 @@
  * reads server messages and writes its own. The tests' side is
  * `src/test/wireCodec.ts`.
  */
-import { FrameReader, FrameWriter } from './wireRuntime'
+import { FrameReader, type FrameSink, FrameWriter } from './wireRuntime'
 import type { AccessRelation } from '@/lib/models/types'
 
 /** The layout this build speaks; the server's `WIRE_VERSION` is the same. */
@@ -329,66 +329,86 @@ export function decodeServerFrame(frame: Uint8Array): ServerMessage[] {
   return messages
 }
 
-/** One message in a frame of its own (FR-WS-004). */
-export function encodeClientMessage(
-  message: ClientMessage,
-): Uint8Array<ArrayBuffer> {
+/** Room for the bytes and text a message carries at its top level. */
+function capacityOf(message: ClientMessage): number {
   switch (message.type) {
-    case 'update': {
-      const w = new FrameWriter(64 + message.payload.length)
+    case 'update':
+      return 64 + message.payload.length
+    case 'awareness':
+      return 64 + message.update.length
+    case 'get_section':
+      return 64 + message.section.length * 3
+    case 'define_shape':
+      return 64 + message.name.length * 3
+    default:
+      return 64
+  }
+}
+
+function writeClientMessage(w: FrameWriter, message: ClientMessage): void {
+  switch (message.type) {
+    case 'update':
       w.u8(1)
       w.id(message.document_id)
       w.bytes(message.payload)
-      return w.finish()
-    }
-    case 'awareness': {
-      const w = new FrameWriter(64 + message.update.length)
+      break
+    case 'awareness':
       w.u8(2)
       w.id(message.document_id)
       w.bytes(message.update)
-      return w.finish()
-    }
-    case 'subscribe': {
-      const w = new FrameWriter(64)
+      break
+    case 'subscribe':
       w.u8(3)
       w.id(message.document_id)
       writeSubscriptionMode(w, message.mode)
-      return w.finish()
-    }
-    case 'unsubscribe': {
-      const w = new FrameWriter(64)
+      break
+    case 'unsubscribe':
       w.u8(4)
       w.id(message.document_id)
       writeSubscriptionMode(w, message.mode)
-      return w.finish()
-    }
-    case 'awareness_request': {
-      const w = new FrameWriter(64)
+      break
+    case 'awareness_request':
       w.u8(5)
       w.id(message.document_id)
-      return w.finish()
-    }
-    case 'get_section': {
-      const w = new FrameWriter(64 + message.section.length * 3)
+      break
+    case 'get_section':
       w.u8(6)
       w.id(message.document_id)
       w.str(message.section)
-      return w.finish()
-    }
-    case 'set_section': {
-      const w = new FrameWriter(64)
+      break
+    case 'set_section':
       w.u8(7)
       w.id(message.document_id)
       writeSetSection(w, message.operation)
-      return w.finish()
-    }
-    case 'define_shape': {
-      const w = new FrameWriter(64 + message.name.length * 3)
+      break
+    case 'define_shape':
       w.u8(8)
       w.id(message.document_id)
       w.str(message.name)
       w.json(message.sections)
-      return w.finish()
-    }
+      break
   }
+}
+
+/** One message in a frame of its own, as bytes of its own (FR-WS-004). */
+export function encodeClientMessage(
+  message: ClientMessage,
+): Uint8Array<ArrayBuffer> {
+  const w = new FrameWriter(capacityOf(message))
+  writeClientMessage(w, message)
+  return w.finish()
+}
+
+/**
+ * Sends one message in a frame of its own (FR-WS-004). `socket.send` gets a
+ * view of the writer's buffer and must copy it before returning, as
+ * `WebSocket.send` does: no bytes are made for the frame.
+ */
+export function sendClientMessage(
+  socket: FrameSink,
+  message: ClientMessage,
+): void {
+  const w = new FrameWriter(capacityOf(message))
+  writeClientMessage(w, message)
+  w.sendTo(socket)
 }

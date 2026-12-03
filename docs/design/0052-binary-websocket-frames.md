@@ -25,6 +25,12 @@ runs):
 | Decode a postcard message through WASM and `serde-wasm-bindgen` | — | 0.7–1.1 µs |
 | Log text built per open socket for one `section_event`, 40 sockets | 14 µs | — |
 
+With the generated codecs of this record, measured the same way: decoding
+`update_ack`, `subscribed`, a `section_event`, or `error` takes 150–250 ns
+against 320–460 ns for `JSON.parse`, and an awareness message 110 ns
+against 1.4 µs; sending an awareness update takes 57 ns against 6.2 µs, and
+a `subscribe` 104 ns against 0.43 µs for `JSON.stringify`.
+
 On the server, encoding a message with `serde_json` took 80 ns–6.4 µs
 against 57 ns–1 µs for a binary encoder, and each message relayed to a
 document's subscribers was serialized, and its update copied, once per
@@ -55,10 +61,13 @@ little-endian integers, 16-byte ids, and length-prefixed UTF-8 strings
   relay encodes from shared data without cloning it. `make wire-check`
   fails the gate when a generated file is stale.
 - **Hand-written primitives.** The field readers and writers the generated
-  code calls are small and hand-tuned: `ws_codec.rs` and `wireRuntime.ts`
-  (the browser caches document id strings by their bytes and reads short
-  ASCII without a `TextDecoder` call). The browser decodes without the WASM
-  module.
+  code calls are small and hand-tuned: `ws_codec.rs` and `wireRuntime.ts`.
+  The browser caches document id strings by their bytes, reads and writes
+  short ASCII without a `TextDecoder` or `encodeInto` call, writes every
+  frame into one reused buffer (a view of part of a fresh small typed array
+  costs V8 about 0.7 µs, more than the message), and hands `WebSocket.send`,
+  which copies, a view of that buffer instead of bytes of its own. The
+  browser decodes without the WASM module.
 - **Shared vectors.** A Rust test writes one vector file of frames for every
   message, and the browser's codec is tested against the same file; the
   test refuses a new layout under an unchanged version.
@@ -87,7 +96,12 @@ little-endian integers, 16-byte ids, and length-prefixed UTF-8 strings
   decode on both sides; relays to many subscribers encode once; fewer frames
   per subscription and per `document` event; no text decoding of frames in
   the browser.
-- **Negative** — frames are no longer readable in browser developer tools;
+- **Negative** — tabs opened before this change send no wire version: they
+  are closed with `4426`, which they do not know, and retry until reloaded
+  by hand (this release starts from empty data, so nothing is migrated);
+  a stored update's frames are kept with it for as long as the relay holds
+  it, up to twice its size again; frames are no longer readable in browser
+  developer tools;
   the generator is code of our own to maintain, and generating needs
   `rustfmt` and the web app's Biome installed; a deployment that changes the
   wire version reloads every open tab when it reconnects; section values and
@@ -121,12 +135,23 @@ little-endian integers, 16-byte ids, and length-prefixed UTF-8 strings
   schema compiler and generated code to the build, its JavaScript decoder was
   no faster than `JSON.parse`, and its main benefit, compatibility between
   versions, is not needed.
-- **An external schema compiler (Protocol Buffers, FlatBuffers, Bebop)** —
-  each brings a compiler binary into the Docker and CI builds and generated
-  code written to its own conventions, not to this workspace's lints or its
-  domain types (ids, `AccessRelation`), and none lets us tune the browser's
-  id and text reads. A dependency-free generator of our own (under 900 lines) emits
-  code that passes `clippy::pedantic` and Biome as it is.
+- **Bebop** (`bebopc` 3.2.3: Rust and TypeScript from one schema, built for
+  speed) — measured on the same messages in V8, its decoder took 290 ns for
+  `update_ack` against 193 ns here, 445 against 256 for `document_event`,
+  218 against 110 for awareness, and 26.4 against 18.8 µs for an access
+  snapshot. Its `int64` is a `bigint` in TypeScript, its `guid` uses the
+  .NET byte order rather than the UUID order the server stores, its compiler
+  is a .NET binary in the build, and its last release is from September
+  2025.
+- **Typical** (Rust and TypeScript, built for schema evolution) — every
+  integer is a `bigint` and every bytes field a fresh `ArrayBuffer` in
+  TypeScript; its decoder took 7.6 µs for `update_ack` and 516 µs for an
+  access snapshot, 25 to 40 times this one.
+- **FlatBuffers or Cap'n Proto compilers, Protocol Buffers** — see above:
+  accessor objects or decoders no faster than `JSON.parse`, plus a schema
+  compiler in the build. A dependency-free generator of our own (under 900
+  lines) emits code tuned for these messages that passes `clippy::pedantic`
+  and Biome as it is.
 - **Hand-written codecs on both sides, checked by the vectors** — the first
   version of this record: as fast, but every protocol change meant editing
   four codecs (two directions, two languages) by hand.
