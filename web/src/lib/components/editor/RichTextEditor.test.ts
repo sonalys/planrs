@@ -360,9 +360,10 @@ describe('RichTextEditor', () => {
     expect(onchange.mock.calls.at(-1)?.[0]).not.toContain('Secret title')
   })
 
-  // FR-ACCESS-012: a reference not available offline shows the placeholder,
-  // hides the stored label, never stores the placeholder in the page, and
-  // marks it so a copy leaves it out; back online the label returns.
+  // FR-ACCESS-012, FR-ACCESS-013: a reference not available offline shows
+  // the placeholder, hides the stored label, never stores the placeholder in
+  // the page, and marks it so a copy leaves it out; back online the label
+  // returns.
   it('shows a reference not available offline without storing the placeholder', async () => {
     const referenceId = documentId('0190a000-0000-7000-8000-000000000099')
     const onchange = vi.fn()

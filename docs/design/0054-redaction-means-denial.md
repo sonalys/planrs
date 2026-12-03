@@ -151,11 +151,19 @@ stands.
   `offline` outcome.
 - `web/src/lib/models/references.ts` — `OFFLINE_REFERENCE` and
   `OFFLINE_REASON`.
-- `web/src/lib/app/access.svelte.ts` — `ensureReferenceMetadata` (no denial
-  remembered from the device's copy), `referenceDisplayAccess` (`'offline'`),
-  and `referenceOfflineUnavailable`.
+- `web/src/lib/app/access.svelte.ts` — `ensureReferenceMetadata` (a denial
+  remembered only from the server's own answer), `referenceDisplayAccess`
+  (`'offline'`), `referenceOfflineUnavailable`, and `syncReferenceTargets`;
+  `web/src/lib/api/workspaceSocket.ts` — `callFrom` and `lookupDocument`,
+  which say whether an answer came from the server.
+- `web/src/lib/app/connection.svelte.ts` — `networkOnline` coming back by any
+  path looks the targets up again (`FR-ACCESS-015`).
+- `web/src/lib/api/socket.ts` — `isDocumentRefused`, the one check for a
+  server refusal used by the hub, checklists, and tables.
 - `web/src/lib/app/references.svelte.ts` — the not available offline label
-  for references in text and in page checklists (`startReferenceResolver`);
+  for references in text, labels that never hold it
+  (`resolveReferenceLabel`), and page checklist entries judged by their
+  subscription (`awaitChecklistEntry`);
   `web/src/lib/app/linkedChecklist.svelte.ts`,
   `web/src/lib/app/checklistItems.svelte.ts`, and
   `web/src/lib/components/view/viewPreviews.ts` — linked checklists and view
@@ -172,11 +180,16 @@ stands.
 - `web/src/lib/components/page/ChecklistRowContent.svelte`,
   `PropertyValueDisplay.svelte`, `web/src/lib/components/app/PageTableCell.svelte`,
   `PageViewTableCell.svelte`, `web/src/lib/components/editor/RichTextEditor.svelte`,
-  and `.reference-offline` and `.offline-checklist-label` in `web/src/app.css`
-  — how the state is drawn.
+  and `.reference-offline`, `.property-reference-offline`, and
+  `.offline-checklist-label` in `web/src/app.css` — how the state is drawn,
+  at 4.5:1 contrast or more in both themes.
 - `web/src/lib/models/referenceAccess.test.ts`,
   `web/src/lib/app/referenceMetadata.svelte.test.ts`,
   `web/src/lib/app/blockChecklists.svelte.test.ts`,
+  `web/src/lib/app/linkedChecklist.svelte.test.ts`,
+  `web/src/lib/app/referenceLabels.svelte.test.ts`,
+  `web/src/lib/app/networkRestored.svelte.test.ts`,
+  `web/src/lib/api/workspaceSocket.test.ts`,
   `web/src/lib/app/referenceAccessBatch.test.ts`,
   `web/src/lib/app/tableData.svelte.test.ts`,
   `web/src/lib/components/table/staleReferenceRedaction.test.ts`,

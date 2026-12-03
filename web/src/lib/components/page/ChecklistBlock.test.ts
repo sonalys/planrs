@@ -617,7 +617,7 @@ describe('ChecklistBlock', () => {
     ).not.toBeInTheDocument()
   })
 
-  // FR-CHECK-063: an entry with no copy on the device while offline shows
+  // FR-CHECK-064: an entry with no copy on the device while offline shows
   // as not available offline: visible text, no placeholder, no redaction.
   it('shows an entry not available offline instead of a skeleton', () => {
     setup({ items: [item({ label: '', loaded: false, offline: true })] })

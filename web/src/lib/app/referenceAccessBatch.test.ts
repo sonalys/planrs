@@ -121,7 +121,7 @@ describe('access of a checklist block entries', () => {
     )
   })
 
-  // FR-CHECK-063: offline, the page list holds only the offline set; the
+  // FR-CHECK-065: offline, the page list holds only the offline set; the
   // list and its page are known from the saved offline access snapshot, so
   // an entry the member can read is not redacted by the local model.
   it('keeps an entry readable offline from the saved access snapshot', async () => {

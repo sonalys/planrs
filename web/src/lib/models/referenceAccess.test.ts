@@ -50,7 +50,7 @@ describe('referenceVisibility', () => {
     expect(
       referenceVisibility('unknown', { denied: true, online: true }),
     ).toEqual({ visible: false, request: false, offline: false })
-    // FR-ACCESS-012: a denial stays a denial offline.
+    // FR-ACCESS-014: a denial stays a denial offline.
     expect(
       referenceVisibility('unknown', { denied: true, online: false }),
     ).toEqual({ visible: false, request: false, offline: false })
@@ -60,7 +60,7 @@ describe('referenceVisibility', () => {
     expect(
       referenceVisibility('unreadable', { denied: false, online: true }),
     ).toEqual({ visible: false, request: false, offline: false })
-    // FR-ACCESS-012: the local model saying no is a denial offline too.
+    // FR-ACCESS-014: the local model saying no is a denial offline too.
     expect(
       referenceVisibility('unreadable', { denied: false, online: false }),
     ).toEqual({ visible: false, request: false, offline: false })

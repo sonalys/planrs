@@ -467,25 +467,35 @@ remain references.
   its entries from their subscriptions (`NFR-WS-004`). Verified in the
   running app on a 300-entry checklist (DR-0053).
 - `FR-CHECK-063` — `blockChecklists.svelte.test.ts` ("checklist entries
-  without a connection"): offline, an entry whose first read times out or is
-  not cached is neither loaded nor redacted and is marked not available
-  offline, while one whose subscription the server ends as unavailable is
-  redacted, and once back online every entry stays not loaded until its
-  subscription answers and then shows its label; online, an entry the server
-  is slow to answer stays not loaded, neither offline nor redacted; a
-  connection closed as by a server restart leaves every shown label in
-  place, and a subscription ended as unavailable or answered `forbidden`
-  redacts that entry alone; a block built from entries it has no
-  subscriptions for redacts only the refused one (`entryRefused`,
-  `syncBlockChecklistItemSockets`, and `readBlockChecklistItemValues` in
-  `blockChecklists.svelte.ts`). `referenceAccessBatch.test.ts`: offline, an
-  entry the member can read under the saved offline access snapshot is not
-  redacted by the device's access model, and one under a page never shared
-  with them is. `ChecklistBlock.test.ts`: an entry not available offline
-  shows "[Not available offline]" with its reason as a tooltip, with no
-  loading placeholder, redaction, or label editor (`checklistViewItems` in
-  `checklistView.ts`, `ChecklistRowContent.svelte`, `.offline-checklist-label`
-  in `app.css`). DR-0054.
+  without a connection"): a connection closed as by a server restart leaves
+  every shown label in place. DR-0054.
+- `FR-CHECK-064` — `blockChecklists.svelte.test.ts`: offline, an entry whose
+  first read times out or is not cached is neither loaded nor redacted and is
+  marked not available offline, and once back online it stays not loaded
+  until its subscription answers and then shows its label; online, an entry
+  the server is slow to answer stays not loaded, neither offline nor
+  redacted (`readBlockChecklistItemValues` and `shownOffline` in
+  `blockChecklists.svelte.ts`). `linkedChecklist.svelte.test.ts`: the same
+  for a linked checklist, judged by the entry's subscription; values that
+  arrive clear the offline state, and the connection returning resolves the
+  entry again (`linkedChecklist.svelte.ts`). Page checklist entries follow
+  the same rule (`awaitChecklistEntry` in `references.svelte.ts`).
+  `ChecklistBlock.test.ts`: an entry not available offline shows
+  "[Not available offline]" with its reason as a tooltip, with no loading
+  placeholder, redaction, or label editor (`checklistViewItems` in
+  `checklistView.ts`, `ChecklistRowContent.svelte`,
+  `.offline-checklist-label` in `app.css`). An entry without a loaded label
+  is left out of a copied selection, as an entry still loading is, so a copy
+  carries neither the placeholder nor a blank entry. DR-0054.
+- `FR-CHECK-065` — `blockChecklists.svelte.test.ts`: a subscription the
+  server ends as unavailable or answers `forbidden` redacts that entry alone,
+  and a block built from entries it has no subscriptions for redacts only
+  the refused one (`entryRefused`, using `isDocumentRefused` in `socket.ts`).
+  `linkedChecklist.svelte.test.ts`: a refused linked entry is redacted, and
+  one the device's access model denies is redacted without subscribing.
+  `referenceAccessBatch.test.ts`: offline, an entry the member can read under
+  the saved offline access snapshot is not redacted by the device's access
+  model, and one under a page never shared with them is. DR-0054.
 - `FR-CHECK-058` — `checklistEntries.test.ts` marks an entry while its write
   is held open and finds it marked at once with every row still shown, and
   still so once the write and the entry's reread are done; a write that
