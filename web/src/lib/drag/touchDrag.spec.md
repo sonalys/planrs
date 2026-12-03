@@ -1,6 +1,6 @@
 # Touch Drag Specification
 
-Status: implemented (2026-11-28)
+Status: implemented (2026-12-03)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -101,6 +101,11 @@ the browser's native drag and must never receive a synthetic one.
   system shall choose its drop slot from the pointer's height alone; moving the
   pointer left or right outside the source block shall not cancel or redirect
   the drop.
+- **FR-DRAG-018** When a user presses Escape while a synthetic drag is
+  active, the system shall cancel the drag as the browser cancels its native
+  drag: the drag shall end without a drop, so nothing moves, the preview and
+  drop feedback shall go away, the button still held shall not resume it, and
+  the key shall not also reach the page.
 
 ## Out of scope
 
@@ -129,6 +134,13 @@ the browser's native drag and must never receive a synthetic one.
   `arrange.test.ts` covers the y-only row/slot target helpers.
 - `FR-DRAG-011` — `touchDrag.browser.test.ts` drops a row grip on the row
   ancestor that contains it.
+- `FR-DRAG-018` — `touchDrag.browser.test.ts` starts a mouse drag from a
+  `data-mouse-drag-fallback` grip, presses Escape, and asserts `dragend`
+  without `drop`, no preview, a prevented key that no element below the
+  window receives, and no drop after the button lifts; Escape with no drag
+  stays the page's (`onKeyDown` in `touchDrag.ts`). Verified in Chromium and
+  Firefox against the running app: Escape while dragging a checklist row by
+  its grip leaves the order unchanged after the button lifts.
 - `FR-DRAG-012` — `dragPreview.test.ts` covers the floating clone, its pointer
   anchor, movement, removal, and table-row wrapper; `beginChecklistDrag` in
   `checklistReorder.svelte.ts` passes the dragged `.check-row` as the surface; `touchDrag.test.ts`

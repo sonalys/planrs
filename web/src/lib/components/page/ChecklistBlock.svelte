@@ -30,7 +30,10 @@
     PAGE_COPY_EVENT,
     type PageCopyDetail,
   } from '@/lib/editor/pageClipboard'
-  import type { RichTextSelectionHandle } from '@/lib/editor/richTextSelection'
+  import {
+    PLACE_CARET_EVENT,
+    type RichTextSelectionHandle,
+  } from '@/lib/editor/richTextSelection'
   import { PLANRS_CLIPBOARD_MIME } from '@/lib/editor/richTextClipboard'
   import { checklistListHTML } from '@/lib/editor/checklistList'
   import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
@@ -1025,7 +1028,16 @@
     // A touch that goes down may become a scroll, which must leave the
     // selection alone; a tap still arrives as the browser's mousedown.
     if ('pointerType' in event && event.pointerType === 'touch') return
-    const sourceEditor = eventElement(event)?.closest('.rich-text-content')
+    const pressed = eventElement(event)
+    // FR-CHECK-061: a press on a row's grip starts a reorder, not a
+    // selection. The grip sits inside the page editor, so it would otherwise
+    // anchor a selection there that the drag then extends over every label
+    // it passes.
+    if (pressed?.closest('[data-checklist-handle]')) {
+      bridgeAnchor = null
+      return
+    }
+    const sourceEditor = pressed?.closest('.rich-text-content')
     if (!sourceEditor) return
     const start = caretRangeAtPoint(event.clientX, event.clientY)
     bridgeAnchor = start
@@ -1101,6 +1113,22 @@
       editorElement.focus({ preventScroll: true })
     }
   }
+
+  /**
+   * FR-CHECK-060: the page puts a caret in one of the labels
+   * (`PLACE_CARET_EVENT`), as for a press beside the content
+   * (FR-SECTION-070), while a selection across entries still holds the
+   * bridge open. The open bridge makes the whole checklist one editing host,
+   * so the label could not take focus or the caret and the old selection
+   * stayed. Close the bridge first; the label then takes the caret itself.
+   */
+  $effect(() => {
+    const element = checklistElement
+    if (!element) return
+    const handler = (): void => deactivateSelectionBridge(true)
+    element.addEventListener(PLACE_CARET_EVENT, handler, true)
+    return () => element.removeEventListener(PLACE_CARET_EVENT, handler, true)
+  })
 
   $effect(() => {
     const element = checklistElement

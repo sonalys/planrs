@@ -384,6 +384,19 @@ export function installTouchDrag(): () => void {
     if (active && event.pointerId === active.pointerId) finish()
   }
 
+  /**
+   * FR-DRAG-018: Escape cancels a drag in progress, as it cancels the
+   * browser's native drag. The drag ends without a drop, so nothing moves;
+   * the pointer still held is ignored until it lifts, and the key goes no
+   * further, so it does not also close or undo something else.
+   */
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (!active || event.key !== 'Escape') return
+    event.preventDefault()
+    event.stopPropagation()
+    finish()
+  }
+
   const onTouchMove = (event: TouchEvent): void => {
     if (active && event.cancelable) event.preventDefault()
   }
@@ -424,6 +437,7 @@ export function installTouchDrag(): () => void {
   document.addEventListener('contextmenu', onContextMenu, true)
   document.addEventListener('dragstart', onNativeDragStart, true)
   document.addEventListener('click', onClick, true)
+  window.addEventListener('keydown', onKeyDown, true)
 
   return () => {
     clearCandidate()
@@ -436,5 +450,6 @@ export function installTouchDrag(): () => void {
     document.removeEventListener('contextmenu', onContextMenu, true)
     document.removeEventListener('dragstart', onNativeDragStart, true)
     document.removeEventListener('click', onClick, true)
+    window.removeEventListener('keydown', onKeyDown, true)
   }
 }

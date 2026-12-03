@@ -925,6 +925,83 @@ describe('PageSections drag selection beside the content', () => {
     )
   })
 
+  // FR-CHECK-059, FR-CHECK-060, FR-SECTION-070
+  it('keeps the rows their height and puts the caret in the entry beside a press after a selection across entries', async () => {
+    const { container, labels, beside } = await withMargins()
+    const [first, second] = labels
+    if (!first || !second) throw new Error('labels missing')
+    const rows = [...container.querySelectorAll<HTMLElement>('.check-row')]
+    const heights = () => rows.map((row) => row.getBoundingClientRect().height)
+    const before = heights()
+
+    await userEvent.pointer([
+      {
+        target: first,
+        coords: { x: 4, y: first.getBoundingClientRect().height / 2 },
+        keys: '[MouseLeft>]',
+      },
+      {
+        target: second,
+        coords: { x: 40, y: second.getBoundingClientRect().height / 2 },
+      },
+      { keys: '[/MouseLeft]' },
+    ])
+    // The selection crosses from the first entry into the second.
+    await waitFor(() => expect(selected()).toMatch(/checklist label secon/))
+    expect(heights()).toEqual(before)
+
+    // The press in the left margin ends the selection; while it is held
+    // and after it lifts, no row grows.
+    await userEvent.pointer([{ ...beside(second, 12), keys: '[MouseLeft>]' }])
+    expect(heights()).toEqual(before)
+    await userEvent.pointer([{ keys: '[/MouseLeft]' }])
+    await waitFor(() => expect(document.activeElement).toBe(second))
+    expect(window.getSelection()?.isCollapsed).toBe(true)
+    expect(heights()).toEqual(before)
+
+    // The entry has the caret at the start of its line.
+    await userEvent.keyboard('A')
+    await waitFor(() =>
+      expect(second.textContent).toMatch(/^Asecond checklist label/),
+    )
+  })
+
+  // FR-CHECK-061
+  it('selects no text while a row is dragged by its grip across the labels', async () => {
+    const { labels } = await withMargins()
+    const [first, second] = labels
+    const row = first?.closest<HTMLElement>('.check-row')
+    const grip = row?.querySelector<HTMLElement>('.check-drag')
+    if (!first || !second || !row || !grip) throw new Error('grip missing')
+    const mouse = (type: string, target: Element, x: number, y: number) =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          pointerId: 1,
+          pointerType: 'mouse',
+          button: 0,
+          buttons: 1,
+          clientX: x,
+          clientY: y,
+        }),
+      )
+    // The suite runs a touch profile, where the grip is hidden; a mouse
+    // presses it in the gutter right of the row.
+    const rowBox = row.getBoundingClientRect()
+    const box = second.getBoundingClientRect()
+    mouse('pointerdown', grip, rowBox.right + 8, rowBox.top + rowBox.height / 2)
+    for (const x of [box.left + 4, box.left + 30, box.right - 4]) {
+      mouse('pointermove', second, x, box.top + box.height / 2)
+    }
+
+    expect(window.getSelection()?.toString()).toBe('')
+    expect(row.closest('.checklist')?.hasAttribute('contenteditable')).toBe(
+      false,
+    )
+    mouse('pointerup', second, box.right - 4, box.top + box.height / 2)
+  })
+
   // FR-SECTION-070
   it('puts the caret at the end of the entry beside a press in the right margin', async () => {
     const { container, labels, beside } = await withMargins()

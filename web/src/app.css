@@ -5788,6 +5788,18 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   content: '';
 }
 
+/* FR-CHECK-059: a selection across entries makes the checklist, its list,
+   and its rows editable while it lasts (ChecklistBlock's selection bridge).
+   Inside the page's non-editable widget frame, Tiptap's
+   `.ProseMirror [contenteditable="false"] [contenteditable="true"]` rule then
+   gives them `pre-wrap`, and the template whitespace in each row would render
+   as a line box above its label. The row's own boxes never carry
+   `contenteditable`, so whitespace stays normal there in both states; each
+   label editor sets its own. */
+.check-row > * {
+  white-space: normal;
+}
+
 .check-row > label {
   display: flex;
   grid-column: 1;

@@ -118,6 +118,64 @@ describe('touch drag', () => {
     expect(events).toEqual(['start', 'over', 'drop', 'end'])
   })
 
+  // FR-DRAG-018
+  it('cancels a mouse drag on Escape without a drop', () => {
+    const handle = document.createElement('button')
+    handle.draggable = true
+    handle.dataset.touchDrag = 'immediate'
+    handle.dataset.mouseDragFallback = ''
+    const target = document.createElement('div')
+    const events: string[] = []
+    handle.addEventListener('dragstart', () => events.push('start'))
+    handle.addEventListener('dragend', () => events.push('end'))
+    target.addEventListener('dragover', (event) => {
+      event.preventDefault()
+      events.push('over')
+    })
+    target.addEventListener('drop', (event) => {
+      event.preventDefault()
+      events.push('drop')
+    })
+    const keys: string[] = []
+    target.addEventListener('keydown', (event) => keys.push(event.key))
+    document.body.append(handle, target)
+
+    cleanups.push(installTouchDrag())
+    stubHitTest(cleanups, target)
+
+    handle.dispatchEvent(pointer('pointerdown', 10, 10, 'mouse'))
+    document.dispatchEvent(pointer('pointermove', 10, 20, 'mouse'))
+    expect(document.querySelector('.drag-preview')).not.toBeNull()
+    const press = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    target.dispatchEvent(press)
+
+    // The drag is over: no preview, and the key went no further.
+    expect(press.defaultPrevented).toBe(true)
+    expect(keys).toEqual([])
+    expect(document.querySelector('.drag-preview')).toBeNull()
+    expect(document.body.classList.contains('touch-dragging')).toBe(false)
+    expect(events).toEqual(['start', 'over', 'end'])
+
+    // Moving and lifting the button afterwards drops nothing.
+    document.dispatchEvent(pointer('pointermove', 10, 30, 'mouse'))
+    document.dispatchEvent(pointer('pointerup', 10, 30, 'mouse'))
+    expect(events).toEqual(['start', 'over', 'end'])
+
+    // With no drag, Escape is left to the page.
+    const later = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    })
+    target.dispatchEvent(later)
+    expect(later.defaultPrevented).toBe(false)
+    expect(keys).toEqual(['Escape'])
+  })
+
   // FR-DRAG-008
   it('starts an explicit grip inside the editable page flow', () => {
     const editor = document.createElement('div')
