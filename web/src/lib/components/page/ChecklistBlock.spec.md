@@ -93,6 +93,10 @@ remain references.
 - **FR-CHECK-061** While a writer drags a checklist row by its grip with a
   mouse, the system shall not select text or change the selection, wherever
   the pointer moves; the press on the grip shall start only the reorder.
+- **FR-CHECK-066** When a writer's drag of a checklist row ends, by a drop or
+  by cancelling it, the system shall show no drop cursor in any entry or text
+  block the pointer crossed during the drag; the only caret left is the one
+  the reorder places in the moved entry.
 - **FR-CHECK-003** When a user copies selected checklist labels, whether the
   selection covers whole entries or part of them, the system shall copy each
   selected label as a label value and shall keep nested references as
@@ -411,6 +415,16 @@ remain references.
   Verified in Chromium and Firefox against the running app: dragging a grip
   across every entry and out into the left margin selects nothing, where it
   used to select the labels it passed.
+- `FR-CHECK-066` — `RichTextEditor.browser.test.ts` ("drop cursor after a
+  reorder drag") sends a reorder drag's `dragover` past the end of two
+  labels' text, as the synthetic mouse drag does, with no `dragleave`, and
+  asserts both drop cursors are gone the moment the drag ends
+  (`clearTextDropCursors` in `endInternalDrag`, `internalDrag.ts`, which every
+  reorder drag calls; table row, column, and block drags get the same
+  cleanup). Verified in Chromium against the running app: dragging the last
+  entry's grip left across the labels and up to the first slot used to leave
+  a 1px caret in the labels the pointer crossed for up to five seconds after
+  the drop, and now leaves none.
 - `FR-CHECK-047` — `PageSections.structure.browser.test.ts` cuts the whole
   "All features" structure and pastes it: the page's checklist comes back as an
   editable checklist block after the same paragraph with its three entries and
