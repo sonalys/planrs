@@ -7695,3 +7695,134 @@ async fn a_frame_of_subscriptions_reads_storage_a_fixed_number_of_times() {
     // then the page); the member's grants and their role's; one load.
     assert_eq!(costs[1], (3, 2, 1));
 }
+
+/// Reads the reader's frames until the relayed update arrives.
+async fn next_relayed_update(socket: &mut ClientSocket, document_id: DocumentId) {
+    loop {
+        if next_frame(socket).await.iter().any(|message| {
+            matches!(message, WsServerMessage::Update { document_id: id, .. } if *id == document_id)
+        }) {
+            return;
+        }
+    }
+}
+
+// FR-COLLAB-019: storing a content update makes neither its writer nor the
+// document's other subscribers check access again: what access depends on
+// is not in the CRDT.
+#[tokio::test]
+async fn a_content_update_makes_no_subscriber_check_access_again() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER}))
+        .await
+        .id;
+    seed_page_shape(&server.state, page, "Page").await;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.to_string(),
+            "editor",
+        )
+        .await;
+    let mut writer = server.connect(&bob_token).await;
+    consume_initial_access(&mut writer).await;
+    let mut reader = server.connect(&bob_token).await;
+    consume_initial_access(&mut reader).await;
+    send_together(&mut writer, &[subscribe(page, WsSubscriptionMode::Stream)]).await;
+    next_messages(&mut writer, 2).await;
+    send_together(&mut reader, &[subscribe(page, WsSubscriptionMode::Stream)]).await;
+    next_messages(&mut reader, 2).await;
+
+    let reads = || {
+        (
+            server.documents.summary_reads(),
+            server.access.subject_reads(),
+        )
+    };
+    let before = reads();
+    for title in ["One", "Two", "Three"] {
+        let update = edit_update(&server.state, page, "title", json!(title)).await;
+        send_update(&mut writer, page, &update).await;
+        assert_eq!(
+            next_update_answer(&mut writer).await["type"],
+            json!("update_ack")
+        );
+        next_relayed_update(&mut reader, page).await;
+    }
+    // Room for a check the relay would have started.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(reads(), before);
+}
+
+// NFR-WS-005, FR-COLLAB-004: once the two-second window has passed, the
+// first write checks access for every document of the connection whose
+// check is due, in one batch; edits to the others in the window read
+// nothing.
+#[tokio::test]
+async fn a_burst_of_edits_checks_write_access_once_per_window() {
+    let server = TestServer::start().await;
+    let (bob_id, bob_token) = server.session("bob", "member").await;
+    let page = server
+        .document(json!({"content_type": "page", "folder": WORKSPACE_FOLDER}))
+        .await
+        .id;
+    let list = server
+        .document(json!({"content_type": "page", "parent": page}))
+        .await
+        .id;
+    server
+        .grant(
+            &SubjectId::user(bob_id),
+            "document",
+            &page.to_string(),
+            "editor",
+        )
+        .await;
+    let mut entries = Vec::new();
+    for index in 0..20 {
+        let entry = server
+            .document(json!({"content_type": "page", "parent": list}))
+            .await
+            .id;
+        seed_page_shape(&server.state, entry, &format!("Entry {index}")).await;
+        entries.push(entry);
+    }
+    let mut socket = server.connect(&bob_token).await;
+    consume_initial_access(&mut socket).await;
+    let requests: Vec<WsClientMessage> = entries
+        .iter()
+        .map(|entry| subscribe(*entry, WsSubscriptionMode::Stream))
+        .collect();
+    send_together(&mut socket, &requests).await;
+    next_messages(&mut socket, 2 * entries.len()).await;
+    tokio::time::sleep(Duration::from_millis(2_100)).await;
+
+    let reads = || {
+        (
+            server.documents.summary_reads(),
+            server.access.subject_reads(),
+        )
+    };
+    let before = reads();
+    for (index, entry) in entries.iter().enumerate() {
+        let update = edit_update(
+            &server.state,
+            *entry,
+            "title",
+            json!(format!("Edited {index}")),
+        )
+        .await;
+        send_update(&mut socket, *entry, &update).await;
+        assert_eq!(
+            next_update_answer(&mut socket).await["type"],
+            json!("update_ack")
+        );
+    }
+    let after = reads();
+    // One check for all twenty: their summaries, then the list's and the
+    // page's a level at a time; the member's grants and their role's.
+    assert_eq!((after.0 - before.0, after.1 - before.1), (3, 2));
+}

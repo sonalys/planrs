@@ -69,6 +69,17 @@ model, not by the size of the page. The server does not read block contents.
   once per value.
 - **The offline cache downloads a level at a time** (`FR-SYNC-042`): every
   document of one level at once, then the documents those link to.
+- **One access model per batch.** A batch decides access with one model
+  over every chain it read, as the offline client does with one model over
+  every document it holds: the engine stops after `MAX_ANCESTORS` parent
+  hops whatever it holds. In the browser, a checklist's entries are decided
+  with one model per parent instead of one per entry.
+- **Edits do not start access checks** (`FR-COLLAB-019`). Every change to a
+  document's `properties` section, every checkbox and cell edit, used to make
+  every connection subscribed to the document check its access again,
+  although nothing access depends on is in the CRDT. The writer's own check
+  (`FR-COLLAB-004`, at most two seconds old) covers, in one batch, every
+  document of the connection whose window passed.
 
 ## Consequences
 

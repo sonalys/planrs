@@ -2,15 +2,15 @@
 //! and the events relayed to it.
 
 use super::access::{
-    AccessPrincipal, document_access_by_id, document_access_context, document_access_contexts,
-    effective_access, effective_relations, effective_relations_for,
+    AccessPrincipal, document_access_context, document_access_contexts, effective_access,
+    effective_relations, effective_relations_for,
 };
 use super::error::HandlerError;
 use super::events::{
     AccessEvent, AwarenessEvent, HubEvent, PublishedUpdate, access_document_key,
-    access_subject_key, publish_awareness, publish_awareness_request,
-    publish_document_access_change, publish_update, release_all_awareness, release_awareness,
-    subscribe_access_events, subscribe_awareness, subscribe_updates,
+    access_subject_key, publish_awareness, publish_awareness_request, publish_update,
+    release_all_awareness, release_awareness, subscribe_access_events, subscribe_awareness,
+    subscribe_updates,
 };
 use super::router::AppState;
 use super::session::{AuthenticatedUser, ENDED_SESSION_CLOSE_CODE, EndedSession, SessionHash};
@@ -1286,18 +1286,41 @@ async fn revalidate_write_access(
             return Ok(writable.iter().any(|subscription| subscription.can_write));
         }
     }
-    let can_write = matches!(
-        document_access_by_id(state, principal, document_id).await?,
-        Some(access) if access.can_write()
-    );
-    for subscription in subscriptions
-        .values_mut()
-        .filter(|subscription| subscription.document_id == document_id)
-    {
-        subscription.can_write = can_write;
-        subscription.last_access_check = Instant::now();
+    // NFR-WS-005: every document of the connection whose check is due is
+    // checked with this one, in one batch, so a burst of edits across a
+    // page's entries and rows costs one check per window, not one per
+    // document.
+    let mut due = vec![document_id];
+    let mut seen = HashSet::from([document_id]);
+    for subscription in subscriptions.values() {
+        if subscription.last_access_check.elapsed() >= window
+            && seen.insert(subscription.document_id)
+        {
+            due.push(subscription.document_id);
+        }
     }
-    Ok(can_write)
+    let summaries = state
+        .dependencies
+        .document_repository
+        .get_document_summaries(&due)
+        .await?;
+    let (control, chains) = document_access_contexts(state, principal, &summaries).await?;
+    let mut writable: HashMap<DocumentId, bool> = due.iter().map(|id| (*id, false)).collect();
+    for (summary, chain) in summaries.iter().zip(&chains) {
+        let access = effective_access(
+            control.document_access(&chain[0]),
+            summary.deleted_at.is_some(),
+        );
+        writable.insert(summary.id, access.can_write());
+    }
+    let checked = Instant::now();
+    for subscription in subscriptions.values_mut() {
+        if let Some(can_write) = writable.get(&subscription.document_id) {
+            subscription.can_write = *can_write;
+            subscription.last_access_check = checked;
+        }
+    }
+    Ok(writable.get(&document_id).copied().unwrap_or(false))
 }
 
 /// Applies a fresh relation snapshot to every open subscription on this
@@ -1533,10 +1556,6 @@ pub(super) async fn persist_update(
         .append_update(document_id, actor_id, update)
         .await?
         .ok_or_else(|| "Document not found".to_string())?;
-    let access_changed = event
-        .section_changes
-        .iter()
-        .any(|change| change.section == PROPERTIES_SECTION);
     let metadata_sections = event
         .section_changes
         .iter()
@@ -1555,10 +1574,11 @@ pub(super) async fn persist_update(
             "Document metadata changed"
         );
     }
+    // FR-COLLAB-019: no access check follows. What access depends on (the
+    // content type, folder, parent, and a blob's referrers) is kept out of
+    // the CRDT, so an update cannot change it; the paths that change it
+    // publish the change themselves.
     publish_update(state, document_id, event.clone());
-    if access_changed {
-        publish_document_access_change(state, document_id);
-    }
     Ok(event)
 }
 
