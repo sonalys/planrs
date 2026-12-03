@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { type DocumentId, newDocumentId } from '@/lib/models/ids'
+import { type DocumentId, newDocumentId, type UserId } from '@/lib/models/ids'
 import type { DocumentSummary } from '@/lib/models/types'
 
 /*
@@ -50,10 +50,10 @@ describe('resolving a page the device does not know', () => {
   it('remembers no denial when the request finds the network gone, and asks again once back', async () => {
     const id = newDocumentId()
     authState.session = {
-      user_id: newDocumentId(),
+      user_id: 'u-member' as UserId,
       username: 'member',
       role: 'member',
-    } as typeof authState.session
+    }
     connectionState.networkOnline = true
     // The server cannot be reached; the device's copy has no such page.
     const remote = vi
@@ -105,10 +105,10 @@ describe('resolving a page the device does not know', () => {
   it('remembers a denial the server answers', async () => {
     const id = newDocumentId()
     authState.session = {
-      user_id: newDocumentId(),
+      user_id: 'u-member' as UserId,
       username: 'member',
       role: 'member',
-    } as typeof authState.session
+    }
     connectionState.networkOnline = true
     vi.spyOn(adapters.remote, 'getDocument').mockResolvedValue(null)
 

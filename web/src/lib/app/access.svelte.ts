@@ -20,6 +20,7 @@ import { type DocumentId, isUuidFolderPath } from '@/lib/models/ids'
 import {
   referenceAccessKind,
   type ReferenceAccessKind,
+  type ReferenceVisibility,
   referenceVisibility,
 } from '@/lib/models/referenceAccess'
 import { LINK_UNAVAILABLE } from '@/lib/models/references'
@@ -496,7 +497,7 @@ export function canReadReference(
 export function referenceVisible(
   id: DocumentId,
   access: ReferenceAccessKind,
-): { visible: boolean; request: boolean } {
+): ReferenceVisibility {
   return referenceVisibility(access, {
     denied: accessState.deniedReferenceIds[id] === true,
     online: connectionState.networkOnline,
