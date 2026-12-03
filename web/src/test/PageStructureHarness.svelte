@@ -68,6 +68,9 @@
     onSetLinkBlockLayout?: ComponentProps<
       typeof PageSectionsHarness
     >['onSetLinkBlockLayout']
+    onSetLinkBlockAlign?: ComponentProps<
+      typeof PageSectionsHarness
+    >['onSetLinkBlockAlign']
     onLinkBlockAdded?: ComponentProps<
       typeof PageSectionsHarness
     >['onLinkBlockAdded']
@@ -87,6 +90,7 @@
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
     onSetLinkBlockLayout,
+    onSetLinkBlockAlign,
     onLinkBlockAdded,
   }: Props = $props()
 
@@ -268,6 +272,7 @@
   {onRequestLinkBlockPreview}
   {onShowLinkBlockAsLink}
   {onSetLinkBlockLayout}
+  {onSetLinkBlockAlign}
   {onLinkBlockAdded}
   onSetImageLayout={setImageLayout}
 />

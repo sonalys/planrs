@@ -1,10 +1,11 @@
 import { render, waitFor } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 import { accessState } from '@/lib/app/access.svelte'
 import {
   linkBlockAdded,
   requestLinkBlockPreview,
+  setLinkBlockAlign,
   setLinkBlockLayout,
   showLinkBlockAsLink,
 } from '@/lib/app/linkBlocks.svelte'
@@ -17,6 +18,7 @@ import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
 import { documentId, newSectionId } from '@/lib/models/ids'
 import type { PageSectionEntry } from '@/lib/models/types'
+import PageSectionsHarness from '@/test/PageSectionsHarness.svelte'
 import PageStructureHarness from '@/test/PageStructureHarness.svelte'
 import { LONG_PRESS_MS } from './longPress'
 
@@ -96,6 +98,7 @@ function setup(sections: PageSectionEntry[]): HTMLElement {
     onRequestLinkBlockPreview: requestLinkBlockPreview,
     onShowLinkBlockAsLink: showLinkBlockAsLink,
     onSetLinkBlockLayout: setLinkBlockLayout,
+    onSetLinkBlockAlign: setLinkBlockAlign,
     onLinkBlockAdded: linkBlockAdded,
   })
   return container
@@ -176,10 +179,10 @@ function openSheet(): Promise<HTMLDialogElement> {
   })
 }
 
-/** The sheet's row labeled `label`. */
+/** The sheet's row labeled `label`; a row's drawing is not its label. */
 function sheetRow(sheet: HTMLElement, label: string): HTMLButtonElement {
   const found = [...sheet.querySelectorAll<HTMLButtonElement>('.link-sheet-row')].find(
-    (row) => row.querySelector('span')?.textContent === label,
+    (row) => row.querySelector(':scope > span:not([aria-hidden="true"])')?.textContent === label,
   )
   if (!found) throw new Error(`${label} missing`)
   return found
@@ -745,5 +748,151 @@ describe('choosing the card layout', () => {
     expect(
       container.querySelector<HTMLElement>('article.link-card')?.dataset.layout,
     ).toBe('stacked')
+  })
+})
+
+describe('aligning the card', () => {
+  afterEach(async () => {
+    document.querySelector<HTMLDialogElement>('dialog.link-sheet')?.close()
+    // The window these tests otherwise run in (vitest.browser.config.ts).
+    await page.viewport(414, 896)
+  })
+
+  /** The card, its block, and the page column, as laid out now. */
+  function boxes(container: HTMLElement): {
+    card: DOMRect
+    block: DOMRect
+    column: DOMRect
+    caret: DOMRect
+  } {
+    const card = container.querySelector<HTMLElement>('article.link-card')
+    const block = card?.closest<HTMLElement>('[data-page-section]')
+    const column = block?.parentElement
+    const caret = block?.querySelector<HTMLElement>('.block-end-caret')
+    if (!card || !block || !column || !caret) throw new Error('link block missing')
+    return {
+      card: card.getBoundingClientRect(),
+      block: block.getBoundingClientRect(),
+      column: column.getBoundingClientRect(),
+      caret: caret.getBoundingClientRect(),
+    }
+  }
+
+  /** The block is exactly as wide as its card, and the caret after it beside it. */
+  function hugs(box: ReturnType<typeof boxes>): void {
+    expect(Math.abs(box.block.left - box.card.left)).toBeLessThanOrEqual(1)
+    expect(Math.abs(box.block.right - box.card.right)).toBeLessThanOrEqual(1)
+    expect(box.caret.left).toBeGreaterThanOrEqual(box.card.right)
+    expect(box.caret.left).toBeLessThanOrEqual(box.card.right + 8)
+  }
+
+  async function align(container: HTMLElement, label: string): Promise<void> {
+    const sheet = await cardSheet(container)
+    await userEvent.click(sheetRow(sheet, label))
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+  }
+
+  // FR-LINK-056, FR-LINK-058, FR-LINK-060, FR-LINK-023: the card, and the
+  // block with it, sits where it is aligned; each choice is stored in the
+  // block as one step of the page editor's history.
+  it('places the card where it is aligned, and undo takes it back', async () => {
+    await page.viewport(1280, 900)
+    const preview = { title: 'Example article', site: 'Example' }
+    const block: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'link',
+      link: { href: HREF, preview },
+    }
+    const container = setup([text('<p>Before</p>'), block, text('<p>After</p>')])
+    const left = await waitFor(() => boxes(container))
+    // The column is wider than the card, so the alignment shows.
+    expect(left.column.width).toBeGreaterThan(left.card.width + 40)
+    expect(Math.abs(left.card.left - left.column.left)).toBeLessThanOrEqual(1)
+    hugs(left)
+
+    await align(container, 'Align centre')
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF, preview, align: 'center' }))
+    await waitFor(() => {
+      const box = boxes(container)
+      const before = box.card.left - box.column.left
+      const after = box.column.right - box.card.right
+      expect(before).toBeGreaterThan(20)
+      expect(Math.abs(before - after)).toBeLessThanOrEqual(1)
+      hugs(box)
+    })
+    const sheet = await cardSheet(container)
+    expect(sheetRow(sheet, 'Align centre').getAttribute('aria-pressed')).toBe('true')
+    await userEvent.click(sheetRow(sheet, 'Align right'))
+    await waitFor(() => expect(document.querySelector('dialog.link-sheet')).toBeNull())
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF, preview, align: 'right' }))
+    await waitFor(() => {
+      const box = boxes(container)
+      expect(Math.abs(box.card.right - box.column.right)).toBeLessThanOrEqual(1)
+      hugs(box)
+    })
+
+    await undo(container, 'Before')
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF, preview, align: 'center' }))
+    await undo(container, 'Before')
+    await waitFor(() => expect(linkOf(1)).toEqual({ href: HREF, preview }))
+    await waitFor(() => {
+      const box = boxes(container)
+      expect(Math.abs(box.card.left - box.column.left)).toBeLessThanOrEqual(1)
+      hugs(box)
+    })
+    expect(requests).toHaveLength(0)
+  })
+
+  // FR-LINK-056, FR-LINK-014: a reader of the page sees the card where its
+  // writer aligned it, and no way to change that.
+  it('shows a reader the card where it is aligned', async () => {
+    await page.viewport(1280, 900)
+    const block: PageSectionEntry = {
+      id: newSectionId(),
+      type: 'link',
+      link: {
+        href: HREF,
+        preview: { title: 'Example article', site: 'Example' },
+        align: 'right',
+      },
+    }
+    const { container } = render(PageSectionsHarness, {
+      sections: [text('<p>Before</p>'), block],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      pageCanWrite: false,
+    })
+    const card = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>('article.link-card')
+      if (!found) throw new Error('card missing')
+      return found
+    })
+    const section = card.closest<HTMLElement>('[data-page-section]')
+    const column = section?.parentElement
+    if (!section || !column) throw new Error('link block missing')
+    expect(section.dataset.align).toBe('right')
+    const box = card.getBoundingClientRect()
+    const room = column.getBoundingClientRect()
+    expect(room.width).toBeGreaterThan(box.width + 40)
+    expect(Math.abs(box.right - room.right)).toBeLessThanOrEqual(1)
+    expect(container.querySelector('.link-align-toggle')).toBeNull()
+  })
+
+  // FR-LINK-056, FR-LINK-019: in a column narrower than the card's widest
+  // size, the card fills it whatever its alignment.
+  it('fills a narrow column whatever its alignment', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      {
+        id: newSectionId(),
+        type: 'link',
+        link: { href: HREF, preview: { title: 'Example article' }, align: 'right' },
+      },
+    ])
+    const box = await waitFor(() => boxes(container))
+    expect(box.column.width).toBeLessThan(640)
+    expect(Math.abs(box.card.left - box.column.left)).toBeLessThanOrEqual(1)
+    expect(Math.abs(box.card.right - box.column.right)).toBeLessThanOrEqual(1)
+    hugs(box)
   })
 })

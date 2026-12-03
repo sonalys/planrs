@@ -88,6 +88,9 @@
     onSetLinkBlockLayout?: ComponentProps<
       typeof PageSections
     >['setLinkBlockLayout']
+    onSetLinkBlockAlign?: ComponentProps<
+      typeof PageSections
+    >['setLinkBlockAlign']
     onLinkBlockAdded?: ComponentProps<typeof PageSections>['linkBlockAdded']
     /** FR-IMAGE-044, FR-IMAGE-046: store an image's layout; none unless given. */
     onSetImageLayout?: ComponentProps<typeof PageSections>['setImageLayout']
@@ -139,6 +142,7 @@
     onRequestLinkBlockPreview,
     onShowLinkBlockAsLink,
     onSetLinkBlockLayout,
+    onSetLinkBlockAlign,
     onLinkBlockAdded,
     onSetImageLayout,
   }: Props = $props()
@@ -262,6 +266,8 @@
     showLinkBlockAsLink: onShowLinkBlockAsLink,
     // svelte-ignore state_referenced_locally
     setLinkBlockLayout: onSetLinkBlockLayout,
+    // svelte-ignore state_referenced_locally
+    setLinkBlockAlign: onSetLinkBlockAlign,
     // svelte-ignore state_referenced_locally
     linkBlockAdded: onLinkBlockAdded,
     // svelte-ignore state_referenced_locally

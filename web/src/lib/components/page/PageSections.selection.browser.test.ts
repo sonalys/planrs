@@ -1413,6 +1413,43 @@ describe('PageSections caret after a block from a press beside it', () => {
     expect(onRemoveBlockEnd).toHaveBeenCalledTimes(ids.length)
   })
 
+  // FR-SECTION-115, FR-SECTION-097
+  it('shows the caret after a block from the press itself, near the block and far from it', async () => {
+    const { container, block, caretOf, press } = await setupBlocks()
+    // The wide margin a wide window leaves beside the page column.
+    container.style.paddingRight = '320px'
+    const ids = [tableBlock, viewBlock, canvasBlock, imageBlock, emptyChecklist]
+    for (const id of ids) {
+      for (const far of [false, true]) {
+        const caret = caretOf(id)
+        const box = block(id).getBoundingClientRect()
+        const x = far
+          ? container.getBoundingClientRect().right - 10
+          : box.right + 16
+        // What the press leaves once the page has handled it, before the
+        // browser does anything more: a browser that does not put a cleared
+        // selection back would show no caret at all from here.
+        let shown: boolean | null = null
+        const watch = (): void => {
+          const selection = window.getSelection()
+          shown =
+            document.activeElement === caret &&
+            selection?.rangeCount === 1 &&
+            selection.isCollapsed &&
+            caret.contains(selection.anchorNode)
+        }
+        window.addEventListener('mousedown', watch)
+        try {
+          await press(x, box.top + box.height / 2)
+        } finally {
+          window.removeEventListener('mousedown', watch)
+        }
+        expect(shown, `${id} ${far ? 'far from' : 'near'} the block`).toBe(true)
+        await expectCaretAfter(block(id), caret)
+      }
+    }
+  })
+
   // FR-SECTION-083, FR-SECTION-050
   it('puts the caret just right of a narrow image from a press beside it in its frame', async () => {
     const { block, caretOf, picture, press, onRemoveBlockEnd } =
@@ -1561,6 +1598,107 @@ describe('PageSections caret after a block from a press beside it', () => {
     // A line of text at the press's height keeps the caret on that line.
     await waitFor(() => expect(document.activeElement).toBe(first))
     expect(document.activeElement).not.toBe(startOf(checklist))
+  })
+})
+
+describe('PageSections caret at the end of a wrapped line', () => {
+  const wrapped = '0190a000-0000-7000-8000-000000000b01'
+  const words =
+    'alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma tau upsilon phi chi psi omega'
+
+  interface VisualLine {
+    /** The offset after the line's last character, before any space. */
+    end: number
+    middle: number
+    height: number
+  }
+
+  /** The lines `text` is laid out in, from the boxes of its characters. */
+  function visualLines(text: Text): VisualLine[] {
+    const lines: Array<VisualLine & { top: number; bottom: number }> = []
+    const range = document.createRange()
+    for (let index = 0; index < text.length; index += 1) {
+      range.setStart(text, index)
+      range.setEnd(text, index + 1)
+      const box = range.getClientRects()[0]
+      if (!box || box.height <= 0) continue
+      const middle = (box.top + box.bottom) / 2
+      let line = lines.at(-1)
+      if (!line || middle > line.bottom) {
+        line = { end: index, middle, height: box.height, top: box.top, bottom: box.bottom }
+        lines.push(line)
+      }
+      if (text.data.charAt(index) !== ' ') line.end = index + 1
+    }
+    return lines.map(({ end, middle, height }) => ({ end, middle, height }))
+  }
+
+  // FR-SECTION-116, FR-SECTION-070
+  it('shows the caret at the end of the line pressed beside, not at the start of the next', async () => {
+    const { container } = render(PageSectionsHarness, {
+      sections: [section(wrapped, { type: 'text', value: `<p>${words}</p>` })],
+      singlePageRoot: true,
+      newSectionAfterKey: null,
+      checklistItems: [],
+      checklistSupported: true,
+    })
+    // A narrow column with margins beside it, so the paragraph wraps.
+    container.style.padding = '40px 120px'
+    container.style.inlineSize = '520px'
+    const paragraph = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        `[data-page-section="${wrapped}"] p`,
+      )
+      if (!(found?.firstChild instanceof Text)) throw new Error('text missing')
+      return found
+    })
+    const text = paragraph.firstChild as Text
+    const lines = visualLines(text)
+    expect(lines.length).toBeGreaterThan(2)
+
+    // Every line but the last wraps at a space.
+    for (const line of lines.slice(0, -1)) {
+      const box = container.getBoundingClientRect()
+      await userEvent.pointer([
+        {
+          target: container,
+          coords: { x: box.width - 12, y: line.middle - box.top },
+          keys: '[MouseLeft]',
+        },
+      ])
+      await waitFor(() =>
+        expect(window.getSelection()?.anchorNode).toBe(text),
+      )
+      const selection = window.getSelection()
+      expect(selection?.isCollapsed).toBe(true)
+      // After the line's last word, before the space it wraps at: after that
+      // space is also the start of the next line.
+      expect(selection?.anchorOffset).toBe(line.end)
+      const drawn = [...(selection?.getRangeAt(0).getClientRects() ?? [])]
+      expect(drawn.length).toBeGreaterThan(0)
+      for (const rect of drawn) {
+        expect(
+          Math.abs((rect.top + rect.bottom) / 2 - line.middle),
+        ).toBeLessThan(line.height / 2)
+      }
+    }
+
+    // A key typed there goes on the line's last word.
+    const [first] = lines
+    if (!first) throw new Error('line missing')
+    const box = container.getBoundingClientRect()
+    await userEvent.pointer([
+      {
+        target: container,
+        coords: { x: box.width - 12, y: first.middle - box.top },
+        keys: '[MouseLeft]',
+      },
+    ])
+    const lastWord = text.data.slice(0, first.end).split(' ').at(-1) ?? ''
+    await userEvent.keyboard('Z')
+    await waitFor(() =>
+      expect(paragraph.textContent).toContain(`${lastWord}Z `),
+    )
   })
 })
 

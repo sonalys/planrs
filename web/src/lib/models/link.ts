@@ -1,4 +1,5 @@
 import { tryDocumentId, type DocumentId } from './ids'
+import type { BlockAlign } from './types'
 
 /**
  * A link with an optional preview (DR-0047). The same value is a `url`
@@ -130,6 +131,22 @@ export type LinkShownAs = 'link' | LinkCardLayout
  */
 export function linkBlockLayout(value: unknown): LinkCardLayout {
   return isRecord(value) && value.layout === 'stacked' ? 'stacked' : 'side'
+}
+
+/**
+ * Where a link block's card sits in the page column (FR-LINK-056,
+ * DR-0059): `left`, the default and stored as no `align`, `center`, or
+ * `right`.
+ */
+export type LinkCardAlign = 'left' | BlockAlign
+
+/**
+ * The alignment of a stored or pasted link block value: `center` or `right`
+ * when it says so, `left` for anything else (FR-LINK-059).
+ */
+export function linkBlockAlign(value: unknown): LinkCardAlign {
+  if (!isRecord(value)) return 'left'
+  return value.align === 'center' || value.align === 'right' ? value.align : 'left'
 }
 
 /** How a link is shown; `compact` unless it says `preview`. */

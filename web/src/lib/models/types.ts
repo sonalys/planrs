@@ -246,16 +246,24 @@ export interface ImageBlockConfig {
   align?: ImageAlign
 }
 
+/**
+ * Where a block sits in the page column besides the left, which is the
+ * absence of an alignment (DR-0049, DR-0059).
+ */
+export type BlockAlign = 'center' | 'right'
+
 /** Where an image sits in the page column besides the left (DR-0049). */
-export type ImageAlign = 'center' | 'right'
+export type ImageAlign = BlockAlign
 
 /**
  * A link block (FR-LINK): the link and the preview its writer stored, without
- * the `display` a property's link has (DR-0047), and its card layout:
- * `stacked`, or left out for the default side layout (DR-0048).
+ * the `display` a property's link has (DR-0047), its card layout: `stacked`,
+ * or left out for the default side layout (DR-0048), and its card alignment:
+ * left out for the default left (FR-LINK-056, DR-0059).
  */
 export type LinkBlockConfig = Omit<LinkValue, 'display'> & {
   layout?: 'stacked'
+  align?: BlockAlign
 }
 
 type HeadingLevel = 1 | 2 | 3

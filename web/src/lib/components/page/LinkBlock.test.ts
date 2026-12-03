@@ -300,3 +300,145 @@ describe('LinkBlock', () => {
     expect(screen.getByRole('button', { name: /^Show as link/ })).toBeTruthy()
   })
 })
+
+describe('LinkBlock alignment', () => {
+  const link = { href: 'https://example.com/a', preview }
+
+  function toggle(): HTMLElement {
+    return screen.getByRole('button', { name: 'Alignment: Example article' })
+  }
+
+  function panel(container: HTMLElement): HTMLElement {
+    const found = container.querySelector<HTMLElement>('.link-align-panel')
+    if (!found) throw new Error('alignment panel missing')
+    return found
+  }
+
+  function pressed(container: HTMLElement): string[] {
+    return [...panel(container).querySelectorAll('button')]
+      .filter((button) => button.getAttribute('aria-pressed') === 'true')
+      .map((button) => button.getAttribute('aria-label') ?? '')
+  }
+
+  // FR-LINK-056, FR-LINK-014, FR-LINK-057: a reader sees the card where it
+  // was aligned, with no way to change it.
+  it('offers a reader no alignment button or panel', () => {
+    const { container } = render(LinkBlock, {
+      link: { ...link, align: 'center' },
+      canWrite: false,
+      onAlignChange: vi.fn(),
+    })
+    expect(screen.queryByRole('button', { name: /^Alignment/ })).toBeNull()
+    expect(container.querySelector('.link-align-panel')).toBeNull()
+  })
+
+  // FR-LINK-057: a writer opens the panel from its button; the button
+  // draws the alignment in force, which the panel shows pressed.
+  it('opens the panel from its button with the alignment in force pressed', async () => {
+    const { container } = render(LinkBlock, {
+      link: { ...link, align: 'right' },
+      canWrite: true,
+      onAlignChange: vi.fn(),
+    })
+    const button = toggle()
+    expect(container.querySelector('.link-card-actions')?.contains(button)).toBe(true)
+    expect(button.querySelector('.align-glyph')?.getAttribute('data-align')).toBe('right')
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(panel(container).hidden).toBe(true)
+    expect(button.getAttribute('aria-controls')).toBe(panel(container).id)
+
+    await fireEvent.click(button)
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    expect(panel(container).hidden).toBe(false)
+    expect(
+      screen.getByRole('group', { name: 'Align' }).querySelectorAll('button'),
+    ).toHaveLength(3)
+    expect(pressed(container)).toEqual(['Align right'])
+    // The button closes it again.
+    await fireEvent.click(button)
+    expect(panel(container).hidden).toBe(true)
+  })
+
+  // FR-LINK-058: only another alignment is reported; the panel stays open.
+  it('reports only an alignment other than the one in force', async () => {
+    const onAlignChange = vi.fn()
+    const { container } = render(LinkBlock, {
+      link,
+      canWrite: true,
+      onAlignChange,
+    })
+    await fireEvent.click(toggle())
+    expect(pressed(container)).toEqual(['Align left'])
+    await fireEvent.click(screen.getByRole('button', { name: 'Align left' }))
+    expect(onAlignChange).not.toHaveBeenCalled()
+    await fireEvent.click(screen.getByRole('button', { name: 'Align centre' }))
+    expect(onAlignChange).toHaveBeenCalledExactlyOnceWith('center')
+    await fireEvent.click(screen.getByRole('button', { name: 'Align right' }))
+    expect(onAlignChange).toHaveBeenLastCalledWith('right')
+    expect(panel(container).hidden).toBe(false)
+  })
+
+  // FR-LINK-057: Escape closes the panel and gives focus back to the
+  // button; so do a press outside the block and focus leaving it.
+  it('closes on Escape, a press outside, and focus leaving the block', async () => {
+    const outside = document.createElement('button')
+    document.body.append(outside)
+    try {
+      const { container } = render(LinkBlock, {
+        link,
+        canWrite: true,
+        onAlignChange: vi.fn(),
+      })
+      await fireEvent.click(toggle())
+      const centre = screen.getByRole('button', { name: 'Align centre' })
+      centre.focus()
+      await fireEvent.keyDown(centre, { key: 'Escape' })
+      expect(panel(container).hidden).toBe(true)
+      expect(document.activeElement).toBe(toggle())
+
+      await fireEvent.click(toggle())
+      // A press inside the block keeps it open; one outside closes it.
+      await fireEvent.pointerDown(centre)
+      expect(panel(container).hidden).toBe(false)
+      await fireEvent.pointerDown(outside)
+      expect(panel(container).hidden).toBe(true)
+
+      await fireEvent.click(toggle())
+      centre.focus()
+      // Focus moving within the block keeps it open; leaving closes it.
+      await fireEvent.focusOut(centre, { relatedTarget: toggle() })
+      expect(panel(container).hidden).toBe(false)
+      await fireEvent.focusOut(centre, { relatedTarget: outside })
+      expect(panel(container).hidden).toBe(true)
+    } finally {
+      outside.remove()
+    }
+  })
+
+  // FR-LINK-057: a canvas link object has no alignment to choose.
+  it('offers no alignment without a way to store it', () => {
+    render(LinkBlock, { link, canWrite: true, onLayoutChange: vi.fn() })
+    expect(screen.queryByRole('button', { name: /^Alignment/ })).toBeNull()
+  })
+
+  // FR-LINK-049, FR-LINK-059: Copy link copies the alignment.
+  it('copies the alignment with the block', async () => {
+    const copied: ClipboardContent[] = []
+    setClipboardAccess({
+      canWrite: () => true,
+      write: async (content) => {
+        copied.push(content)
+      },
+    })
+    try {
+      render(LinkBlock, { link: { ...link, align: 'center' } })
+      await fireEvent.click(screen.getByRole('button', { name: 'Copy link' }))
+      await vi.waitFor(() => expect(copied).toHaveLength(1))
+      expect(parsePageClipboard(copied[0]?.getData(PAGE_CLIPBOARD_MIME) ?? '')).toEqual([
+        { type: 'link', link: { ...link, align: 'center' } },
+      ])
+    } finally {
+      setClipboardAccess(null)
+    }
+  })
+})
