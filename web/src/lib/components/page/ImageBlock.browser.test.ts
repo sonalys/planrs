@@ -18,6 +18,7 @@ import {
   newDocumentId,
   newSectionId,
 } from '@/lib/models/ids'
+import type { ChecklistItemState } from '@/lib/models/checklist'
 import { SECTION_COMMANDS } from '@/lib/models/sectionCommands'
 import type { PageSectionEntry } from '@/lib/models/types'
 import { copiedContent, useTestClipboard } from '@/test/clipboard'
@@ -125,10 +126,15 @@ function transfer(files: File[], text?: string, html?: string): DataTransfer {
 function setup(
   sections: PageSectionEntry[],
   onPasteImageFiles: typeof pasteImageFiles = pasteImageFiles,
+  options: {
+    lists?: Record<string, ChecklistItemState[]>
+    pageCanWrite?: boolean
+  } = {},
 ): HTMLElement {
   const { container } = render(PageStructureHarness, {
     sections,
-    lists: {},
+    lists: options.lists ?? {},
+    pageCanWrite: options.pageCanWrite ?? true,
     onBlocks: (next: PageSectionEntry[]) => {
       blocks = next
       blockWrites += 1
@@ -207,7 +213,7 @@ function paste(target: HTMLElement, data: DataTransfer): ClipboardEvent {
 }
 
 function drag(
-  type: 'dragover' | 'drop',
+  type: 'dragover' | 'dragleave' | 'drop',
   target: Element,
   data: DataTransfer,
   at?: { x: number; y: number },
@@ -1622,5 +1628,340 @@ describe('image blocks copied as blocks', () => {
       type: 'image',
       image: { blob, alt: 'Plan' },
     })
+  })
+})
+
+describe('the drop preview of dragged images', () => {
+  /** A point just inside the character at `offset`, to drop right before it. */
+  function beforeCharacter(
+    element: HTMLElement,
+    offset: number,
+  ): { x: number; y: number } {
+    const node = element.firstChild
+    if (!node) throw new Error('no text')
+    const range = document.createRange()
+    range.setStart(node, offset)
+    range.setEnd(node, offset + 1)
+    const box = range.getBoundingClientRect()
+    return { x: box.left + 1, y: box.top + box.height / 2 }
+  }
+
+  /** A point right of the last line of `element`'s text. */
+  function afterText(element: HTMLElement): { x: number; y: number } {
+    const range = document.createRange()
+    range.selectNodeContents(element)
+    const box = range.getBoundingClientRect()
+    return { x: box.right + 10, y: box.top + box.height / 2 }
+  }
+
+  /** A drag over a point reaches what is drawn there, as the browser's does. */
+  function dragOver(data: DataTransfer, at: { x: number; y: number }): DragEvent {
+    return drag('dragover', document.elementFromPoint(at.x, at.y) ?? document.body, data, at)
+  }
+
+  function shownPreview(container: HTMLElement): Promise<HTMLElement> {
+    return waitFor(() => {
+      const found = container.querySelector<HTMLElement>('[data-image-drop-preview]')
+      if (!found) throw new Error('no drop preview')
+      return found
+    })
+  }
+
+  function preview(container: HTMLElement): HTMLElement | null {
+    return container.querySelector<HTMLElement>('[data-image-drop-preview]')
+  }
+
+  function sectionOf(element: Element): Element | null {
+    return element.closest('[data-section-id], [data-section-widget-frame]')
+  }
+
+  function nextFrame(): Promise<void> {
+    return new Promise((resolve) => requestAnimationFrame(() => resolve()))
+  }
+
+  function entries(list: string, labels: string[]): ChecklistItemState[] {
+    return labels.map((label, index) => ({
+      key: `block:${list}:${index}`,
+      index,
+      indent: 0,
+      targetId: documentId(`0190a000-0000-7000-8000-0000000000e${index}`),
+      mapping: { label: 'title', done: 'done' },
+      values: {},
+      labelIsProperty: false,
+      label: `<p>${label}</p>`,
+      done: false,
+      loaded: true,
+      status: 'live',
+    }))
+  }
+
+  // FR-IMAGE-050, FR-IMAGE-051, FR-IMAGE-052, FR-IMAGE-055, FR-IMAGE-057
+  it('shows a default box per dragged image where the drop divides the text, and drops there', async () => {
+    const container = setup([
+      text('<p>Before</p>'),
+      text('<p>Lorem ipsum dolor</p>'),
+      text('<p>After</p>'),
+    ])
+    const divided = await paragraph(container, 'Lorem ipsum dolor')
+    const after = await paragraph(container, 'After')
+    const afterTop = after.getBoundingClientRect().top
+    const writes = blockWrites
+    const files = transfer([
+      await png('one.png'),
+      new File(['x'], 'notes.txt', { type: 'text/plain' }),
+      await png('two.png'),
+    ])
+    dragOver(files, beforeCharacter(divided, 6))
+    const shown = await shownPreview(container)
+
+    // Between the text before the drop point and the text after it.
+    expect(shown.parentElement).toBe(divided)
+    expect(shown.previousSibling?.textContent).toBe('Lorem ')
+    expect(shown.nextSibling?.textContent).toBe('ipsum dolor')
+    // One box per image, each the default box of an image block.
+    const boxes = [...shown.querySelectorAll<HTMLElement>('.image-drop-preview-box')]
+    expect(boxes).toHaveLength(2)
+    for (const box of boxes) {
+      const { width, height } = box.getBoundingClientRect()
+      expect(width).toBeGreaterThan(0)
+      expect(width).toBeLessThanOrEqual(320)
+      expect(height).toBeCloseTo((width * 3) / 4, 0)
+    }
+    // The text after the drop point starts a line of its own below the
+    // boxes, and the blocks below make room for them.
+    const rest = document.createRange()
+    rest.selectNodeContents(shown.nextSibling as Node)
+    const last = boxes[1]?.getBoundingClientRect()
+    expect(rest.getBoundingClientRect().top).toBeGreaterThanOrEqual(last?.bottom ?? 0)
+    expect(Math.abs(rest.getBoundingClientRect().left - divided.getBoundingClientRect().left)).toBeLessThan(1)
+    expect(after.getBoundingClientRect().top - afterTop).toBeGreaterThan(
+      2 * (last?.height ?? 0),
+    )
+    // FR-IMAGE-057: no text drop caret while the preview shows.
+    expect(document.body.classList.contains('image-drop-previewing')).toBe(true)
+    // The preview is not page content.
+    expect(blockWrites).toBe(writes)
+
+    // FR-IMAGE-055: dropped on the preview itself, the images go where it
+    // stands.
+    const box = boxes[0]
+    if (!box) throw new Error('box missing')
+    const dropped = drag('drop', box, files, middle(box))
+    expect(dropped.defaultPrevented).toBe(true)
+    expect(preview(container)).toBeNull()
+    expect(document.body.classList.contains('image-drop-previewing')).toBe(false)
+    // The block list keeps a divided block's first text; the page shows it.
+    await waitFor(() =>
+      expect(
+        [...flowEditor(container).children].map((node) =>
+          node.querySelector('.image-block')
+            ? 'image'
+            : (node.querySelector('p')?.textContent ?? '').trim(),
+        ),
+      ).toEqual(['Before', 'Lorem', 'image', 'image', 'ipsum dolor', 'After']),
+    )
+    expect(kinds().filter((kind) => kind.startsWith('image'))).toEqual([
+      'image one',
+      'image two',
+    ])
+    expect(uploads).toHaveLength(2)
+  })
+
+  // FR-IMAGE-052, FR-IMAGE-055
+  it('stands before a block at the start of its text, after it at its end, and in place of an empty one', async () => {
+    const container = setup([text('<p>One</p>'), text('<p></p>'), text('<p>Two</p>')])
+    const one = await paragraph(container, 'One')
+    const two = await paragraph(container, 'Two')
+    const files = transfer([await png('dropped.png')])
+
+    dragOver(files, beforeCharacter(two, 0))
+    expect((await shownPreview(container)).nextElementSibling).toBe(sectionOf(two))
+
+    dragOver(files, afterText(one))
+    await waitFor(() =>
+      expect(preview(container)?.previousElementSibling).toBe(sectionOf(one)),
+    )
+
+    const empty = flowEditor(container).querySelectorAll('p')[1]
+    if (!(empty instanceof HTMLElement)) throw new Error('empty line missing')
+    const emptySection = sectionOf(empty)
+    dragOver(files, middle(empty))
+    await waitFor(() =>
+      expect(emptySection?.hasAttribute('data-image-drop-replaced')).toBe(true),
+    )
+    expect(emptySection?.getClientRects()).toHaveLength(0)
+    const shown = await shownPreview(container)
+    expect(shown.nextElementSibling).toBe(emptySection)
+    expect(shown.previousElementSibling).toBe(sectionOf(one))
+
+    drag('drop', shown, files, middle(shown))
+    await waitFor(() =>
+      expect(kinds()).toEqual(['text One', 'image dropped', 'text Two']),
+    )
+  })
+
+  // FR-IMAGE-053, FR-IMAGE-003, FR-IMAGE-055
+  it('stands right after a block, also over a checklist entry, and at the end below the last block', async () => {
+    const checklist = newSectionId()
+    const blob = documentId('0190a000-0000-7000-8000-0000000000d5')
+    const container = setup(
+      [
+        text('<p>Intro</p>'),
+        image(blob, 'Plan'),
+        { id: checklist, type: 'checklist' },
+        text('<p>Outro</p>'),
+      ],
+      pasteImageFiles,
+      { lists: { [checklist]: entries(checklist, ['First entry']) } },
+    )
+    await paragraph(container, 'Outro')
+    const files = transfer([await png('dropped.png')])
+
+    const imageSection = container.querySelector('.image-section')
+    if (!imageSection) throw new Error('image block missing')
+    dragOver(files, middle(imageSection))
+    expect((await shownPreview(container)).previousElementSibling).toBe(
+      sectionOf(imageSection),
+    )
+
+    const entry = await waitFor(() => {
+      const found = container.querySelector<HTMLElement>(
+        '.checklist-block [contenteditable="true"]',
+      )
+      if (!found?.textContent?.includes('First entry')) {
+        throw new Error('checklist entry missing')
+      }
+      return found
+    })
+    const at = middle(entry)
+    dragOver(files, at)
+    await waitFor(() =>
+      expect(preview(container)?.previousElementSibling).toBe(sectionOf(entry)),
+    )
+    // The entry's text refuses the files; the page adds them after the
+    // checklist, where the preview stands.
+    drag('drop', document.elementFromPoint(at.x, at.y) ?? entry, files, at)
+    await waitFor(() =>
+      expect(kinds()).toEqual([
+        'text Intro',
+        'image Plan',
+        'checklist',
+        'image dropped',
+        'text Outro',
+      ]),
+    )
+    expect(preview(container)).toBeNull()
+
+    const page = container.querySelector('.page-selection-bridge')
+    if (!page) throw new Error('page missing')
+    const box = page.getBoundingClientRect()
+    drag('dragover', document.body, files, {
+      x: box.left + box.width / 2,
+      y: box.bottom + 20,
+    })
+    const shown = await shownPreview(container)
+    expect(shown.nextElementSibling).toBeNull()
+    expect(shown.parentElement).toBe(flowEditor(container))
+  })
+
+  // FR-IMAGE-054
+  it('stays where it is while the pointer is over it', async () => {
+    const container = setup([
+      text('<p>Lorem ipsum dolor sit amet</p>'),
+      text('<p>After</p>'),
+    ])
+    const divided = await paragraph(container, 'Lorem ipsum dolor sit amet')
+    const files = transfer([await png('dropped.png')])
+    dragOver(files, beforeCharacter(divided, 12))
+    const shown = await shownPreview(container)
+    const before = shown.previousSibling?.textContent
+    const box = shown.querySelector('.image-drop-preview-box')
+    if (!box) throw new Error('box missing')
+    const bounds = box.getBoundingClientRect()
+    // Over its left half, below the line the text before it ends on.
+    for (const at of [
+      { x: bounds.left + 4, y: bounds.top + 4 },
+      { x: bounds.left + bounds.width / 2, y: bounds.bottom - 4 },
+    ]) {
+      dragOver(files, at)
+      await nextFrame()
+      expect(preview(container)).toBe(shown)
+      expect(shown.previousSibling?.textContent).toBe(before)
+    }
+  })
+
+  // FR-IMAGE-056, FR-IMAGE-053
+  it('goes away when the drag leaves the page or the window, or a block takes it', async () => {
+    const blob = documentId('0190a000-0000-7000-8000-0000000000d6')
+    const container = setup([text('<p>Lorem ipsum</p>'), image(blob, 'Plan')])
+    const divided = await paragraph(container, 'Lorem ipsum')
+    const files = transfer([await png('dropped.png')])
+    // Measured before the preview divides the text, which keeps it there.
+    const at = beforeCharacter(divided, 6)
+    const show = async (): Promise<void> => {
+      dragOver(files, at)
+      await shownPreview(container)
+    }
+
+    // Out of the page, over the rest of the app.
+    await show()
+    drag('dragover', document.body, files, { x: 1, y: 1 })
+    expect(preview(container)).toBeNull()
+    expect(document.body.classList.contains('image-drop-previewing')).toBe(false)
+
+    // Out of the window, or cancelled: a leave with nothing over after it.
+    await show()
+    drag('dragleave', divided, files)
+    await waitFor(() => expect(preview(container)).toBeNull())
+
+    // A leave followed by a drag over something else keeps it.
+    await show()
+    drag('dragleave', divided, files)
+    dragOver(files, at)
+    await new Promise((resolve) => setTimeout(resolve, 150))
+    expect(preview(container)).not.toBeNull()
+
+    // A block that takes dropped files itself, as a canvas does, keeps the
+    // drag from the page.
+    const imageSection = container.querySelector<HTMLElement>('.image-section')
+    if (!imageSection) throw new Error('image block missing')
+    const keep = (event: Event): void => event.stopPropagation()
+    imageSection.addEventListener('dragover', keep)
+    try {
+      drag('dragover', imageSection, files, middle(imageSection))
+      await nextFrame()
+      await nextFrame()
+      expect(preview(container)).toBeNull()
+    } finally {
+      imageSection.removeEventListener('dragover', keep)
+    }
+
+    // A drop elsewhere ends the drag.
+    await show()
+    drag('drop', document.body, files, { x: 1, y: 1 })
+    await nextFrame()
+    expect(preview(container)).toBeNull()
+    expect(uploads).toHaveLength(0)
+  })
+
+  // FR-IMAGE-058
+  it('shows nothing for a drag without images or on a page the member can only read', async () => {
+    const container = setup([text('<p>Lorem ipsum</p>')])
+    const divided = await paragraph(container, 'Lorem ipsum')
+    dragOver(
+      transfer([new File(['x'], 'notes.txt', { type: 'text/plain' })]),
+      beforeCharacter(divided, 6),
+    )
+    await nextFrame()
+    expect(preview(container)).toBeNull()
+    cleanup()
+
+    const readable = setup([text('<p>Lorem ipsum</p>')], pasteImageFiles, {
+      pageCanWrite: false,
+    })
+    const shown = await paragraph(readable, 'Lorem ipsum')
+    dragOver(transfer([await png('dropped.png')]), beforeCharacter(shown, 6))
+    await nextFrame()
+    expect(preview(readable)).toBeNull()
   })
 })

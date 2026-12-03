@@ -37,6 +37,22 @@ export function carriesFiles(transfer: DataTransfer | null): boolean {
   }
 }
 
+/**
+ * FR-IMAGE-051: how many image files a drag over the page carries. While the
+ * drag is under way the browser shows each file's kind and media type but
+ * not the file, so the count is taken from those. When it tells no types,
+ * every file counts as an image; when it lists no files, there is one.
+ */
+export function draggedImageCount(transfer: DataTransfer | null): number {
+  if (!carriesFiles(transfer)) return 0
+  const files = Array.from(transfer?.items ?? []).filter(
+    (item) => item.kind === 'file',
+  )
+  if (files.length === 0) return 1
+  if (files.every((item) => item.type === '')) return files.length
+  return files.filter((item) => item.type.startsWith('image/')).length
+}
+
 let pickerInput: HTMLInputElement | null = null
 
 /**

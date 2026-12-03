@@ -3194,6 +3194,55 @@ img.image-block-focus:focus {
   margin-inline-start: auto;
 }
 
+/* FR-IMAGE-050–FR-IMAGE-052: the drop preview of dragged image files. One
+   box per image, where the drop adds it, spaced as image blocks are: the
+   default box of an image whose size is not known yet (FR-IMAGE-012), at
+   the left. The spacing is padding, not margin, so a pointer anywhere over
+   the room the preview makes is over the preview (FR-IMAGE-054). */
+.image-drop-preview {
+  display: flow-root;
+  white-space: normal;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Dividing a text block, the preview starts a block of its own below the
+   text before the drop point. */
+.image-drop-preview-split {
+  padding-block-start: var(--section-gap);
+}
+
+.image-drop-preview-block {
+  padding-block: 4px calc(4px + var(--section-gap));
+}
+
+.image-drop-preview-box {
+  box-sizing: border-box;
+  inline-size: 320px;
+  max-inline-size: 100%;
+  aspect-ratio: 4 / 3;
+  border: 2px dashed var(--drop-preview-color, var(--accent));
+  border-radius: 4px;
+  background: var(--drop-preview-fill, var(--accent-soft));
+}
+
+@media (forced-colors: active) {
+  .image-drop-preview-box {
+    border-color: Highlight;
+  }
+}
+
+/* FR-IMAGE-052: the empty text block the dropped images will replace. */
+.flow-section[data-image-drop-replaced] {
+  display: none;
+}
+
+/* FR-IMAGE-057: the preview replaces the text drop caret. */
+body.image-drop-previewing .prosemirror-dropcursor-block,
+body.image-drop-previewing .prosemirror-dropcursor-inline {
+  display: none;
+}
+
 /* FR-IMAGE-043: the resize handle, a knob on the image's bottom corner away
    from its alignment. Shown like Download (FR-IMAGE-041): on hover and while
    focus is in the block, and while a resize is under way. The figure's 4px
