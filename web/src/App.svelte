@@ -49,6 +49,7 @@
     pollPendingSyncCount,
     scheduleWorkspaceCache,
     syncTransportWithNetwork,
+    watchSyncProgress,
     workspace,
   } from './lib/app/connection.svelte'
   import {
@@ -134,6 +135,7 @@
   $effect(syncTransportWithNetwork)
   $effect(syncTabTitle)
   $effect(pollPendingSyncCount)
+  $effect(watchSyncProgress)
   $effect(trackOfflineDependencies)
   $effect(focusFirstFolderDocument)
   $effect(retryMissingWorkspaceIndex)

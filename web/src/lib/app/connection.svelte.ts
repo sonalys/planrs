@@ -5,6 +5,7 @@ import {
   forgetDocument,
   onDeviceDataClear,
   onOfflineStorageProblem,
+  onUnsentChange,
   type OfflineStorageProblem,
   pendingDocumentUpdateCount,
   queuedBlobCount,
@@ -42,6 +43,7 @@ import {
   readDeviceOwner,
   replayAllowed,
 } from './session.svelte'
+import { SyncProgress } from './syncProgress.svelte'
 import { resolvePageTree, workspaceIndexState } from './workspaceIndex.svelte'
 
 class ConnectionState {
@@ -267,9 +269,86 @@ export async function countUnsentChanges({
   )
 }
 
+/** FR-SIDEBAR-066–FR-SIDEBAR-072: the sync indicator's dot or ring. */
+export const syncProgress = new SyncProgress()
+
 /**
- * The connection popover reads the unsent-change count on demand so watching
- * it does not add background work.
+ * FR-SIDEBAR-068: while changes wait and the connection is up, how often
+ * they are counted again. Most changes say when they leave a queue; this
+ * catches those another tab of the device sends.
+ */
+export const SYNC_RECOUNT_MS = 300
+
+let unsentCounting = false
+let unsentCountAgain = false
+let unsentWaiting = 0
+let unsentRecountTimer: ReturnType<typeof setTimeout> | null = null
+
+/**
+ * Count the unsent changes for the indicator and its accessible name
+ * (FR-SIDEBAR-073). One count runs at a time; changes heard meanwhile ask
+ * for one more.
+ */
+async function countForIndicator(): Promise<void> {
+  if (unsentCounting) {
+    unsentCountAgain = true
+    return
+  }
+  unsentCounting = true
+  try {
+    do {
+      unsentCountAgain = false
+      unsentWaiting = await countUnsentChanges()
+      pendingSyncCount = unsentWaiting
+      pendingSyncLoaded = true
+      syncProgress.record(unsentWaiting)
+    } while (unsentCountAgain)
+  } catch {
+    // Unreadable queues count as nothing to show; the next change asks again.
+    unsentWaiting = 0
+  } finally {
+    unsentCounting = false
+  }
+  scheduleIndicatorRecount()
+}
+
+function scheduleIndicatorRecount(): void {
+  if (unsentRecountTimer !== null) return
+  if (unsentWaiting === 0 || !connectionState.connectionOnline) return
+  unsentRecountTimer = setTimeout(() => {
+    unsentRecountTimer = null
+    void countForIndicator()
+  }, SYNC_RECOUNT_MS)
+}
+
+function stopIndicatorRecount(): void {
+  if (unsentRecountTimer === null) return
+  clearTimeout(unsentRecountTimer)
+  unsentRecountTimer = null
+}
+
+/**
+ * Keep the sync indicator current: count again whenever a queue of unsent
+ * changes changes, and when the connection comes or goes. For an `$effect`,
+ * which runs it again when the connection changes.
+ */
+export function watchSyncProgress(): () => void {
+  const online = connectionState.connectionOnline
+  return untrack(() => {
+    syncProgress.setOnline(online)
+    stopIndicatorRecount()
+    const stop = onUnsentChange(() => void countForIndicator())
+    void countForIndicator()
+    return () => {
+      stop()
+      stopIndicatorRecount()
+    }
+  })
+}
+
+/**
+ * The connection popover reads the unsent-change count again while it is
+ * open; the indicator keeps it current otherwise (FR-SIDEBAR-073).
  */
 export async function refreshPendingSyncCount(): Promise<void> {
   if (!pendingSyncLoaded) pendingSyncLoading = true

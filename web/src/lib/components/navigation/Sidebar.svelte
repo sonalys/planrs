@@ -57,6 +57,13 @@
     signOutError?: string
     sidebarRows: SidebarRow[]
     sidebarWidth: number
+    /**
+     * Whether the sync indicator is a ring because unsent changes are
+     * waiting (FR-SIDEBAR-067), rather than the dot.
+     */
+    syncRing?: boolean
+    /** How far the sync ring is filled, from 0 to 1 (FR-SIDEBAR-068). */
+    syncProgress?: number
     transportDetail: string
     trashDocuments: DocumentSummary[]
     trashError: string
@@ -163,6 +170,8 @@
     signOutError = '',
     sidebarRows,
     sidebarWidth,
+    syncRing = false,
+    syncProgress = 0,
     transportDetail,
     trashDocuments,
     trashError,
@@ -698,9 +707,14 @@
             title={transportDetail || connectionDetail || connectionLabel}
             aria-label={`${connectionLabel}. ${pendingSyncLabel}`}
           >
+            <!-- FR-SIDEBAR-066–FR-SIDEBAR-069: a dot, or a ring filling as
+                 unsent changes reach the server; the summary's name carries
+                 the count (FR-SIDEBAR-073). -->
             <span
               class="connection-dot"
               class:online={connectionOnline}
+              class:syncing={syncRing}
+              style:--sync-progress={syncProgress}
               aria-hidden="true"
             ></span>
           </summary>

@@ -8,6 +8,7 @@
   import {
     connectionState,
     handleConnectionToggle,
+    syncProgress,
   } from '@/lib/app/connection.svelte'
   import { closeContextMenu, openContextMenu } from '@/lib/app/dialogs.svelte'
   import { pageTitle } from '@/lib/app/documents.svelte'
@@ -98,6 +99,8 @@
   signOutAvailable={connectionState.networkOnline}
   signingOut={sessionState.signingOut}
   signOutError={sessionState.signOutError}
+  syncProgress={syncProgress.progress}
+  syncRing={syncProgress.ring}
   sidebarRows={sidebarSelectionState.sidebarRenderRows}
   sidebarWidth={layoutState.sidebarWidth}
   transportDetail={connectionState.transportDetail}
