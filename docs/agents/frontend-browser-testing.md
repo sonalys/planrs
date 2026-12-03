@@ -56,6 +56,24 @@ config afterwards; `git status` must stay clean.
 
 The backend serves the API and WebSocket; Vite serves the UI with HMR.
 
+**Fast path.** `scripts/agent-env.sh` does every step below for this
+checkout: its own Postgres container, ports, loopback host, server build,
+WASM core, backend, and Vite.
+
+```sh
+bash scripts/agent-env.sh up      # launch as a background shell job; stays up
+bash scripts/agent-env.sh wait    # blocks, then: ready http://127.0.x.y:<port>/ (env: <file>)
+bash scripts/agent-env.sh down    # or kill the job; removes everything it started
+```
+
+Stopping removes the database container, so a new start begins at the
+setup screen (step 6); only a killed supervisor's container is reused, and
+`up --fresh` discards it. `up --rebuild` regenerates the WASM core. Ports,
+PIDs, and log paths are in the env file; `status` prints `running <url>`,
+`starting`, or `stopped`. On failure it prints `failed: <step>` and the end
+of that step's log. `make preview` and `make preview-down` run the same
+commands. The steps below are the reference for what it does.
+
 1. **Session-owned Postgres container.** Start a container of your own, named
    after your worktree, on a free port, and record it in your env file:
 

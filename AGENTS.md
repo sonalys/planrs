@@ -244,6 +244,8 @@ unless it is kept apart.
   of stopping it.
 
 The browser-testing guide has the full recipe under "Run the real app".
+Start a preview with `bash scripts/agent-env.sh up` as a background job and
+`bash scripts/agent-env.sh wait` for its URL; stop it with `down`.
 
 ## Definition of done
 
