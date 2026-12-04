@@ -451,13 +451,16 @@ export function variableDescription(handle: AutomationHandle): string {
   return `${kind} · ${typeLabel(handleType(handle))}`
 }
 
-/** Where a variable's values are, to tell two variables apart. */
+/**
+ * Where a variable's values are, to tell two variables apart: a field of a
+ * block of the page (`#block`, DR-0066) is not the property of that name.
+ */
 export function variableKey(handle: AutomationHandle): string {
   if (handle.kind === 'list') return `list=${handle.block}`
   return handleSlots(handle)
     .map(
       ({ field, slot }) =>
-        `${field ?? ''}=${slot.document ?? ''}|${slot.name}${slot.path?.length ? `|${JSON.stringify(slot.path)}` : ''}`,
+        `${field ?? ''}=${slot.block ? `#${slot.block}` : (slot.document ?? '')}|${slot.name}${slot.path?.length ? `|${JSON.stringify(slot.path)}` : ''}`,
     )
     .join('&')
 }
