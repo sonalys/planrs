@@ -2,57 +2,73 @@
 //! spelling of the stored tree that any XML 1.0 parser reads.
 //!
 //! - Elements are the stored elements and attributes the stored attributes,
-//!   typed by the vocabulary (`level="2"` is the integer 2); an always
-//!   stored attribute left out is supplied with its default. An attribute
-//!   the format lists is spelled as it reads: one of the wrong type as its
-//!   default, or not at all when optional, as is an optional `""`.
+//!   typed by the vocabulary (`level="2"` is the integer 2). An attribute
+//!   the format lists reads as it does in the tree: one of the wrong type
+//!   as its default, or as absent when optional, as is an optional `""`;
+//!   an always-stored one left out takes its default.
 //! - Marks are elements around text, nested outermost first in the order of
-//!   [`crate::MARK_ORDER`], and spelled as they read (a known mark of the
-//!   wrong type is not spelled); a mark stays open across an element with
+//!   [`crate::MARK_ORDER`]; a known mark reads as its value does (one of
+//!   the wrong type as no mark). A mark stays open across an element with
 //!   nothing inside.
 //! - Names are ASCII. A name is spelled as it is when it holds only ASCII
-//!   letters, digits, and `-`, and starts with a letter; any other byte is
-//!   `_` and two upper-case hex digits (`_2B` for `+`), a leading digit or
-//!   `-` included, and the empty name is `_`. An element named like a mark
-//!   has its first byte escaped (`_62` is an element `b`). A mark key the
-//!   format does not list is `_-` and its escaped bytes
-//!   (`_-b--aB3_2B_2Fx_3DQ`), which no element name spells.
+//!   letters, digits, and `-`, starts with a letter, and does not start with
+//!   `xml` (in any case); any other byte is `_` and two upper-case hex
+//!   digits (`_2B` for `+`), the first byte of a name that does not start
+//!   as a plain name included, and the empty name is `_`. An element named
+//!   like a mark has its first byte escaped (`_62` is an element `b`). A
+//!   mark key the format does not list is `_-` and its escaped bytes when
+//!   its value is an object of strings (`<_-b--aB3_2B_2Fx_3DQ>`), and `_--`
+//!   and its escaped bytes with the value's JSON in a `json` attribute
+//!   otherwise. Only the canonical spelling of a name is read; an end tag
+//!   is the start tag's name as written.
 //! - Text escapes `&`, `<`, `>`, `"`, and a carriage return; an attribute
 //!   value also a tab and a line break. Characters XML 1.0 forbids are
-//!   never spelled.
+//!   never spelled. Input is normalized as XML normalizes it: a carriage
+//!   return (with the line break after it) in text is a line break, and a
+//!   tab, line break, or carriage return in an attribute value is a space.
 //! - Whitespace between blocks is formatting and is not read; a stored run
 //!   of only whitespace there is spelled as character references.
 //!
 //! The parser is total and all-or-nothing: anything that is not such a
-//! document, a malformed one, one holding a character XML 1.0 forbids, one
-//! deeper than its place allows as written or as it reads, or one whose
-//! runs would carry more mark bytes than its budget, reads whole as
-//! literal text, the forbidden characters removed. It walks the input once
-//! with a stack of its own.
+//! document, a malformed one, one holding a character XML 1.0 forbids, or
+//! one deeper than its place allows as written or as it reads, reads whole
+//! as literal text, the forbidden characters removed. A well-formed one
+//! whose runs would carry more mark bytes than the mark budget, or whose
+//! canonical form is larger than the size limit, is refused. It walks the
+//! input once with stacks of its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
+use crate::Limits;
 use crate::canonical::{conform, known_attrs};
-use crate::tree::{Attrs, Element, Marks, Node, Run, Text, depth};
+use crate::cost::value_size;
+use crate::tree::{Element, Marks, Node, Run, Text, depth};
 use crate::vocab;
-use crate::{Limits, MAX_MARK_NESTING};
 
 const ROOT: &str = "rich-text";
 
-/// How the spelling of a mark key the format does not list starts.
+/// How the spelling of a mark key the format does not list starts, when
+/// its value is an object of strings.
 const MARK_PREFIX: &str = "_-";
 
-/// How many times its own size the mark values a parsed value's runs carry
-/// may be, all told. A mark covering many runs is copied onto each; past
-/// this budget the input reads as literal text, so parsing, the canonical
-/// form, and every reader stay linear in the input (NFR-RELIABILITY-032).
+/// How it starts otherwise: the value's JSON is the `json` attribute.
+const JSON_MARK_PREFIX: &str = "_--";
+
+const JSON_ATTR: &str = "json";
+
+/// How many times the size limit the mark values of a value's runs may
+/// carry, all told: a mark is counted once for each run it covers, with
+/// [`MARK_OVERHEAD`] bytes beside its own. The count is of the value read,
+/// not of how it was written, so a value and its canonical form count the
+/// same; a well-formed input past it is refused, and every reader of the
+/// value stays within a fixed multiple of the size limit.
 pub const MARK_COPY_FACTOR: usize = 16;
 
-/// What the mark budget allows beyond [`MARK_COPY_FACTOR`] times the input.
-pub const MARK_COPY_SLACK: usize = 64 * 1024;
+/// What one mark on one run counts beside the bytes of its key and value.
+pub const MARK_OVERHEAD: usize = 16;
 
 /// What a string reads as.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,42 +81,62 @@ pub enum Parsed {
     Literal(String),
 }
 
-/// The input is larger than the limit: a writer refuses it, and nothing is
-/// stored, as markup or as text.
+/// The input is larger than the size limit, or is a well-formed document
+/// whose value is larger than the limits allow (its marks past the mark
+/// budget, or its canonical form past the size limit): a writer refuses
+/// it, and nothing is stored, as markup or as text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TooLarge;
 
 /// Reads a string as rich text when it is a well-formed
 /// `<rich-text v="1">` document that fits `limits.max_depth`, as written
-/// and as it reads, and as literal text otherwise. Time is linear in the
-/// input; nothing recurses.
+/// and as it reads, and as literal text otherwise; refuses input past the
+/// size limit and a document past the mark budget or whose canonical form
+/// is past the size limit. What it reads spells back as itself:
+/// `parse(serialize(value))` is `value`. Nothing recurses.
 pub fn parse(input: &str, limits: Limits) -> Result<Parsed, TooLarge> {
-    if input.len() > limits.max_bytes {
-        return Err(TooLarge);
-    }
-    let mut parser = Parser::new(input, limits.max_depth);
-    Ok(match parser.run() {
-        Ok(nodes) if depth(&conform(&nodes)) <= limits.max_depth => Parsed::RichText(nodes),
-        _ => Parsed::Literal(without_forbidden(input)),
-    })
+    parse_counting(input, limits).0
 }
 
-/// How much work the parser does on an input, counted as the parser
-/// counts it, with the work of reading the value as conform does for the
-/// depth check; zero for input over the size limit. For the test that
+/// How much work [`parse`] does on an input: the parser's own count (every
+/// token, every byte passed over, every attribute typed, every byte of
+/// marks a run carries), with the reading of the value as conform does for
+/// the depth check and the length of its canonical form. For the test that
 /// parsing is linear in its input (NFR-RELIABILITY-032), not an API.
 #[doc(hidden)]
 pub fn parse_work(input: &str, limits: Limits) -> usize {
+    parse_counting(input, limits).1
+}
+
+fn parse_counting(input: &str, limits: Limits) -> (Result<Parsed, TooLarge>, usize) {
     if input.len() > limits.max_bytes {
-        return 0;
+        return (Err(TooLarge), 0);
     }
-    let mut parser = Parser::new(input, limits.max_depth);
-    let Ok(nodes) = parser.run() else {
-        return parser.work;
+    let mut parser = Parser::new(input, limits);
+    let outcome = parser.run();
+    let mut work = parser.work;
+    let literal = || Ok(Parsed::Literal(without_forbidden(input)));
+    let result = match outcome {
+        Err(Malformed) => literal(),
+        Ok(_) if parser.copied > parser.budget => Err(TooLarge),
+        Ok(nodes) => {
+            let (deep, checked) =
+                crate::cost::diff_work(|| depth(&conform(&nodes)) > limits.max_depth);
+            work += checked;
+            if deep {
+                literal()
+            } else {
+                let spelled = serialize(&nodes).len();
+                work += spelled;
+                if spelled > limits.max_bytes {
+                    Err(TooLarge)
+                } else {
+                    Ok(Parsed::RichText(nodes))
+                }
+            }
+        }
     };
-    // The depth check of `parse` reads the value as conform does.
-    let (_, checked) = crate::cost::diff_work(|| depth(&conform(&nodes)));
-    parser.work + checked
+    (result, work)
 }
 
 /// The XML text form of a value: canonical when the value is.
@@ -156,12 +192,13 @@ fn is_plain(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'-'
 }
 
-/// Appends a name's bytes, each byte that is not plain (and a first one
-/// that is no letter, when `first` is set) as `_HH`.
-fn escape_name(out: &mut String, name: &str, first: bool) {
+/// Appends a name's bytes, each byte that is not plain as `_HH`, and the
+/// first one too when `escape_first` is set or it is no letter.
+fn escape_name(out: &mut String, name: &str, escape_first: bool) {
     for (index, byte) in name.bytes().enumerate() {
-        let leading = first && index == 0;
-        if is_plain(byte) && (!leading || byte.is_ascii_alphabetic()) {
+        let leading = index == 0;
+        let plain = is_plain(byte) && !(leading && (escape_first || !byte.is_ascii_alphabetic()));
+        if plain {
             out.push(char::from(byte));
         } else {
             let _ = write!(out, "_{byte:02X}");
@@ -174,29 +211,35 @@ fn spell_name(name: &str, element: bool) -> String {
     if name.is_empty() {
         return "_".to_owned();
     }
+    let reserved = name.len() >= 3 && name.as_bytes()[..3].eq_ignore_ascii_case(b"xml");
     let mut out = String::with_capacity(name.len());
-    if element && vocab::is_mark(name) {
-        // A mark's name spells the mark; the element's first byte is escaped.
-        let (first, rest) = name.split_at(1);
-        let _ = write!(
-            out,
-            "_{:02X}",
-            first.as_bytes().first().copied().unwrap_or(0)
-        );
-        escape_name(&mut out, rest, false);
-    } else {
-        escape_name(&mut out, name, true);
-    }
+    escape_name(
+        &mut out,
+        name,
+        reserved || (element && vocab::is_mark(name)),
+    );
     out
 }
 
+/// Whether a mark's value is spelled as attributes: an object of strings.
+fn is_object_of_strings(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|object| object.values().all(Value::is_string))
+}
+
 /// How a mark's tag is spelled: a mark of the format by its key, any other
-/// key as `_-` and its escaped bytes.
-fn spell_mark_tag(key: &str) -> String {
+/// key as `_-` (or `_--`, for a value that is not an object of strings) and
+/// its escaped bytes.
+fn spell_mark_tag(key: &str, value: &Value) -> String {
     if vocab::is_mark(key) {
         return key.to_owned();
     }
-    let mut out = String::from(MARK_PREFIX);
+    let mut out = String::from(if is_object_of_strings(value) {
+        MARK_PREFIX
+    } else {
+        JSON_MARK_PREFIX
+    });
     escape_name(&mut out, key, false);
     out
 }
@@ -257,20 +300,28 @@ struct StartTag {
     empty: bool,
 }
 
-enum Frame {
-    Element {
-        name: String,
-        attrs: Attrs,
-        children: Vec<Node>,
-        holds_blocks: bool,
-    },
-    Mark {
-        tag: String,
-        key: String,
-        previous: Option<Value>,
-        /// The bytes of its start tag: what each run it covers copies.
-        cost: usize,
-    },
+struct ElementFrame {
+    /// The tag as written, which its end tag must repeat.
+    tag: String,
+    name: String,
+    attrs: crate::tree::Attrs,
+    children: Vec<Node>,
+    holds_blocks: bool,
+}
+
+struct MarkFrame {
+    tag: String,
+    /// The key it set and what that key held before, when it reads as a
+    /// mark; the count of the marks it changed.
+    set: Option<(String, Option<Value>)>,
+    added: usize,
+    removed: usize,
+}
+
+/// What a start tag opened, in order, for its end tag.
+enum Open {
+    Element,
+    Mark,
 }
 
 struct Parser<'a> {
@@ -279,32 +330,38 @@ struct Parser<'a> {
     max_depth: usize,
     /// A count of the parser's work, for the test that it is linear in the
     /// input (NFR-RELIABILITY-032): every token, every byte passed over,
-    /// every frame of the stack looked at, every byte of marks copied onto
-    /// a run, and every attribute typed.
+    /// every attribute typed, and every byte of marks a run carries.
     work: usize,
     /// The bytes of mark values the runs read so far carry, all told, and
-    /// how many they may carry.
+    /// how many they may carry. Past the budget, runs are no longer built,
+    /// and the input is only checked to be well-formed.
     copied: usize,
     budget: usize,
 }
 
+/// What one mark counts on one run.
+fn mark_cost(key: &str, value: &Value) -> usize {
+    MARK_OVERHEAD + key.len() + value_size(value)
+}
+
 impl<'a> Parser<'a> {
-    fn new(input: &'a str, max_depth: usize) -> Self {
+    fn new(input: &'a str, limits: Limits) -> Self {
         Self {
             input: input.trim_matches(is_xml_whitespace),
             at: 0,
-            max_depth,
+            max_depth: limits.max_depth,
             work: 0,
             copied: 0,
-            budget: input
-                .len()
-                .saturating_mul(MARK_COPY_FACTOR)
-                .saturating_add(MARK_COPY_SLACK),
+            budget: limits.max_bytes.saturating_mul(MARK_COPY_FACTOR),
         }
     }
 
     fn rest(&self) -> &'a str {
         self.input.get(self.at..).unwrap_or("")
+    }
+
+    fn building(&self) -> bool {
+        self.copied <= self.budget
     }
 
     fn run(&mut self) -> Result<Vec<Node>, Malformed> {
@@ -329,16 +386,17 @@ impl<'a> Parser<'a> {
                 Err(Malformed)
             };
         }
-        let mut stack = vec![Frame::Element {
+        let mut elements = vec![ElementFrame {
+            tag: root.name.clone(),
             name: root.name,
-            attrs: Attrs::new(),
+            attrs: crate::tree::Attrs::new(),
             children: Vec::new(),
             holds_blocks: true,
         }];
+        let mut marks_open: Vec<MarkFrame> = Vec::new();
+        let mut order = vec![Open::Element];
         let mut marks = Marks::new();
-        let mut elements = 0usize;
-        let mut nested_marks = 0usize;
-        let mut mark_cost = 0usize;
+        let mut cost = 0usize;
         let mut counted = self.at;
         loop {
             self.work += 1 + self.at.saturating_sub(counted);
@@ -352,140 +410,185 @@ impl<'a> Parser<'a> {
                 let name = self.name()?;
                 self.skip_whitespace();
                 self.expect('>')?;
-                match stack.pop().ok_or(Malformed)? {
-                    Frame::Mark {
-                        tag,
-                        key,
-                        previous,
-                        cost,
-                    } => {
-                        if tag != name {
+                match order.pop().ok_or(Malformed)? {
+                    Open::Mark => {
+                        let frame = marks_open.pop().ok_or(Malformed)?;
+                        if frame.tag != name {
                             return Err(Malformed);
                         }
-                        mark_cost = mark_cost.saturating_sub(cost);
-                        match previous {
-                            Some(value) => marks.insert(key, value),
-                            None => marks.remove(&key),
-                        };
-                        nested_marks = nested_marks.saturating_sub(1);
+                        if let Some((key, previous)) = frame.set {
+                            match previous {
+                                Some(value) => marks.insert(key, value),
+                                None => marks.remove(&key),
+                            };
+                        }
+                        cost = cost.saturating_sub(frame.added) + frame.removed;
                     }
-                    Frame::Element {
-                        name: open,
-                        attrs,
-                        children,
-                        ..
-                    } => {
-                        if stack.is_empty() {
-                            return if open == name && self.rest().is_empty() {
-                                Ok(children)
+                    Open::Element => {
+                        let frame = elements.pop().ok_or(Malformed)?;
+                        if frame.tag != name {
+                            return Err(Malformed);
+                        }
+                        let Some(parent) = elements.last_mut() else {
+                            return if self.rest().is_empty() {
+                                Ok(frame.children)
                             } else {
                                 Err(Malformed)
                             };
+                        };
+                        if self.building() {
+                            parent.children.push(Node::Element(Element {
+                                name: frame.name,
+                                attrs: frame.attrs,
+                                children: frame.children,
+                            }));
                         }
-                        if spell_name(&open, true) != name {
-                            return Err(Malformed);
-                        }
-                        elements = elements.saturating_sub(1);
-                        self.work += nested_marks + 1;
-                        push_child(
-                            &mut stack,
-                            Node::Element(Element {
-                                name: open,
-                                attrs,
-                                children,
-                            }),
-                        )?;
                     }
                 }
             } else if rest.starts_with('<') {
-                let tag_start = self.at;
                 self.at += 1;
                 let tag = self.start_tag()?;
-                let mark = if vocab::is_mark(&tag.name) {
-                    Some(tag.name.clone())
-                } else if let Some(body) = tag.name.strip_prefix(MARK_PREFIX) {
-                    Some(if body.is_empty() {
-                        String::new()
-                    } else {
-                        unescape(body)?
-                    })
-                } else {
-                    None
-                };
                 self.work += tag.attrs.len() + 1;
-                if let Some(key) = mark {
+                if let Some((key, value)) = Self::mark(&tag)? {
                     if tag.empty {
                         continue;
                     }
-                    nested_marks += 1;
-                    if nested_marks > MAX_MARK_NESTING {
-                        return Err(Malformed);
-                    }
-                    let value = mark_value(&key, tag.attrs)?;
-                    let previous = marks.insert(key.clone(), value);
-                    let cost = self.at - tag_start;
-                    mark_cost += cost;
-                    stack.push(Frame::Mark {
+                    let (set, added, removed) = match value {
+                        Some(value) => {
+                            let added = mark_cost(&key, &value);
+                            let previous = marks.insert(key.clone(), value);
+                            let removed = previous
+                                .as_ref()
+                                .map_or(0, |previous| mark_cost(&key, previous));
+                            (Some((key, previous)), added, removed)
+                        }
+                        None => (None, 0, 0),
+                    };
+                    cost = cost.saturating_sub(removed) + added;
+                    marks_open.push(MarkFrame {
                         tag: tag.name,
-                        key,
-                        previous,
-                        cost,
+                        set,
+                        added,
+                        removed,
                     });
+                    order.push(Open::Mark);
                 } else {
-                    if elements + 1 > self.max_depth {
+                    if elements.len() > self.max_depth {
                         return Err(Malformed);
                     }
                     let name = unescape(&tag.name)?;
+                    if spell_name(&name, true) != tag.name {
+                        return Err(Malformed);
+                    }
                     let attrs = typed_attrs(&name, tag.attrs)?;
                     if tag.empty {
-                        self.work += nested_marks + 1;
-                        push_child(
-                            &mut stack,
-                            Node::Element(Element {
+                        if self.building()
+                            && let Some(parent) = elements.last_mut()
+                        {
+                            parent.children.push(Node::Element(Element {
                                 name,
                                 attrs,
                                 children: Vec::new(),
-                            }),
-                        )?;
+                            }));
+                        }
                     } else {
-                        elements += 1;
-                        stack.push(Frame::Element {
+                        elements.push(ElementFrame {
                             holds_blocks: holds_blocks(&name),
+                            tag: tag.name,
                             name,
                             attrs,
                             children: Vec::new(),
                         });
+                        order.push(Open::Element);
                     }
                 }
             } else {
                 let length = rest.find('<').unwrap_or(rest.len());
                 let raw = rest.get(..length).unwrap_or("");
                 self.at += length;
-                self.work += nested_marks + 1;
-                if innermost_holds_blocks(&stack) && raw.chars().all(is_xml_whitespace) {
+                let blocks = elements.last().is_none_or(|frame| frame.holds_blocks);
+                if blocks && raw.chars().all(is_xml_whitespace) {
                     continue;
                 }
-                let text = decode(raw)?;
+                let text = decode(raw, false)?;
                 if text.is_empty() {
                     continue;
                 }
-                if elements + 1 > self.max_depth {
+                if elements.len() > self.max_depth {
                     return Err(Malformed);
                 }
-                self.copied = self.copied.saturating_add(mark_cost);
-                if self.copied > self.budget {
-                    return Err(Malformed);
+                if !self.building() {
+                    continue;
                 }
-                self.work += nested_marks + 1 + mark_cost;
-                push_run(
-                    &mut stack,
-                    Run {
-                        text,
-                        marks: marks.clone(),
-                    },
-                )?;
+                self.copied = self.copied.saturating_add(cost);
+                self.work += cost;
+                if self.building()
+                    && let Some(parent) = elements.last_mut()
+                {
+                    // Runs with equal marks are one run, as the spelling
+                    // reads them back.
+                    match parent.children.last_mut() {
+                        Some(Node::Text(last)) => match last.runs.last_mut() {
+                            Some(run) if run.marks == marks => run.text.push_str(&text),
+                            _ => last.runs.push(Run {
+                                text,
+                                marks: marks.clone(),
+                            }),
+                        },
+                        _ => parent.children.push(Node::Text(Text {
+                            runs: vec![Run {
+                                text,
+                                marks: marks.clone(),
+                            }],
+                        })),
+                    }
+                }
             }
         }
+    }
+
+    /// The mark a start tag opens: its key, and its value when it reads as
+    /// one (a known mark of the wrong type reads as none); nothing for an
+    /// element. Only the canonical spelling of a mark is read.
+    fn mark(tag: &StartTag) -> Result<Option<(String, Option<Value>)>, Malformed> {
+        if vocab::is_mark(&tag.name) {
+            let mut object = Map::new();
+            for (name, value) in named(tag.attrs.clone())? {
+                object.insert(name, Value::from(value));
+            }
+            let value = vocab::read_mark(&tag.name, &Value::Object(object));
+            return Ok(Some((tag.name.clone(), value)));
+        }
+        let (body, json) = if let Some(body) = tag.name.strip_prefix(JSON_MARK_PREFIX) {
+            (body, true)
+        } else if let Some(body) = tag.name.strip_prefix(MARK_PREFIX) {
+            (body, false)
+        } else {
+            return Ok(None);
+        };
+        let key = if body.is_empty() {
+            String::new()
+        } else {
+            unescape(body)?
+        };
+        let value = if json {
+            match tag.attrs.as_slice() {
+                [(name, text)] if name == JSON_ATTR => {
+                    serde_json::from_str::<Value>(text).map_err(|_| Malformed)?
+                }
+                _ => return Err(Malformed),
+            }
+        } else {
+            let mut object = Map::new();
+            for (name, value) in named(tag.attrs.clone())? {
+                object.insert(name, Value::from(value));
+            }
+            Value::Object(object)
+        };
+        if spell_mark_tag(&key, &value) != tag.name {
+            return Err(Malformed);
+        }
+        Ok(Some((key, Some(value))))
     }
 
     fn skip_whitespace(&mut self) -> bool {
@@ -559,56 +662,21 @@ impl<'a> Parser<'a> {
             if raw.contains('<') {
                 return Err(Malformed);
             }
-            let value = decode(raw)?;
+            let value = decode(raw, true)?;
             self.at += 1 + length + 1;
             attrs.push((attr, value));
         }
     }
 }
 
-fn innermost_holds_blocks(stack: &[Frame]) -> bool {
-    stack
-        .iter()
-        .rev()
-        .find_map(|frame| match frame {
-            Frame::Element { holds_blocks, .. } => Some(*holds_blocks),
-            Frame::Mark { .. } => None,
-        })
-        .unwrap_or(true)
-}
-
-/// Adds a run to the text the innermost element ends with, or to a new
-/// text there: the runs between two elements are one Yjs text.
-fn push_run(stack: &mut [Frame], run: Run) -> Result<(), Malformed> {
-    for frame in stack.iter_mut().rev() {
-        if let Frame::Element { children, .. } = frame {
-            match children.last_mut() {
-                Some(Node::Text(text)) => text.runs.push(run),
-                _ => children.push(Node::Text(Text { runs: vec![run] })),
-            }
-            return Ok(());
-        }
-    }
-    Err(Malformed)
-}
-
-fn push_child(stack: &mut [Frame], node: Node) -> Result<(), Malformed> {
-    for frame in stack.iter_mut().rev() {
-        if let Frame::Element { children, .. } = frame {
-            children.push(node);
-            return Ok(());
-        }
-    }
-    Err(Malformed)
-}
-
-/// Attributes as named: each name unescaped, each once.
+/// Attributes as named: each name unescaped from its canonical spelling,
+/// each once.
 fn named(attrs: Vec<(String, String)>) -> Result<Vec<(String, String)>, Malformed> {
     let mut seen = BTreeSet::new();
     let mut named = Vec::with_capacity(attrs.len());
     for (spelled, value) in attrs {
         let name = unescape(&spelled)?;
-        if !seen.insert(name.clone()) {
+        if spell_name(&name, false) != spelled || !seen.insert(name.clone()) {
             return Err(Malformed);
         }
         named.push((name, value));
@@ -616,37 +684,31 @@ fn named(attrs: Vec<(String, String)>) -> Result<Vec<(String, String)>, Malforme
     Ok(named)
 }
 
-/// A mark's value from its tag's attributes: an object of strings, every
-/// key the format lists for the mark present (`null` when left out).
-fn mark_value(key: &str, attrs: Vec<(String, String)>) -> Result<Value, Malformed> {
-    let mut object: Map<String, Value> = named(attrs)?
-        .into_iter()
-        .map(|(name, value)| (name, Value::from(value)))
-        .collect();
-    for listed in vocab::mark_keys(key) {
-        object.entry(*listed).or_insert(Value::Null);
-    }
-    Ok(Value::Object(object))
-}
-
-/// An element's attributes, typed by the vocabulary, with the default of
-/// every always-stored attribute the tag leaves out.
-fn typed_attrs(name: &str, attrs: Vec<(String, String)>) -> Result<Attrs, Malformed> {
-    let mut typed = Attrs::new();
+/// An element's attributes as the tree holds them: the ones the format
+/// lists as they read (typed, the default of an always-stored one supplied,
+/// one of the wrong type read as its default or as absent), any other as
+/// written.
+fn typed_attrs(name: &str, attrs: Vec<(String, String)>) -> Result<crate::tree::Attrs, Malformed> {
+    let mut written = crate::tree::Attrs::new();
     for (attr, value) in named(attrs)? {
         let value = match parse_integer(&value) {
             Some(integer) if vocab::is_number(name, &attr) => Value::from(integer),
             _ => Value::from(value),
         };
-        typed.insert(attr, value);
+        written.insert(attr, value);
     }
-    if let Some(spec) = vocab::spec(name) {
-        for attr in spec.attrs {
-            if let Some(default) = attr.default {
-                typed
-                    .entry(attr.name.to_owned())
-                    .or_insert_with(|| default.value());
-            }
+    let Some(spec) = vocab::spec(name) else {
+        return Ok(written);
+    };
+    let element = Element {
+        name: name.to_owned(),
+        attrs: written,
+        children: Vec::new(),
+    };
+    let mut typed = known_attrs(&element);
+    for (attr, value) in element.attrs {
+        if !spec.attrs.iter().any(|listed| listed.name == attr) {
+            typed.insert(attr, value);
         }
     }
     Ok(typed)
@@ -661,51 +723,70 @@ fn parse_integer(text: &str) -> Option<i64> {
     text.parse().ok()
 }
 
-/// Text with its character references replaced: the five named ones and
-/// numeric ones (`&#10;`, `&#xA;`) of a character XML allows. Any other
-/// `&` is malformed.
-fn decode(raw: &str) -> Result<String, Malformed> {
-    if !raw.contains('&') {
-        return Ok(raw.to_owned());
-    }
+/// Text with XML's normalization and its character references replaced.
+/// A carriage return, with a line break after it, is a line break; in an
+/// attribute value a tab, a line break, or a carriage return is a space.
+/// References are the five named ones and numeric ones of a character XML
+/// allows, with any number of leading zeros; any other `&` is malformed.
+fn decode(raw: &str, attribute: bool) -> Result<String, Malformed> {
     let mut out = String::with_capacity(raw.len());
-    let mut rest = raw;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(rest.get(..amp).unwrap_or(""));
-        let after = rest.get(amp + 1..).unwrap_or("");
-        let end = after
-            .bytes()
-            .take(11)
-            .position(|byte| byte == b';')
-            .ok_or(Malformed)?;
-        let entity = after.get(..end).unwrap_or("");
-        let c = match entity {
-            "amp" => '&',
-            "lt" => '<',
-            "gt" => '>',
-            "quot" => '"',
-            "apos" => '\'',
-            _ => {
-                let number = entity.strip_prefix('#').ok_or(Malformed)?;
-                let code = match number.strip_prefix('x') {
-                    Some(hex) if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                        u32::from_str_radix(hex, 16).map_err(|_| Malformed)?
-                    }
-                    None if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
-                        number.parse::<u32>().map_err(|_| Malformed)?
-                    }
-                    Some(_) | None => return Err(Malformed),
-                };
-                char::from_u32(code)
-                    .filter(|c| !is_forbidden(*c))
-                    .ok_or(Malformed)?
+    let mut chars = raw.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek().is_some_and(|(_, next)| *next == '\n') {
+                    chars.next();
+                }
+                out.push(if attribute { ' ' } else { '\n' });
             }
-        };
-        out.push(c);
-        rest = after.get(end + 1..).unwrap_or("");
+            '\t' | '\n' if attribute => out.push(' '),
+            '&' => {
+                let after = raw.get(at + 1..).unwrap_or("");
+                let end = after.find(';').ok_or(Malformed)?;
+                let entity = after.get(..end).unwrap_or("");
+                out.push(reference(entity)?);
+                // Skip the reference and its `;`.
+                for _ in 0..=entity.chars().count() {
+                    chars.next();
+                }
+            }
+            _ => out.push(c),
+        }
     }
-    out.push_str(rest);
     Ok(out)
+}
+
+/// The character a reference names, between its `&` and `;`.
+fn reference(entity: &str) -> Result<char, Malformed> {
+    Ok(match entity {
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        _ => {
+            let number = entity.strip_prefix('#').ok_or(Malformed)?;
+            let (digits, radix, longest) = match number.strip_prefix('x') {
+                Some(hex) => (hex, 16, 8),
+                None => (number, 10, 10),
+            };
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return Err(Malformed);
+            }
+            let significant = digits.trim_start_matches('0');
+            if significant.len() > longest {
+                return Err(Malformed);
+            }
+            let code = if significant.is_empty() {
+                0
+            } else {
+                u32::from_str_radix(significant, radix).map_err(|_| Malformed)?
+            };
+            char::from_u32(code)
+                .filter(|c| !is_forbidden(*c))
+                .ok_or(Malformed)?
+        }
+    })
 }
 
 /// Appends text escaped for XML: `&`, `<`, `>`, `"`, and a carriage
@@ -748,8 +829,7 @@ fn write_attr(out: &mut String, spelled_name: &str, text: &str) {
 }
 
 /// An element's attributes as spelled, in the order of their names: the
-/// ones the format lists as they read (one of the wrong type as its
-/// default, or left out when optional), any other as stored.
+/// ones the format lists as they read, any other as stored.
 fn write_attrs(out: &mut String, element: &Element) {
     let mut spelled: BTreeMap<&str, (String, String)> = BTreeMap::new();
     let known = known_attrs(element);
@@ -776,26 +856,29 @@ fn write_attrs(out: &mut String, element: &Element) {
 fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
     let mut spelled: Vec<(usize, String, String)> = Vec::new();
     for (key, value) in marks {
-        let tag = spell_mark_tag(key);
-        let (rank, value) = match vocab::MARK_ORDER.iter().position(|mark| mark == key) {
-            Some(rank) => match vocab::read_mark(key, value) {
-                Some(read) => (rank, read),
-                None => continue,
-            },
-            None => (vocab::MARK_ORDER.len(), value.clone()),
-        };
+        let tag = spell_mark_tag(key, value);
         let mut start = format!("<{tag}");
-        if let Some(object) = value.as_object() {
-            let mut keys: Vec<&String> = object.keys().collect();
-            keys.sort();
-            for name in keys {
-                if let Some(value) = object.get(name)
-                    && !value.is_null()
-                {
-                    write_attr(&mut start, &spell_name(name, false), &spell_value(value));
-                }
+        let rank = match vocab::MARK_ORDER.iter().position(|mark| mark == key) {
+            Some(rank) => {
+                let Some(read) = vocab::read_mark(key, value) else {
+                    continue;
+                };
+                write_object(&mut start, &read);
+                rank
             }
-        }
+            None if is_object_of_strings(value) => {
+                write_object(&mut start, value);
+                vocab::MARK_ORDER.len()
+            }
+            None => {
+                write_attr(
+                    &mut start,
+                    JSON_ATTR,
+                    &serde_json::to_string(value).unwrap_or_default(),
+                );
+                vocab::MARK_ORDER.len()
+            }
+        };
         start.push('>');
         spelled.push((rank, tag, start));
     }
@@ -806,10 +889,26 @@ fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
         .collect()
 }
 
+/// A mark's object as attributes, by key; a `null` is no attribute.
+fn write_object(out: &mut String, value: &Value) {
+    let Some(object) = value.as_object() else {
+        return;
+    };
+    let mut keys: Vec<&String> = object.keys().collect();
+    keys.sort();
+    for name in keys {
+        if let Some(value) = object.get(name)
+            && !value.is_null()
+        {
+            write_attr(out, &spell_name(name, false), &spell_value(value));
+        }
+    }
+}
+
 struct Level<'a> {
     nodes: &'a [Node],
     next: usize,
-    /// The next run of the text at `next - 1`, while one is being spelled.
+    /// The next run of the text at `next`, while one is being spelled.
     run: usize,
     /// The marks open at this level: start tag and name, outermost first.
     marks: Vec<(String, String)>,

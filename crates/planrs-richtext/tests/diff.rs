@@ -30,7 +30,9 @@ fn applied(old: &[Node], edits: &[Edit]) -> Vec<Node> {
 fn rich(old: &str, new: &str) -> (Vec<Edit>, String) {
     let old = tree(old);
     let new = tree(new);
-    let edits = diff_rich(&old, &new);
+    let Ok(edits) = diff_rich(&old, &new) else {
+        panic!("the diff fits the tree");
+    };
     let result = applied(&old, &edits);
     assert_eq!(
         conform(&result),
@@ -43,7 +45,9 @@ fn rich(old: &str, new: &str) -> (Vec<Edit>, String) {
 /// Diffs plain text over rich text and checks the result's plain text.
 fn plain(old: &str, new: &str) -> (Vec<Edit>, Vec<Node>) {
     let old = tree(old);
-    let edits = diff_plain(&old, new);
+    let Ok(edits) = diff_plain(&old, new) else {
+        panic!("the diff fits the tree");
+    };
     let result = applied(&old, &edits);
     assert_eq!(plain_text(&result), new, "the result's plain text");
     (edits, result)
@@ -94,8 +98,11 @@ fn bold() -> Marks {
 fn an_equal_value_writes_nothing() {
     // FR-COLLAB-048
     let inner = r#"<h level="2">t</h><p>a<b>b</b><mention label="A" user="u"/></p><ul><li><p>x</p></li></ul>"#;
-    assert_eq!(diff_rich(&tree(inner), &tree(inner)), vec![]);
-    assert_eq!(diff_plain(&tree(inner), &plain_text(&tree(inner))), vec![]);
+    assert_eq!(diff_rich(&tree(inner), &tree(inner)), Ok(vec![]));
+    assert_eq!(
+        diff_plain(&tree(inner), &plain_text(&tree(inner))),
+        Ok(vec![])
+    );
 }
 
 #[test]
@@ -142,15 +149,15 @@ fn marks_change_as_formatting_on_kept_characters() {
     if let Some(Node::Element(p)) = old.first_mut() {
         p.children = vec![Node::marked("x", [("b--q1".to_owned(), json!({}))].into())];
     }
-    assert_eq!(diff_rich(&old, &tree("<p><b>x</b></p>")), vec![]);
+    assert_eq!(diff_rich(&old, &tree("<p><b>x</b></p>")), Ok(vec![]));
     assert_eq!(
         diff_rich(&old, &tree("<p>x</p>")),
-        vec![Edit::Format {
+        Ok(vec![Edit::Format {
             text: vec![0, 0],
             at: 0,
             len: 1,
             marks: [("b--q1".to_owned(), None)].into(),
-        }]
+        }])
     );
 }
 
@@ -241,9 +248,9 @@ fn unknown_content_is_matched_by_its_text_and_kept() {
     let stored =
         r#"<p future="1">a<_-sup>2</_-sup><aside>bc</aside>d</p><figure><p>x</p></figure>"#;
     let old = tree(stored);
-    assert_eq!(diff_rich(&old, &old), vec![]);
-    assert_eq!(diff_rich(&old, &conform(&old)), vec![]);
-    assert_eq!(diff_plain(&old, &plain_text(&old)), vec![]);
+    assert_eq!(diff_rich(&old, &old), Ok(vec![]));
+    assert_eq!(diff_rich(&old, &conform(&old)), Ok(vec![]));
+    assert_eq!(diff_plain(&old, &plain_text(&old)), Ok(vec![]));
     // An edit of its text is made inside it.
     let (edits, result) = rich(stored, "<p>a2bXcd</p><p>x</p>");
     // The paragraph's runs "a" and "2" are one text; the aside is child 1.
@@ -540,4 +547,37 @@ fn inserted_characters_join_the_text_at_their_edge() {
         ]
     );
     assert_eq!(result, doc("<p>ab<br/>cd</p>"));
+}
+
+#[test]
+fn a_diff_never_removes_a_block_the_format_does_not_list() {
+    // FR-COLLAB-050: in a range the diff removes, in a capped diff, and in
+    // a block the plain diff rewrites, an unknown block is emptied and
+    // kept.
+    let (_, result) = plain("<figure><p>x</p></figure>", "xy");
+    assert_eq!(serialize(&result), doc("<figure/><p>xy</p>"));
+    let (_, result) = rich(
+        "<p>a</p><figure><p>x</p></figure><aside>y</aside><p>b</p>",
+        "<p>a</p><p>b</p>",
+    );
+    assert_eq!(result, doc("<p>a</p><figure/><aside/><p>b</p>"));
+    let (_, result) = plain("<p>a</p><figure><p>x</p></figure><p>b</p>", "ab");
+    assert_eq!(serialize(&result), doc("<p>ab</p><figure/>"));
+    let count = MAX_EDITS;
+    let old = (0..count)
+        .map(|n| format!("<p>old {n}</p>"))
+        .collect::<Vec<_>>()
+        .concat();
+    let new = (0..count)
+        .map(|n| format!("<p>new {n}</p>"))
+        .collect::<Vec<_>>()
+        .concat();
+    let (_, result) = rich(
+        &format!("<p>first</p>{old}<aside>kept</aside>{old}<p>last</p>"),
+        &format!("<p>first</p>{new}{new}<p>last</p>"),
+    );
+    assert!(
+        result.contains("<aside/>"),
+        "the unknown block stays, emptied"
+    );
 }

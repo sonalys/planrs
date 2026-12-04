@@ -11,8 +11,8 @@
 use std::fmt::Write as _;
 
 use planrs_richtext::{
-    Limits, MARK_COPY_FACTOR, MARK_COPY_SLACK, MAX_MARK_NESTING, Node, Parsed, diff_plain,
-    diff_rich, diff_work, parse, parse_work, plain_text, serialize,
+    Limits, MAX_FIELD_BYTES, Node, Parsed, TooLarge, diff_plain, diff_rich, diff_work, parse,
+    parse_work, plain_text, serialize,
 };
 
 /// The most work the parser may do per byte of any input.
@@ -46,9 +46,9 @@ fn runs_deep_down(n: usize) -> String {
 fn runs_under_many_marks(n: usize) -> String {
     let mut open = String::new();
     let mut close = String::new();
-    for mark in 0..MAX_MARK_NESTING {
+    for mark in 0..64 {
         let _ = write!(open, "<_-m{mark} k=\"v\">");
-        let _ = write!(close, "</_-m{}>", MAX_MARK_NESTING - 1 - mark);
+        let _ = write!(close, "</_-m{}>", 64 - 1 - mark);
     }
     doc(&format!("<p>{open}{}{close}</p>", "x<br/>".repeat(n)))
 }
@@ -136,15 +136,16 @@ fn tree(xml: &str) -> Vec<Node> {
 }
 
 #[test]
-fn a_mark_copied_onto_runs_past_the_budget_reads_as_literal_text() {
-    // NFR-RELIABILITY-032: a 128 KB link over 20,000 runs would copy 2.5 GB.
+fn a_mark_copied_onto_runs_past_the_budget_is_refused() {
+    // NFR-RELIABILITY-032: a 128 KB link over 20,000 runs would copy 2.5 GB;
+    // the parser stops copying at the budget, and refuses the value.
     let href = "x".repeat(128 * 1024);
     let xml = doc(&format!(
         "<p><link href=\"{href}\">{}</link></p>",
         "a<br/>".repeat(20_000)
     ));
     assert!(xml.len() <= Limits::BODY.max_bytes);
-    assert!(matches!(parse(&xml, Limits::BODY), Ok(Parsed::Literal(_))));
+    assert_eq!(parse(&xml, Limits::BODY), Err(TooLarge));
     assert!(parse_work(&xml, Limits::BODY) <= WORK_PER_BYTE * xml.len());
     // Within the budget, the mark is read onto every run.
     let fits = doc(&format!(
@@ -159,10 +160,10 @@ fn a_mark_copied_onto_runs_past_the_budget_reads_as_literal_text() {
 }
 
 #[test]
-fn the_canonical_form_is_linear_in_the_input() {
-    // The canonical form spells a mark once over the runs elements part, and
-    // no parsed value carries more marks than the budget, so its spelling
-    // stays within a fixed multiple of the input.
+fn the_canonical_form_fits_the_size_limit_and_reads_back() {
+    // What parses has a canonical form within the size limit (a value whose
+    // canonical form would be larger is refused), and it reads back as the
+    // value.
     let inputs = [
         one_link_over_many_runs(5_000),
         doc(&format!(
@@ -178,13 +179,14 @@ fn the_canonical_form_is_linear_in_the_input() {
         doc(&"<p>x</p>".repeat(10_000)),
     ];
     for input in inputs {
-        let output = serialize(&tree(&input));
-        assert!(
-            output.len() <= 6 * ((MARK_COPY_FACTOR + 1) * input.len() + MARK_COPY_SLACK),
-            "{} bytes spelled as {}",
-            input.len(),
-            output.len()
-        );
+        match parse(&input, Limits::BODY) {
+            Ok(Parsed::RichText(nodes)) => {
+                let output = serialize(&nodes);
+                assert!(output.len() <= MAX_FIELD_BYTES, "{} bytes", output.len());
+                assert_eq!(tree(&output), nodes);
+            }
+            other => assert_eq!(other, Err(TooLarge), "{} bytes", input.len()),
+        }
     }
     // A mark that elements part is spelled once, not once per run.
     let input = one_link_over_many_runs(5_000);
@@ -278,4 +280,56 @@ fn diffing_work_is_linear_in_what_it_reads() {
             "{name}: {large_work} for {large} bytes"
         );
     }
+}
+
+#[test]
+fn formatting_many_words_at_the_size_limit_is_linear() {
+    // NFR-RELIABILITY-032: the edits of a diff are addressed and performed
+    // in work linear in what they touch, up to a value at the size limit.
+    let build = |n: usize| -> (String, String) {
+        (
+            doc(&format!("<p>{}</p>", "word ".repeat(n))),
+            doc(&format!("<p>{}</p>", "<b>word</b> ".repeat(n))),
+        )
+    };
+    let costs = [1_000, 2_000, 20_000].map(|n| {
+        let (old, new) = build(n);
+        assert!(new.len() <= MAX_FIELD_BYTES);
+        let (old_tree, new_tree) = (tree(&old), tree(&new));
+        let (edits, work) = diff_work(|| diff_rich(&old_tree, &new_tree));
+        assert!(edits.is_ok_and(|edits| edits.len() == n));
+        (old.len() + new.len(), work)
+    });
+    let [
+        (small, small_work),
+        (middle, middle_work),
+        (large, large_work),
+    ] = costs;
+    assert!(
+        (large_work - middle_work) * (middle - small) * 10
+            <= (middle_work - small_work) * (large - middle) * 11,
+        "{costs:?} (bytes, work)"
+    );
+    assert!(large_work <= 8 * WORK_PER_BYTE * large, "{costs:?}");
+}
+
+#[test]
+fn a_large_mark_of_one_stored_run_is_read_once() {
+    // One stored run under a 100 KB link, written as many runs without it:
+    // the link is read once, not once per run it meets.
+    let href = "h".repeat(100 * 1024);
+    let words = 5_000;
+    let old = doc(&format!(
+        "<p><link href=\"{href}\">{}</link></p>",
+        "word ".repeat(words)
+    ));
+    let new = doc(&format!("<p>{}</p>", "<b>word</b> word ".repeat(words / 2)));
+    let (old_tree, new_tree) = (tree(&old), tree(&new));
+    let (edits, work) = diff_work(|| diff_rich(&old_tree, &new_tree));
+    assert!(edits.is_ok());
+    assert!(
+        work <= 16 * (old.len() + new.len()),
+        "{work} for {} bytes",
+        old.len() + new.len()
+    );
 }

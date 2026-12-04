@@ -19,10 +19,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_richtext::Edit;
 use planrs_richtext::{
-    Attrs, Limits, MARK_COPY_FACTOR, MARK_COPY_SLACK, MAX_MARK_NESTING, Marks, Node, Parsed, Scope,
-    StoredError, align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json,
-    from_stored_json, is_canonical_v1, mentions, normalize, parse, parse_work, plain_text,
-    references, serialize, to_pm_json, to_stored_json,
+    Attrs, Limits, MARK_COPY_FACTOR, MAX_FIELD_BYTES, Marks, Node, Parsed, Scope, StoredError,
+    align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json, from_stored_json,
+    is_canonical_v1, mentions, normalize, parse, parse_work, plain_text, references, serialize,
+    to_pm_json, to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -192,7 +192,19 @@ fn block(rng: &mut Rng, depth: usize) -> Node {
                 } else {
                     Attrs::new()
                 },
-                (0..=rng.below(3)).map(|_| item(rng, depth + 1)).collect(),
+                (0..=rng.below(3))
+                    .map(|_| {
+                        if rng.chance(15) {
+                            Node::element(
+                                "figure",
+                                attrs(&[("future", json!("3"))]),
+                                vec![Node::text(text(rng))],
+                            )
+                        } else {
+                            item(rng, depth + 1)
+                        }
+                    })
+                    .collect(),
             )
         }
         6 if deeper => Node::element("quote", Attrs::new(), blocks(rng, depth + 1)),
@@ -249,6 +261,34 @@ fn has_item_without_paragraph(nodes: &[Node]) -> bool {
         }
         Node::Text(_) => false,
     })
+}
+
+/// The names of the elements the format does not list at the top of a
+/// value: a diff never removes one (FR-COLLAB-050).
+fn unknown_at_top(nodes: &[Node]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter_map(Node::name)
+        .filter(|name| {
+            !matches!(
+                *name,
+                "p" | "h" | "ul" | "ol" | "li" | "quote" | "pre" | "hr" | "br" | "mention" | "ref"
+            )
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// A value `parse` or `from_pm_json` accepted spells back as itself, its
+/// canonical form within the size limit.
+fn spells_back(nodes: &[Node]) {
+    let xml = serialize(nodes);
+    assert!(xml.len() <= MAX_FIELD_BYTES, "{} bytes", xml.len());
+    assert_eq!(
+        rich(&xml),
+        Some(nodes.to_vec()),
+        "parse(serialize(t)) is t: {xml}"
+    );
 }
 
 /// Everything that is read from a tree, checked against what it conforms to.
@@ -310,6 +350,7 @@ fn random_bytes_never_stop_the_parser() {
         for input in [raw.clone(), format!("<rich-text v=\"1\">{raw}</rich-text>")] {
             check("parse", &input, || {
                 if let Some(nodes) = rich(&input) {
+                    spells_back(&nodes);
                     reads_consistently(&nodes);
                 }
             });
@@ -377,6 +418,7 @@ fn mutated_documents_parse_whole_or_read_as_literal_text() {
         }
         check("mutated parse", &xml, || {
             if let Some(nodes) = rich(&xml) {
+                spells_back(&nodes);
                 reads_consistently(&nodes);
             }
         });
@@ -401,20 +443,25 @@ fn the_rich_diff_applied_gives_the_new_value() {
         let old = value(&mut rng);
         let new = value(&mut rng);
         check("diff_rich", &(&old, &new), || {
-            let edits = diff_rich(&old, &new);
+            let edits = diff_rich(&old, &new).expect("the diff fits the tree");
             let mut result = old.clone();
             apply(&mut result, &edits).expect("the edits fit the tree");
             assert_eq!(conform(&result), conform(&new), "{edits:?}");
+            assert_eq!(
+                unknown_at_top(&result),
+                unknown_at_top(&old),
+                "kept: {edits:?}"
+            );
             // Over a canonical value, the result is the new value exactly.
             let canonical = conform(&old);
-            let edits = diff_rich(&canonical, &new);
+            let edits = diff_rich(&canonical, &new).expect("the diff fits the tree");
             let mut result = canonical;
             apply(&mut result, &edits).expect("the edits fit the tree");
             normalize(&mut result);
             assert_eq!(result, conform(&new), "{edits:?}");
             assert_eq!(
                 diff_rich(&result, &new),
-                vec![],
+                Ok(vec![]),
                 "a second write writes nothing"
             );
         });
@@ -427,10 +474,11 @@ fn the_rich_diff_of_a_small_change_is_small() {
     for _ in 0..rounds(1_000) {
         let old = conform(&value(&mut rng));
         let mut new = old.clone();
-        let edited = diff_plain(&new, &format!("{}!", plain_text(&new)));
+        let edited =
+            diff_plain(&new, &format!("{}!", plain_text(&new))).expect("the diff fits the tree");
         apply(&mut new, &edited).expect("the edits fit the tree");
         check("small change", &(&old, &new), || {
-            let edits = diff_rich(&old, &new);
+            let edits = diff_rich(&old, &new).expect("the diff fits the tree");
             assert!(edits.len() <= 2, "{edits:?}");
         });
     }
@@ -456,13 +504,18 @@ fn the_plain_diff_applied_gives_the_new_text() {
         }
         let new: String = chars.into_iter().collect();
         check("diff_plain", &(&old, &new), || {
-            let edits = diff_plain(&old, &new);
+            let edits = diff_plain(&old, &new).expect("the diff fits the tree");
             let mut result = old.clone();
             apply(&mut result, &edits).expect("the edits fit the tree");
             assert_eq!(plain_text(&result), new, "{edits:?}");
             assert_eq!(
+                unknown_at_top(&result),
+                unknown_at_top(&old),
+                "kept: {edits:?}"
+            );
+            assert_eq!(
                 diff_plain(&result, &new),
-                vec![],
+                Ok(vec![]),
                 "a second write writes nothing"
             );
         });
@@ -500,7 +553,7 @@ fn adversarial(rng: &mut Rng) -> String {
             )
         }
         2 => {
-            let levels = around(rng, MAX_MARK_NESTING);
+            let levels = around(rng, 64);
             let open: String = (0..levels)
                 .map(|m| format!("<_-m{m}>"))
                 .collect::<Vec<_>>()
@@ -558,16 +611,13 @@ fn adversarial_inputs_stay_within_their_bounds() {
             // Linear in the input, but for the fixed slack of the mark
             // budget, which the parser and conform each read once.
             assert!(
-                work <= 96 * input.len() + 2 * MARK_COPY_SLACK,
+                work <= 96 * input.len() + 2 * MARK_COPY_FACTOR * MAX_FIELD_BYTES + MAX_FIELD_BYTES,
                 "{work} for {} bytes",
                 input.len()
             );
             if let Some(nodes) = rich(&input) {
                 assert!(depth(&conform(&nodes)) <= Limits::BODY.max_depth);
-                let output = serialize(&nodes);
-                assert!(
-                    output.len() <= 6 * ((MARK_COPY_FACTOR + 1) * input.len() + MARK_COPY_SLACK)
-                );
+                spells_back(&nodes);
                 reads_consistently(&nodes);
             }
         });
@@ -682,6 +732,7 @@ fn arbitrary_json_never_stops_the_json_readers() {
         }
         check("json readers", &value, || {
             if let Ok(nodes) = from_pm_json(&value, Limits::BODY) {
+                spells_back(&nodes);
                 reads_consistently(&nodes);
             }
             match from_stored_json(&value) {
@@ -766,5 +817,87 @@ fn arbitrary_edits_never_stop_apply() {
             let _ = plain_text(&nodes);
             let _ = serialize(&nodes);
         });
+    }
+}
+
+#[test]
+fn a_capped_diff_keeps_blocks_the_format_does_not_list() {
+    // Values past the edit cap, with unknown blocks among them.
+    let mut rng = Rng(0x5eed_000b);
+    for _ in 0..rounds(20).min(200) {
+        let build = |rng: &mut Rng| -> Vec<Node> {
+            (0..1_100)
+                .map(|n| {
+                    if rng.chance(2) {
+                        Node::element("aside", attrs(&[]), vec![Node::text(format!("u{n}"))])
+                    } else {
+                        Node::element(
+                            "p",
+                            attrs(&[]),
+                            vec![Node::text(format!("{}{n}", rng.below(1_000)))],
+                        )
+                    }
+                })
+                .collect()
+        };
+        let (old, new) = (build(&mut rng), conform(&build(&mut rng)));
+        check("capped diff", &old.len(), || {
+            let edits = diff_rich(&old, &new).expect("the diff fits the tree");
+            let mut result = old.clone();
+            apply(&mut result, &edits).expect("the edits fit the tree");
+            assert_eq!(conform(&result), new);
+            assert_eq!(unknown_at_top(&result), unknown_at_top(&old));
+            let edits = diff_plain(&old, &plain_text(&new)).expect("the diff fits the tree");
+            let mut result = old.clone();
+            apply(&mut result, &edits).expect("the edits fit the tree");
+            assert_eq!(plain_text(&result), plain_text(&new));
+            assert_eq!(unknown_at_top(&result), unknown_at_top(&old));
+        });
+    }
+}
+
+#[test]
+fn values_near_the_mark_budget_spell_back_or_are_refused() {
+    // A long link over many lines, its marks near the budget of 16 times
+    // the size limit: from XML and from ProseMirror JSON, what is read
+    // spells back as itself, and what is past the budget is refused, never
+    // read as literal text.
+    let mut rng = Rng(0x5eed_000c);
+    let budget = MARK_COPY_FACTOR * MAX_FIELD_BYTES;
+    for _ in 0..rounds(16).min(64) {
+        let href = 1_000 + rng.below(3_000);
+        let lines = budget / (href + 40) * (90 + rng.below(20)) / 100;
+        let href_text = "h".repeat(href);
+        let xml = format!(
+            "<rich-text v=\"1\"><p><link href=\"{href_text}\">{}</link></p></rich-text>",
+            "a<br/>".repeat(lines)
+        );
+        let from_xml = parse(&xml, Limits::BODY);
+        match &from_xml {
+            Ok(Parsed::RichText(nodes)) => spells_back(nodes),
+            other => assert_eq!(other, &Err(planrs_richtext::TooLarge), "{href} x {lines}"),
+        }
+        let mut content = Vec::new();
+        for _ in 0..lines {
+            content.push(json!({ "type": "text", "text": "a",
+                "marks": [{ "type": "link", "attrs": { "href": href_text, "title": null } }] }));
+            content.push(json!({ "type": "br" }));
+        }
+        let pm = json!({ "type": "doc", "content": [{ "type": "p", "content": content }] });
+        match from_pm_json(&pm, Limits::BODY) {
+            Ok(nodes) => {
+                spells_back(&nodes);
+                assert_eq!(
+                    Ok(Parsed::RichText(nodes)),
+                    from_xml,
+                    "the same value either way"
+                );
+            }
+            Err(error) => assert_eq!(
+                error,
+                planrs_richtext::PmError::TooLarge,
+                "{href} x {lines}"
+            ),
+        }
     }
 }
