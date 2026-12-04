@@ -300,8 +300,15 @@ and loses, is
 - **FR-AUTO-040** The system shall offer as variables of an automation the
   open page's properties, every cell and every row of its tables (a row an
   object with a field a column), and every entry of its checklists (an
-  object with `checked` and, when its label is plain text, `label`), each
-  with its type.
+  object with `checked` and `label`), each with its type: an entry of the
+  page as the fields of its block, and an entry that points at a page, or
+  one of a checklist of other documents, as that page's properties (its
+  `label` when that is plain text). An entry's label of the page is rich
+  text: automations read it as the plain text it shows (tags dropped,
+  character references unescaped, a mention or a reference as its visible
+  text), so a change of its formatting alone changes nothing they read,
+  and write plain text to it, escaped, in place of its formatting, the
+  text it already shows writing nothing (DR-0066).
 - **FR-AUTO-041** The system shall read and write a value where it is
   stored: a property of the page, and an entry of a checklist of the page
   (its tick, label, and indent, fields of the entry's block), in the page,
@@ -323,9 +330,11 @@ and loses, is
   run it on that device right after the change, once a change, one run
   after another, offline too, reading and writing each document through a
   copy of its own, and only when the member may read and write what it
-  reads and writes; an automation that uses only the page (its properties,
-  its blocks' fields, a checklist of the page whose entries are all the
-  page's) runs inside the change (`FR-AUTO-010`, `FR-AUTO-014`, DR-0066).
+  reads and writes, a checklist of the page read with the entries it held
+  before the change as well as those it holds; an automation that uses
+  only the page (its properties, its blocks' fields, a checklist of the
+  page whose entries are all the page's) runs inside the change
+  (`FR-AUTO-010`, `FR-AUTO-014`, DR-0066), and never again on the device.
 - **FR-AUTO-045** The system shall let expressions read an object
   variable's values by field (`task.checked`), let a trigger name the
   object (a change to any field) or one field, and let an action name one
@@ -776,6 +785,19 @@ and loses, is
   `a_blocks_field_is_named_by_its_block_alone` (each refusal at its
   variable) in `src/lib.rs`. Pending the core package (`src/crdt.rs`): the
   page's update holding a tick and the write of the automation it ran.
+  The label as text, in `src/crdt.rs`:
+  `rich_text_reads_as_the_text_it_shows` (`<p>Ship &amp; <strong>go</strong></p>`
+  reads `Ship & go`, a mention its text, a reference its text, escaping
+  read back) and `an_entrys_label_is_read_and_written_as_plain_text` (a
+  change of formatting alone fires nothing, a list reads each label as
+  text, the text the label shows writes nothing, other text is written
+  escaped); through WASM, `runs a checklist with a pointing entry on the
+  device, with its members before` in `automations.test.ts`. The values
+  offered: `offers a checklist of the page as fields of its entry blocks`
+  (an entry of the page as its block's `checked` and `label`, a pointing
+  one as its page's properties, the list whole with its members) and
+  `offers an empty checklist of the page whole` in
+  `web/src/lib/app/automationValues.svelte.test.ts`.
 - `FR-AUTO-042` — `a_schedule_uses_only_its_own_documents_values` and
   `a_schedule_uses_the_pages_own_entries` (a checklist of the page and an
   entry of the page scheduled and run; a list of other documents refused)
@@ -813,9 +835,20 @@ and loses, is
   (`FR-AUTO-016`, `FR-AUTO-055`). In the browser,
   [`automations.test.ts`](../../web/src/lib/models/automations.test.ts)
   (a tick, the editor's removal of an entry merged as the device's own,
-  the same update from elsewhere running nothing) and
+  the same update from elsewhere running nothing; a checklist with a
+  pointing entry run through `runAutomation` with its members before) and
   [`automationReports.test.ts`](../../web/src/lib/api/automationReports.test.ts)
-  (the changes' shape read).
+  (the changes' shape read). The device's runs, `FR-AUTO-044`, in
+  [`automationRunner.test.ts`](../../web/src/lib/app/automationRunner.test.ts)
+  over a page copy of the core: `never runs again an automation the core
+  ran inside the write` (the core's run inside the tick, the one writing
+  another document run once on the device, a change firing nothing left
+  running nothing); `runs a checklist with a pointing entry with its
+  members before` (a removed entry told as it was, its label as text,
+  `old` counting the members before); `writes each entry where it is and
+  names it by its place` (For each writing an entry of the page in the
+  page and a pointing one in its page, the notice naming
+  `Tasks › Entry 1 › checked` and only what changed).
 - `FR-AUTO-090` (DR-0066) — in `src/crdt.rs`:
   `a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule`
   (the checklist turned back into a view of the same id fails the run with
@@ -824,10 +857,13 @@ and loses, is
   naming a view, and an entry whose checklist became a view, fail on a
   change and on a schedule while an entry of a checklist runs);
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run` (a gone
-  entry fails before the run, as a gone list does). The values offered:
-  `blockVariables` in `web/src/lib/app/automationValues.svelte.ts` offers
-  a table or a checklist block, never a view; a browser test of it is
-  pending.
+  entry fails before the run, as a gone list does). On the device,
+  `fails a run whose list became a view, saying why` in
+  `web/src/lib/app/automationRunner.test.ts` (the core's why, nothing run
+  or written). The values offered: `offers nothing for a view of a
+  checklist` in `web/src/lib/app/automationValues.svelte.test.ts` (a page
+  with a checklist and a view of another page's checklist offers the
+  checklist and nothing of the view).
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
   rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules

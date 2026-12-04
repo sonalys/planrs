@@ -59,6 +59,12 @@ The behavior is specified in
   or entry names a block that is not the page's own checklist or entry (a
   view among them) fails with why, reading and writing nothing through it
   (`FR-AUTO-090`).
+- **An entry's label is read and written as text.** It is stored as rich
+  text (HTML); a run, inside the write or on the device, reads it as the
+  plain text it shows (tags dropped, references unescaped, a mention as
+  its text), so its formatting alone is no change, and a write stores the
+  plain text escaped, in place of the formatting; the text it already
+  shows writes nothing (`FR-AUTO-040`).
 
 ### Where it runs
 
@@ -129,9 +135,7 @@ The behavior is specified in
   write over the page's blocks, the change shape `takeLocalChanges` hands
   the device, the editor's own updates merged as local, and a scheduled run
   over the page's blocks (`src/crdt.rs`, WASM, `pageDocument.svelte.ts`);
-  the editor's picker offering a checklist of the page and its entries as
-  block fields, and the device's runner gathering members that point at a
-  page; table rows as blocks of the page (DR-0060 stage 3).
+  table rows as blocks of the page (DR-0060 stage 3).
 
 ## Alternatives considered
 
@@ -168,6 +172,11 @@ The behavior is specified in
   from the entry blocks, `fired_in`/`run_in` inside the write, the rest
   left to the device), `automation_inputs`, `write_automation_properties`
   (block fields checked first, then written in one transaction),
-  `run_scheduled_automation`; `web/src/lib/app/pageDocument.svelte.ts`
+  `run_scheduled_automation`, `rich_text_to_plain` and
+  `plain_to_rich_text` (an entry's label as text), WASM `runAutomation`
+  (the members before); `web/src/lib/app/pageDocument.svelte.ts`
   (the editor's update merged as local), `web/src/lib/api/automationReports.ts`
-  (`parseLocalChanges`).
+  (`parseLocalChanges`); `web/src/lib/app/automationValues.svelte.ts`
+  (`blockVariables`, `entryMember`: the picker's entries as block fields),
+  `web/src/lib/app/automationRunner.ts` (`leftToDevice`, `membersOf`,
+  `misnamedBlock`: the device's runs with members now and before).
