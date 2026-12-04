@@ -235,9 +235,34 @@ export function pageBlockIndex(
   return shownEntries(rootsOf(source)).findIndex(({ block }) => block.id === id)
 }
 
+/**
+ * DR-0067: a record as a map of the page document can hold it. Yjs stores a
+ * plain value by what its `constructor` is, so a record whose own top-level
+ * name is `constructor` (another writer may store any name) is refused
+ * whole; that one name is left out of what the app writes, and every other
+ * name is kept. Deeper in the value the name is stored as any other.
+ */
+function writableRecord<T extends Record<string, unknown>>(record: T): T {
+  if (Object.hasOwn(record, 'constructor')) delete record.constructor
+  return record
+}
+
+/**
+ * Whether writing `next` over the stored `record` would change it, past the
+ * one name the app cannot write (`writableRecord`): a write that changes
+ * nothing else leaves that name stored.
+ */
+function writesNothing(record: unknown, next: PageBlock): boolean {
+  const comparable =
+    typeof record === 'object' && record !== null && !Array.isArray(record)
+      ? writableRecord({ ...(record as Record<string, unknown>) })
+      : record
+  return JSON.stringify(comparable) === JSON.stringify(next)
+}
+
 function stored(block: object): PageBlock {
   // No `undefined` field is stored.
-  return JSON.parse(JSON.stringify(block)) as PageBlock
+  return writableRecord(JSON.parse(JSON.stringify(block)) as PageBlock)
 }
 
 function blockId(block: object): string {
@@ -265,6 +290,7 @@ function mergedRecord(
     typeof record === 'object' && record !== null && !Array.isArray(record)
       ? { ...(record as Record<string, unknown>) }
       : {}
+  writableRecord(next)
   next.id = wanted.id
   const was = shown as Record<string, unknown>
   for (const key of APP_BLOCK_KEYS) {
@@ -318,9 +344,7 @@ export function setPageBlock(
     stored(block),
     shown ?? normalizePageBlock(record) ?? {},
   )
-  if (JSON.stringify(record) !== JSON.stringify(next)) {
-    roots.blocks.set(id, next)
-  }
+  if (!writesNothing(record, next)) roots.blocks.set(id, next)
   dropRetypedFields(roots, id, record, next)
   return true
 }
@@ -689,9 +713,7 @@ export function setPageBlocks(
       record === undefined
         ? block
         : mergedRecord(record, block, normalizePageBlock(record) ?? {})
-    if (JSON.stringify(record) !== JSON.stringify(written)) {
-      roots.blocks.set(block.id, written)
-    }
+    if (!writesNothing(record, written)) roots.blocks.set(block.id, written)
     if (record !== undefined) dropRetypedFields(roots, block.id, record, written)
   }
   const order = roots.order.toArray()

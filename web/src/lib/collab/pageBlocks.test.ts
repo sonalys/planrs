@@ -516,7 +516,8 @@ describe('blocks inside a block', () => {
       { id: 'e1', type: 'entry', checked: false, label: 'One', indent: 0, parent: 'b2' },
       { id: 'e3', type: 'entry', checked: true, label: '<p>Three</p>', indent: 1, parent: 'b2' },
       { id: 'e2', type: 'entry', checked: true, label: 'Two', indent: 0, parent: 'b2' },
-      { id: 'e4', type: 'entry', checked: false, label: 'Four', parent: 'b2' },
+      // FR-COLLAB-040: a missing declared field reads as its zero value.
+      { id: 'e4', type: 'entry', checked: false, label: 'Four', indent: 0, parent: 'b2' },
     ])
 
     // A block the document shows is changed in its place; a null field goes.
@@ -536,6 +537,7 @@ describe('blocks inside a block', () => {
       type: 'entry',
       checked: true,
       label: '<p>Three</p>',
+      indent: 0,
       parent: 'b2',
     })
 
@@ -733,5 +735,47 @@ describe('a page block written over a block the app does not wholly read', () =>
     roots.order.insert(0, ['s', 'a', 'm', 'l'])
     expect(shownPageBlocks(roots).map((block) => block.id)).toEqual(['a'])
     expect(pageBlockIndex(roots, 'm')).toBe(-1)
+  })
+})
+
+// DR-0067: Yjs stores a plain value by what its `constructor` is, so the app
+// cannot write a record whose own top-level name is `constructor`; another
+// writer (the core) can. The app's write of such a block still succeeds.
+describe('a block whose record holds a name the app cannot write', () => {
+  it('writes the block, leaving that one name out and keeping every other', () => {
+    const { doc, wasm, write } = page([heading])
+    wasm.insertPageBlock(
+      1,
+      JSON.stringify({ id: 'c1', type: 'text', value: 'peer', constructor: 'peer', extra: { constructor: 'deep' } }),
+    )
+    Y.applyUpdate(doc, wasm.encodeState(), REMOTE_ORIGIN)
+    const roots = pageBlockRoots(doc)
+    expect(Object.hasOwn(roots.blocks.get('c1') ?? {}, 'constructor')).toBe(true)
+
+    // A write that changes nothing writes nothing, so the name stays.
+    write((roots) => setPageBlock(roots, { id: 'c1', type: 'text', value: 'peer' }))
+    expect(roots.blocks.get('c1')?.constructor).toBe('peer')
+
+    expect(() =>
+      write((roots) => setPageBlock(roots, { id: 'c1', type: 'text', value: 'mine' })),
+    ).not.toThrow()
+    expect(roots.blocks.get('c1')).toEqual({
+      id: 'c1',
+      type: 'text',
+      value: 'mine',
+      extra: { constructor: 'deep' },
+    })
+    expect(parseSnapshot(wasm).blocks?.[1]).toMatchObject({ id: 'c1', value: 'mine' })
+
+    // A block the app puts back with such a name is written without it.
+    expect(() =>
+      write((roots) => {
+        setPageBlocks(roots, [heading, { id: 'c1', type: 'text', value: 'again', constructor: 'x' }])
+        insertPageBlock(roots, { id: 'c2', type: 'text', value: '', constructor: 'x' }, 0)
+        addPageBlocks(roots, [{ block: { id: 'c3', type: 'text', value: '', constructor: 'x' } }])
+      }),
+    ).not.toThrow()
+    expect(roots.blocks.get('c2')).toEqual({ id: 'c2', type: 'text', value: '' })
+    expect(roots.blocks.get('c3')).toEqual({ id: 'c3', type: 'text', value: '' })
   })
 })
