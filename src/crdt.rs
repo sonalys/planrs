@@ -1018,7 +1018,13 @@ fn written_label(
     };
     let field_label = |handle: &Handle, field: &str| {
         source(handle)
-            .and_then(|source| source.get("fields")?.get(field)?.as_str().map(str::to_owned))
+            .and_then(|source| {
+                source
+                    .get("fields")?
+                    .get(field)?
+                    .as_str()
+                    .map(str::to_owned)
+            })
             .unwrap_or_else(|| field.to_owned())
     };
     let names = |slot: &planrs_automation::Slot| {
@@ -2943,7 +2949,8 @@ impl CrdtDocument {
                 continue;
             }
             // Each reads the document as the ones before it left it.
-            let Ok((stored, previous)) = self.automation_inputs(&automation, changes, [&members, &before])
+            let Ok((stored, previous)) =
+                self.automation_inputs(&automation, changes, [&members, &before])
             else {
                 continue;
             };
@@ -8598,7 +8605,9 @@ mod tests {
 
         // The indent is none of the list's values, and a tick written back
         // to what it was changed nothing: neither runs it.
-        device.set_block_fields("e2", &json!({ "indent": 1 })).unwrap();
+        device
+            .set_block_fields("e2", &json!({ "indent": 1 }))
+            .unwrap();
         device
             .set_block_fields("e3", &json!({ "checked": true }))
             .unwrap();
@@ -8644,22 +8653,34 @@ mod tests {
         );
 
         // Every write is checked before any is made.
-        let write = |block: Option<&str>, property: &str, value: Option<Value>| {
-            planrs_automation::Write {
+        let write =
+            |block: Option<&str>, property: &str, value: Option<Value>| planrs_automation::Write {
                 document: None,
                 block: block.map(str::to_owned),
                 property: property.into(),
                 value,
-            }
-        };
-        let note = write(None, "Note", Some(json!({ "type": "string", "value": "x" })));
+            };
+        let note = write(
+            None,
+            "Note",
+            Some(json!({ "type": "string", "value": "x" })),
+        );
         let mut named_document = write(Some("e1"), "checked", Some(json!(false)));
         named_document.document = Some("other".into());
         for (refused, says) in [
-            (write(Some("gone"), "checked", Some(json!(false))), "no longer shows"),
-            (write(Some("e1"), "checked", Some(json!("no"))), "truth value"),
+            (
+                write(Some("gone"), "checked", Some(json!(false))),
+                "no longer shows",
+            ),
+            (
+                write(Some("e1"), "checked", Some(json!("no"))),
+                "truth value",
+            ),
             (write(Some("e1"), "checked", None), "never removed"),
-            (write(Some("list"), "checked", Some(json!(false))), "no field"),
+            (
+                write(Some("list"), "checked", Some(json!(false))),
+                "no field",
+            ),
             (named_document, "a document and a block"),
         ] {
             let error = device
@@ -8727,10 +8748,7 @@ mod tests {
             ],
             "then": [{ "kind": "set", "handle": "note", "value": "trigger.kind" }]
         });
-        let mut device = checklist_device(
-            &three_entries(),
-            &[("a1", progress()), ("a2", welcome)],
-        );
+        let mut device = checklist_device(&three_entries(), &[("a1", progress()), ("a2", welcome)]);
         let mut other = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
         other.enable_update_recording();
         other
@@ -8832,7 +8850,10 @@ mod tests {
         let AutomationResult::Failed { message } = run.unwrap().result else {
             panic!("ran");
         };
-        assert!(message.contains("‘Tasks’ holds an entry that points at a page"), "{message}");
+        assert!(
+            message.contains("‘Tasks’ holds an entry that points at a page"),
+            "{message}"
+        );
         assert_eq!(delta, None);
         assert_eq!(property(&device, "Progress"), None);
     }
@@ -8862,7 +8883,10 @@ mod tests {
 
         let (run, delta) =
             server.edit_and_encode_delta(|document| document.run_scheduled_automation("s2", NOW));
-        assert_eq!(run.unwrap(), ran("s2", "Reset", &["Tasks › Entry 2 › checked"]));
+        assert_eq!(
+            run.unwrap(),
+            ran("s2", "Reset", &["Tasks › Entry 2 › checked"])
+        );
         reader.apply_update(&delta.unwrap()).unwrap();
         for id in ["e1", "e2", "e3"] {
             assert_eq!(field_of(&reader, id, "checked"), Some(json!(false)), "{id}");
@@ -8904,8 +8928,7 @@ mod tests {
     }
 
     fn note(document: &CrdtDocument) -> Option<String> {
-        property(document, "Note")
-            .and_then(|note| note["value"].as_str().map(str::to_owned))
+        property(document, "Note").and_then(|note| note["value"].as_str().map(str::to_owned))
     }
 
     fn fired(runs: &[AutomationRun]) -> Vec<&str> {
@@ -8946,14 +8969,16 @@ mod tests {
 
         // Removed with its fields: read as it was.
         device.remove_block_trees(&["e2".to_owned()]).unwrap();
-        let changes = device.take_local_changes();
+        let mut changes = device.take_local_changes();
         assert_eq!(
             changes.fields["e2"]["label"],
             Some(json!("Build")),
             "{changes:?}"
         );
-        let mut again = changes.clone();
-        assert_eq!(fired(&device.run_automations_for(&mut again, NOW)), ["a1", "a2", "a3"]);
+        assert_eq!(
+            fired(&device.run_automations_for(&mut changes, NOW)),
+            ["a1", "a2", "a3"]
+        );
         assert_eq!(note(&device).as_deref(), Some("removed Build"));
 
         // Reordered: the list whole only.
@@ -8974,10 +8999,7 @@ mod tests {
             .move_blocks(&["e1".to_owned()], Some("later"), None)
             .unwrap();
         let mut changes = device.take_local_changes();
-        assert_eq!(
-            changes.inside.keys().collect::<Vec<_>>(),
-            ["later", "list"]
-        );
+        assert_eq!(changes.inside.keys().collect::<Vec<_>>(), ["later", "list"]);
         assert!(changes.inside["later"].is_empty());
         assert!(changes.fields.is_empty());
         device.run_automations_for(&mut changes, NOW);
@@ -8990,7 +9012,10 @@ mod tests {
         let AutomationResult::Failed { message } = &runs[0].result else {
             panic!("{runs:?}");
         };
-        assert!(message.contains("‘Tasks’ is no longer on this page"), "{message}");
+        assert!(
+            message.contains("‘Tasks’ is no longer on this page"),
+            "{message}"
+        );
     }
 
     /// The page's editor bound to `device`: a Y document holding what the
@@ -9104,9 +9129,11 @@ mod tests {
         assert_eq!(inside_ids(&left, "list"), ["e1", "e3", "e4"]);
 
         let a_year_later = NOW + 365 * 24 * 60 * 60 * 1000;
-        let mut replayed =
-            CrdtDocument::restore(&saved, &[from_right.clone(), from_left.clone(), from_right.clone()])
-                .unwrap();
+        let mut replayed = CrdtDocument::restore(
+            &saved,
+            &[from_right.clone(), from_left.clone(), from_right.clone()],
+        )
+        .unwrap();
         replayed.enable_update_recording();
         let mut merged = CrdtDocument::new();
         merged.enable_update_recording();
