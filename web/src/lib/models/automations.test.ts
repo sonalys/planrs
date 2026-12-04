@@ -894,6 +894,55 @@ describe('the expression language', () => {
     expect(check('[status].sum()', env, null).diagnostics[0].severity).toBe('error')
   })
 
+  // FR-AUTO-107, FR-AUTO-108: a member written by its id, refused at the
+  // argument otherwise; members compared by id and a list's contains,
+  // through WASM.
+  it('names a member by its id and finds it in a list', () => {
+    const ana = '0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b'
+    const functions = JSON.parse(automationFunctions()) as DslFunction[]
+    expect(functions.find((entry) => entry.id === 'member')).toMatchObject({
+      name: 'member',
+      form: 'call',
+      returns: 'member',
+      params: [{ name: 'id', type: 'text' }],
+    })
+    expect(functions.find((entry) => entry.id === 'contains_item')).toMatchObject({
+      name: 'contains',
+      returns: 'boolean',
+      params: [{ type: 'list' }, { type: 'item' }],
+    })
+    const people: Record<string, DslType> = {
+      ...env,
+      owner: { type: 'user' },
+      assignees: { type: 'list', item: { type: 'user' } },
+    }
+    const written = `member("${ana}")`
+    expect(check(written, people, { type: 'user' })).toMatchObject({
+      type: { type: 'user' },
+      type_name: 'a member',
+      diagnostics: [],
+    })
+    for (const condition of [
+      `owner == ${written}`,
+      `owner != ${written}`,
+      `assignees.has(${written})`,
+      `!assignees.contains(${written})`,
+      'assignees.contains(owner)',
+      `().contains(${written})`,
+    ]) {
+      expect(check(condition, people, { type: 'boolean' }).diagnostics, condition).toEqual([])
+    }
+    const malformed = 'owner == member("Ana")'
+    const [problem] = check(malformed, people, null).diagnostics
+    expect(problem.message).toBe('‘Ana’ is no member\'s id: type @ and pick a member')
+    expect(malformed.slice(problem.from, problem.to)).toBe('"Ana"')
+    const offered = JSON.parse(
+      completeExpression('', 0, JSON.stringify(people), JSON.stringify({ type: 'user' })),
+    ) as Completion[]
+    expect(offered[0]).toMatchObject({ label: 'member', insert: 'member(' })
+    expect(complete('status.', 7, people).map((entry) => entry.label)).not.toContain('member')
+  })
+
   // FR-AUTO-053: `old.<name>` is typed and completed like the value, and
   // a run reads what the change replaced.
   it('reads the value before the change as old', () => {

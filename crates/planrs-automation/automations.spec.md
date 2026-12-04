@@ -816,6 +816,29 @@ text, and a member is written as `member("<id>")` by hand (`FR-AUTO-107`).
 - `FR-AUTO-049` — `ExpressionField.test.ts` (the list, the arrow keys,
   Enter, Escape kept from the dialog, no list on an empty place, problems
   marked and said after a pause or on leaving, nothing for a sound one).
+- `FR-AUTO-107` — `members_are_written_by_their_id` in
+  `src/dsl/service/check.rs` (a member's type and value, where a member
+  and a list of members are needed, a value named `member` beside the
+  function; an id that is no UUID, one in upper case, a name, nothing, and
+  text built there each refused at the argument; no argument and a number
+  refused at the call; each giving nothing when run anyway);
+  `every_entry_gives_what_the_catalog_says` and
+  `every_entry_takes_a_value_that_is_not_there` (refused, and nothing at
+  run time); `a_member_is_offered_by_its_id_first_where_one_is_expected` in
+  `src/dsl/service/complete.rs` (`member(` first where a member is
+  expected, never after a `.`).
+- `FR-AUTO-108` — `members_compare_by_id_and_lists_contain_them` in
+  `src/dsl/service/check.rs` (`==`, `!=`, `has`, and `contains` on members,
+  on text, times, numbers, and a mapped list, `!`, nothing containing
+  nothing, typed and run; a list given an item of another type refused);
+  `a_call_nothing_fits_is_an_error_on_the_call` (both forms of `contains`
+  named); `after_a_chain_its_type` and
+  `a_member_is_offered_by_its_id_first_where_one_is_expected` in
+  `src/dsl/service/complete.rs` (`contains` after a list).
+- `FR-AUTO-107`, `FR-AUTO-108` — through WASM, "names a member by its id
+  and finds it in a list" in `web/src/lib/models/automations.test.ts` (both
+  catalog entries, a member's type, the comparisons and `contains`, a
+  malformed id refused at its text, `member(` offered first).
 - `FR-AUTO-109`, `FR-AUTO-110` (proposed, DR-0069) — tests to come with
   the field: `web/src/lib/models/expressionDocument.test.ts` (an
   expression read into mentions and back unchanged; `member(` inside text,
@@ -1224,7 +1247,8 @@ text, and a member is written as `member("<id>")` by hand (`FR-AUTO-107`).
   and after a change (reordered, one added, one taken out), and a
   definition that writes only blocks' fields (10,000 rounds found none,
   2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
-  are among the tokens and the sound expressions, and
+  and `member` with ids well and badly written (`FR-AUTO-107`,
+  `FR-AUTO-108`) are among the tokens and the sound expressions, and
   `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
   runs each with seeded extreme, mixed, missing, and wrong arguments and
   lambdas (a 999-item list sorted, by a key, and without repeats among
