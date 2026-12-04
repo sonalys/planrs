@@ -262,7 +262,10 @@ export function handleType(handle: AutomationHandle): DslType {
   return handle.kind === 'list' ? { type: 'list', item: record } : record
 }
 
-/** A type in words, as the checker's messages say it. */
+/**
+ * A type in words, as the checker's messages say it; a list `[]` and its
+ * item's, `[]anything` when that is not known (FR-AUTO-100).
+ */
 export function typeLabel(type: DslType): string {
   switch (type.type) {
     case 'any':
@@ -274,7 +277,7 @@ export function typeLabel(type: DslType): string {
         .map(([name, field]) => `${name}: ${typeLabel(field)}`)
         .join(', ')} }`
     case 'list':
-      return type.item ? `list of ${typeLabel(type.item)}` : 'list'
+      return `[]${type.item ? typeLabel(type.item) : 'anything'}`
     case 'time':
       return 'date'
     case 'duration':

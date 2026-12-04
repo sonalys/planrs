@@ -888,6 +888,28 @@ mod tests {
         assert!(labels(&anything).contains(&"contains"));
     }
 
+    // FR-AUTO-100: a completion names a list's type as `[]` and its
+    // item's: a list's own, and what a list function takes and gives.
+    #[test]
+    fn a_lists_type_reads_brackets_and_its_item() {
+        let all = at_end("", None);
+        assert_eq!(find(&all, "tags").detail, "[]text");
+        assert_eq!(find(&all, "tasks").detail, "[]object");
+        let offered = at_end("tags.", None);
+        assert_eq!(
+            find(&offered, "filter").detail,
+            "a function |item| … giving true or false → []text"
+        );
+        assert_eq!(
+            find(&offered, "map").detail,
+            "a function |item| … → []anything"
+        );
+        assert_eq!(
+            find(&at_end("cou", None), "count").detail,
+            "([]anything) → a whole number"
+        );
+    }
+
     #[test]
     fn at_the_top_names_then_functions_matching_the_fragment() {
         let offered = at_end("1 + pro", None);

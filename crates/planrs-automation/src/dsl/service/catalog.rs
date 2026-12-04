@@ -60,7 +60,8 @@ pub(super) enum Class {
 }
 
 impl Class {
-    /// How people read the class: "text", "a whole number".
+    /// How people read the class: "text", "a whole number", a list
+    /// "[]anything" (FR-AUTO-100).
     pub(super) const fn name(self) -> &'static str {
         match self {
             Self::Any => "anything",
@@ -70,7 +71,7 @@ impl Class {
             Self::Boolean => "a boolean",
             Self::Time => "a time",
             Self::Duration => "a duration",
-            Self::List => "a list",
+            Self::List => "[]anything",
             Self::Object => "an object",
             Self::Item => "an item of the list",
             Self::Same => "the same type",
@@ -1296,7 +1297,7 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Same, _) => "the value's type".to_owned(),
         (Returns::List, Some(first)) if *first != Type::Any => first.name(),
         (Returns::List, _) => "the list".to_owned(),
-        (Returns::Mapped, _) => "a list".to_owned(),
+        (Returns::Mapped, _) => "[]anything".to_owned(),
         (Returns::Total, _) => "the initial value's type".to_owned(),
         (Returns::Merged, _) => Type::Record {
             fields: std::collections::BTreeMap::new(),

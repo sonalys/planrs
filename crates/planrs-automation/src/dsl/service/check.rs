@@ -1345,15 +1345,15 @@ mod tests {
         );
         assert_eq!(
             only("count(tags, 1)", None).message,
-            "‘count’ takes a list or a list, a function |item| … giving true or false; got a list of text, a whole number"
+            "‘count’ takes []anything or []anything, a function |item| … giving true or false; got []text, a whole number"
         );
         assert_eq!(
             only("count()", None).message,
-            "‘count’ takes a list or a list, a function |item| … giving true or false; got nothing"
+            "‘count’ takes []anything or []anything, a function |item| … giving true or false; got nothing"
         );
         assert_eq!(
             only("tags.has(1)", None).message,
-            "‘has’ takes a list, an item of the list; got a list of text, a whole number"
+            "‘has’ takes []anything, an item of the list; got []text, a whole number"
         );
         assert_eq!(
             only("due == status", None).message,
@@ -2011,7 +2011,7 @@ mod tests {
         );
         assert_eq!(
             clean("tags.filter(|tag| tag.contains(\"a\"))").name(),
-            "a list of text"
+            "[]text"
         );
 
         assert_eq!(stored("tasks.filter(|t| !t.checked).count()"), json!(2));
@@ -2037,6 +2037,43 @@ mod tests {
     // one that reads the list it goes through, one whose body gives the
     // wrong type, or one with the wrong parameters is refused, at the
     // lambda. Self-application cannot be written.
+    // FR-AUTO-100: a list's type reads `[]` and its item's, with no
+    // article, nested lists and lists of objects too, `[]anything` when
+    // its items' is not known; every other type keeps its article.
+    #[test]
+    fn a_lists_type_reads_brackets_and_its_item() {
+        let list = |item: Option<Type>| Type::List {
+            item: item.map(Box::new),
+        };
+        assert_eq!(list(Some(Type::String)).name(), "[]text");
+        assert_eq!(list(Some(Type::Integer)).name(), "[]whole number");
+        assert_eq!(list(Some(Type::Reference)).name(), "[]page");
+        assert_eq!(list(Some(checklist())).name(), "[]object");
+        assert_eq!(list(Some(list(Some(Type::String)))).name(), "[][]text");
+        assert_eq!(list(None).name(), "[]anything");
+        assert_eq!(list(Some(list(None))).name(), "[][]anything");
+        assert_eq!(list(None).plural(), "lists");
+        assert_eq!(Type::Integer.name(), "a whole number");
+        assert_eq!(Type::Integer.plural(), "whole numbers");
+        assert_eq!(checklist().name(), "an object");
+        assert_eq!(
+            only("tags", Some(&Type::Integer)).message,
+            "This gives []text; a whole number is needed"
+        );
+        assert_eq!(
+            only("[tags]", Some(&Type::Integer)).message,
+            "This gives [][]text; a whole number is needed"
+        );
+        assert_eq!(
+            only("progress", Some(&list(Some(Type::String)))).message,
+            "This gives a whole number; []text is needed"
+        );
+        assert_eq!(
+            only("tasks", Some(&Type::Boolean)).message,
+            "This gives []object; a boolean is needed"
+        );
+    }
+
     #[test]
     fn a_lambda_is_only_what_a_list_function_is_given() {
         let as_value = "A function is written only as what filter, map, reduce, all, any, count, or find is given";
@@ -2047,7 +2084,7 @@ mod tests {
         assert!(
             only("tasks.filter(|g| [g].filter(g).count() > 0)", None)
                 .message
-                .starts_with("‘filter’ takes a list, a function |item|")
+                .starts_with("‘filter’ takes []anything, a function |item|")
         );
         assert_eq!(
             only("tasks.filter(|t| tasks.count() > 1)", None),
