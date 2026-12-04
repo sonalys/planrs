@@ -1,8 +1,12 @@
 import { render, screen } from '@testing-library/svelte'
+import { tick } from 'svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { accessState } from '@/lib/app/access.svelte'
-import { setBlockChecklistEntryValue } from '@/lib/app/blockChecklists.svelte'
+import {
+  setBlockChecklistEntryValue,
+  setChecklistEntryPage,
+} from '@/lib/app/blockChecklists.svelte'
 import { checklistEntryEditorState } from '@/lib/app/checklistEntryEditor.svelte'
 import {
   pageDocumentState,
@@ -137,5 +141,24 @@ describe('the entry editor of an entry block', () => {
     })
     expect(JSON.parse(document.references())).toEqual({})
     expect(checklistEntryEditorState.checklistEntryEditor).toBeNull()
+  })
+
+  // FR-CHECK-072: the offer follows the entry, also when it changes
+  // elsewhere while the editor is open (another writer, an undo).
+  it('takes the offer away once the entry stops pointing at a page elsewhere, and back', async () => {
+    openPage()
+    editing('e1', POINTED)
+    render(PageChecklistEntryEditor)
+    expect(screen.getByText('Stop using page').tagName).toBe('BUTTON')
+
+    expect(setChecklistEntryPage('e1', null).sent).toBe(true)
+    await tick()
+    expect(screen.queryByText('Stop using page')).toBeNull()
+
+    expect(setChecklistEntryPage('e1', { $ref: POINTED, label: 'title', done: 'done' }).sent).toBe(
+      true,
+    )
+    await tick()
+    expect(screen.getByText('Stop using page').tagName).toBe('BUTTON')
   })
 })

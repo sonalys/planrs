@@ -7,6 +7,7 @@ import {
   type ChecklistEntryPage,
   type ChecklistItemState,
 } from '@/lib/models/checklist'
+import { isEntryBlock, normalizeEntry } from '@/lib/models/blockFields'
 import type { DocumentId } from '@/lib/models/ids'
 import { propertyLabel } from '@/lib/models/properties'
 import { REDACTED_REFERENCE } from '@/lib/models/references'
@@ -177,11 +178,27 @@ export function closeChecklistEntryEditor(): void {
   checklistEntryEditorState.checklistEntryEditor = null
 }
 
-/** FR-CHECK-072: whether the entry block being edited points at a page. */
+/**
+ * The page entry block `id` of the open page points at, as the page's
+ * snapshot shows it. The snapshot is state, so what reads this follows a
+ * change made elsewhere (another writer, an undo); the core's copy is not.
+ */
+function shownEntryPage(id: string): ChecklistEntryPage | null {
+  for (const blocks of Object.values(pageDocumentState.snapshot.inside ?? {})) {
+    const block = blocks.find((entry) => entry.id === id)
+    if (block) return isEntryBlock(block) ? normalizeEntry(block).page : null
+  }
+  return null
+}
+
+/**
+ * FR-CHECK-072: whether the entry block being edited points at a page, so
+ * the editor offers to stop it; it follows the page as it changes.
+ */
 export function checklistEntryEditorPointing(
   editor: NonNullable<typeof checklistEntryEditorState.checklistEntryEditor>,
 ): boolean {
-  return editor.entryBlock !== undefined && storedEntryPage(editor.entryBlock) !== null
+  return editor.entryBlock !== undefined && shownEntryPage(editor.entryBlock) !== null
 }
 
 /**
