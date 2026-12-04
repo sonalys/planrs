@@ -17,14 +17,70 @@ use crate::tree::{Element, Node};
 use crate::vocab;
 use crate::xml::{is_forbidden, without_forbidden};
 
-/// A reference held by a `ref`: the page, and the block or property in it.
+/// A reference held by a `ref`: the page, and the block or property in it,
+/// and the value inside that property its `path` names.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Reference {
+    /// The page's id.
     pub doc: String,
+    /// The block's id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// The property's id (DR-0068 (l)).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub property: Option<String>,
+    /// The `path` as written (FR-COLLAB-069): none when empty, and none
+    /// without a `property`, beside which alone it is read. See
+    /// [`Reference::keys`] for what it names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Reference {
+    /// The dictionary keys the `path` names below the property (DR-0068
+    /// (l)), outermost first: none for the whole value (no `path`). The
+    /// path is a JSON Pointer (RFC 6901) of dictionary keys: each `/`-led
+    /// segment is one key, `~1` read as `/` and `~0` as `~`.
+    ///
+    /// `None` when the path is malformed: non-empty without a leading `/`,
+    /// holding a `~` followed by anything but `0` or `1` (a `~i` segment,
+    /// which names a list item in a value path, included), or of more than
+    /// [`crate::MAX_PATH_SEGMENTS`] segments. Such a path names no value,
+    /// and the reference reads as missing, as one to a key the value lacks
+    /// does.
+    pub fn keys(&self) -> Option<Vec<String>> {
+        self.path.as_deref().map_or(Some(Vec::new()), path_keys)
+    }
+}
+
+/// The keys a JSON Pointer of dictionary keys names; see
+/// [`Reference::keys`].
+fn path_keys(path: &str) -> Option<Vec<String>> {
+    if path.is_empty() {
+        return Some(Vec::new());
+    }
+    let rest = path.strip_prefix('/')?;
+    let mut keys = Vec::new();
+    for segment in rest.split('/') {
+        if keys.len() == vocab::MAX_PATH_SEGMENTS {
+            return None;
+        }
+        let mut key = String::with_capacity(segment.len());
+        let mut chars = segment.chars();
+        while let Some(c) = chars.next() {
+            if c == '~' {
+                match chars.next() {
+                    Some('0') => key.push('~'),
+                    Some('1') => key.push('/'),
+                    _ => return None,
+                }
+            } else {
+                key.push(c);
+            }
+        }
+        keys.push(key);
+    }
+    Some(keys)
 }
 
 /// One block of a sequence of blocks: an element, or the inline nodes that
@@ -371,15 +427,18 @@ fn optional(element: &Element, name: &str) -> Option<String> {
         .map(without_forbidden)
 }
 
-/// A `ref`'s reference, when it holds a page id.
+/// A `ref`'s reference, when it holds a page id. Its `path` is read only
+/// beside a `property` (FR-COLLAB-078).
 pub(crate) fn referenced(element: &Element) -> Option<Reference> {
     if element.name != "ref" {
         return None;
     }
+    let property = optional(element, "property");
     Some(Reference {
         doc: optional(element, "doc")?,
         section: optional(element, "section"),
-        property: optional(element, "property"),
+        path: property.as_ref().and_then(|_| optional(element, "path")),
+        property,
     })
 }
 
@@ -398,8 +457,9 @@ pub fn mentions(nodes: &[Node]) -> Vec<String> {
     users
 }
 
-/// The references a value holds (FR-COLLAB-045): each `ref`'s page, block,
-/// and property, once each, in order.
+/// The references a value holds (FR-COLLAB-045, FR-COLLAB-077): each
+/// `ref`'s page, block, property, and path, each distinct one once, in
+/// order, so references to two keys of one property are two.
 pub fn references(nodes: &[Node]) -> Vec<Reference> {
     let mut found: Vec<Reference> = Vec::new();
     let mut seen = BTreeSet::new();

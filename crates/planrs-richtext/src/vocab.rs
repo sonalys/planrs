@@ -48,6 +48,16 @@ pub(crate) struct Attr {
     /// Must be stored, and has no default.
     pub(crate) required: bool,
     pub(crate) default: Option<Fallback>,
+    /// What the value names, as `names.json` states it; empty when its
+    /// type says it all.
+    pub(crate) holds: &'static str,
+}
+
+impl Attr {
+    /// The attribute, stating what its value names.
+    const fn holding(self, holds: &'static str) -> Self {
+        Self { holds, ..self }
+    }
 }
 
 /// What an element holds.
@@ -86,6 +96,7 @@ const fn optional(name: &'static str, kind: Kind) -> Attr {
         kind,
         required: false,
         default: None,
+        holds: "",
     }
 }
 
@@ -95,6 +106,7 @@ const fn required(name: &'static str, kind: Kind) -> Attr {
         kind,
         required: true,
         default: None,
+        holds: "",
     }
 }
 
@@ -104,8 +116,22 @@ const fn stored(name: &'static str, kind: Kind, default: Fallback) -> Attr {
         kind,
         required: false,
         default: Some(default),
+        holds: "",
     }
 }
+
+/// How many segments a `ref`'s `path` may have: the depth a value may
+/// have (DR-0068 (e), (l)). A longer one names no value.
+pub const MAX_PATH_SEGMENTS: usize = 32;
+
+/// What a `ref`'s `path` holds, as `names.json` states it.
+const PATH: &str = concat!(
+    "a JSON Pointer (RFC 6901) of dictionary keys below the property: ",
+    "each /-led segment is one key, ~1 read as / and ~0 as ~; ",
+    "empty or absent names the whole value; read only beside property; ",
+    "one that is non-empty without a leading /, holds a ~ followed by anything but 0 or 1, ",
+    "or has more than 32 segments names no value, and the reference reads as missing",
+);
 
 const ALIGN: Attr = optional("align", Kind::OneOf(&["center", "right"]));
 
@@ -185,7 +211,7 @@ pub(crate) const ELEMENTS: &[Spec] = &[
     Spec {
         name: "mention",
         attrs: &[
-            required("user", Kind::Id),
+            required("user", Kind::Id).holding("a member id"),
             stored("label", Kind::Text, Fallback::Text("")),
         ],
         holds: Holds::Nothing,
@@ -194,9 +220,12 @@ pub(crate) const ELEMENTS: &[Spec] = &[
     Spec {
         name: "ref",
         attrs: &[
-            required("doc", Kind::Id),
-            optional("section", Kind::Text),
-            optional("property", Kind::Text),
+            required("doc", Kind::Id).holding("a page id"),
+            optional("section", Kind::Text).holding("a block id of the page doc names"),
+            optional("property", Kind::Text).holding(
+                "a property id of the page doc names (DR-0068 (l)), never a property's name",
+            ),
+            optional("path", Kind::Text).holding(PATH),
             stored("label", Kind::Text, Fallback::Text("")),
         ],
         holds: Holds::Nothing,
@@ -411,6 +440,12 @@ pub fn names_json() -> Value {
             };
             if !attr.required && attr.default.is_none() {
                 entry.insert("emptyIsAbsent".into(), Value::from(true));
+            }
+            if !attr.holds.is_empty() {
+                entry.insert("holds".into(), Value::from(attr.holds));
+            }
+            if spec.name == "ref" && attr.name == "path" {
+                entry.insert("maxSegments".into(), Value::from(MAX_PATH_SEGMENTS));
             }
             entry.insert("type".into(), Value::from(ty));
             entry.insert("required".into(), Value::from(attr.required));
