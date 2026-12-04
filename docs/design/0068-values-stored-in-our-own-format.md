@@ -642,6 +642,16 @@ them, unread; a root costs memory, not correctness.
   where conformance is first tested, it also fails when an entry present on
   `main` changed or went: the manifest is append-only against `main`.
   Before that, fixtures may change as the adapter is made to conform.
+  The append-only check is written and tested ahead of package 5, which
+  only enables it (`append_only=1`): the base ref is resolved explicitly
+  and a missing one fails rather than passes; a version directory the
+  base lacks (`git cat-file -e`) is new and has nothing frozen, while one
+  the base holds without a readable manifest fails; each entry of the
+  base's manifest must be in the manifest unchanged, but for
+  `names.json`, which grows with the vocabulary: it is checked by its
+  structure, every key the base lists present and every value equal, the
+  base's `markOrder` kept in its order. Already now the check fails when a
+  file under `fixtures/rich-text/` is untracked.
 - The serializer's canonical form round-trips: canonical → tree →
   canonical is the identity, for every fixture, and tree → canonical →
   tree is the identity for every tree the parser gives; a fixture's
