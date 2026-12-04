@@ -1,10 +1,11 @@
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-import { readIndex, seedIndex, updateFolder } from '@/lib/collab/indexDocument'
 import {
-  type IndexTree,
-  readIndexTree,
-  workspaceFolderOf,
-} from '@/lib/models/indexTree'
+  indexTreeOfSnapshot,
+  readIndex,
+  seedIndex,
+  updateFolder,
+} from '@/lib/collab/indexDocument'
+import { type IndexTree, workspaceFolderOf } from '@/lib/models/indexTree'
 import type { Snapshot } from '@/lib/models/types'
 
 /**
@@ -32,5 +33,5 @@ export async function indexStateWithFolder(
 
 /** The folder tree a snapshot of the index document holds. */
 export function indexTreeOf(snapshot: Snapshot): IndexTree {
-  return readIndexTree(snapshot.blocks, snapshot.parents, [])
+  return indexTreeOfSnapshot(snapshot)
 }

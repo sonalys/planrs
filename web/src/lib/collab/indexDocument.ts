@@ -1,5 +1,6 @@
 import { parseSnapshot, type WasmCrdtDocument } from '@/lib/api/wasm'
 import { type DocumentId, uuidv7, WORKSPACE_FOLDER_KEY } from '@/lib/models/ids'
+import type { Snapshot } from '@/lib/models/types'
 import {
   newFolderBlock,
   readIndexTree,
@@ -56,12 +57,39 @@ function listIds(document: WasmCrdtDocument, name: string): unknown[] {
   return Array.isArray(ids) ? ids : []
 }
 
+/**
+ * Every block a snapshot shows: the blocks at the top, each followed by the
+ * blocks inside it, at every depth (FR-COLLAB-035, FR-COLLAB-036), so
+ * siblings keep their display order.
+ */
+export function shownBlocksOf(snapshot: Snapshot): unknown[] {
+  const inside = snapshot.inside ?? {}
+  const shown: unknown[] = []
+  const seen = new Set<string>()
+  const pending: unknown[] = (snapshot.blocks ?? []).toReversed()
+  while (pending.length > 0) {
+    const block = pending.pop()
+    shown.push(block)
+    const id = (block as { id?: unknown } | null)?.id
+    if (typeof id !== 'string' || seen.has(id)) continue
+    seen.add(id)
+    pending.push(...(inside[id] ?? []).toReversed())
+  }
+  return shown
+}
+
+/** The folder tree a snapshot of the index document shows. */
+export function indexTreeOfSnapshot(
+  snapshot: Snapshot,
+  pageOrder: readonly unknown[] = [],
+): IndexTree {
+  return readIndexTree(shownBlocksOf(snapshot), snapshot.parents, pageOrder)
+}
+
 /** The folder tree and page order the document shows. */
 export function readIndex(document: WasmCrdtDocument): IndexTree {
-  const snapshot = parseSnapshot(document)
-  return readIndexTree(
-    snapshot.blocks,
-    snapshot.parents,
+  return indexTreeOfSnapshot(
+    parseSnapshot(document),
     listIds(document, PAGE_ORDER_LIST),
   )
 }

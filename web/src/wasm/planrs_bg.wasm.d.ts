@@ -34,6 +34,8 @@ export const wasmcrdtdocument_applyAutomationWrites: (a: number, b: number, c: n
 export const wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_automationConflicts: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_automations: (a: number, b: number) => void;
+export const wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
+export const wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_encodeState: (a: number, b: number) => void;
 export const wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
@@ -59,6 +61,7 @@ export const wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number)
 export const wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;

@@ -2212,9 +2212,11 @@ impl CrdtDocument {
 
     /// The members this document mentions, by id, read from what it holds
     /// rather than from its register (FR-COLLAB-032): a `userMention`
-    /// element of rich text names one by its `userId` attribute, and a plain
+    /// element of rich text names one by its `userId` attribute, a plain
     /// value of a map root by an object's `$user` string, however deep in
-    /// the value (a property, a block, a field, or a section).
+    /// the value (a property, a block, a field, or a section), and a field
+    /// of a block the document holds also by a mention in its HTML (an
+    /// entry's label, FR-COLLAB-039).
     #[must_use]
     pub fn mentioned_members(&self) -> BTreeSet<String> {
         use yrs::{Xml as _, XmlFragment as _};
@@ -2241,6 +2243,21 @@ impl CrdtDocument {
                         && !id.is_empty()
                     {
                         members.insert(id.to_string());
+                    }
+                }
+            } else if name == FIELDS_ROOT {
+                // A field of a block the document holds; its text is HTML,
+                // as an entry's label is (FR-COLLAB-039).
+                let txn = self.doc.transact();
+                for (key, value) in self.fields.iter(&txn) {
+                    let yrs::Out::Any(value) = value else {
+                        continue;
+                    };
+                    if split_field_key(key)
+                        .is_some_and(|(id, _)| self.page_blocks.get(&txn, id).is_some())
+                    {
+                        mentioned_in_value(&value, &mut members);
+                        mentioned_in_text(&value, &mut members);
                     }
                 }
             } else if name.starts_with(update_skim::MAP_ROOT_PREFIX) && name != MENTIONS_ROOT {
@@ -3541,6 +3558,50 @@ fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
     }
 }
 
+/// Adds to `members` every member a mention in the HTML strings of a plain
+/// value names: the `data-user-id` attribute of the editor's mention
+/// (`<span data-user-id="<id>" class="user-mention">`), as an entry's
+/// label holds it (FR-COLLAB-039). Walked with a stack, as
+/// [`mentioned_in_value`] is.
+fn mentioned_in_text(value: &Any, members: &mut BTreeSet<String>) {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Any::String(text) => mentioned_in_html(text, members),
+            Any::Map(entries) => pending.extend(entries.values()),
+            Any::Array(items) => pending.extend(items.iter()),
+            _ => {}
+        }
+    }
+}
+
+/// The attribute an HTML mention names a member by.
+const USER_MENTION_HTML_ATTRIBUTE: &str = "data-user-id=";
+
+/// Adds to `members` the id of every `data-user-id` attribute of `html`,
+/// quoted with `"` or `'`.
+fn mentioned_in_html(html: &str, members: &mut BTreeSet<String>) {
+    let mut rest = html;
+    while let Some(at) = rest.find(USER_MENTION_HTML_ATTRIBUTE) {
+        rest = &rest[at + USER_MENTION_HTML_ATTRIBUTE.len()..];
+        let Some(quote) = rest
+            .chars()
+            .next()
+            .filter(|quote| matches!(quote, '"' | '\''))
+        else {
+            continue;
+        };
+        let value = &rest[quote.len_utf8()..];
+        let Some(end) = value.find(quote) else {
+            break;
+        };
+        if end > 0 {
+            members.insert(value[..end].to_owned());
+        }
+        rest = &value[end + quote.len_utf8()..];
+    }
+}
+
 fn any_to_json(value: Any) -> Result<Value, CrdtError> {
     serde_json::to_value(value).map_err(|error| CrdtError::Serialization(error.to_string()))
 }
@@ -3827,6 +3888,37 @@ mod wasm {
             self.take_update()
         }
 
+        /// Sets fields of a shown block one by one, in one update
+        /// (FR-COLLAB-033): `fields_json` is an object from a field's name
+        /// to its value, `null` removing it. A block the document does not
+        /// show is left alone, and the update is empty.
+        #[wasm_bindgen(js_name = setBlockFields)]
+        pub fn set_block_fields(
+            &mut self,
+            id: &str,
+            fields_json: &str,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .set_block_fields(id, &serde_json::from_str(fields_json).map_err(js_error)?)
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// The shown blocks inside the block `parent`, in display order,
+        /// each read whole, as a JSON array (FR-COLLAB-035).
+        #[wasm_bindgen(js_name = blocksInside)]
+        pub fn blocks_inside(&self, parent: &str) -> Result<String, JsValue> {
+            serde_json::to_string(&self.document.blocks_inside(parent).map_err(js_error)?)
+                .map_err(js_error)
+        }
+
+        /// The shown block `id` read whole as JSON, or `null` when the
+        /// document does not show it (FR-COLLAB-034).
+        #[wasm_bindgen(js_name = block)]
+        pub fn block(&self, id: &str) -> Result<String, JsValue> {
+            serde_json::to_string(&self.document.block(id).map_err(js_error)?).map_err(js_error)
+        }
+
         /// Removes the blocks whose ids `ids_json` lists, in one update.
         #[wasm_bindgen(js_name = removeBlocks)]
         pub fn remove_blocks(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
@@ -3855,7 +3947,7 @@ mod wasm {
             self.take_update()
         }
 
-        /// Removes a block, its place, and where it lay.
+        /// Removes a block, its place, where it lay, and its fields.
         #[wasm_bindgen(js_name = removeBlock)]
         pub fn remove_block(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
             self.document.remove_block(id).map_err(js_error)?;

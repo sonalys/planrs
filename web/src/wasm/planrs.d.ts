@@ -50,6 +50,16 @@ export class WasmCrdtDocument {
      * definition (DR-0062).
      */
     automations(): string;
+    /**
+     * The shown block `id` read whole as JSON, or `null` when the
+     * document does not show it (FR-COLLAB-034).
+     */
+    block(id: string): string;
+    /**
+     * The shown blocks inside the block `parent`, in display order,
+     * each read whole, as a JSON array (FR-COLLAB-035).
+     */
+    blocksInside(parent: string): string;
     defineShape(name: string, sections_json: string): Uint8Array;
     /**
      * Encodes the complete merged CRDT state. The offline cache stores this
@@ -121,7 +131,7 @@ export class WasmCrdtDocument {
      */
     removeBlockTrees(ids_json: string): Uint8Array;
     /**
-     * Removes a block, its place, and where it lay.
+     * Removes a block, its place, where it lay, and its fields.
      */
     removeBlock(id: string): Uint8Array;
     /**
@@ -139,6 +149,13 @@ export class WasmCrdtDocument {
      * refused (FR-AUTO-007).
      */
     setAutomation(id: string, value_json: string): Uint8Array;
+    /**
+     * Sets fields of a shown block one by one, in one update
+     * (FR-COLLAB-033): `fields_json` is an object from a field's name
+     * to its value, `null` removing it. A block the document does not
+     * show is left alone, and the update is empty.
+     */
+    setBlockFields(id: string, fields_json: string): Uint8Array;
     /**
      * Puts a block inside another, or at the top.
      */
@@ -311,6 +328,8 @@ export interface InitOutput {
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_automationConflicts: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_automations: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
@@ -336,6 +355,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;

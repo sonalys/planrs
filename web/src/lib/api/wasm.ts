@@ -13,7 +13,7 @@ import init, {
   localCredentialVerifier,
   verifyLocalCredential,
 } from '@/wasm/planrs.js'
-import type { Snapshot } from '@/lib/models/types'
+import type { CoreBlock, Snapshot } from '@/lib/models/types'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -84,7 +84,46 @@ export function normalizeSnapshot(raw: Partial<Snapshot>): Snapshot {
     properties: raw.properties ?? {},
     blocks: raw.blocks ?? null,
     parents: raw.parents ?? {},
+    inside: raw.inside ?? {},
   }
+}
+
+/**
+ * FR-COLLAB-034: the block `id` read whole by the core (its fields, and
+ * `parent` when it lies inside another block), or null when the document
+ * does not show it.
+ */
+export function readBlock(
+  document: WasmCrdtDocument,
+  id: string,
+): CoreBlock | null {
+  return JSON.parse(document.block(id)) as CoreBlock | null
+}
+
+/**
+ * FR-COLLAB-035: the blocks the document shows inside the block `parent`
+ * (a checklist's entries), in display order, each read whole.
+ */
+export function readBlocksInside(
+  document: WasmCrdtDocument,
+  parent: string,
+): CoreBlock[] {
+  return JSON.parse(document.blocksInside(parent)) as CoreBlock[]
+}
+
+/**
+ * FR-COLLAB-033: sets fields of the block `id` one by one (`null` removes
+ * one), so a change someone else makes to another field, or to the block,
+ * stays. Returns the update the core made, which is empty when the document
+ * does not show the block or already holds these values; throws when a name
+ * is no field of the block's type or a value is not of the field's kind.
+ */
+export function setBlockFields(
+  document: WasmCrdtDocument,
+  id: string,
+  fields: Readonly<Record<string, unknown>>,
+): Uint8Array {
+  return document.setBlockFields(id, JSON.stringify(fields))
 }
 
 export function errorText(error: unknown): string {
