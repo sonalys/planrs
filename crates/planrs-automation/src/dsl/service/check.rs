@@ -1958,6 +1958,23 @@ mod tests {
                 "{expression}"
             );
         }
+        let mut more = env();
+        more.insert("meta".to_owned(), Type::Dict);
+        more.insert("spot".to_owned(), Type::Coordinates);
+        for (expression, ty) in [("`${meta}`", "a dictionary"), ("`${spot}`", "a place")] {
+            assert_eq!(
+                check(expression, &more, None).diagnostics,
+                [error(
+                    3,
+                    7,
+                    &format!(
+                        "A template writes one value in each ${{…}}: text, a number, a \
+                         boolean, a time, or a duration; this gives {ty}"
+                    )
+                )],
+                "{expression}"
+            );
+        }
         // A problem inside is where it is, past emoji and earlier parts.
         let expression = "`😀 ${status} é ${ nope + 1 }`";
         let (from, to) = span(expression, "nope");

@@ -803,6 +803,26 @@ describe('the expression language', () => {
     expect(check('write_spec', env, null).type).toEqual(env.write_spec)
   })
 
+  // FR-AUTO-119 (DR-0070): a template is text, each `${…}` in it checked
+  // and completed as code, with positions in UTF-16 units across its parts.
+  it('reads a template as text and the code in it as code', () => {
+    const done = check(`\`😀 \${status} at \${ticked}\``, env, { type: 'string' })
+    expect(done).toMatchObject({ understood: true, type: { type: 'string' }, diagnostics: [] })
+    const expression = `\`😀 \${ nope } \${[status]}\``
+    const found = check(expression, env, null)
+    expect(
+      found.diagnostics.map(({ from, to, severity }) => [expression.slice(from, to), severity]),
+    ).toEqual([
+      ['nope', 'error'],
+      ['[status]', 'error'],
+    ])
+    expect(check(`"a \${nope}"`, env, null).diagnostics).toEqual([])
+    const typing = `\`😀 \${write_spec.`
+    const offered = complete(typing, typing.length, env)
+    expect(offered.map((completion) => completion.label)).toContain('checked')
+    expect(offered[0]).toMatchObject({ from: typing.length, to: typing.length })
+  })
+
   // FR-AUTO-100: a list's type reads `[]` and its item's, with no
   // article, in what the checker gives and says.
   it("names a list's type as [] and its item's", () => {

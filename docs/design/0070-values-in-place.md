@@ -1,7 +1,8 @@
 # DR-0070: Values are written in place in expressions, `value("<address>")` shown as the page's reference chip; an automation's values are derived from what names them; "What" and its names are gone
 
 Status: proposed (2026-12-04); decided, and built in packages (below), each
-requirement accepted with the package that delivers it. When accepted, it
+requirement accepted with the package that delivers it: package 1, the
+language, accepted `FR-AUTO-119` (templates). When accepted, it
 supersedes DR-0063's named variables (an automation's context, the names
 its expressions use, renaming them) and amends DR-0062 (the stored shape),
 DR-0065 and DR-0066 (a list and an object are addressed in place, not

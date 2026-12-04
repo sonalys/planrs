@@ -702,6 +702,14 @@ expression field as the mention a page shows, is
   `!=`, a list's `has`), and give every list `contains`, meaning `has`
   (`assignees.contains(user("<id>"))`, `!tags.contains("x")`); a value
   that is not there contains nothing (DR-0069).
+- **FR-AUTO-119** The system shall read a template
+  (`` `done at ${progress}%` ``) as text, each `${…}` in it an expression
+  checked, typed, and completed as any other: one giving a number, a
+  boolean, a time, a duration, text, or nothing written as `text()` writes
+  it (nothing as no text); a user or a page with a warning that its id is
+  written; a list, a dictionary, an object, or a place refused at its
+  `${…}`. In a template, ```` `` ```` is a backtick and `\${` is `${`; in a
+  string literal, `${` is text (DR-0070).
 
 ### Users in the expression field (DR-0069)
 
@@ -731,7 +739,8 @@ the text (`FR-AUTO-107`).
 ### Values in place (proposed, DR-0070)
 
 These requirements are proposed; each is accepted with the package of
-DR-0070 that delivers it. When they are accepted, `FR-AUTO-052` (renaming
+DR-0070 that delivers it (`FR-AUTO-119`, templates, was accepted with the
+language and lies under it). When they are accepted, `FR-AUTO-052` (renaming
 a variable), `FR-AUTO-053` (`old` read by a variable's name),
 `FR-AUTO-057` (another value for a variable), and `FR-AUTO-096` (the
 picker opened on a variable's value) are superseded, and `FR-AUTO-002`,
@@ -796,14 +805,6 @@ Until then they stand as written.
   picker's tree directly, each shown as a chip button that opens the tree
   with that value in focus: an action offered single values only, and a
   trigger on a list given the choice of any field or one field.
-- **FR-AUTO-119** (proposed, DR-0070) The system shall read a template
-  (`` `done at ${progress}%` ``) as text, each `${…}` in it an expression
-  checked, typed, and completed as any other: one giving a number, a
-  boolean, a time, a duration, text, or nothing written as `text()` writes
-  it (nothing as no text); a user or a page with a warning that its id is
-  written; a list, a dictionary, an object, or a place refused at its
-  `${…}`. In a template, ```` `` ```` is a backtick and `\${` is `${`; in a
-  string literal, `${` is text.
 - **FR-AUTO-120** (proposed, DR-0070) When an action sets a text or a
   link value, or adds to a list of text, the system shall let the writer
   type its value as text, without quotes, `#` inserting a chip of a value,
@@ -981,27 +982,38 @@ Until then they stand as written.
   that fails too offering Reload on the same, still focused, button; a
   load again when back online; nothing said for a disabled field, which
   loads its editor once enabled.
-- `FR-AUTO-112`–`FR-AUTO-122` (proposed, DR-0070) — tests to come with
-  the record's packages. The language (package 1):
+- `FR-AUTO-119` (DR-0070) — `templates_are_text_and_their_parts_are_checked`
+  and `an_interpolation_writes_what_text_writes` in
+  `src/dsl/service/check.rs` (each scalar type written as `text()` writes
+  it, `()` as no text; a user's and a page's warning; a list's, a
+  dictionary's, an object's, and a place's error at its `${…}`; a problem
+  inside at its place past emoji; a `${` inside a string literal kept
+  text; a template where text is and is not needed), with a `sum` inside a
+  `${…}` given its zero in `a_typed_sum_of_nothing_is_the_zero_of_its_type`;
+  `reads_templates` and `template_positions_are_utf16` in
+  `src/dsl/service/tokens.rs` (```` `` ````, `\${`, a lone `$`, a line
+  break after the opening backtick, nested templates and braces, too deep,
+  offsets past emoji across interpolations);
+  `reads_templates_with_their_parts` in `src/dsl/service/parser.rs`;
+  `inside_an_interpolation_code_is_completed` and `inside_a_string_nothing`
+  (nothing in a template's text, a character, or a comment) in
+  `src/dsl/service/complete.rs`, with
+  `the_end_is_in_code_in_text_or_in_a_templates_code` in
+  `src/dsl/service/scan.rs`; and, through WASM, "reads a template as text
+  and the code in it as code" in `web/src/lib/models/automations.test.ts`.
+- `FR-AUTO-112`–`FR-AUTO-118`, `FR-AUTO-120`–`FR-AUTO-122` (proposed,
+  DR-0070) — tests to come with the record's packages. The language
+  (package 1):
   `values_are_written_by_their_address` in `src/dsl/service/check.rs` (a
   property, a value inside a dictionary, an object, and a list typed from
   the address, `old` alike, where each fits; an address that is no text
   literal, no handle, or too long refused at the argument; the label read
   by nothing), `every_entry_gives_what_the_catalog_says` and
   `every_entry_takes_a_value_that_is_not_there` (refused, and nothing at
-  run time), and `old_is_offered_and_value_never` and
-  `after_a_chip_its_type` in `src/dsl/service/complete.rs`
-  (`FR-AUTO-112`, `FR-AUTO-113`); `templates_are_text_and_their_parts_are_checked`
-  and `an_interpolation_writes_what_text_writes` in
-  `src/dsl/service/check.rs` (each scalar type, `()` as no text, a user's
-  and a page's warning, a list's, a dictionary's, an object's, and a
-  place's error at its `${…}`, a `${` inside a string literal kept text),
-  `reads_templates` and `template_positions_are_utf16` in
-  `src/dsl/service/tokens.rs` (```` `` ````, `\${`, a lone `$`, nested
-  templates and braces, offsets past emoji across interpolations),
-  `reads_templates_with_their_parts` in `src/dsl/service/parser.rs`, and
-  `inside_an_interpolation_code_is_completed` in
-  `src/dsl/service/complete.rs` (`FR-AUTO-119`);
+  run time), and `old_is_offered_and_value_never` (`old(` only behind
+  `OFFER_OLD_CALL`, off until package 3; `value(` never; neither after a
+  `.`; `old.<name>` still completed) and `after_a_chip_its_type` in
+  `src/dsl/service/complete.rs` (`FR-AUTO-112`, `FR-AUTO-113`);
   `chips_are_found_where_code_is` (the cases of
   `crates/planrs-automation/tests/scan-vectors.json`, which the field's
   scanner reads too), `the_scanner_never_panics`, and
