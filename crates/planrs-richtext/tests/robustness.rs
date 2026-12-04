@@ -855,3 +855,49 @@ fn a_capped_diff_keeps_blocks_the_format_does_not_list() {
         });
     }
 }
+
+#[test]
+fn values_near_the_mark_budget_spell_back_or_are_refused() {
+    // A long link over many lines, its marks near the budget of 16 times
+    // the size limit: from XML and from ProseMirror JSON, what is read
+    // spells back as itself, and what is past the budget is refused, never
+    // read as literal text.
+    let mut rng = Rng(0x5eed_000c);
+    let budget = MARK_COPY_FACTOR * MAX_FIELD_BYTES;
+    for _ in 0..rounds(16).min(64) {
+        let href = 1_000 + rng.below(3_000);
+        let lines = budget / (href + 40) * (90 + rng.below(20)) / 100;
+        let href_text = "h".repeat(href);
+        let xml = format!(
+            "<rich-text v=\"1\"><p><link href=\"{href_text}\">{}</link></p></rich-text>",
+            "a<br/>".repeat(lines)
+        );
+        let from_xml = parse(&xml, Limits::BODY);
+        match &from_xml {
+            Ok(Parsed::RichText(nodes)) => spells_back(nodes),
+            other => assert_eq!(other, &Err(planrs_richtext::TooLarge), "{href} x {lines}"),
+        }
+        let mut content = Vec::new();
+        for _ in 0..lines {
+            content.push(json!({ "type": "text", "text": "a",
+                "marks": [{ "type": "link", "attrs": { "href": href_text, "title": null } }] }));
+            content.push(json!({ "type": "br" }));
+        }
+        let pm = json!({ "type": "doc", "content": [{ "type": "p", "content": content }] });
+        match from_pm_json(&pm, Limits::BODY) {
+            Ok(nodes) => {
+                spells_back(&nodes);
+                assert_eq!(
+                    Ok(Parsed::RichText(nodes)),
+                    from_xml,
+                    "the same value either way"
+                );
+            }
+            Err(error) => assert_eq!(
+                error,
+                planrs_richtext::PmError::TooLarge,
+                "{href} x {lines}"
+            ),
+        }
+    }
+}
