@@ -1567,8 +1567,17 @@ impl CrdtDocument {
             }
             // A place the list kept for a block that is gone.
             self.remove_from_order(&mut txn, &write.id)?;
-            let place = self.remove_from_order(&mut txn, &shown)?.unwrap_or(0);
-            let replaced = self.with_insides(&txn, &[shown]);
+            let replaced = self.with_insides(&txn, std::slice::from_ref(&shown));
+            // Its place, once the places of what goes with it are out.
+            let order = self.stored_block_order(&txn)?;
+            let first = order.iter().position(|id| *id == shown).unwrap_or(0);
+            let doomed: std::collections::HashSet<&str> =
+                replaced.iter().map(String::as_str).collect();
+            let earlier = order[..first]
+                .iter()
+                .filter(|id| doomed.contains(id.as_str()))
+                .count();
+            let place = u32::try_from(first - earlier).unwrap_or(u32::MAX);
             self.remove_in(&mut txn, &replaced)?;
             self.page_block_order
                 .insert(&mut txn, place, write.id.clone());
@@ -5753,6 +5762,446 @@ mod tests {
         let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
         peer.apply_update(&removed).unwrap();
         assert_eq!(all_shown_ids(&peer), ["a1"]);
+    }
+
+    /// A checklist entry as the browser writes it, with its fields.
+    fn entry(id: &str, label: &str, checked: bool) -> Value {
+        json!({ "id": id, "type": "entry", "checked": checked, "label": label, "indent": 0 })
+    }
+
+    /// A page with a text block, a checklist of the entries `entries`, and
+    /// another text block, and a second copy of it.
+    fn checklist_pair(entries: &[Value]) -> (CrdtDocument, CrdtDocument) {
+        let (mut left, _) = synced_pair(&json!([
+            { "id": "a", "type": "text", "value": "" },
+            { "id": "list", "type": "checklist" },
+            { "id": "b", "type": "text", "value": "" },
+        ]));
+        let added = left
+            .add_blocks(
+                &entries
+                    .iter()
+                    .map(|block| NewBlock {
+                        block: block.clone(),
+                        parent: Some("list".into()),
+                        before: None,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        assert_eq!(added, entries.len());
+        let right = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        (left, right)
+    }
+
+    fn inside_ids(document: &CrdtDocument, parent: &str) -> Vec<String> {
+        document
+            .blocks_inside(parent)
+            .unwrap()
+            .iter()
+            .map(|block| block["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    // FR-COLLAB-033: a block's fields are stored one by one, apart from the
+    // block, so what two people change in different fields of one block,
+    // or in a field and in the block, all stays.
+    #[test]
+    fn fields_of_one_block_are_written_one_by_one_and_merge() {
+        let (mut left, mut right) = checklist_pair(&[entry("e1", "One", false)]);
+        // The block as stored holds none of its fields.
+        {
+            let txn = left.doc.transact();
+            let Some(yrs::Out::Any(Any::Map(stored))) = left.page_blocks.get(&txn, "e1") else {
+                panic!("the entry is stored as a plain object");
+            };
+            let mut names: Vec<&String> = stored.keys().collect();
+            names.sort();
+            assert_eq!(names, ["id", "type"]);
+            assert_eq!(left.fields.len(&txn), 3);
+        }
+
+        // One ticks the entry while the other relabels it: both stay.
+        assert!(
+            left.set_block_fields("e1", &json!({ "checked": true }))
+                .unwrap()
+        );
+        assert!(
+            right
+                .set_block_fields("e1", &json!({ "label": "<p>Renamed</p>" }))
+                .unwrap()
+        );
+        sync(&mut left, &mut right);
+        let merged = json!({
+            "id": "e1", "type": "entry", "checked": true,
+            "label": "<p>Renamed</p>", "indent": 0, "parent": "list",
+        });
+        assert_eq!(left.block("e1").unwrap(), Some(merged.clone()));
+        assert_eq!(right.block("e1").unwrap(), Some(merged));
+
+        // One changes the block while the other changes a field: both stay.
+        left.set_block(&json!({ "id": "e1", "type": "entry", "page": "p1" }), None)
+            .unwrap();
+        right
+            .set_block_fields("e1", &json!({ "indent": 2 }))
+            .unwrap();
+        sync(&mut left, &mut right);
+        let block = left.block("e1").unwrap().unwrap();
+        assert_eq!(
+            (block["page"].clone(), block["indent"].clone()),
+            (json!("p1"), json!(2))
+        );
+        assert_eq!(block["checked"], json!(true));
+        assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+
+        // Both add an entry at once: both are kept, in one order everywhere.
+        left.add_block(&entry("e2", "Two", false), None, Some("list"))
+            .unwrap();
+        right
+            .add_block(&entry("e3", "Three", true), None, Some("list"))
+            .unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(inside_ids(&left, "list"), inside_ids(&right, "list"));
+        let mut ids = inside_ids(&left, "list");
+        ids.sort();
+        assert_eq!(ids, ["e1", "e2", "e3"]);
+
+        // A patch writes a field as a field and the rest as the block, and
+        // never where the block lies.
+        assert!(
+            left.patch_block(
+                "e2",
+                &json!({ "checked": true, "parent": "a", "note": "x" })
+            )
+            .unwrap()
+        );
+        let e2 = left.block("e2").unwrap().unwrap();
+        assert_eq!(
+            (
+                e2["checked"].clone(),
+                e2["parent"].clone(),
+                e2["note"].clone()
+            ),
+            (json!(true), json!("list"), json!("x"))
+        );
+
+        // The values the fields already hold write nothing; `null` removes
+        // a field.
+        let vector = left.state_vector();
+        assert!(
+            left.set_block_fields("e2", &json!({ "checked": true, "label": "Two" }))
+                .unwrap()
+        );
+        assert!(!left.patch_block("e2", &json!({ "checked": true })).unwrap());
+        assert_eq!(left.state_vector(), vector);
+        left.set_block_fields("e2", &json!({ "indent": null }))
+            .unwrap();
+        assert!(left.block("e2").unwrap().unwrap().get("indent").is_none());
+
+        // A block that is not shown is left alone; a name that is no field
+        // of the block's type, a value of another kind, and a block's id
+        // holding the separator are refused, writing nothing.
+        let vector = left.state_vector();
+        assert!(
+            !left
+                .set_block_fields("missing", &json!({ "checked": true }))
+                .unwrap()
+        );
+        for (id, fields) in [
+            ("e2", json!({ "done": true })),
+            ("e2", json!({ "checked": "yes" })),
+            ("e2", json!({ "indent": 1.5 })),
+            ("e2", json!({ "label": "ok", "checked": 1 })),
+            ("a", json!({ "checked": true })),
+            ("e2", json!(["checked"])),
+        ] {
+            assert!(left.set_block_fields(id, &fields).is_err(), "{fields}");
+        }
+        assert!(
+            left.add_block(&entry("x|y", "bad", false), None, Some("list"))
+                .is_err()
+        );
+        assert!(
+            left.add_block(
+                &json!({ "id": "e9", "type": "entry", "checked": "no" }),
+                None,
+                Some("list")
+            )
+            .is_err()
+        );
+        assert_eq!(left.state_vector(), vector);
+    }
+
+    // FR-COLLAB-034: a block is read whole, and a field one person sets on
+    // a block another removes is not read: the block stays removed.
+    #[test]
+    fn a_block_removed_while_another_changes_its_fields_stays_removed() {
+        let (mut left, mut right) =
+            checklist_pair(&[entry("e1", "One", false), entry("e2", "Two", false)]);
+        assert_eq!(left.remove_block_trees(&["e1".into()]).unwrap(), 1);
+        right
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        right
+            .set_block_fields("e2", &json!({ "label": "Kept" }))
+            .unwrap();
+        sync(&mut left, &mut right);
+        for document in [&left, &right] {
+            assert_eq!(document.block("e1").unwrap(), None);
+            assert_eq!(inside_ids(document, "list"), ["e2"]);
+            assert_eq!(document.block("e2").unwrap().unwrap()["label"], "Kept");
+            assert!(
+                !document
+                    .snapshot()
+                    .unwrap()
+                    .blocks
+                    .iter()
+                    .any(|block| block["id"] == "e1")
+            );
+        }
+        assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+        // The tick is left behind under the removed block, and not read.
+        let txn = left.doc.transact();
+        assert!(left.fields.get(&txn, "e1|checked").is_some());
+    }
+
+    // FR-COLLAB-035, FR-COLLAB-036: the page's blocks are the blocks at
+    // the top; the blocks inside a block are read in their order, whole,
+    // and writes by place count the blocks at the top only.
+    #[test]
+    fn the_page_blocks_are_the_blocks_at_the_top() {
+        let (mut document, _) =
+            checklist_pair(&[entry("e1", "One", true), entry("e2", "Two", false)]);
+        assert_eq!(shown_ids(&document), ["a", "list", "b"]);
+        let snapshot = document.snapshot().unwrap();
+        assert_eq!(
+            snapshot
+                .blocks
+                .iter()
+                .map(|block| block["id"].clone())
+                .collect::<Vec<_>>(),
+            [json!("a"), json!("list"), json!("b")]
+        );
+        assert_eq!(
+            snapshot.inside,
+            BTreeMap::from([(
+                "list".to_owned(),
+                vec![
+                    json!({ "id": "e1", "type": "entry", "checked": true, "label": "One", "indent": 0, "parent": "list" }),
+                    json!({ "id": "e2", "type": "entry", "checked": false, "label": "Two", "indent": 0, "parent": "list" }),
+                ]
+            )])
+        );
+        assert_eq!(
+            document.blocks_inside("list").unwrap(),
+            snapshot.inside["list"]
+        );
+        assert!(document.blocks_inside("a").unwrap().is_empty());
+        assert_eq!(
+            document.block("list").unwrap(),
+            Some(json!({ "id": "list", "type": "checklist" }))
+        );
+
+        // Inserting, moving, and replacing by place count the page's blocks.
+        document
+            .insert_page_block(2, &json!({ "id": "c", "type": "text", "value": "" }))
+            .unwrap();
+        assert_eq!(shown_ids(&document), ["a", "list", "c", "b"]);
+        document.move_page_block(0, 3).unwrap();
+        assert_eq!(shown_ids(&document), ["list", "c", "b", "a"]);
+        assert!(document.remove_page_block(4).is_err());
+        assert_eq!(inside_ids(&document, "list"), ["e1", "e2"]);
+        document.move_block("e2", Some("e1")).unwrap();
+        assert_eq!(inside_ids(&document, "list"), ["e2", "e1"]);
+
+        // Setting the page's blocks keeps what lies inside a listed block,
+        // its fields, and its order, and writes nothing when they already
+        // are the page's blocks.
+        document
+            .set_page_blocks(&json!([
+                { "id": "b", "type": "text", "value": "" },
+                { "id": "list", "type": "checklist" },
+            ]))
+            .unwrap();
+        assert_eq!(shown_ids(&document), ["b", "list"]);
+        assert_eq!(inside_ids(&document, "list"), ["e2", "e1"]);
+        assert_eq!(document.block("e1").unwrap().unwrap()["checked"], true);
+        let vector = document.state_vector();
+        document
+            .set_page_blocks(&json!([
+                { "id": "b", "type": "text", "value": "" },
+                { "id": "list", "type": "checklist" },
+            ]))
+            .unwrap();
+        assert_eq!(document.state_vector(), vector);
+
+        // A block left out goes with what lies inside it and their fields.
+        document
+            .set_page_blocks(&json!([{ "id": "b", "type": "text", "value": "" }]))
+            .unwrap();
+        assert_eq!(all_shown_ids(&document), ["b"]);
+        let txn = document.doc.transact();
+        assert_eq!(document.fields.len(&txn), 0);
+        assert_eq!(document.block_parents.len(&txn), 0);
+        assert_eq!(document.page_blocks.len(&txn), 1);
+    }
+
+    // FR-COLLAB-037: removing a block removes what lies inside it, where
+    // each lay, and their fields, in one update.
+    #[test]
+    fn removing_a_block_removes_what_lies_inside_it_with_their_fields() {
+        let (mut document, mut peer) =
+            checklist_pair(&[entry("e1", "One", true), entry("e2", "Two", false)]);
+        document.enable_update_recording();
+        assert_eq!(document.remove_block_trees(&["list".into()]).unwrap(), 3);
+        let removed = document.take_recorded_update().unwrap();
+        peer.apply_update(&removed).unwrap();
+        for copy in [&document, &peer] {
+            assert_eq!(all_shown_ids(copy), ["a", "b"]);
+            let txn = copy.doc.transact();
+            assert_eq!(copy.fields.len(&txn), 0);
+            assert_eq!(copy.block_parents.len(&txn), 0);
+            assert_eq!(copy.page_blocks.len(&txn), 2);
+        }
+
+        // By place, and when a block of another id takes its place.
+        let (mut by_place, _) = checklist_pair(&[entry("e1", "One", true)]);
+        by_place.remove_page_block(1).unwrap();
+        assert_eq!(all_shown_ids(&by_place), ["a", "b"]);
+        assert_eq!(by_place.fields.len(&by_place.doc.transact()), 0);
+        let (mut replaced, _) = checklist_pair(&[entry("e1", "One", true)]);
+        // Its entry listed before it does not move where the new block goes.
+        assert!(replaced.move_block("e1", Some("a")).unwrap());
+        replaced
+            .set_page_block(1, &json!({ "id": "c", "type": "text", "value": "" }))
+            .unwrap();
+        assert_eq!(all_shown_ids(&replaced), ["a", "c", "b"]);
+        assert_eq!(replaced.fields.len(&replaced.doc.transact()), 0);
+
+        // One block by itself takes its fields with it; what lies inside it
+        // is then at the top.
+        let (mut single, _) = checklist_pair(&[entry("e1", "One", true)]);
+        assert!(single.remove_block("e1").unwrap());
+        assert_eq!(single.fields.len(&single.doc.transact()), 0);
+        assert!(single.remove_block("list").unwrap());
+        assert_eq!(shown_ids(&single), ["a", "b"]);
+    }
+
+    // FR-COLLAB-038: the server accepts fields within their limits and
+    // refuses an update that leaves the document holding more.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_server_accepts_fields_within_their_limits() {
+        let (document, _) = checklist_pair(&[entry("e1", "One", false)]);
+        let state = document.encode_state();
+        // An update a peer makes by writing `entries` into a root.
+        let written = |root: &str, entries: &[(String, Any)]| {
+            let (peer, _) = raw_peer(&document);
+            let before = peer.transact().state_vector();
+            {
+                let mut txn = peer.transact_mut();
+                let map = txn.get_or_insert_map(root);
+                for (key, value) in entries {
+                    map.insert(&mut txn, key.as_str(), value.clone());
+                }
+            }
+            peer.transact().encode_state_as_update_v1(&before)
+        };
+        let field = |key: &str, value: Any| vec![(key.to_owned(), value)];
+        let text = |bytes: usize| Any::String("x".repeat(bytes).into());
+        let accepted = [
+            field("e1|label", Any::String("<p>Two</p>".into())),
+            field("e1|checked", Any::Bool(true)),
+            field("e1|label", text(MAX_FIELD_BYTES)),
+            // A field of a block the document does not hold is kept, and
+            // not read.
+            field("gone|checked", Any::Bool(true)),
+            (0..MAX_BLOCK_FIELDS - 3)
+                .map(|index| (format!("e1|f{index}"), Any::Bool(true)))
+                .collect(),
+        ];
+        for update in &accepted {
+            let mut server = CrdtDocument::restore(&state, &[]).unwrap();
+            let update = written(FIELDS_ROOT, update);
+            assert!(apply_delta(&mut server, &update).unwrap().is_some());
+        }
+        let refused = [
+            (FIELDS_ROOT, field("label", Any::String("no block".into()))),
+            (FIELDS_ROOT, field("|label", Any::String("no block".into()))),
+            (FIELDS_ROOT, field("e1|", Any::String("no name".into()))),
+            (FIELDS_ROOT, field("e1|label", text(MAX_FIELD_BYTES + 1))),
+            (
+                FIELDS_ROOT,
+                field("e1|indent", Any::Number(Number::Int(9_007_199_254_740_993))),
+            ),
+            (
+                FIELDS_ROOT,
+                (0..=MAX_BLOCK_FIELDS - 3)
+                    .map(|index| (format!("e1|f{index}"), Any::Bool(true)))
+                    .collect(),
+            ),
+            (
+                PAGE_BLOCKS_ROOT,
+                field(
+                    "x|y",
+                    json_to_any(&json!({ "id": "x|y", "type": "text" })).unwrap(),
+                ),
+            ),
+        ];
+        for (root, entries) in &refused {
+            let update = written(root, entries);
+            let mut server = CrdtDocument::restore(&state, &[]).unwrap();
+            assert!(
+                matches!(
+                    apply_delta(&mut server, &update),
+                    Err(CrdtError::InvalidSnapshot(_))
+                ),
+                "{root} {:?}",
+                entries.first().map(|(key, _)| key)
+            );
+            // A device refuses it too, and keeps what it held.
+            let mut device = CrdtDocument::restore(&state, &[]).unwrap();
+            assert!(device.apply_update(&update).is_err());
+            assert_eq!(device.snapshot().unwrap(), document.snapshot().unwrap());
+            assert_eq!(device.fields.len(&device.doc.transact()), 3);
+        }
+    }
+
+    // FR-COLLAB-039: a member mentioned in a block's field, as an entry's
+    // label holds a mention, is a member the document tags.
+    #[test]
+    fn a_mention_in_a_blocks_field_tags_the_member() {
+        let mention = |id: &str| {
+            format!(r#"<p>Ask <span data-user-id="{id}" class="user-mention">@{id}</span></p>"#)
+        };
+        let (mut document, _) = checklist_pair(&[
+            entry("e1", &mention("ann"), false),
+            entry("e2", "<p>nobody</p>", false),
+        ]);
+        document
+            .set_block_fields(
+                "e2",
+                &json!({ "label": "<span data-user-id='bob'>@bob</span>" }),
+            )
+            .unwrap();
+        assert_eq!(
+            document.mentioned_members(),
+            BTreeSet::from(["ann".to_owned(), "bob".to_owned()])
+        );
+        assert!(document.reconcile_mentions());
+        assert_eq!(document.mentions(), ["ann", "bob"]);
+
+        // The entry goes: so does its mention. A mention left in a field of
+        // a block that is gone is not read.
+        document.remove_block_trees(&["e1".into()]).unwrap();
+        {
+            let mut txn = document.doc.transact_mut();
+            document
+                .fields
+                .insert(&mut txn, "gone|label", mention("cid"));
+        }
+        assert!(document.reconcile_mentions());
+        assert_eq!(document.mentions(), ["bob"]);
     }
 
     // FR-COLLAB-028: a document registers what it depends on by the
