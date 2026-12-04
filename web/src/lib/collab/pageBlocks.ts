@@ -18,11 +18,25 @@ import { listRoot, mapRoot } from './pageBody'
  * FR-SECTION-113: writers name a block by its id, found when the write is
  * made. FR-SECTION-114: a move changes only the order list.
  *
+ * DR-0060: a block may lie inside another (`map:parents`), and a block's
+ * fields are entries of `map:fields` keyed `<block>|<name>`. The page's
+ * blocks are the shown blocks at the top (FR-COLLAB-036): a block whose
+ * parent is shown lies inside it, and is not one of them; one whose parent is
+ * not shown, or whose parents close a loop, is at the top, as the core reads
+ * it (FR-COLLAB-026). Removing a block removes what lies inside it, where
+ * each lay, and their fields (FR-COLLAB-037).
+ *
  * These helpers mirror the Rust document API (`insert_page_block`,
- * `remove_page_block`, `set_page_block`, `set_page_blocks` in `src/crdt.rs`).
+ * `remove_page_block`, `set_page_block`, `set_page_blocks`,
+ * `remove_block_trees` in `src/crdt.rs`).
  */
 const PAGE_BLOCKS_ROOT = mapRoot('blocks')
 const PAGE_BLOCK_ORDER_ROOT = listRoot('display-order')
+const BLOCK_PARENTS_ROOT = mapRoot('parents')
+const FIELDS_ROOT = mapRoot('fields')
+
+/** What separates a block's id from a field's name in a key of `map:fields`. */
+const FIELD_KEY_SEPARATOR = '|'
 
 /** Origin of a structural write the app makes to the page document. */
 export const PAGE_STRUCTURE_ORIGIN = 'planrs-page-structure'
@@ -39,12 +53,18 @@ export interface PageBlock {
 export interface PageBlockRoots {
   blocks: Y.Map<PageBlock>
   order: Y.Array<string>
+  /** The block each block lies inside, by id; none for one at the top. */
+  parents: Y.Map<string>
+  /** Blocks' fields, keyed `<block>|<name>`. */
+  fields: Y.Map<unknown>
 }
 
 export function pageBlockRoots(doc: Y.Doc): PageBlockRoots {
   return {
     blocks: doc.getMap<PageBlock>(PAGE_BLOCKS_ROOT),
     order: doc.getArray<string>(PAGE_BLOCK_ORDER_ROOT),
+    parents: doc.getMap<string>(BLOCK_PARENTS_ROOT),
+    fields: doc.getMap<unknown>(FIELDS_ROOT),
   }
 }
 
@@ -54,12 +74,15 @@ function rootsOf(source: Y.Doc | PageBlockRoots): PageBlockRoots {
     : pageBlockRoots(source)
 }
 
-/** The shared types a change of the page's blocks touches. */
+/**
+ * The shared types a change of the page's blocks touches: the blocks, their
+ * order, where each lies, and their fields.
+ */
 export function pageBlockTypes(
   doc: Y.Doc,
-): [Y.Map<PageBlock>, Y.Array<string>] {
-  const { blocks, order } = pageBlockRoots(doc)
-  return [blocks, order]
+): [Y.Map<PageBlock>, Y.Array<string>, Y.Map<string>, Y.Map<unknown>] {
+  const { blocks, order, parents, fields } = pageBlockRoots(doc)
+  return [blocks, order, parents, fields]
 }
 
 /** Call `listener` after each transaction that changes the page's blocks. */
@@ -67,9 +90,10 @@ export function observePageBlocks(
   source: Y.Doc | PageBlockRoots,
   listener: () => void,
 ): () => void {
-  const { blocks, order } = rootsOf(source)
+  // Where a block lies decides whether it is one of the page's blocks.
+  const { blocks, order, parents } = rootsOf(source)
   let pending: Y.Transaction | null = null
-  // A change of both roots in one transaction calls the listener once.
+  // A change of several roots in one transaction calls the listener once.
   const observer = (_event: unknown, transaction: Y.Transaction): void => {
     if (pending === transaction) return
     pending = transaction
@@ -77,9 +101,11 @@ export function observePageBlocks(
   }
   blocks.observe(observer)
   order.observe(observer)
+  parents.observe(observer)
   return () => {
     blocks.unobserve(observer)
     order.unobserve(observer)
+    parents.unobserve(observer)
   }
 }
 
@@ -90,7 +116,8 @@ interface ShownEntry {
   block: PageBlock
 }
 
-function shownEntries({ blocks, order }: PageBlockRoots): ShownEntry[] {
+/** Every shown block: the first occurrence of each id the map holds. */
+function allShownEntries({ blocks, order }: PageBlockRoots): ShownEntry[] {
   const seen = new Set<string>()
   const entries: ShownEntry[] = []
   order.toArray().forEach((id, index) => {
@@ -104,8 +131,68 @@ function shownEntries({ blocks, order }: PageBlockRoots): ShownEntry[] {
 }
 
 /**
+ * FR-COLLAB-026: the block each `shown` block lies inside, for one whose
+ * parent is another shown block. Where parents close a loop, the block of
+ * the loop with the smallest id is at the top, as the core reads it
+ * (`shown_block_parents` in `src/crdt.rs`).
+ */
+export function shownBlockParents(
+  parents: Y.Map<string>,
+  shown: ReadonlySet<string>,
+): Map<string, string> {
+  const parentOf = new Map<string, string>()
+  for (const [id, parent] of parents.entries()) {
+    if (
+      typeof parent === 'string' &&
+      id !== parent &&
+      shown.has(id) &&
+      shown.has(parent)
+    ) {
+      parentOf.set(id, parent)
+    }
+  }
+  const walked = new Set<string>()
+  const opened: string[] = []
+  for (const start of parentOf.keys()) {
+    if (walked.has(start)) continue
+    const path: string[] = []
+    const onPath = new Set<string>()
+    let at: string | undefined = start
+    while (at !== undefined && !walked.has(at)) {
+      if (onPath.has(at)) {
+        // The loop is the path from `at` on; it opens at its smallest id.
+        let smallest = at
+        for (const id of path.slice(path.indexOf(at))) {
+          if (id < smallest) smallest = id
+        }
+        opened.push(smallest)
+        break
+      }
+      onPath.add(at)
+      path.push(at)
+      at = parentOf.get(at)
+    }
+    for (const id of path) walked.add(id)
+  }
+  for (const id of opened) parentOf.delete(id)
+  return parentOf
+}
+
+/** The page's blocks: the shown blocks at the top (FR-COLLAB-036). */
+function shownEntries(roots: PageBlockRoots): ShownEntry[] {
+  const entries = allShownEntries(roots)
+  const inside = shownBlockParents(
+    roots.parents,
+    new Set(entries.map(({ block }) => block.id)),
+  )
+  return entries.filter(({ block }) => !inside.has(block.id))
+}
+
+/**
  * The page's blocks in order: the first occurrence of each id the map
- * holds. Each is a copy; the stored object is never changed in place.
+ * holds, of the blocks at the top (FR-COLLAB-036); what lies inside a block
+ * is not one of them. Each is a copy; the stored object is never changed in
+ * place.
  */
 export function shownPageBlocks(source: Y.Doc | PageBlockRoots): PageBlock[] {
   return shownEntries(rootsOf(source)).map(({ block }) =>
@@ -113,7 +200,7 @@ export function shownPageBlocks(source: Y.Doc | PageBlockRoots): PageBlock[] {
   )
 }
 
-/** Position of block `id` among the shown blocks, or -1. */
+/** Position of block `id` among the page's blocks, or -1. */
 export function pageBlockIndex(
   source: Y.Doc | PageBlockRoots,
   id: string,
@@ -183,6 +270,8 @@ export function insertPageBlocks(
   const ids = blocks.map((block) => {
     const id = blockId(block)
     roots.blocks.set(id, stored(block))
+    // A page block lies at the top.
+    if (roots.parents.has(id)) roots.parents.delete(id)
     return id
   })
   roots.order.insert(at, ids)
@@ -197,9 +286,22 @@ export function insertPageBlock(
   return insertPageBlocks(roots, [block], index)
 }
 
+/**
+ * Delete the positions `indexes`, in ascending order, from the order list:
+ * each run of adjacent positions at once, from the end, so the earlier
+ * positions stay valid.
+ */
 function deleteOrderIndexes(order: Y.Array<string>, indexes: number[]): number {
-  // From the end, so the earlier positions stay valid.
-  for (const index of [...indexes].reverse()) order.delete(index, 1)
+  let end = indexes.length
+  while (end > 0) {
+    let start = end - 1
+    while (start > 0 && indexes[start - 1] === (indexes[start] ?? 0) - 1) {
+      start -= 1
+    }
+    const first = indexes[start] ?? 0
+    order.delete(first, (indexes[end - 1] ?? first) - first + 1)
+    end = start
+  }
   return indexes.length
 }
 
@@ -212,15 +314,88 @@ function orderIndexesOf(order: Y.Array<string>, id: string): number[] {
 }
 
 /**
- * Remove block `id`: its entry and every occurrence of its id in the
- * order. False, writing nothing, when it is in neither.
+ * `ids` and every block that lies inside one of them, by where each is
+ * stored, shown or not: nothing that lay inside a removed block is left
+ * pointing at it.
+ */
+function withInsides(
+  parents: Y.Map<string>,
+  ids: readonly string[],
+): Set<string> {
+  const inside = new Map<string, string[]>()
+  for (const [id, parent] of parents.entries()) {
+    if (typeof parent !== 'string') continue
+    const children = inside.get(parent)
+    if (children) children.push(id)
+    else inside.set(parent, [id])
+  }
+  const doomed = new Set<string>()
+  const pending = [...ids]
+  while (pending.length > 0) {
+    const id = pending.pop() as string
+    if (doomed.has(id)) continue
+    doomed.add(id)
+    pending.push(...(inside.get(id) ?? []))
+  }
+  return doomed
+}
+
+/** The block a key of `map:fields` belongs to. */
+function fieldBlock(key: string): string {
+  const at = key.indexOf(FIELD_KEY_SEPARATOR)
+  return at < 0 ? '' : key.slice(0, at)
+}
+
+/** Delete every field of a block `gone` says is gone. */
+function deleteFields(
+  fields: Y.Map<unknown>,
+  gone: (id: string) => boolean,
+): void {
+  for (const key of [...fields.keys()]) {
+    if (gone(fieldBlock(key))) fields.delete(key)
+  }
+}
+
+/**
+ * FR-COLLAB-037: remove blocks `ids` and every block inside them: their
+ * entries, every occurrence of their ids in the order, where each lay, and
+ * their fields, as `remove_block_trees` does. Returns how many blocks the map
+ * held or the order listed. The caller makes it one transaction.
+ */
+export function removePageBlockTrees(
+  roots: PageBlockRoots,
+  ids: readonly string[],
+): number {
+  const doomed = withInsides(roots.parents, ids)
+  const listed = new Set<string>()
+  const indexes: number[] = []
+  roots.order.toArray().forEach((entry, index) => {
+    if (!doomed.has(entry)) return
+    listed.add(entry)
+    indexes.push(index)
+  })
+  deleteOrderIndexes(roots.order, indexes)
+  let removed = 0
+  for (const id of doomed) {
+    const had = roots.blocks.has(id)
+    if (had) roots.blocks.delete(id)
+    if (roots.parents.has(id)) roots.parents.delete(id)
+    if (had || listed.has(id)) removed += 1
+  }
+  deleteFields(roots.fields, (id) => doomed.has(id))
+  return removed
+}
+
+/**
+ * Remove block `id` with what lies inside it (FR-COLLAB-037): its entry,
+ * every occurrence of its id in the order, where it lay, and its fields, and
+ * the same of every block inside it. False when the block is in neither the
+ * map nor the order.
  */
 export function removePageBlock(roots: PageBlockRoots, id: string): boolean {
-  const had = roots.blocks.has(id)
-  if (had) roots.blocks.delete(id)
-  return (
-    deleteOrderIndexes(roots.order, orderIndexesOf(roots.order, id)) > 0 || had
-  )
+  const had = roots.blocks.has(id) || roots.order.toArray().includes(id)
+  removePageBlockTrees(roots, [id])
+  return had
 }
 
 /**
@@ -284,8 +459,11 @@ export function movePageBlocksAfter(
 }
 
 /**
- * Make the shown blocks `next`: set the entries that differ, delete those no
- * longer there, and rewrite the order only when the shown order differs.
+ * Make the page's blocks `next`, at the top: set the entries that differ and
+ * rewrite the order of the blocks at the top only when it differs. What lies
+ * inside a listed block stays, with its fields and its place among its
+ * siblings (FR-COLLAB-036); every other block is deleted, with where it lay
+ * and its fields, as `set_page_blocks` does.
  */
 export function setPageBlocks(
   roots: PageBlockRoots,
@@ -293,20 +471,33 @@ export function setPageBlocks(
 ): void {
   const values = next.map(stored)
   const ids = values.map((block) => blockId(block))
-  const keep = new Set(ids)
+  const listed = new Set(ids)
+  const inside = withInsides(roots.parents, ids)
+  for (const id of listed) inside.delete(id)
+  const kept = (id: string) => listed.has(id) || inside.has(id)
   for (const id of [...roots.blocks.keys()]) {
-    if (!keep.has(id)) roots.blocks.delete(id)
+    if (kept(id)) continue
+    roots.blocks.delete(id)
+    if (roots.parents.has(id)) roots.parents.delete(id)
   }
+  deleteFields(roots.fields, (id) => !kept(id))
   for (const block of values) {
+    // The page's blocks lie at the top.
+    if (roots.parents.has(block.id)) roots.parents.delete(block.id)
     if (JSON.stringify(roots.blocks.get(block.id)) !== JSON.stringify(block)) {
       roots.blocks.set(block.id, block)
     }
   }
   const order = roots.order.toArray()
-  if (order.length === ids.length && order.every((id, at) => id === ids[at])) {
+  const atTop = order.filter((id) => !inside.has(id))
+  if (atTop.length === ids.length && atTop.every((id, at) => id === ids[at])) {
     return
   }
-  if (roots.order.length > 0) roots.order.delete(0, roots.order.length)
+  const indexes: number[] = []
+  order.forEach((id, index) => {
+    if (!inside.has(id)) indexes.push(index)
+  })
+  deleteOrderIndexes(roots.order, indexes)
   roots.order.insert(0, ids)
 }
 
