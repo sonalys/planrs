@@ -490,8 +490,15 @@ pub const SHAPE_ROOT: &str = "map:shape";
 /// The root that holds a document's sections, by name.
 pub const SECTIONS_ROOT: &str = "map:sections";
 
-/// The root that holds a document's properties, by name.
+/// The root that holds a document's properties, by name; a page's user
+/// properties by id from DR-0068 package 6a ([`property_ids`]).
 pub const PROPERTIES_ROOT: &str = "map:properties";
+
+mod property_ids;
+pub use property_ids::{
+    PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
+    derived_property_id, is_property_id, trim_property_name,
+};
 
 /// How many roots a document may have (NFR-RELIABILITY-029). Every root
 /// stays in memory for as long as the document does, whatever became of
@@ -996,6 +1003,21 @@ pub enum CrdtError {
     /// An automation that cannot run, or none by that id (FR-AUTO-007).
     #[error("invalid automation: {0}")]
     InvalidAutomation(String),
+    /// A name no property may be given: a system key's (FR-PROP-100).
+    #[error("property name '{0}' is reserved")]
+    ReservedPropertyName(String),
+    /// A name a property of the page already shows (FR-PROP-100).
+    #[error("a property named '{0}' already exists")]
+    PropertyNameTaken(String),
+    /// No property is read under this id (DR-0068 (l)).
+    #[error("no property has the id '{0}'")]
+    UnknownProperty(String),
+    /// A page id that is no UUID, which no property id is derived from.
+    #[error("'{0}' is no page id")]
+    InvalidPageId(String),
+    /// Every random id drawn for a create was taken.
+    #[error("no free property id could be drawn")]
+    NoPropertyId,
 }
 
 /// One run of an automation, as the core reports it (FR-AUTO-015).
@@ -1338,6 +1360,8 @@ pub struct CrdtDocument {
     shape: MapRef,
     sections: MapRef,
     properties: MapRef,
+    /// The names of a page's properties, by id (DR-0068 (l)).
+    property_names: MapRef,
     page_blocks: MapRef,
     page_block_order: ArrayRef,
     block_parents: MapRef,
@@ -1465,10 +1489,21 @@ impl Default for CrdtDocument {
 
 impl CrdtDocument {
     pub fn new() -> Self {
-        let doc = Doc::new();
+        Self::with_doc(Doc::new())
+    }
+
+    /// A document whose writes carry the client id `client`, which fixes
+    /// the order Yjs gives its concurrent writes against another's.
+    #[cfg(test)]
+    pub(crate) fn with_client_id(client: u64) -> Self {
+        Self::with_doc(Doc::with_client_id(client))
+    }
+
+    fn with_doc(doc: Doc) -> Self {
         let shape = doc.get_or_insert_map(SHAPE_ROOT);
         let sections = doc.get_or_insert_map(SECTIONS_ROOT);
         let properties = doc.get_or_insert_map(PROPERTIES_ROOT);
+        let property_names = doc.get_or_insert_map(PROPERTY_NAMES_ROOT);
         let page_blocks = doc.get_or_insert_map(PAGE_BLOCKS_ROOT);
         let page_block_order = doc.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
         let block_parents = doc.get_or_insert_map(BLOCK_PARENTS_ROOT);
@@ -1512,6 +1547,7 @@ impl CrdtDocument {
             (&shape, "shape_changes"),
             (&sections, "section_structure"),
             (&properties, "property_structure"),
+            (&property_names, "property_names_structure"),
             (&block_parents, "block_parents_structure"),
             (&fields, "fields_structure"),
         ] {
@@ -1620,11 +1656,24 @@ impl CrdtDocument {
                 lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
             }
         });
+        // A rename is a change of its property (DR-0068 (e), (l)).
+        #[cfg(not(target_arch = "wasm32"))]
+        let observed_properties = properties_changed.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        let observed_property_changes = section_changes.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        property_names.observe_deep("property_name_changes", move |_txn, events| {
+            observed_properties.store(true, Ordering::Relaxed);
+            if events.iter().any(|event| matches!(event, Event::Map(_))) {
+                lock(&observed_property_changes).insert(PROPERTIES_SECTION.to_string());
+            }
+        });
         Self {
             doc,
             shape,
             sections,
             properties,
+            property_names,
             page_blocks,
             page_block_order,
             block_parents,
@@ -4998,6 +5047,80 @@ mod wasm {
             self.take_update()
         }
 
+        /// Creates the property `name` on the page `page_id` (DR-0068 (l)):
+        /// its id and the update that writes it.
+        #[wasm_bindgen(js_name = createProperty)]
+        pub fn create_property(
+            &mut self,
+            page_id: &str,
+            name: &str,
+            value_json: &str,
+            now: f64,
+        ) -> Result<CreatedProperty, JsValue> {
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "Date.now() is a whole number of ms"
+            )]
+            let now = now as i64;
+            let id = self
+                .document
+                .create_property(
+                    page_id,
+                    name,
+                    &serde_json::from_str(value_json).map_err(js_error)?,
+                    now,
+                )
+                .map_err(js_error)?;
+            Ok(CreatedProperty {
+                id,
+                update: self.take_update()?,
+            })
+        }
+
+        /// Renames the property `id`, writing only its names entry
+        /// (DR-0068 (l)).
+        #[wasm_bindgen(js_name = renameProperty)]
+        pub fn rename_property(&mut self, id: &str, name: &str) -> Result<Vec<u8>, JsValue> {
+            self.document.rename_property(id, name).map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Writes the value of the property `id` (DR-0068 (l)).
+        #[wasm_bindgen(js_name = setPropertyValue)]
+        pub fn set_property_value(
+            &mut self,
+            id: &str,
+            value_json: &str,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .set_property_value(id, &serde_json::from_str(value_json).map_err(js_error)?)
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// Removes the property `id`, leaving a tombstone (DR-0068 (l)).
+        #[wasm_bindgen(js_name = removePropertyById)]
+        pub fn remove_property_by_id(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
+            self.document.remove_property_by_id(id).map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// The page's properties by id, as a JSON array of `{ id, name,
+        /// created?, value }` in no particular order (DR-0068 (l)).
+        #[wasm_bindgen(js_name = propertiesById)]
+        pub fn properties_by_id(&self) -> Result<String, JsValue> {
+            serde_json::to_string(&self.document.properties_by_id().map_err(js_error)?)
+                .map_err(js_error)
+        }
+
+        /// The page's properties by name, as a JSON object: the system keys
+        /// and, for each name, the oldest property carrying it (DR-0068 (l)).
+        #[wasm_bindgen(js_name = projectPropertiesByName)]
+        pub fn project_properties_by_name(&self) -> Result<String, JsValue> {
+            serde_json::to_string(&self.document.project_by_name().map_err(js_error)?)
+                .map_err(js_error)
+        }
+
         #[wasm_bindgen(js_name = setPageBlocks)]
         pub fn set_page_blocks(&mut self, blocks_json: &str) -> Result<Vec<u8>, JsValue> {
             self.document
@@ -5364,6 +5487,50 @@ mod wasm {
         pub fn snapshot(&self) -> Result<String, JsValue> {
             serde_json::to_string(&self.document.snapshot().map_err(js_error)?).map_err(js_error)
         }
+    }
+
+    /// A property created through `createProperty`: its id, and the update
+    /// that writes it.
+    #[wasm_bindgen]
+    pub struct CreatedProperty {
+        id: String,
+        update: Vec<u8>,
+    }
+
+    #[wasm_bindgen]
+    impl CreatedProperty {
+        #[wasm_bindgen(getter)]
+        pub fn id(&self) -> String {
+            self.id.clone()
+        }
+
+        #[wasm_bindgen(getter)]
+        pub fn update(&self) -> Vec<u8> {
+            self.update.clone()
+        }
+    }
+
+    /// A property name trimmed as the core trims it (DR-0068 (l)): see
+    /// [`super::trim_property_name`].
+    #[wasm_bindgen(js_name = trimPropertyName)]
+    #[must_use]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn trim_property_name(name: &str) -> String {
+        super::trim_property_name(name).to_owned()
+    }
+
+    /// The id a create of `name` on the page `page_id` derives (DR-0068
+    /// (l)): see [`super::derived_property_id`].
+    #[wasm_bindgen(js_name = derivedPropertyId)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn derived_property_id(page_id: &str, name: &str) -> Result<String, JsValue> {
+        super::derived_property_id(page_id, name).map_err(js_error)
     }
 
     /// The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes

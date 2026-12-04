@@ -99,6 +99,10 @@ yrs = "0.28.2"
 # bytes by it too.
 sha2.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+# Property ids (DR-0068 (l)): a create derives a UUIDv5 from the page and the
+# name, or draws a UUIDv4, in the browser as on the server; `js` draws from
+# the browser's `crypto.getRandomValues`.
+uuid = { workspace = true, features = ["v4", "v5", "js"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 async-trait.workspace = true
@@ -121,7 +125,6 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic"] }
 opentelemetry-appender-tracing = "0.33.1"
 tracing-opentelemetry = "0.34.0"
-uuid.workspace = true
 base64 = "0.23.1"
 tower-http = { version = "0.7", features = ["fs"] }
 # Single sign-on (DR-0038): discovery, PKCE, and ID token verification. Its
