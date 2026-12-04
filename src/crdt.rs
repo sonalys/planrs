@@ -10059,12 +10059,21 @@ mod tests {
         // comes from the browser, so its numbers are parsed to the nearest
         // f64, the very number the browser meant.
         let (mut document, _) = checklist_pair(&[entry("e1", "One", true)]);
-        for text in ["111394710605.96407", "0.1", "-2.5e-300", "1.7976931348623157e308"] {
+        for text in [
+            "111394710605.96407",
+            "0.1",
+            "-2.5e-300",
+            "1.7976931348623157e308",
+        ] {
             let fields: Value = serde_json::from_str(&format!(r#"{{"note": {text}}}"#)).unwrap();
             document.set_block_fields("e1", &fields).unwrap();
             let read = document.block("e1").unwrap().unwrap();
             let meant = text.parse::<f64>().unwrap().to_bits();
-            assert_eq!(read["note"].as_f64().map(f64::to_bits), Some(meant), "{text}");
+            assert_eq!(
+                read["note"].as_f64().map(f64::to_bits),
+                Some(meant),
+                "{text}"
+            );
         }
     }
 
