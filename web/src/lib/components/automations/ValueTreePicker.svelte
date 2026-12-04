@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { tick, type Snippet } from 'svelte'
+  import { type ComponentProps, tick, type Snippet } from 'svelte'
+  import type { PageBlock } from '@/lib/app/automationValues.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import { modalDialog } from '@/lib/components/common/modalDialog'
+  import PropertyValueDisplay from '@/lib/components/page/PropertyValueDisplay.svelte'
+  import ViewBlockPreview from '@/lib/components/view/ViewBlockPreview.svelte'
+  import type { PreviewLimits, PreviewMark } from '@/lib/components/view/viewPreviews'
   import type { PageVariable } from '@/lib/models/automations'
   import {
     nodeLook,
@@ -34,8 +38,23 @@
     triggerClass?: string
     /** The key of the value a variable has now, focused when it opens (FR-AUTO-096). */
     current?: string
+    /**
+     * The checklist or table of the page a block id names, to draw the one
+     * holding the node in focus (FR-AUTO-098); none draws no block.
+     */
+    blockOf?: (blockId: string) => PageBlock | null
+    /**
+     * What the page's property table draws values with, to draw the value
+     * in focus (FR-AUTO-099); none draws no value.
+     */
+    valueLook?: ValueLook
     onpick: (key: string) => void
   }
+
+  type ValueLook = Pick<
+    ComponentProps<typeof PropertyValueDisplay>,
+    'documents' | 'users' | 'referenceValues' | 'referenceAccess'
+  >
 
   let {
     variables,
@@ -45,9 +64,14 @@
     disabled = false,
     triggerClass = 'secondary small',
     current,
+    blockOf,
+    valueLook,
     onpick,
   }: Props = $props()
   const uid = $props.id()
+
+  /** FR-AUTO-098: as much of a checklist or a table as the preview draws. */
+  const DRAWN_LIMITS: PreviewLimits = { entries: 50, rows: 50, columns: 8 }
 
   let open = $state(false)
   let trigger = $state<HTMLButtonElement | null>(null)
@@ -71,6 +95,56 @@
   /** The node in focus as the whole tree holds it, and the nodes holding it. */
   const previewPath = $derived(pathTo(tree, (node) => node.id === activeEntry?.node.id) ?? [tree])
   const previewNode = $derived(previewPath[previewPath.length - 1])
+  /** FR-AUTO-098: the checklist or table holding the node in focus, and where in it. */
+  const place = $derived(previewPath.findLast((node) => node.variable?.place)?.variable?.place ?? null)
+  // Its id alone, so moving within one block reads the block once: only the
+  // mark changes.
+  const drawnId = $derived(place?.block ?? null)
+  const drawn = $derived(drawnId && blockOf ? blockOf(drawnId) : null)
+  const mark = $derived.by((): PreviewMark | undefined => {
+    if (!place) return undefined
+    const { block: _, ...where } = place
+    return where
+  })
+  /** FR-AUTO-099: the value in focus as stored, or the dictionary holding it. */
+  const drawnValue = $derived(previewNode.variable?.drawn ?? null)
+
+  /** How far a view from `from`, `size` long, moves to show `start`–`end`. */
+  function shift(start: number, end: number, from: number, size: number): number {
+    if (start < from) return start - from
+    if (end > from + size) return Math.min(end - (from + size), start - from)
+    return 0
+  }
+
+  /**
+   * FR-AUTO-098, FR-AUTO-099: the marked part of `container` in sight
+   * whenever it is marked or drawn (scroll-target-on-load): at once, never
+   * by an animation that would lag behind the tree's keys, and by
+   * scrolling `container` alone, so a pane the writer scrolled stays where
+   * it is. A block is read as it is drawn, so its parts come after its mark.
+   */
+  function markInSight(container: HTMLElement) {
+    const bring = () => {
+      const part = container.querySelector<HTMLElement>('[data-marked]')
+      if (!part) return
+      const view = container.getBoundingClientRect()
+      const box = part.getBoundingClientRect()
+      // The outline drawn around it too.
+      const ring = 4
+      const top = shift(box.top - ring, box.bottom + ring, view.top + container.clientTop, container.clientHeight)
+      const left = shift(box.left - ring, box.right + ring, view.left + container.clientLeft, container.clientWidth)
+      if (top !== 0 || left !== 0) container.scrollBy({ top, left, behavior: 'instant' })
+    }
+    bring()
+    const observer = new MutationObserver(bring)
+    observer.observe(container, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['data-marked'],
+    })
+    return { destroy: () => observer.disconnect() }
+  }
 
   async function openPicker(): Promise<void> {
     query = ''
@@ -302,39 +376,75 @@
             </p>
           </div>
           <div class="value-tree-preview">
-            {#if previewPath.length > 1}
-              <p class="value-tree-where muted small">
-                {previewPath
-                  .slice(0, -1)
-                  .map((node) => node.label)
-                  .join(' › ')}
-              </p>
-            {/if}
-            <h2 class="value-tree-name">{previewNode.label}</h2>
-            <dl class="value-tree-facts" id={`${uid}-facts`}>
-              {#if previewNode.type}
-                <div><dt>Type</dt><dd>{previewNode.type}</dd></div>
+            <div class="value-tree-details">
+              {#if previewPath.length > 1}
+                <p class="value-tree-where muted small">
+                  {previewPath
+                    .slice(0, -1)
+                    .map((node) => node.label)
+                    .join(' › ')}
+                </p>
               {/if}
-              {#if previewNode.value !== undefined}
-                <div><dt>Now</dt><dd>{previewNode.value === '' ? 'empty' : previewNode.value}</dd></div>
-              {:else if previewNode.children.length > 0}
-                <div><dt>Holds</dt><dd>{nodeLook({ ...previewNode, hint: undefined })}</dd></div>
+              <h2 class="value-tree-name">{previewNode.label}</h2>
+              <dl class="value-tree-facts" id={`${uid}-facts`}>
+                {#if previewNode.type}
+                  <div><dt>Type</dt><dd>{previewNode.type}</dd></div>
+                {/if}
+                {#if previewNode.value !== undefined}
+                  <div><dt>Now</dt><dd>{previewNode.value === '' ? 'empty' : previewNode.value}</dd></div>
+                {:else if previewNode.children.length > 0}
+                  <div><dt>Holds</dt><dd>{nodeLook({ ...previewNode, hint: undefined })}</dd></div>
+                {/if}
+              </dl>
+              {#if previewNode.children.length > 0}
+                <ul class="value-tree-inside" aria-label={`In ${previewNode.label}`}>
+                  {#each previewNode.children as child (child.id)}
+                    {@render inside(child)}
+                  {/each}
+                </ul>
               {/if}
-            </dl>
-            {#if previewNode.children.length > 0}
-              <ul class="value-tree-inside" aria-label={`In ${previewNode.label}`}>
-                {#each previewNode.children as child (child.id)}
-                  {@render inside(child)}
-                {/each}
-              </ul>
+            </div>
+            <!-- Out of the details' scrolling: always in sight. -->
+            <div class="value-tree-actions">
+              {#if previewNode.variable}
+                {@const variable = previewNode.variable}
+                <button type="button" class="small value-tree-pick" onclick={() => pick(variable)}>
+                  Pick <span class="visually-hidden">{previewNode.label}</span>
+                </button>
+              {:else}
+                <p class="muted small">Expand it to pick a value inside it.</p>
+              {/if}
+            </div>
+            {#if drawnValue && valueLook}
+              <!-- FR-AUTO-099: the value as the page's property table draws
+                   it; a picture, as the block under it. -->
+              <div class="value-tree-value" inert aria-hidden="true" use:markInSight>
+                <PropertyValueDisplay
+                  value={drawnValue.value}
+                  markKey={drawnValue.key}
+                  {...valueLook}
+                  booleanLabel={previewNode.label}
+                  compactLinks
+                  onOpenDocument={() => {}}
+                />
+              </div>
             {/if}
-            {#if previewNode.variable}
-              {@const variable = previewNode.variable}
-              <button type="button" class="small value-tree-pick" onclick={() => pick(variable)}>
-                Pick <span class="visually-hidden">{previewNode.label}</span>
-              </button>
-            {:else}
-              <p class="muted small">Expand it to pick a value inside it.</p>
+            {#if drawn}
+              <!-- FR-AUTO-098: a picture of the block, as a view's preview
+                   draws it; the details above describe the node in focus,
+                   and nothing here takes the focus or a press. -->
+              {#key drawn.block.id}
+                <div class="value-tree-drawn" inert aria-hidden="true" use:markInSight>
+                  <ViewBlockPreview
+                    pageId={drawn.pageId}
+                    block={drawn.block}
+                    inside={drawn.inside}
+                    values={drawn.values}
+                    limits={DRAWN_LIMITS}
+                    {mark}
+                  />
+                </div>
+              {/key}
             {/if}
           </div>
         </div>

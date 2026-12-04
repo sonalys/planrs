@@ -368,7 +368,34 @@ export interface PageVariable {
    * (FR-AUTO-054, FR-AUTO-093); none for a value that holds more.
    */
   value?: string
+  /**
+   * The checklist or table of the page it lies in, and where in it, for
+   * the picker to draw that block with it marked (FR-AUTO-098); never kept
+   * with the automation.
+   */
+  place?: ValuePlace
+  /**
+   * Its value as stored, for the picker to draw as the page's property
+   * table does (FR-AUTO-099): the value itself, or, for a value inside a
+   * dictionary, the dictionary holding it and its key; never kept with the
+   * automation.
+   */
+  drawn?: { value: unknown; key?: string }
   handle: AutomationHandle
+}
+
+/** Where a value lies in a checklist or a table of the page (FR-AUTO-098). */
+export interface ValuePlace {
+  /** The checklist or table: a block of the page. */
+  block: string
+  /** An entry, as its checklist's preview names it: its block, or its document. */
+  entry?: string
+  /** One of the entry's fields. */
+  field?: 'checked' | 'label'
+  /** A row, by its document. */
+  row?: string
+  /** One of the row's cells, by its column. */
+  column?: string
 }
 
 const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {

@@ -49,16 +49,37 @@ import { tableCellKey } from '@/lib/table/tableCells'
  * FR-SECTION-078: the small, read-only previews of a page's blocks shown by
  * a view's source picker. Table rows, canvas objects, and the entries of a
  * checklist that names a list document live in documents of their own, so a
- * preview reads a few of them, at most `*_PREVIEW_*` each, and never writes
+ * preview reads a few of them, at most its limits each (a view's few lines,
+ * or as many as the value picker draws, FR-AUTO-098), and never writes
  * anything. A checklist's entries that are blocks of its page (DR-0060) are
  * read with the page, and only a page an entry points at is read apart.
  */
 
 const TEXT_PREVIEW_LINES = 3
-const CHECKLIST_PREVIEW_ENTRIES = 4
-const TABLE_PREVIEW_ROWS = 3
-const TABLE_PREVIEW_COLUMNS = 5
 const CANVAS_PREVIEW_OBJECTS = 60
+
+/** How much of a checklist or a table a preview shows. */
+export interface PreviewLimits {
+  entries: number
+  rows: number
+  columns: number
+}
+
+/** A view's preview: a few lines of a block (FR-SECTION-078). */
+const VIEW_PREVIEW_LIMITS: PreviewLimits = { entries: 4, rows: 3, columns: 5 }
+
+/**
+ * FR-AUTO-098: the part of a block a preview marks, the one the value
+ * picker's tree has in focus: an entry (by the id its preview gives it), or
+ * one of its fields; a row (by its document), or one of its cells (by its
+ * column).
+ */
+export interface PreviewMark {
+  entry?: string
+  field?: 'checked' | 'label'
+  row?: string
+  column?: string
+}
 /** How long a document read for a preview is reused before it is read again. */
 const PREVIEW_TTL_MS = 30_000
 
@@ -232,9 +253,10 @@ function entryPage(entry: CoreBlock): EntryPage | null {
  */
 export async function loadEntryChecklistPreview(
   blocks: readonly CoreBlock[],
+  limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
 ): Promise<ChecklistPreview> {
   const all = blocks.filter((block) => block.type === 'entry')
-  const shown = all.slice(0, CHECKLIST_PREVIEW_ENTRIES)
+  const shown = all.slice(0, limits.entries)
   const pages = shown.map(entryPage)
   // A page an entry points at keeps its own access (DR-0060), so it is
   // judged by its own metadata, as a table cell's page is.
@@ -291,13 +313,21 @@ export async function loadEntryChecklistPreview(
 export async function loadChecklistPreview(
   pageId: DocumentId,
   listId: DocumentId,
+  limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
 ): Promise<ChecklistPreview> {
   const list = await previewDocument(listId, pageId)
   const raw = list?.sections.checklist
-  const annotations = Array.isArray(raw)
-    ? raw.filter(isReferenceAnnotation)
-    : []
-  const shown = annotations.slice(0, CHECKLIST_PREVIEW_ENTRIES)
+  // An entry the list names twice is one entry, at its first place, as a
+  // canvas's objects are (DR-0067).
+  const seen = new Set<string>()
+  const annotations = (Array.isArray(raw) ? raw.filter(isReferenceAnnotation) : []).filter(
+    (annotation) => {
+      if (seen.has(annotation.$ref)) return false
+      seen.add(annotation.$ref)
+      return true
+    },
+  )
+  const shown = annotations.slice(0, limits.entries)
   // An entry is judged under its list, as a linked checklist judges it
   // (`syncBlockChecklistItemSockets`).
   const values = await Promise.all(
@@ -336,23 +366,59 @@ export interface TablePreview {
   columns: string[]
   /** The first rows' cells as text, one per shown column. */
   rows: string[][]
+  /** The shown rows' documents and columns' ids, to mark one (FR-AUTO-098). */
+  rowIds?: string[]
+  columnIds?: string[]
 }
 
-/** A table block's column names and its first rows, as text. */
+/**
+ * The properties of a document its caller holds already (the rows of a
+ * table of the open page), or none to read it as a preview does.
+ */
+export type HeldValues = (
+  id: DocumentId,
+) => Record<string, unknown> | undefined
+
+/**
+ * A cell's value in the properties its caller holds, as the automations'
+ * "Now" reads it (FR-AUTO-093): an empty path is the row's title.
+ */
+function heldCellText(properties: Record<string, unknown>, path: string): string {
+  const empty = path.split('.').every((segment) => segment === '')
+  return previewValueText(propertyValueAtPath(properties, empty ? 'title' : path))
+}
+
+/**
+ * A table block's column names and its first rows, as text. A cell whose
+ * document `held` gives is drawn from it, read before anything is awaited
+ * so a reactive caller hears of its changes (FR-AUTO-098); the others are
+ * read as a view reads them.
+ */
 export async function loadTablePreview(
   table: TableSectionConfig,
+  limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
+  held?: HeldValues,
 ): Promise<TablePreview> {
-  const columns = (table.columns ?? []).slice(0, TABLE_PREVIEW_COLUMNS)
-  const rows = (table.rows ?? []).slice(0, TABLE_PREVIEW_ROWS)
+  const columns = (table.columns ?? []).slice(0, limits.columns)
+  const rows = (table.rows ?? []).slice(0, limits.rows)
   const cells = rows.map((row) =>
     columns.map(
       (column) => table.cells?.[tableCellKey(row.$ref, column.id)] ?? null,
     ),
   )
+  const heldTexts = cells.map((row) =>
+    row.map((cell) => {
+      const id = cell && held ? tryDocumentId(cell.$ref) : null
+      const values = id ? held?.(id) : undefined
+      return cell && values ? heldCellText(values, cell.path) : null
+    }),
+  )
   const ids = new Set<DocumentId>()
-  for (const cell of cells.flat()) {
-    const id = cell ? tryDocumentId(cell.$ref) : null
-    if (id) ids.add(id)
+  for (const [rowIndex, row] of cells.entries()) {
+    for (const [cellIndex, cell] of row.entries()) {
+      const id = cell ? tryDocumentId(cell.$ref) : null
+      if (id && heldTexts[rowIndex][cellIndex] === null) ids.add(id)
+    }
   }
   const read = new Map(
     await Promise.all(
@@ -364,8 +430,12 @@ export async function loadTablePreview(
   )
   return {
     columns: columns.map((column) => column.name),
-    rows: cells.map((row) =>
-      row.map((cell) => {
+    rowIds: rows.map((row) => row.$ref),
+    columnIds: columns.map((column) => column.id),
+    rows: cells.map((row, rowIndex) =>
+      row.map((cell, cellIndex) => {
+        const kept = heldTexts[rowIndex][cellIndex]
+        if (kept !== null) return kept
         const values = cell ? read.get(cell.$ref) : null
         if (values && cell) {
           return previewValueText(propertyValueAtPath(values.properties, cell.path))

@@ -96,6 +96,33 @@ describe('view source previews while offline', () => {
     expect(preview.total).toBe(3)
   })
 
+  // DR-0067: an entry the list names twice is previewed once, at its first
+  // place, as a canvas's objects are.
+  it('previews an entry its list names twice once', async () => {
+    const page = newDocumentId()
+    const list = newDocumentId()
+    const [first, second] = [newDocumentId(), newDocumentId()]
+    const entry = ($ref: DocumentId) => ({ $ref, properties: { label: 'title', done: 'done' } })
+    store(list, (document) =>
+      document.setSection('checklist', JSON.stringify([entry(first), entry(second), entry(first)])),
+    )
+    for (const [id, title] of [
+      [first, 'First'],
+      [second, 'Second'],
+    ] as const) {
+      store(id, (document) => document.setProperty('title', JSON.stringify(title)))
+      access.visibility.set(id, { visible: true, request: false, offline: false })
+    }
+
+    const preview = await loadChecklistPreview(page, list)
+
+    expect(preview.entries.map((item) => [item.id, item.label])).toEqual([
+      [first, 'First'],
+      [second, 'Second'],
+    ])
+    expect(preview.total).toBe(2)
+  })
+
   // FR-ACCESS-014
   it('leaves out a checklist entry the local model denies under its list, not shown as not available offline', async () => {
     const page = newDocumentId()
@@ -136,6 +163,47 @@ describe('view source previews while offline', () => {
 
     expect(preview.rows).toEqual([[OFFLINE_REFERENCE], ['']])
     expect(preview.rows.flat()).not.toContain(REDACTED_REFERENCE)
+  })
+})
+
+/*
+ * Requirements: FR-AUTO-098, FR-AUTO-093. The value picker draws a table of
+ * the open page from the values the page holds, as its "Now" reads them,
+ * and reads only the documents it does not hold.
+ */
+describe('a table preview from values its caller holds', () => {
+  // FR-AUTO-098
+  it('draws a held row from what is held, an empty path as its title, and reads the rest', async () => {
+    const [heldRow, other] = [newDocumentId(), newDocumentId()]
+    access.visibility.set(other, { visible: false, request: false, offline: true })
+    const [title, owner] = [newColumnId(), newColumnId()]
+    const held = vi.fn((id: DocumentId) =>
+      id === heldRow ? { title: 'Write spec', Owner: { type: 'string', value: 'Ana' } } : undefined,
+    )
+
+    const preview = await loadTablePreview(
+      {
+        columns: [
+          { id: title, name: 'Name', type: 'string' },
+          { id: owner, name: 'Owner', type: 'string' },
+        ],
+        rows: [{ $ref: heldRow }, { $ref: other }],
+        cells: {
+          [`${heldRow}|${title}`]: { $ref: heldRow, path: '' },
+          [`${heldRow}|${owner}`]: { $ref: heldRow, path: 'Owner' },
+          [`${other}|${title}`]: { $ref: other, path: 'title' },
+        },
+      },
+      { entries: 50, rows: 50, columns: 8 },
+      held,
+    )
+
+    expect(preview.rows).toEqual([
+      ['Write spec', 'Ana'],
+      [OFFLINE_REFERENCE, ''],
+    ])
+    expect(preview.rowIds).toEqual([heldRow, other])
+    expect(held).toHaveBeenCalledWith(other)
   })
 })
 

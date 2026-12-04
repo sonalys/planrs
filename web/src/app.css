@@ -2157,6 +2157,15 @@ button.folder-icon {
   color: var(--muted);
 }
 
+/* FR-AUTO-099: the key in focus in the value picker, and its value,
+   outlined as well as tinted. */
+.property-display-dict > [data-marked] {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
+}
+
 /* A table column can be much narrower than a dictionary's keys. The grid above
    would leave the value whatever the key column does not take, down to one
    character per line, so in a cell each entry flows as text and wraps at the
@@ -9123,7 +9132,8 @@ button.automation-add:hover:not(:disabled) {
   gap: 10px;
   box-sizing: border-box;
   width: min(760px, calc(100% - 32px));
-  max-height: min(82vh, 640px);
+  /* FR-AUTO-098: one height whatever the node in focus draws. */
+  height: min(82vh, 640px);
   padding: 14px 16px 16px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -9161,10 +9171,11 @@ button.automation-add:hover:not(:disabled) {
 }
 
 /* Side by side where there is room; the preview under the tree where
-   there is not. */
+   there is not, each with half the height, so neither moves as the other
+   changes. */
 .value-tree-panes {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1.25fr);
   gap: 10px;
   height: 100%;
 }
@@ -9268,7 +9279,6 @@ button.automation-add:hover:not(:disabled) {
 .value-tree-preview {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 8px;
   min-height: 0;
   padding: 10px 12px;
@@ -9276,6 +9286,75 @@ button.automation-add:hover:not(:disabled) {
   overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+
+/* What the node in focus is; it scrolls apart from what is drawn under
+   it, and leaves that at least half the pane, keeping room for its name. */
+.value-tree-details {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: min(4.5em, 100%);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.value-tree-preview:has(.value-tree-value, .value-tree-drawn) > .value-tree-details {
+  max-height: 50%;
+}
+
+/* Pick, never scrolled away with the details. */
+.value-tree-actions {
+  flex: none;
+}
+
+.value-tree-actions > p {
+  margin: 0;
+}
+
+/* FR-AUTO-099: the value in focus as the page's property table draws it. */
+.value-tree-value {
+  flex: 0 1 auto;
+  min-height: 2.5em;
+  max-height: 40%;
+  padding: 6px 4px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: 13px;
+  cursor: default;
+  user-select: none;
+}
+
+/* FR-AUTO-098: the checklist or table holding the node in focus, drawn as a
+   view's preview draws it; a picture, never a control (it is inert), so
+   it is not dimmed as an inactive part would be. */
+.value-tree-drawn {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 72px;
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 6px;
+  background: var(--hover);
+  cursor: default;
+  user-select: none;
+}
+
+/* A table as wide as its columns need, scrolled sideways to a cell. */
+.value-tree-drawn .view-block-grid {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+
+.value-tree-drawn .view-block-grid :is(th, td) {
+  max-width: 14em;
 }
 
 .value-tree-where {
@@ -12896,6 +12975,20 @@ th {
 .view-block-grid th {
   color: var(--muted);
   font-weight: 600;
+}
+
+/* FR-AUTO-098: the part of a block the value picker's tree has in focus,
+   outlined as well as tinted, so it shows in forced colours too. */
+.view-block-body [data-marked] {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
+}
+
+.view-block-grid [data-marked] {
+  border-radius: 0;
+  outline-offset: -2px;
 }
 
 .view-canvas-mini {

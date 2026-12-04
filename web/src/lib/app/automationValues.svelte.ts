@@ -3,6 +3,7 @@ import {
   type AutomationHandle,
   type PageVariable,
   type Slot,
+  type ValuePlace,
   type ValueType,
   identifierFor,
   storedValueType,
@@ -18,11 +19,13 @@ import {
   propertyInputValue,
   tableColumnType,
 } from '@/lib/models/properties'
-import type { PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
+import type { CoreBlock, PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import { tableCellConfig } from '@/lib/table/tableCells'
 import { blockChecklistForSection } from './blockChecklists.svelte'
+import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
+import { routingState } from './routing.svelte'
 import { tableDataState } from './tableData.svelte'
 import { isLocalTableRow, tableRowLabel } from './tableCells.svelte'
 
@@ -50,6 +53,40 @@ export function pageVariables(): PageVariable[] {
   }))
 }
 
+const NO_BLOCKS: readonly CoreBlock[] = Object.freeze([])
+
+/** A checklist or a table of the open page, to draw as a view's preview does. */
+export interface PageBlock {
+  pageId: DocumentId
+  block: PageSectionEntry
+  /** What lies inside it as the page holds it now: a checklist's entries (DR-0060). */
+  inside: readonly CoreBlock[]
+  /** A row's values as the page holds them now, as "Now" reads them (FR-AUTO-093). */
+  values: (id: DocumentId) => Record<string, unknown> | undefined
+}
+
+/** A row's values as the open page holds them; none for one it does not. */
+function heldRowValues(id: DocumentId): Record<string, unknown> | undefined {
+  return tableDataState.tableDocValues[id]
+}
+
+/**
+ * FR-AUTO-098: the checklist or table `blockId` of the open page, the page
+ * an automation belongs to, for the picker to draw the block a value lies
+ * in; none when the page holds no such block.
+ */
+export function pageBlock(blockId: string): PageBlock | null {
+  const pageId = routingState.selectedId
+  const block = pageSectionsState.pageSections.find((section) => section.id === blockId)
+  if (!pageId || !block || (block.type !== 'checklist' && block.type !== 'table')) return null
+  return {
+    pageId,
+    block,
+    inside: pageDocumentState.snapshot.inside?.[blockId] ?? NO_BLOCKS,
+    values: heldRowValues,
+  }
+}
+
 /** A variable with where a picker finds it (FR-AUTO-051). */
 interface Placed {
   handle: AutomationHandle
@@ -58,6 +95,8 @@ interface Placed {
   preview?: string
   hints?: string[]
   value?: string
+  place?: ValuePlace
+  drawn?: { value: unknown; key?: string }
 }
 
 /**
@@ -113,6 +152,15 @@ function dictEntries(stored: unknown): Record<string, unknown> | null {
   return entry.value === stored && isPlainObject(stored) ? stored : null
 }
 
+/**
+ * A value as the picker draws it (FR-AUTO-099): as stored, an untyped
+ * dictionary typed as one, as the values inside it are.
+ */
+function drawnAs(stored: unknown): { value: unknown } {
+  const entries = dictEntries(stored)
+  return { value: entries && propertyEntry(stored).type !== 'dict' ? { type: 'dict', value: entries } : stored }
+}
+
 /** The type of a stored value; an untyped object is a dictionary. */
 function valueType(stored: unknown): ValueType {
   return dictEntries(stored) ? 'dict' : storedValueType(stored)
@@ -144,6 +192,8 @@ interface Inside {
   /** How people read the dictionary: `Meta`, `Tasks › Row 1 › Meta`. */
   label: string
   source: Omit<NonNullable<AutomationHandle['source']>, 'label'>
+  /** The cell holding the dictionary (FR-AUTO-098); none for a property. */
+  place?: ValuePlace
 }
 
 /**
@@ -162,6 +212,9 @@ function insideValues(stored: unknown, inside: Inside, depth = 0): Placed[] {
       hints: inside.hints,
       name: key,
       value: look(inner),
+      // FR-AUTO-099: the dictionary holding it, typed or not, its key marked.
+      drawn: { value: { type: 'dict', value: entries }, key },
+      ...(inside.place ? { place: inside.place } : {}),
       handle: {
         kind: 'property',
         ...slot(inside.document, inside.property, valueType(inner), inner, keys),
@@ -192,6 +245,7 @@ function propertyVariables(): Placed[] {
       path,
       name: 'Title',
       value: look(pagePropertiesState.pageProperties.title),
+      drawn: { value: pagePropertiesState.pageProperties.title },
       handle: {
         kind: 'property',
         ...slot(null, 'title', 'string'),
@@ -205,6 +259,7 @@ function propertyVariables(): Placed[] {
       path,
       name,
       value: look(stored),
+      drawn: drawnAs(stored),
       handle: {
         kind: 'property',
         ...slot(null, name, valueType(stored), stored),
@@ -496,6 +551,7 @@ function blockVariables(): Placed[] {
         handles.push({
           path: [],
           name: tablePath[0],
+          place: { block: section.id },
           handle: {
             kind: 'list',
             block: section.id,
@@ -514,6 +570,7 @@ function blockVariables(): Placed[] {
           path: tablePath,
           name: rowName,
           preview: rowHint,
+          place: { block: section.id, row: ref },
           handle: {
             kind: 'object',
             fields,
@@ -527,11 +584,14 @@ function blockVariables(): Placed[] {
         })
         for (const { column, slot: cellSlot, stored, property, keys } of cells) {
           const cellLabel = `${rowLabel} › ${column.name}`
+          const place = { block: section.id, row: ref, column: column.id }
           handles.push({
             path: rowPath,
             hints,
             name: column.name,
             value: look(stored),
+            drawn: drawnAs(stored),
+            place,
             handle: {
               kind: 'property',
               ...cellSlot,
@@ -547,6 +607,7 @@ function blockVariables(): Placed[] {
               keys,
               label: cellLabel,
               source: { kind: 'cell', block: section.id },
+              place,
             }),
           )
         }
@@ -562,6 +623,7 @@ function blockVariables(): Placed[] {
         handles.push({
           path: [],
           name: checklistPath[0],
+          place: { block: section.id },
           handle: {
             kind: 'list',
             block: section.id,
@@ -580,11 +642,14 @@ function blockVariables(): Placed[] {
         const entryLabel = `Entry ${entryIndex + 1}`
         const preview = short(richTextToPlainText(item.label).trim())
         const label = `${blockLabel} › ${entryLabel}`
-        // The entry, picked whole or opened for its fields (FR-AUTO-080).
+        // The entry, picked whole or opened for its fields (FR-AUTO-080);
+        // its preview names it by its block, or its document.
+        const place = { block: section.id, entry: item.targetId }
         handles.push({
           path: checklistPath,
           name: entryLabel,
           preview,
+          place,
           handle: {
             kind: 'object',
             fields,
@@ -602,6 +667,7 @@ function blockVariables(): Placed[] {
             hints: ['', preview],
             name: fieldLabels[field],
             value: field === 'checked' ? String(item.done) : preview,
+            ...(field === 'checked' || field === 'label' ? { place: { ...place, field } } : {}),
             handle: {
               kind: 'property',
               ...fieldSlot,
