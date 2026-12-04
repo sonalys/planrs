@@ -1,7 +1,7 @@
 import { readPageState } from '@/lib/api/documentSockets'
 import { DocumentSocket, type SubscriptionMode } from '@/lib/api/socket'
 import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
-import { richTextToPlainText } from '@/lib/editor/richText'
+import { inertHtml, richTextToPlainText } from '@/lib/editor/richText'
 import { type DocumentId, isDocumentId, tryDocumentId } from '@/lib/models/ids'
 import {
   INTERNAL_PROPERTY_KEYS,
@@ -346,8 +346,10 @@ function resolveReferenceLabel(key: string, path: Set<string>): string | null {
   if (path.has(key)) return CIRCULAR_REFERENCE
   if (path.size > 8) return referenceDisplayValue(raw)
   if (typeof raw === 'string' && raw.includes('data-doc-ref')) {
-    const container = document.createElement('div')
-    container.innerHTML = raw
+    // A referenced value is untrusted: read it in an inert document, never in
+    // an element of the page, whose media load and handlers run even while
+    // detached (FR-SECTION-121).
+    const container = inertHtml(raw)
     const nextPath = new Set(path)
     nextPath.add(key)
     for (const element of container.querySelectorAll('[data-doc-ref]')) {

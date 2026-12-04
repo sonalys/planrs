@@ -80,6 +80,7 @@
     suppressInternalDrag,
   } from '@/lib/drag/internalDrag'
   import {
+    inertHtml,
     isPlainEnter,
     isRichTextEmpty,
     normalizeRichText,
@@ -2234,8 +2235,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
 
   function extractReferences(html: string): ReferenceSelection[] {
     if (!html.includes('data-doc-ref')) return []
-    const container = document.createElement('div')
-    container.innerHTML = html
+    const container = inertHtml(html)
     const references: ReferenceSelection[] = []
     const seen = new Set<string>()
     for (const element of container.querySelectorAll('[data-doc-ref]')) {
