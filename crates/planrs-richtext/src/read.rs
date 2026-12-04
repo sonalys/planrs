@@ -191,7 +191,10 @@ pub(crate) enum LeafKind<'a> {
     /// Inline nodes between blocks, or an element the format does not
     /// list: replaced whole when its text changes. `list` when it lies in
     /// a `ul` or an `ol`.
-    Opaque { list: bool },
+    Opaque {
+        list: bool,
+        element: Option<&'a Element>,
+    },
     /// An element the format does not list that holds only runs: its text
     /// is edited inside it, where a change keeps to one line.
     Runs,
@@ -229,7 +232,10 @@ fn collect_leaves<'a>(
                     start: unit.pos,
                     width: unit.width,
                     text,
-                    kind: LeafKind::Opaque { list },
+                    kind: LeafKind::Opaque {
+                        list,
+                        element: None,
+                    },
                 });
             }
             continue;
@@ -268,7 +274,10 @@ fn collect_leaves<'a>(
                         kind: if runs && !list {
                             LeafKind::Runs
                         } else {
-                            LeafKind::Opaque { list }
+                            LeafKind::Opaque {
+                                list,
+                                element: Some(element),
+                            }
                         },
                     });
                 }

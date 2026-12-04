@@ -826,7 +826,7 @@ fn a_value_of_the_wrong_type_is_spelled_as_it_reads_and_kept() {
         doc(r#"<h level="1">t</h><p><mention label="A"/>c</p>"#)
     );
     assert_eq!(planrs_richtext::mentions(&tree(&xml)), Vec::<String>::new());
-    assert_eq!(planrs_richtext::diff_rich(&stored, &tree(&xml)), vec![]);
+    assert_eq!(planrs_richtext::diff_rich(&stored, &tree(&xml)), Ok(vec![]));
 }
 
 #[test]

@@ -192,7 +192,19 @@ fn block(rng: &mut Rng, depth: usize) -> Node {
                 } else {
                     Attrs::new()
                 },
-                (0..=rng.below(3)).map(|_| item(rng, depth + 1)).collect(),
+                (0..=rng.below(3))
+                    .map(|_| {
+                        if rng.chance(15) {
+                            Node::element(
+                                "figure",
+                                attrs(&[("future", json!("3"))]),
+                                vec![Node::text(text(rng))],
+                            )
+                        } else {
+                            item(rng, depth + 1)
+                        }
+                    })
+                    .collect(),
             )
         }
         6 if deeper => Node::element("quote", Attrs::new(), blocks(rng, depth + 1)),
@@ -249,6 +261,22 @@ fn has_item_without_paragraph(nodes: &[Node]) -> bool {
         }
         Node::Text(_) => false,
     })
+}
+
+/// The names of the elements the format does not list at the top of a
+/// value: a diff never removes one (FR-COLLAB-050).
+fn unknown_at_top(nodes: &[Node]) -> Vec<String> {
+    nodes
+        .iter()
+        .filter_map(Node::name)
+        .filter(|name| {
+            !matches!(
+                *name,
+                "p" | "h" | "ul" | "ol" | "li" | "quote" | "pre" | "hr" | "br" | "mention" | "ref"
+            )
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// A value `parse` or `from_pm_json` accepted spells back as itself, its
@@ -415,20 +443,25 @@ fn the_rich_diff_applied_gives_the_new_value() {
         let old = value(&mut rng);
         let new = value(&mut rng);
         check("diff_rich", &(&old, &new), || {
-            let edits = diff_rich(&old, &new);
+            let edits = diff_rich(&old, &new).expect("the diff fits the tree");
             let mut result = old.clone();
             apply(&mut result, &edits).expect("the edits fit the tree");
             assert_eq!(conform(&result), conform(&new), "{edits:?}");
+            assert_eq!(
+                unknown_at_top(&result),
+                unknown_at_top(&old),
+                "kept: {edits:?}"
+            );
             // Over a canonical value, the result is the new value exactly.
             let canonical = conform(&old);
-            let edits = diff_rich(&canonical, &new);
+            let edits = diff_rich(&canonical, &new).expect("the diff fits the tree");
             let mut result = canonical;
             apply(&mut result, &edits).expect("the edits fit the tree");
             normalize(&mut result);
             assert_eq!(result, conform(&new), "{edits:?}");
             assert_eq!(
                 diff_rich(&result, &new),
-                vec![],
+                Ok(vec![]),
                 "a second write writes nothing"
             );
         });
@@ -441,10 +474,11 @@ fn the_rich_diff_of_a_small_change_is_small() {
     for _ in 0..rounds(1_000) {
         let old = conform(&value(&mut rng));
         let mut new = old.clone();
-        let edited = diff_plain(&new, &format!("{}!", plain_text(&new)));
+        let edited =
+            diff_plain(&new, &format!("{}!", plain_text(&new))).expect("the diff fits the tree");
         apply(&mut new, &edited).expect("the edits fit the tree");
         check("small change", &(&old, &new), || {
-            let edits = diff_rich(&old, &new);
+            let edits = diff_rich(&old, &new).expect("the diff fits the tree");
             assert!(edits.len() <= 2, "{edits:?}");
         });
     }
@@ -470,13 +504,18 @@ fn the_plain_diff_applied_gives_the_new_text() {
         }
         let new: String = chars.into_iter().collect();
         check("diff_plain", &(&old, &new), || {
-            let edits = diff_plain(&old, &new);
+            let edits = diff_plain(&old, &new).expect("the diff fits the tree");
             let mut result = old.clone();
             apply(&mut result, &edits).expect("the edits fit the tree");
             assert_eq!(plain_text(&result), new, "{edits:?}");
             assert_eq!(
+                unknown_at_top(&result),
+                unknown_at_top(&old),
+                "kept: {edits:?}"
+            );
+            assert_eq!(
                 diff_plain(&result, &new),
-                vec![],
+                Ok(vec![]),
                 "a second write writes nothing"
             );
         });
@@ -777,6 +816,42 @@ fn arbitrary_edits_never_stop_apply() {
             }
             let _ = plain_text(&nodes);
             let _ = serialize(&nodes);
+        });
+    }
+}
+
+#[test]
+fn a_capped_diff_keeps_blocks_the_format_does_not_list() {
+    // Values past the edit cap, with unknown blocks among them.
+    let mut rng = Rng(0x5eed_000b);
+    for _ in 0..rounds(20).min(200) {
+        let build = |rng: &mut Rng| -> Vec<Node> {
+            (0..1_100)
+                .map(|n| {
+                    if rng.chance(2) {
+                        Node::element("aside", attrs(&[]), vec![Node::text(format!("u{n}"))])
+                    } else {
+                        Node::element(
+                            "p",
+                            attrs(&[]),
+                            vec![Node::text(format!("{}{n}", rng.below(1_000)))],
+                        )
+                    }
+                })
+                .collect()
+        };
+        let (old, new) = (build(&mut rng), conform(&build(&mut rng)));
+        check("capped diff", &old.len(), || {
+            let edits = diff_rich(&old, &new).expect("the diff fits the tree");
+            let mut result = old.clone();
+            apply(&mut result, &edits).expect("the edits fit the tree");
+            assert_eq!(conform(&result), new);
+            assert_eq!(unknown_at_top(&result), unknown_at_top(&old));
+            let edits = diff_plain(&old, &plain_text(&new)).expect("the diff fits the tree");
+            let mut result = old.clone();
+            apply(&mut result, &edits).expect("the edits fit the tree");
+            assert_eq!(plain_text(&result), plain_text(&new));
+            assert_eq!(unknown_at_top(&result), unknown_at_top(&old));
         });
     }
 }

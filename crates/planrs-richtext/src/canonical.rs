@@ -256,6 +256,17 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
 /// type, complete; `<mark>--<suffix>` as `<mark>` when `<mark>` itself
 /// reads as nothing; only `code` when `code` is among them.
 pub(crate) fn conform_marks(marks: &Marks) -> Marks {
+    let mut out = read_marks_all(marks);
+    if out.contains_key("code") {
+        out.retain(|key, _| key == "code");
+    }
+    out
+}
+
+/// Every mark of the format a run's marks hold with a value of the right
+/// type, `<mark>--<suffix>` as `<mark>`, the first valid in key order;
+/// what shows once a `code` among them is gone.
+pub(crate) fn read_marks_all(marks: &Marks) -> Marks {
     crate::cost::charge(1 + crate::cost::marks_size(marks));
     let mut out = Marks::new();
     for (key, value) in marks {
@@ -268,9 +279,6 @@ pub(crate) fn conform_marks(marks: &Marks) -> Marks {
         if let Some(read) = vocab::read_mark(mark, value) {
             out.insert(mark.to_owned(), read);
         }
-    }
-    if out.contains_key("code") {
-        out.retain(|key, _| key == "code");
     }
     out
 }

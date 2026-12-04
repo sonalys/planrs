@@ -281,3 +281,55 @@ fn diffing_work_is_linear_in_what_it_reads() {
         );
     }
 }
+
+#[test]
+fn formatting_many_words_at_the_size_limit_is_linear() {
+    // NFR-RELIABILITY-032: the edits of a diff are addressed and performed
+    // in work linear in what they touch, up to a value at the size limit.
+    let build = |n: usize| -> (String, String) {
+        (
+            doc(&format!("<p>{}</p>", "word ".repeat(n))),
+            doc(&format!("<p>{}</p>", "<b>word</b> ".repeat(n))),
+        )
+    };
+    let costs = [1_000, 2_000, 20_000].map(|n| {
+        let (old, new) = build(n);
+        assert!(new.len() <= MAX_FIELD_BYTES);
+        let (old_tree, new_tree) = (tree(&old), tree(&new));
+        let (edits, work) = diff_work(|| diff_rich(&old_tree, &new_tree));
+        assert!(edits.is_ok_and(|edits| edits.len() == n));
+        (old.len() + new.len(), work)
+    });
+    let [
+        (small, small_work),
+        (middle, middle_work),
+        (large, large_work),
+    ] = costs;
+    assert!(
+        (large_work - middle_work) * (middle - small) * 10
+            <= (middle_work - small_work) * (large - middle) * 11,
+        "{costs:?} (bytes, work)"
+    );
+    assert!(large_work <= 8 * WORK_PER_BYTE * large, "{costs:?}");
+}
+
+#[test]
+fn a_large_mark_of_one_stored_run_is_read_once() {
+    // One stored run under a 100 KB link, written as many runs without it:
+    // the link is read once, not once per run it meets.
+    let href = "h".repeat(100 * 1024);
+    let words = 5_000;
+    let old = doc(&format!(
+        "<p><link href=\"{href}\">{}</link></p>",
+        "word ".repeat(words)
+    ));
+    let new = doc(&format!("<p>{}</p>", "<b>word</b> word ".repeat(words / 2)));
+    let (old_tree, new_tree) = (tree(&old), tree(&new));
+    let (edits, work) = diff_work(|| diff_rich(&old_tree, &new_tree));
+    assert!(edits.is_ok());
+    assert!(
+        work <= 16 * (old.len() + new.len()),
+        "{work} for {} bytes",
+        old.len() + new.len()
+    );
+}
