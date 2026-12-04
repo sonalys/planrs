@@ -13,6 +13,11 @@ use super::invitations::{
 };
 use super::link_previews::preview_link;
 use super::oidc::{oidc_callback, oidc_login, sign_in_methods};
+use super::plugins::{
+    add_plugin_index, clear_plugin_storage, inspect_plugin, install_plugin, list_plugin_indexes,
+    list_plugins, plugin_catalog, plugin_logs, plugin_store, remove_plugin, remove_plugin_index,
+    update_plugin,
+};
 use super::roles::{create_role, delete_role, list_roles, update_role};
 use super::session::{login, logout, recover_session};
 use super::setup::{create_initial_admin, setup_status};
@@ -54,6 +59,9 @@ pub struct Dependencies {
     /// Fetches linked pages for their previews; `None` when
     /// `PLANRS_LINK_PREVIEWS` turns them off (DR-0047, `FR-UNFURL-040`).
     pub link_previews: Option<Arc<dyn ports::link_preview::LinkPreviewFetcher>>,
+    /// The server's WebAssembly plugins; `None` when `PLANRS_PLUGINS` is not
+    /// `on` (DR-0072, `FR-PLUGIN-001`).
+    pub plugins: Option<Arc<crate::plugins::Plugins>>,
 }
 
 pub fn router(dependencies: Dependencies) -> Router {
@@ -135,6 +143,21 @@ pub(super) fn app_with_state(state: Arc<AppState>) -> Router {
         .route("/blobs/{id}/references/{document}", put(reference_blob))
         .route("/documents/{id}/automations", get(list_automations))
         .route("/link-previews", post(preview_link))
+        .route("/admin/plugins", get(list_plugins).post(install_plugin))
+        .route(
+            "/admin/plugins/indexes",
+            get(list_plugin_indexes).post(add_plugin_index),
+        )
+        .route("/admin/plugins/indexes/{id}", delete(remove_plugin_index))
+        .route("/admin/plugins/store", get(plugin_store))
+        .route("/admin/plugins/inspect", post(inspect_plugin))
+        .route(
+            "/admin/plugins/{id}",
+            patch(update_plugin).delete(remove_plugin),
+        )
+        .route("/admin/plugins/{id}/storage", delete(clear_plugin_storage))
+        .route("/admin/plugins/{id}/logs", get(plugin_logs))
+        .route("/plugins/catalog", get(plugin_catalog))
         .route("/graphql", post(execute_graphql))
         .route("/ws", get(websocket))
         .fallback(|| async { StatusCode::NOT_FOUND })

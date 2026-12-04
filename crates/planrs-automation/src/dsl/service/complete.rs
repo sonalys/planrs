@@ -3,15 +3,19 @@
 //! members of the `time` package, and the fields an object literal may
 //! still have.
 
+use std::collections::BTreeMap;
+
 use super::catalog::{Form, Function, OLD_AT, USER, functions, returns_name, signature};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of,
 };
+use super::parser::{Expr, Kind, parse};
 use super::scan::{Place, column_chip, place, value_chip};
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
 use crate::engine;
+use crate::plugins::{CatalogPlugin, PluginCatalog};
 
 /// The most completions offered at once.
 const MAX_COMPLETIONS: usize = 50;
@@ -36,7 +40,8 @@ const MAX_TEMPLATE_DEPTH: usize = 32;
 /// which turns it on here.
 const OFFER_OLD_CALL: bool = false;
 
-/// What can be written at `cursor` (a UTF-16 offset) of `expression`.
+/// What can be written at `cursor` (a UTF-16 offset) of `expression`, with
+/// the catalog set last ([`crate::plugins::catalog`]).
 #[must_use]
 pub fn complete(
     expression: &str,
@@ -44,15 +49,36 @@ pub fn complete(
     env: &Env,
     expected: Option<&Type>,
 ) -> Vec<Completion> {
-    complete_in(expression, cursor, env, expected, 0)
+    complete_with(
+        expression,
+        cursor,
+        env,
+        expected,
+        &crate::plugins::catalog(),
+    )
 }
 
-/// [`complete`], inside `depth` templates.
+/// [`complete`] with the plugins of `catalog` (FR-AUTO-130): their
+/// aliases, an alias's functions after its `.`, and a result's fields
+/// after a call's `.`.
+#[must_use]
+pub fn complete_with(
+    expression: &str,
+    cursor: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    catalog: &PluginCatalog,
+) -> Vec<Completion> {
+    complete_in(expression, cursor, env, expected, catalog, 0)
+}
+
+/// [`complete_with`], inside `depth` templates.
 fn complete_in(
     expression: &str,
     cursor: usize,
     env: &Env,
     expected: Option<&Type>,
+    catalog: &PluginCatalog,
     depth: usize,
 ) -> Vec<Completion> {
     let chars = Chars::new(expression);
@@ -68,7 +94,7 @@ fn complete_in(
             if depth >= MAX_TEMPLATE_DEPTH {
                 return Vec::new();
             }
-            let scope = lambda_scope(before.get(..template).unwrap_or_default(), env);
+            let scope = lambda_scope(before.get(..template).unwrap_or_default(), env, catalog);
             let inner: String = chars.chars.get(code..).unwrap_or_default().iter().collect();
             let shift = chars.offset(code);
             return complete_in(
@@ -76,6 +102,7 @@ fn complete_in(
                 cursor.saturating_sub(shift),
                 &scope,
                 None,
+                catalog,
                 depth + 1,
             )
             .into_iter()
@@ -121,7 +148,7 @@ fn complete_in(
         return place(offers);
     }
     // FR-AUTO-075: inside a lambda, its parameters are names too.
-    let scoped = lambda_scope(before, env);
+    let scoped = lambda_scope(before, env, catalog);
     let env = &scoped;
     let offers = match dot_before(before, start) {
         Some(dot) => {
@@ -131,9 +158,15 @@ fn complete_in(
                 .unwrap_or_default()
                 .iter()
                 .collect();
-            members(&type_of(&receiver, env))
+            match plugin_alias(receiver.trim(), env, catalog) {
+                Some(plugin) => plugin_members(plugin),
+                None => members(
+                    &type_of(&receiver, env, catalog),
+                    &field_docs(&receiver, env, catalog),
+                ),
+            }
         }
-        None => names(env, expected, OFFER_OLD_CALL),
+        None => names(env, expected, OFFER_OLD_CALL, catalog),
     };
     place(offers)
 }
@@ -295,7 +328,7 @@ fn dot_before(chars: &[char], start: usize) -> Option<usize> {
 /// `env` with the parameters of every lambda the end of `before` is inside
 /// (DR-0065): one given to `.filter(`, `.map(`, … whose `|params|` is
 /// written, each typed from the list it is given to, outer ones first.
-fn lambda_scope(before: &[char], env: &Env) -> Env {
+fn lambda_scope(before: &[char], env: &Env, catalog: &PluginCatalog) -> Env {
     let mut scope = env.clone();
     // The brackets still open, strings skipped.
     let mut open: Vec<usize> = Vec::new();
@@ -394,7 +427,7 @@ fn lambda_scope(before: &[char], env: &Env) -> Env {
             .map(str::trim)
             .filter(|param| !param.is_empty())
             .collect();
-        let item = match type_of(&receiver, &scope).ty {
+        let item = match type_of(&receiver, &scope, catalog).ty {
             Type::List { item: Some(item) } => *item,
             _ => Type::Any,
         };
@@ -495,9 +528,10 @@ fn receiver_start(chars: &[char], dot: usize) -> usize {
     }
 }
 
-/// After a `.`: a record's fields, then every function whose first
-/// parameter takes the receiver.
-fn members(receiver: &Typed) -> Vec<Offer> {
+/// After a `.`: a record's fields (each with its doc in `docs`, a plugin's
+/// result's), then every function whose first parameter takes the
+/// receiver.
+fn members(receiver: &Typed, docs: &BTreeMap<String, String>) -> Vec<Offer> {
     if receiver.of == Of::Package {
         return package_members();
     }
@@ -512,7 +546,10 @@ fn members(receiver: &Typed) -> Vec<Offer> {
                 label: name.clone(),
                 kind: CompletionKind::Field,
                 detail: ty.name(),
-                info: format!("The object's ‘{name}’."),
+                info: docs
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| format!("The object's ‘{name}’.")),
                 insert: name.clone(),
                 gives: ty.clone(),
             });
@@ -585,7 +622,12 @@ fn package_members() -> Vec<Offer> {
 /// `user(` first where `expected` is a user. `old` is offered only as
 /// `old(` (FR-AUTO-113), and only when `old_call`: the field picks its
 /// value with `#` (DR-0070, package 3); `old.<name>` is still read.
-fn names(env: &Env, expected: Option<&Type>, old_call: bool) -> Vec<Offer> {
+fn names(
+    env: &Env,
+    expected: Option<&Type>,
+    old_call: bool,
+    catalog: &PluginCatalog,
+) -> Vec<Offer> {
     let mut offers: Vec<Offer> = env
         .iter()
         .filter(|(name, _)| {
@@ -649,6 +691,30 @@ fn names(env: &Env, expected: Option<&Type>, old_call: bool) -> Vec<Offer> {
         insert: TIME.to_owned(),
         gives: Type::Any,
     });
+    // FR-AUTO-130 (DR-0073): each plugin by its alias, as a package.
+    for plugin in catalog
+        .plugins
+        .iter()
+        .filter(|plugin| !env.contains_key(&plugin.alias) && builtin(&plugin.alias).is_none())
+    {
+        let functions: Vec<&str> = plugin
+            .functions
+            .iter()
+            .map(|function| function.name.as_str())
+            .collect();
+        offers.push(Offer {
+            label: plugin.alias.clone(),
+            kind: CompletionKind::Keyword,
+            detail: format!("{}: {}", plugin.name, functions.join(", ")),
+            info: if plugin.summary.is_empty() {
+                format!("The plugin {}.", plugin.name)
+            } else {
+                plugin.summary.clone()
+            },
+            insert: plugin.alias.clone(),
+            gives: Type::Any,
+        });
+    }
     // FR-AUTO-113 (DR-0070): `old(` is offered, which the field follows
     // with the values to pick; a value itself is written by typing `#`.
     for function in calls().filter(|function| old_call || function.id != OLD_AT) {
@@ -676,6 +742,119 @@ fn names(env: &Env, expected: Option<&Type>, old_call: bool) -> Vec<Offer> {
         }
     }
     offers
+}
+
+/// The plugin `receiver` names, when it is an alias of `catalog` and no
+/// name of `env` (DR-0073).
+fn plugin_alias<'a>(
+    receiver: &str,
+    env: &Env,
+    catalog: &'a PluginCatalog,
+) -> Option<&'a CatalogPlugin> {
+    if env.contains_key(receiver) || builtin(receiver).is_some() || receiver == TIME {
+        return None;
+    }
+    catalog.plugin(receiver)
+}
+
+/// After `alias.`: the plugin's functions, each with its types and what
+/// it does (FR-AUTO-130).
+fn plugin_members(plugin: &CatalogPlugin) -> Vec<Offer> {
+    plugin
+        .functions
+        .iter()
+        .map(|function| {
+            let params: Vec<String> = function
+                .params
+                .iter()
+                .map(|param| brief(&param.ty))
+                .collect();
+            let gives = brief(&function.returns);
+            Offer {
+                label: function.name.clone(),
+                kind: CompletionKind::Function,
+                detail: if params.is_empty() {
+                    format!("→ {gives}")
+                } else {
+                    format!("{} → {gives}", params.join(", "))
+                },
+                info: if function.about.is_empty() {
+                    format!("A function of the plugin {}.", plugin.name)
+                } else {
+                    function.about.clone()
+                },
+                insert: if function.params.is_empty() {
+                    format!("{}()", function.name)
+                } else {
+                    format!("{}(", function.name)
+                },
+                gives: function.returns.clone(),
+            }
+        })
+        .collect()
+}
+
+/// A type in a line, an object with its first fields (FR-AUTO-100):
+/// `{ high: number, low: number }`, `[]{ high: number, … }`, `place`.
+fn brief(ty: &Type) -> String {
+    const SHOWN: usize = 3;
+    match ty {
+        Type::Record { fields } if !fields.is_empty() => {
+            let mut parts: Vec<String> = fields
+                .iter()
+                .take(SHOWN)
+                .map(|(name, ty)| format!("{name}: {}", ty.label()))
+                .collect();
+            if fields.len() > SHOWN {
+                parts.push("…".to_owned());
+            }
+            format!("{{ {} }}", parts.join(", "))
+        }
+        Type::List { item: Some(item) } => format!("[]{}", brief(item)),
+        other => other.label(),
+    }
+}
+
+/// The docs of the fields of what `receiver` gives, by field, when it is a
+/// plugin's call or a field of one: the function's docs under the path to
+/// it (DR-0072).
+fn field_docs(receiver: &str, env: &Env, catalog: &PluginCatalog) -> BTreeMap<String, String> {
+    fn path(expr: &Expr, env: &Env, catalog: &PluginCatalog) -> Option<(String, String, String)> {
+        match &expr.kind {
+            Kind::Field { receiver, field } => {
+                let (alias, function, prefix) = path(receiver, env, catalog)?;
+                Some((alias, function, format!("{prefix}{}.", field.text)))
+            }
+            Kind::Call {
+                function,
+                args,
+                method: true,
+            } => match args.first().map(|first| &first.kind) {
+                Some(Kind::Name(alias)) if plugin_alias(&alias.text, env, catalog).is_some() => {
+                    Some((alias.text.clone(), function.text.clone(), String::new()))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+    let Some((alias, function, prefix)) =
+        parse(receiver).and_then(|tree| path(&tree, env, catalog))
+    else {
+        return BTreeMap::new();
+    };
+    catalog
+        .function(&alias, &function)
+        .map_or_default(|function| {
+            function
+                .fields
+                .iter()
+                .filter_map(|(path, doc)| {
+                    let field = path.strip_prefix(&prefix)?;
+                    (!field.contains('.')).then(|| (field.to_owned(), doc.clone()))
+                })
+                .collect()
+        })
 }
 
 fn char_at(chars: &[char], index: usize) -> Option<char> {
@@ -1184,9 +1363,9 @@ mod tests {
                 .map(|offer| (offer.kind, offer.insert.clone()))
                 .collect()
         };
-        let on = names(&env, None, true);
+        let on = names(&env, None, true, &PluginCatalog::default());
         assert_eq!(olds(&on), [(CompletionKind::Function, "old(".to_owned())]);
-        let off = names(&env, None, false);
+        let off = names(&env, None, false, &PluginCatalog::default());
         assert_eq!(olds(&off), []);
         for offers in [&on, &off] {
             assert!(!offers.iter().any(|offer| offer.label == "value"));
@@ -1404,5 +1583,61 @@ mod tests {
             ["status", "starts_with", "to_string", "first", "last"]
         );
         assert_eq!((offered[0].from, offered[0].to), (8, 10));
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::*;
+    use crate::plugins::fixture;
+
+    fn at_end(expression: &str) -> Vec<Completion> {
+        let env = BTreeMap::from([("home".to_owned(), Type::Coordinates)]);
+        complete_with(
+            expression,
+            expression.encode_utf16().count(),
+            &env,
+            None,
+            &fixture(),
+        )
+    }
+
+    // FR-AUTO-130
+    #[test]
+    fn plugins_are_offered_by_alias_then_their_functions_then_their_results_fields() {
+        let offered = at_end("wea");
+        let weather = offered
+            .iter()
+            .find(|offer| offer.label == "weather")
+            .unwrap();
+        assert_eq!(weather.detail, "Weather: current, forecast, since");
+        assert_eq!(weather.info, "The weather where a place is.");
+
+        let offered = at_end("weather.");
+        let labels: Vec<&str> = offered.iter().map(|offer| offer.label.as_str()).collect();
+        assert_eq!(labels, ["current", "forecast", "since"]);
+        assert_eq!(
+            offered[0].detail,
+            "place → { observed_at: time, summary: text, temperature: number }"
+        );
+        assert_eq!(offered[0].info, "The weather there now.");
+        assert_eq!(offered[0].insert, "current(");
+        assert_eq!(
+            offered[1].detail,
+            "place, whole number → []{ high: number, low: number }"
+        );
+
+        let offered = at_end("weather.current(home).");
+        let temperature = offered
+            .iter()
+            .find(|offer| offer.label == "temperature")
+            .unwrap();
+        assert_eq!(temperature.detail, "a number");
+        assert_eq!(temperature.info, "Degrees Celsius.");
+        assert!(
+            offered
+                .iter()
+                .any(|offer| offer.label == "observed_at" && offer.detail == "a time")
+        );
     }
 }

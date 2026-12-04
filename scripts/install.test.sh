@@ -210,6 +210,11 @@ check "FR-INSTALL-006 .env is readable by its owner only" mode_600 "$dir/.env"
 password="$(env_value "$dir" POSTGRES_PASSWORD)"
 check "FR-INSTALL-006 the database password is 48 hex characters" \
   bash -c '[[ $0 =~ ^[0-9a-f]{48}$ ]]' "$password"
+secret_key="$(env_value "$dir" PLANRS_SECRET_KEY)"
+check "FR-INSTALL-028 the secret key is 64 hex characters" \
+  bash -c '[[ $0 =~ ^[0-9a-f]{64}$ ]]' "$secret_key"
+check "FR-INSTALL-028 compose.yml gives the app the secret key" \
+  grep -qF 'PLANRS_SECRET_KEY: ${PLANRS_SECRET_KEY:-}' "$dir/compose.yml"
 check "FR-INSTALL-008 the port defaults to 3000" test "$(env_value "$dir" PLANRS_PORT)" = 3000
 check "FR-INSTALL-008 the port is bound to loopback" test "$(env_value "$dir" PLANRS_BIND)" = 127.0.0.1
 check "FR-INSTALL-005 the image is the published planrs image" \
@@ -238,6 +243,8 @@ home2="$work/fresh-2"
 run "$home2" PLANRS_START=no
 check "FR-INSTALL-006 a second install gets a different password" \
   test "$password" != "$(env_value "$home2/planrs" POSTGRES_PASSWORD)"
+check "FR-INSTALL-028 a second install gets a different secret key" \
+  test "$secret_key" != "$(env_value "$home2/planrs" PLANRS_SECRET_KEY)"
 
 # --- FR-INSTALL-009 to 011: ports and install settings -----------------------
 

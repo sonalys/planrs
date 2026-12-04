@@ -2130,13 +2130,16 @@ export function automationNextRun(automation_json, anchor, due, now) {
  * Checks an expression against the types of the names it may use
  * (`env_json`: name to type) and the type it must give (`expected_json`,
  * `null` for any): `{ type, type_name, understood, diagnostics }`,
- * positions in UTF-16 code units (FR-AUTO-047).
+ * positions in UTF-16 code units (FR-AUTO-047). With `call` true, it is
+ * a Call action's value, one call of a plugin's command, and
+ * `expected_json` is not read (FR-AUTO-131).
  * @param {string} expression
  * @param {string} env_json
  * @param {string} expected_json
+ * @param {boolean | null} [call]
  * @returns {string}
  */
-export function checkExpression(expression, env_json, expected_json) {
+export function checkExpression(expression, env_json, expected_json, call) {
     let deferred5_0;
     let deferred5_1;
     try {
@@ -2155,7 +2158,7 @@ export function checkExpression(expression, env_json, expected_json) {
             if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.checkExpression(retptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        wasm.checkExpression(retptr, ptr0, len0, ptr1, len1, ptr2, len2, isLikeNone(call) ? 0xFFFFFF : call ? 1 : 0);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -2405,6 +2408,29 @@ export function scheduleNextRuns(trigger_json, now, count) {
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
         wasm.__wbindgen_export5(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * Makes `catalog_json`, the plugins' catalog (`GET
+ * /api/plugins/catalog`: `{ plugins: [{ alias, name, summary?,
+ * functions }] }`), the one every check, completion, and analysis of
+ * this page reads, offline too (DR-0073, FR-AUTO-134).
+ * @param {string} catalog_json
+ */
+export function setPluginCatalog(catalog_json) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const ptr0 = passStringToWasm0(catalog_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.setPluginCatalog(retptr, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        if (r1) {
+            throw takeFromExternrefTable0(r0);
+        }
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
     }
 }
 

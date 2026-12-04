@@ -204,27 +204,41 @@ pub fn scan(expression: &str) -> Vec<Found> {
     bytes.push(byte);
     let byte_at = |index: usize| bytes.get(index).copied().unwrap_or(byte);
     let mut found = Vec::new();
-    walk(&chars, |what, start, end| {
-        found.push(Found {
-            what,
-            from: chars.offset(start),
-            to: chars.offset(end),
-            bytes: byte_at(start)..byte_at(end),
-        });
-    });
+    walk(
+        &chars,
+        |what, start, end| {
+            found.push(Found {
+                what,
+                from: chars.offset(start),
+                to: chars.offset(end),
+                bytes: byte_at(start)..byte_at(end),
+            });
+        },
+        |_, _| {},
+    );
     found
 }
 
 /// Where the end of `chars` is: in code, in text, or in a template's
 /// `${…}` (FR-AUTO-119).
 pub(super) fn place(chars: &Chars) -> Place {
-    walk(chars, |_, _, _| {})
+    walk(chars, |_, _, _| {}, |_, _| {})
+}
+
+/// Hands `named` the indexes of the first character of each name in the
+/// code of `chars` and past its last, a field's or a method's too.
+pub(super) fn names(chars: &Chars, named: impl FnMut(usize, usize)) {
+    walk(chars, |_, _, _| {}, named);
 }
 
 /// Walks the code of `chars`, handing `found` each chip and call of `old`
 /// (what it is, and the indexes of its first character and past its
-/// last), and says where its end is.
-fn walk(chars: &Chars, mut found: impl FnMut(What, usize, usize)) -> Place {
+/// last) and `named` each name, and says where its end is.
+fn walk(
+    chars: &Chars,
+    mut found: impl FnMut(What, usize, usize),
+    mut named: impl FnMut(usize, usize),
+) -> Place {
     let mut frames = vec![Frame::Code {
         braces: 0,
         interpolation: None,
@@ -306,6 +320,7 @@ fn walk(chars: &Chars, mut found: impl FnMut(What, usize, usize)) -> Place {
                         while chars.get(index).is_some_and(is_name_char) {
                             index += 1;
                         }
+                        named(start, index);
                         let name: String = chars
                             .chars
                             .get(start..index)

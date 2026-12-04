@@ -399,6 +399,7 @@ impl Harness {
             oidc: Some(Arc::new(OidcProvider::new(config).unwrap())),
             blob_store: super::tests::test_blob_store(),
             link_previews: None,
+            plugins: None,
         }));
         Self {
             state,
@@ -604,6 +605,7 @@ async fn without_a_provider_the_endpoints_are_missing_and_password_sign_in_is_of
         oidc: None,
         blob_store: super::tests::test_blob_store(),
         link_previews: None,
+        plugins: None,
         ..clone_dependencies(&harness)
     }));
     let app = app_with_state(state);
@@ -645,6 +647,7 @@ fn clone_dependencies(harness: &Harness) -> Dependencies {
         oidc: dependencies.oidc.clone(),
         blob_store: dependencies.blob_store.clone(),
         link_previews: dependencies.link_previews.clone(),
+        plugins: dependencies.plugins.clone(),
     }
 }
 

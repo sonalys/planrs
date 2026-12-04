@@ -511,6 +511,15 @@ pub enum Action {
         item: String,
         then: Vec<Self>,
     },
+    /// Calls a plugin's command (DR-0073, FR-AUTO-131, FR-AUTO-132):
+    /// `value` is one call `alias.function(…)` of a command, made once its
+    /// turn comes; the actions after it read its answer by the name `as`,
+    /// typed as the command's result. Only on a schedule, by the server.
+    Call {
+        value: String,
+        #[serde(default, rename = "as", skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
 }
 
 impl Action {
@@ -519,17 +528,17 @@ impl Action {
     pub fn handle(&self) -> Option<&str> {
         match self {
             Self::Set { handle, .. } | Self::Append { handle, .. } => Some(handle),
-            Self::ForEach { .. } => None,
+            Self::ForEach { .. } | Self::Call { .. } => None,
         }
     }
 
     /// The expression of the value a set or an addition writes; none for a
-    /// For each.
+    /// For each and a Call.
     #[must_use]
     pub fn value(&self) -> Option<&str> {
         match self {
             Self::Set { value, .. } | Self::Append { value, .. } => Some(value),
-            Self::ForEach { .. } => None,
+            Self::ForEach { .. } | Self::Call { .. } => None,
         }
     }
 
@@ -541,6 +550,9 @@ impl Action {
             Self::ForEach { list, item, then } => [list.as_str(), item.as_str()]
                 .into_iter()
                 .chain(then.iter().flat_map(Self::texts))
+                .collect(),
+            Self::Call { value, name } => std::iter::once(value.as_str())
+                .chain(name.as_deref())
                 .collect(),
         }
     }

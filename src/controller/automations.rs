@@ -6,6 +6,11 @@
 //! of the member who last saved it, relays what a run stored to the pages
 //! open on the document as a command's change is relayed, and records what
 //! the run came to.
+//!
+//! A run that reaches a plugin call it has no answer for writes nothing and
+//! says which call (DR-0073): the server makes the call with the document
+//! released, adds the answer, and runs it again, until a run needs no call
+//! it lacks (`FR-AUTO-135`, `FR-AUTO-136`).
 
 use super::access::{AccessPrincipal, document_access_by_id};
 use super::blobs::service_error;
@@ -16,6 +21,7 @@ use super::ws_session::{Persisted, publish_outcome};
 use crate::{
     auth::Role,
     crdt::{AutomationResult, AutomationRun},
+    plugins::CallContext,
     ports::repository::{DocumentId, DueAutomation, RepositoryResult, ScheduledRun, SubjectId},
 };
 use axum::{
@@ -25,7 +31,14 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use chrono::{DateTime, Utc};
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, StreamExt as _, stream};
+use planrs_automation::{
+    Answers, Part,
+    plugins::{
+        MAX_PLUGIN_CALLS, PluginAnswers, PluginCall, PluginCatalog, PluginFunctionKind,
+        catalog as global_catalog,
+    },
+};
 use std::{panic::AssertUnwindSafe, sync::Arc, time::Duration};
 use tracing::Instrument;
 
@@ -35,6 +48,19 @@ pub(super) const MAX_RUNS_PER_TICK: i64 = 64;
 
 /// What a run that panicked is recorded as.
 pub(super) const STOPPED_UNEXPECTEDLY: &str = "The automation stopped unexpectedly";
+
+/// How many claimed automations a tick runs at once: plugin calls may take
+/// seconds, and one slow run should not hold the others (`NFR-AUTO-001`).
+pub(super) const CONCURRENT_RUNS: usize = 8;
+
+/// Why a run that stopped at a plugin call fails while this server has
+/// plugins turned off (DR-0073).
+pub(super) const PLUGINS_OFF: &str = "plugins are turned off on this server";
+
+/// Why a run fails whose Call action reached another command than the one
+/// it already made: the page changed in between, and a command is made at
+/// most once a run (`FR-AUTO-136`).
+pub(super) const PAGE_CHANGED: &str = "the page changed while a command was being made";
 
 /// What one tick did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,13 +113,15 @@ async fn author_access(state: &AppState, due: &DueAutomation) -> RepositoryResul
     )
 }
 
-/// Runs one claimed automation with its author's access and relays what it
-/// stored. `None` when its document no longer exists: there is nothing to
-/// record. Otherwise the run, and whether it stored an update.
-async fn run_one(
+/// Runs one claimed automation with its author's access, making the
+/// plugin calls it reaches by `catalog`, and relays what it stored. `None`
+/// when its document no longer exists: there is nothing to record.
+/// Otherwise the run, and whether it stored an update.
+pub(super) async fn run_one(
     state: &AppState,
     due: &DueAutomation,
     now: DateTime<Utc>,
+    catalog: &PluginCatalog,
 ) -> Option<(AutomationRun, bool)> {
     let failed = |message: String| AutomationRun {
         automation: due.automation_id.clone(),
@@ -115,29 +143,162 @@ async fn run_one(
             return Some((failed(INTERNAL_ERROR_MESSAGE.to_string()), false));
         }
     }
-    match state
-        .dependencies
-        .document_repository
-        .run_scheduled_automation(due.document_id, &due.automation_id, due.author_id, now)
-        .await
-    {
-        Ok(Some(ScheduledRun { outcome, run })) => {
+    let mut answers = PluginAnswers::new();
+    // The command each Call action made, so none is made twice
+    // (FR-AUTO-136).
+    let mut commands: Vec<(Part, PluginCall)> = Vec::new();
+    // Each round but the last makes one call; a run makes at most
+    // MAX_PLUGIN_CALLS, so this many rounds end every run that ends.
+    for _ in 0..=MAX_PLUGIN_CALLS {
+        // The document is held only inside this call (FR-AUTO-135).
+        let ran = state
+            .dependencies
+            .document_repository
+            .run_scheduled_automation_with(
+                due.document_id,
+                &due.automation_id,
+                due.author_id,
+                now,
+                Answers {
+                    catalog,
+                    answers: &answers,
+                },
+            )
+            .await;
+        let ScheduledRun { outcome, run } = match ran {
+            Ok(Some(ran)) => ran,
+            Ok(None) => return None,
+            Err(error) => return Some((failed(client_message(error)), false)),
+        };
+        let AutomationResult::NeedsCall { call, part } = run.result else {
             // Relayed as a command's change is (`FR-AUTO-020`).
             let stored = matches!(
                 publish_outcome(state, due.document_id, outcome),
                 Persisted::Stored(_)
             );
-            Some((run, stored))
+            return Some((run, stored));
+        };
+        // The run wrote nothing; the call is made with the document free.
+        let named = call.name();
+        let Some(plugins) = &state.dependencies.plugins else {
+            return Some((failed(format!("{named}: {PLUGINS_OFF}")), false));
+        };
+        let command = catalog
+            .function(&call.alias, &call.function)
+            .is_some_and(|function| function.kind == PluginFunctionKind::Command);
+        if command {
+            if commands
+                .iter()
+                .any(|(made, made_call)| *made == part && *made_call != call)
+            {
+                return Some((failed(format!("{named}: {PAGE_CHANGED}")), false));
+            }
+            commands.push((part, call.clone()));
         }
-        Ok(None) => None,
-        Err(error) => Some((failed(client_message(error)), false)),
+        // A failure is the run's, named by the run (`FR-AUTO-137`).
+        let answer = plugins
+            .call(
+                &call.alias,
+                &call.function,
+                call.args.clone(),
+                &CallContext {
+                    automation_id: Some(due.automation_id.clone()),
+                    document_id: Some(due.document_id.as_uuid()),
+                },
+            )
+            .await;
+        answers.insert(call, answer);
     }
+    Some((
+        failed(format!(
+            "a run makes at most {MAX_PLUGIN_CALLS} plugin calls"
+        )),
+        false,
+    ))
+}
+
+/// The catalog a tick's runs call plugins by: the one the store holds now,
+/// so an installation another server changed counts from this tick on
+/// (`FR-PLUGIN-024`); the one set last when plugins are off or the store
+/// cannot be read.
+async fn tick_catalog(state: &AppState) -> Arc<PluginCatalog> {
+    let Some(plugins) = &state.dependencies.plugins else {
+        return global_catalog();
+    };
+    if let Err(error) = plugins.refresh_catalog().await {
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            "Failed to read the plugin catalog; the tick uses the one read before"
+        );
+    }
+    plugins.catalog()
+}
+
+/// Runs `due` and records what it came to: whether it stored an update and
+/// whether it failed, or `None` when there was nothing to record.
+async fn run_and_record(
+    state: &AppState,
+    due: DueAutomation,
+    now: DateTime<Utc>,
+    catalog: &PluginCatalog,
+) -> Option<(bool, bool)> {
+    // A run that panics is recorded as failed, and the tick goes on with
+    // the others it claimed (`NFR-AUTO-001`): they were moved on already,
+    // so dropping them would skip them a whole interval.
+    let ran = AssertUnwindSafe(run_one(state, &due, now, catalog))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| {
+            tracing::error!(
+                document_id = %due.document_id,
+                automation = %due.automation_id,
+                "A scheduled automation run panicked"
+            );
+            Some((
+                AutomationRun {
+                    automation: due.automation_id.clone(),
+                    name: due.name.clone(),
+                    result: AutomationResult::Failed {
+                        message: STOPPED_UNEXPECTEDLY.to_string(),
+                    },
+                },
+                false,
+            ))
+        });
+    let (run, stored) = ran?;
+    let failed = matches!(run.result, AutomationResult::Failed { .. });
+    let result = match serde_json::to_value(&run) {
+        Ok(result) => result,
+        Err(error) => {
+            tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to encode an automation run"
+            );
+            return Some((stored, failed));
+        }
+    };
+    if let Err(error) = state
+        .dependencies
+        .document_repository
+        .record_automation_run(due.document_id, &due.automation_id, now, &result)
+        .await
+    {
+        tracing::error!(
+            error = &error as &dyn std::error::Error,
+            document_id = %due.document_id,
+            automation = %due.automation_id,
+            "Failed to record an automation run"
+        );
+    }
+    Some((stored, failed))
 }
 
 /// One tick of the scheduler (`NFR-AUTO-001`): claims at most
-/// [`MAX_RUNS_PER_TICK`] automations due at `now`, runs each, and records
-/// what each came to (`FR-AUTO-020`–`FR-AUTO-024`).
+/// [`MAX_RUNS_PER_TICK`] automations due at `now`, runs them, at most
+/// [`CONCURRENT_RUNS`] at a time, and records what each came to
+/// (`FR-AUTO-020`–`FR-AUTO-024`).
 pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) -> Ticked {
+    let catalog = tick_catalog(state).await;
     let repository = &state.dependencies.document_repository;
     let due = match repository
         .claim_due_automations(now, MAX_RUNS_PER_TICK)
@@ -156,59 +317,14 @@ pub(super) async fn run_due_automations(state: &AppState, now: DateTime<Utc>) ->
         claimed: due.len(),
         ..Ticked::default()
     };
-    for due in due {
-        // A run that panics is recorded as failed, and the tick goes on
-        // with the others it claimed (`NFR-AUTO-001`): they were moved on
-        // already, so dropping them would skip them a whole interval.
-        let ran = AssertUnwindSafe(run_one(state, &due, now))
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| {
-                tracing::error!(
-                    document_id = %due.document_id,
-                    automation = %due.automation_id,
-                    "A scheduled automation run panicked"
-                );
-                Some((
-                    AutomationRun {
-                        automation: due.automation_id.clone(),
-                        name: due.name.clone(),
-                        result: AutomationResult::Failed {
-                            message: STOPPED_UNEXPECTEDLY.to_string(),
-                        },
-                    },
-                    false,
-                ))
-            });
-        let Some((run, stored)) = ran else {
-            continue;
-        };
-        if stored {
-            ticked.stored += 1;
-        }
-        if matches!(run.result, AutomationResult::Failed { .. }) {
-            ticked.failed += 1;
-        }
-        let result = match serde_json::to_value(&run) {
-            Ok(result) => result,
-            Err(error) => {
-                tracing::error!(
-                    error = &error as &dyn std::error::Error,
-                    "Failed to encode an automation run"
-                );
-                continue;
-            }
-        };
-        if let Err(error) = repository
-            .record_automation_run(due.document_id, &due.automation_id, now, &result)
-            .await
-        {
-            tracing::error!(
-                error = &error as &dyn std::error::Error,
-                document_id = %due.document_id,
-                automation = %due.automation_id,
-                "Failed to record an automation run"
-            );
+    let catalog = catalog.as_ref();
+    let mut runs = stream::iter(due)
+        .map(|due| run_and_record(state, due, now, catalog))
+        .buffer_unordered(CONCURRENT_RUNS);
+    while let Some(ran) = runs.next().await {
+        if let Some((stored, failed)) = ran {
+            ticked.stored += usize::from(stored);
+            ticked.failed += usize::from(failed);
         }
     }
     ticked

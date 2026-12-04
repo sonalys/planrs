@@ -1,0 +1,446 @@
+/**
+ * The plugins' REST surface (`src/controller/plugins.spec.md`, DR-0072):
+ * the administrator's indexes, store, installations, and logs, and the
+ * catalog every signed-in member reads (FR-PLUGIN-070).
+ */
+import { ApiError, NetworkError, UnexpectedResponseError } from './client'
+import type { DslType } from '@/lib/models/automations'
+
+// ---------------------------------------------------------------------------
+// The manifest (`crates/planrs-plugins/src/manifest.rs`)
+// ---------------------------------------------------------------------------
+
+type SettingKind =
+  | 'text'
+  | 'secret'
+  | 'link'
+  | 'integer'
+  | 'number'
+  | 'boolean'
+  | 'choice'
+  | 'texts'
+
+/** One setting a plugin asks for (FR-PLUGIN-030). */
+export interface PluginSetting {
+  key: string
+  kind: SettingKind
+  label: string
+  help?: string
+  required?: boolean
+  default?: unknown
+  min?: number
+  max?: number
+  max_length?: number
+  pattern?: string
+  options?: Array<{ value: string; label: string }>
+  group?: string
+}
+
+/** A destination a plugin asks to reach: a URL, or the origin of a link setting. */
+interface NetworkRequest {
+  url?: string
+  from_config?: string
+}
+
+export interface SandboxRequest {
+  network?: NetworkRequest[]
+  storage_bytes?: number
+  memory_mib?: number
+  call_timeout_ms?: number
+  requests_per_call?: number
+}
+
+export interface PluginManifest {
+  plugin: {
+    id: string
+    name: string
+    version: string
+    summary?: string
+    publisher?: string
+    homepage?: string
+    license?: string
+    host: string
+  }
+  config?: PluginSetting[]
+  sandbox?: SandboxRequest
+  docs?: unknown
+}
+
+// ---------------------------------------------------------------------------
+// The catalog (`crates/planrs-automation/src/plugins.rs`)
+// ---------------------------------------------------------------------------
+
+interface PluginParam {
+  name: string
+  type: DslType
+  about?: string
+}
+
+/** A plugin's function as automations call it (FR-PLUGIN-071). */
+export interface PluginFunction {
+  name: string
+  wit_name: string
+  kind: 'query' | 'command'
+  about?: string
+  params: PluginParam[]
+  returns: DslType
+  fields?: Record<string, string>
+}
+
+interface CatalogPlugin {
+  alias: string
+  name: string
+  summary?: string
+  functions: PluginFunction[]
+}
+
+/** What automations may call (FR-PLUGIN-070, FR-AUTO-130). */
+export interface PluginCatalog {
+  plugins: CatalogPlugin[]
+}
+
+// ---------------------------------------------------------------------------
+// Installations
+// ---------------------------------------------------------------------------
+
+/** A destination an installation may send web requests to (FR-PLUGIN-040). */
+export interface Grant {
+  scheme: string
+  host: string
+  port: number | null
+  allow_private: boolean
+}
+
+export interface Limits {
+  memory_mib: number
+  call_timeout_ms: number
+  requests_per_call: number
+  storage_bytes: number
+}
+
+/** The servers' maxima (FR-PLUGIN-052–056). */
+export const LIMIT_MAXIMA: Limits = {
+  memory_mib: 64,
+  call_timeout_ms: 30_000,
+  requests_per_call: 16,
+  storage_bytes: 1024 * 1024,
+}
+
+/** What a limit is when neither the plugin nor the administrator sets it. */
+export const LIMIT_DEFAULTS: Limits = {
+  memory_mib: 32,
+  call_timeout_ms: 10_000,
+  requests_per_call: 4,
+  storage_bytes: 64 * 1024,
+}
+
+export type SettingValue = string | number | boolean | string[]
+
+interface LoadError {
+  step: string
+  message: string
+  at: string
+}
+
+export interface Installation {
+  id: string
+  alias: string
+  plugin_id: string
+  name: string
+  summary: string
+  version: string
+  sha256: string
+  enabled: boolean
+  disabled_reason: null | 'admin' | 'load_failed'
+  load_error: LoadError | null
+  revision: number
+  settings: Record<string, SettingValue>
+  /** Whether each secret is set; never its value (FR-PLUGIN-033). */
+  secrets: Record<string, boolean>
+  grants: Grant[]
+  limits: Limits
+  storage: { used: number; limit: number }
+  manifest: PluginManifest
+  functions: PluginFunction[]
+  created_at: string
+  updated_at: string
+}
+
+/** An index an administrator added (`IndexView`, FR-PLUGIN-002). */
+export interface PluginIndex {
+  id: string
+  url: string
+  public_key?: string
+  name?: string | null
+  added_at?: string
+  /** Why it could not be read the last time it was (FR-PLUGIN-004). */
+  last_error?: string | null
+}
+
+interface StoreVersion {
+  version: string
+  sha256: string
+  size: number
+  host: string
+}
+
+export interface StorePlugin {
+  id: string
+  name: string
+  summary?: string
+  publisher?: string
+  homepage?: string
+  license?: string
+  versions: StoreVersion[]
+  /** The aliases that install it already (FR-PLUGIN-004). */
+  installed: string[]
+}
+
+/** One index in the store (`StoreIndexView`, FR-PLUGIN-004). */
+export interface StoreIndex {
+  id: string
+  url: string
+  name?: string | null
+  /** Why it cannot be read or verified now. */
+  error: string | null
+  plugins: StorePlugin[]
+}
+
+/** What inspecting a version found (FR-PLUGIN-010). */
+export interface Inspection {
+  sha256: string
+  manifest: PluginManifest | null
+  functions: PluginFunction[]
+  problems: string[]
+}
+
+export interface InstallRequest {
+  index_id: string
+  plugin_id: string
+  version: string
+  alias: string
+  settings: Record<string, SettingValue>
+  secrets: Record<string, string>
+  grants: Grant[]
+  limits: Limits
+  enabled: boolean
+}
+
+/** A secret's `null` clears it; one left out stays (FR-PLUGIN-031). */
+export interface InstallationPatch {
+  settings?: Record<string, SettingValue>
+  secrets?: Record<string, string | null>
+  grants?: Grant[]
+  limits?: Limits
+  enabled?: boolean
+}
+
+type LogLevel = 'trace' | 'debug' | 'info' | 'warn' | 'error'
+
+export interface LogLine {
+  id: number
+  at: string
+  level: LogLevel | string
+  source: 'plugin' | 'host'
+  message: string
+  call_id?: string | null
+  automation_id?: string | null
+  document_id?: string | null
+}
+
+export interface LogQuery {
+  after?: number
+  before?: number
+  level?: string
+  limit?: number
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+/** One thing the server refused, at the field it is about (FR-PLUGIN-015). */
+export interface FieldProblem {
+  field: string
+  message: string
+}
+
+/** A 422 that names what is wrong, field by field. */
+export class PluginProblemsError extends ApiError {
+  readonly problems: FieldProblem[]
+
+  constructor(problems: FieldProblem[]) {
+    super(422, problems.map((problem) => problem.message).join('; '))
+    this.name = 'PluginProblemsError'
+    this.problems = problems
+  }
+}
+
+/** Plugins are turned off on the server (FR-PLUGIN-001): every endpoint is 404. */
+export class PluginsOffError extends ApiError {
+  constructor() {
+    super(404, 'Plugins are turned off on this server.')
+    this.name = 'PluginsOffError'
+  }
+}
+
+function isFieldProblem(value: unknown): value is FieldProblem {
+  return (
+    !!value &&
+    typeof value === 'object' &&
+    typeof (value as FieldProblem).field === 'string' &&
+    typeof (value as FieldProblem).message === 'string'
+  )
+}
+
+/** The error an answer that is not `ok` stands for. */
+async function pluginFailure(response: Response): Promise<ApiError> {
+  const text = await response.text().catch(() => '')
+  if (response.status === 422) {
+    try {
+      const body = JSON.parse(text) as { problems?: unknown }
+      if (Array.isArray(body.problems)) {
+        return new PluginProblemsError(body.problems.filter(isFieldProblem))
+      }
+    } catch {
+      // Not the problems shape: a plain 422.
+    }
+  }
+  if (response.status === 404 && text.trim() === '') return new PluginsOffError()
+  let message = text || response.statusText
+  try {
+    const body = JSON.parse(text) as { error?: unknown; message?: unknown }
+    if (typeof body.error === 'string') message = body.error
+    else if (typeof body.message === 'string') message = body.message
+  } catch {
+    // Plain text.
+  }
+  return new ApiError(response.status, message)
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers)
+  if (init.body !== undefined) headers.set('Content-Type', 'application/json')
+  let response: Response
+  try {
+    response = await fetch(path, { ...init, credentials: 'include', headers })
+  } catch (error) {
+    throw new NetworkError(error)
+  }
+  if (!response.ok) throw await pluginFailure(response)
+  const text = await response.text()
+  if (!text) return null as T
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    throw new UnexpectedResponseError('The server did not answer with JSON')
+  }
+}
+
+function json(method: string, body?: unknown): RequestInit {
+  return body === undefined ? { method } : { method, body: JSON.stringify(body) }
+}
+
+const ADMIN = '/api/admin/plugins'
+
+function installationPath(id: string): string {
+  return `${ADMIN}/${encodeURIComponent(id)}`
+}
+
+// ---------------------------------------------------------------------------
+// Endpoints
+// ---------------------------------------------------------------------------
+
+export const pluginsApi = {
+  /** FR-PLUGIN-023: every installation with its state. */
+  async installations(): Promise<{ secret_key: boolean; installations: Installation[] }> {
+    const answer = await request<{ secret_key?: boolean; installations?: Installation[] } | null>(
+      ADMIN,
+    )
+    return {
+      secret_key: answer?.secret_key === true,
+      installations: Array.isArray(answer?.installations) ? answer.installations : [],
+    }
+  },
+
+  async indexes(): Promise<PluginIndex[]> {
+    const answer = await request<PluginIndex[] | { indexes?: PluginIndex[] } | null>(
+      `${ADMIN}/indexes`,
+    )
+    if (Array.isArray(answer)) return answer
+    return Array.isArray(answer?.indexes) ? answer.indexes : []
+  },
+
+  /** FR-PLUGIN-002: added only when its signature verifies with the key. */
+  async addIndex(url: string, publicKey: string): Promise<PluginIndex> {
+    return request<PluginIndex>(
+      `${ADMIN}/indexes`,
+      json('POST', { url, public_key: publicKey }),
+    )
+  },
+
+  /** FR-PLUGIN-005: the installations made from it stay. */
+  async removeIndex(id: string): Promise<void> {
+    await request<null>(`${ADMIN}/indexes/${encodeURIComponent(id)}`, json('DELETE'))
+  },
+
+  /** FR-PLUGIN-004: every index read again. */
+  async store(): Promise<StoreIndex[]> {
+    const answer = await request<{ indexes?: StoreIndex[] } | null>(`${ADMIN}/store`)
+    return Array.isArray(answer?.indexes) ? answer.indexes : []
+  },
+
+  /** FR-PLUGIN-010. */
+  async inspect(indexId: string, pluginId: string, version: string): Promise<Inspection> {
+    const answer = await request<Partial<Inspection>>(
+      `${ADMIN}/inspect`,
+      json('POST', { index_id: indexId, plugin_id: pluginId, version }),
+    )
+    return {
+      sha256: answer.sha256 ?? '',
+      manifest: answer.manifest ?? null,
+      functions: Array.isArray(answer.functions) ? answer.functions : [],
+      problems: Array.isArray(answer.problems) ? answer.problems : [],
+    }
+  },
+
+  /** Throws `PluginProblemsError` for settings that do not fit (FR-PLUGIN-015). */
+  async install(body: InstallRequest): Promise<Installation> {
+    return request<Installation>(ADMIN, json('POST', body))
+  },
+
+  /** FR-PLUGIN-018, FR-PLUGIN-022. */
+  async update(id: string, patch: InstallationPatch): Promise<Installation> {
+    return request<Installation>(installationPath(id), json('PATCH', patch))
+  },
+
+  /** FR-PLUGIN-017. */
+  async remove(id: string): Promise<void> {
+    await request<null>(installationPath(id), json('DELETE'))
+  },
+
+  /** FR-PLUGIN-058. */
+  async emptyStorage(id: string): Promise<void> {
+    await request<null>(`${installationPath(id)}/storage`, json('DELETE'))
+  },
+
+  /** FR-PLUGIN-064: oldest first; without `after`, the newest page. */
+  async logs(id: string, query: LogQuery = {}): Promise<LogLine[]> {
+    const params = new URLSearchParams()
+    if (query.after !== undefined) params.set('after', String(query.after))
+    if (query.before !== undefined) params.set('before', String(query.before))
+    if (query.level) params.set('level', query.level)
+    if (query.limit !== undefined) params.set('limit', String(query.limit))
+    const search = params.size > 0 ? `?${params}` : ''
+    const answer = await request<{ lines?: LogLine[] } | null>(
+      `${installationPath(id)}/logs${search}`,
+    )
+    return Array.isArray(answer?.lines) ? answer.lines : []
+  },
+
+  /** FR-PLUGIN-070: any signed-in member. */
+  async catalog(): Promise<PluginCatalog> {
+    const answer = await request<PluginCatalog | null>('/api/plugins/catalog')
+    return { plugins: Array.isArray(answer?.plugins) ? answer.plugins : [] }
+  },
+}

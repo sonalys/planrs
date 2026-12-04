@@ -12,17 +12,18 @@
  *   .../p/<page-id>/automations           the page's automations
  *   .../p/<page-id>/automations/new       a new automation of the page
  *   .../p/<page-id>/automations/<id>      one automation of the page
- *   #/settings/<tab>                    settings page (user|users|offline)
+ *   #/settings/<tab>                    settings page (user|users|offline|plugins)
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from '@/lib/models/ids'
 import type { DocumentId, FolderKey, UserId } from '@/lib/models/ids'
 
-export type SettingsTab = 'user' | 'users' | 'offline'
+export type SettingsTab = 'user' | 'users' | 'offline' | 'plugins'
 
 export const SETTINGS_TABS: readonly SettingsTab[] = [
   'user',
   'users',
   'offline',
+  'plugins',
 ]
 
 function isSettingsTab(value: string): value is SettingsTab {

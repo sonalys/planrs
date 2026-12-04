@@ -11,8 +11,10 @@ use planrs::{
         router::{self, Dependencies},
     },
     oidc::{OidcConfig, OidcProvider},
+    plugins::Plugins,
     ports::{
         link_preview::LinkPreviewFetcher,
+        plugins::{KEPT_LOG_LINES, PluginRepository},
         repository::{
             AccessRepository, DocumentBatchWriter, DocumentRepository, InvitationRepository,
             OnboardingRepository, SessionRepository, UserRepository,
@@ -28,10 +30,13 @@ use std::{
 };
 
 use chrono::{Duration as ChronoDuration, Utc};
+use planrs_plugins::{GuardedTransport, SecretKey};
 use tracing::{Instrument, error, info};
 
 const TRASH_RETENTION_DAYS: i64 = 30;
 const UPDATE_RETENTION_DAYS: i64 = 30;
+/// How long a plugin's log lines are kept (`FR-PLUGIN-062`).
+const PLUGIN_LOG_RETENTION_DAYS: i64 = 7;
 const KEPT_UPDATES_PER_DOCUMENT: i64 = 100;
 /// The longest flush interval: a longer one would leave snapshots and
 /// modification times behind for no gain, and overflow the timer.
@@ -78,6 +83,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             info!("Link previews are disabled");
             None
         };
+
+    // Plugins are off unless turned on; an unknown setting or a secret key
+    // that cannot be used stops startup (FR-PLUGIN-001, FR-PLUGIN-003,
+    // FR-PLUGIN-032).
+    let plugins_on = plugins_enabled(env::var("PLANRS_PLUGINS").ok().as_deref())?;
+    let plugin_file_indexes =
+        plugin_file_indexes_enabled(env::var("PLANRS_PLUGIN_FILE_INDEXES").ok().as_deref())?;
+    let secret_key = secret_key(env::var("PLANRS_SECRET_KEY").ok().as_deref())?;
 
     // A server that could not keep uploads does not start (FR-BLOB-040).
     let blob_store = Arc::new(FilesystemBlobStore::new(blob_dir(
@@ -148,11 +161,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let access_repository: Arc<dyn AccessRepository> = postgres.clone();
     let invitation_repository: Arc<dyn InvitationRepository> = postgres.clone();
     let document_batch_writer: Arc<dyn DocumentBatchWriter> = postgres.clone();
+    let plugin_repository: Arc<dyn PluginRepository> = postgres.clone();
     let onboarding_repository: Arc<dyn OnboardingRepository> = postgres;
 
     let maintenance_repository = document_repository.clone();
     let maintenance_sessions = session_repository.clone();
     let maintenance_blobs = blob_store.clone();
+    let maintenance_plugins = plugins_on.then(|| plugin_repository.clone());
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_hours(1));
         loop {
@@ -209,6 +224,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                         "Failed to purge expired sessions"
                     ),
                 }
+                if let Some(plugins) = &maintenance_plugins {
+                    // FR-PLUGIN-062
+                    let before = Utc::now() - ChronoDuration::days(PLUGIN_LOG_RETENTION_DAYS);
+                    match plugins.trim_logs(before, KEPT_LOG_LINES).await {
+                        Ok(0) => {}
+                        Ok(count) => info!(count, "Trimmed plugin logs"),
+                        Err(error) => error!(
+                            error = &error as &dyn std::error::Error,
+                            "Failed to trim plugin logs"
+                        ),
+                    }
+                    match plugins.delete_unreferenced_artifacts().await {
+                        Ok(0) => {}
+                        Ok(count) => info!(count, "Deleted plugin files no installation uses"),
+                        Err(error) => error!(
+                            error = &error as &dyn std::error::Error,
+                            "Failed to delete unused plugin files"
+                        ),
+                    }
+                }
             }
             .instrument(tick)
             .await;
@@ -233,6 +268,41 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
+    // FR-PLUGIN-020: every enabled installation is loaded, and the catalog
+    // set, before the scheduler runs any automation. A plugin that cannot
+    // load is turned off; the server starts anyway (FR-PLUGIN-021).
+    let plugins = if plugins_on {
+        info!(
+            file_indexes = plugin_file_indexes,
+            secret_key = secret_key.is_some(),
+            "Plugins are enabled"
+        );
+        let plugins = Arc::new(Plugins::new(
+            plugin_repository,
+            Arc::new(GuardedTransport::new()?),
+            secret_key,
+            plugin_file_indexes,
+        )?);
+        let loaded = plugins.load_all().await;
+        info!(
+            loaded = loaded.loaded,
+            failed = loaded.failed,
+            "Loaded plugins"
+        );
+        // A store that cannot be read now does not stop the server: the
+        // catalog stays empty until the next tick reads it again.
+        if let Err(error) = plugins.refresh_catalog().await {
+            error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to read the plugin catalog; the next tick reads it again"
+            );
+        }
+        Some(plugins)
+    } else {
+        info!("Plugins are disabled");
+        None
+    };
+
     info!(
         tick_secs = automation_tick.as_secs(),
         "Running scheduled automations"
@@ -249,6 +319,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             oidc,
             blob_store,
             link_previews,
+            plugins,
         },
         automation_tick,
     );
@@ -354,6 +425,42 @@ fn link_previews_enabled(value: Option<&str>) -> Result<bool, String> {
         Some(value) => Err(format!(
             "PLANRS_LINK_PREVIEWS must be on or off, got {value:?}"
         )),
+    }
+}
+
+/// An `on` or `off` setting, `default` when unset or blank; any other value
+/// stops startup.
+fn switch_setting(name: &str, value: Option<&str>, default: bool) -> Result<bool, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(default),
+        Some("on") => Ok(true),
+        Some("off") => Ok(false),
+        Some(value) => Err(format!("{name} must be on or off, got {value:?}")),
+    }
+}
+
+/// Whether `PLANRS_PLUGINS` turns plugins on: `off` by default
+/// (FR-PLUGIN-001).
+fn plugins_enabled(value: Option<&str>) -> Result<bool, String> {
+    switch_setting("PLANRS_PLUGINS", value, false)
+}
+
+/// Whether `PLANRS_PLUGIN_FILE_INDEXES` allows `file:` indexes: `off` by
+/// default (FR-PLUGIN-003).
+fn plugin_file_indexes_enabled(value: Option<&str>) -> Result<bool, String> {
+    switch_setting("PLANRS_PLUGIN_FILE_INDEXES", value, false)
+}
+
+/// The key secret settings are encrypted with, from `PLANRS_SECRET_KEY`
+/// (64 hexadecimal digits, as the installer writes, or the base64 of 32
+/// bytes); none when unset or blank. A key that cannot be used stops
+/// startup, without repeating it (FR-PLUGIN-032, FR-INSTALL-028).
+fn secret_key(value: Option<&str>) -> Result<Option<SecretKey>, String> {
+    match value.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(None),
+        Some(value) => SecretKey::parse(value).map(Some).map_err(|_| {
+            "PLANRS_SECRET_KEY must be 32 bytes as 64 hexadecimal digits or base64".to_owned()
+        }),
     }
 }
 
@@ -468,6 +575,46 @@ mod tests {
         assert_eq!(link_previews_enabled(Some(" off ")), Ok(false));
         for invalid in ["true", "false", "0", "1", "OFF", "disabled", "of"] {
             assert!(link_previews_enabled(Some(invalid)).is_err(), "{invalid}");
+        }
+    }
+
+    // FR-PLUGIN-001, FR-PLUGIN-003
+    #[test]
+    fn plugins_and_file_indexes_are_off_unless_turned_on() {
+        for parse in [plugins_enabled, plugin_file_indexes_enabled] {
+            assert_eq!(parse(None), Ok(false));
+            assert_eq!(parse(Some("  ")), Ok(false));
+            assert_eq!(parse(Some("off")), Ok(false));
+            assert_eq!(parse(Some(" on ")), Ok(true));
+            for invalid in ["true", "1", "ON", "enabled", "of"] {
+                assert!(parse(Some(invalid)).is_err(), "{invalid}");
+            }
+        }
+        assert!(
+            plugins_enabled(Some("yes"))
+                .unwrap_err()
+                .contains("PLANRS_PLUGINS")
+        );
+        assert!(
+            plugin_file_indexes_enabled(Some("yes"))
+                .unwrap_err()
+                .contains("PLANRS_PLUGIN_FILE_INDEXES")
+        );
+    }
+
+    // FR-PLUGIN-032
+    #[test]
+    fn the_secret_key_is_32_bytes_of_hex_or_base64_or_absent() {
+        assert!(secret_key(None).unwrap().is_none());
+        assert!(secret_key(Some(" ")).unwrap().is_none());
+        let key = SecretKey::generate_base64();
+        assert!(secret_key(Some(&format!(" {key} "))).unwrap().is_some());
+        let hex = "0123456789abcdef".repeat(4);
+        assert!(secret_key(Some(&hex)).unwrap().is_some());
+        for invalid in ["not base64!", "c2hvcnQ=", &format!("{key}AAAA"), &hex[1..]] {
+            let error = secret_key(Some(invalid)).unwrap_err();
+            assert!(error.contains("PLANRS_SECRET_KEY"), "{error}");
+            assert!(!error.contains(invalid), "the key is not repeated");
         }
     }
 

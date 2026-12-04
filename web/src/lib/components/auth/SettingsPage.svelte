@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '@/lib/components/common/Icon.svelte'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
+  import PluginsTab from '@/lib/components/plugins/PluginsTab.svelte'
   import InvitationRow from './InvitationRow.svelte'
   import RoleManager from './RoleManager.svelte'
   import { authState } from '@/lib/app/auth.svelte'
@@ -274,6 +275,16 @@
           onclick={() => onSelectTab('users')}
         >
           Members
+        </button>
+        <!-- DR-0072: plugins are an administrator's. -->
+        <button
+          type="button"
+          role="tab"
+          aria-selected={settingsTab === 'plugins'}
+          class:active={settingsTab === 'plugins'}
+          onclick={() => onSelectTab('plugins')}
+        >
+          Plugins
         </button>
       {/if}
     </div>
@@ -550,6 +561,8 @@
             </button>
           </div>
         </section>
+      {:else if settingsTab === 'plugins' && isAdmin}
+        <PluginsTab online={networkOnline} />
       {:else if isAdmin}
         {#if !invitationsOpen}
           <section class="card settings-card">

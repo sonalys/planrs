@@ -1,0 +1,133 @@
+/// What planrs gives a plugin (DR-0072). A plugin is a WebAssembly component
+/// that imports this package and exports up to two interfaces of its own:
+/// `queries`, whose functions only read and may be used in an automation's
+/// conditions and values, and `commands`, whose functions act and may only
+/// be used in an automation's Call action. Every other import a component
+/// has is given nothing: no files, no environment, no sockets.
+package planrs:plugin@0.1.0;
+
+/// Types a plugin uses to give automations more than text and numbers.
+interface types {
+    /// Text holding JSON. Automations read it as the value it encodes, of a
+    /// type not known before it runs.
+    type json = string;
+
+    /// A moment, in milliseconds since the Unix epoch (UTC). Automations read
+    /// it as a time.
+    type time = s64;
+
+    /// A place on Earth, as a page's place property holds it.
+    record place {
+        lat: f64,
+        lng: f64,
+    }
+}
+
+/// The settings an administrator entered for this installation, each under
+/// the key the plugin's manifest declares. A secret setting is read here too;
+/// it is never shown again to anyone.
+interface config {
+    /// One setting's value.
+    variant value {
+        text(string),
+        integer(s64),
+        number(f64),
+        boolean(bool),
+        texts(list<string>),
+    }
+
+    /// The value of the setting `key`, or none when it is not set.
+    get: func(key: string) -> option<value>;
+}
+
+/// A small store of bytes kept for this installation between calls. A call
+/// reads what was stored when it started; what it writes is kept only when
+/// the call succeeds.
+interface storage {
+    /// The store would hold more than the administrator allows.
+    record quota-exceeded {
+        used: u32,
+        limit: u32,
+    }
+
+    /// The value stored under `key`, if any.
+    get: func(key: string) -> option<list<u8>>;
+
+    /// Stores `value` under `key`.
+    set: func(key: string, value: list<u8>) -> result<_, quota-exceeded>;
+
+    /// Removes `key` and its value.
+    remove: func(key: string);
+
+    /// Every key stored.
+    keys: func() -> list<string>;
+}
+
+/// Lines an administrator reads in the plugin's log.
+interface log {
+    enum level {
+        debug,
+        info,
+        warn,
+        error,
+    }
+
+    /// Adds a line to the plugin's log.
+    log: func(level: level, message: string);
+}
+
+/// Web requests, to the destinations an administrator allows.
+interface http {
+    enum method {
+        get,
+        post,
+        put,
+        patch,
+        delete,
+        head,
+    }
+
+    record header {
+        name: string,
+        value: string,
+    }
+
+    record request {
+        method: method,
+        /// An absolute `https://` (or allowed `http://`) URL.
+        url: string,
+        headers: list<header>,
+        body: option<list<u8>>,
+    }
+
+    record response {
+        status: u16,
+        headers: list<header>,
+        body: list<u8>,
+    }
+
+    variant error {
+        /// The administrator does not allow this destination.
+        denied(string),
+        /// The request did not finish in time.
+        timeout,
+        /// The response is larger than a plugin may read.
+        too-large,
+        /// The call has sent as many requests as it may.
+        too-many-requests,
+        /// The connection or the protocol failed.
+        failed(string),
+    }
+
+    /// Sends `request` and waits for its whole response.
+    send: func(request: request) -> result<response, error>;
+}
+
+/// Everything a plugin may import from planrs.
+world imports {
+    import types;
+    import config;
+    import storage;
+    import log;
+    import http;
+}

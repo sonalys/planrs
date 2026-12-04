@@ -8,6 +8,8 @@ pub mod crdt;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod oidc;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod plugins;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ports;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod seed;

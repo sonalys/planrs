@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql", "crates/planrs-richtext"]
+members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql", "crates/planrs-plugins", "crates/planrs-richtext"]
 resolver = "3"
 
 [workspace.package]
@@ -17,8 +17,11 @@ planrs-auth = { path = "crates/planrs-auth" }
 planrs-automation = { path = "crates/planrs-automation" }
 planrs-link-preview = { path = "crates/planrs-link-preview" }
 planrs-local-graphql = { path = "crates/planrs-local-graphql" }
+planrs-plugins = { path = "crates/planrs-plugins" }
 
 async-trait = "0.1.92"
+base64 = "0.23.1"
+bytes = "1.12.2"
 chrono = "0.4.45"
 # gluesql 0.21 reaches getrandom 0.2 through rand 0.8, so the browser entropy
 # source has to be enabled on that major until gluesql moves.
@@ -26,6 +29,7 @@ getrandom = "0.2"
 gluesql = { version = "0.21", default-features = false, features = ["gluesql_memory_storage"] }
 juniper = { version = "0.18", default-features = false }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+reqwest = { version = "0.12.28", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 # `float_roundtrip` is load-bearing for the rich-text format (DR-0068,
 # crates/planrs-richtext/src/number.rs): a number in a stored value must
@@ -34,6 +38,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false }
+thiserror = "2.0.21"
 tokio = "1.54.1"
 tracing = "0.1.44"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
@@ -96,7 +101,7 @@ serde.workspace = true
 serde_json.workspace = true
 postcard.workspace = true
 juniper.workspace = true
-thiserror = "2.0.21"
+thiserror.workspace = true
 yrs = "0.28.2"
 # Update ids (DR-0051): an update that adds no items is named by its SHA-256,
 # the same way on the server and in the browser. Blob storage (DR-0042) keys
@@ -121,7 +126,7 @@ tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "rt-mu
 # Blob storage (DR-0042): uploads and downloads stream through the blob store
 # in bounded chunks. The fake identity provider in the tests checks the PKCE
 # challenge with SHA-256 (FR-OIDC-010).
-bytes = "1.12.2"
+bytes.workspace = true
 futures-util = "0.3.34"
 tokio-util = { version = "0.7.20", features = ["io"] }
 tracing.workspace = true
@@ -131,7 +136,8 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic"] }
 opentelemetry-appender-tracing = "0.33.1"
 tracing-opentelemetry = "0.34.0"
-base64 = "0.23.1"
+uuid.workspace = true
+base64.workspace = true
 tower-http = { version = "0.7", features = ["fs"] }
 # Single sign-on (DR-0038): discovery, PKCE, and ID token verification. Its
 # reqwest client uses rustls with ring, like sqlx. The `accept-*` features
@@ -146,7 +152,10 @@ openidconnect = { version = "4.1.0", default-features = false, features = [
 # whose resolver refuses addresses that are not public. Same reqwest and TLS
 # stack as the single sign-on client: rustls with ring and webpki roots.
 planrs-link-preview.workspace = true
-reqwest = { version = "0.12.28", default-features = false, features = ["rustls-tls"] }
+reqwest = { workspace = true, features = ["rustls-tls"] }
+# WebAssembly plugins (DR-0072): signed indexes, encrypted secrets, the
+# network guard, and the Wasmtime sandbox; the server only.
+planrs-plugins.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true

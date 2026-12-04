@@ -1,0 +1,106 @@
+/// The test plugin of `crates/planrs-plugins` (DR-0072): every type a plugin
+/// may use, a loop, a memory hog, requests, storage, logs, and commands.
+package planrs-test:fixture@0.1.0;
+
+/// Functions that only read.
+interface queries {
+    use planrs:plugin/types@0.1.0.{json, time, place};
+
+    /// A feeling, to test enums.
+    enum mood {
+        calm,
+        very-happy,
+    }
+
+    /// A record inside a record.
+    record inner {
+        /// A label.
+        label: string,
+        /// Some tags.
+        tags: list<string>,
+    }
+
+    /// Every type a plugin may use.
+    record everything {
+        /// A boolean.
+        yes: bool,
+        tiny: s8,
+        small: s16,
+        medium: s32,
+        large: s64,
+        utiny: u8,
+        usmall: u16,
+        umedium: u32,
+        ularge: u64,
+        ratio: f32,
+        number: f64,
+        letter: char,
+        text: string,
+        numbers: list<s64>,
+        /// The nested record.
+        nested: inner,
+        maybe: option<string>,
+        feeling: mood,
+        data: json,
+        when: time,
+        spot: place,
+        kebab-case-field: string,
+    }
+
+    /// Gives back what it was given.
+    echo: func(value: everything) -> everything;
+
+    /// The setting `key`, as text.
+    setting: func(key: string) -> option<string>;
+
+    /// Loops for ever.
+    spin: func() -> s64;
+
+    /// Allocates and fills `mib` MiB.
+    hog: func(mib: u32) -> u64;
+
+    /// Sends a GET to `url`; its status, or the error.
+    fetch: func(url: string) -> result<u16, string>;
+
+    /// Sends `times` GETs to `url`; each status or error kind.
+    fetch-many: func(url: string, times: u8) -> list<string>;
+
+    /// The text stored under `key`.
+    stored: func(key: string) -> option<string>;
+
+    /// The JSON it was given.
+    parse: func(data: json) -> json;
+
+    /// Writes `lines` log lines of `length` characters.
+    chatter: func(lines: u32, length: u32) -> u32;
+
+    /// Writes the secret `token` to its log and output, and fails with it.
+    leak: func() -> result<string, string>;
+
+    /// A number when `flag` is set, nothing otherwise.
+    maybe: func(flag: bool) -> option<s64>;
+
+    /// How many calls this instance has had, counted in its memory.
+    calls: func() -> u32;
+}
+
+/// Functions that act.
+interface commands {
+    /// Stores `value` under `key`.
+    put: func(key: string, value: string) -> result<_, string>;
+
+    /// Counts its calls in storage.
+    count: func() -> s64;
+
+    /// Prints `text` to standard output and error.
+    shout: func(text: string);
+
+    /// Stores `message` under `failed`, then fails with it.
+    fail: func(message: string) -> result<s64, string>;
+}
+
+world plugin {
+    include planrs:plugin/imports@0.1.0;
+    export queries;
+    export commands;
+}

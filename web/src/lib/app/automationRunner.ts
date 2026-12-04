@@ -322,6 +322,8 @@ function mayRun(automation: Automation, members: Members, before: Members): bool
   }
   const written: Slot[] = []
   for (const action of automation.then ?? []) {
+    // A Call writes nothing; only the server runs one (FR-AUTO-133).
+    if (action.kind === 'call') continue
     if (action.kind !== 'for_each') {
       written.push(...slotsAt(context, action.handle))
       continue

@@ -38,6 +38,7 @@ import {
 } from './offline.svelte'
 import { refreshCollaborationIdentity } from './pageDocument.svelte'
 import { flushQueuedProperties } from './pageProperties.svelte'
+import { refreshPluginCatalog } from './pluginCatalog.svelte'
 import { routingState } from './routing.svelte'
 import { confirmSignedInAccount, sessionState } from './session.svelte'
 import { settingsState } from './settings.svelte'
@@ -92,6 +93,8 @@ export async function refreshUserDirectory(): Promise<void> {
 
 export async function loadWorkspace(): Promise<void> {
   void refreshUserDirectory()
+  // FR-AUTO-134: the plugins automations may call, stored for offline.
+  void refreshPluginCatalog()
   try {
     const indexInfo = await ensureIndexDocument()
     workspaceIndexState.indexMissing = false

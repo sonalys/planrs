@@ -8,3 +8,7 @@
 
 # Generated wasm-bindgen output (build with `bun run build:wasm`)
 web/src/wasm/
+
+# Plugin builds (`make plugins`); the packed files in plugins/index/ and
+# plugins/fixture/dist/ are kept.
+plugins/*/target

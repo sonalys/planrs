@@ -1,0 +1,5 @@
+# DEVELOPMENT KEY FOR THE EXAMPLE INDEX ONLY. It is public in this
+# repository, so anything it signs proves nothing. Never pin its public key
+# on a server that matters; sign a real index with a key of your own
+# (`planrs-plugin keygen`). See README.md.
+2qKWUbcrZ53+bsxmVuIj9x22K30JwjAqzJibR9UC588=

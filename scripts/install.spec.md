@@ -54,6 +54,11 @@ and DR-0055 for why the installer works this way.
 - **FR-INSTALL-006** A `.env` the installer writes shall hold a database
   password generated at random for that install, and shall be readable and
   writable by its owner only.
+- **FR-INSTALL-028** A `.env` the installer writes shall hold
+  `PLANRS_SECRET_KEY`, 32 bytes generated at random for that install as 64
+  hexadecimal digits, and `compose.yml` shall give it to the app, which
+  encrypts plugin secrets with it (`FR-PLUGIN-032`); a kept `.env` stays as
+  it is (`FR-INSTALL-022`).
 - **FR-INSTALL-007** The database shall not be published on a host port.
 - **FR-INSTALL-008** By default the app shall be published on port 3000 of
   `127.0.0.1` only.

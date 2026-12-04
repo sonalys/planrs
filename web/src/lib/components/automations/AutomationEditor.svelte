@@ -7,6 +7,7 @@
   import { authState } from '@/lib/app/auth.svelte'
   import { pageBlock } from '@/lib/app/automationValues.svelte'
   import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import { hasPluginCommands, refreshPluginCatalog } from '@/lib/app/pluginCatalog.svelte'
   import { referencesState } from '@/lib/app/references.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
@@ -46,8 +47,16 @@
     variables: readonly PageVariable[]
     canEdit: boolean
     analyze: (draft: AutomationDraft) => AutomationReport
-    /** The DSL's checker and completer (FR-AUTO-047, FR-AUTO-048). */
-    check: (expression: string, env: Record<string, DslType>, expected: DslType | null) => Checked
+    /**
+     * The DSL's checker and completer (FR-AUTO-047, FR-AUTO-048); `call`
+     * checks a Call action's value (FR-AUTO-131).
+     */
+    check: (
+      expression: string,
+      env: Record<string, DslType>,
+      expected: DslType | null,
+      call?: boolean,
+    ) => Checked
     complete: (
       expression: string,
       cursor: number,
@@ -115,6 +124,9 @@
   // focus that is already somewhere on the page.
   onMount(() => {
     if (canEdit) nameInput?.focus()
+    // FR-AUTO-134: the plugins an administrator changed since sign-in, or
+    // the kept catalog offline.
+    void refreshPluginCatalog()
   })
 
   const report = $derived(analyze(edited))
@@ -219,6 +231,34 @@
   function isList(path: string, each?: ForEachBlock): boolean {
     const options = each ? forEachPaths(edited, each) : paths
     return options.find((entry) => entry.path === path)?.type.type === 'list'
+  }
+
+  /**
+   * FR-AUTO-132: the answers the Call actions before the action at `index`
+   * give, by their `as` names, typed as each command's result.
+   */
+  function answersBefore(index: number): Record<string, DslType> {
+    const answers: Record<string, DslType> = {}
+    for (const action of edited.actions.slice(0, index)) {
+      const name = action.kind === 'call' ? action.as.trim() : ''
+      if (action.kind !== 'call' || name === '') continue
+      answers[name] = check(action.value, { ...env, ...answers }, null, true).type
+    }
+    return answers
+  }
+
+  /** The names the action at `index` may use. */
+  function actionEnv(index: number): Record<string, DslType> {
+    return { ...env, ...answersBefore(index) }
+  }
+
+  /** A Call's value is one call of a plugin's command (FR-AUTO-131). */
+  function checkCall(
+    expression: string,
+    names: Record<string, DslType>,
+    expected: DslType | null,
+  ): Checked {
+    return check(expression, names, expected, true)
   }
 
   /** What a For each's write may write: the item's fields, then values. */
@@ -563,7 +603,7 @@
               <span class="muted small">in</span>
               <ExpressionField
                 value={action.list}
-                {env}
+                env={actionEnv(index)}
                 expected={null}
                 ariaLabel={`Then ${index + 1}: list`}
                 placeholder="tasks.filter(|t| !t.checked)"
@@ -607,7 +647,7 @@
                   </div>
                   <ExpressionField
                     value={write.value}
-                    env={forEachEnv(edited, action)}
+                    env={{ ...answersBefore(index), ...forEachEnv(edited, action) }}
                     expected={actionExpectedType(edited, write, action)}
                     ariaLabel={`${label}: expression`}
                     placeholder={`!${action.item || 'item'}.checked`}
@@ -636,6 +676,42 @@
               </button>
             </div>
           </fieldset>
+        {:else if action.kind === 'call'}
+          <!-- FR-AUTO-131, FR-AUTO-132: calls a plugin's command once its turn comes. -->
+          <div class="automation-row automation-item automation-action automation-call">
+            <span class="muted small automation-call-label">Call</span>
+            <ExpressionField
+              value={action.value}
+              env={actionEnv(index)}
+              expected={null}
+              ariaLabel={`Then ${index + 1}: plugin call`}
+              placeholder="chat.post(channel, message)"
+              disabled={!canEdit}
+              problems={partProblems('action', index)}
+              users={valueLook.users}
+              currentUser={authState.currentUserSummary}
+              check={checkCall}
+              {complete}
+              onchange={(next) => (action.value = next)}
+            />
+            <label class="muted small" for={`${uid}-call-${index}-as`}>Save answer as</label>
+            <input
+              id={`${uid}-call-${index}-as`}
+              class="automation-code automation-call-as"
+              autocomplete="off"
+              autocapitalize="none"
+              autocorrect="off"
+              spellcheck="false"
+              placeholder="answer"
+              aria-describedby={`${uid}-call-${index}-as-hint`}
+              value={action.as}
+              onchange={(event) => (action.as = event.currentTarget.value.trim())}
+            />
+            <span id={`${uid}-call-${index}-as-hint`} class="visually-hidden">
+              Optional: the actions after it read the answer by this name.
+            </span>
+            {@render remove(`Remove then ${index + 1}`, () => edited.actions.splice(index, 1))}
+          </div>
         {:else}
         <div class="automation-row automation-item automation-action">
           <div class="automation-action-target">
@@ -664,7 +740,7 @@
           </div>
           <ExpressionField
             value={action.value}
-            {env}
+            env={actionEnv(index)}
             expected={actionExpectedType(edited, action)}
             ariaLabel={`Then ${index + 1}: expression`}
             placeholder={action.kind === 'set' ? 'count + 1' : 'today'}
@@ -697,6 +773,16 @@
         <button type="button" class="secondary small automation-add" onclick={addForEach}>
           <Icon name="plus" size={12} />
           Add a For each
+        </button>
+      {/if}
+      {#if hasPluginCommands() || edited.actions.some((action) => action.kind === 'call')}
+        <button
+          type="button"
+          class="secondary small automation-add"
+          onclick={() => edited.actions.push({ kind: 'call', value: '', as: '' })}
+        >
+          <Icon name="plus" size={12} />
+          Add a plugin call
         </button>
       {/if}
       </div>

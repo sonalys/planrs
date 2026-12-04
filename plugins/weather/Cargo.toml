@@ -1,0 +1,26 @@
+[package]
+name = "planrs-weather-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "An example planrs plugin: the weather at a place, from Open-Meteo (DR-0072)."
+license = "MIT"
+
+# A workspace of its own: plugins build for `wasm32-wasip2`, never with the
+# server's workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.64"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

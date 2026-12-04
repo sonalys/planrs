@@ -14,6 +14,7 @@ mod link_previews;
 mod oidc;
 pub mod onboarding;
 pub mod password;
+mod plugins;
 mod roles;
 pub mod router;
 mod session;
@@ -33,6 +34,8 @@ mod blobs_tests;
 mod link_previews_tests;
 #[cfg(test)]
 mod oidc_tests;
+#[cfg(test)]
+mod plugins_tests;
 #[cfg(test)]
 mod roles_tests;
 #[cfg(test)]

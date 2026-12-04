@@ -1,0 +1,290 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('@/lib/api/plugins', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api/plugins')>()
+  return {
+    ...actual,
+    pluginsApi: {
+      ...actual.pluginsApi,
+      logs: vi.fn(),
+      install: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+    },
+  }
+})
+vi.mock('./pluginCatalog.svelte', () => ({ refreshPluginCatalog: vi.fn(async () => {}) }))
+
+import {
+  type Installation,
+  type InstallRequest,
+  type LogLine,
+  PluginProblemsError,
+  pluginsApi,
+} from '@/lib/api/plugins'
+import { dialogsState, runConfirm } from './dialogs.svelte'
+import { refreshPluginCatalog } from './pluginCatalog.svelte'
+import {
+  LOG_POLL_MS,
+  PluginLogFeed,
+  aliasFor,
+  installPlugin,
+  installationStatus,
+  removeInstallation,
+  requestedDestinations,
+  requestedLimits,
+  saveInstallation,
+  setEnabled,
+  settingsPayload,
+} from './plugins.svelte'
+
+/*
+ * Requirements: an installation's state reads as on, turned off by an
+ * administrator, or failed to load with its step, reason, and time
+ * (FR-PLUGIN-023); its log shows the newest page, earlier pages on request,
+ * and new lines every 3 seconds while it is open and the document visible
+ * (FR-PLUGIN-064); the install form starts from the manifest's request,
+ * capped at the server's maxima (FR-PLUGIN-016).
+ */
+
+const logs = vi.mocked(pluginsApi.logs)
+
+function line(id: number, level = 'info'): LogLine {
+  return { id, at: '2026-12-04T10:00:00Z', level, source: 'plugin', message: `line ${id}` }
+}
+
+function lines(from: number, to: number): LogLine[] {
+  return Array.from({ length: to - from + 1 }, (_, index) => line(from + index))
+}
+
+function setVisibility(state: 'visible' | 'hidden'): void {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: state })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
+describe('the log feed', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    logs.mockReset()
+    setVisibility('visible')
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  // FR-PLUGIN-064
+  it('shows the newest page, then asks for the lines after the last one every 3 s', async () => {
+    logs.mockResolvedValueOnce(lines(1, 3))
+    const feed = new PluginLogFeed('inst')
+    await feed.start()
+    expect(logs).toHaveBeenLastCalledWith('inst', { limit: 200 })
+    expect(feed.lines.map((entry) => entry.id)).toEqual([1, 2, 3])
+    expect(feed.hasEarlier).toBe(false)
+
+    logs.mockResolvedValueOnce([line(4), line(5)])
+    await vi.advanceTimersByTimeAsync(LOG_POLL_MS)
+    expect(logs).toHaveBeenLastCalledWith('inst', { after: 3, limit: 200 })
+    expect(feed.lines.map((entry) => entry.id)).toEqual([1, 2, 3, 4, 5])
+    expect(feed.added).toBe(2)
+
+    logs.mockResolvedValueOnce([])
+    await vi.advanceTimersByTimeAsync(LOG_POLL_MS)
+    expect(logs).toHaveBeenLastCalledWith('inst', { after: 5, limit: 200 })
+    feed.stop()
+  })
+
+  // FR-PLUGIN-064
+  it('loads earlier lines before the first one shown', async () => {
+    logs.mockResolvedValueOnce(lines(201, 400))
+    const feed = new PluginLogFeed('inst')
+    await feed.start()
+    expect(feed.hasEarlier).toBe(true)
+    logs.mockResolvedValueOnce(lines(150, 200))
+    await feed.loadEarlier()
+    expect(logs).toHaveBeenLastCalledWith('inst', { before: 201, limit: 200 })
+    expect(feed.lines[0].id).toBe(150)
+    expect(feed.lines).toHaveLength(251)
+    expect(feed.hasEarlier).toBe(false)
+    feed.stop()
+  })
+
+  // FR-PLUGIN-064
+  it('filters by level, reading the newest page again', async () => {
+    logs.mockResolvedValue([])
+    const feed = new PluginLogFeed('inst')
+    await feed.start()
+    logs.mockResolvedValueOnce([line(9, 'error')])
+    await feed.setLevel('error')
+    expect(logs).toHaveBeenLastCalledWith('inst', { limit: 200, level: 'error' })
+    expect(feed.lines.map((entry) => entry.id)).toEqual([9])
+    feed.stop()
+  })
+
+  // efficient-background-processing: nothing is asked of a hidden document.
+  it('does not poll while the document is hidden, and catches up when it is shown', async () => {
+    logs.mockResolvedValue([])
+    const feed = new PluginLogFeed('inst')
+    await feed.start()
+    expect(logs).toHaveBeenCalledTimes(1)
+
+    setVisibility('hidden')
+    await vi.advanceTimersByTimeAsync(LOG_POLL_MS * 5)
+    expect(logs).toHaveBeenCalledTimes(1)
+
+    setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(logs).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(LOG_POLL_MS)
+    expect(logs).toHaveBeenCalledTimes(3)
+    feed.stop()
+  })
+
+  it('stops polling once stopped', async () => {
+    logs.mockResolvedValue([])
+    const feed = new PluginLogFeed('inst')
+    await feed.start()
+    feed.stop()
+    await vi.advanceTimersByTimeAsync(LOG_POLL_MS * 3)
+    setVisibility('visible')
+    await vi.advanceTimersByTimeAsync(LOG_POLL_MS)
+    expect(logs).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('installation state and the install form', () => {
+  const base = {
+    enabled: true,
+    disabled_reason: null,
+    load_error: null,
+  } as unknown as Installation
+
+  // FR-PLUGIN-023
+  it('reads on, turned off by an administrator, and failed to load', () => {
+    expect(installationStatus(base)).toEqual({ kind: 'on' })
+    expect(installationStatus({ ...base, enabled: false, disabled_reason: 'admin' })).toEqual({
+      kind: 'off',
+    })
+    expect(
+      installationStatus({
+        ...base,
+        enabled: false,
+        disabled_reason: 'load_failed',
+        load_error: { step: 'compile', message: 'bad magic', at: '2026-12-04T10:00:00Z' },
+      }),
+    ).toEqual({ kind: 'failed', step: 'compile', message: 'bad magic', at: '2026-12-04T10:00:00Z' })
+  })
+
+  // FR-PLUGIN-016
+  it('starts the limits from the request, capped at the maxima', () => {
+    expect(
+      requestedLimits({ memory_mib: 128, call_timeout_ms: 5000, requests_per_call: 99 }),
+    ).toEqual({
+      memory_mib: 64,
+      call_timeout_ms: 5000,
+      requests_per_call: 16,
+      storage_bytes: 64 * 1024,
+    })
+  })
+
+  // FR-PLUGIN-016
+  it('reads each requested destination, a link setting by its value', () => {
+    const manifest = {
+      plugin: { id: 'x', name: 'X', version: '1', host: 'h' },
+      config: [{ key: 'server', kind: 'link' as const, label: 'Server' }],
+      sandbox: { network: [{ url: 'https://api.example.com:8443' }, { from_config: 'server' }] },
+    }
+    expect(requestedDestinations(manifest, {})).toEqual([
+      {
+        source: 'https://api.example.com:8443',
+        grant: { scheme: 'https', host: 'api.example.com', port: 8443, allow_private: false },
+      },
+      { source: 'the origin of “Server”', grant: null },
+    ])
+    expect(requestedDestinations(manifest, { server: 'http://10.0.0.2/x' })[1].grant).toEqual({
+      scheme: 'http',
+      host: '10.0.0.2',
+      port: null,
+      allow_private: false,
+    })
+  })
+
+  // FR-PLUGIN-014
+  it('suggests a free lower-case alias', () => {
+    expect(aliasFor('planrs-examples.weather', [])).toBe('weather')
+    expect(aliasFor('planrs-examples.weather', ['weather'])).toBe('weather_2')
+    expect(aliasFor('Acme.9-Chat Bot', [])).toBe('chat_bot')
+  })
+
+  // FR-PLUGIN-030, FR-PLUGIN-031
+  it('sends numbers as numbers, drops empty optional values, and never a secret', () => {
+    const settings = [
+      { key: 'units', kind: 'choice' as const, label: 'Units' },
+      { key: 'minutes', kind: 'integer' as const, label: 'Minutes' },
+      { key: 'note', kind: 'text' as const, label: 'Note' },
+      { key: 'hosts', kind: 'texts' as const, label: 'Hosts' },
+      { key: 'api_key', kind: 'secret' as const, label: 'Key' },
+    ]
+    expect(
+      settingsPayload(settings, {
+        units: 'metric',
+        minutes: 10,
+        note: '',
+        hosts: [' a ', '', 'b'],
+        api_key: 'leak',
+      }),
+    ).toEqual({ units: 'metric', minutes: 10, hosts: ['a', 'b'] })
+  })
+})
+
+describe("the members' catalog after an administrator's change", () => {
+  const refresh = vi.mocked(refreshPluginCatalog)
+  const installation = {
+    id: 'inst',
+    alias: 'weather',
+    name: 'Weather',
+    enabled: true,
+    disabled_reason: null,
+    load_error: null,
+    storage: { used: 0, limit: 1024 },
+  } as unknown as Installation
+  const request = { index_id: 'idx', plugin_id: 'x', version: '1', alias: 'weather' } as InstallRequest
+
+  beforeEach(() => {
+    refresh.mockClear()
+    vi.mocked(pluginsApi.install).mockReset()
+    vi.mocked(pluginsApi.update).mockReset()
+    vi.mocked(pluginsApi.remove).mockReset()
+  })
+
+  // FR-AUTO-134, FR-PLUGIN-070: this tab's catalog follows what was done in it.
+  it('reads the catalog again once an install, a save, a switch, or a removal succeeds', async () => {
+    vi.mocked(pluginsApi.install).mockResolvedValueOnce(installation)
+    expect((await installPlugin(request)).ok).toBe(true)
+    expect(refresh).toHaveBeenCalledTimes(1)
+
+    vi.mocked(pluginsApi.update).mockResolvedValueOnce(installation)
+    expect((await saveInstallation('inst', { settings: {} })).ok).toBe(true)
+    expect(refresh).toHaveBeenCalledTimes(2)
+
+    vi.mocked(pluginsApi.update).mockResolvedValueOnce({ ...installation, enabled: false })
+    await setEnabled(installation, false)
+    expect(refresh).toHaveBeenCalledTimes(3)
+
+    vi.mocked(pluginsApi.remove).mockResolvedValueOnce(undefined)
+    removeInstallation(installation)
+    expect(dialogsState.confirmDialog).not.toBeNull()
+    await runConfirm()
+    expect(pluginsApi.remove).toHaveBeenCalledWith('inst')
+    expect(refresh).toHaveBeenCalledTimes(4)
+  })
+
+  // FR-AUTO-134
+  it('keeps the catalog when the server refuses the change', async () => {
+    vi.mocked(pluginsApi.install).mockRejectedValueOnce(
+      new PluginProblemsError([{ field: 'alias', message: 'taken' }]),
+    )
+    expect((await installPlugin(request)).ok).toBe(false)
+    expect(refresh).not.toHaveBeenCalled()
+  })
+})
