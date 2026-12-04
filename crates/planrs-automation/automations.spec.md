@@ -83,10 +83,12 @@ uses other documents runs beside the write, is
   not know is not run at all.
 - **FR-AUTO-003** The system shall accept conditions and written values
   only as Rhai expressions, with no statements, assignments, loops,
-  functions of the script's own, modules, clock, sleeping, exiting, `eval`,
-  or printing, and
-  shall stop any evaluation past 10,000 operations, 32 levels of nesting,
-  16 KiB strings, 1,000-item arrays, or 256-key maps, so every run ends.
+  functions of the script's own but lambdas given to list functions
+  (`FR-AUTO-073`), modules, clock, sleeping, exiting, `eval`, or printing,
+  and shall stop any evaluation past 100,000 operations (its lambdas'
+  included), 32 levels of nesting, 16 KiB strings, 1,000-item arrays, or
+  256-key maps, and any run past 1,000,000 operations over all its
+  expressions, so every run ends, and soon.
 
 ### What is known without running it
 
@@ -194,6 +196,25 @@ uses other documents runs beside the write, is
   be read, and name the trigger; a stored schedule the server cannot read
   shall not be run, its status shall say why, and the server shall read it
   again when it starts.
+
+### Lists and their functions (DR-0065)
+
+- **FR-AUTO-072** The system shall let an expression give a list function
+  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`) a function
+  written there (`|item| …`, `|total, item| …`), and type its parameters
+  from the list's items (and `reduce`'s initial value), its body (yes or no
+  for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
+- **FR-AUTO-073** The system shall refuse to save an expression that writes
+  a function anywhere other than as what a list function is given, that
+  reads, inside the function, what the list function goes through or the
+  value that list is read from (`old` for `old.tags`), or that holds a
+  function where the checker cannot follow it, and say why at the
+  function.
+- **FR-AUTO-074** Every expression shall end: one that would take more
+  than the engine's operations, depth, or sizes shall fail with why rather
+  than run on.
+- **FR-AUTO-075** The system shall offer, while a writer writes the body of
+  a function given to a list function, its parameters and their fields.
 
 ### The automations page and editor
 
@@ -334,6 +355,58 @@ uses other documents runs beside the write, is
 - **FR-AUTO-057** The system shall let a writer pick another value of the
   page for a variable the automation already has, keeping its name and
   what names it.
+
+#### Values inside values (DR-0065)
+
+- **FR-AUTO-076** The system shall offer as a variable, besides those of
+  `FR-AUTO-040`, every value inside a dictionary at any depth (an entry of
+  a dictionary property or cell, an entry of that entry) and each field of
+  a checklist entry, and read, watch, and write each where it is: a write
+  replaces the value there and keeps the dictionary's other entries, and,
+  where a value on the way is no dictionary, fails and writes nothing of
+  the run; removing a value that is not there writes nothing.
+- **FR-AUTO-077** When a change to a property leaves the value at a watched
+  place inside it as it was, the system shall not run an automation for
+  that trigger.
+- **FR-AUTO-078** The system shall give expressions a dictionary's entries
+  as their values, at any depth (`meta.owner.email`), not as they are
+  stored.
+- **FR-AUTO-079** For the loop rule (`FR-AUTO-063`, `FR-AUTO-064`), the
+  system shall hold a value inside a property to overlap the property and
+  every value inside that value; values side by side in one dictionary do
+  not overlap.
+- **FR-AUTO-080** The system shall let a writer, at each level of the
+  picker, pick a step that holds more (a row, an entry, a dictionary)
+  itself or open it to pick what lies in it, each by a control of its own.
+
+#### Whole checklists and tables (DR-0065)
+
+- **FR-AUTO-081** The system shall offer a whole checklist or table as a
+  variable: a list of objects, one an entry (`checked` and, when every
+  entry's label is a property, `label`) or a row (a field a column), whose
+  members are the block's as they are when the automation runs, each with
+  the fields the list was saved with (a field's column, or, once its
+  column is gone, the member's own property of that name); and shall
+  refuse an action that
+  writes a list or one of its fields whole, a schedule with a list, and
+  members that are not the list's or more than 1,000, writing nothing of
+  the run. A list whose block the page no longer holds shall fail the run,
+  which says why.
+- **FR-AUTO-082** When a member's device changes a field of an entry or a
+  row of a list an automation watches (the list, or that field of it), the
+  system shall run the automation on that device, as for a value of
+  another document (`FR-AUTO-044`), reading `old` as each member was.
+- **FR-AUTO-083** The system shall let a writer write in each item of a
+  list with For each: it goes through a list variable or what `filter`
+  keeps of it, names the item, and sets or adds to the item's fields or the
+  automation's single values, its values reading the item; each item it
+  keeps is written in its own document, in the list's order. A run with a
+  write that cannot be made of its values writes nothing; when writing one
+  document fails after others were written, the member is told what was
+  changed. A For each that goes through
+  anything else (a `map` gives values, not the list's items), holds
+  another, or calls its item by a name the automation has, shall be
+  refused.
 
 ### The expression language
 
@@ -548,8 +621,72 @@ uses other documents runs beside the write, is
   zone, a past date); `AutomationsPage.test.ts` (days of the week, a time,
   and a zone saved as a pattern with the next runs shown; why a schedule
   cannot run; a pattern described in the list).
+- `FR-AUTO-072` — `list_functions_take_typed_lambdas` in
+  `src/dsl/service/check.rs` (each list function's lambda typed from the
+  list's items, what each call gives, and what it gives when run);
+  `reads_lambdas` in `src/dsl/service/parser.rs`; a list's item type sent
+  whole (`tells what an action must give by what it writes` in
+  `web/src/lib/models/automations.test.ts`).
+- `FR-AUTO-073` — `a_lambda_is_only_what_a_list_function_is_given` in
+  `src/dsl/service/check.rs`: a lambda in a list, an object, or returned by
+  another; a function passed by name; reading the list iterated, or what it
+  is read from through fields and earlier calls; one given to a function
+  that is no list function; one in an expression the checker cannot
+  follow; a body of the wrong type; the wrong parameters; a parameter
+  hiding a value. `a_lambda_reading_what_it_goes_through_fails_at_once` in
+  `src/lib.rs`: each such shape refused when saved, and, run anyway, a
+  data-race error at once (Rhai without `sync`, which would wait with
+  `std::thread::sleep`, a panic in WASM).
+- `FR-AUTO-074` — `every_expression_ends` in `src/lib.rs` (self-application
+  refused when saved, and, run on the engine anyway, stopped within a
+  second); `no_expression_sleeps_exits_or_calls_by_name` (`is_def_fn`
+  disabled); `a_run_takes_at_most_its_budget_of_operations` (`FR-AUTO-003`: a For
+  each over 1,000 items stops at the run's 1,000,000 operations, one
+  expression with lambdas over two lists at its own 100,000, and either
+  writes nothing).
+- `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
+  `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
+  two, nested lambdas, none once the lambda is closed).
+- `FR-AUTO-076`, `FR-AUTO-077` —
+  `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
+  `src/lib.rs` (watched and written by its keys, not run when another
+  entry changes, `old` as it was, a failed write through a value that is no
+  dictionary); `a_value_inside_a_dictionary_is_read_and_replaced_by_its_keys`
+  in `src/values.rs`; `web/src/lib/app/automationValues.svelte.test.ts`
+  (every value inside a dictionary property and a cell offered, a cell's
+  path read as its property and keys); `tells a value inside a dictionary
+  from the dictionary` in `web/src/lib/models/automations.test.ts`.
+  Running app: an automation watching `Meta › owner` sets `Meta › stage`
+  when the owner is changed in the page's properties.
+- `FR-AUTO-078` — the same tests: a dictionary, and one inside it, read as
+  values.
+- `FR-AUTO-079` — `a_value_inside_a_property_overlaps_the_property` in
+  `src/lib.rs`.
+- `FR-AUTO-080` — `goes down the page's values a level at a time` in
+  `web/src/lib/models/automations.test.ts` (a row picked or opened, its
+  count, a search across levels); `automationValues.svelte.test.ts` (a
+  dictionary, a row, and a cell's dictionary open).
+- `FR-AUTO-081` — `a_whole_checklist_is_a_list_of_its_entries`,
+  `a_list_is_read_whole_and_never_written_whole` in `src/lib.rs`;
+  `automationValues.svelte.test.ts` (a table whole, its fields, and its
+  members as the page holds them).
+- `FR-AUTO-082` — `a_whole_checklist_is_a_list_of_its_entries` (a tick of
+  any entry fires it, a new label does not, `old` as each was);
+  `a_list_overlaps_each_of_its_entries` for the loop rule. Running app: an
+  automation counting a checklist's ticked entries runs when one is ticked.
+- `FR-AUTO-083` — `for_each_writes_in_each_item_it_keeps`,
+  `a_for_each_goes_through_a_list_and_writes_its_items` in `src/lib.rs`
+  (only kept items, each in its document, appends building on each other,
+  the listing; what it goes through, its item's name, its writes' targets
+  and types, no For each inside, watching what it writes refused);
+  `a_for_each_writing_what_another_watches_is_named_by_its_write`;
+  `For each` in `web/src/lib/models/automations.test.ts` (the item's
+  fields offered and typed, stored and read back, renamed, checked by the
+  core). Running app: a For each over a checklist's open entries ticks
+  them when a property changes; with another automation watching the
+  ticks, the editor says so as it is built.
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
-  rounds of hostile and mutated expressions (checked, completed at any
+  rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules
   (read, analysed, listed, compared, scheduled at extreme times) end
   without a panic; `PLANRS_FUZZ_ITERATIONS` raises the rounds (30,000 in a
@@ -602,6 +739,13 @@ uses other documents runs beside the write, is
   takes 1 to 86,400.
 
 ## Open questions
+
+- Gaining or losing an entry or a row as a trigger (DR-0065, step 5) is
+  not built: only the device that changed a checklist's or a table's
+  members may run it, and the device tells its own changes from others'
+  only for property writes (`takeLocalChanges`). The core would record a
+  local transaction's membership changes too (a checklist's annotations,
+  a table's rows) before such a trigger is offered.
 
 - Should a scheduled automation keep running after its author leaves the
   workspace, under another member, or under the page's owner? Today it

@@ -50,6 +50,13 @@ pub(super) enum Class {
     /// One value, written as text where text is needed: text, a number,
     /// yes or no, a time, a duration; not a list or an object.
     Scalar,
+    /// A lambda written there, `|item| …`, giving yes or no for an item of
+    /// the list (DR-0065).
+    Test,
+    /// A lambda written there, `|item| …`, giving a value for an item.
+    Each,
+    /// A lambda written there, `|total, item| …`, giving the next total.
+    Fold,
 }
 
 impl Class {
@@ -68,6 +75,9 @@ impl Class {
             Self::Item => "an item of the list",
             Self::Same => "the same type",
             Self::Scalar => "a value",
+            Self::Test => "a function |item| … giving yes or no",
+            Self::Each => "a function |item| …",
+            Self::Fold => "a function |total, item| …",
         }
     }
 }
@@ -94,6 +104,12 @@ pub(super) enum Returns {
     Same,
     /// The two objects' fields together, the second's winning.
     Merged,
+    /// The list in the first argument, as it is (`filter`).
+    List,
+    /// A list of what the lambda gives (`map`).
+    Mapped,
+    /// What the lambda gives, as the initial value (`reduce`).
+    Total,
 }
 
 /// One parameter of a [`Function`].
@@ -673,6 +689,74 @@ static FUNCTIONS: &[Function] = &[
         LIST,
         Returns::Integer,
     ),
+    // DR-0065: what a list's items give, by a lambda written there.
+    entry(
+        "count_where",
+        "count",
+        Form::Call,
+        "count where",
+        "How many items the function gives yes for: tasks.count(|t| t.checked).",
+        &[param("list", Class::List), param("test", Class::Test)],
+        Returns::Integer,
+    ),
+    entry(
+        "filter",
+        "filter",
+        Form::Call,
+        "filter",
+        "The items the function gives yes for, in order: tasks.filter(|t| !t.checked).",
+        &[param("list", Class::List), param("test", Class::Test)],
+        Returns::List,
+    ),
+    entry(
+        "map",
+        "map",
+        Form::Call,
+        "map",
+        "What the function gives for each item, in order: tasks.map(|t| t.label).",
+        &[param("list", Class::List), param("each", Class::Each)],
+        Returns::Mapped,
+    ),
+    entry(
+        "reduce",
+        "reduce",
+        Form::Call,
+        "reduce",
+        "Folds the items into one value, from the initial one: tasks.reduce(|n, t| n + t.points, 0).",
+        &[
+            param("list", Class::List),
+            param("fold", Class::Fold),
+            param("initial", Class::Any),
+        ],
+        Returns::Total,
+    ),
+    entry(
+        "all",
+        "all",
+        Form::Call,
+        "all",
+        "Whether the function gives yes for every item (yes for no items): tasks.all(|t| t.checked).",
+        &[param("list", Class::List), param("test", Class::Test)],
+        Returns::Boolean,
+    ),
+    entry(
+        "any",
+        "any",
+        Form::Call,
+        "any",
+        "Whether the function gives yes for some item: tasks.any(|t| t.label == \"Ship\").",
+        &[param("list", Class::List), param("test", Class::Test)],
+        Returns::Boolean,
+    ),
+    entry(
+        "find",
+        "find",
+        Form::Call,
+        "find",
+        "The first item the function gives yes for, or nothing: tasks.find(|t| !t.checked).",
+        &[param("list", Class::List), param("test", Class::Test)],
+        Returns::Item,
+    ),
     entry(
         "length",
         "length",
@@ -1176,7 +1260,7 @@ pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usiz
         .enumerate()
         .skip(skip)
         .map(|(index, param)| match (param.class, receiver) {
-            (Class::Item, Some(Type::List { item: Some(item) })) => Type::of(*item, None).name(),
+            (Class::Item, Some(Type::List { item: Some(item) })) => item.name(),
             (Class::Same, Some(first)) if index == 1 && *first != Type::Any => first.name(),
             (class, _) => class.name().to_owned(),
         })
@@ -1204,12 +1288,16 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Float | Returns::Number, _) => Type::Float.name(),
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
-        (Returns::Item, Some(Type::List { item: Some(item) })) => Type::of(*item, None).name(),
+        (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()
         }
         (Returns::Same, _) => "the value's type".to_owned(),
+        (Returns::List, Some(first)) if *first != Type::Any => first.name(),
+        (Returns::List, _) => "the list".to_owned(),
+        (Returns::Mapped, _) => "a list".to_owned(),
+        (Returns::Total, _) => "the initial value's type".to_owned(),
         (Returns::Merged, _) => Type::Record {
             fields: std::collections::BTreeMap::new(),
         }

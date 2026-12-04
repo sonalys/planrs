@@ -38,10 +38,11 @@ pub enum Type {
     Time,
     /// A length of time, as Go's `time.Duration`: `2 * time.hour`.
     Duration,
-    /// A list, with the type of its items when known.
+    /// A list, with the type of its items when known: a value, or an
+    /// object (a checklist's entries, a table's rows; DR-0065).
     List {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        item: Option<ValueType>,
+        item: Option<Box<Self>>,
     },
     Dict,
     Coordinates,
@@ -57,7 +58,7 @@ impl Type {
     /// The type of a stored value of `value_type` (a list's items of
     /// `item`).
     #[must_use]
-    pub const fn of(value_type: ValueType, item: Option<ValueType>) -> Self {
+    pub fn of(value_type: ValueType, item: Option<ValueType>) -> Self {
         match value_type {
             ValueType::String => Self::String,
             ValueType::Url => Self::Url,
@@ -67,10 +68,33 @@ impl Type {
             ValueType::Float => Self::Float,
             ValueType::Boolean => Self::Boolean,
             ValueType::Date => Self::Time,
-            ValueType::List => Self::List { item },
+            ValueType::List => Self::List {
+                item: item.map(|item| Box::new(Self::of(item, None))),
+            },
             ValueType::Dict => Self::Dict,
             ValueType::Coordinates => Self::Coordinates,
             ValueType::Color => Self::Color,
+        }
+    }
+
+    /// How people read many of the type: "text", "whole numbers",
+    /// "objects".
+    #[must_use]
+    pub fn plural(&self) -> String {
+        match self {
+            Self::String => "text".into(),
+            Self::Boolean => "yes or no".into(),
+            Self::Record { .. } => "objects".into(),
+            Self::Dict => "dictionaries".into(),
+            Self::List { .. } => "lists".into(),
+            other => {
+                let name = other.name();
+                let name = name
+                    .strip_prefix("a ")
+                    .or_else(|| name.strip_prefix("an "))
+                    .unwrap_or(&name);
+                format!("{name}s")
+            }
         }
     }
 
@@ -89,9 +113,7 @@ impl Type {
             Self::Boolean => "yes or no".into(),
             Self::Time => "a time".into(),
             Self::Duration => "a duration".into(),
-            Self::List { item: Some(item) } => {
-                format!("a list of {}", Self::of(*item, None).name())
-            }
+            Self::List { item: Some(item) } => format!("a list of {}", item.plural()),
             Self::List { item: None } => "a list".into(),
             Self::Dict => "a dictionary".into(),
             Self::Coordinates => "a place".into(),
@@ -166,6 +188,6 @@ pub struct Completion {
 mod service;
 
 pub use service::{
-    Function, check, complete, from_script, functions, register, time_package, time_value,
-    to_script,
+    Function, check, complete, filtered_list, from_script, functions, register, time_package,
+    time_value, to_script,
 };

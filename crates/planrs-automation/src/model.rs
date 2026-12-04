@@ -76,6 +76,11 @@ pub struct Slot {
     /// The type of a list's items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_type: Option<ValueType>,
+    /// The keys, from the property in, of a value inside dictionaries
+    /// (DR-0065): `["owner", "email"]` is the property's `owner` entry's
+    /// `email` entry. None for the property itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
 }
 
 impl Slot {
@@ -83,6 +88,7 @@ impl Slot {
     #[must_use]
     pub fn location(&self) -> Location {
         Location {
+            block: None,
             document: self
                 .document
                 .as_deref()
@@ -90,6 +96,8 @@ impl Slot {
                 .filter(|document| !document.is_empty())
                 .map(str::to_owned),
             property: self.name.trim().to_owned(),
+            // A key is the dictionary's as written, spaces too.
+            path: self.path.clone(),
         }
     }
 
@@ -116,6 +124,8 @@ pub enum Handle {
         value_type: Option<ValueType>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item_type: Option<ValueType>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<String>,
         /// What the editor picked it as, for the editor alone: nothing that
         /// checks or runs an automation reads it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,15 +138,89 @@ pub enum Handle {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<serde_json::Value>,
     },
+    /// A whole checklist or table (DR-0065): a list of objects, one a
+    /// member (an entry, a row), each in a document of its own. The device
+    /// that runs the automation looks its members up ([`Members`]);
+    /// `fields` gives each field's property and type in a member.
+    List {
+        /// The block whose members it holds.
+        block: String,
+        fields: BTreeMap<String, Slot>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<serde_json::Value>,
+    },
 }
 
+/// The members of an automation's lists when it runs, by the list's name:
+/// each member's fields, where each is stored (DR-0065). A list not given is
+/// empty.
+pub type Members = BTreeMap<String, Vec<BTreeMap<String, Slot>>>;
+
+/// The most members a list holds in a run: the engine's array cap.
+pub const MAX_MEMBERS: usize = 1_000;
+
 /// Where a value is: a property of the automation's own document
-/// (`document` none) or of another.
+/// (`document` none) or of another, or a value inside it (`path`, the keys
+/// of dictionaries from the property in; DR-0065); or the property in
+/// every member of a list (`block`), whichever documents they are.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Location {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
     pub property: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
+}
+
+impl Location {
+    /// A property, whole.
+    #[must_use]
+    pub const fn property(document: Option<String>, property: String) -> Self {
+        Self {
+            document,
+            property,
+            path: Vec::new(),
+            block: None,
+        }
+    }
+
+    /// The property the value is in, whole: where it is stored.
+    #[must_use]
+    pub fn whole(&self) -> Self {
+        Self::property(self.document.clone(), self.property.clone())
+    }
+
+    /// Whether a write to one changes the other: the same value, or one
+    /// inside the other. A list's members are not known before it runs, so
+    /// its property overlaps the same property of its list and of any other
+    /// document (FR-AUTO-079).
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        let same_place = match (&self.block, &other.block) {
+            (Some(mine), Some(theirs)) => mine == theirs,
+            (Some(_), None) => other.document.is_some(),
+            (None, Some(_)) => self.document.is_some(),
+            (None, None) => self.document == other.document,
+        };
+        same_place
+            && self.property == other.property
+            && self
+                .path
+                .iter()
+                .zip(&other.path)
+                .all(|(mine, theirs)| mine == theirs)
+    }
+
+    /// How a writer reads it: `Meta › owner › email`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        std::iter::once(self.property.as_str())
+            .chain(self.path.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" › ")
+    }
 }
 
 impl Handle {
@@ -150,6 +234,7 @@ impl Handle {
                 document,
                 value_type,
                 item_type,
+                path,
                 ..
             } => vec![(
                 None,
@@ -158,12 +243,15 @@ impl Handle {
                     document: document.clone(),
                     value_type: *value_type,
                     item_type: *item_type,
+                    path: path.clone(),
                 },
             )],
             Self::Object { fields, .. } => fields
                 .iter()
                 .map(|(name, slot)| (Some(name.as_str()), slot.clone()))
                 .collect(),
+            // Its values are its members', known when it runs.
+            Self::List { .. } => Vec::new(),
         }
     }
 
@@ -187,14 +275,42 @@ impl Handle {
                     .map(|(name, slot)| (name.clone(), slot.ty()))
                     .collect(),
             },
+            Self::List { fields, .. } => Type::List {
+                item: Some(Box::new(Type::Record {
+                    fields: fields
+                        .iter()
+                        .map(|(name, slot)| (name.clone(), slot.ty()))
+                        .collect(),
+                })),
+            },
         }
     }
 
     /// What the editor called it, when it said.
     #[must_use]
     pub fn label(&self) -> Option<&str> {
-        let (Self::Property { source, .. } | Self::Object { source, .. }) = self;
+        let (Self::Property { source, .. }
+        | Self::Object { source, .. }
+        | Self::List { source, .. }) = self;
         source.as_ref()?.get("label")?.as_str()
+    }
+
+    /// Where a field of a list is in each of its members: its property, in
+    /// every member of the block (DR-0065). None for a value that is no list.
+    #[must_use]
+    pub fn list_locations(&self, field: Option<&str>) -> Option<Vec<Location>> {
+        let Self::List { block, fields, .. } = self else {
+            return None;
+        };
+        let place = |slot: &Slot| Location {
+            block: Some(block.trim().to_owned()),
+            document: None,
+            ..slot.location()
+        };
+        match field {
+            None => Some(fields.values().map(place).collect()),
+            Some(field) => fields.get(field).map(|slot| vec![place(slot)]),
+        }
     }
 }
 
@@ -247,12 +363,30 @@ impl Automation {
 
     /// Whether it uses a value of another document: it then runs beside
     /// the write that triggers it, on the device, not inside it (DR-0063).
+    /// A list's members are documents of their own (DR-0065).
     #[must_use]
     pub fn uses_other_documents(&self) -> bool {
-        self.context
-            .values()
-            .flat_map(Handle::slots)
-            .any(|(_, slot)| slot.location().document.is_some())
+        self.context.values().any(|handle| {
+            matches!(handle, Handle::List { .. })
+                || handle
+                    .slots()
+                    .iter()
+                    .any(|(_, slot)| slot.location().document.is_some())
+        })
+    }
+
+    /// Where the values a path names are (the value, or each field of an
+    /// object or a list, a list's in every member): none when the context
+    /// does not name it.
+    #[must_use]
+    pub fn locations_at(&self, path: &str) -> Option<Vec<Location>> {
+        let (name, field) = split_path(path);
+        let handle = self.context.get(name)?;
+        if let Some(locations) = handle.list_locations(field) {
+            return Some(locations);
+        }
+        self.slots_at(path)
+            .map(|slots| slots.iter().map(Slot::location).collect())
     }
 }
 
@@ -291,22 +425,47 @@ pub enum Action {
     Set { handle: String, value: String },
     /// Adds the expression's value at the end of the list the handle holds.
     Append { handle: String, value: String },
+    /// Writes in each item of a list (DR-0065): `list` is a list variable,
+    /// or what `filter` keeps of it; `then` sets or adds to the item's
+    /// fields (`<item>.checked`) or other values, its values reading the
+    /// item by the name `item`. Items in the list's order; no For each
+    /// inside another.
+    ForEach {
+        list: String,
+        item: String,
+        then: Vec<Self>,
+    },
 }
 
 impl Action {
-    /// The handle the action writes.
+    /// The handle a set or an addition writes; none for a For each.
     #[must_use]
-    pub fn handle(&self) -> &str {
+    pub fn handle(&self) -> Option<&str> {
         match self {
-            Self::Set { handle, .. } | Self::Append { handle, .. } => handle,
+            Self::Set { handle, .. } | Self::Append { handle, .. } => Some(handle),
+            Self::ForEach { .. } => None,
         }
     }
 
-    /// The expression of the value it writes.
+    /// The expression of the value a set or an addition writes; none for a
+    /// For each.
     #[must_use]
-    pub fn value(&self) -> &str {
+    pub fn value(&self) -> Option<&str> {
         match self {
-            Self::Set { value, .. } | Self::Append { value, .. } => value,
+            Self::Set { value, .. } | Self::Append { value, .. } => Some(value),
+            Self::ForEach { .. } => None,
+        }
+    }
+
+    /// Every text the action holds: handles, expressions, and a For each's
+    /// list, item, and actions.
+    pub(crate) fn texts(&self) -> Vec<&str> {
+        match self {
+            Self::Set { handle, value } | Self::Append { handle, value } => vec![handle, value],
+            Self::ForEach { list, item, then } => [list.as_str(), item.as_str()]
+                .into_iter()
+                .chain(then.iter().flat_map(Self::texts))
+                .collect(),
         }
     }
 }

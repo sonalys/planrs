@@ -12,15 +12,18 @@ publish.workspace = true
 [dependencies]
 # Rhai is the expression language of conditions and values (DR-0062). Only
 # expressions are compiled; the features take out what an automation must
-# never do: define functions (so nothing recurses), load modules, read the
-# clock, or add syntax. `sync` lets one engine be shared by server threads;
+# never do: load modules, read the clock, or add syntax. Functions written in
+# an expression are lambdas given to list functions only (DR-0065): an
+# expression cannot define a named one, and the checker refuses one used as
+# a value, so nothing recurses. Not `sync`: each thread has an engine of its
+# own (`engine.rs`), and a value shared with a lambda that is in use fails
+# at once, where `sync` would retry with `std::thread::sleep`, which blocks
+# a server thread and panics in WASM (NFR-AUTO-002, DR-0065).
 # `compact_str` replaces the unmaintained `smartstring`.
 rhai = { version = "1.27.0", default-features = false, features = [
     "std",
-    "sync",
     "serde",
     "only_i64",
-    "no_function",
     "no_module",
     "no_time",
     "no_custom_syntax",

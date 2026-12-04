@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_automation::{
-    Automation, Fired, Location, Schedule, Trigger, analyze, conflicts, dsl, fired, listing, parse,
-    run, schedule,
+    Automation, Fired, Location, Members, Schedule, Slot, Trigger, analyze, conflicts, dsl, fired,
+    fired_with, listing, parse, run, run_with, schedule,
 };
 use serde_json::{Value, json};
 
@@ -217,6 +217,17 @@ const VALID: &[&str] = &[
     "choose(count > 3, \"many\", \"few\")",
     "time.parse(\"2027-01-15\").before(now)",
     "status.sub_string(1, 3).to_upper()",
+    // DR-0065: lambdas, and what must not be written with them.
+    "tags.filter(|x| x != status).count() > 0",
+    "tags.map(|x| x + \"!\").count()",
+    "tags.reduce(|n, x| n + x.len(), 0)",
+    "tags.all(|x| x.len() > 0) && tags.any(|x| x == \"a\")",
+    "tags.find(|x| x.starts_with(\"a\")) ?? \"none\"",
+    "[|g| [g].filter(g).count() > 0].filter(|g| [g].filter(g).count() > 0).count() > 0",
+    "tags.filter(|x| tags.count() > 1)",
+    "tags.map(|x| |y| y)",
+    "tasks.filter(|t| !t.checked).map(|t| t.label).count() > 0",
+    "tasks.reduce(|n, t| n + if t.checked { 1 } else { 0 }, 0)",
 ];
 
 fn random_expression(rng: &mut Rng) -> String {
@@ -422,17 +433,42 @@ fn base(expression: &str, when: &Value) -> Value {
             "count": { "kind": "property", "name": "Count", "type": "integer" },
             "tags": { "kind": "property", "name": "Tags", "type": "list", "item_type": "string" },
             "meta": { "kind": "property", "name": "Meta", "type": "dict" },
+            // DR-0065: values inside a dictionary, at two depths.
+            "stage": { "kind": "property", "name": "Meta", "path": ["stage"], "type": "string" },
+            "email": { "kind": "property", "name": "Meta", "path": ["owner", "email"] },
             "task": {
                 "kind": "object",
                 "fields": {
                     "checked": { "name": "done", "document": "e1", "type": "boolean" },
                     "label": { "name": "title", "document": "e1", "type": "string" }
                 }
+            },
+            // DR-0065: a whole checklist.
+            "tasks": {
+                "kind": "list",
+                "block": "b1",
+                "fields": {
+                    "checked": { "name": "done", "type": "boolean" },
+                    "label": { "name": "title", "type": "string" }
+                }
             }
         },
         "when": [when],
         "if": [expression],
-        "then": [{ "kind": "set", "handle": "status", "value": expression }]
+        "then": [
+            { "kind": "set", "handle": "status", "value": expression },
+            { "kind": "set", "handle": "email", "value": expression },
+            // DR-0065: a write in each item the expression's filter keeps.
+            {
+                "kind": "for_each",
+                "list": "tasks.filter(|t| !t.checked)",
+                "item": "task_item",
+                "then": [
+                    { "kind": "set", "handle": "task_item.label", "value": expression },
+                    { "kind": "append", "handle": "tags", "value": "task_item.label" }
+                ]
+            }
+        ]
     })
 }
 
@@ -462,9 +498,8 @@ fn mutate(rng: &mut Rng, value: &mut Value, depth: usize) {
 
 fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
     let mut stored = BTreeMap::new();
-    let place = |document: Option<&str>, property: &str| Location {
-        document: document.map(str::to_owned),
-        property: property.to_owned(),
+    let place = |document: Option<&str>, property: &str| {
+        Location::property(document.map(str::to_owned), property.to_owned())
     };
     for (document, property) in [
         (None, "Status"),
@@ -475,12 +510,16 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
         (Some("e1"), "title"),
     ] {
         if rng.chance(80) {
-            let value = match rng.below(4) {
+            let value = match rng.below(5) {
                 0 => json!({ "type": "string", "value": random_expression(rng) }),
                 1 => json!({ "type": "integer", "value": random_time(rng) }),
                 2 => {
                     json!({ "type": "list", "item_type": "string", "value": [random_json(rng, 3)] })
                 }
+                3 => json!({
+                    "type": "dict",
+                    "value": { "stage": random_json(rng, 2), "owner": random_json(rng, 3) }
+                }),
                 _ => random_json(rng, 2),
             };
             stored.insert(place(document, property), value);
@@ -540,17 +579,47 @@ fn env() -> dsl::Env {
     env.insert("count".into(), dsl::Type::Integer);
     env.insert("tags".into(), dsl::Type::List { item: None });
     env.insert("meta".into(), dsl::Type::Dict);
+    let entry = dsl::Type::Record {
+        fields: [
+            ("checked".to_owned(), dsl::Type::Boolean),
+            ("label".to_owned(), dsl::Type::String),
+        ]
+        .into(),
+    };
+    env.insert("task".into(), entry.clone());
     env.insert(
-        "task".into(),
-        dsl::Type::Record {
-            fields: [
-                ("checked".to_owned(), dsl::Type::Boolean),
-                ("label".to_owned(), dsl::Type::String),
-            ]
-            .into(),
+        "tasks".into(),
+        dsl::Type::List {
+            item: Some(Box::new(entry)),
         },
     );
     env
+}
+
+/// Members for the list `tasks`: entries of documents the values may hold,
+/// now and then one that lacks a field.
+fn members(rng: &mut Rng) -> Members {
+    let slot = |document: &str, property: &str| Slot {
+        name: property.to_owned(),
+        document: Some(document.to_owned()),
+        value_type: None,
+        item_type: None,
+        path: Vec::new(),
+    };
+    let list = (0..rng.below(4))
+        .map(|_| {
+            let document = if rng.chance(50) { "e1" } else { "e2" };
+            let mut member = BTreeMap::from([
+                ("checked".to_owned(), slot(document, "done")),
+                ("label".to_owned(), slot(document, "title")),
+            ]);
+            if rng.chance(10) {
+                member.remove("label");
+            }
+            member
+        })
+        .collect();
+    Members::from([("tasks".to_owned(), list)])
 }
 
 // NFR-AUTO-002: an expression, however it is written, is checked, completed
@@ -594,6 +663,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
         };
         let definition = base(&expression, &when);
         let values = stored(&mut rng);
+        let members = members(&mut rng);
         let now = random_time(&mut rng);
         contained(
             &mut findings,
@@ -607,6 +677,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
                         .map(|(place, value)| (place.clone(), Some(value.clone())))
                         .collect();
                     let _ = fired(&automation, &values, &previous);
+                    let _ = fired_with(&automation, &values, &previous, &members);
                     for fire in [
                         Fired::Schedule,
                         Fired::Changed {
@@ -618,6 +689,7 @@ fn no_expression_stops_the_language_service_or_a_run() {
                         },
                     ] {
                         let _ = run(&automation, &values, &previous, &fire, now);
+                        let _ = run_with(&automation, &values, &previous, &members, &fire, now);
                     }
                 }
             },

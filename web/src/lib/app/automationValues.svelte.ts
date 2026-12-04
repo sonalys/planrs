@@ -9,9 +9,10 @@ import {
   variableDescription,
   variableKey,
 } from '@/lib/models/automations'
-import { isDocumentId } from '@/lib/models/ids'
+import type { ChecklistItemState } from '@/lib/models/checklist'
+import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import { INTERNAL_PROPERTY_KEYS, propertyEntry, tableColumnType } from '@/lib/models/properties'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import { tableCellConfig } from '@/lib/table/tableCells'
 import { blockChecklistForSection } from './blockChecklists.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
@@ -20,12 +21,15 @@ import { tableDataState } from './tableData.svelte'
 import { isLocalTableRow, tableRowLabel } from './tableCells.svelte'
 
 /**
- * The variables of the open page an automation may use (FR-AUTO-040): its
- * properties, every cell and every row of its tables, and every entry of
- * its checklists, each with where its values are stored and their types. A
- * row is an object with a field a column; an entry an object with
- * `checked` and `label`. Cells and entries are properties of their row's
- * and entry's documents today (DR-0060 stages 2–3 move them into the page).
+ * The variables of the open page an automation may use (FR-AUTO-040,
+ * FR-AUTO-076): its properties, every row and cell of its tables, every
+ * entry of its checklists and each entry's fields, and every value inside
+ * a dictionary, at any depth; each with where its values are stored and
+ * their types. A row is an object with a field a column; an entry an
+ * object with `checked` and `label`. What holds more lies above what it
+ * holds, so a picker opens it (FR-AUTO-080). Cells and entries are
+ * properties of their row's and entry's documents today (DR-0060 stages
+ * 2–3 move them into the page).
  */
 export function pageVariables(): PageVariable[] {
   return [...propertyVariables(), ...blockVariables()].map(({ handle, ...placed }) => ({
@@ -59,14 +63,107 @@ function itemType(stored: unknown, type: ValueType): ValueType | undefined {
   return type === 'list' ? propertyEntry(stored).itemType : undefined
 }
 
-function slot(document: string | null, name: string, type: ValueType, stored?: unknown): Slot {
+function slot(
+  document: string | null,
+  name: string,
+  type: ValueType,
+  stored?: unknown,
+  keys: readonly string[] = [],
+): Slot {
   const item = itemType(stored, type)
   return {
     name,
     ...(document ? { document } : {}),
     type,
     ...(item ? { item_type: item } : {}),
+    ...(keys.length > 0 ? { path: [...keys] } : {}),
   }
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+/**
+ * The entries of a dictionary as stored: a typed one's value, or an
+ * untyped object, as the core reads them (FR-AUTO-078).
+ */
+function dictEntries(stored: unknown): Record<string, unknown> | null {
+  const entry = propertyEntry(stored)
+  if (entry.type === 'dict') return isPlainObject(entry.value) ? entry.value : null
+  // Untyped: propertyEntry gives it back as text.
+  return entry.value === stored && isPlainObject(stored) ? stored : null
+}
+
+/** The type of a stored value; an untyped object is a dictionary. */
+function valueType(stored: unknown): ValueType {
+  return dictEntries(stored) ? 'dict' : storedValueType(stored)
+}
+
+/** The value stored at `keys` inside `stored`, as the core finds it. */
+function valueAt(stored: unknown, keys: readonly string[]): unknown {
+  let current = stored
+  for (const key of keys) {
+    const entries = dictEntries(current)
+    if (!entries || !Object.hasOwn(entries, key)) return undefined
+    current = entries[key]
+  }
+  return current
+}
+
+/** How deep a picker goes into dictionaries inside dictionaries. */
+const MAX_DEPTH = 8
+
+/** Where the values inside a dictionary lie, and whose they are. */
+interface Inside {
+  /** The picker's path to them: the dictionary's, then its name. */
+  path: string[]
+  hints?: string[]
+  document: string | null
+  property: string
+  /** The dictionary's own keys, from the property in. */
+  keys: string[]
+  /** How people read the dictionary: `Meta`, `Tasks › Row 1 › Meta`. */
+  label: string
+  source: Omit<NonNullable<AutomationHandle['source']>, 'label'>
+}
+
+/**
+ * Each value inside the dictionary `stored` (FR-AUTO-076): an entry, then
+ * what lies inside it when it is a dictionary too.
+ */
+function insideValues(stored: unknown, inside: Inside, depth = 0): Placed[] {
+  const entries = depth < MAX_DEPTH ? dictEntries(stored) : null
+  if (!entries) return []
+  const placed: Placed[] = []
+  for (const [key, inner] of Object.entries(entries)) {
+    const keys = [...inside.keys, key]
+    const label = `${inside.label} › ${key}`
+    placed.push({
+      path: inside.path,
+      hints: inside.hints,
+      name: key,
+      handle: {
+        kind: 'property',
+        ...slot(inside.document, inside.property, valueType(inner), inner, keys),
+        source: { ...inside.source, label },
+      },
+    })
+    placed.push(
+      ...insideValues(
+        inner,
+        {
+          ...inside,
+          path: [...inside.path, key],
+          hints: inside.hints ? [...inside.hints, ''] : undefined,
+          keys,
+          label,
+        },
+        depth + 1,
+      ),
+    )
+  }
+  return placed
 }
 
 function propertyVariables(): Placed[] {
@@ -89,10 +186,20 @@ function propertyVariables(): Placed[] {
       name,
       handle: {
         kind: 'property',
-        ...slot(null, name, storedValueType(stored), stored),
+        ...slot(null, name, valueType(stored), stored),
         source: { kind: 'property', label: name },
       },
     })
+    handles.push(
+      ...insideValues(stored, {
+        path: [...path, name],
+        document: null,
+        property: name,
+        keys: [],
+        label: name,
+        source: { kind: 'property' },
+      }),
+    )
   }
   return handles
 }
@@ -115,6 +222,166 @@ function blockLabels(sections: readonly PageSectionEntry[]): Map<string, string>
   return labels
 }
 
+/** One cell of a row: its field, and where its value is. */
+interface RowCell {
+  column: TableColumnConfig
+  field: string
+  slot: Slot
+  stored: unknown
+  property: string
+  keys: string[]
+}
+
+/** A row of a table, as an object with a field a column. */
+interface TableRow {
+  rowIndex: number
+  ref: DocumentId
+  fields: Record<string, Slot>
+  cells: RowCell[]
+}
+
+/**
+ * A table's rows as objects (FR-AUTO-040, DR-0065): a field a column, named
+ * once for the table, so every row and the table's list share them; and the
+ * list's fields, as every row holds them.
+ */
+function tableRows(table: TableSectionConfig): {
+  rows: TableRow[]
+  template: Record<string, Slot>
+  labels: Record<string, string>
+  columns: Record<string, string>
+} {
+  const names = new Map<string, string>()
+  const columns: Record<string, string> = {}
+  const labels: Record<string, string> = {}
+  const template: Record<string, Slot> = {}
+  for (const column of table.columns) {
+    const field = identifierFor(column.name, [...names.values()])
+    names.set(column.id, field)
+    labels[field] = column.name
+    columns[field] = column.id
+  }
+  const rows: TableRow[] = []
+  for (const [rowIndex, row] of table.rows.entries()) {
+    if (isLocalTableRow(row.$ref) || !isDocumentId(row.$ref)) continue
+    const fields: Record<string, Slot> = {}
+    const cells: RowCell[] = []
+    for (const column of table.columns) {
+      const field = names.get(column.id) ?? column.name
+      const cell = tableCellConfig(table, row.$ref, column)
+      if (!cell || !isDocumentId(cell.$ref)) continue
+      // The title column shows the row's own page: its title is text. A
+      // cell's path is its property, then the keys of a value inside it
+      // (FR-AUTO-076).
+      const [first = '', ...keys] = cell.path.split('.').filter((key) => key !== '')
+      const property = first === '' ? 'title' : first
+      const type: ValueType = property === 'title' ? 'string' : tableColumnType(column.type)
+      const stored = valueAt(tableDataState.tableDocValues[cell.$ref]?.[property], keys)
+      const cellSlot = slot(cell.$ref, property, type, stored, keys)
+      fields[field] = cellSlot
+      const { document: _, ...anywhere } = cellSlot
+      template[field] ??= anywhere
+      cells.push({ column, field, slot: cellSlot, stored, property, keys })
+    }
+    if (cells.length > 0) rows.push({ rowIndex, ref: row.$ref, fields, cells })
+  }
+  return { rows, template, labels, columns }
+}
+
+/**
+ * A checklist's entries as objects (FR-AUTO-040, DR-0065): each entry's
+ * tick, and its label when that is a property; and the list's fields, its
+ * label when every loaded entry's is.
+ */
+function checklistEntries(sectionId: string): {
+  entries: Array<{
+    entryIndex: number
+    item: ChecklistItemState
+    fields: Record<string, Slot>
+  }>
+  template: Record<string, Slot>
+  labels: Record<string, string>
+} {
+  const items = blockChecklistForSection(sectionId)?.items ?? []
+  const loaded = items.filter((item) => item.loaded)
+  const withLabel = loaded.length > 0 && loaded.every((item) => item.labelIsProperty)
+  const labels: Record<string, string> = { checked: 'ticked', label: 'label' }
+  const entries = items.map((item, entryIndex) => {
+    const checked = slot(item.targetId, item.mapping.done, 'boolean')
+    const label = slot(item.targetId, item.mapping.label, 'string')
+    return {
+      entryIndex,
+      item,
+      fields: { checked, ...(item.labelIsProperty ? { label } : {}) },
+    }
+  })
+  const first = items[0]?.mapping ?? { done: 'done', label: 'title' }
+  const template: Record<string, Slot> = {
+    checked: slot(null, first.done, 'boolean'),
+    ...(withLabel ? { label: slot(null, first.label, 'string') } : {}),
+  }
+  return { entries, template, labels }
+}
+
+/** The same place in a document: one property, and the same keys in it. */
+function samePlace(slot: Slot, other: Slot): boolean {
+  return slot.name === other.name && JSON.stringify(slot.path ?? []) === JSON.stringify(other.path ?? [])
+}
+
+/**
+ * The members of a list as its block holds them now (DR-0065): each entry
+ * or row, in the block's order, with the fields the list was saved with,
+ * whatever columns the table has since, each where it is in that member.
+ * A field a member has no cell for is its own document's property. The
+ * device gives them to a run; none for a block the page no longer holds.
+ */
+export function listMembers(list: {
+  block: string
+  fields: Record<string, Slot>
+  source?: { columns?: Record<string, string> }
+}): Array<Record<string, Slot>> | null {
+  const section = pageSectionsState.pageSections.find((entry) => entry.id === list.block)
+  const fields = Object.entries(list.fields)
+  if (section?.type === 'table' && section.table) {
+    const table = section.table
+    return table.rows
+      .filter((row) => !isLocalTableRow(row.$ref) && isDocumentId(row.$ref))
+      .map((row) => {
+        const cells = table.columns.flatMap((column) => {
+          const cell = tableCellConfig(table, row.$ref, column)
+          if (!cell || !isDocumentId(cell.$ref)) return []
+          const [first = '', ...keys] = cell.path.split('.').filter((key) => key !== '')
+          return [{ column: column.id, slot: slot(cell.$ref, first === '' ? 'title' : first, 'string', undefined, keys) }]
+        })
+        return Object.fromEntries(
+          fields.map(([field, saved]) => {
+            // The field's own column first: two columns may show the same
+            // property of different documents (a linked title).
+            const column = list.source?.columns?.[field]
+            const cell =
+              cells.find((candidate) => candidate.column === column && samePlace(candidate.slot, saved)) ??
+              cells.find((candidate) => samePlace(candidate.slot, saved))
+            return [field, { ...saved, document: cell?.slot.document ?? row.$ref }]
+          }),
+        )
+      })
+  }
+  if (section?.type === 'checklist') {
+    const items = blockChecklistForSection(list.block)?.items ?? []
+    return items.map((item) =>
+      Object.fromEntries(
+        fields.map(([field, saved]) => {
+          // An entry's tick and label are where its annotation says.
+          const name =
+            field === 'checked' ? item.mapping.done : field === 'label' ? item.mapping.label : saved.name
+          return [field, { ...saved, name, document: item.targetId }]
+        }),
+      ),
+    )
+  }
+  return null
+}
+
 function blockVariables(): Placed[] {
   const sections = pageSectionsState.pageSections
   const labels = blockLabels(sections)
@@ -122,82 +389,122 @@ function blockVariables(): Placed[] {
   for (const section of sections) {
     const blockLabel = labels.get(section.id) ?? ''
     if (section.type === 'table' && section.table) {
-      const table = section.table
-      for (const [rowIndex, row] of table.rows.entries()) {
-        if (isLocalTableRow(row.$ref)) continue
+      const tablePath = [`Table: ${blockLabel}`]
+      const { rows, template, labels: fieldLabels, columns } = tableRows(section.table)
+      // The table whole: a list of its rows (DR-0065), or opened for them.
+      if (rows.length > 0 || Object.keys(template).length > 0)
+        handles.push({
+          path: [],
+          name: tablePath[0],
+          handle: {
+            kind: 'list',
+            block: section.id,
+            fields: template,
+            source: { kind: 'table', label: blockLabel, block: section.id, fields: fieldLabels, columns },
+          },
+        })
+      for (const { rowIndex, ref, fields, cells } of rows) {
         const rowName = `Row ${rowIndex + 1}`
-        const hints = ['', short(tableRowLabel(row.$ref))]
+        const rowHint = short(tableRowLabel(ref))
+        const hints = ['', rowHint]
         const rowLabel = `${blockLabel} › ${rowName}`
-        const rowPath = [`Table: ${blockLabel}`, rowName]
-        const cells: Placed[] = []
-        const fields: Record<string, Slot> = {}
-        const fieldLabels: Record<string, string> = {}
-        for (const column of table.columns) {
-          const cell = tableCellConfig(table, row.$ref, column)
-          if (!cell || !isDocumentId(cell.$ref)) continue
-          // The title column shows the row's own page: its title is text.
-          const property = cell.path === '' ? 'title' : cell.path
-          const type: ValueType = property === 'title' ? 'string' : tableColumnType(column.type)
-          const stored = tableDataState.tableDocValues[cell.$ref]?.[property]
-          const cellSlot = slot(cell.$ref, property, type, stored)
-          const field = identifierFor(column.name, Object.keys(fields))
-          fields[field] = cellSlot
-          fieldLabels[field] = column.name
-          cells.push({
+        const rowPath = [...tablePath, rowName]
+        // The row, picked whole or opened for its cells (FR-AUTO-080).
+        handles.push({
+          path: tablePath,
+          name: rowName,
+          preview: rowHint,
+          handle: {
+            kind: 'object',
+            fields,
+            source: {
+              kind: 'row',
+              label: rowLabel,
+              block: section.id,
+              fields: Object.fromEntries(Object.keys(fields).map((field) => [field, fieldLabels[field]])),
+            },
+          },
+        })
+        for (const { column, slot: cellSlot, stored, property, keys } of cells) {
+          const cellLabel = `${rowLabel} › ${column.name}`
+          handles.push({
             path: rowPath,
             hints,
             name: column.name,
             handle: {
               kind: 'property',
               ...cellSlot,
-              source: { kind: 'cell', label: `${rowLabel} › ${column.name}`, block: section.id },
+              source: { kind: 'cell', label: cellLabel, block: section.id },
             },
           })
-        }
-        if (cells.length > 0) {
-          // The row whole first, then each of its cells.
-          handles.push({
-            path: rowPath,
-            hints,
-            name: 'Whole row',
-            handle: {
-              kind: 'object',
-              fields,
-              source: { kind: 'row', label: rowLabel, block: section.id, fields: fieldLabels },
-            },
-          })
-          handles.push(...cells)
+          handles.push(
+            ...insideValues(stored, {
+              path: [...rowPath, column.name],
+              hints: [...hints, ''],
+              document: cellSlot.document ?? null,
+              property,
+              keys,
+              label: cellLabel,
+              source: { kind: 'cell', block: section.id },
+            }),
+          )
         }
       }
     }
     if (section.type === 'checklist') {
-      const items = blockChecklistForSection(section.id)?.items ?? []
-      for (const [entryIndex, item] of items.entries()) {
+      const checklistPath = [`Checklist: ${blockLabel}`]
+      const { entries, template, labels: fieldLabels } = checklistEntries(section.id)
+      // The checklist whole: a list of its entries (DR-0065), or opened for
+      // them.
+      if (entries.length > 0)
+        handles.push({
+          path: [],
+          name: checklistPath[0],
+          handle: {
+            kind: 'list',
+            block: section.id,
+            fields: template,
+            source: {
+              kind: 'checklist',
+              label: blockLabel,
+              block: section.id,
+              fields: Object.fromEntries(Object.keys(template).map((field) => [field, fieldLabels[field]])),
+            },
+          },
+        })
+      for (const { entryIndex, item, fields } of entries) {
         if (!item.loaded) continue
         const entryLabel = `Entry ${entryIndex + 1}`
-        const fields: Record<string, Slot> = {
-          checked: slot(item.targetId, item.mapping.done, 'boolean'),
-        }
-        const fieldLabels: Record<string, string> = { checked: 'ticked' }
-        if (item.labelIsProperty) {
-          fields.label = slot(item.targetId, item.mapping.label, 'string')
-          fieldLabels.label = 'label'
-        }
+        const preview = short(richTextToPlainText(item.label).trim())
+        const label = `${blockLabel} › ${entryLabel}`
+        // The entry, picked whole or opened for its fields (FR-AUTO-080).
         handles.push({
-          path: [`Checklist: ${blockLabel}`],
+          path: checklistPath,
           name: entryLabel,
-          preview: short(richTextToPlainText(item.label).trim()),
+          preview,
           handle: {
             kind: 'object',
             fields,
             source: {
               kind: 'entry',
-              label: `${blockLabel} › ${entryLabel}`,
+              label,
               block: section.id,
-              fields: fieldLabels,
+              fields: Object.fromEntries(Object.keys(fields).map((field) => [field, fieldLabels[field]])),
             },
           },
         })
+        for (const [field, fieldSlot] of Object.entries(fields)) {
+          handles.push({
+            path: [...checklistPath, entryLabel],
+            hints: ['', preview],
+            name: fieldLabels[field],
+            handle: {
+              kind: 'property',
+              ...fieldSlot,
+              source: { kind: 'entry', label: `${label} › ${fieldLabels[field]}`, block: section.id },
+            },
+          })
+        }
       }
     }
   }

@@ -65,6 +65,9 @@ pub fn listing(automation: &Automation) -> String {
                     .collect();
                 writeln!(out, "let {name} = #{{ {} }};", fields.join(", "))
             }
+            (None, crate::Handle::List { block, .. }) => {
+                writeln!(out, "let {name} = list({block:?});")
+            }
             (None, crate::Handle::Property { .. }) => {
                 let value = handle
                     .slot(None)
@@ -91,15 +94,28 @@ pub fn listing(automation: &Automation) -> String {
         "    "
     };
     for action in &automation.then {
-        let _ = match action {
-            Action::Set { handle, value } => writeln!(out, "{indent}{handle} = {};", value.trim()),
-            Action::Append { handle, value } => {
-                writeln!(out, "{indent}{handle}.push({});", value.trim())
-            }
-        };
+        write_action(&mut out, indent, action);
     }
     if !conditions.is_empty() {
         out.push_str("}\n");
     }
     out
+}
+
+/// One action, at `indent`; a For each as a loop over its list (DR-0065).
+fn write_action(out: &mut String, indent: &str, action: &Action) {
+    let _ = match action {
+        Action::Set { handle, value } => writeln!(out, "{indent}{handle} = {};", value.trim()),
+        Action::Append { handle, value } => {
+            writeln!(out, "{indent}{handle}.push({});", value.trim())
+        }
+        Action::ForEach { list, item, then } => {
+            let _ = writeln!(out, "{indent}for {} in {} {{", item.trim(), list.trim());
+            let inner = format!("{indent}    ");
+            for action in then {
+                write_action(out, &inner, action);
+            }
+            writeln!(out, "{indent}}}")
+        }
+    };
 }

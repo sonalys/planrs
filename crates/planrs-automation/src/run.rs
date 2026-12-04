@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::analysis::{Problem, analyze};
 use crate::engine::{self, Bindings};
-use crate::model::{Action, Automation, Location, Part};
+use crate::model::{
+    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, split_path,
+};
 use crate::values;
 
 /// Why an automation ran.
@@ -42,7 +44,7 @@ impl Fired {
 
 /// The items of a list, or the keys of a dictionary, as an expression
 /// reads them; nothing for any other value.
-fn members(value: &Value) -> Vec<Value> {
+fn items_of(value: &Value) -> Vec<Value> {
     match value {
         Value::Array(items) => items.clone(),
         Value::Object(entries) => entries.keys().cloned().map(Value::String).collect(),
@@ -66,6 +68,32 @@ fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// The values a path names: a list's in each of its `members` (DR-0065).
+fn slots_at(automation: &Automation, path: &str, members: &Members) -> Option<Vec<Slot>> {
+    let (name, field) = split_path(path);
+    match automation.context.get(name)? {
+        Handle::List { fields, .. } => {
+            if field.is_some_and(|field| !fields.contains_key(field)) {
+                return None;
+            }
+            Some(
+                members
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|member| {
+                        member
+                            .iter()
+                            .filter(|(name, _)| field.is_none_or(|field| field == name.as_str()))
+                            .map(|(_, slot)| slot.clone())
+                    })
+                    .collect(),
+            )
+        }
+        _ => automation.slots_at(path),
+    }
+}
+
 /// Which of `automation`'s triggers a change fires, the first in its order
 /// (FR-AUTO-010, FR-AUTO-056): `previous` holds each changed value as it
 /// was stored before (`None`: nothing), `stored` the values now. None when
@@ -76,19 +104,45 @@ pub fn fired(
     stored: &BTreeMap<Location, Value>,
     previous: &BTreeMap<Location, Option<Value>>,
 ) -> Option<Fired> {
+    fired_with(automation, stored, previous, &Members::new())
+}
+
+/// [`fired`], with the members of its lists (DR-0065): a change to a field
+/// of any member is a change to the list.
+#[must_use]
+pub fn fired_with(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+) -> Option<Fired> {
     use crate::model::Trigger;
+    // A value inside a property changed when the property did and the value
+    // there is not what it was (DR-0065).
+    let changed = |location: &Location| {
+        previous.get(&location.whole()).is_some_and(|before| {
+            location.path.is_empty()
+                || values::value_at(before.as_ref(), &location.path)
+                    != values::value_at(stored.get(&location.whole()), &location.path)
+        })
+    };
     automation.when.iter().find_map(|trigger| match trigger {
-        Trigger::Changed { handle } => automation
-            .slots_at(handle)?
+        Trigger::Changed { handle } => slots_at(automation, handle, members)?
             .iter()
-            .any(|slot| previous.contains_key(&slot.location()))
+            .any(|slot| changed(&slot.location()))
             .then(|| Fired::Changed {
                 handle: handle.clone(),
             }),
         Trigger::Added { handle } | Trigger::Removed { handle } => {
             let location = automation.slot_at(handle)?.location();
-            let before = members(&values::script_value(previous.get(&location)?.as_ref()));
-            let after = members(&values::script_value(stored.get(&location)));
+            let before = items_of(&values::script_value(values::value_at(
+                previous.get(&location.whole())?.as_ref(),
+                &location.path,
+            )));
+            let after = items_of(&values::script_value(values::value_at(
+                stored.get(&location.whole()),
+                &location.path,
+            )));
             let (items, added) = match trigger {
                 Trigger::Added { .. } => (gained(&before, &after), true),
                 _ => (gained(&after, &before), false),
@@ -126,6 +180,15 @@ pub enum Outcome {
     /// Every condition held; these writes, in order (none when every value
     /// is already what the actions write is still a run).
     Ran { writes: Vec<Write> },
+}
+
+/// One write a run asks for: where, whether it adds to a list, and the
+/// value.
+struct Planned {
+    part: Part,
+    slot: Slot,
+    append: bool,
+    value: Value,
 }
 
 /// Why an automation could not run. Nothing is written.
@@ -176,52 +239,101 @@ pub fn run(
     fired: &Fired,
     now: i64,
 ) -> Result<Outcome, Failure> {
+    run_with(automation, stored, previous, &Members::new(), fired, now)
+}
+
+/// [`run`], with the members of its lists (DR-0065): each list reads as its
+/// members' objects, in order; a list not given is empty. Members that are
+/// not the list's fields, or too many, fail the run, which writes nothing.
+pub fn run_with(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    fired: &Fired,
+    now: i64,
+) -> Result<Outcome, Failure> {
     analyze(automation).map_err(|problems| Failure { problems })?;
+    check_members(automation, members)?;
+    engine::run_budget(|| run_checked(automation, stored, previous, members, fired, now))
+}
+
+/// [`run_with`] once the automation and its members are known to be sound.
+fn run_checked(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    fired: &Fired,
+    now: i64,
+) -> Result<Outcome, Failure> {
     // A property reads as its bare value; an object as a map of its fields,
     // so `task.checked` navigates it.
     // A yes-or-no value that is not there is no: `&&`, `||`, and `!` then
     // never fail on it (FR-AUTO-046).
-    let present = |slot: &crate::model::Slot, value: Value| {
+    let present = |slot: &Slot, value: Value| {
         if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {
             Value::Bool(false)
         } else {
             value
         }
     };
-    let read = |slot: &crate::model::Slot| {
-        present(slot, values::script_value(stored.get(&slot.location())))
-    };
-    let read_old = |slot: &crate::model::Slot| {
+    // A value inside a property is read from where its keys lead
+    // (DR-0065).
+    let read = |slot: &Slot| {
         let location = slot.location();
-        let value = match previous.get(&location) {
-            Some(before) => values::script_value(before.as_ref()),
-            None => values::script_value(stored.get(&location)),
-        };
-        present(slot, value)
+        present(
+            slot,
+            values::script_value(values::value_at(
+                stored.get(&location.whole()),
+                &location.path,
+            )),
+        )
     };
-    let variable =
-        |handle: &crate::Handle, read: &dyn Fn(&crate::model::Slot) -> Value| match handle {
-            crate::Handle::Property { .. } => {
-                handle.slot(None).map_or(Value::Null, |slot| read(&slot))
-            }
-            crate::Handle::Object { fields, .. } => Value::Object(
-                fields
-                    .iter()
-                    .map(|(field, slot)| (field.clone(), read(slot)))
-                    .collect(),
-            ),
+    let read_old = |slot: &Slot| {
+        let location = slot.location();
+        let whole = location.whole();
+        let before = match previous.get(&whole) {
+            Some(before) => before.as_ref(),
+            None => stored.get(&whole),
         };
+        present(
+            slot,
+            values::script_value(values::value_at(before, &location.path)),
+        )
+    };
+    let object = |fields: &BTreeMap<String, Slot>, read: &dyn Fn(&Slot) -> Value| {
+        Value::Object(
+            fields
+                .iter()
+                .map(|(field, slot)| (field.clone(), read(slot)))
+                .collect(),
+        )
+    };
+    let variable = |name: &str, handle: &Handle, read: &dyn Fn(&Slot) -> Value| match handle {
+        Handle::Property { .. } => handle.slot(None).map_or(Value::Null, |slot| read(&slot)),
+        Handle::Object { fields, .. } => object(fields, read),
+        // Each member an object of its fields (DR-0065).
+        Handle::List { .. } => Value::Array(
+            members
+                .get(name)
+                .into_iter()
+                .flatten()
+                .map(|member| object(member, read))
+                .collect(),
+        ),
+    };
     let old = Value::Object(
         automation
             .context
             .iter()
-            .map(|(name, handle)| (name.clone(), variable(handle, &read_old)))
+            .map(|(name, handle)| (name.clone(), variable(name, handle, &read_old)))
             .collect(),
     );
     let handles = automation
         .context
         .iter()
-        .map(|(name, handle)| (name.clone(), variable(handle, &read), handle.ty()));
+        .map(|(name, handle)| (name.clone(), variable(name, handle, &read), handle.ty()));
     let old_type = crate::dsl::Type::Record {
         fields: automation
             .context
@@ -231,53 +343,143 @@ pub fn run(
     };
     let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
-    let mut evaluate = |part: Part, expression: &str| {
-        engine::compile(&bindings, expression)
-            .and_then(|ast| engine::evaluate(&mut bindings, &ast))
-            .map_err(|error| Failure::one(part, error))
+    let compile = |bindings: &Bindings, part: Part, expression: &str| {
+        engine::compile(bindings, expression).map_err(|error| Failure::one(part, error))
     };
 
     for (index, condition) in automation.conditions.iter().enumerate() {
-        match evaluate(Part::Condition(index), condition)? {
+        let part = Part::Condition(index);
+        let ast = compile(&bindings, part, condition)?;
+        match engine::evaluate(&mut bindings, &ast).map_err(|error| Failure::one(part, error))? {
             Value::Bool(true) => {}
             Value::Bool(false) => return Ok(Outcome::Skipped { condition: index }),
             other => {
-                return Err(Failure::one(
-                    Part::Condition(index),
-                    format!("is {other}, not true or false"),
-                ));
+                return Err(Failure::one(part, format!("is {other}, not true or false")));
             }
         }
     }
 
-    let mut values: Vec<Value> = Vec::with_capacity(automation.then.len());
+    // Every write the actions ask for, in order, each value read from what
+    // was stored when the run started; a For each asks for its writes item
+    // by item (DR-0065).
+    let mut planned: Vec<Planned> = Vec::new();
     for (index, action) in automation.then.iter().enumerate() {
-        values.push(evaluate(Part::Action(index), action.value())?);
+        let part = Part::Action(index);
+        match action {
+            Action::Set { handle, value } | Action::Append { handle, value } => {
+                let ast = compile(&bindings, part, value)?;
+                let value = engine::evaluate(&mut bindings, &ast)
+                    .map_err(|error| Failure::one(part, error))?;
+                let Some(slot) = automation.slot_at(handle) else {
+                    return Err(Failure::one(part, "names no value"));
+                };
+                planned.push(Planned {
+                    part,
+                    slot,
+                    append: matches!(action, Action::Append { .. }),
+                    value,
+                });
+            }
+            Action::ForEach { list, item, then } => {
+                let fail = |error: String| Failure::one(part, error);
+                let root = crate::dsl::filtered_list(list)
+                    .ok_or_else(|| fail("goes through no list".to_owned()))?;
+                let Some(Handle::List { fields, .. }) = automation.context.get(&root) else {
+                    return Err(fail(format!("'{root}' is no list")));
+                };
+                let item_type = crate::dsl::Type::Record {
+                    fields: fields
+                        .iter()
+                        .map(|(name, slot)| (name.clone(), slot.ty()))
+                        .collect(),
+                };
+                let list_type = crate::dsl::Type::List {
+                    item: Some(Box::new(item_type.clone())),
+                };
+                let kept_ast = compile(&bindings, part, list)?;
+                let asts = bindings.with_name(item, |bindings| {
+                    then.iter()
+                        .map(|inner| compile(bindings, part, inner.value().unwrap_or_default()))
+                        .collect::<Result<Vec<_>, _>>()
+                })?;
+                for (number, member) in members.get(&root).into_iter().flatten().enumerate() {
+                    let at = |error: String| fail(format!("item {}: {error}", number + 1));
+                    let entry = object(member, &read);
+                    // The list narrowed to this item: kept when what
+                    // `filter` keeps of it is not empty.
+                    let kept = bindings
+                        .with(
+                            &root,
+                            &Value::Array(vec![entry.clone()]),
+                            &list_type,
+                            |bindings| engine::evaluate(bindings, &kept_ast),
+                        )
+                        .map_err(at)?;
+                    if !matches!(&kept, Value::Array(items) if !items.is_empty()) {
+                        continue;
+                    }
+                    let values = bindings
+                        .with(item, &entry, &item_type, |bindings| {
+                            asts.iter()
+                                .map(|ast| engine::evaluate(bindings, ast))
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .map_err(at)?;
+                    for (inner, value) in then.iter().zip(values) {
+                        let handle = inner.handle().unwrap_or_default();
+                        let slot = match split_path(handle) {
+                            (name, Some(field)) if name == item => member.get(field).cloned(),
+                            _ => automation.slot_at(handle),
+                        }
+                        .ok_or_else(|| at(format!("'{handle}' names no value")))?;
+                        planned.push(Planned {
+                            part,
+                            slot,
+                            append: matches!(inner, Action::Append { .. }),
+                            value,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     // The writes build on each other: the second append to a list adds to
     // what the first left.
     let mut working: BTreeMap<Location, Option<Value>> = BTreeMap::new();
     let mut order: Vec<Location> = Vec::new();
-    for (index, (action, value)) in automation.then.iter().zip(values).enumerate() {
-        let Some(slot) = automation.slot_at(action.handle()) else {
-            return Err(Failure::one(Part::Action(index), "names no value"));
-        };
+    let mut ordered: std::collections::BTreeSet<Location> = std::collections::BTreeSet::new();
+    for Planned {
+        part,
+        slot,
+        append,
+        value,
+    } in planned
+    {
+        // The property is written whole: a value inside it is replaced
+        // there, the dictionaries on the way kept (DR-0065).
         let location = slot.location();
+        let whole = location.whole();
         let current = working
-            .get(&location)
+            .get(&whole)
             .cloned()
-            .unwrap_or_else(|| stored.get(&location).cloned());
-        let property = location.property.clone();
-        let next = match action {
-            Action::Set { .. } => values::stored_value(&property, current.as_ref(), value),
-            Action::Append { .. } => values::appended_value(current.as_ref(), value).map(Some),
+            .unwrap_or_else(|| stored.get(&whole).cloned());
+        let at = values::value_at(current.as_ref(), &location.path);
+        let property = location
+            .path
+            .is_empty()
+            .then_some(location.property.as_str());
+        let next = if append {
+            values::appended_value(at, value).map(Some)
+        } else {
+            values::stored_value(property, at, value)
         }
-        .map_err(|error| Failure::one(Part::Action(index), format!("'{property}' {error}")))?;
-        if !order.contains(&location) {
-            order.push(location.clone());
+        .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
+        .map_err(|error| Failure::one(part, format!("'{}' {error}", location.label())))?;
+        if ordered.insert(whole.clone()) {
+            order.push(whole.clone());
         }
-        working.insert(location, next);
+        working.insert(whole, next);
     }
     let writes = order
         .into_iter()
@@ -291,4 +493,46 @@ pub fn run(
         })
         .collect();
     Ok(Outcome::Ran { writes })
+}
+
+/// Refuses members that are not the lists' (DR-0065): a list the context
+/// does not hold, a member without the list's fields or with others, or
+/// more than [`MAX_MEMBERS`].
+fn check_members(automation: &Automation, members: &Members) -> Result<(), Failure> {
+    for (name, list) in members {
+        let Some((index, (_, handle))) = automation
+            .context
+            .iter()
+            .enumerate()
+            .find(|(_, (handle_name, _))| *handle_name == name)
+        else {
+            return Err(Failure::one(
+                Part::Definition,
+                format!("'{name}' is no list of this automation"),
+            ));
+        };
+        let Handle::List { fields, .. } = handle else {
+            return Err(Failure::one(
+                Part::Context(index),
+                format!("'{name}' is no list"),
+            ));
+        };
+        if list.len() > MAX_MEMBERS {
+            return Err(Failure::one(
+                Part::Context(index),
+                format!("'{name}' holds more than {MAX_MEMBERS} items"),
+            ));
+        }
+        for member in list {
+            if member.len() != fields.len()
+                || fields.keys().any(|field| !member.contains_key(field))
+            {
+                return Err(Failure::one(
+                    Part::Context(index),
+                    format!("an item of '{name}' has not the list's fields"),
+                ));
+            }
+        }
+    }
+    Ok(())
 }

@@ -20,7 +20,7 @@ export type ValueType = PropertyType
  */
 export type DslType =
   | { type: Exclude<ValueType, 'list' | 'date'> | 'time' | 'duration' | 'any' | 'nothing' }
-  | { type: 'list'; item?: ValueType }
+  | { type: 'list'; item?: DslType }
   | { type: 'record'; fields: Record<string, DslType> }
 
 /** One stored value: a property of the page or of another document. */
@@ -30,6 +30,11 @@ export interface Slot {
   document?: string
   type?: ValueType
   item_type?: ValueType
+  /**
+   * The keys, from the property in, of a value inside dictionaries
+   * (DR-0065, FR-AUTO-076): `['owner', 'email']`. None for the property.
+   */
+  path?: string[]
 }
 
 /**
@@ -37,13 +42,15 @@ export interface Slot {
  * editor alone: nothing that checks or runs an automation reads it.
  */
 interface ValueSource {
-  kind: 'property' | 'cell' | 'row' | 'entry'
+  kind: 'property' | 'cell' | 'row' | 'entry' | 'checklist' | 'table'
   /** How people read it: `Status`, `Tasks › Write spec`. */
   label: string
   /** The block it is of: a table, a checklist. */
   block?: string
   /** A field's label, by the field's name: a column's name. */
   fields?: Record<string, string>
+  /** A table list's field's column, by the field's name (DR-0065). */
+  columns?: Record<string, string>
 }
 
 /**
@@ -53,6 +60,12 @@ interface ValueSource {
 export type AutomationHandle =
   | ({ kind: 'property'; source?: ValueSource } & Slot)
   | { kind: 'object'; fields: Record<string, Slot>; source?: ValueSource }
+  /**
+   * A whole checklist or table (DR-0065): a list of objects, its members
+   * looked up when it runs; `fields` names each field's property in a
+   * member.
+   */
+  | { kind: 'list'; block: string; fields: Record<string, Slot>; source?: ValueSource }
 
 /** How a change fires: any change, or a list or dictionary gaining or losing an item or key. */
 export type ChangeKind = 'changed' | 'added' | 'removed'
@@ -70,12 +83,26 @@ export type ScheduleTrigger = { kind: 'schedule' } & (
 
 type AutomationTrigger = { kind: ChangeKind; handle: string } | ScheduleTrigger
 
-interface AutomationAction {
+interface AutomationWrite {
   kind: 'set' | 'append'
   handle: string
   /** A Rhai expression. */
   value: string
 }
+
+/**
+ * Writes in each item of a list (DR-0065, FR-AUTO-083): `list` is a list
+ * variable or what `filter` keeps of it; `then` writes the item's fields
+ * (`task.checked`) or other values, its values reading the item.
+ */
+interface AutomationForEach {
+  kind: 'for_each'
+  list: string
+  item: string
+  then: AutomationWrite[]
+}
+
+type AutomationAction = AutomationWrite | AutomationForEach
 
 export interface Automation {
   name: string
@@ -90,6 +117,10 @@ export interface Automation {
 interface Location {
   document?: string
   property: string
+  /** The keys of a value inside the property (FR-AUTO-076). */
+  path?: string[]
+  /** The property in every member of this block's list (DR-0065). */
+  block?: string
 }
 
 interface AutomationAnalysis {
@@ -100,6 +131,8 @@ interface AutomationAnalysis {
   reads: Location[]
   writes: Location[]
   documents: string[]
+  /** The blocks whose lists it uses (DR-0065). */
+  lists?: string[]
 }
 
 export type AutomationPart =
@@ -179,7 +212,12 @@ export function storedValueType(stored: unknown): ValueType {
 function slotType(slot: Slot): DslType {
   if (!slot.type) return { type: 'any' }
   return slot.type === 'list'
-    ? { type: 'list', ...(slot.item_type ? { item: slot.item_type } : {}) }
+    ? {
+        type: 'list',
+        ...(slot.item_type
+          ? { item: slot.item_type === 'list' ? { type: 'list' } : valueDslType(slot.item_type) }
+          : {}),
+      }
     : valueDslType(slot.type)
 }
 
@@ -193,7 +231,8 @@ export function handleType(handle: AutomationHandle): DslType {
   if (handle.kind === 'property') return slotType(handle)
   const fields: Record<string, DslType> = {}
   for (const [name, slot] of Object.entries(handle.fields)) fields[name] = slotType(slot)
-  return { type: 'record', fields }
+  const record: DslType = { type: 'record', fields }
+  return handle.kind === 'list' ? { type: 'list', item: record } : record
 }
 
 /** A type in words, as the checker's messages say it. */
@@ -208,7 +247,7 @@ export function typeLabel(type: DslType): string {
         .map(([name, field]) => `${name}: ${typeLabel(field)}`)
         .join(', ')} }`
     case 'list':
-      return type.item ? `list of ${VALUE_TYPE_LABELS[type.item]}` : 'list'
+      return type.item ? `list of ${typeLabel(type.item)}` : 'list'
     case 'time':
       return 'date'
     case 'duration':
@@ -218,11 +257,15 @@ export function typeLabel(type: DslType): string {
   }
 }
 
-/** Every value a variable holds, with the field it is. */
+/**
+ * Every value a variable holds, with the field it is; none for a list,
+ * whose values are its members', looked up when it runs.
+ */
 export function handleSlots(handle: AutomationHandle): Array<{ field: string | null; slot: Slot }> {
+  if (handle.kind === 'list') return []
   if (handle.kind === 'property') {
-    const { name, document, type, item_type } = handle
-    return [{ field: null, slot: { name, document, type, item_type } }]
+    const { name, document, type, item_type, path } = handle
+    return [{ field: null, slot: { name, document, type, item_type, ...(path?.length ? { path } : {}) } }]
   }
   return Object.entries(handle.fields).map(([field, slot]) => ({ field, slot }))
 }
@@ -248,6 +291,7 @@ export function slotsAt(context: Record<string, AutomationHandle>, path: string)
 /** Whether an automation uses a value of another document. */
 export function usesOtherDocuments(automation: Automation): boolean {
   return Object.values(automation.context ?? {}).some((handle) =>
+    handle.kind === 'list' ||
     handleSlots(handle).some(({ slot }) => !!slot.document),
   )
 }
@@ -279,50 +323,74 @@ export interface PageVariable {
   handle: AutomationHandle
 }
 
-/** One step of a picker that goes down a page's values (FR-AUTO-051). */
-export interface PickerLevel {
-  /** What lies below, each opened to go further down. */
-  groups: Array<{ name: string; count: number; hint?: string }>
-  /** What can be picked here. */
-  variables: PageVariable[]
+/**
+ * One step of a picker's level (FR-AUTO-051, FR-AUTO-080): a value to
+ * pick, a step to open (a table, a checklist), or a value that holds more
+ * (a row, an entry, a dictionary), picked itself or opened.
+ */
+export interface PickerEntry {
+  /** What it is called here; in a search, its whole label. */
+  name: string
+  /** What picking it gives; none for a step that is only opened. */
+  variable?: PageVariable
+  /** How many values lie below it: none when it does not open. */
+  count: number
+  /** A short look at it: a row's first cell, an entry's label. */
+  hint?: string
 }
 
 /**
- * What a picker shows at `trail`: the groups below it and the variables
- * that lie there. With a `query`, every variable below `trail` that
- * matches it, whatever its depth.
+ * What a picker shows at `trail`, in the page's order: each value that
+ * lies there and each step below, one entry where a value holds more.
+ * With a `query`, every value below `trail` that matches it, whatever its
+ * depth.
  */
 export function pickerLevel(
   variables: readonly PageVariable[],
   trail: readonly string[],
   query = '',
-): PickerLevel {
+): PickerEntry[] {
   const below = variables.filter((variable) =>
     trail.every((step, index) => variable.path[index] === step),
   )
   const needle = query.trim().toLowerCase()
   if (needle !== '') {
-    return {
-      groups: [],
-      variables: below.filter((variable) =>
+    return below
+      .filter((variable) =>
         `${variable.label} ${variable.description} ${variable.preview ?? ''} ${(variable.hints ?? []).join(' ')}`
           .toLowerCase()
           .includes(needle),
-      ),
+      )
+      .map((variable) => ({ name: variable.label, variable, count: 0, hint: variable.preview }))
+  }
+  const entries: PickerEntry[] = []
+  const steps = new Map<string, PickerEntry>()
+  const step = (name: string): PickerEntry => {
+    let entry = steps.get(name)
+    if (!entry) {
+      entry = { name, count: 0 }
+      steps.set(name, entry)
+      entries.push(entry)
     }
+    return entry
   }
-  const groups = new Map<string, { count: number; hint?: string }>()
   for (const variable of below) {
-    const step = variable.path[trail.length]
-    if (step === undefined) continue
-    const group = groups.get(step) ?? { count: 0, hint: variable.hints?.[trail.length] }
-    group.count += 1
-    groups.set(step, group)
+    if (variable.path.length > trail.length) {
+      const entry = step(variable.path[trail.length])
+      entry.count += 1
+      entry.hint ??= variable.hints?.[trail.length] || undefined
+      continue
+    }
+    const entry = step(variable.name)
+    if (entry.variable) {
+      // Two values of one name: each its own entry.
+      entries.push({ name: variable.name, variable, count: 0, hint: variable.preview })
+      continue
+    }
+    entry.variable = variable
+    if (variable.preview) entry.hint = variable.preview
   }
-  return {
-    groups: [...groups].map(([name, group]) => ({ name, ...group })),
-    variables: below.filter((variable) => variable.path.length === trail.length),
-  }
+  return entries
 }
 
 const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {
@@ -330,6 +398,8 @@ const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {
   cell: 'Table cell',
   row: 'Table row',
   entry: 'Checklist entry',
+  checklist: 'Checklist',
+  table: 'Table',
 }
 
 /** The line a picker shows under a variable's label. */
@@ -340,8 +410,12 @@ export function variableDescription(handle: AutomationHandle): string {
 
 /** Where a variable's values are, to tell two variables apart. */
 export function variableKey(handle: AutomationHandle): string {
+  if (handle.kind === 'list') return `list=${handle.block}`
   return handleSlots(handle)
-    .map(({ field, slot }) => `${field ?? ''}=${slot.document ?? ''}|${slot.name}`)
+    .map(
+      ({ field, slot }) =>
+        `${field ?? ''}=${slot.document ?? ''}|${slot.name}${slot.path?.length ? `|${JSON.stringify(slot.path)}` : ''}`,
+    )
     .join('&')
 }
 
@@ -491,13 +565,26 @@ export type ScheduleBlock = { kind: 'schedule' } & (
 
 type TriggerBlock = { kind: ChangeKind; target: string } | ScheduleBlock
 
-export interface ActionBlock {
+interface WriteBlock {
   kind: 'set' | 'append'
   /** The path of the value it writes: `status`, `task.checked`. */
   target: string
   /** An expression of the DSL. */
   value: string
 }
+
+/** A For each as the editor holds it (FR-AUTO-083). */
+export interface ForEachBlock {
+  kind: 'for_each'
+  /** The list it goes through: a list variable, or what `filter` keeps. */
+  list: string
+  /** The name its writes call the item by. */
+  item: string
+  /** What it writes in each item; stored as its `then`. */
+  writes: WriteBlock[]
+}
+
+export type ActionBlock = WriteBlock | ForEachBlock
 
 interface DraftVariable {
   name: string
@@ -642,10 +729,62 @@ export function renameVariable(draft: AutomationDraft, index: number, next: stri
   for (const trigger of draft.when) if (trigger.kind !== 'schedule') trigger.target = path(trigger.target)
   draft.conditions = draft.conditions.map((condition) => renameInExpression(condition, old, name))
   for (const action of draft.actions) {
+    if (action.kind === 'for_each') {
+      action.list = renameInExpression(action.list, old, name)
+      // The item's own fields keep its name.
+      for (const write of action.writes) {
+        if (write.target !== action.item && !write.target.startsWith(`${action.item}.`))
+          write.target = path(write.target)
+        write.value = renameInExpression(write.value, old, name)
+      }
+      continue
+    }
     action.target = path(action.target)
     action.value = renameInExpression(action.value, old, name)
   }
   return null
+}
+
+/** The list variable a For each's list starts from, when it names one. */
+function eachList(draft: AutomationDraft, each: ForEachBlock): Extract<AutomationHandle, { kind: 'list' }> | null {
+  // As the core reads it: the name a `filter` chain starts from.
+  const root = /^[\s(]*([A-Za-z_][A-Za-z0-9_]*)/.exec(each.list)?.[1]
+  const handle = root ? draftContext(draft)[root] : undefined
+  return handle?.kind === 'list' ? handle : null
+}
+
+/**
+ * The names a For each's writes may use (FR-AUTO-083): the draft's, and
+ * the item, an object of the list's fields.
+ */
+export function forEachEnv(draft: AutomationDraft, each: ForEachBlock): Record<string, DslType> {
+  const env = draftEnv(draft)
+  const list = eachList(draft, each)
+  const item = each.item.trim()
+  if (item !== '') {
+    const type = list ? handleType(list) : null
+    env[item] = type?.type === 'list' && type.item ? type.item : { type: 'any' }
+  }
+  return env
+}
+
+/**
+ * What a For each's writes may write (FR-AUTO-083): the item's fields,
+ * then each single value of the draft.
+ */
+export function forEachPaths(draft: AutomationDraft, each: ForEachBlock): PathOption[] {
+  const list = eachList(draft, each)
+  const item = each.item.trim()
+  const fields: PathOption[] =
+    list && item !== ''
+      ? Object.entries(list.fields).map(([field, slot]) => ({
+          path: `${item}.${field}`,
+          label: `${item} › ${list.source?.fields?.[field] ?? field}`,
+          type: slotType(slot),
+          single: true,
+        }))
+      : []
+  return [...fields, ...draftPaths(draft).filter((entry) => entry.single)]
 }
 
 /** The context a draft's variables make, by name; a later name wins. */
@@ -679,13 +818,15 @@ export function draftPaths(draft: AutomationDraft): PathOption[] {
   for (const { name, handle } of draft.variables) {
     const label = handle.source?.label ?? name
     paths.push({ path: name, label, type: handleType(handle), single: handle.kind === 'property' })
-    if (handle.kind !== 'object') continue
+    if (handle.kind === 'property') continue
+    // A list's field is its field in every member: watched, never written
+    // whole (DR-0065).
     for (const [field, slot] of Object.entries(handle.fields)) {
       paths.push({
         path: `${name}.${field}`,
         label: `${label} › ${handle.source?.fields?.[field] ?? field}`,
         type: slotType(slot),
-        single: true,
+        single: handle.kind === 'object',
       })
     }
   }
@@ -710,8 +851,15 @@ export function changeKinds(
 }
 
 /** The type an action's value must give: the target's, or a list's items'. */
-export function actionExpectedType(draft: AutomationDraft, action: ActionBlock): DslType | null {
-  const target = draftPaths(draft).find((entry) => entry.path === action.target && entry.single)
+export function actionExpectedType(
+  draft: AutomationDraft,
+  action: ActionBlock,
+  each?: ForEachBlock,
+): DslType | null {
+  // A For each writes nothing itself: its writes have their types.
+  if (action.kind === 'for_each') return null
+  const paths = each ? forEachPaths(draft, each) : draftPaths(draft)
+  const target = paths.find((entry) => entry.path === action.target && entry.single)
   if (!target || target.type.type === 'any') return null
   if (action.kind === 'set') {
     // Links, colours, pages, members, places, and dictionaries are written
@@ -719,8 +867,8 @@ export function actionExpectedType(draft: AutomationDraft, action: ActionBlock):
     const loose = ['url', 'color', 'reference', 'user', 'coordinates', 'dict']
     return loose.includes(target.type.type) ? null : target.type
   }
-  if (target.type.type === 'list' && target.type.item && target.type.item !== 'list')
-    return valueDslType(target.type.item)
+  if (target.type.type === 'list' && target.type.item && target.type.item.type !== 'list')
+    return target.type.item
   return null
 }
 
@@ -1039,11 +1187,21 @@ export function draftFromAutomation(id: string, automation: Automation): Automat
         : { kind: trigger.kind, target: trigger.handle },
     ),
     conditions: [...(automation.if ?? [])],
-    actions: (automation.then ?? []).map((action) => ({
-      kind: action.kind,
-      target: action.handle,
-      value: action.value,
-    })),
+    actions: (automation.then ?? []).map(
+      (action): ActionBlock =>
+        action.kind === 'for_each'
+          ? {
+              kind: 'for_each',
+              list: action.list,
+              item: action.item,
+              writes: action.then.map((write) => ({
+                kind: write.kind,
+                target: write.handle,
+                value: write.value,
+              })),
+            }
+          : { kind: action.kind, target: action.handle, value: action.value },
+    ),
   }
 }
 
@@ -1060,11 +1218,22 @@ export function automationFromDraft(draft: AutomationDraft): Automation {
     ),
     if: draft.conditions.map((condition) => condition.trim()),
     // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
-    then: draft.actions.map((action) => ({
-      kind: action.kind,
-      handle: action.target,
-      value: action.value.trim(),
-    })),
+    then: draft.actions.map(
+      (action): AutomationAction =>
+        action.kind === 'for_each'
+          ? {
+              kind: 'for_each',
+              list: action.list.trim(),
+              item: action.item.trim(),
+              // biome-ignore lint/suspicious/noThenProperty: a For each's stored THEN list (DR-0065); an array is no thenable.
+              then: action.writes.map((write) => ({
+                kind: write.kind,
+                handle: write.target,
+                value: write.value.trim(),
+              })),
+            }
+          : { kind: action.kind, handle: action.target, value: action.value.trim() },
+    ),
   }
 }
 
@@ -1089,14 +1258,26 @@ export function parseAutomations(json: string): Array<[string, Automation]> {
 export function locationLabels(automation: Automation, locations: readonly Location[]): string[] {
   return locations.map((location) => {
     for (const handle of Object.values(automation.context ?? {})) {
+      if (handle.kind === 'list') {
+        if (handle.block !== location.block) continue
+        const label = handle.source?.label ?? handle.block
+        const field = Object.entries(handle.fields).find(([, slot]) => slot.name === location.property)?.[0]
+        if (field) return `${label} › ${handle.source?.fields?.[field] ?? field}`
+        continue
+      }
       for (const { field, slot } of handleSlots(handle)) {
-        if (slot.name !== location.property || (slot.document ?? undefined) !== location.document)
+        if (
+          location.block !== undefined ||
+          slot.name !== location.property ||
+          (slot.document ?? undefined) !== location.document ||
+          JSON.stringify(slot.path ?? []) !== JSON.stringify(location.path ?? [])
+        )
           continue
         const label = handle.source?.label ?? location.property
         return field ? `${label} › ${handle.source?.fields?.[field] ?? field}` : label
       }
     }
-    return location.property
+    return [location.property, ...(location.path ?? [])].join(' › ')
   })
 }
 

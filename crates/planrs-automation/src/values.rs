@@ -44,7 +44,16 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
     match stored {
         None => Value::Null,
         Some(stored) => typed(stored).map_or_else(
-            || stored.clone(),
+            // An untyped object is a dictionary: its entries as values.
+            || match stored {
+                Value::Object(entries) => Value::Object(
+                    entries
+                        .iter()
+                        .map(|(key, entry)| (key.clone(), script_value(Some(entry))))
+                        .collect(),
+                ),
+                other => other.clone(),
+            },
             |(kind, record)| {
                 let value = record.get("value").cloned().unwrap_or(Value::Null);
                 // A link, a page, and a member read as text: the address
@@ -53,6 +62,19 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
                     "url" => "href",
                     "reference" => "$ref",
                     "user" => "$user",
+                    // A dictionary's entries read as their values, at any
+                    // depth (DR-0065).
+                    "dict" => {
+                        return match value {
+                            Value::Object(entries) => Value::Object(
+                                entries
+                                    .iter()
+                                    .map(|(key, entry)| (key.clone(), script_value(Some(entry))))
+                                    .collect(),
+                            ),
+                            other => other,
+                        };
+                    }
                     _ => return value,
                 };
                 match value.get(key) {
@@ -64,14 +86,75 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
     }
 }
 
+/// The entries of a dictionary as stored: a typed one's value, or an
+/// untyped object.
+fn entries(stored: &Value) -> Option<&Map<String, Value>> {
+    match typed(stored) {
+        Some(("dict", record)) => record.get("value")?.as_object(),
+        Some(_) => None,
+        None => stored.as_object(),
+    }
+}
+
+/// The value stored at `path` inside `stored` (DR-0065): the entry of each
+/// dictionary in turn; `stored` itself for none. None when a key is not
+/// there or a value on the way is no dictionary.
+#[must_use]
+pub(crate) fn value_at<'a>(stored: Option<&'a Value>, path: &[String]) -> Option<&'a Value> {
+    path.iter()
+        .try_fold(stored?, |value, key| entries(value)?.get(key))
+}
+
+/// `current` with the value at `path` replaced by `entry` (`None` removes
+/// it): each dictionary on the way rebuilt with its type, one not there
+/// made. Fails where a value on the way is not a dictionary.
+pub(crate) fn with_value_at(
+    current: Option<&Value>,
+    path: &[String],
+    entry: Option<Value>,
+) -> Result<Option<Value>, String> {
+    let Some((key, rest)) = path.split_first() else {
+        return Ok(entry);
+    };
+    // Removing what is not there changes nothing: no dictionary is made.
+    if entry.is_none() && value_at(current, path).is_none() {
+        return Ok(current.cloned());
+    }
+    let mut held = match current {
+        None => Map::new(),
+        Some(current) => entries(current)
+            .cloned()
+            .ok_or_else(|| format!("holds no dictionary to hold '{key}'"))?,
+    };
+    match with_value_at(held.get(key), rest, entry)? {
+        Some(value) => {
+            held.insert(key.clone(), value);
+        }
+        None => {
+            held.remove(key);
+        }
+    }
+    // A typed dictionary keeps its other fields; an untyped one stays so.
+    Ok(Some(match current {
+        Some(typed_dict @ Value::Object(record)) if typed(typed_dict).is_some() => {
+            let mut record = record.clone();
+            record.insert("value".into(), Value::Object(held));
+            Value::Object(record)
+        }
+        Some(_) => Value::Object(held),
+        None => typed_value("dict", Value::Object(held), None),
+    }))
+}
+
 /// What is stored when an expression writes `value` over `current`: `None`
-/// removes the property.
+/// removes the property. `property` is the property's name, or none for a
+/// value inside one.
 pub(crate) fn stored_value(
-    property: &str,
+    property: Option<&str>,
     current: Option<&Value>,
     value: Value,
 ) -> Result<Option<Value>, String> {
-    if property == TITLE {
+    if property == Some(TITLE) {
         // A page's title is a bare string, which the page always has.
         return match value {
             Value::String(title) => Ok(Some(Value::String(title))),
@@ -314,33 +397,33 @@ mod tests {
     fn a_write_keeps_the_type_the_value_fits() {
         let date = json!({ "type": "date", "value": "2026-01-01" });
         assert_eq!(
-            stored_value("Due", Some(&date), json!("2026-12-03")).unwrap(),
+            stored_value(Some("Due"), Some(&date), json!("2026-12-03")).unwrap(),
             Some(json!({ "type": "date", "value": "2026-12-03" }))
         );
         assert_eq!(
-            stored_value("Due", Some(&date), json!("soon")).unwrap(),
+            stored_value(Some("Due"), Some(&date), json!("soon")).unwrap(),
             Some(json!({ "type": "string", "value": "soon" }))
         );
         let integer = json!({ "type": "integer", "value": 1 });
         assert_eq!(
-            stored_value("Count", Some(&integer), json!(2.5)).unwrap(),
+            stored_value(Some("Count"), Some(&integer), json!(2.5)).unwrap(),
             Some(json!({ "type": "float", "value": 2.5 }))
         );
         assert_eq!(
-            stored_value("Label", Some(&json!("label")), json!("New label")).unwrap(),
+            stored_value(Some("Label"), Some(&json!("label")), json!("New label")).unwrap(),
             Some(json!("New label"))
         );
         assert_eq!(
-            stored_value("Done", None, json!(true)).unwrap(),
+            stored_value(Some("Done"), None, json!(true)).unwrap(),
             Some(json!({ "type": "boolean", "value": true }))
         );
         assert_eq!(
-            stored_value("Count", Some(&integer), Value::Null).unwrap(),
+            stored_value(Some("Count"), Some(&integer), Value::Null).unwrap(),
             None
         );
         let link = json!({ "type": "url", "value": { "href": "https://a.example" } });
         assert_eq!(
-            stored_value("Site", Some(&link), json!("https://b.example")).unwrap(),
+            stored_value(Some("Site"), Some(&link), json!("https://b.example")).unwrap(),
             Some(json!({ "type": "url", "value": { "href": "https://b.example" } }))
         );
     }
@@ -354,13 +437,13 @@ mod tests {
         let page = json!({ "type": "reference", "value": { "$ref": "p1" } });
         assert_eq!(script_value(Some(&page)), json!("p1"));
         assert_eq!(
-            stored_value("Owner page", Some(&page), json!("p2")).unwrap(),
+            stored_value(Some("Owner page"), Some(&page), json!("p2")).unwrap(),
             Some(json!({ "type": "reference", "value": { "$ref": "p2" } }))
         );
         let member = json!({ "type": "user", "value": { "$user": "u1" } });
         assert_eq!(script_value(Some(&member)), json!("u1"));
         assert_eq!(
-            stored_value("Owner", Some(&member), json!("u2")).unwrap(),
+            stored_value(Some("Owner"), Some(&member), json!("u2")).unwrap(),
             Some(json!({ "type": "user", "value": { "$user": "u2" } }))
         );
         assert_eq!(
@@ -372,14 +455,14 @@ mod tests {
     #[test]
     fn a_title_stays_text_and_dates_are_strict() {
         assert_eq!(
-            stored_value("title", Some(&json!("Old")), json!("New")).unwrap(),
+            stored_value(Some("title"), Some(&json!("Old")), json!("New")).unwrap(),
             Some(json!("New"))
         );
-        assert!(stored_value("title", Some(&json!("Old")), json!(3)).is_err());
-        assert!(stored_value("title", Some(&json!("Old")), Value::Null).is_err());
+        assert!(stored_value(Some("title"), Some(&json!("Old")), json!(3)).is_err());
+        assert!(stored_value(Some("title"), Some(&json!("Old")), Value::Null).is_err());
         let date = json!({ "type": "date", "value": "2026-01-01" });
         assert_eq!(
-            stored_value("Due", Some(&date), json!("+2026-1-01")).unwrap(),
+            stored_value(Some("Due"), Some(&date), json!("+2026-1-01")).unwrap(),
             Some(json!({ "type": "string", "value": "+2026-1-01" }))
         );
     }
@@ -397,7 +480,7 @@ mod tests {
 
     #[test]
     fn integers_no_reader_holds_are_refused() {
-        assert!(stored_value("Big", None, json!(9_007_199_254_740_993_i64)).is_err());
+        assert!(stored_value(Some("Big"), None, json!(9_007_199_254_740_993_i64)).is_err());
         assert!(appended_value(None, json!([9_007_199_254_740_993_i64])).is_err());
     }
 
@@ -414,5 +497,81 @@ mod tests {
         );
         assert!(appended_value(Some(&json!({ "type": "integer", "value": 1 })), json!(2)).is_err());
         assert!(appended_value(Some(&list), Value::Null).is_err());
+    }
+
+    // FR-AUTO-076, FR-AUTO-078 (DR-0065): a dictionary reads as its
+    // entries' values at any depth; a value inside it is found by its keys
+    // and replaced there, the rest kept, the dictionaries on the way made.
+    #[test]
+    fn a_value_inside_a_dictionary_is_read_and_replaced_by_its_keys() {
+        let meta = json!({
+            "type": "dict",
+            "value": {
+                "stage": "beta",
+                "owner": { "type": "dict", "value": { "email": { "type": "string", "value": "a@x" } } }
+            }
+        });
+        assert_eq!(
+            script_value(Some(&meta)),
+            json!({ "stage": "beta", "owner": { "email": "a@x" } })
+        );
+        let keys = |keys: &[&str]| keys.iter().map(|key| (*key).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            value_at(Some(&meta), &keys(&["owner", "email"])),
+            Some(&json!({ "type": "string", "value": "a@x" }))
+        );
+        assert_eq!(value_at(Some(&meta), &keys(&["stage", "x"])), None);
+        assert_eq!(value_at(Some(&meta), &keys(&["nope"])), None);
+        assert_eq!(value_at(Some(&meta), &[]), Some(&meta));
+
+        let email = stored_value(
+            None,
+            value_at(Some(&meta), &keys(&["owner", "email"])),
+            json!("b@x"),
+        )
+        .unwrap();
+        let written = with_value_at(Some(&meta), &keys(&["owner", "email"]), email)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            written,
+            json!({
+                "type": "dict",
+                "value": {
+                    "stage": "beta",
+                    "owner": { "type": "dict", "value": { "email": { "type": "string", "value": "b@x" } } }
+                }
+            })
+        );
+        // Removed with nothing; made where it was not.
+        let removed = with_value_at(Some(&meta), &keys(&["stage"]), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            script_value(Some(&removed)),
+            json!({ "owner": { "email": "a@x" } })
+        );
+        let made = with_value_at(None, &keys(&["a", "b"]), Some(json!(1)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(script_value(Some(&made)), json!({ "a": { "b": 1 } }));
+        // Through a value that is no dictionary, nothing is written.
+        assert!(with_value_at(Some(&meta), &keys(&["stage", "x"]), Some(json!(1))).is_err());
+        // Removing what is not there writes nothing (no dictionaries made).
+        assert_eq!(with_value_at(None, &keys(&["a", "b"]), None).unwrap(), None);
+        assert_eq!(
+            with_value_at(Some(&meta), &keys(&["nope", "x"]), None).unwrap(),
+            Some(meta.clone())
+        );
+        // An untyped dictionary reads its typed entries as values too.
+        assert_eq!(
+            script_value(Some(&json!({ "a": { "type": "string", "value": "x" } }))),
+            json!({ "a": "x" })
+        );
+        // A key called title is no page's title.
+        assert_eq!(
+            stored_value(None, Some(&json!("Old")), json!(3)).unwrap(),
+            Some(json!({ "type": "integer", "value": 3 }))
+        );
     }
 }

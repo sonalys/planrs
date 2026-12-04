@@ -2020,10 +2020,8 @@ impl CrdtDocument {
         ),
         CrdtError,
     > {
-        let here = |property: &String| planrs_automation::Location {
-            document: None,
-            property: property.clone(),
-        };
+        let here =
+            |property: &String| planrs_automation::Location::property(None, property.clone());
         let stored = self
             .get_properties()?
             .iter()
@@ -3598,6 +3596,9 @@ mod wasm {
     /// names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
     /// changed?, old? }]` (`changed` with `old`, the value before the change
     /// that fired it, `null` for none: FR-AUTO-053),
+    /// `members_json` the members of its lists by the list's name, each a
+    /// member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
+    /// DR-0065; `{}` for none),
     /// `fired_json` `{ kind: "schedule" }` for a schedule; for a change
     /// anything else, and the trigger it fires is told from the changed
     /// values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
@@ -3612,6 +3613,7 @@ mod wasm {
     pub fn run_automation(
         definition_json: &str,
         stored_json: &str,
+        members_json: &str,
         fired_json: &str,
         now: f64,
     ) -> Result<String, JsValue> {
@@ -3633,10 +3635,7 @@ mod wasm {
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for entry in stored {
-            let location = planrs_automation::Location {
-                document: entry.document,
-                property: entry.property,
-            };
+            let location = planrs_automation::Location::property(entry.document, entry.property);
             if entry.changed {
                 previous.insert(
                     location.clone(),
@@ -3647,11 +3646,15 @@ mod wasm {
                 values.insert(location, entry.value);
             }
         }
+        let members: planrs_automation::Members =
+            serde_json::from_str(members_json).map_err(js_error)?;
         let fired: serde_json::Value = serde_json::from_str(fired_json).map_err(js_error)?;
         let scheduled = fired.get("kind").and_then(serde_json::Value::as_str) == Some("schedule");
         let fired = if scheduled {
             planrs_automation::Fired::Schedule
-        } else if let Some(fired) = planrs_automation::fired(&automation, &values, &previous) {
+        } else if let Some(fired) =
+            planrs_automation::fired_with(&automation, &values, &previous, &members)
+        {
             fired
         } else {
             return Ok(r#"{"outcome":"idle"}"#.to_owned());
@@ -3661,7 +3664,14 @@ mod wasm {
             reason = "milliseconds since the epoch fit an i64 for millions of years"
         )]
         let now = now as i64;
-        let report = match planrs_automation::run(&automation, &values, &previous, &fired, now) {
+        let report = match planrs_automation::run_with(
+            &automation,
+            &values,
+            &previous,
+            &members,
+            &fired,
+            now,
+        ) {
             Ok(outcome) => serde_json::to_value(outcome).map_err(js_error)?,
             Err(failure) => serde_json::json!({
                 "outcome": "failed",

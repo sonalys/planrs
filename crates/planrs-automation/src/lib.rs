@@ -20,10 +20,13 @@ pub use analysis::{
     Analysis, MAX_ACTIONS, MAX_CONDITIONS, MAX_EXPRESSION_BYTES, MAX_HANDLES, MAX_NAME_BYTES,
     MAX_TRIGGERS, Problem, analyze, conflicts,
 };
-pub use engine::MAX_OPERATIONS;
+pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::listing;
-pub use model::{Action, Automation, Handle, Location, Part, Slot, Trigger, ValueType, split_path};
-pub use run::{Failure, Fired, Outcome, Write, fired, run};
+pub use model::{
+    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger, ValueType,
+    split_path,
+};
+pub use run::{Failure, Fired, Outcome, Write, fired, fired_with, run, run_with};
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 
 /// NFR-AUTO-002: runs automation code that reads what a member wrote, and
@@ -80,10 +83,7 @@ mod tests {
 
     /// A property of the automation's own document.
     fn here(property: &str) -> Location {
-        Location {
-            document: None,
-            property: property.to_owned(),
-        }
+        Location::property(None, property.to_owned())
     }
 
     fn stored(progress: i64, status: &str) -> BTreeMap<Location, Value> {
@@ -355,6 +355,105 @@ mod tests {
         );
     }
 
+    // FR-AUTO-074 (DR-0065): a lambda applied to itself, the one way to
+    // recurse without names, is refused when it is saved; run on the engine
+    // anyway, its limits end it, and soon.
+    #[test]
+    fn every_expression_ends() {
+        let looping =
+            "[|g| [g].filter(g).count() > 0].filter(|g| [g].filter(g).count() > 0).count() > 0";
+        let mut automation = mark_done();
+        automation.conditions = vec![looping.to_owned()];
+        let problems = analyze(&automation).unwrap_err();
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.part == Part::Condition(0)),
+            "{problems:?}"
+        );
+
+        let ast = engine::compile(&engine::Bindings::names([]), looping).unwrap();
+        let mut values =
+            engine::Bindings::values([], 0, &Value::Null, (Value::Null, dsl::Type::Any)).unwrap();
+        let started = std::time::Instant::now();
+        assert!(engine::evaluate(&mut values, &ast).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    // NFR-AUTO-002, DR-0065: a lambda that reads the value its list
+    // function goes through fails at once, as an error: Rhai is built
+    // without `sync`, which would wait for the value with
+    // `std::thread::sleep`, a panic in WASM.
+    #[test]
+    fn a_lambda_reading_what_it_goes_through_fails_at_once() {
+        let names = ["tags", "status", "row"];
+        let typed = |name: &str| match name {
+            "tags" => (json!(["a", "b"]), dsl::Type::List { item: None }),
+            "status" => (json!("a"), dsl::Type::String),
+            _ => (json!({ "tags": ["a"], "owner": "a" }), dsl::Type::Dict),
+        };
+        for expression in [
+            "tags.filter(|t| tags.len() > 1)",
+            "old.tags.filter(|t| t != old.status)",
+            "row.tags.any(|t| t == row.owner)",
+            "tags.map(|t| t).filter(|t| tags.len() > 1)",
+            "tags.filter(|t| tags[0] != t)",
+        ] {
+            let ast = engine::compile(&engine::Bindings::names(names), expression).unwrap();
+            let mut values = engine::Bindings::values(
+                names.map(|name| {
+                    let (value, ty) = typed(name);
+                    (name.to_owned(), value, ty)
+                }),
+                0,
+                &Value::Null,
+                (
+                    json!({ "tags": ["a", "b"], "status": "a" }),
+                    dsl::Type::Dict,
+                ),
+            )
+            .unwrap();
+            // Refused when saved, too.
+            let mut automation = automation(json!({
+                "name": "Race",
+                "context": {
+                    "tags": { "kind": "property", "name": "Tags", "type": "list", "item_type": "string" },
+                    "status": { "kind": "property", "name": "Status", "type": "string" },
+                    "row": {
+                        "kind": "object",
+                        "fields": {
+                            "tags": { "name": "Tags", "document": "r1", "type": "list", "item_type": "string" },
+                            "owner": { "name": "Owner", "document": "r1", "type": "string" }
+                        }
+                    }
+                },
+                "when": [{ "kind": "changed", "handle": "status" }],
+                "then": [{ "kind": "set", "handle": "status", "value": "\"x\"" }]
+            }));
+            automation.conditions = vec![format!("({expression}) != ()")];
+            let problems = analyze(&automation).unwrap_err();
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.message.contains("which it goes through")
+                        || problem.message.starts_with("A function is written only")),
+                "{expression}: {problems:?}"
+            );
+            let started = std::time::Instant::now();
+            let result = engine::evaluate(&mut values, &ast);
+            // Without `sync`, a shared value is an `Rc`, not an `Arc`.
+            let _: std::rc::Rc<()> = rhai::Shared::new(());
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(40),
+                "{expression} waited"
+            );
+            assert!(
+                result.is_err_and(|error| error.contains("Data race")),
+                "{expression}"
+            );
+        }
+    }
+
     // NFR-AUTO-002: a panic in what the server calls is an error it goes
     // on from.
     #[test]
@@ -451,10 +550,7 @@ mod tests {
     }
 
     fn there(document: &str, property: &str) -> Location {
-        Location {
-            document: Some(document.to_owned()),
-            property: property.to_owned(),
-        }
+        Location::property(Some(document.to_owned()), property.to_owned())
     }
 
     // FR-AUTO-040, FR-AUTO-041: a value may be a property of another
@@ -612,6 +708,672 @@ mod tests {
         let mut watcher_off = watcher;
         watcher_off.enabled = false;
         assert!(conflicts("a2", &watcher_off, &others).is_empty());
+    }
+
+    /// A dictionary property `Meta` with a stage and an owner's email.
+    fn meta(stage: &str, email: &str) -> Value {
+        json!({
+            "type": "dict",
+            "value": {
+                "stage": { "type": "string", "value": stage },
+                "owner": { "type": "dict", "value": { "email": email } }
+            }
+        })
+    }
+
+    fn owner_watcher() -> Automation {
+        automation(json!({
+            "name": "Review on a new owner",
+            "context": {
+                "email": { "kind": "property", "name": "Meta", "path": ["owner", "email"], "type": "string" },
+                "stage": { "kind": "property", "name": "Meta", "path": ["stage"], "type": "string" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "changed", "handle": "email" }],
+            "then": [
+                { "kind": "set", "handle": "stage", "value": "\"review\"" },
+                { "kind": "set", "handle": "note", "value": "old.email + \" → \" + email" }
+            ]
+        }))
+    }
+
+    // FR-AUTO-076, FR-AUTO-077 (DR-0065): a value inside a dictionary is a
+    // variable of its own: it fires when it changes and not when another
+    // entry does, `old` reads it as it was, and a write replaces it there,
+    // keeping the dictionary's other entries.
+    #[test]
+    fn a_value_inside_a_dictionary_is_read_watched_and_written_there() {
+        let automation = owner_watcher();
+        let analysis = analyze(&automation).unwrap();
+        let at = |keys: &[&str]| Location {
+            path: keys.iter().map(|key| (*key).to_owned()).collect(),
+            ..here("Meta")
+        };
+        assert_eq!(analysis.watches, [at(&["owner", "email"])].into());
+        assert_eq!(analysis.writes, [at(&["stage"]), here("Note")].into());
+
+        let stored = BTreeMap::from([(here("Meta"), meta("beta", "b@x"))]);
+        // Only the stage changed: the owner's email is as it was.
+        let stage_only = BTreeMap::from([(here("Meta"), Some(meta("alpha", "b@x")))]);
+        assert_eq!(fired(&automation, &stored, &stage_only), None);
+        let new_owner = BTreeMap::from([(here("Meta"), Some(meta("beta", "a@x")))]);
+        let fired_by = fired(&automation, &stored, &new_owner).unwrap();
+        assert_eq!(
+            fired_by,
+            Fired::Changed {
+                handle: "email".into()
+            }
+        );
+        let Outcome::Ran { writes } =
+            run(&automation, &stored, &new_owner, &fired_by, NOON_2026_12_03).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].property, "Meta");
+        assert_eq!(writes[0].value, Some(meta("review", "b@x")));
+        assert_eq!(
+            writes[1].value,
+            Some(json!({ "type": "string", "value": "a@x → b@x" }))
+        );
+
+        // A whole dictionary reads as its entries' values (FR-AUTO-078).
+        let whole = automation_with_meta_whole();
+        let Outcome::Ran { writes } = run(
+            &whole,
+            &stored,
+            &BTreeMap::new(),
+            &Fired::Schedule,
+            NOON_2026_12_03,
+        )
+        .unwrap() else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "string", "value": "beta b@x" }))
+        );
+
+        // Through an entry that is no dictionary, the run writes nothing.
+        let flat = BTreeMap::from([(
+            here("Meta"),
+            json!({ "type": "dict", "value": { "owner": "ann" } }),
+        )]);
+        let failed = run(
+            &automation_writing_inside_text(),
+            &flat,
+            &BTreeMap::new(),
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert!(
+            failed
+                .to_string()
+                .contains("'Meta › owner › email › x' holds no dictionary to hold 'email'"),
+            "{failed}"
+        );
+    }
+
+    fn automation_with_meta_whole() -> Automation {
+        automation(json!({
+            "name": "Copy",
+            "context": {
+                "meta": { "kind": "property", "name": "Meta", "type": "dict" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "schedule", "every_minutes": 5 }],
+            "then": [{ "kind": "set", "handle": "note", "value": "meta.stage + \" \" + meta.owner.email" }]
+        }))
+    }
+
+    fn automation_writing_inside_text() -> Automation {
+        automation(json!({
+            "name": "Write",
+            "context": {
+                "inner": { "kind": "property", "name": "Meta", "path": ["owner", "email", "x"] }
+            },
+            "when": [{ "kind": "schedule", "every_minutes": 5 }],
+            "then": [{ "kind": "set", "handle": "inner", "value": "1" }]
+        }))
+    }
+
+    // FR-AUTO-079: a value inside a property overlaps the property and
+    // whatever lies inside it, not the property's other entries.
+    #[test]
+    fn a_value_inside_a_property_overlaps_the_property() {
+        // Watching the owner's email and writing the stage is no loop.
+        assert!(conflicts("a1", &owner_watcher(), &[]).is_empty());
+        // Watching the whole dictionary and writing inside it is.
+        let mut itself = owner_watcher();
+        itself.context.insert(
+            "meta".into(),
+            serde_json::from_value(json!({ "kind": "property", "name": "Meta" })).unwrap(),
+        );
+        itself.when = vec![Trigger::Changed {
+            handle: "meta".into(),
+        }];
+        assert!(
+            conflicts("a1", &itself, &[])[0]
+                .message
+                .contains("it would run itself")
+        );
+        // Another automation writing the whole dictionary meets the watcher.
+        let writer = automation(json!({
+            "name": "Reset",
+            "context": {
+                "meta": { "kind": "property", "name": "Meta", "type": "dict" },
+                "reset": { "kind": "property", "name": "Reset" }
+            },
+            "when": [{ "kind": "changed", "handle": "reset" }],
+            "then": [{ "kind": "set", "handle": "meta", "value": "#{}" }]
+        }));
+        let problems = conflicts("a2", &owner_watcher(), &[("a1".to_owned(), writer)]);
+        assert_eq!(problems[0].part, Part::Trigger(0));
+    }
+
+    /// A checklist whole: its entries' tick and label.
+    fn progress_of_tasks() -> Automation {
+        automation(json!({
+            "name": "Progress",
+            "context": {
+                "tasks": {
+                    "kind": "list",
+                    "block": "b1",
+                    "fields": {
+                        "checked": { "name": "done", "type": "boolean" },
+                        "label": { "name": "title", "type": "string" }
+                    }
+                },
+                "progress": { "kind": "property", "name": "Progress", "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.checked" }],
+            "then": [{
+                "kind": "set",
+                "handle": "progress",
+                "value": "tasks.count(|t| t.checked) * 100 / max(tasks.count(), 1)"
+            }]
+        }))
+    }
+
+    /// The entries of the checklist, each a document of its own.
+    fn task_members(documents: &[&str]) -> Members {
+        let slot = |document: &str, property: &str, value_type: ValueType| Slot {
+            name: property.to_owned(),
+            document: Some(document.to_owned()),
+            value_type: Some(value_type),
+            item_type: None,
+            path: Vec::new(),
+        };
+        Members::from([(
+            "tasks".to_owned(),
+            documents
+                .iter()
+                .map(|document| {
+                    BTreeMap::from([
+                        (
+                            "checked".to_owned(),
+                            slot(document, "done", ValueType::Boolean),
+                        ),
+                        (
+                            "label".to_owned(),
+                            slot(document, "title", ValueType::String),
+                        ),
+                    ])
+                })
+                .collect(),
+        )])
+    }
+
+    // FR-AUTO-081, FR-AUTO-082 (DR-0065): a whole checklist is a list of
+    // its entries' objects, looked up when it runs; a change to a field of
+    // any entry is a change to the list; the list's values are its
+    // members'.
+    #[test]
+    fn a_whole_checklist_is_a_list_of_its_entries() {
+        let automation = progress_of_tasks();
+        let analysis = analyze(&automation).unwrap();
+        assert!(analysis.runs_offline);
+        assert_eq!(analysis.lists, ["b1".to_owned()].into());
+        let in_list = |property: &str| Location {
+            block: Some("b1".into()),
+            ..here(property)
+        };
+        assert_eq!(analysis.watches, [in_list("done")].into());
+        assert!(analysis.reads.contains(&in_list("title")));
+        assert!(automation.uses_other_documents());
+
+        let members = task_members(&["e1", "e2", "e3"]);
+        let stored = BTreeMap::from([
+            (there("e1", "done"), json!(true)),
+            (there("e2", "done"), json!(true)),
+            (there("e3", "done"), json!(false)),
+            (there("e1", "title"), json!("Plan")),
+        ]);
+        // A tick of an entry fires it; a new label does not.
+        let ticked = BTreeMap::from([(there("e2", "done"), Some(json!(false)))]);
+        let relabelled = BTreeMap::from([(there("e2", "title"), Some(json!("Old")))]);
+        assert_eq!(
+            fired_with(&automation, &stored, &relabelled, &members),
+            None
+        );
+        let fired_by = fired_with(&automation, &stored, &ticked, &members).unwrap();
+        let Outcome::Ran { writes } =
+            run_with(&automation, &stored, &ticked, &members, &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 66 }))
+        );
+        // A list given no members is empty.
+        let Outcome::Ran { writes } =
+            run_with(&automation, &stored, &ticked, &Members::new(), &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 0 }))
+        );
+        // `old` reads each member as it was.
+        let mut was = automation;
+        was.then[0] = Action::Set {
+            handle: "progress".into(),
+            value: "old.tasks.count(|t| t.checked)".into(),
+        };
+        let Outcome::Ran { writes } =
+            run_with(&was, &stored, &ticked, &members, &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 1 }))
+        );
+    }
+
+    // FR-AUTO-081: members that are not the list's, too many, a schedule
+    // with a list, and a write to a list or its field are refused.
+    #[test]
+    fn a_list_is_read_whole_and_never_written_whole() {
+        let automation = progress_of_tasks();
+        let mut members = task_members(&["e1"]);
+        members.get_mut("tasks").unwrap()[0].remove("label");
+        let failed = run_with(
+            &automation,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &members,
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(failed.problems[0].part, Part::Context(1));
+        let too_many = task_members(&vec!["e"; MAX_MEMBERS + 1]);
+        assert!(
+            run_with(
+                &automation,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &too_many,
+                &Fired::Schedule,
+                0
+            )
+            .is_err()
+        );
+
+        let mut scheduled = progress_of_tasks();
+        scheduled.when = vec![
+            serde_json::from_value(json!({ "kind": "schedule", "every_minutes": 5 })).unwrap(),
+        ];
+        assert!(
+            analyze(&scheduled).unwrap_err()[0]
+                .message
+                .contains("a schedule can use only")
+        );
+
+        for handle in ["tasks", "tasks.checked"] {
+            let mut writes = progress_of_tasks();
+            writes.then = vec![Action::Set {
+                handle: handle.into(),
+                value: "true".into(),
+            }];
+            let problems = analyze(&writes).unwrap_err();
+            assert!(
+                problems[0].message.contains("does not name as one value"),
+                "{problems:?}"
+            );
+        }
+    }
+
+    // DR-0065, NFR-AUTO-002: one run's expressions share a budget, so a
+    // For each over many items cannot take long whatever its writes do;
+    // an over-budget run writes nothing.
+    #[test]
+    fn a_run_takes_at_most_its_budget_of_operations() {
+        let mut automation = close_open_tasks();
+        automation.context.insert(
+            "tags".into(),
+            serde_json::from_value(
+                json!({ "kind": "property", "name": "Tags", "type": "list", "item_type": "string" }),
+            )
+            .unwrap(),
+        );
+        automation.then = vec![
+            serde_json::from_value(json!({
+                "kind": "for_each",
+                "list": "tasks",
+                "item": "task",
+                "then": [{
+                    "kind": "set",
+                    "handle": "task.checked",
+                    "value": "tags.reduce(|n, t| n + t.len(), 0) > 0"
+                }]
+            }))
+            .unwrap(),
+        ];
+        assert!(analyze(&automation).is_ok());
+        let tags: Vec<String> = (0..400).map(|n| format!("tag {n}")).collect();
+        let stored = BTreeMap::from([
+            (
+                here("Tags"),
+                json!({ "type": "list", "item_type": "string", "value": tags }),
+            ),
+            (here("Reset"), json!({ "type": "boolean", "value": true })),
+        ]);
+        let documents: Vec<String> = (0..MAX_MEMBERS).map(|n| format!("e{n}")).collect();
+        let documents: Vec<&str> = documents.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let failed = run_with(
+            &automation,
+            &stored,
+            &BTreeMap::new(),
+            &task_members(&documents),
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert!(
+            failed
+                .to_string()
+                .contains("the run takes too many operations"),
+            "{failed}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // One expression stops at its own limit, its lambdas' operations
+        // counted: 400 × 400 calls.
+        let mut nested = automation.clone();
+        nested.conditions = vec!["tags.all(|x| log.all(|y| y != x))".into()];
+        let stored = {
+            let mut stored = stored;
+            stored.insert(
+                here("Log"),
+                json!({ "type": "list", "item_type": "string", "value": (0..400).map(|n| format!("log {n}")).collect::<Vec<_>>() }),
+            );
+            stored
+        };
+        let failed = run_with(
+            &nested,
+            &stored,
+            &BTreeMap::new(),
+            &Members::new(),
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(failed.problems[0].part, Part::Condition(0));
+        assert!(
+            failed
+                .to_string()
+                .contains("the expression takes too many operations"),
+            "{failed}"
+        );
+        // A few items run within it.
+        assert!(matches!(
+            run_with(
+                &automation,
+                &stored,
+                &BTreeMap::new(),
+                &task_members(&["e1", "e2"]),
+                &Fired::Schedule,
+                0
+            ),
+            Ok(Outcome::Ran { .. })
+        ));
+    }
+
+    // FR-AUTO-064, FR-AUTO-083: a For each writing what another watches is
+    // named by the write, in each item.
+    #[test]
+    fn a_for_each_writing_what_another_watches_is_named_by_its_write() {
+        let problems = conflicts(
+            "a2",
+            &close_open_tasks(),
+            &[("a1".to_owned(), progress_of_tasks())],
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(
+            problems[0].message,
+            "writes 'task.checked' in each item, which “Progress” watches: one automation would run another"
+        );
+    }
+
+    // FR-AUTO-079: a list overlaps each of its entries, whichever documents
+    // they are: watching the list and another writing an entry meet.
+    #[test]
+    fn a_list_overlaps_each_of_its_entries() {
+        let mut entry_writer = entry_done();
+        entry_writer.when = vec![Trigger::Changed {
+            handle: "count".into(),
+        }];
+        entry_writer.conditions.clear();
+        entry_writer.then = vec![Action::Set {
+            handle: "task.checked".into(),
+            value: "true".into(),
+        }];
+        let problems = conflicts(
+            "a2",
+            &progress_of_tasks(),
+            &[("a1".to_owned(), entry_writer)],
+        );
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].part, Part::Trigger(0));
+    }
+
+    /// Ticks every open entry when Reset turns on, and logs each label.
+    fn close_open_tasks() -> Automation {
+        let mut automation = progress_of_tasks();
+        automation.name = "Close open tasks".into();
+        automation.context.insert(
+            "reset".into(),
+            serde_json::from_value(
+                json!({ "kind": "property", "name": "Reset", "type": "boolean" }),
+            )
+            .unwrap(),
+        );
+        automation.context.insert(
+            "log".into(),
+            serde_json::from_value(
+                json!({ "kind": "property", "name": "Log", "type": "list", "item_type": "string" }),
+            )
+            .unwrap(),
+        );
+        automation.when = vec![Trigger::Changed {
+            handle: "reset".into(),
+        }];
+        automation.conditions = vec!["reset".into()];
+        automation.then = vec![
+            serde_json::from_value(json!({
+                "kind": "for_each",
+                "list": "tasks.filter(|t| !t.checked)",
+                "item": "task",
+                "then": [
+                    { "kind": "set", "handle": "task.checked", "value": "true" },
+                    { "kind": "append", "handle": "log", "value": "task.label + \" closed\"" }
+                ]
+            }))
+            .unwrap(),
+        ];
+        automation
+    }
+
+    // FR-AUTO-083 (DR-0065): For each writes in each item its list keeps,
+    // in order, its values reading the item; the writes build on each other
+    // and land in each item's own document.
+    #[test]
+    fn for_each_writes_in_each_item_it_keeps() {
+        let automation = close_open_tasks();
+        let analysis = analyze(&automation).unwrap();
+        assert!(analysis.writes.contains(&Location {
+            block: Some("b1".into()),
+            ..here("done")
+        }));
+        assert!(analysis.writes.contains(&here("Log")));
+        assert!(listing(&automation).contains(
+            "for task in tasks.filter(|t| !t.checked) {\n        task.checked = true;\n"
+        ));
+
+        let members = task_members(&["e1", "e2", "e3"]);
+        let stored = BTreeMap::from([
+            (there("e1", "done"), json!(true)),
+            (there("e2", "done"), json!(false)),
+            (there("e1", "title"), json!("Plan")),
+            (there("e2", "title"), json!("Build")),
+            (there("e3", "title"), json!("Ship")),
+            (here("Reset"), json!({ "type": "boolean", "value": true })),
+        ]);
+        let Outcome::Ran { writes } = run_with(
+            &automation,
+            &stored,
+            &BTreeMap::new(),
+            &members,
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap() else {
+            panic!("did not run");
+        };
+        let written: Vec<(Option<&str>, &str, Option<&Value>)> = writes
+            .iter()
+            .map(|write| {
+                (
+                    write.document.as_deref(),
+                    write.property.as_str(),
+                    write.value.as_ref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (
+                    Some("e2"),
+                    "done",
+                    Some(&json!({ "type": "boolean", "value": true }))
+                ),
+                (
+                    None,
+                    "Log",
+                    Some(&json!({
+                        "type": "list",
+                        "item_type": "string",
+                        "value": ["Build closed", "Ship closed"]
+                    }))
+                ),
+                (
+                    Some("e3"),
+                    "done",
+                    Some(&json!({ "type": "boolean", "value": true }))
+                ),
+            ]
+        );
+        // Nothing kept, nothing written.
+        let all_done = task_members(&["e1"]);
+        let Outcome::Ran { writes } = run_with(
+            &automation,
+            &stored,
+            &BTreeMap::new(),
+            &all_done,
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap() else {
+            panic!("did not run");
+        };
+        assert!(writes.is_empty());
+    }
+
+    // FR-AUTO-083: what a For each goes through, calls its item, and
+    // writes is checked when it is saved; watching what it writes is a
+    // loop (FR-AUTO-063).
+    #[test]
+    fn a_for_each_goes_through_a_list_and_writes_its_items() {
+        let with = |change: &dyn Fn(&mut Value)| {
+            let mut each = serde_json::to_value(&close_open_tasks().then[0]).unwrap();
+            change(&mut each);
+            let mut automation = close_open_tasks();
+            automation.then = vec![serde_json::from_value(each).unwrap()];
+            analyze(&automation)
+                .err()
+                .map(|problems| problems[0].message.clone())
+        };
+        assert_eq!(with(&|_| {}), None);
+        assert!(
+            with(&|each| each["list"] = json!("tasks.map(|t| t)"))
+                .unwrap()
+                .contains("no list of this automation or what filter keeps of one")
+        );
+        assert!(
+            with(&|each| each["list"] = json!("log"))
+                .unwrap()
+                .contains("no list")
+        );
+        // The method form only, as the editor reads it.
+        assert!(
+            with(&|each| each["list"] = json!("filter(tasks, |t| !t.checked)"))
+                .unwrap()
+                .contains("no list")
+        );
+        assert!(
+            with(&|each| each["item"] = json!(" task "))
+                .unwrap()
+                .contains("no name for the item")
+        );
+        assert!(
+            with(&|each| each["item"] = json!("reset"))
+                .unwrap()
+                .contains("call the item something else")
+        );
+        assert_eq!(
+            with(&|each| each["then"][0]["handle"] = json!("task.nope")).unwrap(),
+            "in each item, 'task.nope' is neither a field of 'task' nor one value of this automation"
+        );
+        assert_eq!(
+            with(&|each| each["then"][0]["value"] = json!("task.label")).unwrap(),
+            "in each item, This gives text; yes or no is needed"
+        );
+        assert!(
+            with(&|each| each["then"][0] =
+                json!({ "kind": "for_each", "list": "tasks", "item": "x", "then": [] }))
+            .unwrap()
+            .contains("one cannot hold another")
+        );
+        assert_eq!(
+            with(&|each| each["then"] = json!([])).unwrap(),
+            "writes nothing in each item"
+        );
+
+        let mut itself = close_open_tasks();
+        itself.when = vec![Trigger::Changed {
+            handle: "tasks.checked".into(),
+        }];
+        let problems = conflicts("a1", &itself, &[]);
+        assert!(
+            problems[0].message.contains("it would run itself"),
+            "{problems:?}"
+        );
     }
 
     // FR-AUTO-045: a variable may be an object; expressions navigate its

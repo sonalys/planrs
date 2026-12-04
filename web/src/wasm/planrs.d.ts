@@ -247,6 +247,9 @@ export function localCredentialVerifier(password: string, salt: string): string;
  * names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
  * changed?, old? }]` (`changed` with `old`, the value before the change
  * that fired it, `null` for none: FR-AUTO-053),
+ * `members_json` the members of its lists by the list's name, each a
+ * member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
+ * DR-0065; `{}` for none),
  * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
  * anything else, and the trigger it fires is told from the changed
  * values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
@@ -254,7 +257,7 @@ export function localCredentialVerifier(password: string, salt: string): string;
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
  */
-export function runAutomation(definition_json: string, stored_json: string, fired_json: string, now: number): string;
+export function runAutomation(definition_json: string, stored_json: string, members_json: string, fired_json: string, now: number): string;
 
 /**
  * FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
@@ -285,7 +288,7 @@ export interface InitOutput {
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

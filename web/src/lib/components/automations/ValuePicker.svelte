@@ -4,10 +4,11 @@
   import { type PageVariable, pickerLevel } from '@/lib/models/automations'
 
   /*
-   * FR-AUTO-051: a value of the page is picked from the top down: its
-   * properties or one of its blocks first, then what lies in it (a table's
-   * rows, a row's cells, a checklist's entries). The panel opens in the
-   * flow of the form, so nothing clips it.
+   * FR-AUTO-051, FR-AUTO-080: a value of the page is picked from the top
+   * down: its properties or one of its blocks first, then what lies in it
+   * (a table's rows, a row's cells, a checklist's entries, a dictionary's
+   * entries). A value that holds more is picked by its name or opened by a
+   * button of its own beside it: one control never does both.
    */
   interface Props {
     variables: readonly PageVariable[]
@@ -39,7 +40,7 @@
   let trigger = $state<HTMLButtonElement | null>(null)
   let search = $state<HTMLInputElement | null>(null)
 
-  const level = $derived(pickerLevel(variables, trail, query))
+  const entries = $derived(pickerLevel(variables, trail, query))
 
   let panel = $state<HTMLElement | null>(null)
   /** Whether the browser can show the panel in the top layer. */
@@ -71,7 +72,7 @@
     // Shown in the top layer where the browser can.
     if (topLayer && !panel.matches(':popover-open')) panel.showPopover()
     // Placed again as its content changes with the level shown.
-    void level
+    void entries
     place()
     search?.focus()
   })
@@ -165,30 +166,38 @@
         bind:value={query}
       />
       <ul class="value-picker-list" aria-label="Values">
-        {#each level.groups as group (group.name)}
-          <li>
-            <button type="button" class="value-picker-item" onclick={() => go([...trail, group.name])}>
-              <span class="value-picker-name">
-                {group.name}
-                {#if group.hint}<span class="muted small"> — {group.hint}</span>{/if}
-              </span>
-              <span class="muted small">{group.count} {group.count === 1 ? 'value' : 'values'}</span>
-              <Icon name="chevron-right" size={14} />
-            </button>
+        {#each entries as entry, index (`${index}:${entry.variable?.key ?? entry.name}`)}
+          {@const count = `${entry.count} ${entry.count === 1 ? 'value' : 'values'}`}
+          <li class="value-picker-row">
+            {#if entry.variable}
+              {@const variable = entry.variable}
+              <button type="button" class="value-picker-item" onclick={() => pick(variable)}>
+                <span class="value-picker-name">
+                  {entry.name}
+                  {#if entry.hint}<span class="muted small"> — {entry.hint}</span>{/if}
+                </span>
+                <span class="muted small">{variable.description}</span>
+              </button>
+              {#if entry.count > 0}
+                <!-- Its name says what it opens; what shows is in it. -->
+                <button type="button" class="value-picker-open" onclick={() => go([...trail, entry.name])}>
+                  <span class="visually-hidden">Open {entry.name}: </span>{count}
+                  <Icon name="chevron-right" size={14} />
+                </button>
+              {/if}
+            {:else}
+              <button type="button" class="value-picker-item" onclick={() => go([...trail, entry.name])}>
+                <span class="value-picker-name">
+                  {entry.name}
+                  {#if entry.hint}<span class="muted small"> — {entry.hint}</span>{/if}
+                </span>
+                <span class="muted small">{count}</span>
+                <Icon name="chevron-right" size={14} />
+              </button>
+            {/if}
           </li>
         {/each}
-        {#each level.variables as variable (variable.key)}
-          <li>
-            <button type="button" class="value-picker-item" onclick={() => pick(variable)}>
-              <span class="value-picker-name">
-                {query === '' ? variable.name : variable.label}
-                {#if variable.preview}<span class="muted small"> — {variable.preview}</span>{/if}
-              </span>
-              <span class="muted small">{variable.description}</span>
-            </button>
-          </li>
-        {/each}
-        {#if level.groups.length === 0 && level.variables.length === 0}
+        {#if entries.length === 0}
           <li class="muted small value-picker-empty">
             {query === '' ? 'Nothing more to pick here.' : 'No value here matches.'}
           </li>

@@ -30,9 +30,12 @@ import {
   draftFromAutomation,
   draftPaths,
   draftReport,
+  forEachEnv,
+  forEachPaths,
   handleNameFor,
   handleType,
   identifierFor,
+  handleSlots,
   locationLabels,
   newAutomationDraft,
   parseAutomationRuns,
@@ -88,6 +91,16 @@ const log: AutomationHandle = {
   type: 'list',
   item_type: 'date',
   source: { kind: 'property', label: 'Log' },
+}
+/** A checklist whole: its entries, looked up when it runs (DR-0065). */
+const launch: AutomationHandle = {
+  kind: 'list',
+  block: 'b1',
+  fields: {
+    checked: { name: 'done', type: 'boolean' },
+    label: { name: 'title', type: 'string' },
+  },
+  source: { kind: 'checklist', label: 'Launch', block: 'b1', fields: { checked: 'ticked', label: 'label' } },
 }
 /** A checklist entry: its tick and its label, in the entry's document. */
 const task: AutomationHandle = {
@@ -216,13 +229,14 @@ describe('automation variables and drafts', () => {
     expect(draftFromAutomation('a1', automationFromDraft(draft)).when).toEqual(draft.when)
   })
 
+  // FR-AUTO-072: a list's item type is a type of its own (a date a time).
   it('tells what an action must give by what it writes', () => {
     const draft = countTicks()
     addVariable(draft, variable(log))
     expect(actionExpectedType(draft, draft.actions[0])).toEqual({ type: 'integer' })
     expect(actionExpectedType(draft, { kind: 'set', target: 'log', value: '' })).toEqual({
       type: 'list',
-      item: 'date',
+      item: { type: 'time' },
     })
     // A date is a time (FR-AUTO-058).
     expect(actionExpectedType(draft, { kind: 'append', target: 'log', value: '' })).toEqual({
@@ -232,7 +246,8 @@ describe('automation variables and drafts', () => {
     expect(actionExpectedType(draft, { kind: 'set', target: 'write_spec', value: '' })).toBeNull()
   })
 
-  // FR-AUTO-051: values are picked from the top down, or searched.
+  // FR-AUTO-051, FR-AUTO-080: values are picked from the top down, or
+  // searched; a value that holds more is picked itself or opened.
   it('goes down the page\'s values a level at a time', () => {
     const cell: PageVariable = {
       ...variable(status),
@@ -241,22 +256,57 @@ describe('automation variables and drafts', () => {
       path: ['Table: Tasks', 'Write spec'],
       name: 'Status',
     }
-    const all = [variable(status), variable(count), variable(task), cell]
-    expect(pickerLevel(all, [])).toEqual({
-      groups: [
-        { name: 'Properties', count: 2 },
-        { name: 'Checklist: Launch', count: 1 },
-        { name: 'Table: Tasks', count: 1 },
-      ],
-      variables: [],
-    })
-    expect(pickerLevel(all, ['Table: Tasks']).groups).toEqual([{ name: 'Write spec', count: 1 }])
-    expect(pickerLevel(all, ['Table: Tasks', 'Write spec']).variables).toEqual([cell])
-    expect(pickerLevel(all, [], 'write spec').variables.map((entry) => entry.key)).toEqual([
+    const row: PageVariable = {
+      ...variable(task),
+      key: 'row',
+      label: 'Tasks › Write spec',
+      path: ['Table: Tasks'],
+      name: 'Write spec',
+      preview: 'Draft it',
+    }
+    const all = [variable(status), variable(count), variable(task), row, cell]
+    expect(pickerLevel(all, [])).toEqual([
+      { name: 'Properties', count: 2 },
+      { name: 'Checklist: Launch', count: 1 },
+      { name: 'Table: Tasks', count: 2 },
+    ])
+    // The row is picked whole, or opened for its cells.
+    expect(pickerLevel(all, ['Table: Tasks'])).toEqual([
+      { name: 'Write spec', variable: row, count: 1, hint: 'Draft it' },
+    ])
+    expect(pickerLevel(all, ['Table: Tasks', 'Write spec'])).toEqual([
+      { name: 'Status', variable: cell, count: 0 },
+    ])
+    expect(pickerLevel(all, [], 'write spec').map((entry) => entry.variable?.key)).toEqual([
       variableKey(task),
+      'row',
       'cell',
     ])
-    expect(pickerLevel(all, ['Properties'], 'write spec').variables).toEqual([])
+    expect(pickerLevel(all, [], 'write spec')[2].name).toBe('Tasks › Write spec › Status')
+    expect(pickerLevel(all, ['Properties'], 'write spec')).toEqual([])
+  })
+
+  // FR-AUTO-076: a value inside a dictionary is told apart by its keys.
+  it('tells a value inside a dictionary from the dictionary', () => {
+    const meta: AutomationHandle = { kind: 'property', name: 'Meta', type: 'dict' }
+    const owner: AutomationHandle = { ...meta, type: 'string', path: ['owner'] }
+    expect(variableKey(meta)).not.toBe(variableKey(owner))
+    expect(handleSlots(owner)[0].slot.path).toEqual(['owner'])
+    const automation = {
+      name: 'x',
+      enabled: true,
+      context: { owner: { ...owner, source: { kind: 'property' as const, label: 'Meta › owner' } } },
+      when: [],
+      if: [],
+      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+      then: [],
+    }
+    expect(
+      locationLabels(automation, [
+        { property: 'Meta', path: ['owner'] },
+        { property: 'Meta', path: ['stage'] },
+      ]),
+    ).toEqual(['Meta › owner', 'Meta › stage'])
   })
 
   // FR-AUTO-052: renaming a value renames it wherever the automation
@@ -339,6 +389,93 @@ describe('automation variables and drafts', () => {
       ],
     )
     expect(diagnosticSegments('', [])).toEqual([])
+  })
+})
+
+describe('For each', () => {
+  /** Ticks every open entry of the checklist and logs it. */
+  function closeOpen(): AutomationDraft {
+    const draft = newAutomationDraft('a4')
+    draft.name = 'Close open tasks'
+    addVariable(draft, variable(launch))
+    renameVariable(draft, 0, 'tasks')
+    addVariable(draft, variable(status))
+    draft.when = [{ kind: 'changed', target: 'status' }]
+    draft.actions = [
+      {
+        kind: 'for_each',
+        list: 'tasks.filter(|t| !t.checked)',
+        item: 'task',
+        writes: [
+          { kind: 'set', target: 'task.checked', value: 'true' },
+          { kind: 'set', target: 'task.label', value: 'task.label + " (" + status + ")"' },
+        ],
+      },
+    ]
+    return draft
+  }
+
+  // FR-AUTO-081, FR-AUTO-083: a list's type, and a For each's item with
+  // its fields, offered where its writes are written.
+  it('gives the writes of a For each its item', () => {
+    const draft = closeOpen()
+    const [each] = draft.actions
+    if (each.kind !== 'for_each') throw new Error('no For each')
+    expect(typeLabel(handleType(launch))).toBe('list of { checked: yes or no, label: text }')
+    expect(forEachPaths(draft, each).map((entry) => entry.path)).toEqual([
+      'task.checked',
+      'task.label',
+      'status',
+    ])
+    expect(forEachEnv(draft, each).task).toEqual({
+      type: 'record',
+      fields: { checked: { type: 'boolean' }, label: { type: 'string' } },
+    })
+    expect(actionExpectedType(draft, each.writes[0], each)).toEqual({ type: 'boolean' })
+    // A list and its fields are watched, never written whole.
+    expect(draftPaths(draft).filter((entry) => entry.path.startsWith('tasks'))).toMatchObject([
+      { path: 'tasks', single: false },
+      { path: 'tasks.checked', single: false },
+      { path: 'tasks.label', single: false },
+    ])
+  })
+
+  // FR-AUTO-083, FR-AUTO-052: stored as the core reads it, read back, and
+  // renamed with the values it uses; the core accepts it and lists it.
+  it('is stored, renamed, and checked by the core', () => {
+    const draft = closeOpen()
+    const automation = automationFromDraft(draft)
+    expect(automation.then[0]).toEqual({
+      kind: 'for_each',
+      list: 'tasks.filter(|t| !t.checked)',
+      item: 'task',
+      // biome-ignore lint/suspicious/noThenProperty: a For each's stored THEN list (DR-0065); an array is no thenable.
+      then: [
+        { kind: 'set', handle: 'task.checked', value: 'true' },
+        { kind: 'set', handle: 'task.label', value: 'task.label + " (" + status + ")"' },
+      ],
+    })
+    expect(draftFromAutomation('a4', automation).actions).toEqual(draft.actions)
+    const report = analyze(draft)
+    expect(report.problems).toEqual([])
+    expect(report.listing).toContain('for task in tasks.filter(|t| !t.checked) {')
+    expect(report.analysis?.lists).toEqual(['b1'])
+
+    renameVariable(draft, 0, 'todo')
+    renameVariable(draft, 1, 'state')
+    const [each] = draft.actions
+    if (each.kind !== 'for_each') throw new Error('no For each')
+    expect(each.list).toBe('todo.filter(|t| !t.checked)')
+    expect(each.writes[1]).toEqual({
+      kind: 'set',
+      target: 'task.label',
+      value: 'task.label + " (" + state + ")"',
+    })
+    // A write of the wrong type in an item is the For each's problem.
+    each.writes[0].value = '"yes"'
+    expect(analyze(draft).problems).toMatchObject([
+      { part: 'action', index: 0, message: 'in each item, This gives text; yes or no is needed' },
+    ])
   })
 })
 
@@ -445,6 +582,7 @@ describe('automations in the core', () => {
       runAutomation(
         JSON.stringify(automation),
         JSON.stringify(stored),
+        '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
         Date.UTC(2026, 11, 4),
       ),
@@ -617,6 +755,7 @@ describe('the expression language', () => {
             old: null,
           },
         ]),
+        '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
         0,
       ),

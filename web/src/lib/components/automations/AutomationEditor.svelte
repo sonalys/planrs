@@ -6,6 +6,7 @@
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
+    type ForEachBlock,
     type AutomationDraft,
     type AutomationProblem,
     type AutomationReport,
@@ -22,9 +23,12 @@
     changeKinds,
     draftEnv,
     draftPaths,
+    forEachEnv,
+    forEachPaths,
     newScheduleBlock,
     partLabel,
     problemsOf,
+    renameInExpression,
     renameVariable,
     scheduleDescription,
     variableDescription,
@@ -199,8 +203,48 @@
     return `${uid}-${part}-${index}-problem`
   }
 
-  function isList(path: string): boolean {
-    return paths.find((entry) => entry.path === path)?.type.type === 'list'
+  function isList(path: string, each?: ForEachBlock): boolean {
+    const options = each ? forEachPaths(edited, each) : paths
+    return options.find((entry) => entry.path === path)?.type.type === 'list'
+  }
+
+  /** What a For each's write may write: the item's fields, then values. */
+  function eachWriteOptions(each: ForEachBlock): Array<{ value: string; label: string }> {
+    return forEachPaths(edited, each).map((entry) => ({ value: entry.path, label: entry.path }))
+  }
+
+  /**
+   * FR-AUTO-083: a For each over the draft's first list, its item named
+   * after the list (`tasks` → `task`), writing one value.
+   */
+  function addForEach(): void {
+    const list = edited.variables.find((variable) => variable.handle.kind === 'list')?.name ?? ''
+    const taken = new Set(edited.variables.map((variable) => variable.name))
+    const singular = list.length > 1 && list.endsWith('s') ? list.slice(0, -1) : 'item'
+    const item = taken.has(singular) ? 'item' : singular
+    const each: ForEachBlock = { kind: 'for_each', list, item, writes: [] }
+    each.writes.push({ kind: 'set', target: eachWriteOptions(each)[0]?.value ?? '', value: '' })
+    edited.actions.push(each)
+  }
+
+  /**
+   * Calls a For each's item `next`, in its writes too; an empty name is
+   * put back, so its writes keep naming it.
+   */
+  function renameItem(each: ForEachBlock, field: HTMLInputElement): void {
+    const old = each.item.trim()
+    const name = field.value.trim()
+    if (name === '') {
+      field.value = each.item
+      return
+    }
+    each.item = name
+    if (old === '' || old === name) return
+    for (const write of each.writes) {
+      if (write.target === old || write.target.startsWith(`${old}.`))
+        write.target = name + write.target.slice(old.length)
+      write.value = renameInExpression(write.value, old, name)
+    }
   }
 
   async function submit(event: SubmitEvent): Promise<void> {
@@ -480,6 +524,94 @@
       <div class="automation-group-body">
       {#each edited.actions as action, index (index)}
         {#if index > 0}<span class="automation-join">then</span>{/if}
+        {#if action.kind === 'for_each'}
+          <!-- FR-AUTO-083: writes in each item of a list. -->
+          <fieldset class="automation-item automation-for-each">
+            <legend class="automation-for-each-legend">For each</legend>
+            <div class="automation-row automation-for-each-head">
+              <input
+                class="automation-code automation-for-each-item"
+                aria-label={`Then ${index + 1}: name of each item`}
+                autocomplete="off"
+                autocapitalize="none"
+                autocorrect="off"
+                spellcheck="false"
+                value={action.item}
+                onchange={(event) => renameItem(action, event.currentTarget)}
+              />
+              <span class="muted small">in</span>
+              <ExpressionField
+                value={action.list}
+                {env}
+                expected={null}
+                ariaLabel={`Then ${index + 1}: list`}
+                placeholder="tasks.filter(|t| !t.checked)"
+                disabled={!canEdit}
+                problems={partProblems('action', index)}
+                {check}
+                {complete}
+                onchange={(next) => (action.list = next)}
+              />
+              {@render remove(`Remove then ${index + 1}`, () => edited.actions.splice(index, 1))}
+            </div>
+            <div class="automation-for-each-writes">
+              {#each action.writes as write, step (step)}
+                {@const label = `Then ${index + 1}, in each item ${step + 1}`}
+                <div class="automation-row automation-item automation-action">
+                  <div class="automation-action-target">
+                    <Select
+                      ariaLabel={`${label}: value written`}
+                      value={write.target}
+                      options={withChoice(eachWriteOptions(action), write.target, 'Choose a value…')}
+                      onchange={(path) => {
+                        write.target = path
+                        if (!isList(path, action)) write.kind = 'set'
+                      }}
+                    />
+                    {#if isList(write.target, action)}
+                      <Select
+                        ariaLabel={`${label}: how`}
+                        value={write.kind}
+                        options={[
+                          { value: 'set', label: 'is set to' },
+                          { value: 'append', label: 'gets the item' },
+                        ]}
+                        onchange={(kind) => (write.kind = kind === 'append' ? 'append' : 'set')}
+                      />
+                    {:else}
+                      <span class="muted small">is set to</span>
+                    {/if}
+                  </div>
+                  <ExpressionField
+                    value={write.value}
+                    env={forEachEnv(edited, action)}
+                    expected={actionExpectedType(edited, write, action)}
+                    ariaLabel={`${label}: expression`}
+                    placeholder={`!${action.item || 'item'}.checked`}
+                    disabled={!canEdit}
+                    {check}
+                    {complete}
+                    onchange={(next) => (write.value = next)}
+                  />
+                  {@render remove(`Remove ${label}`, () => action.writes.splice(step, 1))}
+                </div>
+              {/each}
+              <button
+                type="button"
+                class="secondary small automation-add"
+                onclick={() =>
+                  action.writes.push({
+                    kind: 'set',
+                    target: eachWriteOptions(action)[0]?.value ?? '',
+                    value: '',
+                  })}
+              >
+                <Icon name="plus" size={12} />
+                Add a write in each item
+              </button>
+            </div>
+          </fieldset>
+        {:else}
         <div class="automation-row automation-item automation-action">
           <div class="automation-action-target">
             <Select
@@ -519,6 +651,7 @@
           />
           {@render remove(`Remove then ${index + 1}`, () => edited.actions.splice(index, 1))}
         </div>
+        {/if}
       {/each}
       <button
         type="button"
@@ -533,6 +666,12 @@
         <Icon name="plus" size={12} />
         Add an action
       </button>
+      {#if edited.variables.some((variable) => variable.handle.kind === 'list')}
+        <button type="button" class="secondary small automation-add" onclick={addForEach}>
+          <Icon name="plus" size={12} />
+          Add a For each
+        </button>
+      {/if}
       </div>
     </fieldset>
   </fieldset>

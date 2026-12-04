@@ -37,7 +37,7 @@ pub(super) fn engine() -> Engine {
     engine.set_strict_variables(true);
     engine.set_fail_on_invalid_map_property(false);
     engine.set_max_operations(engine::MAX_OPERATIONS);
-    engine.set_max_expr_depths(engine::MAX_EXPRESSION_DEPTH);
+    engine.set_max_expr_depths(engine::MAX_EXPRESSION_DEPTH, engine::MAX_EXPRESSION_DEPTH);
     engine.set_max_string_size(engine::MAX_STRING_BYTES);
     engine.set_max_array_size(engine::MAX_ARRAY_LENGTH);
     engine.set_max_map_size(engine::MAX_MAP_KEYS);
