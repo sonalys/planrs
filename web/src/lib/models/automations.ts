@@ -745,7 +745,8 @@ export function renameVariable(draft: AutomationDraft, index: number, next: stri
 
 /** The list variable a For each's list starts from, when it names one. */
 function eachList(draft: AutomationDraft, each: ForEachBlock): Extract<AutomationHandle, { kind: 'list' }> | null {
-  const root = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(each.list)?.[1]
+  // As the core reads it: the name a `filter` chain starts from.
+  const root = /^[\s(]*([A-Za-z_][A-Za-z0-9_]*)/.exec(each.list)?.[1]
   const handle = root ? draftContext(draft)[root] : undefined
   return handle?.kind === 'list' ? handle : null
 }

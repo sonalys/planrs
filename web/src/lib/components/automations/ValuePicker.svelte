@@ -166,7 +166,7 @@
         bind:value={query}
       />
       <ul class="value-picker-list" aria-label="Values">
-        {#each entries as entry, index (entry.variable?.key ?? `${index}:${entry.name}`)}
+        {#each entries as entry, index (`${index}:${entry.variable?.key ?? entry.name}`)}
           {@const count = `${entry.count} ${entry.count === 1 ? 'value' : 'values'}`}
           <li class="value-picker-row">
             {#if entry.variable}

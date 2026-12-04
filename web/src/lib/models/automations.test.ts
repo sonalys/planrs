@@ -229,6 +229,7 @@ describe('automation variables and drafts', () => {
     expect(draftFromAutomation('a1', automationFromDraft(draft)).when).toEqual(draft.when)
   })
 
+  // FR-AUTO-072: a list's item type is a type of its own (a date a time).
   it('tells what an action must give by what it writes', () => {
     const draft = countTicks()
     addVariable(draft, variable(log))

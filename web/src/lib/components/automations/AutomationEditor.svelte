@@ -227,12 +227,19 @@
     edited.actions.push(each)
   }
 
-  /** Calls a For each's item `next`, in its writes too. */
-  function renameItem(each: ForEachBlock, next: string): void {
+  /**
+   * Calls a For each's item `next`, in its writes too; an empty name is
+   * put back, so its writes keep naming it.
+   */
+  function renameItem(each: ForEachBlock, field: HTMLInputElement): void {
     const old = each.item.trim()
-    const name = next.trim()
+    const name = field.value.trim()
+    if (name === '') {
+      field.value = each.item
+      return
+    }
     each.item = name
-    if (old === '' || name === '' || old === name) return
+    if (old === '' || old === name) return
     for (const write of each.writes) {
       if (write.target === old || write.target.startsWith(`${old}.`))
         write.target = name + write.target.slice(old.length)
@@ -530,7 +537,7 @@
                 autocorrect="off"
                 spellcheck="false"
                 value={action.item}
-                onchange={(event) => renameItem(action, event.currentTarget.value)}
+                onchange={(event) => renameItem(action, event.currentTarget)}
               />
               <span class="muted small">in</span>
               <ExpressionField

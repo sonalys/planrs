@@ -288,16 +288,13 @@ function tableRows(table: TableSectionConfig): {
 /**
  * A checklist's entries as objects (FR-AUTO-040, DR-0065): each entry's
  * tick, and its label when that is a property; and the list's fields, its
- * label when every loaded entry's is, with each entry as the list's member.
- * An entry not loaded yet is a member still: its fields are where its
- * annotation says.
+ * label when every loaded entry's is.
  */
 function checklistEntries(sectionId: string): {
   entries: Array<{
     entryIndex: number
     item: ChecklistItemState
     fields: Record<string, Slot>
-    member: Record<string, Slot>
   }>
   template: Record<string, Slot>
   labels: Record<string, string>
@@ -313,7 +310,6 @@ function checklistEntries(sectionId: string): {
       entryIndex,
       item,
       fields: { checked, ...(item.labelIsProperty ? { label } : {}) },
-      member: { checked, ...(withLabel ? { label } : {}) },
     }
   })
   const first = items[0]?.mapping ?? { done: 'done', label: 'title' }
@@ -324,16 +320,56 @@ function checklistEntries(sectionId: string): {
   return { entries, template, labels }
 }
 
+/** The same place in a document: one property, and the same keys in it. */
+function samePlace(slot: Slot, other: Slot): boolean {
+  return slot.name === other.name && JSON.stringify(slot.path ?? []) === JSON.stringify(other.path ?? [])
+}
+
 /**
- * The members of the list of the block `block` as it is now (DR-0065):
- * each member's fields, where each is stored, in the block's order. The
- * device gives them to a run; none for a block the page does not hold.
+ * The members of a list as its block holds them now (DR-0065): each entry
+ * or row, in the block's order, with the fields the list was saved with,
+ * whatever columns the table has since, each where it is in that member.
+ * A field a member has no cell for is its own document's property. The
+ * device gives them to a run; none for a block the page no longer holds.
  */
-export function listMembers(block: string): Array<Record<string, Slot>> | null {
-  const section = pageSectionsState.pageSections.find((entry) => entry.id === block)
-  if (section?.type === 'table' && section.table)
-    return tableRows(section.table).rows.map((row) => row.fields)
-  if (section?.type === 'checklist') return checklistEntries(block).entries.map((entry) => entry.member)
+export function listMembers(list: {
+  block: string
+  fields: Record<string, Slot>
+}): Array<Record<string, Slot>> | null {
+  const section = pageSectionsState.pageSections.find((entry) => entry.id === list.block)
+  const fields = Object.entries(list.fields)
+  if (section?.type === 'table' && section.table) {
+    const table = section.table
+    return table.rows
+      .filter((row) => !isLocalTableRow(row.$ref) && isDocumentId(row.$ref))
+      .map((row) => {
+        const cells = table.columns.flatMap((column) => {
+          const cell = tableCellConfig(table, row.$ref, column)
+          if (!cell || !isDocumentId(cell.$ref)) return []
+          const [first = '', ...keys] = cell.path.split('.').filter((key) => key !== '')
+          return [slot(cell.$ref, first === '' ? 'title' : first, 'string', undefined, keys)]
+        })
+        return Object.fromEntries(
+          fields.map(([field, saved]) => {
+            const cell = cells.find((candidate) => samePlace(candidate, saved))
+            return [field, { ...saved, document: cell?.document ?? row.$ref }]
+          }),
+        )
+      })
+  }
+  if (section?.type === 'checklist') {
+    const items = blockChecklistForSection(list.block)?.items ?? []
+    return items.map((item) =>
+      Object.fromEntries(
+        fields.map(([field, saved]) => {
+          // An entry's tick and label are where its annotation says.
+          const name =
+            field === 'checked' ? item.mapping.done : field === 'label' ? item.mapping.label : saved.name
+          return [field, { ...saved, name, document: item.targetId }]
+        }),
+      ),
+    )
+  }
   return null
 }
 

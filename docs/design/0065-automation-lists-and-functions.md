@@ -64,7 +64,13 @@ out lambdas. Lifting it must not let an expression run indefinitely.
   values may read the item: data, so what it writes is known without
   running it. A run writes each item's document in one update.
 - **Runs over lists** take at most 1,000 items (the engine's array cap); a
-  member that cannot be read or written skips the run, which says why.
+  run the member may not make (a member it cannot read or write) is left
+  alone, as for any value of another document (`FR-AUTO-044`); a list whose
+  block is gone fails the run, which says why. Every operation counts, a
+  lambda's too: an expression stops at 100,000, a run at 1,000,000 over
+  all its expressions. Rhai is built without `sync`, one engine a thread,
+  so a value shared with a lambda that is in use is an error at once
+  rather than a wait (`std::thread::sleep`, a panic in WASM).
 - **The loop rule** (`FR-AUTO-064`) treats a whole list as overlapping each
   of its items and a value inside a property as overlapping the property.
 

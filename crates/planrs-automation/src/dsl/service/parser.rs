@@ -682,7 +682,8 @@ mod tests {
         }
     }
 
-    // DR-0065: a lambda, its parameters, and its body, as far as it goes.
+    // FR-AUTO-072 (DR-0065): a lambda, its parameters, and its body, as
+    // far as it goes.
     #[test]
     fn reads_lambdas() {
         assert_eq!(

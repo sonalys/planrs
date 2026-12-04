@@ -384,10 +384,12 @@ uses other documents runs beside the write, is
 - **FR-AUTO-081** The system shall offer a whole checklist or table as a
   variable: a list of objects, one an entry (`checked` and, when every
   entry's label is a property, `label`) or a row (a field a column), whose
-  members are the block's as they are when the automation runs; and shall
-  refuse an action that writes a list or one of its fields whole, a
-  schedule with a list, and members that are not the list's or more than
-  1,000, writing nothing of the run.
+  members are the block's as they are when the automation runs, each with
+  the fields the list was saved with; and shall refuse an action that
+  writes a list or one of its fields whole, a schedule with a list, and
+  members that are not the list's or more than 1,000, writing nothing of
+  the run. A list whose block the page no longer holds shall fail the run,
+  which says why.
 - **FR-AUTO-082** When a member's device changes a field of an entry or a
   row of a list an automation watches (the list, or that field of it), the
   system shall run the automation on that device, as for a value of
@@ -396,8 +398,10 @@ uses other documents runs beside the write, is
   list with For each: it goes through a list variable or what `filter`
   keeps of it, names the item, and sets or adds to the item's fields or the
   automation's single values, its values reading the item; each item it
-  keeps is written in its own document, in the list's order, and the run
-  writes nothing when any write fails. A For each that goes through
+  keeps is written in its own document, in the list's order. A run with a
+  write that cannot be made of its values writes nothing; when writing one
+  document fails after others were written, the member is told what was
+  changed. A For each that goes through
   anything else (a `map` gives values, not the list's items), holds
   another, or calls its item by a name the automation has, shall be
   refused.

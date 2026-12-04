@@ -103,14 +103,21 @@ describe('the page values an automation may use', () => {
     expect(top?.variable?.description).toBe('Table · list of { name: text, contact: dictionary }')
     const handle = top?.variable?.handle
     if (handle?.kind !== 'list') throw new Error('the table is no list')
-    const block = handle.block
-    expect(listMembers(block)).toEqual([
+    expect(listMembers(handle)).toEqual([
       {
         name: { name: 'title', document: row, type: 'string' },
         contact: { name: 'Info', document: row, type: 'dict', path: ['contact'] },
       },
     ])
-    expect(listMembers('no-such-block')).toBeNull()
+    expect(listMembers({ ...handle, block: 'no-such-block' })).toBeNull()
+    // A column added since: the members keep the fields the list was
+    // saved with, so every run reads the same fields.
+    const section = pageSectionsState.pageSections[0]
+    if (section.type !== 'table' || !section.table) throw new Error('no table')
+    const added = newColumnId()
+    section.table.columns.push({ id: added, name: 'Owner', type: 'string' })
+    section.table.cells[`${row}|${added}`] = { $ref: row, path: 'Owner' }
+    expect(Object.keys(listMembers(handle)?.[0] ?? {})).toEqual(['name', 'contact'])
     const [city] = pickerLevel(variables, ['Table: Table 1', 'Row 1', 'Contact'])
     expect(city.variable?.handle).toMatchObject({
       name: 'Info',

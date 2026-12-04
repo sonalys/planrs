@@ -40,12 +40,36 @@ type Report =
   | { outcome: 'idle' }
   | { outcome: 'failed'; problems: Array<{ message: string }> }
 
-/** The members of an automation's lists as the page holds them now (DR-0065). */
-function membersOf(automation: Automation): Record<string, Array<Record<string, Slot>>> {
+/** The most items a list holds in a run (the core's `MAX_MEMBERS`). */
+const MAX_MEMBERS = 1_000
+
+/** How many documents a run reads at once. */
+const READS_AT_ONCE = 8
+
+/**
+ * The members of an automation's lists as the page holds them now
+ * (DR-0065), or why it cannot run: a list whose block the page no longer
+ * holds, or one with too many items (it would read none of them).
+ */
+function membersOf(
+  automation: Automation,
+): Record<string, Array<Record<string, Slot>>> | { problem: string } {
   const members: Record<string, Array<Record<string, Slot>>> = {}
-  for (const [name, handle] of Object.entries(automation.context ?? {}))
-    if (handle.kind === 'list') members[name] = listMembers(handle.block) ?? []
+  for (const [name, handle] of Object.entries(automation.context ?? {})) {
+    if (handle.kind !== 'list') continue
+    const label = handle.source?.label ?? name
+    const list = listMembers(handle)
+    if (!list) return { problem: `its list ${label} is no longer on this page` }
+    if (list.length > MAX_MEMBERS)
+      return { problem: `its list ${label} holds more than ${MAX_MEMBERS} items` }
+    members[name] = list
+  }
   return members
+}
+
+/** The list variable a For each's list starts from, as the core reads it. */
+function forEachRoot(list: string): string {
+  return /^[\s(]*([A-Za-z_][A-Za-z0-9_]*)/.exec(list)?.[1] ?? ''
 }
 
 /** The values a path names: a list's field in each of its members. */
@@ -77,9 +101,12 @@ function watching(
   const fired: Array<{ id: string; automation: Automation; handle: string }> = []
   for (const [id, automation] of parseAutomations(crdt.automations())) {
     if (automation.enabled === false || !usesOtherDocuments(automation)) continue
+    const found = membersOf(automation)
+    // A list that is gone watches nothing.
+    const members = 'problem' in found ? {} : found
     for (const trigger of automation.when ?? []) {
       if (trigger.kind === 'schedule') continue
-      const watched = slotsWatched(automation, membersOf(automation), trigger.handle).some(
+      const watched = slotsWatched(automation, members, trigger.handle).some(
         (slot) => (slot.document ?? pageId) === document && properties.includes(slot.name),
       )
       if (!watched) continue
@@ -167,7 +194,7 @@ function mayRun(
       continue
     }
     // FR-AUTO-083: a For each may write in any item of its list.
-    const list = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(action.list)?.[1] ?? ''
+    const list = forEachRoot(action.list)
     for (const write of action.then) {
       const [name, field] = write.handle.split('.', 2).map((part) => part.trim())
       if (name === action.item.trim() && field !== undefined)
@@ -214,7 +241,12 @@ async function run(
 ): Promise<void> {
   const name = automation.name || 'An automation'
   // DR-0065: a list's members are the block's as it is when it runs.
-  const members = membersOf(automation)
+  const found = membersOf(automation)
+  if ('problem' in found) {
+    showError(`Automation “${name}” failed: ${found.problem}`)
+    return
+  }
+  const members = found
   if (!mayRun(automation, members)) return
   try {
     const slots = [
@@ -223,13 +255,14 @@ async function run(
       ),
       ...Object.values(members).flatMap((list) => list.flatMap((member) => Object.values(member))),
     ]
-    // Each document through a copy of its own, side by side.
+    // Each document through a copy of its own, a few side by side.
     const documents = [...new Set(slots.map((slot) => slot.document ?? pageId))]
-    const read = new Map(
-      await Promise.all(
-        documents.map(async (document) => [document, await readProperties(pageId, document)] as const),
-      ),
-    )
+    const read = new Map<string, Record<string, unknown>>()
+    for (let start = 0; start < documents.length; start += READS_AT_ONCE) {
+      const batch = documents.slice(start, start + READS_AT_ONCE)
+      const properties = await Promise.all(batch.map((document) => readProperties(pageId, document)))
+      for (const [index, document] of batch.entries()) read.set(document, properties[index])
+    }
     const stored = slots.map((slot) => ({
       ...(slot.document ? { document: slot.document } : {}),
       property: slot.name,
@@ -262,16 +295,25 @@ async function run(
       const document = write.document ?? pageId
       byDocument.set(document, [...(byDocument.get(document) ?? []), write])
     }
-    // FR-AUTO-034: only what changed is told.
+    // FR-AUTO-034: only what changed is told. Each document is written by
+    // an update of its own: one that fails after others were written
+    // leaves them, and says so (FR-AUTO-083).
     const written: Write[] = []
+    const changedLabels = (): string =>
+      written.map((write) => writeLabel(automation, members, write)).join(', ')
     for (const [document, writes] of byDocument) {
-      if (await writeDocument(pageId, document, writes)) written.push(...writes)
+      try {
+        if (await writeDocument(pageId, document, writes)) written.push(...writes)
+      } catch (error) {
+        showError(
+          written.length > 0
+            ? `Automation “${name}” failed after it changed ${changedLabels()}: ${errorText(error)}`
+            : `Automation “${name}” failed: ${errorText(error)}`,
+        )
+        return
+      }
     }
-    if (written.length > 0) {
-      showNotice(
-        `Automation “${name}” changed ${written.map((write) => writeLabel(automation, members, write)).join(', ')}`,
-      )
-    }
+    if (written.length > 0) showNotice(`Automation “${name}” changed ${changedLabels()}`)
   } catch (error) {
     showError(`Automation “${name}” failed: ${errorText(error)}`)
   }
