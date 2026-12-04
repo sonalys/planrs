@@ -18,7 +18,7 @@ export interface ChecklistRowAnnotation extends ReferenceAnnotation {
 }
 
 /** FR-CHECK-074: whether a row is a block inside the checklist that is no entry. */
-export function isForeignChecklistRow(value: ReferenceAnnotation): boolean {
+function isForeignChecklistRow(value: ReferenceAnnotation): boolean {
   return (value as ChecklistRowAnnotation).foreign === true
 }
 
