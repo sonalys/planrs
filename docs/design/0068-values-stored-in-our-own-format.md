@@ -56,9 +56,9 @@ shows:
   stored format may not move with it.
 
 The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
-(`FR-COLLAB-043`–`FR-COLLAB-064`, `NFR-RELIABILITY-031`–`039`),
+(`FR-COLLAB-043`–`FR-COLLAB-079`, `NFR-RELIABILITY-031`–`041`),
 [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
-(`FR-PROP-080`–`087`),
+(`FR-PROP-080`–`101`),
 [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
 (`FR-CHECK-079`–`090`),
 [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
@@ -114,7 +114,7 @@ of each (a number for an integer, a string for text).
 | `hr` | horizontal rule | — | nothing |
 | `br` | line break (inline) | — | nothing |
 | `mention` | a member mentioned (inline) | `user` string, required (member id); `label` string, default empty, always stored (the name shown when written) | nothing |
-| `ref` | a reference to a page, its block, its property, or a value inside that property (inline) | `doc` string, required (page id); `section` string (block id); `property` string (property id, (l)); `path` string, a JSON Pointer of dictionary keys below the property (`/a~1b/c` is key `a/b`, then key `c`; empty or absent is the whole value; ignored without `property`); `label` string, default empty, always stored | nothing |
+| `ref` | a reference to a page, its block, its property, or a value inside that property (inline) | `doc` string, required (page id); `section` string (block id); `property` string (property id, (l)); `path` string, a JSON Pointer (RFC 6901) of dictionary keys below the property, empty is absent (how it is read, a malformed one included, is in (l)); `label` string, default empty, always stored | nothing |
 
 **Marks** are attributes of Yjs text, keyed by the mark's name. At most one
 mark of each name covers a character, so no key ever carries a suffix. A
@@ -505,27 +505,25 @@ Settled with package 1 (the crate `planrs-richtext`):
   (`FR-SECTION-114`).
 - **No root per value.** Two roots serve every value of the document,
   however many there are.
-- **Readers are unchanged.** `get_properties` composes each compound value
-  whole, in the shape readers know (`{ type, item_type?, value }`), so the
-  property table, views, references, the listing projection, and the
-  offline GraphQL store read what they read today. A change under
-  `p/<property id>` is a change of that property (`NFR-RELIABILITY-024`), and
-  `take_properties_changed` fires on the two new roots. Composition is per
-  changed prefix: an update recomposes only the properties whose paths it
-  touched, and reuses the rest.
-- **A header that still holds `value`** (stored before this record) reads
-  that value; nothing is converted on read. The first write of the property
-  splits it: the core diffs "make the items equal `value`, then drop
-  `value`" in one update. Ids for that split are derived, not drawn: an
-  item's id is a frozen function of its path, a hash of its content, and
-  how many equal items come before it (not its index), defined once in the
-  core with a fixture of its own. So two devices that split one value at
-  once write the same paths and converge, and the split is idempotent: a
-  split replayed over its own result writes nothing. This is an exception
-  to DR-0060's "nothing derives an id from a name or a place", limited to
-  this split and to a property's id (l). What can still be lost: when the first write also changes an
-  item, the other device's split writes that item's path with the old
-  content, and the last writer wins for that one item.
+- **Readers see whole values.** `get_properties` composes each compound
+  value whole, in the shape readers know (`{ type, item_type?, value }`),
+  beside the property's id and name (l), so the property table, views, and
+  references read what they read today, and the listing and the offline
+  GraphQL store read by name through the projection (l). A change under
+  `p/<property id>`, of `map:properties[<property id>]`, or of
+  `map:property-names[<property id>]` (a rename) is a change of that
+  property (`NFR-RELIABILITY-024`), and `take_properties_changed` fires on
+  the three roots. Composition is per changed prefix: an update recomposes
+  only the properties whose paths or names entries it touched, and reuses
+  the rest.
+- **No value is stored whole under an id.** Package 6a lands before 6 or
+  with it, and no release is cut between them, so nothing stored or queued
+  under a property id holds a whole list or dictionary: the values stored
+  whole before were keyed by name and go with the reset (h). There is no
+  split of a whole value and no derived item id: every item id is drawn. A
+  header that holds `value` anyway (no planrs writer stores one) is read
+  by its items, `value` ignored (`FR-COLLAB-079`), and the next write of
+  the header drops it.
 - **A property created at once as two kinds** (one person makes a list,
   another a dictionary of the same name) keeps one header, the last
   written; the items the other wrote lie under segments its kind cannot
@@ -540,8 +538,7 @@ Settled with package 1 (the crate `planrs-richtext`):
     elements that are not strings, or hold a segment with an invalid escape
     (a `~` followed by anything but `0`, `1`, or `i` at a list segment's
     start), are skipped;
-  - when a header holds `value` and items also lie under its path, `value`
-    wins and the items are not read; the next write splits it again;
+  - a header's `value` is ignored: the value is its items;
   - a path deeper than `MAX_VALUE_DEPTH` (32 segments below the property,
     the nesting the server allows a value, `NFR-RELIABILITY-022`) is
     ignored by readers and never written;
@@ -605,9 +602,11 @@ are never freed). What reads as what, and from which package:
 | An entry's label root `text:checklist:<id>` | not read and never bound; the page opens with no notice | 5 |
 | An entry's HTML label in `map:fields` (`<id>\|label`) | literal text, the markup shown as characters, until the label's first edit, which writes its `label` element and removes the field in one update | 5 |
 | A text property holding HTML | literal text, until rewritten | 9, where a reader still parses it |
-| A list or dictionary stored whole (`value` in its header) | that value, until its first write (e) | 6 |
-| A user property keyed by its name in `map:properties` (the system keys `title`, `folder`, `parent`, `content_type`, `source`, `path` excepted) | not read: the names root names none of them (l); the page shows no user property until one is created; the system keys read as before | 6a |
+| A list or dictionary stored whole (`value` in its header, keyed by its name) | not read: it goes with the user properties stored by name (l) | 6a |
+| A page's user property keyed by its name in `map:properties` (the system keys `title`, `folder`, `parent`, `content_type`, `source`, `path` excepted; other documents keep their keys by name, (l)) | not read: the names root names none of them (l); the page shows no user property until one is created; the system keys read as before | 6a |
 | A reference value, or a `ref`, naming a property by its name | a missing property: a name is no id | 6a |
+| A table cell linked by hand to a page's property by its name (`{ $ref, path }`) | a missing property: relinking the cell writes the property's id | 6a |
+| An automation naming a property by its name (a slot, a trigger, a `docProperty` chip) | reset by DR-0070, whose value chips address a property by its id | DR-0070's packages, after 6a |
 | A checklist entry that points at a page, or a document entry of a list document | not read: a checklist shows its entry blocks only, the page it pointed at unchanged, and no entry can be pointed at a page again (d) | 6a |
 
 Package 5 carries the test that an old page with labelled entries opens
@@ -673,7 +672,7 @@ bump, what such an update wrote reads by these rules:
 | Replayed write under the old layout | After the bump |
 | --- | --- |
 | A label written as a field (`<id>\|label`), or into `text:checklist:<id>` | the entry's `label` element, when it has one, wins over the field; without one the field reads as literal text (h); the root is never read: an edit there is lost |
-| A list or dictionary written whole (a header with `value`) | `value` wins over the items (e), and the next write splits it again by the derived ids, so the replayed value is kept |
+| A list or dictionary written whole under a property id (a header with `value`) | none is queued: no release separates 6a and 6, and before 6a a property was written by its name (below); were one replayed, its `value` is ignored and its items read (e) |
 | Text written into `text:page-body`, or a record's `value` | not read: the edit is lost |
 | A property created, renamed, or written under its name (6a) | not read (h): the write is lost |
 
@@ -707,8 +706,8 @@ DR-0060 stage 3 (table rows and cells) builds on:
 - **Per-update composition stays cheap**: `get_properties` runs after every
   applied update (`src/workspace_core.rs:134-165`), so composition is per
   changed prefix (an update recomposes only the properties whose paths it
-  touched), linear in what those hold, and skipped when the value roots did
-  not change; a cell edit in stage 3 touches no property at all.
+  touched), linear in what those hold, and skipped when neither the value
+  roots nor the names root changed; a cell edit in stage 3 touches no property at all.
 - Stage 3 measures a 100-row × 10-column table (mixed types, lists,
   members, references, long text) for opening, scrolling, one cell edit,
   row add, remove, and reorder, a view's filter and sort, an automation over
@@ -717,69 +716,138 @@ DR-0060 stage 3 (table rows and cells) builds on:
 
 ### (l) Properties are identified by id
 
-Properties have had no id: `map:properties` is keyed by the trimmed name,
-so a rename breaks every reader that names the property (automation slots
-and triggers, a `ref`'s `property`, reference values, hand-linked table
-cells), and a rename that meets a concurrent value edit brings the old
-name back. Pages, blocks, folders, users, and table columns have ids; from
-package 6a properties do too.
+Properties have had no id: a document's `map:properties` is keyed by the
+trimmed name, so a rename breaks every reader that names the property
+(automation slots and triggers, a `ref`'s `property`, reference values,
+hand-linked table cells), and a rename that meets a concurrent value edit
+brings the old name back. Pages, blocks, folders, users, and table columns
+have ids; from package 6a the properties of a page do too.
 
+- **Pages only.** This holds for documents of content type `page`. Other
+  documents (canvas objects, table row documents, entry pages, blob
+  documents) keep their properties keyed by name until DR-0060 stages 3–4
+  give them a layout of their own (`FR-PROP-101`). What follows says
+  "property" for a page's.
 - **A property has an id; its name is stored apart.** A user property's
   value (a scalar, or a list's or dictionary's header) is
   `map:properties[<id>]`, and its items lie under `p/<id>/…` (e). Its name
   lives in a root of its own, `map:property-names[<id>]`, as
-  `{ "name": <the trimmed name>, "created": <ms since the epoch> }`:
-  `created` is written by the create and kept by every rename. A rename
-  writes only that entry and a value edit never does, so a rename and a
-  concurrent value edit both stay. An id is a lower-case UUID. The system
-  keys (`title`, `folder`, `parent`, `content_type`, `source`, `path`) keep
-  their reserved names as keys of `map:properties`, have no names entry,
-  and are never given an id; no UUID spells one of them.
+  `{ "name": <the trimmed name>, "created": <ms since the epoch> }`;
+  `created` is written by the create and kept by every rename. An id is a
+  lower-case UUID. The system keys (`title`, `folder`, `parent`,
+  `content_type`, `source`, `path`) keep their reserved names as keys of
+  `map:properties`, have no names entry, and are never given an id; no
+  UUID spells one of them.
+- **Writes keep the two roots together.** A create writes the names entry
+  and the value or header in one update. A rename writes only the names
+  entry, and a value edit never does, so a rename and a concurrent value
+  edit both stay. A removal, in one update, replaces the names entry with
+  a tombstone, `{ "removed": true }`, and deletes the value or header,
+  every path under `p/<id>/`, and those paths' elements of the order list.
+  A rename is a change of its property like a value edit: the names root
+  counts with the value roots wherever a change is watched (e).
+- **What is read.** A property is read only when both roots hold its id:
+  `map:properties` a value or header, and the names root an entry that is
+  no tombstone. A value under an id the names root lacks, and a names
+  entry with no value, are not read. A names entry is read tolerantly
+  (DR-0067): its `name` is trimmed, and one that is no object, or holds no
+  `name` that is a string, non-empty once trimmed, reads as a property
+  named by its id; `created` is read only when it is a finite number of at
+  least 0 (a NaN, an infinity, a negative number, a string, or a BigInt
+  reads as absent).
+- **Names: one trim, no normalization, unique where they are made.** A
+  name is trimmed of its leading and trailing characters of Unicode's
+  White_Space property and U+FEFF, the same rule in Rust and in JS (not
+  either language's own trim: they differ on U+0085 and U+FEFF), and is
+  never normalized, so names that differ in a code point are different
+  names. A create and a rename refuse an empty name, a reserved name, and
+  one a property of the page already shows, as the new-property row does
+  today (`properties.ts`); only a merge makes two properties share a name.
 - **A create derives the id from the page and the name.** The id is the
-  UUIDv5 of the page's id and the trimmed name, under a namespace frozen
-  in the core with a fixture, unless a property of the page already holds
-  that id on the writing device, whatever it is named now; then it is a
-  random UUIDv4. So two devices that create "Status" on one page at once
-  write one id and end with one property: its header, value, and names
-  entry merge key by key, the last writer winning each. This is an
-  exception to DR-0060's "nothing derives an id from a name or a place",
-  recorded here beside the split's (e): it buys creates that merge.
-- **The edge it leaves.** Device A creates "Status" and renames it "State"
-  while device B, which has not seen it, creates "Status": both hold the
-  derived id, so B's property merges into A's, named by whichever write
-  came last, its value the merge of both. A device that holds the renamed
-  property draws a random id instead, so this happens only between devices
-  that have not met. The other way round, two ids can carry one name (A
-  renames a property to "Status" while B creates "Status"): both are kept
-  and shown, each by its id.
+  UUIDv5 (RFC 9562), under a namespace frozen in the core with a fixture,
+  of these bytes: the page's id in its lower-case hyphenated text form, in
+  UTF-8; one byte 0x00; the trimmed name in UTF-8. One function in the
+  core computes it for Rust and, through WASM, for the browser. It is used
+  unless the id is *taken* on the writing device: the device's names root
+  holds an entry under it, whatever the entry holds (a property read under
+  it, one renamed since, a removed one's tombstone, an entry readers skip).
+  A taken id makes the create draw a random UUIDv4. So two devices that
+  create "Status" on one page at once, neither having seen the other's,
+  write one id and end with one property. This is an exception to
+  DR-0060's "nothing derives an id from a name or a place", recorded here,
+  and the only one this record makes: it buys creates that merge.
+- **Removing then creating makes a new property.** The tombstone keeps the
+  derived id taken, so a create of the same name on a device that has seen
+  the removal draws a random id: references to the removed property stay
+  missing rather than point at the new one, and a write queued offline for
+  the removed property lands under the tombstoned id, where it is never
+  read, never in the new one. Creates that meet no removal still merge.
+- **The edges it leaves.** Concurrent writes of one key merge as Yjs
+  merges a map key: one write wins, the same on every device, by Yjs's
+  order of the writing clients, not by which came later in time.
+  - Device A creates "Status" and renames it "State" while device B, which
+    has not seen it, creates "Status": both write the derived id, so B's
+    property merges into A's. Its name, its header, and a scalar value are
+    each one device's, whichever Yjs orders last; a list's or a
+    dictionary's items merge item by item, and a property made at once as
+    two kinds keeps one header (e).
+  - Two ids can carry one name (A renames a property to "Status" while B
+    creates "Status"): both are kept and shown, each by its id.
+  - A removal that meets a concurrent rename, or a concurrent value edit,
+    keeps the property removed: a names entry or a value alone is not read.
+    A removal that meets both from one device can lose, when Yjs orders
+    that device's names entry after the tombstone: the property comes back
+    with that device's name and value.
 - **Readers read by id.** The core's API reads and writes properties by
   id: `get_properties` gives each property's id, name, and value; a create
   takes a name and returns the id; a rename, a value write, and a removal
   take the id. The properties panel lists properties by id and shows their
-  names. A `ref` names a property by its id and a value inside a dictionary
-  property by its `path` (a), so it follows renames and reads as missing
-  when the page holds no such id or path. Value paths are
+  names. A table cell linked by hand to a page's property
+  (`{ $ref, path }`) names it by its id from 6a; a cell of a table row
+  document keeps the name until stage 3. Value paths are
   `p/<property id>/…`, and a table cell's field segment is its column's id
-  (e): no stored path holds a property's or a column's name.
+  (e). DR-0070's value chips name a property by its page's id and its id.
+- **A reference by id and path.** A `ref` names a property by its id, and
+  follows it through renames. Its `path` is a JSON Pointer (RFC 6901) of
+  dictionary keys below the property: empty or absent names the whole
+  value; otherwise each `/`-led segment is one key, `~1` read as `/` and
+  `~0` as `~`. A path that is not that names no value, as one to a key the
+  value lacks does, and the reference reads as missing: a non-empty one
+  without a leading `/`, one with a `~` followed by anything but `0` or `1`
+  (a `~i` segment, which names a list item in a value path, included), and
+  one of more than 32 segments (the depth a value may have, (e)). A `path`
+  without a `property` is ignored: the `ref` reads as a reference to its
+  page or block. The crate stores `path` as written, an empty one being
+  absent, and `references()` gives each distinct page, block, property,
+  and path once, so references to two keys of one property are two.
 - **A projection by name, for two readers.** The server's properties
-  column (the page listing) and the offline GraphQL store keep their
-  by-name shape: each name maps to one property, and a name several ids
-  carry maps to the oldest of them (the smallest `created`, then the
-  smaller id), the same on every device. Nothing writes through it.
-- **Names entries are read tolerantly** (DR-0067): one that is not an
-  object holding a string `name` reads as a property named by its id; one
-  without a numeric `created` sorts after every other; a value under an id
-  the names root does not hold is not read.
+  column (the page listing) and the offline GraphQL store
+  (`crates/planrs-local-graphql`) keep their by-name shape, by one rule in
+  both: each name maps to one property. The system keys always keep their
+  names: a user property named like one (which only another writer or a
+  merge can make) is left out. A name several ids carry maps to the oldest
+  of them, by a total order: the smallest `created` first, a property
+  without one after every property with one, and ties and absents by the
+  smaller id. Oldest means the smallest claimed creation time: `created`
+  is the creating device's clock, so a device whose clock runs ahead can
+  lose a name it made first. A rename changes the projection; nothing
+  writes through it.
 - **Duplicating a page keeps property ids**, and their names: an id is
   unique within its page, and a page's id with a property's id names a
   property anywhere. What the copy's automations name is rewritten to the
   copy by the value-chips record (DR-0070).
-- **Content stored before is reset** with the rest (h): a user property
-  keyed by its name is not read once the names root is, the system keys
-  survive, references by name read as missing, and the demo is reseeded.
-- **Package 6a** carries this and lands before the value-chips record's
-  package 3, the first that stores chips, so no chip ever stores a
-  property's name.
+- **Content stored before is reset** with the rest (h): a page's user
+  property keyed by its name is not read once the names root is, the
+  system keys survive, references and table cells by name read as missing,
+  automations naming a property by name go with DR-0070's reset, and the
+  demo is reseeded. A system key added later is read tolerantly (DR-0067):
+  a user property stored by name before the reset may already lie under
+  its key.
+- **Package 6a** carries this, before package 6 or with it (no release
+  between them, (e)), and before the value-chips record's package 3, the
+  first that stores chips, so no chip ever stores a property's name. Merge
+  order: this amendment reaches `main` first, and the value-chips branch
+  (DR-0070, `planrs-value-chips`) rebases onto it.
 
 ## Consequences
 
@@ -807,10 +875,7 @@ package 6a properties do too.
   renames a key while another changes its value, the renamed entry shows
   with the value it had, and the other person's change stays stored under
   the old key but is not shown, because the rename removed the old key's
-  place in the order list; it is lost to readers. Two devices splitting
-  one old whole value on their first write at once converge (derived ids),
-  but an item one of them also changed in that write can lose to the other
-  device's split. Updates queued offline under an old layout and replayed
+  place in the order list; it is lost to readers. Updates queued offline under an old layout and replayed
   after a bump lose their text written into `text:page-body`, a record's
   `value`, or a label root (j). Composing compound values on every applied update costs time
   the browser and the offline store pay. Containment makes a page's text
@@ -821,7 +886,13 @@ package 6a properties do too.
   page and checklists of list documents are dropped, and an entry can no
   longer link a page. A property's id derived from its name
   merges two creates of one name, and also an offline create with a
-  property renamed away from that name on a device it has not met (l).
+  property renamed away from that name on a device it has not met; its
+  name, header, and scalar value are then one device's by Yjs's order of
+  clients, not the later write (l). Removing a property leaves a tombstone,
+  so creating its name again makes a new property and references to the
+  removed one stay missing; a removal that meets a rename and a value edit
+  from one device can lose to them (l). The properties of documents other
+  than pages keep their names until DR-0060 stages 3–4.
   Four wire version bumps (packages 5, 6, 6a, and 8), each reloading open
   tabs.
 - **Invariants** — The stored tree uses only the vocabulary of `names.json`
@@ -881,12 +952,12 @@ was split so that each part is accepted where it becomes true.
 | --- | --- | --- | --- |
 | 0 | This record, its proposed requirements, and the index rows | no | — |
 | 1 | Crate `planrs-richtext`: the tree, the total, bounded parser (`MAX_FIELD_BYTES`, `MAX_TYPE_DEPTH`, literal text unless `<rich-text v="1">`), the canonical serializer, plain text, mentions, references, ProseMirror JSON both ways, and the diff of rich and plain text; unknown content per (g); unit tests and seeded never-panic and round-trip tests (the xorshift generator of `crates/planrs-automation/tests/robustness.rs`) | no | `NFR-RELIABILITY-032` |
-| 2 | The fixtures (with the coverage of (i)), `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh`; the manifest is not yet append-only. Before the fixtures are written, the crate's vocabulary gives `ref` its `path` attribute (a), so `names.json` lists it and states that `property` holds a property id | no | — |
+| 2 | The fixtures (with the coverage of (i)), `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh`; the manifest is not yet append-only. Before the fixtures are written, the crate's vocabulary gives `ref` its `path` attribute (a), so `names.json` lists it and states that `property` holds a property id; the crate's `Reference` carries `path`, and `references()` gives each distinct page, block, property, and path once | no | `FR-COLLAB-069`, `FR-COLLAB-077` |
 | 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes the editor's schema | no | — |
 | 4 | Containment and Repair (c): the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
 | 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
-| 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`059`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`087`, `FR-SEED-020` |
-| 6a | Properties by id (l), landing before the value-chips record's package 3 (DR-0070); before or after 6, value paths are `p/<property id>/…`: the root `map:property-names`; a user property's value, header, and value paths keyed by its id; the id derived from the page and the name (the frozen namespace with its fixture) or drawn; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id; `ref.property` read as an id with its `path`; the by-name projection for the server's properties column and the offline GraphQL store; duplicating a page keeps property ids; checklist entries plain blocks, linking a page from an entry removed (d); user properties stored by name, references by name, and entries that are no blocks left unread (h); demo reseeded | yes | `FR-PROP-088`–`095`, `FR-COLLAB-065`–`067`, `FR-COLLAB-069`, `FR-CHECK-089`–`090`, `NFR-RELIABILITY-040` |
+| 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`056`, `FR-COLLAB-058`–`059`, `FR-COLLAB-079`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`084`, `FR-PROP-086`, `FR-SEED-020` |
+| 6a | Properties of pages by id (l), landing before 6 or with it (no release between them) and before the value-chips record's package 3 (DR-0070): the root `map:property-names`; a page's user property, its header, and its value paths keyed by its id; the id derived from the page and the name (the frozen namespace and byte form, with their fixture) or drawn when taken; a create in one update, a removal in one update leaving a tombstone; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id, refusing a name the page shows; `ref.property` resolved as an id with its `path`; a table cell linked to a page's property by its id; the by-name projection for the server's properties column and the offline GraphQL store (`crates/planrs-local-graphql`), one rule in both; duplicating a page keeps property ids; checklist entries plain blocks, linking a page from an entry removed (d); a page's user properties, references, and cells by name, and entries that point at a page, left unread (h); demo reseeded | yes | `FR-PROP-088`–`101`, `FR-COLLAB-065`–`067`, `FR-COLLAB-070`–`076`, `FR-COLLAB-078`, `FR-CHECK-089`–`090`, `NFR-RELIABILITY-040`–`041` |
 | 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
 | 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 5), the core writes the `section` when a text block is added, the fill and `map:collab` removed; mentions from the body's tree (`mentioned_members` in `src/crdt.rs` leaves the HTML readers), after which `rich_text_to_plain`, `plain_to_rich_text`, and `mentioned_in_html` are deleted. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes | `FR-COLLAB-061`–`062`, `FR-SECTION-122`, `FR-SECTION-126`, `FR-EDITOR-057`, `FR-SEED-021` |
 | 9 | Sweep: `normalizeRichText` and the HTML branches removed; references from the core; final reseed | no | `FR-SECTION-124` |

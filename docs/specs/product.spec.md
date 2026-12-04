@@ -513,7 +513,8 @@ text of its own, `FR-COLLAB-044`), `FR-COLLAB-041` loses a text block's
 in properties, `NFR-RELIABILITY-021` holds for a value written by path (a
 path written with the value it holds makes no update), and
 `NFR-RELIABILITY-024` and `NFR-RELIABILITY-028` count the shared value roots
-as properties.
+and the names root `map:property-names` as properties (a rename is a change
+of its property).
 
 - **FR-COLLAB-043** (proposed, DR-0068) planrs's writers (the editor and
   the core, also for a script or an automation) shall store rich text only
@@ -580,9 +581,9 @@ as properties.
 - **FR-COLLAB-056** (proposed, DR-0068) An element of the shared order list
   that is not a string, or holds a segment with an invalid escape, shall be
   skipped by readers.
-- **FR-COLLAB-057** (proposed, DR-0068) When a list or dictionary header
-  holds its whole value and items also lie under its path, the whole value
-  shall be read and the items ignored.
+- **FR-COLLAB-057** Withdrawn (2026-12-04), before acceptance: no list or dictionary is stored whole
+  under a property id; `FR-COLLAB-079` reads a header that holds `value`
+  (DR-0068 (e)).
 - **FR-COLLAB-058** (proposed, DR-0068) Writing a list or dictionary header
   where none was, or one of another kind, shall remove everything under its
   path in the same update.
@@ -594,27 +595,51 @@ as properties.
 - **FR-COLLAB-060** (proposed, DR-0068) When a plain-text write changes
   characters that a mention or a reference shows, the core shall remove that
   mention or reference whole and store the new characters as plain text.
-- **FR-COLLAB-065** (proposed, DR-0068) A user property shall be stored
-  under its id: its value or header in `map:properties`, its items under
-  `p/<id>/` in the shared value roots, and its name with its creation time
-  in `map:property-names`; a rename shall write only the names entry.
-- **FR-COLLAB-066** (proposed, DR-0068) When a property is created, the core
-  shall give it the id derived from the page's id and the trimmed name, by
-  one function frozen with a fixture, unless a property of the page already
-  holds that id, and a random id then.
+- **FR-COLLAB-065** (proposed, DR-0068) A user property of a page shall be
+  stored under its id: its value or header in `map:properties`, its items
+  under `p/<id>/` in the shared value roots, and its name and creation time
+  in `map:property-names`.
+- **FR-COLLAB-066** (proposed, DR-0068) When a property of a page is
+  created, the core shall give it the id derived from the page's id and the
+  trimmed name, as DR-0068 (l) pins the bytes, the namespace, and the trim,
+  unless that id is taken on the writing device (its names root holds an
+  entry under it, a tombstone included), and a random id then.
 - **FR-COLLAB-067** (proposed, DR-0068) An entry of `map:property-names`
-  that is not an object holding a string `name` shall read as a property
-  named by its id, one without a numeric `created` shall sort after every
-  other, and a value under an id the names root does not hold shall not be
-  read.
+  that is no tombstone and holds no `name` that is a string, non-empty once
+  trimmed, shall read as a property named by its id.
 - **FR-COLLAB-068** Withdrawn (2026-12-04), before acceptance: moved to
   `FR-CHECK-089`–`090` in
   [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
   (DR-0068).
-- **FR-COLLAB-069** (proposed, DR-0068) A `ref` element's `property` shall
-  hold a property id, and its optional `path` a JSON Pointer of dictionary
-  keys below that property (empty or absent for the whole value); a `path`
-  without a `property` shall be ignored.
+- **FR-COLLAB-069** (proposed, DR-0068) A `ref` element shall store an
+  optional string attribute `path` beside `property`, an empty one being
+  absent.
+- **FR-COLLAB-070** (proposed, DR-0068) A rename of a property shall write
+  only its entry in `map:property-names`.
+- **FR-COLLAB-071** (proposed, DR-0068) A property shall be read only when
+  `map:properties` holds a value or header under its id and
+  `map:property-names` holds an entry under its id that is no tombstone.
+- **FR-COLLAB-072** (proposed, DR-0068) A create of a property shall write
+  its names entry and its value or header in one update.
+- **FR-COLLAB-073** (proposed, DR-0068) A removal of a property shall, in
+  one update, replace its names entry with a tombstone and delete its value
+  or header, every path under `p/<id>/`, and those paths' elements of the
+  shared order list.
+- **FR-COLLAB-074** (proposed, DR-0068) A names entry's `created` that is
+  not a finite number of at least 0 shall read as absent.
+- **FR-COLLAB-075** (proposed, DR-0068) A `ref`'s `property` shall be
+  resolved as the id of a property of the page its `doc` names.
+- **FR-COLLAB-076** (proposed, DR-0068) A `ref`'s `path` shall be read as a
+  JSON Pointer of dictionary keys below its property, and a malformed one
+  (non-empty without a leading `/`, a `~` followed by anything but `0` or
+  `1`, or more than 32 segments) shall name no value.
+- **FR-COLLAB-077** (proposed, DR-0068) The references read from a value
+  shall carry each `ref`'s `path`, each distinct page, block, property, and
+  path once.
+- **FR-COLLAB-078** (proposed, DR-0068) A `ref`'s `path` without a
+  `property` shall be ignored.
+- **FR-COLLAB-079** (proposed, DR-0068) A list or dictionary header that
+  holds a `value` shall be read by its items, the `value` ignored.
 
 ## Offline and synchronization
 
@@ -962,9 +987,10 @@ as properties.
   more than 32 segments below its property. Measured by seeded randomized
   tests over arbitrary keys and order elements.
 - **NFR-RELIABILITY-040** (proposed, DR-0068) Renaming a property shall
-  write an update whose size does not grow with the property's value, and
-  reading a page's properties by id, or projecting them by name, shall take
-  time linear in the number of its properties.
+  write an update whose size does not grow with the property's value.
+- **NFR-RELIABILITY-041** (proposed, DR-0068) Reading a page's properties
+  by id, or projecting them by name, shall take time linear in the number
+  of its properties.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
@@ -1012,8 +1038,8 @@ evidence is concentrated in these suites:
 | Offline storage upgrades (`FR-SYNC-034`) | the upgrade, `stale`, and `blocked` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) and the reload warning in [`connection.svelte.test.ts`](../../web/src/lib/app/connection.svelte.test.ts) |
 | Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` (also `FR-SYNC-033`) in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
 | Rich text parsed in linear time (`NFR-RELIABILITY-032`, DR-0068) | In [`crates/planrs-richtext/tests/linear.rs`](../../crates/planrs-richtext/tests/linear.rs), with no clock read, so nothing can flake: `parsing_work_is_linear_in_the_input` (the parser counts its work: every token, every byte it passes over, every frame of its stack it looks at, every byte of marks it copies onto a run, every attribute it types, and the `conform` and depth walk of its depth check; for long text with character references, many sibling blocks, many runs at the deepest level allowed, many runs under 64 nested marks, many attributes, a document malformed at its very end, literal text, references that never end, and one link over many runs, the work each added byte costs is the same from 700 to 1,400 repetitions as from 1,400 to 11,200, and never more than 64 per byte); `a_mark_copied_onto_runs_past_the_budget_is_refused` (a 128 KB link over 20,000 runs is refused within its work bound, the parser no longer copying marks past the budget); `the_canonical_form_fits_the_size_limit_and_reads_back` (what parses has a canonical form within the size limit that reads back as the value, and a mark over runs that elements part is spelled once); `diffing_work_is_linear_in_what_it_reads` (the diff's counted work is linear for a link removed from many runs, a long link over a long run, one changed character, one changed block, and bold over alternate words); `formatting_many_words_at_the_size_limit_is_linear` (the edits of bold over alternate words, up to a value at the size limit, are addressed and performed in linear counted work); `a_large_mark_of_one_stored_run_is_read_once` (a 100 KB link of one stored run is read once against many new runs); and `input_over_the_size_limit_is_not_parsed_at_all`; with `adversarial_inputs_stay_within_their_bounds` in [`crates/planrs-richtext/tests/robustness.rs`](../../crates/planrs-richtext/tests/robustness.rs) (depth, list item chains, mark nesting, long attribute values, large character references, and many blocks at and past their bounds stay within a linear work bound) |
-| Stored values, proposed (`FR-COLLAB-043`–`064`, `NFR-RELIABILITY-031`, `NFR-RELIABILITY-033`–`039`, DR-0068) | Tests to come with the record's packages: the frozen fixtures under `fixtures/rich-text/v1/` and their manifest checked by `make spec-check`, and `is_canonical_v1` run after every editor transaction in the browser suite (`FR-COLLAB-043`); the unit, round-trip, and seeded never-panic tests of the crate `planrs-richtext` (landed with package 1: [`crates/planrs-richtext/tests/`](../../crates/planrs-richtext/tests/) `format.rs`, `read.rs`, `diff.rs`, and `robustness.rs`, the evidence these requirements name when their packages accept them), with XML and ProseMirror JSON input naming unknown elements, attributes, and marks (`FR-COLLAB-045`–`046`, `FR-COLLAB-049`–`050`, `FR-COLLAB-052`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`); a Repair of a misfit section and of a misfit label in `src/crdt.rs` (`FR-COLLAB-053`); value-root reader tests in `src/crdt.rs` over items under a header of another kind, paths the order list does not name, order elements that are no string or hold a bad escape, a header holding `value` beside items, a new header over stale items, and a seeded generator of arbitrary keys and order elements, and a write sweeping dead and repeated order elements (`FR-COLLAB-054`–`059`, `NFR-RELIABILITY-036`); a plain-text write over a mention's label (`FR-COLLAB-060`); diffs of 5,000-item lists past the edit cap, and the byte budget of 100 items removed and moved (`NFR-RELIABILITY-037`–`039`); tests in `src/crdt.rs` that two copies adding and changing different items of one list or dictionary merge, that a whole-value write equal to the stored one makes no update and one item changed makes an update bounded by it, that 1,000 edits of one item and 100 items added and removed keep the encoded size bounded, and that a document's roots stay two for any number of values (`FR-COLLAB-047`–`048`, `NFR-RELIABILITY-033`–`035`); `RichTextEditor.roots.collab.test.ts` (labels in one root with no field copy, `FR-COLLAB-044`; a body only in its root with no record copy and no fill, `FR-COLLAB-061`); a page stored in the old layout opened in `PageSections.resilience.browser.test.ts` (`FR-COLLAB-051`) and a block whose record holds only an HTML copy read as empty (`FR-COLLAB-062`) |
-| Properties by id, proposed (`FR-COLLAB-065`–`069`, `NFR-RELIABILITY-040`, DR-0068) | Tests to come with the record's package 6a: in `src/crdt.rs`, the layout of a created and of a renamed property, and the size of a rename's update over a large value (`FR-COLLAB-065`, `NFR-RELIABILITY-040`); the derived-id function against its frozen fixture, and a create beside a property that holds its id (`FR-COLLAB-066`); a seeded generator of names entries of any shape (`FR-COLLAB-067`); the crate's fixtures of a `ref` with and without `path`, and a `path` without `property` (`FR-COLLAB-069`); reading and projecting 1,000 properties in counted work (`NFR-RELIABILITY-040`) |
+| Stored values, proposed (`FR-COLLAB-043`–`064`, `NFR-RELIABILITY-031`, `NFR-RELIABILITY-033`–`039`, DR-0068) | Tests to come with the record's packages: the frozen fixtures under `fixtures/rich-text/v1/` and their manifest checked by `make spec-check`, and `is_canonical_v1` run after every editor transaction in the browser suite (`FR-COLLAB-043`); the unit, round-trip, and seeded never-panic tests of the crate `planrs-richtext` (landed with package 1: [`crates/planrs-richtext/tests/`](../../crates/planrs-richtext/tests/) `format.rs`, `read.rs`, `diff.rs`, and `robustness.rs`, the evidence these requirements name when their packages accept them), with XML and ProseMirror JSON input naming unknown elements, attributes, and marks (`FR-COLLAB-045`–`046`, `FR-COLLAB-049`–`050`, `FR-COLLAB-052`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`); a Repair of a misfit section and of a misfit label in `src/crdt.rs` (`FR-COLLAB-053`); value-root reader tests in `src/crdt.rs` over items under a header of another kind, paths the order list does not name, order elements that are no string or hold a bad escape, a header holding `value` read by its items (`FR-COLLAB-079`), a new header over stale items, and a seeded generator of arbitrary keys and order elements, and a write sweeping dead and repeated order elements (`FR-COLLAB-054`–`056`, `FR-COLLAB-058`–`059`, `NFR-RELIABILITY-036`); a plain-text write over a mention's label (`FR-COLLAB-060`); diffs of 5,000-item lists past the edit cap, and the byte budget of 100 items removed and moved (`NFR-RELIABILITY-037`–`039`); tests in `src/crdt.rs` that two copies adding and changing different items of one list or dictionary merge, that a whole-value write equal to the stored one makes no update and one item changed makes an update bounded by it, that 1,000 edits of one item and 100 items added and removed keep the encoded size bounded, and that a document's roots stay two for any number of values (`FR-COLLAB-047`–`048`, `NFR-RELIABILITY-033`–`035`); `RichTextEditor.roots.collab.test.ts` (labels in one root with no field copy, `FR-COLLAB-044`; a body only in its root with no record copy and no fill, `FR-COLLAB-061`); a page stored in the old layout opened in `PageSections.resilience.browser.test.ts` (`FR-COLLAB-051`) and a block whose record holds only an HTML copy read as empty (`FR-COLLAB-062`) |
+| Properties by id, proposed (`FR-COLLAB-065`–`067`, `FR-COLLAB-069`–`079`, `NFR-RELIABILITY-040`–`041`, DR-0068) | Tests to come with the record's packages. Package 2: the crate's fixtures of a `ref` with and without `path` and with an empty one (`FR-COLLAB-069`), and `references()` over two refs to two keys of one property and two to one key (`FR-COLLAB-077`). Package 6a, in `src/crdt.rs`: the layout of a created property (`FR-COLLAB-065`) and of a renamed one, whose update holds only its names entry (`FR-COLLAB-070`) and does not grow over a large value (`NFR-RELIABILITY-040`); the derived-id function against its frozen fixture, a create beside a taken id (a renamed property, a tombstone, an entry readers skip) drawing another (`FR-COLLAB-066`); a create as one update (`FR-COLLAB-072`); a removal as one update leaving a tombstone, and a removal merged with a concurrent rename, with a concurrent value edit, and with both (`FR-COLLAB-071`, `FR-COLLAB-073`); a seeded generator of names entries of any shape, `created` NaN, infinite, negative, a string, or a BigInt among them (`FR-COLLAB-067`, `FR-COLLAB-074`); a `ref` resolved by id through a rename (`FR-COLLAB-075`), paths well-formed and malformed (no leading `/`, `~2`, a `~i` segment, 33 segments) (`FR-COLLAB-076`), and a `path` without `property` (`FR-COLLAB-078`); a header holding `value` read by its items (`FR-COLLAB-079`); reading and projecting 1,000 properties in counted work (`NFR-RELIABILITY-041`) |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 
