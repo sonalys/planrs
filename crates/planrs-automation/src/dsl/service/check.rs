@@ -9,8 +9,9 @@
 use std::collections::BTreeMap;
 
 use super::catalog::{
-    Class, Form, Function, Returns, aggregated, functions, takes_function, value_index,
+    Class, Form, Function, MEMBER, Returns, aggregated, functions, takes_function, value_index,
 };
+use super::functions::is_member_id;
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
 use super::times::parse_time;
@@ -387,6 +388,7 @@ const fn fixed(returns: Returns) -> Option<Type> {
         Returns::Float => Some(Type::Float),
         Returns::Time => Some(Type::Time),
         Returns::Duration => Some(Type::Duration),
+        Returns::Member => Some(Type::User),
         Returns::Number
         | Returns::Item
         | Returns::Same
@@ -644,6 +646,9 @@ impl<'a> Checker<'a> {
                             (expr.from, expr.to),
                         );
                         if let Some(chosen) = chosen {
+                            if chosen.id == MEMBER {
+                                self.member_id(arg_exprs);
+                            }
                             let ty = self.lambdas(chosen, &function.text, arg_exprs, &args, ty);
                             self.zero(chosen, &ty, expr, *method, args.len());
                             ty
@@ -744,6 +749,21 @@ impl<'a> Checker<'a> {
             );
             Typed::plain(Type::Any)
         })
+    }
+
+    /// FR-AUTO-107: a member is written by its id, as text in the form of
+    /// one, which the field shows as a mention; anything else is refused
+    /// at the argument.
+    fn member_id(&mut self, args: &[Expr]) {
+        let Some(id) = args.first() else {
+            return;
+        };
+        let message = match &id.kind {
+            Kind::Str(text) if is_member_id(text) => return,
+            Kind::Str(text) => format!("‘{text}’ is no member's id: type @ and pick a member"),
+            _ => "A member is written by its id, as text: type @ and pick a member".to_owned(),
+        };
+        self.report(id.from, id.to, Severity::Error, message);
     }
 
     fn name(&mut self, name: &Ident) -> Typed {
@@ -1512,7 +1532,8 @@ mod tests {
             error(
                 0,
                 23,
-                "‘contains’ takes text, text; got a whole number, text"
+                "‘contains’ takes text, text; or []anything, an item of the list; got a whole \
+                 number, text"
             )
         );
         assert_eq!(
@@ -1766,6 +1787,158 @@ mod tests {
         ] {
             clean(expression);
         }
+    }
+
+    const ANA: &str = "0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b";
+    const BEN: &str = "5c4d3e2f-1a0b-4e1f-8a6b-0b7e3f4a9c2d";
+    const CAL: &str = "9c2d4e1f-0b7e-4a6b-8a6b-3f4a5c4d3e2f";
+
+    /// `env` with an `owner` (Ana) and `assignees` (Ana and Ben), and
+    /// their values as a run binds them.
+    fn with_members() -> (Env, Vec<(&'static str, Dynamic)>) {
+        let mut env = env();
+        let members = Type::List {
+            item: Some(Box::new(Type::User)),
+        };
+        env.insert("owner".to_owned(), Type::User);
+        env.insert("assignees".to_owned(), members.clone());
+        let mut values = values();
+        values.push(("owner", to_script(&json!(ANA), &Type::User).unwrap()));
+        values.push((
+            "assignees",
+            to_script(&json!([ANA, BEN]), &members).unwrap(),
+        ));
+        (env, values)
+    }
+
+    // FR-AUTO-107: `member("<id>")` gives a member, written only by an id
+    // in lower case; anything else is refused at the argument, and a run
+    // given it gives nothing. A value named `member` is still a name.
+    #[test]
+    fn members_are_written_by_their_id() {
+        let written = format!("member(\"{ANA}\")");
+        assert_eq!(clean(&written), Type::User);
+        assert_eq!(stored(&written), json!(ANA));
+        assert_eq!(check(&written, &env(), Some(&Type::User)).diagnostics, []);
+        let members = Type::List {
+            item: Some(Box::new(Type::User)),
+        };
+        assert_eq!(
+            check(&format!("[{written}]"), &env(), Some(&members)).diagnostics,
+            []
+        );
+        // The automation's `member` (u1) and the function side by side.
+        let both = format!("member != member(\"{ANA}\")");
+        assert_eq!(clean(&both), Type::Boolean);
+        assert_eq!(stored(&both), json!(true));
+        assert_eq!(clean("length(member)"), Type::Integer);
+
+        let upper = ANA.to_uppercase();
+        for (expression, part, message) in [
+            (
+                "member(\"abc\")".to_owned(),
+                "\"abc\"",
+                "‘abc’ is no member's id: type @ and pick a member".to_owned(),
+            ),
+            (
+                format!("member(\"{upper}\")"),
+                "\"",
+                format!("‘{upper}’ is no member's id: type @ and pick a member"),
+            ),
+            (
+                "owner == member(status)".to_owned(),
+                "status",
+                "A member is written by its id, as text: type @ and pick a member".to_owned(),
+            ),
+            (
+                "member(())".to_owned(),
+                "()",
+                "A member is written by its id, as text: type @ and pick a member".to_owned(),
+            ),
+            (
+                format!("member(\"{ANA}\" + \"\")"),
+                "\"",
+                "A member is written by its id, as text: type @ and pick a member".to_owned(),
+            ),
+        ] {
+            let (env, _) = with_members();
+            let found = check(&expression, &env, None);
+            assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
+            let (from, _) = span(&expression, part);
+            let to = expression.encode_utf16().count() - 1;
+            assert_eq!(
+                found.diagnostics[0],
+                error(from, to, &message),
+                "{expression}"
+            );
+        }
+        assert_eq!(
+            only("member(1)", None).message,
+            "‘member’ takes text; got a whole number"
+        );
+        assert_eq!(
+            only("member()", None).message,
+            "‘member’ takes text; got nothing"
+        );
+        // A run never fails on an id: anything that is no member's gives
+        // nothing.
+        for expression in [
+            "member(\"abc\")".to_owned(),
+            format!("member(\"{upper}\")"),
+            format!("member(\" {ANA}\")"),
+            "member(())".to_owned(),
+            "member(1)".to_owned(),
+            "member(status)".to_owned(),
+        ] {
+            assert_eq!(stored(&expression), Value::Null, "{expression}");
+        }
+    }
+
+    // FR-AUTO-108: members compare by their id, and `contains` on any list
+    // is `has`; nothing contains nothing.
+    #[test]
+    fn members_compare_by_id_and_lists_contain_them() {
+        let (env, values) = with_members();
+        for (expression, expected) in [
+            (format!("owner == member(\"{ANA}\")"), true),
+            (format!("owner != member(\"{BEN}\")"), true),
+            (format!("member(\"{ANA}\") == member(\"{ANA}\")"), true),
+            (format!("owner == \"{ANA}\""), true),
+            (format!("assignees.has(member(\"{BEN}\"))"), true),
+            (format!("assignees.contains(member(\"{ANA}\"))"), true),
+            (format!("contains(assignees, member(\"{BEN}\"))"), true),
+            (format!("assignees.contains(member(\"{CAL}\"))"), false),
+            (format!("!assignees.contains(member(\"{CAL}\"))"), true),
+            (
+                format!("assignees.contains(owner) && owner == member(\"{ANA}\")"),
+                true,
+            ),
+            ("tags.contains(\"a\")".to_owned(), true),
+            ("!tags.contains(\"x\")".to_owned(), true),
+            ("dates.contains(today)".to_owned(), false),
+            ("[1, 2].contains(2)".to_owned(), true),
+            ("tasks.map(|t| t.label).contains(\"Plan\")".to_owned(), true),
+            (format!("().contains(member(\"{ANA}\"))"), false),
+            ("().contains(\"a\")".to_owned(), false),
+            ("status.contains(\"oi\")".to_owned(), true),
+        ] {
+            let found = check(&expression, &env, Some(&Type::Boolean));
+            assert_eq!(found.diagnostics, [], "{expression}");
+            assert_eq!(found.ty, Type::Boolean, "{expression}");
+            let given =
+                run(&expression, &values).unwrap_or_else(|error| panic!("{expression}: {error}"));
+            assert_eq!(given.as_bool(), Ok(expected), "{expression}");
+        }
+        let found = check("assignees.contains(1)", &env, None);
+        assert_eq!(
+            found.diagnostics[0].message,
+            "‘contains’ takes text, text; or []anything, an item of the list; got []member, a \
+             whole number"
+        );
+        assert_eq!(
+            check("owner.contains(1)", &env, None).diagnostics[0].severity,
+            Severity::Error
+        );
     }
 
     #[test]
@@ -2030,6 +2203,8 @@ mod tests {
             ("time_parse", _) => &["\"2026-12-03\"", "\"2026-12-03T09:30:00Z\""],
             ("time_duration", _) => &["\"1h30m\""],
             ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
+            // FR-AUTO-107: only an id written there.
+            (MEMBER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
             (_, Class::Any) => &["1", "\"a\"", "[1]", "true", "today"],
             (_, Class::Text) => &["\"abc\"", "status"],
             (_, Class::Number) => &["2", "2.5"],
@@ -2174,12 +2349,19 @@ mod tests {
                 args[index] = "()".to_owned();
                 let expression = written(function, &args);
                 let found = check(&expression, &env(), None);
+                let value = run(&expression, &values())
+                    .unwrap_or_else(|error| panic!("{expression}: {error}"));
+                // FR-AUTO-107: a member is written by its id, which the
+                // checker asks for; a run given nothing gives nothing.
+                if function.id == MEMBER {
+                    assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
+                    assert!(value.is_unit(), "{expression} gave {value:?}");
+                    continue;
+                }
                 assert!(
                     found.understood && found.diagnostics.is_empty(),
                     "{expression}: {found:?}"
                 );
-                let value = run(&expression, &values())
-                    .unwrap_or_else(|error| panic!("{expression}: {error}"));
                 assert!(
                     value.is_unit() || holds(&value, &found.ty),
                     "{} ({expression}) gave {value:?}, not {}",

@@ -144,6 +144,8 @@ pub(super) enum Returns {
     Mean,
     /// The smallest or largest of them: of their type (FR-AUTO-101).
     Extreme,
+    /// A member of the workspace (FR-AUTO-107).
+    Member,
 }
 
 /// One parameter of a [`Function`].
@@ -280,6 +282,10 @@ const YMDHM: &[Param] = &[
     param("minute", Class::Integer),
 ];
 const SECONDS: &[Param] = &[param("seconds", Class::Integer)];
+
+/// The name and id of the function that gives a member by its id, which
+/// takes only an id written there (FR-AUTO-107).
+pub(super) const MEMBER: &str = "member";
 
 static FUNCTIONS: &[Function] = &[
     entry(
@@ -686,6 +692,26 @@ static FUNCTIONS: &[Function] = &[
         "Whether the text contains the part.",
         TEXT_PART,
         Returns::Boolean,
+    ),
+    // FR-AUTO-108: `contains` on a list is `has`.
+    entry(
+        "contains_item",
+        "contains",
+        Form::Call,
+        "contains the item",
+        "Whether the list has the item: assignees.contains(member(\"…\")).",
+        LIST_ITEM,
+        Returns::Boolean,
+    ),
+    // FR-AUTO-107: a member by the id the field writes when one is picked.
+    entry(
+        MEMBER,
+        MEMBER,
+        Form::Call,
+        "the member",
+        "The member of that id, written by typing @ and picking one: member(\"…\").",
+        &[param("id", Class::Text)],
+        Returns::Member,
     ),
     entry(
         "starts_with",
@@ -1565,6 +1591,7 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Float | Returns::Number, _) => Type::Float.name(),
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
+        (Returns::Member, _) => Type::User.name(),
         (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
