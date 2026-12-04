@@ -1,7 +1,10 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { normalizePageBlock } from '@/lib/models/blockFields'
 import { type DocumentId, newColumnId, newDocumentId } from '@/lib/models/ids'
 import { OFFLINE_REFERENCE, REDACTED_REFERENCE } from '@/lib/models/references'
+import type { CoreBlock } from '@/lib/models/types'
+import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 
 /*
  * Requirements: FR-ACCESS-012, FR-ACCESS-014. A view's source preview leaves
@@ -40,10 +43,13 @@ vi.mock('@/lib/api/documentSockets', () => ({
 }))
 
 const {
+  blockCountLabel,
+  blockKindLabel,
   loadCanvasPreview,
   loadChecklistPreview,
   loadEntryChecklistPreview,
   loadTablePreview,
+  textPreviewLines,
 } = await import('./viewPreviews')
 
 function store(id: DocumentId, build: (document: WasmCrdtDocument) => void): void {
@@ -279,5 +285,175 @@ describe('canvas previews', () => {
       [plain, null],
       [broken, null],
     ])
+  })
+})
+
+/*
+ * DR-0067, FR-SECTION-117, FR-SECTION-120: a view's preview of a page whose
+ * blocks, entries, and the pages they name hold any plain value a writer
+ * may store reads without throwing.
+ */
+describe('previews of blocks holding arbitrary values', () => {
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  /** How many arbitrary property values the core took. */
+  let stored = 0
+
+  /** A document whose properties hold arbitrary values. */
+  function storeArbitrary(id: DocumentId, next: () => unknown): void {
+    store(id, (document) => {
+      for (const name of [
+        'title',
+        'done',
+        'x',
+        'y',
+        'width',
+        'height',
+        'shape',
+        'text',
+        'block',
+      ]) {
+        try {
+          document.setProperty(name, JSON.stringify(next()))
+          stored += 1
+        } catch {
+          // The core may refuse a value as a property; this test is of reads.
+        }
+      }
+    })
+    access.visibility.set(id, { visible: true, request: false, offline: false })
+  }
+
+  // FR-SECTION-117, FR-CHECK-073 (DR-0067)
+  it('previews a checklist whose entries and pointed pages hold anything', async () => {
+    const random = seededRandom(0x5eed0117)
+    const pointed = newDocumentId()
+    const next = () => arbitraryJson(random, { texts: [pointed] })
+    for (let round = 0; round < 80; round += 1) {
+      storeArbitrary(pointed, next)
+      access.connection.networkOnline = random() < 0.5
+      const entries: CoreBlock[] = Array.from({ length: 6 }, (_, index) => {
+        const fields = next()
+        return {
+          ...(fields !== null &&
+          typeof fields === 'object' &&
+          !Array.isArray(fields)
+            ? fields
+            : {}),
+          checked: next(),
+          label: next(),
+          indent: next(),
+          page:
+            index % 2 === 0
+              ? { $ref: pointed, label: next(), done: next() }
+              : next(),
+          id: `e${index}`,
+          type: index === 5 ? next() : 'entry',
+          parent: 'list',
+        } as CoreBlock
+      })
+
+      const preview = await loadEntryChecklistPreview(entries)
+
+      expect(preview.total).toBe(
+        entries.filter((entry) => entry.type === 'entry').length,
+      )
+      for (const entry of preview.entries) {
+        expect(typeof entry.label).toBe('string')
+        expect(typeof entry.done).toBe('boolean')
+      }
+    }
+    access.connection.networkOnline = false
+    // The pointed pages held arbitrary values: the reads were of them.
+    expect(stored).toBeGreaterThan(400)
+  })
+
+  // FR-SECTION-078, FR-SECTION-120 (DR-0067)
+  it('previews a list document, a table, a canvas, and text holding anything', async () => {
+    const random = seededRandom(0x5eed0120)
+    const [list, entry, object] = [
+      newDocumentId(),
+      newDocumentId(),
+      newDocumentId(),
+    ]
+    const next = () => arbitraryJson(random, { texts: [list, entry, object] })
+    for (let round = 0; round < 40; round += 1) {
+      storeArbitrary(entry, next)
+      storeArbitrary(object, next)
+      store(list, (document) => {
+        try {
+          document.setSection(
+            'checklist',
+            JSON.stringify([
+              { $ref: entry, properties: next() },
+              next(),
+              next(),
+            ]),
+          )
+        } catch {
+          document.setSection('checklist', JSON.stringify([{ $ref: entry }]))
+        }
+      })
+      const checklist = await loadChecklistPreview(newDocumentId(), list)
+      for (const shown of checklist.entries)
+        expect(typeof shown.label).toBe('string')
+
+      for (const type of [
+        'text',
+        'heading',
+        'checklist',
+        'table',
+        'canvas',
+        'view',
+        'image',
+        'link',
+        'poll',
+      ]) {
+        const block = normalizePageBlock({
+          id: 'b1',
+          type,
+          value: next(),
+          level: next(),
+          table:
+            random() < 0.5
+              ? next()
+              : {
+                  columns: [{ id: 'c1', name: next() }, next()],
+                  rows: [{ $ref: entry }, next()],
+                  cells: {
+                    [`${entry}|c1`]: { $ref: entry, path: next() },
+                    x: next(),
+                  },
+                },
+          canvas:
+            random() < 0.5
+              ? next()
+              : { objects: [{ $ref: object }, next()], height: next() },
+          checklist: next(),
+          view: next(),
+          image: next(),
+          link: next(),
+        })
+        if (!block) throw new Error('a block with an id is a block')
+        expect(typeof blockKindLabel(block)).toBe('string')
+        expect(typeof blockCountLabel(block, random() < 0.5 ? null : 3)).toBe(
+          'string',
+        )
+        if (block.type === 'table' && block.table)
+          await loadTablePreview(block.table)
+        if (block.type === 'canvas' && block.canvas)
+          await loadCanvasPreview(block.canvas)
+        const value = next()
+        expect(
+          Array.isArray(
+            textPreviewLines(
+              typeof value === 'string' ? value : (block.value ?? ''),
+            ),
+          ),
+        ).toBe(true)
+      }
+    }
   })
 })

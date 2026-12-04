@@ -401,16 +401,22 @@ export interface CanvasPreview {
   bounds: Rect | null
 }
 
-/** A canvas block's objects, bottom to top, and the area they cover. */
+/**
+ * A canvas block's objects, bottom to top, and the area they cover. An
+ * object the canvas lists twice is drawn once, at its first place, as the
+ * canvas draws it (`canvasOrders`; DR-0067).
+ */
 export async function loadCanvasPreview(
   canvas: CanvasSectionConfig,
 ): Promise<CanvasPreview> {
-  const refs = (canvas.objects ?? [])
-    .slice(0, CANVAS_PREVIEW_OBJECTS)
-    .flatMap(({ $ref }) => {
-      const id = tryDocumentId($ref)
-      return id ? [id] : []
-    })
+  const refs = [
+    ...new Set(
+      (canvas.objects ?? []).flatMap(({ $ref }) => {
+        const id = tryDocumentId($ref)
+        return id ? [id] : []
+      }),
+    ),
+  ].slice(0, CANVAS_PREVIEW_OBJECTS)
   const read = await Promise.all(refs.map((id) => previewDocument(id)))
   const known = new Map<DocumentId, CanvasLinkTarget>()
   refs.forEach((id, index) => {

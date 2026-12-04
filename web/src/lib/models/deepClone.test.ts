@@ -7,6 +7,8 @@ import {
 } from '@/lib/api/wasm'
 import * as Y from 'yjs'
 import { readCanvasOverlays } from '@/lib/collab/canvasObjects'
+import { pageBlockRoots } from '@/lib/collab/pageBlocks'
+import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 import { canvasOrders } from './canvas'
 import { planCanvasBlockCopy, planDeepClone } from './deepClone'
 import { documentId, newColumnId, newSectionId, type DocumentId } from './ids'
@@ -254,7 +256,8 @@ describe('planDeepClone', () => {
     expect(readBlocksInside(copy, checklist).map(({ label, checked }) => [label, checked])).toEqual([
       ['<p>One</p>', true],
       ['Two', false],
-      [undefined, undefined],
+      // A pointing entry's own fields read as their zero values (FR-COLLAB-040).
+      ['', false],
     ])
     expect(readBlocksInside(copy, checklist)[2]?.page).toEqual({
       $ref: linkedPage,
@@ -854,5 +857,198 @@ describe('planCanvasBlockCopy', () => {
         newId: fresh(),
       }),
     ).toBeNull()
+  })
+})
+
+/*
+ * DR-0067, FR-COLLAB-040, NFR-RELIABILITY-030: a page whose blocks, entries,
+ * and parts hold any plain value a writer may store, written straight into
+ * the page as a peer would, is still copied: the plan never throws.
+ */
+describe('planDeepClone with arbitrary values', () => {
+  beforeAll(() => initWasm())
+
+  const row = id('0d001')
+  const object = id('0d002')
+  const namedList = id('0d003')
+  const pointed = id('0d004')
+  const texts = [row, object, namedList, pointed, 'shaped-canvas', 'table']
+
+  /**
+   * `value` as Yjs takes it as a map's value: it refuses an object with an
+   * own `constructor` there (one nested deeper is kept).
+   */
+  function storable(value: unknown): unknown {
+    if (typeof value !== 'object' || value === null || Array.isArray(value))
+      return value
+    return Object.fromEntries(
+      Object.entries(value).filter(([key]) => key !== 'constructor'),
+    )
+  }
+
+  /** The page, its blocks' names and its entries' fields holding `next()`. */
+  function arbitraryPage(next: () => unknown): Uint8Array {
+    const doc = new Y.Doc()
+    const { blocks, order, parents, fields } = pageBlockRoots(doc)
+    doc.transact(() => {
+      const top: Array<Record<string, unknown> & { id: string }> = [
+        { id: 'text', type: 'text', value: next() },
+        { id: 'heading', type: 'heading', value: next(), level: next() },
+        { id: 'table', type: 'table', table: next() },
+        {
+          id: 'shaped-table',
+          type: 'table',
+          table: {
+            columns: [{ id: 'c1', name: next(), type: next() }, next()],
+            rows: [{ $ref: row }, next(), { $ref: next() }],
+            cells: { [`${row}|c1`]: next(), other: next() },
+          },
+        },
+        { id: 'canvas', type: 'canvas', canvas: next() },
+        {
+          id: 'shaped-canvas',
+          type: 'canvas',
+          canvas: { objects: [{ $ref: object }, next()], height: next() },
+        },
+        { id: 'list', type: 'checklist' },
+        { id: 'named', type: 'checklist', checklist: { $ref: namedList } },
+        { id: 'odd-list', type: 'checklist', checklist: next() },
+        { id: 'view', type: 'view', view: next() },
+        { id: 'image', type: 'image', image: next() },
+        { id: 'link', type: 'link', link: next() },
+        { id: 'other', type: next(), table: next(), canvas: next() },
+      ]
+      for (const block of top) {
+        blocks.set(block.id, block)
+        order.push([block.id])
+      }
+      for (const entry of ['e1', 'e2', 'e3']) {
+        blocks.set(entry, { id: entry, type: 'entry', page: next() })
+        parents.set(entry, 'list')
+        for (const field of ['checked', 'label', 'indent', 'custom'])
+          fields.set(`${entry}|${field}`, storable(next()))
+      }
+      blocks.set('e4', {
+        id: 'e4',
+        type: 'entry',
+        page: { $ref: pointed, label: next(), done: next() },
+      })
+      parents.set('e4', 'list')
+      // A block inside the checklist that is no entry.
+      blocks.set('x1', { id: 'x1', type: next(), checked: next() })
+      parents.set('x1', 'list')
+    })
+    return Y.encodeStateAsUpdate(doc)
+  }
+
+  /** A document whose properties hold `next()`, each set as the core takes it. */
+  function arbitraryDocument(
+    next: () => unknown,
+    properties: Record<string, unknown>,
+  ): Uint8Array {
+    const document = new WasmCrdtDocument()
+    for (const [name, value] of Object.entries(properties))
+      document.setProperty(name, JSON.stringify(value))
+    for (const name of ['block', 'start', 'end', 'title', 'done']) {
+      try {
+        document.setProperty(name, JSON.stringify(next()))
+      } catch {
+        // The core may refuse a value as a property; this test is of reads.
+      }
+    }
+    return document.encodeState()
+  }
+
+  // FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067)
+  it('never throws for a page holding anything in its blocks and entries', async () => {
+    const random = seededRandom(0x0de9c10e)
+    const next = () => arbitraryJson(random, { texts })
+    for (let round = 0; round < 60; round += 1) {
+      const pageState = arbitraryPage(next)
+      const list = new WasmCrdtDocument()
+      list.defineShape('page', JSON.stringify({ checklist: 'array' }))
+      try {
+        list.setSection(
+          'checklist',
+          JSON.stringify([{ $ref: pointed }, next(), next()]),
+        )
+      } catch {
+        list.setSection('checklist', JSON.stringify([{ $ref: pointed }]))
+      }
+      const states = new Map<DocumentId, Uint8Array>([
+        [page, pageState],
+        [row, arbitraryDocument(next, { source: 'shaped-table' })],
+        [object, arbitraryDocument(next, { source: 'shaped-canvas' })],
+        [namedList, list.encodeState()],
+        [pointed, arbitraryDocument(next, {})],
+      ])
+      let made = 0
+
+      const plan = await planDeepClone({
+        rootId: page,
+        rootProperties: {},
+        state: async (documentId) => states.get(documentId) ?? null,
+        parentOf: async (documentId) =>
+          documentId === pointed ? otherPage : page,
+        newId: () => {
+          made += 1
+          return id(`0e${String(made).padStart(3, '0')}`)
+        },
+      })
+
+      if (!plan) throw new Error(`no plan in round ${round}`)
+      // The parts a block names in a shape it reads are still copied.
+      expect(plan.operations.map(({ sourceId }) => sourceId)).toEqual(
+        expect.arrayContaining([page, namedList, row, object]),
+      )
+      // The copy is the page as the server clones it, with the plan's update.
+      expect(() => applied(pageState, plan.operations[0]?.update)).not.toThrow()
+    }
+  })
+
+  // FR-COLLAB-041, NFR-RELIABILITY-030 (DR-0067): a block holding a name
+  // `constructor` at its top, which Yjs refuses as a map's value, is
+  // written back through the core with every name it holds.
+  it('copies a block holding a constructor name at its top', async () => {
+    const random = seededRandom(0xc0de)
+    for (let round = 0; round < 20; round += 1) {
+      const stored = {
+        id: 'shaped-table',
+        type: 'table',
+        table: { columns: [], rows: [{ $ref: row }], cells: {} },
+        constructor: arbitraryJson(random, { texts }),
+        custom: arbitraryJson(random, { texts }),
+      }
+      const root = new WasmCrdtDocument()
+      root.setPageBlocks(JSON.stringify([stored]))
+      const pageState = root.encodeState()
+      const states = new Map<DocumentId, Uint8Array>([
+        [page, pageState],
+        [row, arbitraryDocument(() => null, { source: 'shaped-table' })],
+      ])
+      let made = 0
+
+      const plan = await planDeepClone({
+        rootId: page,
+        rootProperties: {},
+        state: async (documentId) => states.get(documentId) ?? null,
+        parentOf: async () => page,
+        newId: () => {
+          made += 1
+          return id(`0e${String(made).padStart(3, '0')}`)
+        },
+      })
+
+      if (!plan) throw new Error(`no plan in round ${round}`)
+      const [original] = parseSnapshot(root).blocks ?? []
+      const [block] = applied(pageState, plan.operations[0]?.update).blocks ?? []
+      expect(block?.table?.rows).toEqual([{ $ref: plan.operations[1]?.id }])
+      // Every other name is the original's, as the page shows it.
+      const named = (from: unknown, name: string) =>
+        JSON.stringify(Object.getOwnPropertyDescriptor(from, name)?.value)
+      expect(named(original, 'constructor')).not.toBeUndefined()
+      for (const name of ['constructor', 'custom'])
+        expect(named(block, name)).toBe(named(original, name))
+    }
   })
 })

@@ -5,6 +5,7 @@ import {
   readCanvasOverlays,
   writeCanvasOverlay,
 } from '@/lib/collab/canvasObjects'
+import { normalizePageBlock } from './blockFields'
 import { canvasOrders, remappedArrowEnds } from './canvas'
 import {
   CANVAS_BLOCK_PROPERTY,
@@ -279,8 +280,13 @@ export async function planDeepClone(
     }
   }
 
-  const blocks: PageSectionEntry[] = snapshot.blocks ?? []
-  for (const [index, block] of blocks.entries()) {
+  const blocks: readonly unknown[] = snapshot.blocks ?? []
+  for (const [index, stored] of blocks.entries()) {
+    // DR-0067: each block is read as the app draws it, a name holding
+    // another type as its zero value; a block written back keeps every
+    // other name as stored.
+    const block = normalizePageBlock(stored)
+    if (!block) continue
     // FR-CHECK-048, FR-CHECK-054: a checklist block's list is a part of the
     // page, so the copy gets a list of its own. A view is a link to another
     // page's content and is never cloned (FR-CHECK-049).
@@ -293,7 +299,10 @@ export async function planDeepClone(
       updates.push(
         root.setPageBlock(
           index,
-          JSON.stringify({ ...block, checklist: { $ref: list } }),
+          JSON.stringify({
+            ...(stored as PageSectionEntry),
+            checklist: { $ref: list },
+          }),
         ),
       )
       continue
@@ -310,7 +319,10 @@ export async function planDeepClone(
       updates.push(
         root.setPageBlock(
           index,
-          JSON.stringify({ ...block, table: remapTableRows(table, copyOf) }),
+          JSON.stringify({
+            ...(stored as PageSectionEntry),
+            table: remapTableRows(table, copyOf),
+          }),
         ),
       )
     }
