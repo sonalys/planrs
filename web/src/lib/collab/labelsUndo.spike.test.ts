@@ -442,6 +442,55 @@ describe('DR-0068 spike: the labels root in the page history', () => {
       expect(findLabel(doc, 'e1')).toBeUndefined()
     })
 
+    it('records adding a label alone as one page step, and undoes and redoes it, when the page manager skips typing inside labels', () => {
+      // Only the labels root changes: the transaction adds a child of it.
+      const doc = checklistPage()
+      const page = pageHistory(doc, pageEditor(doc))
+      skipTypingInLabels(doc, page)
+      doc.transact(() => {
+        doc.getXmlFragment(LABELS_ROOT).push([labelElement('e3', [{ insert: 'Eggs' }])])
+      }, ySyncPluginKey)
+      expect(page.undoStack).toHaveLength(1)
+
+      page.undo()
+      expect(findLabel(doc, 'e3')).toBeUndefined()
+      expect(labelsOf(doc).map((label) => label.getAttribute('id'))).toEqual(['e1', 'e2'])
+
+      page.redo()
+      expect(findLabel(doc, 'e3')?.toString()).toBe(
+        '<label id="e3"><doc><p>Eggs</p></doc></label>',
+      )
+      expect(page.undoStack).toHaveLength(1)
+      expect(page.redoStack).toHaveLength(0)
+    })
+
+    it('records adding an entry block and its label in one transaction as one page step, and undoes and redoes it, when the page manager skips typing inside labels', () => {
+      // FR-CHECK-085: a label is created with its entry, in the same update.
+      const doc = checklistPage()
+      const page = pageHistory(doc, pageEditor(doc))
+      skipTypingInLabels(doc, page)
+      doc.transact(() => {
+        addPageBlocks(pageBlockRoots(doc), [
+          { block: { id: 'e3', type: 'entry', checked: false }, parent: 'b2' },
+        ])
+        doc.getXmlFragment(LABELS_ROOT).push([labelElement('e3', [{ insert: 'Eggs' }])])
+      }, ySyncPluginKey)
+      expect(entryShown(doc, 'e3')).toBe(true)
+      expect(page.undoStack).toHaveLength(1)
+
+      page.undo()
+      expect(entryShown(doc, 'e3')).toBe(false)
+      expect(findLabel(doc, 'e3')).toBeUndefined()
+      expect(entryShown(doc, 'e1')).toBe(true)
+      expect(findLabel(doc, 'e1')).toBeDefined()
+
+      page.redo()
+      expect(entryShown(doc, 'e3')).toBe(true)
+      expect(findLabel(doc, 'e3')?.toString()).toBe(
+        '<label id="e3"><doc><p>Eggs</p></doc></label>',
+      )
+    })
+
     it('loses a label\'s own steps when undo brings the label back as a new element', () => {
       const doc = checklistPage()
       const page = pageHistory(doc, pageEditor(doc))

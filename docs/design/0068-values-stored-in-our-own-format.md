@@ -1177,7 +1177,15 @@ is subject to this spike goes when package 5 accepts it.
   copy the plugin's tracked origins, delete filter, and `addToHistory`
   capture, and the plugin skips its destroy-listener cleanup for a manager
   it was given. Adding or removing a `label` changes the root itself and
-  stays the page's step.
+  stays the page's step: a label added alone, and an entry block added with
+  its label in one transaction, are each one page step that undo and redo
+  take whole. Hence a rule for package 5: the page editor never writes
+  inside an existing `label` (its attributes, its `doc`, or its text); such
+  a write goes through the core or through the label's own editor. Under the
+  predicate, a page-editor write that lies only inside labels would be
+  recorded by no manager when no label editor is mounted on that label, and
+  one that also changes the body or the blocks would be recorded twice, by
+  the page's manager and by a mounted label editor's.
 - **No manager is lent to the label editors.** A label editor that borrows
   the page's manager (`yUndoOptions.undoManager`) keeps its typing undoable
   across a removal and its undo (Yjs follows removed text to its restored
