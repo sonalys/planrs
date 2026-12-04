@@ -162,7 +162,7 @@ fn number(chars: &Chars, start: usize) -> Option<(Tok, usize)> {
 
 /// A double-quoted string literal with the escapes `\\ \" \' \n \r \t
 /// \xHH`.
-fn string(chars: &Chars, start: usize) -> Option<(String, usize)> {
+pub(super) fn string(chars: &Chars, start: usize) -> Option<(String, usize)> {
     let mut index = start + 1;
     let mut text = String::new();
     loop {

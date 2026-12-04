@@ -195,6 +195,7 @@ pub struct Completion {
 mod service;
 
 pub use service::{
-    Function, check, complete, filtered_list, from_script, functions, register, time_package,
-    time_value, to_run, to_script,
+    CHIP_BYTES, Call, CallKind, Function, MAX_ADDRESS_BYTES, check, complete, counted_bytes,
+    filtered_list, from_script, functions, register, scan, time_package, time_value, to_run,
+    to_script,
 };

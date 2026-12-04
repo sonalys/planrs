@@ -1,0 +1,540 @@
+{
+  "about": "The calls of value and old in an expression's code (DR-0070, FR-AUTO-114), read by the Rust scanner (crates/planrs-automation/src/dsl/service/scan.rs) and the expression field's (web/src/lib/models/expressionDocument.ts). Each call: its kind, where it is in UTF-16 code units (a chip to past its ')', a call that is no chip to past its '('), and the address of a chip, its escapes read (null for a call that is no chip).",
+  "cases": [
+    {
+      "name": "a value chip",
+      "text": "value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"source\\\":{\\\"label\\\":\\\"Status\\\"}}\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 86,
+          "address": "{\"kind\":\"property\",\"name\":\"Status\",\"source\":{\"label\":\"Status\"}}"
+        }
+      ]
+    },
+    {
+      "name": "an old chip beside a value chip",
+      "text": "old(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"source\\\":{\\\"label\\\":\\\"Status\\\"}}\") != value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"source\\\":{\\\"label\\\":\\\"Status\\\"}}\")",
+      "calls": [
+        {
+          "kind": "old",
+          "from": 0,
+          "to": 84,
+          "address": "{\"kind\":\"property\",\"name\":\"Status\",\"source\":{\"label\":\"Status\"}}"
+        },
+        {
+          "kind": "value",
+          "from": 88,
+          "to": 174,
+          "address": "{\"kind\":\"property\",\"name\":\"Status\",\"source\":{\"label\":\"Status\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a chip in a condition",
+      "text": "count > 0 && value(\"{\\\"kind\\\":\\\"list\\\",\\\"block\\\":\\\"b1\\\",\\\"in_page\\\":true,\\\"fields\\\":{\\\"checked\\\":{\\\"name\\\":\\\"checked\\\",\\\"type\\\":\\\"boolean\\\"}},\\\"source\\\":{\\\"label\\\":\\\"Tasks\\\"}}\").count(|t| t.checked) == 0",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 13,
+          "to": 177,
+          "address": "{\"kind\":\"list\",\"block\":\"b1\",\"in_page\":true,\"fields\":{\"checked\":{\"name\":\"checked\",\"type\":\"boolean\"}},\"source\":{\"label\":\"Tasks\"}}"
+        }
+      ]
+    },
+    {
+      "name": "a chip inside a string literal is text",
+      "text": "\"a value(\\\"x\\\") b\" + value(\"y\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 21,
+          "to": 31,
+          "address": "y"
+        }
+      ]
+    },
+    {
+      "name": "character literals",
+      "text": "'v' + '\\'' + value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 13,
+          "to": 23,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a character literal holding a quote",
+      "text": "'\"' + value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 6,
+          "to": 16,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a line comment",
+      "text": "// value(\"a\")\nvalue(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 14,
+          "to": 24,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "nested block comments",
+      "text": "/* /* value(\"a\") */ value(\"b\") */ value(\"c\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 34,
+          "to": 44,
+          "address": "c"
+        }
+      ]
+    },
+    {
+      "name": "an unterminated block comment",
+      "text": "/* value(\"a\")",
+      "calls": []
+    },
+    {
+      "name": "a template's text",
+      "text": "`value(\"a\")` + value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 15,
+          "to": 25,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "a template's code",
+      "text": "`done ${value(\"a\")} and ${ old(\"b\") }`",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 8,
+          "to": 18,
+          "address": "a"
+        },
+        {
+          "kind": "old",
+          "from": 27,
+          "to": 35,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "templates inside a template's code",
+      "text": "`${ `${old(\"a\")}` } ${value(\"b\")}`",
+      "calls": [
+        {
+          "kind": "old",
+          "from": 7,
+          "to": 15,
+          "address": "a"
+        },
+        {
+          "kind": "value",
+          "from": 22,
+          "to": 32,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "text after a template's code",
+      "text": "`${value(\"a\")}value(\"b\")`",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 3,
+          "to": 13,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "braces inside a template's code",
+      "text": "`${ #{ k: value(\"a\") }.k + if true { value(\"b\") } else { 1 } } value(\"c\")`",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 10,
+          "to": 20,
+          "address": "a"
+        },
+        {
+          "kind": "value",
+          "from": 37,
+          "to": 47,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "a string holding a brace inside a template's code",
+      "text": "`${ \"}\" + value(\"a\") }`",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 10,
+          "to": 20,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a line comment inside a template's code",
+      "text": "`${ // }\nvalue(\"a\") }`",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 9,
+          "to": 19,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "an escaped interpolation",
+      "text": "`\\${value(\"a\")}` + value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 19,
+          "to": 29,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "a doubled backtick",
+      "text": "`a``value(\"x\")`` b` + value(\"y\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 22,
+          "to": 32,
+          "address": "y"
+        }
+      ]
+    },
+    {
+      "name": "a backslash before a template's closing backtick",
+      "text": "`a\\` + value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 7,
+          "to": 17,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "a dollar alone",
+      "text": "`$ {value(\"a\")} $` + value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 21,
+          "to": 31,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "an unterminated template",
+      "text": "`${value(\"a\")} value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 3,
+          "to": 13,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a method is no chip",
+      "text": "x.value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 2,
+          "to": 8,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "a method after spaces is no chip",
+      "text": "x . value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 4,
+          "to": 10,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "a method after a comment is no chip",
+      "text": "x./* c */old(\"a\")",
+      "calls": [
+        {
+          "kind": "old",
+          "from": 9,
+          "to": 13,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "a field named value is no call",
+      "text": "t.value + old.status + old .x",
+      "calls": []
+    },
+    {
+      "name": "a call after a range",
+      "text": "1..value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 3,
+          "to": 13,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a space before the bracket",
+      "text": "value (\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 7,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "a comment before the bracket",
+      "text": "old/* c */(\"a\")",
+      "calls": [
+        {
+          "kind": "old",
+          "from": 0,
+          "to": 11,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "arguments that are no one literal",
+      "text": "value() + value(x) + old(\"a\" + \"b\") + value(\"a\", 1) + value('a')",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
+        },
+        {
+          "kind": "value",
+          "from": 10,
+          "to": 16,
+          "address": null
+        },
+        {
+          "kind": "old",
+          "from": 21,
+          "to": 25,
+          "address": null
+        },
+        {
+          "kind": "value",
+          "from": 38,
+          "to": 44,
+          "address": null
+        },
+        {
+          "kind": "value",
+          "from": 54,
+          "to": 60,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "an escape the checker does not read",
+      "text": "value(\"\\u0041\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "escapes the checker reads",
+      "text": "value(\"\\x41\\t\\\"\\\\\\n\\r\\'\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 25,
+          "address": "A\t\"\\\n\r'"
+        }
+      ]
+    },
+    {
+      "name": "a line break in the address",
+      "text": "value(\"a\nb\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "an unterminated address",
+      "text": "value(\"abc",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "names that hold value or old",
+      "text": "myvalue(\"a\") + value2(\"a\") + values(\"a\") + _old(\"a\") + Value(\"a\") + OLD(\"a\")",
+      "calls": []
+    },
+    {
+      "name": "a letter outside ASCII is no part of a name",
+      "text": "évalue(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 1,
+          "to": 11,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "positions count UTF-16 units",
+      "text": "\"😀\" == value(\"😀 é\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 8,
+          "to": 21,
+          "address": "😀 é"
+        }
+      ]
+    },
+    {
+      "name": "raw strings are text",
+      "text": "#\"value(\"a\")\"# + ##\"x\"# value(\"b\")\"## + value(\"c\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 40,
+          "to": 50,
+          "address": "c"
+        }
+      ]
+    },
+    {
+      "name": "an object literal",
+      "text": "#{ a: value(\"a\") }",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 6,
+          "to": 16,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a chip right after a chip",
+      "text": "value(\"a\")value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 10,
+          "address": "a"
+        },
+        {
+          "kind": "value",
+          "from": 10,
+          "to": 20,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "a line break ends a string",
+      "text": "\"abc\nvalue(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 5,
+          "to": 15,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a lambda's parameter named value",
+      "text": "tasks.map(|value| value + 1)",
+      "calls": []
+    },
+    {
+      "name": "a number before a name",
+      "text": "2value(\"a\") + 1.value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 16,
+          "to": 22,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "nothing",
+      "text": "",
+      "calls": []
+    }
+  ]
+}
