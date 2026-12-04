@@ -990,7 +990,9 @@ of its property).
   write an update whose size does not grow with the property's value.
 - **NFR-RELIABILITY-041** (proposed, DR-0068) Reading a page's properties
   by id, or projecting them by name, shall take time linear in the number
-  of its properties.
+  of its properties; listing them by id in their order (oldest first) shall
+  add no more than one comparison sort, n·log n in the number of its
+  properties.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
