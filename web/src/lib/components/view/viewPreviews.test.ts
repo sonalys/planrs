@@ -39,8 +39,12 @@ vi.mock('@/lib/api/documentSockets', () => ({
   },
 }))
 
-const { loadCanvasPreview, loadChecklistPreview, loadTablePreview } =
-  await import('./viewPreviews')
+const {
+  loadCanvasPreview,
+  loadChecklistPreview,
+  loadEntryChecklistPreview,
+  loadTablePreview,
+} = await import('./viewPreviews')
 
 function store(id: DocumentId, build: (document: WasmCrdtDocument) => void): void {
   const document = new WasmCrdtDocument()
@@ -126,6 +130,115 @@ describe('view source previews while offline', () => {
 
     expect(preview.rows).toEqual([[OFFLINE_REFERENCE], ['']])
     expect(preview.rows.flat()).not.toContain(REDACTED_REFERENCE)
+  })
+})
+
+/*
+ * Requirements: FR-SECTION-117, FR-ACCESS-012, FR-ACCESS-014. A checklist
+ * whose entries are blocks of its page (DR-0060) previews them as the page
+ * holds them; an entry that points at a page shows that page's label and
+ * tick, judged by that page's own access.
+ */
+describe('previews of a checklist whose entries are blocks of its page', () => {
+  beforeAll(async () => {
+    await initWasm()
+  })
+
+  const entry = (id: string, fields: Record<string, unknown>) => ({
+    id,
+    type: 'entry',
+    parent: 'list',
+    ...fields,
+  })
+
+  // FR-SECTION-117
+  it('shows the first entries in order with their label and tick, and counts them all', async () => {
+    const preview = await loadEntryChecklistPreview([
+      entry('e1', { checked: true, label: '<p>Buy <strong>milk</strong></p>' }),
+      entry('e2', { label: 'Call Ana', indent: 1 }),
+      // Not an entry: neither shown nor counted.
+      { id: 'x', type: 'text', parent: 'list' },
+      entry('e3', { checked: false }),
+      entry('e4', { label: 'Four', checked: 'yes' }),
+      entry('e5', { label: 'Five' }),
+    ])
+
+    expect(preview.entries).toEqual([
+      { id: 'e1', label: 'Buy milk', done: true },
+      { id: 'e2', label: 'Call Ana', done: false },
+      { id: 'e3', label: '', done: false },
+      { id: 'e4', label: 'Four', done: false },
+    ])
+    expect(preview.total).toBe(5)
+    expect(await loadEntryChecklistPreview([])).toEqual({ entries: [], total: 0 })
+  })
+
+  // FR-SECTION-117
+  it('shows the label and tick of the page an entry points at', async () => {
+    const pointed = newDocumentId()
+    store(pointed, (document) => {
+      document.setProperty('title', JSON.stringify('<p>Ship it</p>'))
+      document.setProperty('done', JSON.stringify({ type: 'boolean', value: true }))
+    })
+    access.visibility.set(pointed, { visible: true, request: false, offline: false })
+
+    const preview = await loadEntryChecklistPreview([
+      entry('e1', {
+        label: 'Its own label',
+        checked: false,
+        page: { $ref: pointed, label: 'title', done: 'done' },
+      }),
+      // A page that is not a document id: the entry's own label and tick.
+      entry('e2', { label: 'Own', checked: true, page: { $ref: 'nope' } }),
+    ])
+
+    expect(preview.entries).toEqual([
+      { id: 'e1', label: 'Ship it', done: true },
+      { id: 'e2', label: 'Own', done: true },
+    ])
+  })
+
+  // FR-ACCESS-012, FR-ACCESS-014
+  it('says a page unknown offline is not available offline, and leaves out one the viewer cannot read', async () => {
+    const [offline, uncached, hidden] = [newDocumentId(), newDocumentId(), newDocumentId()]
+    access.visibility.set(offline, { visible: false, request: false, offline: true })
+    // Readable, but the device holds no copy of it while offline.
+    access.visibility.set(uncached, { visible: true, request: false, offline: false })
+    access.visibility.set(hidden, { visible: false, request: false, offline: false })
+    const points = (id: string, at: DocumentId) =>
+      entry(id, { label: 'Own', page: { $ref: at, label: 'title', done: 'done' } })
+
+    access.connection.networkOnline = false
+    const preview = await loadEntryChecklistPreview([
+      points('e1', offline),
+      points('e2', uncached),
+      points('e3', hidden),
+      entry('e4', { label: 'Plain', checked: true }),
+    ])
+
+    expect(preview.entries).toEqual([
+      { id: 'e1', label: OFFLINE_REFERENCE, done: false },
+      { id: 'e2', label: OFFLINE_REFERENCE, done: false },
+      { id: 'e4', label: 'Plain', done: true },
+    ])
+    expect(preview.entries.map(({ label }) => label)).not.toContain(
+      REDACTED_REFERENCE,
+    )
+    expect(preview.total).toBe(4)
+
+    // Online, a readable page that could not be read is left out.
+    const unread = newDocumentId()
+    access.visibility.set(unread, { visible: true, request: false, offline: false })
+    access.connection.networkOnline = true
+    try {
+      const online = await loadEntryChecklistPreview([
+        points('e2', unread),
+      ])
+      expect(online.entries).toEqual([])
+      expect(online.total).toBe(1)
+    } finally {
+      access.connection.networkOnline = false
+    }
   })
 })
 

@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import { writeCanvasOverlay } from '@/lib/collab/canvasObjects'
 import {
+  insertPageBlocks,
   pageBlockRoots,
   removePageBlock,
   setPageBlocks,
@@ -18,6 +19,7 @@ import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import {
   retainViewSource,
   viewSourceBlock,
+  viewSourceBlocksInside,
   viewSourceSectionContent,
   viewSourceState,
 } from './viewSources.svelte'
@@ -26,7 +28,8 @@ import {
  * Requirements: a view shows one block of another page, live and read-only
  * (FR-SECTION-077, FR-SECTION-079, FR-SECTION-080), and says so in its place
  * when that page cannot be read (FR-SECTION-081). Every holder of a page
- * shares one read-only stream of it (DR-0037).
+ * shares one read-only stream of it (DR-0037). A checklist's entries that are
+ * blocks of its page are read from that page, live (FR-SECTION-117).
  */
 
 const fake = vi.hoisted(() => {
@@ -157,6 +160,38 @@ function sourcePage(): Y.Doc {
     )
   })
   return doc
+}
+
+/** Add `blocks` at the end of the page's blocks. */
+function addBlocksAtTop(doc: Y.Doc, blocks: object[]): void {
+  const roots = pageBlockRoots(doc)
+  insertPageBlocks(roots, blocks, roots.order.length)
+}
+
+/**
+ * DR-0060: add entries inside the checklist block `parent`, last, as the
+ * core stores them: the block, where it lies, its place, and its fields.
+ */
+function addEntries(
+  doc: Y.Doc,
+  parent: string,
+  entries: Array<{
+    id: string
+    checked?: boolean
+    label?: string
+    indent?: number
+    page?: object
+  }>,
+): void {
+  const roots = pageBlockRoots(doc)
+  for (const { id, page, ...fields } of entries) {
+    roots.blocks.set(id, { id, type: 'entry', ...(page ? { page } : {}) })
+    roots.parents.set(id, parent)
+    roots.order.push([id])
+    for (const [name, value] of Object.entries(fields)) {
+      roots.fields.set(`${id}|${name}`, value)
+    }
+  }
 }
 
 /** Record what a change to the source page sends to its subscribers. */
@@ -445,6 +480,140 @@ describe('view sources', () => {
       status: 'error',
       error: 'That page no longer exists.',
     })
+    release()
+  })
+
+  it('reads a checklist’s entries from the page, in order, with tick and label', () => {
+    // FR-SECTION-117
+    const source = sourcePage()
+    const pointed = newDocumentId()
+    source.transact(() => {
+      addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
+      addEntries(source, 'list', [
+        { id: 'e1', checked: true, label: '<p>Buy milk</p>' },
+        { id: 'e2', label: 'Call Ana', indent: 1 },
+        { id: 'e3', page: { $ref: pointed, label: 'title', done: 'done' } },
+      ])
+    })
+    const { page, release } = loaded(source)
+
+    expect(viewSourceBlock(page, 'list')).toEqual({
+      id: 'list',
+      type: 'checklist',
+    })
+    // The entries are not among the page's blocks.
+    expect(viewSourceBlock(page, 'e1')).toBeNull()
+    expect(viewSourceBlocksInside(page, 'list')).toEqual([
+      {
+        id: 'e1',
+        type: 'entry',
+        checked: true,
+        label: '<p>Buy milk</p>',
+        parent: 'list',
+      },
+      { id: 'e2', type: 'entry', label: 'Call Ana', indent: 1, parent: 'list' },
+      {
+        id: 'e3',
+        type: 'entry',
+        page: { $ref: pointed, label: 'title', done: 'done' },
+        parent: 'list',
+      },
+    ])
+    // A checklist that names a list document, or a block that is not there,
+    // holds no entries here.
+    expect(viewSourceBlocksInside(page, 'tasks')).toEqual([])
+    expect(viewSourceBlocksInside(page, 'gone')).toEqual([])
+    release()
+    expect(viewSourceBlocksInside(page, 'list')).toEqual([])
+  })
+
+  it('shows a change to the entries without a reload, and wakes only what reads them', () => {
+    // FR-SECTION-117, FR-SECTION-079
+    const source = sourcePage()
+    source.transact(() => {
+      addBlocksAtTop(source, [
+        { id: 'list', type: 'checklist' },
+        { id: 'more', type: 'checklist' },
+      ])
+      addEntries(source, 'list', [
+        { id: 'e1', label: 'One' },
+        { id: 'e2', label: 'Two' },
+      ])
+      addEntries(source, 'more', [{ id: 'm1', label: 'Other' }])
+    })
+    const { page, socket, release } = loaded(source)
+    const state = viewSourceState(page)
+    const before = viewSourceBlocksInside(page, 'list')
+    const more = viewSourceBlocksInside(page, 'more')
+    expect(viewSourceBlocksInside(page, 'list')).toBe(before)
+
+    // A tick and a new label on the source page.
+    const fields = pageBlockRoots(source).fields
+    socket.handlers.onUpdate?.(
+      changes(source, () => {
+        fields.set('e2|checked', true)
+        fields.set('e2|label', 'Two, done')
+      }),
+      null,
+    )
+    const ticked = viewSourceBlocksInside(page, 'list')
+    expect(ticked).not.toBe(before)
+    expect(ticked.map(({ id, checked, label }) => [id, checked, label])).toEqual([
+      ['e1', undefined, 'One'],
+      ['e2', true, 'Two, done'],
+    ])
+    // The entry left alone, the other checklist's entries, and the page's
+    // blocks are the ones already shown.
+    expect(ticked[0]).toBe(before[0])
+    expect(viewSourceBlocksInside(page, 'more')).toBe(more)
+    expect(viewSourceState(page)).toBe(state)
+
+    // An entry added, one moved, and one removed.
+    const roots = pageBlockRoots(source)
+    socket.handlers.onUpdate?.(
+      changes(source, () => {
+        addEntries(source, 'list', [{ id: 'e3', label: 'Three' }])
+        roots.order.delete(roots.order.toArray().indexOf('e1'), 1)
+        roots.order.push(['e1'])
+        removePageBlock(roots, 'e2')
+      }),
+      null,
+    )
+    expect(viewSourceBlocksInside(page, 'list').map(({ id }) => id)).toEqual([
+      'e3',
+      'e1',
+    ])
+    expect(viewSourceBlocksInside(page, 'list')[1]).toBe(before[0])
+
+    // A change to the text alone leaves the entries as they are.
+    const entries = viewSourceBlocksInside(page, 'list')
+    socket.handlers.onUpdate?.(
+      changes(source, () => firstRun(source, 0).insert(0, 'New ')),
+      null,
+    )
+    expect(viewSourceBlocksInside(page, 'list')).toBe(entries)
+
+    // The checklist removed from its page takes its entries with it.
+    socket.handlers.onUpdate?.(
+      changes(source, () => removePageBlock(roots, 'list')),
+      null,
+    )
+    expect(viewSourceBlocksInside(page, 'list')).toEqual([])
+    expect(viewSourceBlocksInside(page, 'more')).toBe(more)
+    release()
+  })
+
+  it('forgets the entries when the page can no longer be read', () => {
+    // FR-SECTION-081, FR-SECTION-117
+    const source = sourcePage()
+    source.transact(() => {
+      addBlocksAtTop(source, [{ id: 'list', type: 'checklist' }])
+      addEntries(source, 'list', [{ id: 'e1', label: 'One' }])
+    })
+    const { page, socket, release } = loaded(source)
+    expect(viewSourceBlocksInside(page, 'list')).toHaveLength(1)
+    socket.handlers.onError?.('forbidden')
+    expect(viewSourceBlocksInside(page, 'list')).toEqual([])
     release()
   })
 

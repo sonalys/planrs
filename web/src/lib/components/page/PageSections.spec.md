@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-04)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -455,6 +455,13 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   the pages of the workspace other than the open one, and not the documents
   that are parts of a page: a checklist's list or entries, a canvas's
   objects, or a table's rows.
+- **FR-SECTION-117** When a view's block is a checklist whose entries are
+  blocks of its page (DR-0060), the system shall show those entries in their
+  order on that page, each with its checked state and label, and an entry
+  that points at a page with that page's label and checked state; the view
+  and its preview shall follow a change to any of those entries on that page
+  without a reload. A checklist that names a list document of its own keeps
+  showing that list's entries.
 
 ### Copying, removing, and pasting whole blocks
 
@@ -905,6 +912,29 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   without a parent but not a checklist's list or a canvas object. Verified in
   the running app: the picker no longer lists "📋 Checklist" lists or canvas
   objects.
+- `FR-SECTION-117` — `blocksInside.test.ts` reads each checklist's entries
+  from a page's JavaScript copy in their order, whole with their fields, as
+  the core's snapshot `inside` and `blocksInside` read them, takes no `id`,
+  `type`, or `parent` from a field, reads no field of a block that is not
+  shown, and leaves at the top a block whose parent is gone or closes a
+  loop; `viewSources.test.ts` reads a viewed page's entries in order with
+  their tick, label, and indent and a page-pointing entry's `page`, follows
+  a tick, a relabel, an entry added, moved, and removed, and the checklist
+  removed, keeps the identity of every entry, list, and page state the
+  change left alone, and forgets the entries when the page can no longer be
+  read; `viewPreviews.test.ts` previews the first entries with their label
+  and tick and counts them all, shows the label and tick of the page an
+  entry points at, says a page unknown offline (or readable but not on the
+  device while offline) is not available offline and leaves out one the
+  viewer cannot read; `ViewBlockPreview.test.ts` previews a checklist
+  without a list document from the page's entries and reads it again when
+  they change, keeping what it shows meanwhile (`shownBlocksInside` in
+  `blocksInside.ts`, `viewSourceBlocksInside` in `viewSources.svelte.ts`,
+  `loadEntryChecklistPreview` in `viewPreviews.ts`). Not yet covered: the
+  live view in the page and on a canvas takes its rows from the checklist
+  store (`blockChecklistSource` in `blockChecklists.svelte.ts`,
+  `FR-CHECK-020`–`021` in `ChecklistBlock.spec.md`), which is still to read
+  them from `viewSourceBlocksInside`.
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.

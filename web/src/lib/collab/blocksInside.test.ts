@@ -1,0 +1,187 @@
+import { beforeAll, describe, expect, it } from 'vitest'
+import * as Y from 'yjs'
+import {
+  initWasm,
+  parseSnapshot,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
+import { shownBlocksInside, shownBlocksInsideBlock } from './blocksInside'
+import { pageBlockRoots, REMOTE_ORIGIN } from './pageBlocks'
+
+/*
+ * Requirements: FR-SECTION-117, FR-COLLAB-034, FR-COLLAB-035, FR-COLLAB-026.
+ * A page read only through its JavaScript copy (the source of a view) reads
+ * the blocks inside its blocks as the core reads them: in display order, each
+ * whole with its fields and `parent`.
+ */
+
+const checklist = { id: 'b2', type: 'checklist' }
+const other = { id: 'b3', type: 'checklist' }
+const text = { id: 'b4', type: 'text', value: '<p>tail</p>' }
+
+const entry = (
+  id: string,
+  label: string,
+  checked = false,
+  parent = 'b2',
+  indent = 0,
+) => ({ block: { id, type: 'entry', checked, label, indent }, parent })
+
+/** A page as a view holds it: a WASM copy the core reads, and a JavaScript one. */
+function page() {
+  const wasm = new WasmCrdtDocument()
+  wasm.defineShape('page', JSON.stringify({ checklist: 'array' }))
+  ;[checklist, other, text].forEach((block, index) => {
+    wasm.insertPageBlock(index, JSON.stringify(block))
+  })
+  const doc = new Y.Doc()
+  Y.applyUpdate(doc, wasm.encodeState(), REMOTE_ORIGIN)
+  /** Make a change through the core and deliver it to the JavaScript copy. */
+  const core = (change: (document: WasmCrdtDocument) => Uint8Array) => {
+    Y.applyUpdate(doc, change(wasm), REMOTE_ORIGIN)
+  }
+  /** What the core reads inside each block, as the snapshot holds it. */
+  const coreInside = () => parseSnapshot(wasm).inside ?? {}
+  return { wasm, doc, core, coreInside }
+}
+
+beforeAll(async () => {
+  await initWasm()
+})
+
+describe('blocks inside a block, read from the JavaScript copy', () => {
+  // FR-SECTION-117
+  it('reads each checklist’s entries in order, whole with their fields, as the core does', () => {
+    const { doc, core, coreInside, wasm } = page()
+    core((document) =>
+      document.addBlocks(
+        JSON.stringify([
+          entry('e1', '<p>One</p>'),
+          entry('e2', 'Two', true, 'b2', 1),
+          entry('e3', 'Three'),
+          entry('f1', 'Other', true, 'b3'),
+        ]),
+      ),
+    )
+    core((document) => document.moveBlocks(JSON.stringify(['e3']), 'b2', 'e1'))
+    core((document) =>
+      document.setBlockFields('e1', JSON.stringify({ checked: true })),
+    )
+
+    const inside = shownBlocksInside(doc)
+    expect(Object.fromEntries(inside)).toEqual(coreInside())
+    expect(shownBlocksInsideBlock(doc, 'b2')).toEqual(readBlocksInside(wasm, 'b2'))
+    expect(shownBlocksInsideBlock(doc, 'b2')).toEqual([
+      {
+        id: 'e3',
+        type: 'entry',
+        checked: false,
+        label: 'Three',
+        indent: 0,
+        parent: 'b2',
+      },
+      {
+        id: 'e1',
+        type: 'entry',
+        checked: true,
+        label: '<p>One</p>',
+        indent: 0,
+        parent: 'b2',
+      },
+      {
+        id: 'e2',
+        type: 'entry',
+        checked: true,
+        label: 'Two',
+        indent: 1,
+        parent: 'b2',
+      },
+    ])
+    expect(shownBlocksInsideBlock(doc, 'b3').map(({ id }) => id)).toEqual(['f1'])
+    // A block with nothing inside it, or one that is not there, holds none.
+    expect(inside.has('b4')).toBe(false)
+    expect(shownBlocksInsideBlock(doc, 'b4')).toEqual([])
+    expect(shownBlocksInsideBlock(doc, 'gone')).toEqual([])
+  })
+
+  // FR-SECTION-117
+  it('follows entries removed, and a checklist removed with its entries', () => {
+    const { doc, core, coreInside } = page()
+    core((document) =>
+      document.addBlocks(
+        JSON.stringify([entry('e1', 'One'), entry('e2', 'Two'), entry('f1', 'x', false, 'b3')]),
+      ),
+    )
+    core((document) => document.removeBlockTrees(JSON.stringify(['e1'])))
+    expect(shownBlocksInsideBlock(doc, 'b2').map(({ id }) => id)).toEqual(['e2'])
+    core((document) => document.removeBlockTrees(JSON.stringify(['b2'])))
+    expect(Object.fromEntries(shownBlocksInside(doc))).toEqual(coreInside())
+    expect([...shownBlocksInside(doc).keys()]).toEqual(['b3'])
+  })
+
+  // FR-COLLAB-034
+  it('takes no id, type, or parent from a field, and reads no field of a block that is not shown', () => {
+    const { doc } = page()
+    const roots = pageBlockRoots(doc)
+    doc.transact(() => {
+      // A block that says it lies elsewhere lies where `map:parents` says.
+      roots.blocks.set('e1', { id: 'e1', type: 'entry', parent: 'b3' })
+      roots.order.push(['e1', 'e1'])
+      roots.parents.set('e1', 'b2')
+      roots.fields.set('e1|label', 'One')
+      roots.fields.set('e1|id', 'other')
+      roots.fields.set('e1|type', 'text')
+      roots.fields.set('e1|parent', 'b4')
+      // A key that names no field, or no block, is no field.
+      roots.fields.set('e1|', 'nameless')
+      roots.fields.set('|label', 'blockless')
+      // A shared type is no field.
+      roots.fields.set('e1|indent', new Y.Map())
+      // Fields of a block the map holds but the order does not list.
+      roots.blocks.set('hidden', { id: 'hidden', type: 'entry' })
+      roots.parents.set('hidden', 'b2')
+      roots.fields.set('hidden|label', 'Hidden')
+    })
+
+    expect(shownBlocksInsideBlock(doc, 'b2')).toEqual([
+      { id: 'e1', type: 'entry', label: 'One', parent: 'b2' },
+    ])
+  })
+
+  // FR-COLLAB-026
+  it('leaves at the top a block whose parent is gone, and opens a loop of parents', () => {
+    const { doc } = page()
+    const roots = pageBlockRoots(doc)
+    doc.transact(() => {
+      roots.blocks.set('e1', { id: 'e1', type: 'entry' })
+      roots.blocks.set('e2', { id: 'e2', type: 'entry' })
+      roots.order.push(['e1', 'e2'])
+      roots.parents.set('e1', 'nowhere')
+      // b3 and b4 lie inside each other: the loop opens at b3, the smaller id.
+      roots.parents.set('b3', 'b4')
+      roots.parents.set('b4', 'b3')
+      roots.parents.set('e2', 'b4')
+    })
+
+    const inside = shownBlocksInside(doc)
+    expect([...inside.keys()].sort()).toEqual(['b3', 'b4'])
+    expect(inside.get('b3')?.map(({ id }) => id)).toEqual(['b4'])
+    expect(inside.get('b4')?.map(({ id }) => id)).toEqual(['e2'])
+  })
+
+  // FR-SECTION-080
+  it('hands out copies: changing one changes nothing stored', () => {
+    const { doc, core } = page()
+    core((document) => document.addBlocks(JSON.stringify([entry('e1', 'One')])))
+    const [first] = shownBlocksInsideBlock(doc, 'b2')
+    if (!first) throw new Error('no entry')
+    first.label = 'Changed'
+    first.checked = true
+    expect(shownBlocksInsideBlock(doc, 'b2')[0]).toMatchObject({
+      label: 'One',
+      checked: false,
+    })
+    expect(pageBlockRoots(doc).blocks.get('e1')).toEqual({ id: 'e1', type: 'entry' })
+  })
+})
