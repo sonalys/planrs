@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 
 use crate::analysis::{Problem, analyze};
 use crate::engine::{self, Bindings};
-use crate::model::{Action, Automation, Part};
+use crate::model::{Action, Automation, Location, Part};
 use crate::values;
 
 /// Why an automation ran.
@@ -17,23 +17,102 @@ use crate::values;
 pub enum Fired {
     /// A change to the value a handle names.
     Changed { handle: String },
+    /// A change that left a list with these items it did not hold, or a
+    /// dictionary with these keys.
+    Added { handle: String, items: Vec<Value> },
+    /// A change that took these items, or keys, away.
+    Removed { handle: String, items: Vec<Value> },
     /// Its schedule came due.
     Schedule,
 }
 
 impl Fired {
+    /// What expressions read as `trigger`: its kind, the path that fired,
+    /// and what was added and removed (empty for other kinds).
     fn script_value(&self) -> Value {
-        match self {
-            Self::Changed { handle } => json!({ "kind": "changed", "handle": handle }),
-            Self::Schedule => json!({ "kind": "schedule" }),
-        }
+        let (kind, handle, added, removed): (&str, &str, &[Value], &[Value]) = match self {
+            Self::Changed { handle } => ("changed", handle, &[], &[]),
+            Self::Added { handle, items } => ("added", handle, items, &[]),
+            Self::Removed { handle, items } => ("removed", handle, &[], items),
+            Self::Schedule => ("schedule", "", &[], &[]),
+        };
+        json!({ "kind": kind, "handle": handle, "added": added, "removed": removed })
     }
 }
 
-/// One write the automation asks for: the property and what it stores
-/// there, `None` to remove it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// The items of a list, or the keys of a dictionary, as an expression
+/// reads them; nothing for any other value.
+fn members(value: &Value) -> Vec<Value> {
+    match value {
+        Value::Array(items) => items.clone(),
+        Value::Object(entries) => entries.keys().cloned().map(Value::String).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// What `after` holds that `before` does not, counting an item as often
+/// as it is there: `[a, a]` after `[a]` has one `a` more.
+fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
+    let mut left: Vec<&Value> = before.iter().collect();
+    after
+        .iter()
+        .filter(|item| {
+            left.iter()
+                .position(|held| held == item)
+                .map(|at| left.swap_remove(at))
+                .is_none()
+        })
+        .cloned()
+        .collect()
+}
+
+/// Which of `automation`'s triggers a change fires, the first in its order
+/// (FR-AUTO-010, FR-AUTO-056): `previous` holds each changed value as it
+/// was stored before (`None`: nothing), `stored` the values now. None when
+/// the change fires none; a schedule is never fired by a change.
+#[must_use]
+pub fn fired(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+) -> Option<Fired> {
+    use crate::model::Trigger;
+    automation.when.iter().find_map(|trigger| match trigger {
+        Trigger::Changed { handle } => automation
+            .slots_at(handle)?
+            .iter()
+            .any(|slot| previous.contains_key(&slot.location()))
+            .then(|| Fired::Changed {
+                handle: handle.clone(),
+            }),
+        Trigger::Added { handle } | Trigger::Removed { handle } => {
+            let location = automation.slot_at(handle)?.location();
+            let before = members(&values::script_value(previous.get(&location)?.as_ref()));
+            let after = members(&values::script_value(stored.get(&location)));
+            let (items, added) = match trigger {
+                Trigger::Added { .. } => (gained(&before, &after), true),
+                _ => (gained(&after, &before), false),
+            };
+            (!items.is_empty()).then(|| {
+                let handle = handle.clone();
+                if added {
+                    Fired::Added { handle, items }
+                } else {
+                    Fired::Removed { handle, items }
+                }
+            })
+        }
+        Trigger::Schedule { .. } => None,
+    })
+}
+
+/// One write the automation asks for: where, and what it stores there,
+/// `None` to remove it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Write {
+    /// Another document; none for the automation's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
     pub property: String,
     pub value: Option<Value>,
 }
@@ -78,29 +157,79 @@ impl std::fmt::Display for Failure {
     }
 }
 
-/// Runs `automation`: every expression reads `stored` (the document's
-/// properties by name, as stored) as it was when the run started; the writes
-/// build on each other, so two appends to one list add two items.
+/// Runs `automation`: every expression reads `stored` (each value the
+/// context names, by where it is, as stored; a value that is not there is
+/// `()`) as it was when the run started; the writes build on each other, so
+/// two appends to one list add two items.
+///
+/// `previous` holds, for each value the change that fired the automation
+/// changed, what was stored before it (`None`: nothing); expressions read
+/// it as `old.<name>`, which for a value the change left alone is the
+/// value itself (FR-AUTO-053).
 ///
 /// `now` is milliseconds since the Unix epoch; expressions read it as `now`
 /// and the UTC date as `today` (`YYYY-MM-DD`).
 pub fn run(
     automation: &Automation,
-    stored: &BTreeMap<String, Value>,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
     fired: &Fired,
     now: i64,
 ) -> Result<Outcome, Failure> {
     analyze(automation).map_err(|problems| Failure { problems })?;
-    let today = chrono::DateTime::from_timestamp_millis(now).map_or_else(String::new, |time| {
-        time.date_naive().format("%Y-%m-%d").to_string()
-    });
-    let handles = automation.context.iter().map(|(name, handle)| {
-        (
-            name.clone(),
-            values::script_value(stored.get(handle.property().trim())),
-        )
-    });
-    let mut bindings = Bindings::values(handles, json!(now), json!(today), fired.script_value())
+    // A property reads as its bare value; an object as a map of its fields,
+    // so `task.checked` navigates it.
+    // A yes-or-no value that is not there is no: `&&`, `||`, and `!` then
+    // never fail on it (FR-AUTO-046).
+    let present = |slot: &crate::model::Slot, value: Value| {
+        if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {
+            Value::Bool(false)
+        } else {
+            value
+        }
+    };
+    let read = |slot: &crate::model::Slot| {
+        present(slot, values::script_value(stored.get(&slot.location())))
+    };
+    let read_old = |slot: &crate::model::Slot| {
+        let location = slot.location();
+        let value = match previous.get(&location) {
+            Some(before) => values::script_value(before.as_ref()),
+            None => values::script_value(stored.get(&location)),
+        };
+        present(slot, value)
+    };
+    let variable =
+        |handle: &crate::Handle, read: &dyn Fn(&crate::model::Slot) -> Value| match handle {
+            crate::Handle::Property { .. } => {
+                handle.slot(None).map_or(Value::Null, |slot| read(&slot))
+            }
+            crate::Handle::Object { fields, .. } => Value::Object(
+                fields
+                    .iter()
+                    .map(|(field, slot)| (field.clone(), read(slot)))
+                    .collect(),
+            ),
+        };
+    let old = Value::Object(
+        automation
+            .context
+            .iter()
+            .map(|(name, handle)| (name.clone(), variable(handle, &read_old)))
+            .collect(),
+    );
+    let handles = automation
+        .context
+        .iter()
+        .map(|(name, handle)| (name.clone(), variable(handle, &read), handle.ty()));
+    let old_type = crate::dsl::Type::Record {
+        fields: automation
+            .context
+            .iter()
+            .map(|(name, handle)| (name.clone(), handle.ty()))
+            .collect(),
+    };
+    let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
     let mut evaluate = |part: Part, expression: &str| {
         engine::compile(&bindings, expression)
@@ -128,32 +257,37 @@ pub fn run(
 
     // The writes build on each other: the second append to a list adds to
     // what the first left.
-    let mut working: BTreeMap<String, Option<Value>> = BTreeMap::new();
-    let mut order: Vec<String> = Vec::new();
+    let mut working: BTreeMap<Location, Option<Value>> = BTreeMap::new();
+    let mut order: Vec<Location> = Vec::new();
     for (index, (action, value)) in automation.then.iter().zip(values).enumerate() {
-        let Some(handle) = automation.context.get(action.handle()) else {
+        let Some(slot) = automation.slot_at(action.handle()) else {
             return Err(Failure::one(Part::Action(index), "names no value"));
         };
-        let property = handle.property().trim().to_owned();
+        let location = slot.location();
         let current = working
-            .get(&property)
+            .get(&location)
             .cloned()
-            .unwrap_or_else(|| stored.get(&property).cloned());
+            .unwrap_or_else(|| stored.get(&location).cloned());
+        let property = location.property.clone();
         let next = match action {
             Action::Set { .. } => values::stored_value(&property, current.as_ref(), value),
             Action::Append { .. } => values::appended_value(current.as_ref(), value).map(Some),
         }
         .map_err(|error| Failure::one(Part::Action(index), format!("'{property}' {error}")))?;
-        if !order.contains(&property) {
-            order.push(property.clone());
+        if !order.contains(&location) {
+            order.push(location.clone());
         }
-        working.insert(property, next);
+        working.insert(location, next);
     }
     let writes = order
         .into_iter()
-        .filter_map(|property| {
-            let value = working.remove(&property)?;
-            Some(Write { property, value })
+        .filter_map(|location| {
+            let value = working.remove(&location)?;
+            Some(Write {
+                document: location.document,
+                property: location.property,
+                value,
+            })
         })
         .collect();
     Ok(Outcome::Ran { writes })

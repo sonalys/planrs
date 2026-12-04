@@ -1,0 +1,1682 @@
+//! Types an expression against the names it may use, and says what is
+//! wrong with it, by position.
+//!
+//! The DSL's own reader ([`super::parser`]) reads a subset of Rhai; the
+//! expression is also compiled with the crate's engine, so what Rhai itself
+//! refuses is reported too, and Rhai the reader does not read is still
+//! accepted, untyped.
+
+use std::collections::BTreeMap;
+
+use super::catalog::{Class, Form, Function, Returns, functions, value_index};
+use super::parser::{Expr, Ident, Kind, parse};
+use super::rhai_own::is_rhai_function;
+use super::times::parse_time;
+use super::tokens::{Chars, is_name_char};
+use crate::dsl::{Checked, Diagnostic, Env, Severity, Type};
+use crate::engine::{self, Bindings};
+use crate::model::ValueType;
+
+const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the checker reads";
+
+/// The name of Go's `time` package, always in scope.
+pub(super) const TIME: &str = "time";
+
+/// A type, and what else the checker knows of the value: whether it is a
+/// string literal (which a time may be compared with), one that reads as a
+/// time (which fits where a time is taken), or the `time` package.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Typed {
+    pub(super) ty: Type,
+    pub(super) literal: bool,
+    pub(super) time: bool,
+    pub(super) package: bool,
+}
+
+impl Typed {
+    pub(super) const fn plain(ty: Type) -> Self {
+        Self {
+            ty,
+            literal: false,
+            time: false,
+            package: false,
+        }
+    }
+
+    const fn package() -> Self {
+        Self {
+            ty: Type::Any,
+            literal: false,
+            time: false,
+            package: true,
+        }
+    }
+}
+
+/// Checks `expression` against `env`; `expected` is the type it must give.
+#[must_use]
+pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
+    let length = Chars::new(expression).offset(usize::MAX);
+    if expression.trim().is_empty() {
+        return Checked {
+            ty: Type::Any,
+            understood: true,
+            diagnostics: vec![diagnostic(0, 0, Severity::Error, "Write an expression")],
+        };
+    }
+    // `time` is always in scope, as `now` and `today` are.
+    let names = env.keys().map(String::as_str).chain([TIME]);
+    let refused = engine::compile(&Bindings::names(names), expression).err();
+    let Some(tree) = parse(expression) else {
+        return Checked {
+            ty: Type::Any,
+            understood: false,
+            diagnostics: vec![refused.map_or_else(
+                || diagnostic(0, length, Severity::Warning, NOT_CHECKED),
+                |message| rhai_error(expression, &message),
+            )],
+        };
+    };
+    let mut checker = Checker::new(env, true);
+    let typed = checker.expr(&tree);
+    let failed = checker
+        .diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.severity == Severity::Error);
+    if let Some(message) = refused {
+        // What the checker found explains Rhai's refusal by position (a
+        // name that is not there); otherwise Rhai says.
+        if !failed {
+            checker.diagnostics = vec![rhai_error(expression, &message)];
+        }
+        return Checked {
+            ty: Type::Any,
+            understood: true,
+            diagnostics: checker.diagnostics,
+        };
+    }
+    if let Some(expected) = expected {
+        checker.expect(&tree, &typed, expected, (0, length));
+    }
+    Checked {
+        ty: typed.ty,
+        understood: true,
+        diagnostics: checker.diagnostics,
+    }
+}
+
+/// What the checker reads `expression` as, nothing reported; anything when
+/// it does not read it.
+pub(super) fn type_of(expression: &str, env: &Env) -> Typed {
+    parse(expression).map_or(Typed::plain(Type::Any), |tree| {
+        Checker::new(env, false).expr(&tree)
+    })
+}
+
+/// Whether a value of `actual` fits where `expected` is needed. An object
+/// fits an object type when every field it has is one of the type's and
+/// fits it (it need not have them all), and fits a dictionary.
+pub(super) fn fits(actual: &Typed, expected: &Type) -> bool {
+    match (&actual.ty, expected) {
+        (Type::Any | Type::Nothing, _)
+        | (_, Type::Any)
+        | (Type::Integer, Type::Float)
+        | (Type::Record { .. }, Type::Dict) => true,
+        (Type::String, Type::Time) => actual.time,
+        (Type::List { item: a }, Type::List { item: b }) => a.is_none() || b.is_none() || a == b,
+        (Type::Record { fields: have }, Type::Record { fields: want }) => {
+            have.iter().all(|(name, ty)| {
+                want.get(name)
+                    .is_some_and(|want| fits(&Typed::plain(ty.clone()), want))
+            })
+        }
+        (actual, expected) => actual == expected,
+    }
+}
+
+/// Whether a value of `ty` is held as text: text, a link, a colour, a
+/// page, a member (an expression reads the last three as their text).
+const fn is_text(ty: &Type) -> bool {
+    matches!(
+        ty,
+        Type::String | Type::Url | Type::Color | Type::Reference | Type::User
+    )
+}
+
+/// Whether `arg` fits a parameter of `class`, `first` and `previous` being
+/// the first argument of the call and the one before `arg`.
+pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Typed) -> bool {
+    if matches!(arg.ty, Type::Any | Type::Nothing) {
+        return true;
+    }
+    match class {
+        Class::Any => true,
+        Class::Text => is_text(&arg.ty),
+        Class::Number => matches!(arg.ty, Type::Integer | Type::Float),
+        Class::Integer => arg.ty == Type::Integer,
+        Class::Boolean => arg.ty == Type::Boolean,
+        Class::Time => arg.ty == Type::Time || arg.time,
+        Class::Duration => arg.ty == Type::Duration,
+        Class::List => matches!(arg.ty, Type::List { .. }),
+        Class::Object => matches!(arg.ty, Type::Record { .. } | Type::Dict),
+        Class::Item => match &first.ty {
+            Type::List { item: Some(item) } => alike(&Typed::plain(Type::of(*item, None)), arg),
+            _ => true,
+        },
+        Class::Same => alike(previous, arg),
+        Class::Scalar => {
+            is_text(&arg.ty)
+                || matches!(
+                    arg.ty,
+                    Type::Integer | Type::Float | Type::Boolean | Type::Time | Type::Duration
+                )
+        }
+    }
+}
+
+/// Whether two values can be the same: equal types, two numbers, two
+/// values held as text, a time and a string literal (`due == ""`), or a
+/// value that is not known or not there.
+fn alike(a: &Typed, b: &Typed) -> bool {
+    match (&a.ty, &b.ty) {
+        (Type::Any | Type::Nothing, _)
+        | (_, Type::Any | Type::Nothing)
+        | (Type::Integer | Type::Float, Type::Integer | Type::Float) => true,
+        (Type::Time, Type::String) => b.literal,
+        (Type::String, Type::Time) => a.literal,
+        (Type::List { item: x }, Type::List { item: y }) => x.is_none() || y.is_none() || x == y,
+        (x, y) => x == y || (is_text(x) && is_text(y)),
+    }
+}
+
+/// The type `function` gives for `args`.
+pub(super) fn result(function: &Function, args: &[Typed]) -> Type {
+    if let Some(ty) = fixed(function.returns) {
+        return ty;
+    }
+    match function.returns {
+        Returns::Number => {
+            if args.iter().any(|arg| arg.ty == Type::Float) {
+                Type::Float
+            } else if args.iter().any(|arg| arg.ty == Type::Any) {
+                Type::Any
+            } else {
+                Type::Integer
+            }
+        }
+        Returns::Item => match args.first().map(|arg| &arg.ty) {
+            Some(Type::List { item: Some(item) }) => Type::of(*item, None),
+            _ => Type::Any,
+        },
+        Returns::Same => {
+            let index = value_index(function).unwrap_or_default();
+            let value = args.get(index).map_or(&Type::Any, |arg| &arg.ty);
+            if matches!(value, Type::Any | Type::Nothing) {
+                args.get(index + 1).map_or(Type::Any, |arg| arg.ty.clone())
+            } else {
+                value.clone()
+            }
+        }
+        Returns::Merged => match (
+            args.first().map(|arg| &arg.ty),
+            args.get(1).map(|arg| &arg.ty),
+        ) {
+            (Some(Type::Record { fields: left }), Some(Type::Record { fields: right })) => {
+                let mut fields = left.clone();
+                fields.extend(right.clone());
+                Type::Record { fields }
+            }
+            (Some(Type::Nothing), Some(other)) | (Some(other), Some(Type::Nothing)) => {
+                other.clone()
+            }
+            (Some(Type::Dict), _) | (_, Some(Type::Dict)) => Type::Dict,
+            _ => Type::Any,
+        },
+        _ => Type::Any,
+    }
+}
+
+/// What a function gives whatever its arguments, if that is known.
+const fn fixed(returns: Returns) -> Option<Type> {
+    match returns {
+        Returns::Boolean => Some(Type::Boolean),
+        Returns::Text => Some(Type::String),
+        Returns::Integer => Some(Type::Integer),
+        Returns::Float => Some(Type::Float),
+        Returns::Time => Some(Type::Time),
+        Returns::Duration => Some(Type::Duration),
+        Returns::Number | Returns::Item | Returns::Same | Returns::Merged => None,
+    }
+}
+
+/// The names every expression may use besides the automation's own and
+/// `time`.
+pub(super) fn builtin(name: &str) -> Option<Type> {
+    match name {
+        engine::NOW | engine::TODAY => Some(Type::Time),
+        // What started the run, and for a list or a dictionary what it got
+        // and lost (empty for other kinds).
+        engine::TRIGGER => Some(Type::Record {
+            fields: BTreeMap::from([
+                ("kind".to_owned(), Type::String),
+                ("handle".to_owned(), Type::String),
+                ("added".to_owned(), Type::List { item: None }),
+                ("removed".to_owned(), Type::List { item: None }),
+            ]),
+        }),
+        _ => None,
+    }
+}
+
+/// The members of the `time` package, in catalog order.
+pub(super) fn members() -> impl Iterator<Item = &'static Function> {
+    functions()
+        .iter()
+        .filter(|function| function.form == Form::Member)
+}
+
+/// "This object has no ‘x’; its fields are a, b".
+fn no_field(name: &str, fields: &BTreeMap<String, Type>) -> String {
+    if fields.is_empty() {
+        format!("This object has no ‘{name}’; it has no fields")
+    } else {
+        format!(
+            "This object has no ‘{name}’; its fields are {}",
+            fields.keys().cloned().collect::<Vec<_>>().join(", ")
+        )
+    }
+}
+
+struct Checker<'a> {
+    env: &'a Env,
+    /// Whether to ask the engine about a function the catalog lacks; only
+    /// what is reported depends on it.
+    ask_engine: bool,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> Checker<'a> {
+    const fn new(env: &'a Env, ask_engine: bool) -> Self {
+        Self {
+            env,
+            ask_engine,
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn report(&mut self, from: usize, to: usize, severity: Severity, message: String) {
+        self.diagnostics
+            .push(diagnostic(from, to, severity, message));
+    }
+
+    /// What `expr` gives, nothing reported.
+    fn quietly(&self, expr: &Expr) -> Typed {
+        Checker::new(self.env, false).expr(expr)
+    }
+
+    /// Reports what of `expr`, giving `typed`, does not fit `expected`: in
+    /// an object literal for an object type, each field it has that the
+    /// type lacks (on its name) or that does not fit (on its value).
+    fn expect(&mut self, expr: &Expr, typed: &Typed, expected: &Type, span: (usize, usize)) {
+        if let (Kind::Map(entries), Type::Record { fields }) = (&expr.kind, expected) {
+            for (key, value) in entries {
+                let Some(want) = fields.get(&key.text) else {
+                    self.report(
+                        key.from,
+                        key.to,
+                        Severity::Error,
+                        no_field(&key.text, fields),
+                    );
+                    continue;
+                };
+                let given = self.quietly(value);
+                if matches!(value.kind, Kind::Map(_)) {
+                    self.expect(value, &given, want, (value.from, value.to));
+                } else if !fits(&given, want) {
+                    self.report(
+                        value.from,
+                        value.to,
+                        Severity::Error,
+                        format!(
+                            "‘{}’ is {}; this gives {}",
+                            key.text,
+                            want.name(),
+                            given.ty.name()
+                        ),
+                    );
+                }
+            }
+            return;
+        }
+        if fits(typed, expected) {
+            return;
+        }
+        let mut message = format!(
+            "This gives {}; {} is needed",
+            typed.ty.name(),
+            expected.name()
+        );
+        if typed.ty == Type::Duration && matches!(expected, Type::Integer | Type::Float) {
+            message.push_str(": write its .hours(), .minutes(), or .seconds()");
+        }
+        if let (Type::Record { fields: have }, Type::Record { fields: want }) =
+            (&typed.ty, expected)
+            && let Some(extra) = have.keys().find(|name| !want.contains_key(*name))
+        {
+            message = no_field(extra, want);
+        }
+        self.report(span.0, span.1, Severity::Error, message);
+    }
+
+    fn expr(&mut self, expr: &Expr) -> Typed {
+        let ty = match &expr.kind {
+            Kind::Int(_) => Type::Integer,
+            Kind::Float(_) => Type::Float,
+            Kind::Bool(_) => Type::Boolean,
+            Kind::Unit => Type::Nothing,
+            Kind::Str(text) => {
+                return Typed {
+                    ty: Type::String,
+                    literal: true,
+                    time: parse_time(text).is_some(),
+                    package: false,
+                };
+            }
+            Kind::Name(name) => return self.name(name),
+            Kind::List(items) => {
+                let types: Vec<Type> = items.iter().map(|item| self.expr(item).ty).collect();
+                Type::List {
+                    item: common(&types),
+                }
+            }
+            Kind::Map(entries) => {
+                let mut fields = BTreeMap::new();
+                for (key, value) in entries {
+                    let ty = self.expr(value).ty;
+                    if fields.insert(key.text.clone(), ty).is_some() {
+                        self.report(
+                            key.from,
+                            key.to,
+                            Severity::Error,
+                            format!("‘{}’ is written twice", key.text),
+                        );
+                    }
+                }
+                Type::Record { fields }
+            }
+            Kind::Field { receiver, field } => {
+                let receiver = self.expr(receiver);
+                if receiver.package {
+                    self.call(
+                        &format!("{TIME}.{}", field.text),
+                        Form::Member,
+                        &[],
+                        (field.from, field.to),
+                        (expr.from, expr.to),
+                    )
+                } else {
+                    self.field(&receiver.ty, field)
+                }
+            }
+            Kind::Call {
+                function,
+                args,
+                method,
+            } => {
+                let args: Vec<Typed> = args.iter().map(|arg| self.expr(arg)).collect();
+                match args.split_first() {
+                    Some((receiver, rest)) if *method && receiver.package => self.call(
+                        &format!("{TIME}.{}", function.text),
+                        Form::Member,
+                        rest,
+                        (function.from, function.to),
+                        (expr.from, expr.to),
+                    ),
+                    _ => self.call(
+                        &function.text,
+                        Form::Call,
+                        &args,
+                        (function.from, function.to),
+                        (expr.from, expr.to),
+                    ),
+                }
+            }
+            Kind::Binary { op, left, right } => {
+                let args = [self.expr(left), self.expr(right)];
+                self.call(
+                    op,
+                    Form::Infix,
+                    &args,
+                    (expr.from, expr.to),
+                    (expr.from, expr.to),
+                )
+            }
+            Kind::Unary { op, operand } => {
+                let args = [self.expr(operand)];
+                self.call(
+                    op,
+                    Form::Prefix,
+                    &args,
+                    (expr.from, expr.to),
+                    (expr.from, expr.to),
+                )
+            }
+            Kind::If {
+                condition,
+                then,
+                otherwise,
+            } => return self.if_else(expr, condition, then, otherwise.as_deref()),
+        };
+        Typed::plain(ty)
+    }
+
+    /// `if condition { then } else { otherwise }`: the condition is yes or
+    /// no, and the branches give one type, which the expression gives.
+    fn if_else(
+        &mut self,
+        expr: &Expr,
+        condition: &Expr,
+        then: &Expr,
+        otherwise: Option<&Expr>,
+    ) -> Typed {
+        let tested = self.expr(condition);
+        if !matches!(tested.ty, Type::Boolean | Type::Any | Type::Nothing) {
+            self.report(
+                condition.from,
+                condition.to,
+                Severity::Error,
+                format!(
+                    "The condition of ‘if’ is yes or no; this gives {}",
+                    tested.ty.name()
+                ),
+            );
+        }
+        let then = self.expr(then);
+        // Without `else`, nothing when the condition does not hold: the
+        // branch's type, as for any value that may not be there.
+        let Some(otherwise) = otherwise.map(|otherwise| self.expr(otherwise)) else {
+            return then;
+        };
+        branches(&then, &otherwise).unwrap_or_else(|| {
+            self.report(
+                expr.from,
+                expr.to,
+                Severity::Error,
+                format!(
+                    "The branches of ‘if’ give different types: {} and {}",
+                    then.ty.name(),
+                    otherwise.ty.name()
+                ),
+            );
+            Typed::plain(Type::Any)
+        })
+    }
+
+    fn name(&mut self, name: &Ident) -> Typed {
+        if name.text == TIME {
+            return Typed::package();
+        }
+        // The engine's own names come last in its scope, so they win.
+        if let Some(ty) = builtin(&name.text).or_else(|| self.env.get(&name.text).cloned()) {
+            return Typed::plain(ty);
+        }
+        self.report(
+            name.from,
+            name.to,
+            Severity::Error,
+            format!("‘{}’ is not a value of this automation", name.text),
+        );
+        Typed::plain(Type::Any)
+    }
+
+    fn field(&mut self, receiver: &Type, field: &Ident) -> Type {
+        match receiver {
+            Type::Record { fields } => {
+                if let Some(ty) = fields.get(&field.text) {
+                    return ty.clone();
+                }
+                self.report(
+                    field.from,
+                    field.to,
+                    Severity::Error,
+                    no_field(&field.text, fields),
+                );
+            }
+            // A dictionary's keys and a place's parts are not known here.
+            Type::Any | Type::Dict | Type::Coordinates => {}
+            other => {
+                let message = format!(
+                    "{} has no field ‘{}’",
+                    capitalized(&other.name()),
+                    field.text
+                );
+                self.report(field.from, field.to, Severity::Error, message);
+            }
+        }
+        Type::Any
+    }
+
+    /// Reports a function the catalog lacks: Rhai's own is not checked, a
+    /// name the engine lacks too is no function, and the `time` package
+    /// has only its members.
+    fn unknown(&mut self, name: &str, form: Form, name_span: (usize, usize)) {
+        let (severity, message) = if form == Form::Member {
+            let member = name.strip_prefix("time.").unwrap_or(name);
+            let names: Vec<&str> = members()
+                .map(|function| function.name.strip_prefix("time.").unwrap_or(function.name))
+                .fold(Vec::new(), |mut names, name| {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                    names
+                });
+            (
+                Severity::Error,
+                format!(
+                    "The time package has no ‘{member}’; it has {}",
+                    names.join(", ")
+                ),
+            )
+        } else if !self.ask_engine {
+            return;
+        } else if is_rhai_function(name) {
+            (
+                Severity::Warning,
+                format!("‘{name}’ is Rhai's own: it is not type-checked"),
+            )
+        } else {
+            (
+                Severity::Error,
+                format!("‘{name}’ is not a function of this language"),
+            )
+        };
+        self.report(name_span.0, name_span.1, severity, message);
+    }
+
+    /// A call of the catalog's `name` written as `form`: the first entry
+    /// whose parameters fit `args`.
+    fn call(
+        &mut self,
+        name: &str,
+        form: Form,
+        args: &[Typed],
+        name_span: (usize, usize),
+        span: (usize, usize),
+    ) -> Type {
+        let candidates: Vec<&Function> = functions()
+            .iter()
+            .filter(|function| function.name == name && function.form == form)
+            .collect();
+        if candidates.is_empty() {
+            self.unknown(name, form, name_span);
+            return Type::Any;
+        }
+        let anything = Typed::plain(Type::Any);
+        let first = args.first().unwrap_or(&anything);
+        // Rhai's own operators on two pieces of text run before any other:
+        // two text literals are not read as times there.
+        let texts = form == Form::Infix && args.iter().all(|arg| arg.literal);
+        let fitting = candidates.iter().find(|function| {
+            function.params.len() == args.len()
+                && !(texts
+                    && function
+                        .params
+                        .iter()
+                        .all(|param| param.class == Class::Time))
+                && function
+                    .params
+                    .iter()
+                    .zip(args)
+                    .enumerate()
+                    .all(|(index, (param, arg))| {
+                        let previous = index
+                            .checked_sub(1)
+                            .and_then(|index| args.get(index))
+                            .unwrap_or(&anything);
+                        fits_param(param.class, arg, first, previous)
+                    })
+        });
+        if let Some(function) = fitting {
+            return result(function, args);
+        }
+        let mut takes: Vec<String> = Vec::new();
+        for function in &candidates {
+            let signature = if function.params.is_empty() {
+                "nothing".to_owned()
+            } else {
+                function
+                    .params
+                    .iter()
+                    .map(|param| param.class.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            if !takes.contains(&signature) {
+                takes.push(signature);
+            }
+        }
+        let got = if args.is_empty() {
+            "nothing".to_owned()
+        } else {
+            args.iter()
+                .map(|arg| arg.ty.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        self.report(
+            span.0,
+            span.1,
+            Severity::Error,
+            format!("‘{name}’ takes {}; got {got}", takes.join(" or ")),
+        );
+        // What every candidate gives, when they agree whatever the
+        // arguments.
+        let given: Vec<Option<Type>> = candidates
+            .iter()
+            .map(|function| fixed(function.returns))
+            .collect();
+        match given.split_first() {
+            Some((Some(ty), rest)) if rest.iter().all(|other| other.as_ref() == Some(ty)) => {
+                ty.clone()
+            }
+            _ => Type::Any,
+        }
+    }
+}
+
+/// The one type two branches give: the same type, a number for a whole
+/// number and a number, text for two values held as text, a time for a
+/// time and text that reads as one, the other's for one that is not there;
+/// `None` when they do not fit each other.
+fn branches(a: &Typed, b: &Typed) -> Option<Typed> {
+    Some(match (&a.ty, &b.ty) {
+        (Type::Any, _) | (_, Type::Any) => Typed::plain(Type::Any),
+        (Type::Nothing, _) => b.clone(),
+        (_, Type::Nothing) => a.clone(),
+        (x, y) if x == y => Typed {
+            ty: x.clone(),
+            literal: a.literal && b.literal,
+            time: a.time && b.time,
+            package: false,
+        },
+        (Type::Integer | Type::Float, Type::Integer | Type::Float) => Typed::plain(Type::Float),
+        (Type::Time, Type::String) if b.time => Typed::plain(Type::Time),
+        (Type::String, Type::Time) if a.time => Typed::plain(Type::Time),
+        (x, y) if is_text(x) && is_text(y) => Typed::plain(Type::String),
+        (Type::List { item: x }, Type::List { item: y }) if x.is_none() || y.is_none() => {
+            Typed::plain(Type::List { item: None })
+        }
+        _ => return None,
+    })
+}
+
+/// The value type the items of a list share, if any: a mix of whole numbers
+/// and numbers is numbers.
+fn common(types: &[Type]) -> Option<ValueType> {
+    let mut common: Option<ValueType> = None;
+    for ty in types {
+        let value = value_type(ty)?;
+        common = Some(match common {
+            None => value,
+            Some(shared) if shared == value => shared,
+            Some(ValueType::Integer | ValueType::Float)
+                if matches!(value, ValueType::Integer | ValueType::Float) =>
+            {
+                ValueType::Float
+            }
+            Some(_) => return None,
+        });
+    }
+    common
+}
+
+const fn value_type(ty: &Type) -> Option<ValueType> {
+    Some(match ty {
+        Type::String => ValueType::String,
+        Type::Url => ValueType::Url,
+        Type::Reference => ValueType::Reference,
+        Type::User => ValueType::User,
+        Type::Integer => ValueType::Integer,
+        Type::Float => ValueType::Float,
+        Type::Boolean => ValueType::Boolean,
+        Type::Time => ValueType::Date,
+        Type::List { .. } => ValueType::List,
+        Type::Dict => ValueType::Dict,
+        Type::Coordinates => ValueType::Coordinates,
+        Type::Color => ValueType::Color,
+        Type::Any | Type::Nothing | Type::Duration | Type::Record { .. } => return None,
+    })
+}
+
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
+}
+
+fn diagnostic(
+    from: usize,
+    to: usize,
+    severity: Severity,
+    message: impl Into<String>,
+) -> Diagnostic {
+    Diagnostic {
+        from,
+        to,
+        severity,
+        message: message.into(),
+    }
+}
+
+/// Rhai's refusal as an error at the position it names (`line L, position
+/// P`, counted in characters from 1), over the name or the character
+/// there; over the whole expression when it names none.
+fn rhai_error(expression: &str, message: &str) -> Diagnostic {
+    let chars = Chars::new(expression);
+    let Some((text, line, column)) = rhai_position(message) else {
+        return diagnostic(0, chars.offset(usize::MAX), Severity::Error, message);
+    };
+    let mut index = 0;
+    let (mut at_line, mut at_column) = (1, 1);
+    while index < chars.chars.len() && (at_line, at_column) != (line, column) {
+        if chars.get(index) == Some('\n') {
+            at_line += 1;
+            at_column = 1;
+        } else {
+            at_column += 1;
+        }
+        index += 1;
+    }
+    let mut end = index;
+    if chars.get(end).is_some_and(is_name_char) {
+        while chars.get(end).is_some_and(is_name_char) {
+            end += 1;
+        }
+    } else if end < chars.chars.len() {
+        end += 1;
+    }
+    diagnostic(
+        chars.offset(index),
+        chars.offset(end),
+        Severity::Error,
+        text,
+    )
+}
+
+/// Splits `message (line L, position P)` into its parts.
+fn rhai_position(message: &str) -> Option<(&str, usize, usize)> {
+    let open = message.rfind(" (line ")?;
+    let rest = message.get(open + " (line ".len()..)?.strip_suffix(')')?;
+    let (line, column) = rest.split_once(", position ")?;
+    Some((
+        message.get(..open)?,
+        line.parse().ok()?,
+        column.parse().ok()?,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use rhai::Dynamic;
+    use serde_json::{Value, json};
+
+    use super::super::catalog::Function;
+    use super::super::testing::run;
+    use super::super::times::{from_script, to_script};
+    use super::*;
+
+    fn checklist() -> Type {
+        Type::Record {
+            fields: BTreeMap::from([
+                ("checked".to_owned(), Type::Boolean),
+                ("label".to_owned(), Type::String),
+            ]),
+        }
+    }
+
+    fn env() -> Env {
+        BTreeMap::from([
+            ("progress".to_owned(), Type::Integer),
+            ("score".to_owned(), Type::Float),
+            ("status".to_owned(), Type::String),
+            ("due".to_owned(), Type::Time),
+            ("link".to_owned(), Type::Url),
+            ("page".to_owned(), Type::Reference),
+            ("member".to_owned(), Type::User),
+            ("done".to_owned(), Type::Boolean),
+            (
+                "tags".to_owned(),
+                Type::List {
+                    item: Some(ValueType::String),
+                },
+            ),
+            (
+                "dates".to_owned(),
+                Type::List {
+                    item: Some(ValueType::Date),
+                },
+            ),
+            ("task".to_owned(), checklist()),
+        ])
+    }
+
+    /// The automation's values as a run binds them, through `to_script`.
+    fn values() -> Vec<(&'static str, Dynamic)> {
+        let env = env();
+        [
+            ("progress", json!(40)),
+            ("score", json!(2.5)),
+            ("status", json!("Doing")),
+            ("due", json!("2026-12-01")),
+            ("link", json!("https://example.com")),
+            ("page", json!("p1")),
+            ("member", json!("u1")),
+            ("done", json!(false)),
+            ("tags", json!(["a"])),
+            ("dates", json!(["2026-12-01", "2026-12-24"])),
+            ("task", json!({ "checked": false, "label": "x" })),
+        ]
+        .into_iter()
+        .map(|(name, value)| (name, to_script(&value, &env[name]).unwrap()))
+        .collect()
+    }
+
+    /// What `expression` gives with the automation's values, as stored.
+    fn stored(expression: &str) -> Value {
+        let given =
+            run(expression, &values()).unwrap_or_else(|error| panic!("{expression}: {error}"));
+        from_script(&given).unwrap_or_else(|error| panic!("{expression}: {error}"))
+    }
+
+    fn checked(expression: &str) -> Checked {
+        check(expression, &env(), None)
+    }
+
+    /// The type of an expression the checker finds nothing wrong with.
+    fn clean(expression: &str) -> Type {
+        let found = checked(expression);
+        assert_eq!(found.diagnostics, [], "{expression}");
+        assert!(found.understood, "{expression}");
+        found.ty
+    }
+
+    /// The one diagnostic of an expression.
+    fn only(expression: &str, expected: Option<&Type>) -> Diagnostic {
+        let found = check(expression, &env(), expected);
+        assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
+        found.diagnostics[0].clone()
+    }
+
+    fn error(from: usize, to: usize, message: &str) -> Diagnostic {
+        diagnostic(from, to, Severity::Error, message)
+    }
+
+    fn span(expression: &str, part: &str) -> (usize, usize) {
+        let start = expression.find(part).unwrap();
+        let from = expression[..start].encode_utf16().count();
+        (from, from + part.encode_utf16().count())
+    }
+
+    #[test]
+    fn literals_have_their_types() {
+        assert_eq!(clean("1"), Type::Integer);
+        assert_eq!(clean("-1.5"), Type::Float);
+        assert_eq!(clean("\"a\""), Type::String);
+        assert_eq!(clean("true"), Type::Boolean);
+        assert_eq!(clean("()"), Type::Nothing);
+        assert_eq!(
+            clean("[1, 2]"),
+            Type::List {
+                item: Some(ValueType::Integer)
+            }
+        );
+        assert_eq!(
+            clean("[1, 2.5]"),
+            Type::List {
+                item: Some(ValueType::Float)
+            }
+        );
+        assert_eq!(
+            clean("[today, due]"),
+            Type::List {
+                item: Some(ValueType::Date)
+            }
+        );
+        assert_eq!(clean("[1, \"a\"]"), Type::List { item: None });
+        assert_eq!(clean("[]"), Type::List { item: None });
+    }
+
+    #[test]
+    fn names_and_fields_have_their_types() {
+        assert_eq!(clean("progress"), Type::Integer);
+        assert_eq!(clean("today"), Type::Time);
+        assert_eq!(clean("now"), Type::Time);
+        assert_eq!(clean("trigger.kind"), Type::String);
+        assert_eq!(clean("task.checked"), Type::Boolean);
+        assert_eq!(clean("task.label.upper()"), Type::String);
+        assert_eq!(clean("tags.first()"), Type::String);
+        assert_eq!(clean("dates.first()"), Type::Time);
+        assert_eq!(clean("progress + 1"), Type::Integer);
+        assert_eq!(clean("progress + score"), Type::Float);
+        // Rhai divides whole numbers as whole numbers.
+        assert_eq!(clean("progress / 2"), Type::Integer);
+        assert_eq!(clean("score / 2"), Type::Float);
+        assert_eq!(clean("-progress"), Type::Integer);
+        assert_eq!(clean("status + \"!\""), Type::String);
+    }
+
+    #[test]
+    fn conditions_nest() {
+        for expression in [
+            "!task.checked && (progress >= 100 || status == \"Done\") && due < today",
+            "due > \"2026-01-01\"",
+            "due == \"2026-01-01\"",
+            "due < \"2026-12-31\"",
+            "link == \"https://example.com\"",
+            "status == ()",
+            "score > progress",
+            "tags.has(\"a\") || is_empty(tags)",
+            "dates.has(\"2026-12-24\")",
+        ] {
+            assert_eq!(clean(expression), Type::Boolean, "{expression}");
+        }
+    }
+
+    #[test]
+    fn a_method_call_is_a_call_with_the_receiver_first() {
+        assert_eq!(clean("status.contains(\"x\")"), Type::Boolean);
+        assert_eq!(clean("contains(status, \"x\")"), Type::Boolean);
+        assert_eq!(clean("today.add(time.hour)"), Type::Time);
+        assert_eq!(clean("add(today, time.hour)"), Type::Time);
+        assert_eq!(
+            only("progress.contains(\"x\")", None).message,
+            only("contains(progress, \"x\")", None).message
+        );
+    }
+
+    #[test]
+    fn a_name_that_is_not_there_is_an_error_on_the_name() {
+        assert_eq!(
+            only("nope > 1", None),
+            error(0, 4, "‘nope’ is not a value of this automation")
+        );
+    }
+
+    #[test]
+    fn a_field_that_is_not_there_is_an_error_on_the_field() {
+        assert_eq!(
+            only("task.nope", None),
+            error(
+                5,
+                9,
+                "This object has no ‘nope’; its fields are checked, label"
+            )
+        );
+        assert_eq!(
+            only("status.size == 1", None),
+            error(7, 11, "Text has no field ‘size’")
+        );
+    }
+
+    #[test]
+    fn a_call_nothing_fits_is_an_error_on_the_call() {
+        assert_eq!(
+            only("contains(progress, \"x\")", None),
+            error(
+                0,
+                23,
+                "‘contains’ takes text, text; got a whole number, text"
+            )
+        );
+        assert_eq!(
+            only("1 + task.checked", None),
+            error(
+                0,
+                16,
+                "‘+’ takes a number, a number or a time, a duration or a duration, a time or \
+                 a duration, a duration or text, text or text, a value or a value, text or \
+                 an object, an object; got a whole number, yes or no"
+            )
+        );
+        assert_eq!(
+            only("(status > 3)", None),
+            error(
+                0,
+                12,
+                "‘>’ takes a number, a number or a time, a time or a duration, a duration or \
+                 text, text; got text, a whole number"
+            )
+        );
+        assert_eq!(
+            only("count(tags, 1)", None).message,
+            "‘count’ takes a list; got a list of text, a whole number"
+        );
+        assert_eq!(
+            only("count()", None).message,
+            "‘count’ takes a list; got nothing"
+        );
+        assert_eq!(
+            only("tags.has(1)", None).message,
+            "‘has’ takes a list, an item of the list; got a list of text, a whole number"
+        );
+        assert_eq!(
+            only("due == status", None).message,
+            "‘==’ takes anything, the same type; got a time, text"
+        );
+        // The checker still knows what the call gives.
+        let found = checked("contains(1, \"a\") && true");
+        assert_eq!(found.ty, Type::Boolean);
+        assert_eq!(found.diagnostics.len(), 1);
+    }
+
+    #[test]
+    fn what_is_expected_must_fit() {
+        assert_eq!(
+            only("progress + 1", Some(&Type::Boolean)),
+            error(0, 12, "This gives a whole number; yes or no is needed")
+        );
+        assert_eq!(
+            only("\"x\"", Some(&Type::Integer)),
+            error(0, 3, "This gives text; a whole number is needed")
+        );
+        assert_eq!(
+            only("now.sub(due)", Some(&Type::Integer)),
+            error(
+                0,
+                12,
+                "This gives a duration; a whole number is needed: write its .hours(), \
+                 .minutes(), or .seconds()"
+            )
+        );
+        for (expression, expected) in [
+            ("\"2026-12-03\"", Type::Time),
+            ("\"2026-12-03T09:30:00Z\"", Type::Time),
+            ("today.add(time.day)", Type::Time),
+            ("1", Type::Float),
+            ("()", Type::Integer),
+            ("len(\"a\")", Type::Boolean),
+            ("[\"a\"]", Type::List { item: None }),
+            (
+                "tags",
+                Type::List {
+                    item: Some(ValueType::String),
+                },
+            ),
+            ("now.sub(due).hours()", Type::Float),
+        ] {
+            let found = check(expression, &env(), Some(&expected));
+            assert!(
+                found
+                    .diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.severity == Severity::Warning),
+                "{expression}: {found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_function_the_catalog_lacks_is_rhais_own_or_none() {
+        let found = checked("foo(progress) == 2");
+        assert!(found.understood);
+        assert_eq!(found.ty, Type::Boolean);
+        assert_eq!(
+            found.diagnostics,
+            [error(0, 3, "‘foo’ is not a function of this language")]
+        );
+        let found = checked("status.len() > 3");
+        assert_eq!(found.ty, Type::Boolean);
+        assert_eq!(
+            found.diagnostics,
+            [diagnostic(
+                7,
+                10,
+                Severity::Warning,
+                "‘len’ is Rhai's own: it is not type-checked"
+            )]
+        );
+        // A catalog function with the wrong number of arguments.
+        assert_eq!(
+            only("\"Ticket at \" + time.date()", None),
+            error(
+                15,
+                26,
+                "‘time.date’ takes a whole number, a whole number, a whole number or a whole \
+                 number, a whole number, a whole number, a whole number, a whole number; got \
+                 nothing"
+            )
+        );
+    }
+
+    #[test]
+    fn rhai_beyond_the_reader_is_accepted_untyped() {
+        for expression in ["`at ${progress}`", "\"a\" in status", "progress % 2 == 0"] {
+            let found = checked(expression);
+            assert!(!found.understood, "{expression}");
+            assert_eq!(found.ty, Type::Any);
+            assert_eq!(
+                found.diagnostics,
+                [diagnostic(
+                    0,
+                    expression.encode_utf16().count(),
+                    Severity::Warning,
+                    NOT_CHECKED
+                )],
+                "{expression}"
+            );
+        }
+    }
+
+    #[test]
+    fn what_rhai_refuses_is_an_error_where_rhai_says() {
+        let found = checked("progress + ");
+        assert!(!found.understood);
+        assert_eq!(found.diagnostics.len(), 1);
+        let error = &found.diagnostics[0];
+        assert_eq!(error.severity, Severity::Error);
+        assert!(!error.message.contains("(line"), "{error:?}");
+
+        for expression in ["progress = 1", "print(1)", "#{ a: 1, a: 2 }"] {
+            let found = checked(expression);
+            assert!(!found.diagnostics.is_empty(), "{expression}");
+            assert!(
+                found
+                    .diagnostics
+                    .iter()
+                    .all(|diagnostic| diagnostic.severity == Severity::Error)
+            );
+        }
+
+        // Nesting the reader reads but the engine refuses.
+        let deep = format!("{}1{}", "(".repeat(40), ")".repeat(40));
+        let found = checked(&deep);
+        assert!(found.understood);
+        assert_eq!(found.ty, Type::Any);
+        assert_eq!(found.diagnostics.len(), 1);
+        assert_eq!(found.diagnostics[0].severity, Severity::Error);
+    }
+
+    #[test]
+    fn a_blank_expression_is_an_error() {
+        assert_eq!(
+            check("  ", &env(), Some(&Type::Boolean)).diagnostics,
+            [error(0, 0, "Write an expression")]
+        );
+    }
+
+    #[test]
+    fn positions_count_utf16_code_units() {
+        // The emoji is two code units: `"😀" == ` is eight.
+        assert_eq!(
+            only("\"😀\" == nope", None),
+            error(8, 12, "‘nope’ is not a value of this automation")
+        );
+        // Rhai's position (characters) maps to the same units.
+        let found = checked("\"😀\" == $x");
+        assert_eq!(found.diagnostics.len(), 1);
+        assert_eq!(found.diagnostics[0].from, 8, "{found:?}");
+    }
+
+    #[test]
+    fn rhai_positions_are_read() {
+        assert_eq!(
+            rhai_position("Variable not found: x (line 1, position 5)"),
+            Some(("Variable not found: x", 1, 5))
+        );
+        assert_eq!(rhai_position("Something"), None);
+        assert_eq!(
+            rhai_error("a + xyz", "Variable not found: xyz (line 1, position 5)"),
+            error(4, 7, "Variable not found: xyz")
+        );
+    }
+
+    #[test]
+    fn what_the_engine_runs_is_not_refused() {
+        for (expression, ty, value) in [
+            (
+                "\"Done on \" + today",
+                Type::String,
+                json!("Done on 2026-12-03"),
+            ),
+            ("\"a\" + 1", Type::String, json!("a1")),
+            ("\"a\" + 2.5", Type::String, json!("a2.5")),
+            ("\"a\" + true", Type::String, json!("atrue")),
+            ("2 + \" items\"", Type::String, json!("2 items")),
+            ("false + \"!\"", Type::String, json!("false!")),
+            ("progress + \" items\"", Type::String, json!("40 items")),
+            ("\"in \" + time.hour", Type::String, json!("in 1h0m0s")),
+            (
+                "link + \"/a\"",
+                Type::String,
+                json!("https://example.com/a"),
+            ),
+            ("status > \"A\"", Type::Boolean, json!(true)),
+            ("\"b\" <= \"a\"", Type::Boolean, json!(false)),
+            ("due == \"\"", Type::Boolean, json!(false)),
+            ("\"\" != due", Type::Boolean, json!(true)),
+            ("7 / 2", Type::Integer, json!(3)),
+            ("7.0 / 2", Type::Float, json!(3.5)),
+            ("!done", Type::Boolean, json!(true)),
+            ("!()", Type::Boolean, json!(true)),
+            ("-()", Type::Integer, json!(0)),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+            assert_eq!(stored(expression), value, "{expression}");
+        }
+    }
+
+    #[test]
+    fn links_pages_and_members_are_text() {
+        for expression in [
+            "link.contains(\"example\")",
+            "starts_with(link, \"https\")",
+            "lower(page).ends_with(\"x\")",
+            "length(member) > 3",
+            "member == \"u1\"",
+            "page + \"!\" == \"\"",
+        ] {
+            clean(expression);
+        }
+    }
+
+    #[test]
+    fn conditional_values() {
+        for (expression, ty, value) in [
+            ("status ?? \"none\"", Type::String, json!("Doing")),
+            ("() ?? \"none\"", Type::String, json!("none")),
+            ("() ?? 1 == 1", Type::Boolean, json!(true)),
+            ("() ?? 1 + 2", Type::Integer, json!(3)),
+            (
+                "if progress > 3 { \"many\" } else { \"few\" }",
+                Type::String,
+                json!("many"),
+            ),
+            (
+                "if progress > 50 { 1 } else if done { 2 } else { 3.5 }",
+                Type::Float,
+                json!(3.5),
+            ),
+            ("if done { 1 }", Type::Integer, Value::Null),
+            ("if done { () } else { \"x\" }", Type::String, json!("x")),
+            (
+                "if done { due } else { \"2026-12-24\" }",
+                Type::Time,
+                json!("2026-12-24"),
+            ),
+            ("choose(done, 1, 2)", Type::Integer, json!(2)),
+            ("choose(done, (), \"x\")", Type::String, json!("x")),
+            ("choose((), 1, 2)", Type::Integer, json!(2)),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+            assert_eq!(stored(expression), value, "{expression}");
+        }
+        let expression = "if progress { 1 } else { 2 }";
+        let (from, to) = span(expression, "progress");
+        assert_eq!(
+            only(expression, None),
+            error(
+                from,
+                to,
+                "The condition of ‘if’ is yes or no; this gives a whole number"
+            )
+        );
+        assert_eq!(
+            only("if done { 1 } else { \"x\" }", None),
+            error(
+                0,
+                26,
+                "The branches of ‘if’ give different types: a whole number and text"
+            )
+        );
+        assert_eq!(
+            only("if done { \"a\" } else { \"b\" }", Some(&Type::Integer)),
+            error(0, 28, "This gives text; a whole number is needed")
+        );
+        assert_eq!(
+            only("status ?? 1", None).message,
+            "‘??’ takes anything, the same type; got text, a whole number"
+        );
+        assert_eq!(
+            only("choose(progress, 1, 2)", None).message,
+            "‘choose’ takes yes or no, anything, the same type; got a whole number, a whole \
+             number, a whole number"
+        );
+    }
+
+    #[test]
+    fn times_and_durations() {
+        for (expression, ty, value) in [
+            (
+                "today.add(2 * time.day).format(\"2006-01-02\")",
+                Type::String,
+                json!("2026-12-05"),
+            ),
+            (
+                "now.sub(time.date(2026, 12, 1)).hours()",
+                Type::Float,
+                json!(60.0),
+            ),
+            ("due.before(today)", Type::Boolean, json!(true)),
+            ("due < \"2026-12-31\"", Type::Boolean, json!(true)),
+            ("\"2026-11-01\" < due", Type::Boolean, json!(true)),
+            (
+                "time.since(due) > 36 * time.hour",
+                Type::Boolean,
+                json!(true),
+            ),
+            (
+                "time.duration(\"1h30m\").minutes() == 90.0",
+                Type::Boolean,
+                json!(true),
+            ),
+            ("now - time.hour", Type::Time, json!("2026-12-03T11:00:00Z")),
+            (
+                "time.hour + today",
+                Type::Time,
+                json!("2026-12-03T01:00:00Z"),
+            ),
+            ("(now - today).hours()", Type::Float, json!(12.0)),
+            ("time.week / time.day", Type::Float, json!(7.0)),
+            ("(time.hour * 1.5).minutes()", Type::Float, json!(90.0)),
+            ("time.today() == today", Type::Boolean, json!(true)),
+            ("time.now", Type::Time, json!("2026-12-03T12:00:00Z")),
+            ("now.weekday()", Type::Integer, json!(4)),
+            ("today.add_date(0, 1, 0)", Type::Time, json!("2027-01-03")),
+            (
+                "time.parse(\"2026-12-04 09:30\")",
+                Type::Time,
+                json!("2026-12-04T09:30:00Z"),
+            ),
+            ("time.unix(0).year()", Type::Integer, json!(1970)),
+            ("text(time.hour * 36)", Type::String, json!("36h0m0s")),
+            ("dates.last().day()", Type::Integer, json!(24)),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+            assert_eq!(stored(expression), value, "{expression}");
+        }
+        assert_eq!(clean("time.hour"), Type::Duration);
+        assert_eq!(clean("now.sub(today)"), Type::Duration);
+        assert_eq!(
+            only("today + 3", None).message,
+            "‘+’ takes a number, a number or a time, a duration or a duration, a time or a \
+             duration, a duration or text, text or text, a value or a value, text or an \
+             object, an object; got a time, a whole number"
+        );
+        assert_eq!(
+            only("today.add(3)", None),
+            error(
+                0,
+                12,
+                "‘add’ takes a time, a duration; got a time, a whole number"
+            )
+        );
+        assert_eq!(
+            only("time.since()", None).message,
+            "‘time.since’ takes a time; got nothing"
+        );
+        let expression = "time.fortnight";
+        assert_eq!(only(expression, None).from, 5);
+        assert!(
+            only(expression, None)
+                .message
+                .starts_with("The time package has no ‘fortnight’; it has millisecond, second")
+        );
+        assert_eq!(
+            only("year(status)", None).message,
+            "‘year’ takes a time; got text"
+        );
+        // Two text literals are Rhai's own text operators.
+        assert_eq!(
+            checked("\"2026-12-03\" - \"2026-12-01\"").diagnostics[0].severity,
+            Severity::Error
+        );
+    }
+
+    #[test]
+    fn objects_are_written_typed_and_merged() {
+        assert_eq!(
+            clean("#{ a: 1, \"b c\": \"x\", d: #{ e: today }, }"),
+            Type::Record {
+                fields: BTreeMap::from([
+                    ("a".to_owned(), Type::Integer),
+                    ("b c".to_owned(), Type::String),
+                    (
+                        "d".to_owned(),
+                        Type::Record {
+                            fields: BTreeMap::from([("e".to_owned(), Type::Time)]),
+                        },
+                    ),
+                ]),
+            }
+        );
+        assert_eq!(
+            clean("#{}"),
+            Type::Record {
+                fields: BTreeMap::new()
+            }
+        );
+        assert_eq!(clean("#{ a: 1 }.a"), Type::Integer);
+        assert_eq!(clean("task + #{ checked: true }"), checklist());
+        assert_eq!(
+            stored("task + #{ checked: true }"),
+            json!({ "checked": true, "label": "x" })
+        );
+        assert_eq!(
+            clean("#{ a: 1 } + #{ a: \"x\" }"),
+            Type::Record {
+                fields: BTreeMap::from([("a".to_owned(), Type::String)]),
+            }
+        );
+        assert_eq!(
+            stored("#{ at: today, list: [now] }"),
+            json!({ "at": "2026-12-03", "list": ["2026-12-03T12:00:00Z"] })
+        );
+        let expression = "#{ a: 1, b: 2, a: 3 }";
+        let found = checked(expression);
+        let second = expression.rfind('a').unwrap();
+        assert!(
+            found
+                .diagnostics
+                .contains(&error(second, second + 1, "‘a’ is written twice")),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn an_object_fits_an_object_type_it_is_part_of() {
+        let partial = checklist();
+        assert_eq!(
+            check("#{ checked: true }", &env(), Some(&partial)).diagnostics,
+            []
+        );
+        let expression = "#{ checked: \"yes\" }";
+        let (from, to) = span(expression, "\"yes\"");
+        assert_eq!(
+            only(expression, Some(&partial)),
+            error(from, to, "‘checked’ is yes or no; this gives text")
+        );
+        let expression = "#{ checked: true, nope: 1 }";
+        let (from, to) = span(expression, "nope");
+        assert_eq!(
+            only(expression, Some(&partial)),
+            error(
+                from,
+                to,
+                "This object has no ‘nope’; its fields are checked, label"
+            )
+        );
+        let nested = Type::Record {
+            fields: BTreeMap::from([("task".to_owned(), checklist())]),
+        };
+        let expression = "#{ task: #{ label: 1 } }";
+        let (from, to) = span(expression, "1");
+        assert_eq!(
+            only(expression, Some(&nested)),
+            error(from, to, "‘label’ is text; this gives a whole number")
+        );
+        assert_eq!(check("task", &env(), Some(&partial)).diagnostics, []);
+        let only_checked = Type::Record {
+            fields: BTreeMap::from([("checked".to_owned(), Type::Boolean)]),
+        };
+        assert_eq!(
+            only("task", Some(&only_checked)),
+            error(0, 4, "This object has no ‘label’; its fields are checked")
+        );
+        for expression in ["#{ a: 1 }", "task"] {
+            assert_eq!(
+                check(expression, &env(), Some(&Type::Dict)).diagnostics,
+                [],
+                "{expression}"
+            );
+        }
+    }
+
+    /// Sample arguments for a parameter of `class`, as expressions; an item
+    /// and the same type follow the arguments before.
+    fn samples(function: &Function, index: usize, args: &[String]) -> Vec<String> {
+        let Some(param) = function.params.get(index) else {
+            return Vec::new();
+        };
+        let literals: &[&str] = match (function.id, param.class) {
+            ("time_parse", _) => &["\"2026-12-03\"", "\"2026-12-03T09:30:00Z\""],
+            ("time_duration", _) => &["\"1h30m\""],
+            ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
+            (_, Class::Any) => &["1", "\"a\"", "[1]", "true", "today"],
+            (_, Class::Text) => &["\"abc\"", "status"],
+            (_, Class::Number) => &["2", "2.5"],
+            (_, Class::Integer) => &["3"],
+            (_, Class::Boolean) => &["true", "false"],
+            (_, Class::Time) => &["today", "now", "\"2026-12-03\""],
+            (_, Class::Duration) => &["time.hour", "time.duration(\"90m\")"],
+            (_, Class::List) => &["[1, 2]", "[\"a\", \"b\"]", "[1.5]", "[today]"],
+            (_, Class::Object) => &["#{ a: 1 }", "#{ a: \"x\", b: true }"],
+            (_, Class::Scalar) => &["1", "2.5", "\"a\"", "true", "today", "time.hour"],
+            (_, Class::Item) => match args.first().map(String::as_str) {
+                Some("[1, 2]") => &["2"],
+                Some("[1.5]") => &["1.5"],
+                Some("[today]") => &["now"],
+                _ => &["\"b\""],
+            },
+            (_, Class::Same) => return args.last().cloned().into_iter().collect(),
+        };
+        literals
+            .iter()
+            .map(|literal| (*literal).to_owned())
+            .collect()
+    }
+
+    /// Every way to call `function` with the samples of its parameters.
+    fn combinations(function: &Function) -> Vec<Vec<String>> {
+        let mut combinations = vec![Vec::new()];
+        for index in 0..function.params.len() {
+            combinations = combinations
+                .into_iter()
+                .flat_map(|args: Vec<String>| {
+                    samples(function, index, &args)
+                        .into_iter()
+                        .map(move |sample| {
+                            let mut args = args.clone();
+                            args.push(sample);
+                            args
+                        })
+                })
+                .collect();
+        }
+        // Two text literals are Rhai's own text operators.
+        combinations.retain(|args| {
+            function.form != Form::Infix || !args.iter().all(|arg| arg.starts_with('"'))
+        });
+        combinations
+    }
+
+    fn written(function: &Function, args: &[String]) -> String {
+        match (function.form, args) {
+            (Form::Infix, [left, right]) => format!("{left} {} {right}", function.name),
+            (Form::Prefix, [operand]) => format!("{}{operand}", function.name),
+            (Form::Member, []) if function.is_getter() => function.name.to_owned(),
+            _ => format!("{}({})", function.name, args.join(", ")),
+        }
+    }
+
+    /// Whether a value the engine gave is of `ty`.
+    fn holds(value: &Dynamic, ty: &Type) -> bool {
+        match ty {
+            Type::Any => true,
+            Type::Nothing => value.is_unit(),
+            Type::Boolean => value.is_bool(),
+            Type::Integer => value.is_int(),
+            Type::Float => value.is_float(),
+            Type::String | Type::Url | Type::Color | Type::Reference | Type::User => {
+                value.is_string()
+            }
+            Type::Time => value.type_name().ends_with("Time"),
+            Type::Duration => value.type_name().ends_with("Duration"),
+            Type::List { .. } => value.is_array(),
+            Type::Dict | Type::Coordinates | Type::Record { .. } => value.is_map(),
+        }
+    }
+
+    // The catalog says what the engine gives: every entry, on arguments of
+    // the types it takes, gives a value of the type the checker reads.
+    #[test]
+    fn every_entry_gives_what_the_catalog_says() {
+        let mut ran = 0;
+        for function in functions() {
+            let combinations = combinations(function);
+            assert!(!combinations.is_empty(), "{}", function.id);
+            for args in combinations {
+                let expression = written(function, &args);
+                let found = check(&expression, &env(), None);
+                assert!(
+                    found.understood && found.diagnostics.is_empty(),
+                    "{expression}: {found:?}"
+                );
+                assert_ne!(found.ty, Type::Any, "{expression}");
+                let value = run(&expression, &values())
+                    .unwrap_or_else(|error| panic!("{expression}: {error}"));
+                assert!(
+                    holds(&value, &found.ty),
+                    "{} ({expression}) gave {value:?}, not {}",
+                    function.id,
+                    found.ty.name()
+                );
+                ran += 1;
+            }
+        }
+        assert!(ran > functions().len());
+    }
+
+    // A value that is not there fails no call; it gives the type the
+    // catalog says, or nothing. `&&` and `||` take a missing yes or no as
+    // no where it is read; a number divided by nothing is divided by zero.
+    #[test]
+    fn every_entry_takes_a_value_that_is_not_there() {
+        for function in functions() {
+            let Some(args) = combinations(function).into_iter().next() else {
+                continue;
+            };
+            for index in 0..args.len() {
+                if matches!(function.name, "&&" | "||") || (function.name == "/" && index == 1) {
+                    continue;
+                }
+                let mut args = args.clone();
+                args[index] = "()".to_owned();
+                let expression = written(function, &args);
+                let found = check(&expression, &env(), None);
+                assert!(
+                    found.understood && found.diagnostics.is_empty(),
+                    "{expression}: {found:?}"
+                );
+                let value = run(&expression, &values())
+                    .unwrap_or_else(|error| panic!("{expression}: {error}"));
+                assert!(
+                    value.is_unit() || holds(&value, &found.ty),
+                    "{} ({expression}) gave {value:?}, not {}",
+                    function.id,
+                    found.ty.name()
+                );
+            }
+        }
+    }
+}

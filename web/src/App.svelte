@@ -4,7 +4,6 @@
   import AppSidebar from './lib/components/app/AppSidebar.svelte'
   import AppTopbar from './lib/components/app/AppTopbar.svelte'
   import PageView from './lib/components/app/PageView.svelte'
-  import StartupSplash from './lib/components/app/StartupSplash.svelte'
   import WindowEvents from './lib/components/app/WindowEvents.svelte'
   import InvitationScreen from './lib/components/auth/InvitationScreen.svelte'
   import OtherAccountScreen from './lib/components/auth/OtherAccountScreen.svelte'
@@ -188,7 +187,10 @@
     <NoticeStack bind:bootError={authState.bootError} />
 
     {#if authState.booting}
-      <StartupSplash />
+      <div class="splash">
+        <div class="splash-mark">p</div>
+        <p>Loading your workspace…</p>
+      </div>
     {:else if authState.setupRequired}
       <SetupScreen
         bind:setupUsername={authState.setupUsername}

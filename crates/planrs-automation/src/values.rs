@@ -45,7 +45,21 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
         None => Value::Null,
         Some(stored) => typed(stored).map_or_else(
             || stored.clone(),
-            |(_, record)| record.get("value").cloned().unwrap_or(Value::Null),
+            |(kind, record)| {
+                let value = record.get("value").cloned().unwrap_or(Value::Null);
+                // A link, a page, and a member read as text: the address
+                // and the id, which is what a write of text gives back.
+                let key = match kind {
+                    "url" => "href",
+                    "reference" => "$ref",
+                    "user" => "$user",
+                    _ => return value,
+                };
+                match value.get(key) {
+                    Some(Value::String(text)) => Value::String(text.clone()),
+                    _ => value,
+                }
+            },
         ),
     }
 }
@@ -80,6 +94,21 @@ pub(crate) fn stored_value(
         }));
     };
     let item_type = record.get("item_type").and_then(Value::as_str);
+    // A page and a member written as text are their id.
+    let value = match (kind, value) {
+        ("reference", Value::String(id)) if !id.is_empty() => keyed("$ref", id),
+        ("user", Value::String(id)) if !id.is_empty() => keyed("$user", id),
+        (_, value) => value,
+    };
+    // A time written to a date keeps its day.
+    let value = match (kind, value) {
+        ("date", Value::String(text))
+            if text.len() > 10 && text.as_bytes()[10] == b'T' && is_date(&text[..10]) =>
+        {
+            Value::String(text[..10].to_owned())
+        }
+        (_, value) => value,
+    };
     let kind = if fits(kind, &value) {
         kind
     } else {
@@ -240,6 +269,12 @@ fn inferred_type(value: &Value) -> &'static str {
     }
 }
 
+fn keyed(key: &str, text: String) -> Value {
+    let mut object = Map::new();
+    object.insert(key.into(), Value::String(text));
+    Value::Object(object)
+}
+
 /// A link written as its address is stored as a link value (FR-PROP-064).
 fn url_value(value: Value) -> Value {
     match value {
@@ -307,6 +342,30 @@ mod tests {
         assert_eq!(
             stored_value("Site", Some(&link), json!("https://b.example")).unwrap(),
             Some(json!({ "type": "url", "value": { "href": "https://b.example" } }))
+        );
+    }
+
+    // A link, a page, and a member read as text and are written back as
+    // what they are.
+    #[test]
+    fn links_pages_and_members_read_as_text() {
+        let link = json!({ "type": "url", "value": { "href": "https://a.example", "display": "preview" } });
+        assert_eq!(script_value(Some(&link)), json!("https://a.example"));
+        let page = json!({ "type": "reference", "value": { "$ref": "p1" } });
+        assert_eq!(script_value(Some(&page)), json!("p1"));
+        assert_eq!(
+            stored_value("Owner page", Some(&page), json!("p2")).unwrap(),
+            Some(json!({ "type": "reference", "value": { "$ref": "p2" } }))
+        );
+        let member = json!({ "type": "user", "value": { "$user": "u1" } });
+        assert_eq!(script_value(Some(&member)), json!("u1"));
+        assert_eq!(
+            stored_value("Owner", Some(&member), json!("u2")).unwrap(),
+            Some(json!({ "type": "user", "value": { "$user": "u2" } }))
+        );
+        assert_eq!(
+            script_value(Some(&json!({ "type": "url", "value": null }))),
+            Value::Null
         );
     }
 

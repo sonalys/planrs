@@ -1,9 +1,17 @@
-import { analyzeAutomation, errorText } from '@/lib/api/wasm'
+import {
+  analyzeAutomation,
+  checkExpression,
+  completeExpression,
+  errorText,
+} from '@/lib/api/wasm'
 import {
   type Automation,
   type AutomationDraft,
   type AutomationReport,
   type AutomationServerStatus,
+  type Checked,
+  type Completion,
+  type DslType,
   automationFromDraft,
   draftFromAutomation,
   draftReport,
@@ -12,6 +20,9 @@ import {
 } from '@/lib/models/automations'
 import { uuidv7 } from '@/lib/models/ids'
 import { accessState, requireLocalWrite } from './access.svelte'
+// FR-AUTO-044: automations that use other documents run beside the writes
+// that trigger them.
+import './automationRunner'
 import { requestConfirm } from './dialogs.svelte'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
@@ -72,6 +83,47 @@ export function pageAutomations(): PageAutomation[] {
     automation,
     report: reportFor(automation),
   }))
+}
+
+/**
+ * FR-AUTO-047: the type an expression gives and what is wrong with it, by
+ * position, as the core's language service reads it.
+ */
+export function checkExpressionOf(
+  expression: string,
+  env: Record<string, DslType>,
+  expected: DslType | null,
+): Checked {
+  try {
+    return JSON.parse(
+      checkExpression(expression, JSON.stringify(env), JSON.stringify(expected)),
+    ) as Checked
+  } catch (error) {
+    return {
+      type: { type: 'any' },
+      type_name: 'anything',
+      understood: false,
+      diagnostics: [
+        { from: 0, to: expression.length, severity: 'error', message: errorText(error) },
+      ],
+    }
+  }
+}
+
+/** FR-AUTO-048: what can be written at a cursor of an expression. */
+export function completeExpressionOf(
+  expression: string,
+  cursor: number,
+  env: Record<string, DslType>,
+  expected: DslType | null,
+): Completion[] {
+  try {
+    return JSON.parse(
+      completeExpression(expression, cursor, JSON.stringify(env), JSON.stringify(expected)),
+    ) as Completion[]
+  } catch {
+    return []
+  }
 }
 
 /** What the core says of a draft, as the editor shows it (FR-AUTO-032). */

@@ -5,6 +5,7 @@ import {
   encodeAwarenessUpdate,
 } from 'y-protocols/awareness'
 import * as Y from 'yjs'
+import { reportLocalChanges } from '@/lib/api/automationReports'
 import { cacheJson, forgetSyncedDocument } from '@/lib/api/offline'
 import {
   addsNothing,
@@ -985,6 +986,10 @@ export function sendPageUpdate(update: Uint8Array): void {
   // FR-AUTO-015: the update carries what the automations the change ran
   // wrote; say what they did.
   announceAutomationRuns(pageDocumentState.crdt?.takeAutomationRuns())
+  // FR-AUTO-044: what it changed, for automations that use other documents.
+  const pageId = routingState.selectedId
+  const changes = pageDocumentState.crdt?.takeLocalChanges()
+  if (pageId && changes) reportLocalChanges(pageId, changes)
 }
 
 export function closeSelectedPage(): void {

@@ -1,0 +1,29 @@
+//! The language service behind [`super`]'s contract, in parts:
+//!
+//! - `catalog`: the functions and operators, with the types they take and
+//!   give.
+//! - `functions` and `times`: their implementations for the Rhai engine;
+//!   `times` also has Go's `time` package and the conversions of stored
+//!   values to and from what a script holds.
+//! - `rhai_own`: whether the engine has a function the catalog lacks.
+//! - `tokens` and `parser`: the checker's own reader of the Rhai subset the
+//!   DSL types.
+//! - `check`: types an expression and says what is wrong with it.
+//! - `complete`: what can be written at a cursor.
+
+mod catalog;
+mod check;
+mod complete;
+mod functions;
+mod parser;
+mod rhai_own;
+#[cfg(test)]
+mod testing;
+mod times;
+mod tokens;
+
+pub use catalog::{Function, functions};
+pub use check::check;
+pub use complete::complete;
+pub use functions::register;
+pub use times::{from_script, time_package, time_value, to_script};

@@ -1,5 +1,9 @@
 import init, {
   analyzeAutomation,
+  automationFunctions,
+  checkExpression,
+  completeExpression,
+  runAutomation,
   updateId,
   WasmAccessControl,
   WasmCrdtDocument,
@@ -8,7 +12,6 @@ import init, {
   verifyLocalCredential,
 } from '@/wasm/planrs.js'
 import type { Snapshot } from '@/lib/models/types'
-import { finishWasmDownload, trackWasmDownload } from './wasmDownload'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -16,18 +19,9 @@ let loaded = false
 /** Loads the wasm-bindgen module once; safe to call from every consumer. */
 export function initWasm(): Promise<void> {
   if (!ready) {
-    // FR-LOADING-003: the module is fetched here, not by the loader, so the
-    // startup screen can say how much of it has arrived.
-    const url = new URL('../../wasm/planrs_bg.wasm', import.meta.url)
-    ready = init({
-      module_or_path: fetch(url).then(
-        (response) => trackWasmDownload(response).response,
-      ),
+    ready = init().then(() => {
+      loaded = true
     })
-      .then(() => {
-        loaded = true
-      })
-      .finally(finishWasmDownload)
   }
   return ready
 }
@@ -43,6 +37,17 @@ export {
    * whether it runs offline, its problems, and its listing, as JSON.
    */
   analyzeAutomation,
+  /**
+   * DR-0063: the automation DSL's language service. `automationFunctions`
+   * is its catalog; `checkExpression` types an expression and says what is
+   * wrong with it, by position; `completeExpression` says what can be
+   * written at a cursor; `runAutomation` runs one against values gathered
+   * from several documents. All take and return JSON.
+   */
+  automationFunctions,
+  checkExpression,
+  completeExpression,
+  runAutomation,
   /**
    * FR-COLLAB-018: the id the server names an update by in its answer,
    * computed from the update's bytes by the same Rust code.

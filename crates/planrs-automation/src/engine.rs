@@ -11,6 +11,8 @@ use std::sync::LazyLock;
 use rhai::{AST, Dynamic, Engine, Scope};
 use serde_json::Value;
 
+use crate::dsl::Type;
+
 /// How many operations one expression may take.
 pub const MAX_OPERATIONS: u64 = 10_000;
 /// How deeply one expression may nest.
@@ -26,6 +28,10 @@ pub(crate) const MAX_MAP_KEYS: usize = 256;
 pub(crate) const NOW: &str = "now";
 pub(crate) const TODAY: &str = "today";
 pub(crate) const TRIGGER: &str = "trigger";
+/// The values as they were before the change that runs the automation.
+pub(crate) const OLD: &str = "old";
+/// The time package, as Go's: `time.hour`, `time.since(t)`.
+pub(crate) const TIME: &str = "time";
 
 /// Keywords and functions no expression may name: they evaluate code, print,
 /// or reach functions by name.
@@ -48,6 +54,10 @@ fn build_engine() -> Engine {
         Package as _,
     };
     let mut engine = Engine::new_raw();
+    // Values are constants of the scope; the optimizer would fold an
+    // operator on them with Rhai's built-in rule before the language's own
+    // (a time compared with text) is asked.
+    engine.set_optimization_level(rhai::OptimizationLevel::None);
     ArithmeticPackage::new().register_into_engine(&mut engine);
     LogicPackage::new().register_into_engine(&mut engine);
     BasicStringPackage::new().register_into_engine(&mut engine);
@@ -57,6 +67,8 @@ fn build_engine() -> Engine {
     BasicMapPackage::new().register_into_engine(&mut engine);
     BasicIteratorPackage::new().register_into_engine(&mut engine);
     BitFieldPackage::new().register_into_engine(&mut engine);
+    // The DSL's own functions, each safe for a value that is not there.
+    crate::dsl::register(&mut engine);
     engine.set_allow_looping(false);
     engine.set_allow_loop_expressions(false);
     engine.set_allow_statement_expression(false);
@@ -86,27 +98,35 @@ impl Bindings {
     /// Names only, for compiling: every value is `()`.
     pub(crate) fn names<'a>(handles: impl IntoIterator<Item = &'a str>) -> Self {
         let mut scope = Scope::new();
-        for name in handles.into_iter().chain([NOW, TODAY, TRIGGER]) {
+        for name in handles.into_iter().chain([NOW, TODAY, TRIGGER, OLD, TIME]) {
             scope.push_constant_dynamic(name.to_owned(), Dynamic::UNIT);
         }
         Self { scope }
     }
 
-    /// Values for a run.
+    /// Values for a run: each variable with its type (a date read as a
+    /// time), `old` likewise, and `now`, `today`, and `time` as the one
+    /// moment `now` (milliseconds since the Unix epoch).
     pub(crate) fn values(
-        handles: impl IntoIterator<Item = (String, Value)>,
-        now: Value,
-        today: Value,
-        trigger: Value,
+        handles: impl IntoIterator<Item = (String, Value, Type)>,
+        now: i64,
+        trigger: &Value,
+        old: (Value, Type),
     ) -> Result<Self, String> {
         let mut scope = Scope::new();
-        for (name, value) in handles.into_iter().chain([
-            (NOW.into(), now),
-            (TODAY.into(), today),
-            (TRIGGER.into(), trigger),
-        ]) {
-            scope.push_constant_dynamic(name, to_dynamic(&value)?);
+        for (name, value, ty) in handles.into_iter().chain([(OLD.to_owned(), old.0, old.1)]) {
+            scope.push_constant_dynamic(name, crate::dsl::to_script(&value, &ty)?);
         }
+        let today = chrono::DateTime::from_timestamp_millis(now).map_or_else(String::new, |time| {
+            time.date_naive().format("%Y-%m-%d").to_string()
+        });
+        scope.push_constant_dynamic(NOW, crate::dsl::time_value(now));
+        scope.push_constant_dynamic(
+            TODAY,
+            crate::dsl::to_script(&Value::String(today), &Type::Time)?,
+        );
+        scope.push_constant_dynamic(TRIGGER, to_dynamic(trigger)?);
+        scope.push_constant_dynamic(TIME, crate::dsl::time_package(now));
         Ok(Self { scope })
     }
 }
@@ -120,17 +140,14 @@ pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, Stri
         .map_err(|error| error.to_string())
 }
 
-/// Runs a compiled expression and returns its value as JSON. A value that
-/// is or holds a float that is no number (`0.0 / 0.0`, `1.0 / 0.0`) fails:
-/// JSON has no such number, and it would be stored as nothing.
+/// Runs a compiled expression and returns its value as JSON: a time as
+/// its date or RFC 3339 text. A duration, and a float that is no number
+/// (`0.0 / 0.0`), fail: neither can be stored.
 pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, String> {
     let value: Dynamic = ENGINE
         .eval_ast_with_scope(&mut bindings.scope, ast)
         .map_err(|error| error.to_string())?;
-    if !finite(&value) {
-        return Err("is not a finite number".into());
-    }
-    from_dynamic(&value)
+    crate::dsl::from_script(&value)
 }
 
 /// Whether `name` is a name an expression can use: not a keyword or a word
@@ -139,26 +156,6 @@ pub(crate) fn usable_name(name: &str) -> bool {
     compile(&Bindings::names([name]), name).is_ok()
 }
 
-fn finite(value: &Dynamic) -> bool {
-    if let Ok(float) = value.as_float() {
-        return float.is_finite();
-    }
-    if let Ok(items) = value.as_array_ref() {
-        return items.iter().all(finite);
-    }
-    if let Ok(entries) = value.as_map_ref() {
-        return entries.values().all(finite);
-    }
-    true
-}
-
 fn to_dynamic(value: &Value) -> Result<Dynamic, String> {
     rhai::serde::to_dynamic(value).map_err(|error| error.to_string())
-}
-
-fn from_dynamic(value: &Dynamic) -> Result<Value, String> {
-    if value.is_unit() {
-        return Ok(Value::Null);
-    }
-    rhai::serde::from_dynamic::<Value>(value).map_err(|error| error.to_string())
 }

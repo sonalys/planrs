@@ -1,23 +1,33 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { analyzeAutomation, initWasm } from '@/lib/api/wasm'
+import { analyzeAutomation, checkExpression, completeExpression, initWasm } from '@/lib/api/wasm'
 import type { PageAutomation } from '@/lib/app/automations.svelte'
 import {
   type Automation,
   type AutomationDraft,
+  type AutomationHandle,
   type AutomationReport,
+  type Checked,
+  type Completion,
+  type DslType,
+  type PageVariable,
   automationFromDraft,
   draftFromAutomation,
   draftReport,
+  newAutomationDraft,
+  variableDescription,
+  variableKey,
 } from '@/lib/models/automations'
 import AutomationsDialog from './AutomationsDialog.svelte'
 
 /*
- * Requirements (DR-0062): the page's automations are listed with where they
- * run and what they watch and write (FR-AUTO-030); the visual editor builds
- * WHEN-IF-THEN from blocks (FR-AUTO-031), names the problems that keep one
- * from running after a save is tried and keeps it unsaved (FR-AUTO-032), and
- * a reader sees automations without changing them (FR-AUTO-033).
+ * Requirements (DR-0062, DR-0063): the page's automations are listed with
+ * where they run and what they watch and write, by label (FR-AUTO-030);
+ * the editor builds one from the page's variables, paths, and expressions
+ * of the typed language (FR-AUTO-031, FR-AUTO-040, FR-AUTO-045,
+ * FR-AUTO-049), names the problems that keep it from running after a save
+ * is tried and keeps it unsaved (FR-AUTO-032, FR-AUTO-050), and a reader
+ * sees automations without changing them (FR-AUTO-033).
  */
 
 beforeAll(async () => {
@@ -28,18 +38,63 @@ function reportOf(automation: Automation): AutomationReport {
   return JSON.parse(analyzeAutomation(JSON.stringify(automation))) as AutomationReport
 }
 
-const analyze = (draft: AutomationDraft) =>
-  draftReport(draft, reportOf(automationFromDraft(draft)))
+const analyze = (draft: AutomationDraft) => draftReport(draft, reportOf(automationFromDraft(draft)))
+
+const check = (expression: string, env: Record<string, DslType>, expected: DslType | null) =>
+  JSON.parse(checkExpression(expression, JSON.stringify(env), JSON.stringify(expected))) as Checked
+
+const complete = (
+  expression: string,
+  cursor: number,
+  env: Record<string, DslType>,
+  expected: DslType | null,
+) =>
+  JSON.parse(
+    completeExpression(expression, cursor, JSON.stringify(env), JSON.stringify(expected)),
+  ) as Completion[]
+
+const status: AutomationHandle = {
+  kind: 'property',
+  name: 'Status',
+  type: 'string',
+  source: { kind: 'property', label: 'Status' },
+}
+const log: AutomationHandle = {
+  kind: 'property',
+  name: 'Log',
+  type: 'list',
+  item_type: 'date',
+  source: { kind: 'property', label: 'Log' },
+}
+const task: AutomationHandle = {
+  kind: 'object',
+  fields: {
+    checked: { name: 'done', document: 'e1', type: 'boolean' },
+    label: { name: 'title', document: 'e1', type: 'string' },
+  },
+  source: {
+    kind: 'entry',
+    label: 'Launch › Write spec',
+    block: 'b1',
+    fields: { checked: 'ticked', label: 'label' },
+  },
+}
+
+const variables: PageVariable[] = [status, log, task].map((handle) => ({
+  key: variableKey(handle),
+  label: handle.source?.label ?? '',
+  description: variableDescription(handle),
+  path: handle.kind === 'object' ? ['Checklist: Launch'] : ['Properties'],
+  name: handle.source?.label.split(' › ').at(-1) ?? '',
+  handle,
+}))
 
 const markDone: Automation = {
   name: 'Mark done',
   enabled: true,
-  context: {
-    progress: { kind: 'property', name: 'Progress' },
-    status: { kind: 'property', name: 'Status' },
-  },
-  when: [{ kind: 'changed', handle: 'progress' }],
-  if: ['progress >= 100'],
+  context: { status, write_spec: task },
+  when: [{ kind: 'changed', handle: 'write_spec.checked' }],
+  if: ['write_spec.checked'],
   // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
   then: [{ kind: 'set', handle: 'status', value: '"Done"' }],
 }
@@ -47,7 +102,7 @@ const markDone: Automation = {
 const hourly: Automation = {
   name: 'Hourly log',
   enabled: false,
-  context: { log: { kind: 'property', name: 'Log' } },
+  context: { log },
   when: [{ kind: 'schedule', every_minutes: 60 }],
   if: [],
   // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
@@ -78,7 +133,9 @@ function setup(overrides: Record<string, unknown> = {}) {
     draft: null,
     creating: false,
     canEdit: true,
-    propertyNames: ['Progress', 'Status', 'Log'],
+    variables,
+    check,
+    complete,
     serverStatus: {
       a2: {
         automation: 'a2',
@@ -95,17 +152,22 @@ function setup(overrides: Record<string, unknown> = {}) {
   return { ...handlers, ...view }
 }
 
+/** Picks a value going down: the group it lies in, then the value. */
+async function pick(group: string, name: string): Promise<void> {
+  await fireEvent.click(screen.getByRole('button', { name: 'Add a value…' }))
+  await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${group}`) }))
+  await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}`) }))
+}
+
 describe('AutomationsDialog', () => {
   // FR-AUTO-030
   it('lists each automation with where it runs and what it touches', async () => {
     const { ontoggle, onedit, onremove, onnew } = setup()
     const dialog = screen.getByRole('dialog', { name: 'Automations of “Launch plan”' })
     expect(dialog).toHaveAttribute('open')
-    const items = within(screen.getByRole('list', { name: 'Automations' })).getAllByRole(
-      'listitem',
-    )
+    const items = within(screen.getByRole('list', { name: 'Automations' })).getAllByRole('listitem')
     expect(items[0]).toHaveTextContent('Mark done')
-    expect(items[0]).toHaveTextContent('Runs offline · watches Progress')
+    expect(items[0]).toHaveTextContent('Runs offline · watches Launch › Write spec › ticked')
     expect(items[0]).toHaveTextContent('writes Status')
     expect(items[1]).toHaveTextContent('Needs the server · every hour')
     expect(items[1]).toHaveTextContent('failed: no access')
@@ -121,77 +183,89 @@ describe('AutomationsDialog', () => {
     expect(onnew).toHaveBeenCalledOnce()
   })
 
-  // FR-AUTO-031: the blocks build the automation that is saved.
-  it('builds WHEN-IF-THEN from blocks and saves it', async () => {
-    const { onsave } = setup({
-      draft: { id: 'new', name: '', enabled: true, context: [], when: [], conditions: [], actions: [] },
-      creating: true,
-    })
+  // FR-AUTO-031, FR-AUTO-040, FR-AUTO-045: values picked from the page,
+  // a trigger and an action naming them by path, expressions between.
+  it('builds an automation from the page\'s values and saves it', async () => {
+    const { onsave } = setup({ draft: newAutomationDraft('new'), creating: true })
     await fireEvent.input(screen.getByRole('textbox', { name: 'Name' }), {
       target: { value: 'Mark done' },
     })
-    await fireEvent.click(screen.getByRole('button', { name: 'Add a value' }))
-    await fireEvent.input(screen.getByRole('combobox', { name: 'Value 1: property' }), {
-      target: { value: 'Progress' },
-    })
-    expect(screen.getByRole('textbox', { name: 'Value 1: name in expressions' })).toHaveValue(
-      'progress',
-    )
-    await fireEvent.click(screen.getByRole('button', { name: 'Add a value' }))
-    await fireEvent.input(screen.getByRole('combobox', { name: 'Value 2: property' }), {
-      target: { value: 'Status' },
-    })
+    await pick('Properties', 'Status')
+    await pick('Checklist: Launch', 'Write spec')
+    expect(screen.getByRole('textbox', { name: 'Value 2: name' })).toHaveValue('write_spec')
+    expect(screen.getByText('Checklist entry · { checked: yes or no, label: text }')).toBeInTheDocument()
+
     await fireEvent.click(screen.getByRole('button', { name: 'Add a trigger' }))
-    await fireEvent.click(screen.getByRole('button', { name: 'Add a condition' }))
-    await fireEvent.change(screen.getByRole('combobox', { name: 'Condition 1: comparison' }), {
-      target: { value: '>=' },
+    await fireEvent.change(screen.getByRole('combobox', { name: 'When 1: value' }), {
+      target: { value: 'write_spec.checked' },
     })
-    await fireEvent.change(
-      screen.getByRole('combobox', { name: 'Condition 1: compared with: kind' }),
-      { target: { value: 'number' } },
-    )
-    await fireEvent.input(screen.getByRole('textbox', { name: 'Condition 1: compared with' }), {
-      target: { value: '100' },
+    await fireEvent.click(screen.getByRole('button', { name: 'Add a condition' }))
+    await fireEvent.input(screen.getByRole('textbox', { name: 'If 1' }), {
+      target: { value: 'write_spec.checked' },
     })
     await fireEvent.click(screen.getByRole('button', { name: 'Add an action' }))
-    await fireEvent.change(screen.getByRole('combobox', { name: 'Action 1: value' }), {
-      target: { value: 'status' },
+    // Status is the first single value: the action starts on it.
+    expect(screen.getByRole('combobox', { name: 'Then 1: value written' })).toHaveValue('status')
+    // A text value is no list: nothing can be added to it.
+    expect(screen.queryByRole('combobox', { name: 'Then 1: how' })).toBeNull()
+    await fireEvent.input(screen.getByRole('textbox', { name: 'Then 1: expression' }), {
+      target: { value: '"Done"' },
     })
-    await fireEvent.input(screen.getByRole('textbox', { name: 'Action 1: written value' }), {
-      target: { value: 'Done' },
-    })
-    expect(screen.getByText(/Runs on the device that makes the change/)).toBeInTheDocument()
+    expect(screen.getByText(/Runs on the device that makes the change, offline too, right after/)).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
     expect(onsave).toHaveBeenCalledOnce()
-    const saved = automationFromDraft(onsave.mock.calls[0][0])
-    expect(saved).toEqual({ ...markDone })
+    expect(automationFromDraft(onsave.mock.calls[0][0])).toEqual(markDone)
   })
 
-  // FR-AUTO-032: problems show after a save is tried, next to their part,
-  // and nothing is saved.
+  // FR-AUTO-032, FR-AUTO-050: a type error keeps it unsaved; problems show
+  // after a save is tried, with the part they are of.
   it('names what keeps an automation from running and does not save it', async () => {
-    const draft = draftFromAutomation('a1', { ...markDone, if: ['progress >>> 1'] })
+    const draft = draftFromAutomation('a1', { ...markDone, if: ['status + 1'] })
     const { onsave } = setup({ draft })
     expect(document.querySelector('.automation-summary')).toBeNull()
     await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
     expect(onsave).not.toHaveBeenCalled()
     const summary = document.querySelector('.automation-summary')
-    expect(summary).toHaveTextContent('1 thing keeps this automation from running')
-    expect(summary).toHaveTextContent('Condition 1:')
+    expect(summary).toHaveTextContent('keeps this automation from running')
+    expect(summary).toHaveTextContent('If 1:')
     expect(document.activeElement).toBe(summary)
-    const problem = document.querySelector('.automation-problem')
-    expect(problem).not.toBeNull()
-    const kind = screen.getByRole('combobox', { name: 'Condition 1: kind' })
-    expect(kind).toHaveAttribute('aria-invalid', 'true')
-    expect(kind).toHaveAttribute('aria-describedby', problem?.id)
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveAttribute('aria-invalid', 'true')
+  })
 
-    // The summary keeps what the save found while the member types.
-    await fireEvent.input(screen.getByRole('textbox', { name: 'Condition 1 (Rhai)' }), {
-      target: { value: 'progress >= 1' },
-    })
-    expect(document.querySelector('.automation-problem')).toBeNull()
-    expect(summary).toHaveTextContent('Condition 1:')
+  // FR-AUTO-052: a renamed value is renamed in the rest of the automation.
+  it('renames a value everywhere the automation names it', async () => {
+    const { onsave } = setup({ draft: draftFromAutomation('a1', markDone) })
+    const name = screen.getByRole('textbox', { name: 'Value 2: name' })
+    await fireEvent.change(name, { target: { value: 'task' } })
+    // FR-AUTO-054: a select names a value by its path alone.
+    const watched = screen.getByRole('combobox', { name: 'When 1: value' })
+    expect(watched).toHaveValue('task.checked')
+    expect(within(watched).getByRole('option', { name: 'task.checked' })).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveValue('task.checked')
+
+    // A name another value has is not taken, and said.
+    await fireEvent.change(name, { target: { value: 'status' } })
+    expect(name).toHaveValue('task')
+    expect(screen.getByText(/already names another value/)).toBeInTheDocument()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    const saved = automationFromDraft(onsave.mock.calls[0][0])
+    expect(Object.keys(saved.context).sort()).toEqual(['status', 'task'])
+    expect(saved.if).toEqual(['task.checked'])
+  })
+
+  // FR-AUTO-057: another value of the page under the same name.
+  it('changes which value a name stands for', async () => {
+    const { onsave } = setup({ draft: draftFromAutomation('a1', hourly) })
+    await fireEvent.click(screen.getByRole('button', { name: /^Value 1: Log.*Change$/ }))
+    await fireEvent.click(screen.getByRole('button', { name: /^Properties/ }))
+    await fireEvent.click(screen.getByRole('button', { name: /^Status/ }))
+    expect(screen.getByRole('textbox', { name: 'Value 1: name' })).toHaveValue('log')
+    expect(screen.getByText('Page property · text')).toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    // Text is no list: the save is refused until the action fits it.
+    expect(onsave).not.toHaveBeenCalled()
   })
 
   // dialog: an editor with unsaved changes says so, so closing can ask first.
@@ -219,6 +293,7 @@ describe('AutomationsDialog', () => {
     const { oncancel } = setup({ canEdit: false, draft: draftFromAutomation('a1', markDone) })
     expect(screen.queryByRole('button', { name: 'Save automation' })).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Name' })).toBeDisabled()
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toBeDisabled()
     await fireEvent.click(screen.getByRole('button', { name: 'Back' }))
     expect(oncancel).toHaveBeenCalledOnce()
   })
