@@ -106,6 +106,8 @@ function diagnosticDecorations(doc: ProseMirrorNode, diagnostics: readonly Diagn
   const length = map.at(-1)?.textTo ?? 0
   const decorations: Decoration[] = []
   // Warnings first, so an error over the same text is the class read last.
+  // The classes are the field's own: a bare `error` or `warning` would also
+  // take the page's utility rules (a padded box) and cover the lines around.
   const ordered = [...diagnostics].sort((left, right) =>
     left.severity === right.severity ? 0 : left.severity === 'warning' ? -1 : 1,
   )
@@ -121,7 +123,7 @@ function diagnosticDecorations(doc: ProseMirrorNode, diagnostics: readonly Diagn
     }
     const docFrom = textToDoc(map, start, 'before')
     const docTo = textToDoc(map, end, 'after')
-    const attrs = { class: `expression-mark ${severity}` }
+    const attrs = { class: `expression-mark expression-mark-${severity}` }
     for (const piece of map) {
       const pieceFrom = Math.max(piece.docFrom, docFrom)
       const pieceTo = Math.min(piece.docTo, docTo)

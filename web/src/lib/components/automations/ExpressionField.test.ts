@@ -143,7 +143,7 @@ describe('ExpressionField', () => {
     const finding = screen.getByText('‘nope’ is not a value of this automation')
     expect(view.field.getAttribute('aria-describedby')).toContain(finding.closest('ul')?.id)
     // Where it is: the name, underlined in the field.
-    const mark = view.field.querySelector('.expression-mark.error')
+    const mark = view.field.querySelector('.expression-mark-error')
     expect(mark).toHaveTextContent('nope')
   })
 
@@ -218,8 +218,10 @@ describe('ExpressionField', () => {
     const value = `owner + ${userCall(ADA)} && nope`
     const { field } = await loaded(setup(value, { users: [ada] }))
     const mention = field.querySelector('.user-mention')
-    expect(mention).toHaveClass('expression-mark', 'error')
-    const marks = [...field.querySelectorAll('.expression-mark.error')].filter((mark) => mark !== mention)
+    expect(mention).toHaveClass('expression-mark', 'expression-mark-error')
+    // The field's own classes, never the page's `.error` utility.
+    expect(field.querySelectorAll('.error, .warning')).toHaveLength(0)
+    const marks = [...field.querySelectorAll('.expression-mark-error')].filter((mark) => mark !== mention)
     expect(marks.map((mark) => mark.textContent)).toEqual(['nope'])
   })
 

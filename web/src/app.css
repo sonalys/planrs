@@ -9509,12 +9509,15 @@ button.automation-add:hover:not(:disabled) {
 }
 
 /* Not colour alone: a wavy line under what is wrong, text or a mention,
-   and its message below the field. An error is read after a warning. */
-.expression-mark.warning {
+   and its message below the field. An error is read after a warning. A
+   mark is only its line: no padding or box, so it never grows past its
+   line onto the text of the lines around it (the classes are the field's
+   own, not the page's `.error` utility). */
+.expression-mark-warning {
   text-decoration: underline dotted var(--muted);
 }
 
-.expression-mark.error {
+.expression-mark-error {
   text-decoration: underline wavy var(--bad);
 }
 
