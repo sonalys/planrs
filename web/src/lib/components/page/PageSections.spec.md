@@ -25,7 +25,11 @@ drawer when the contents opens, and `.main:has(.page-toc.open)` in
 screen. The arrow keys between the page title, the page properties table,
 and the first block are `PageTitle.svelte`, `focusAdjacentPageSection` and
 `moveFromPageHeader` in `web/src/lib/navigation/pageSectionFocus.ts`, and
-`web/src/lib/navigation/pageHeaderFocus.ts`.
+`web/src/lib/navigation/pageHeaderFocus.ts`. A block the page cannot draw
+is `BlockPlaceholder.svelte`, inside a `<svelte:boundary>` in each block's
+frame in `PageSections.svelte`; a block is read through `normalizePageBlock`
+in `web/src/lib/models/blockFields.ts`, and stored rich text through
+`inertHtml` in `web/src/lib/editor/richText.ts`.
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
 for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
@@ -37,7 +41,9 @@ paste, with DR-0027 for a paste without a paste event; DR-0026 for how an
 action that changes text and blocks is recorded; DR-0037 for views, which name
 one block of another page and are resolved live by
 `web/src/lib/app/viewSources.svelte.ts` and `viewSource.svelte.ts`, with the
-source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view/`.
+source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view/`;
+DR-0067 for how a block is read whatever its fields hold, and what one block
+that cannot be drawn costs.
 
 ## Actors
 
@@ -56,6 +62,9 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - **Opaque widget** — a checklist, table, view, or canvas block. The page root stores
   only its identity and kind as an atom node; the widget keeps its own content,
   editors, collaboration, and access checks.
+- **Placeholder** — what stands in for a block the page cannot draw: a line
+  naming the block's type, as stored and as text only, with Remove for a
+  writer, in the block's own frame.
 - **Flow run** — a maximal contiguous run of text and heading blocks rendered
   by one parser. Flow runs are a rendering detail, not an order container.
 
@@ -578,6 +587,38 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-062** When a touch on a view lifts without moving, the system
   shall not move the page caret into the text beside the view: a view is
   read-only (`FR-CHECK-046`), so it has no caret of its own to place.
+
+### Blocks the page cannot draw
+
+Any writer may store any value in a block (DR-0067); the page reads every
+block tolerantly and lets one block cost only itself.
+
+- **FR-SECTION-118** When a page holds a block of a type this app does not
+  draw, the system shall keep the block as stored and show in its place a
+  placeholder naming its type; the block shall move with the page, be
+  arranged, and be removed as any other block, and shall never be drawn as a
+  block of another type.
+- **FR-SECTION-119** When drawing a block of the page fails, the system shall
+  show in its place a placeholder naming the block's type, keep the block's
+  place, carets, and arrangement, draw every other block of the page, and log
+  the error once for that block.
+- **FR-SECTION-120** When a name of a page block that the app owns (`value`,
+  `level`, `view`, `table`, `canvas`, `image`, `link`) holds a value of
+  another type, or is missing, the system shall show the block with that
+  name's zero value and leave the stored value as it is; a change to the
+  block shall write only the names it edits and keep every name the app does
+  not own.
+- **FR-SECTION-121** Rich text read from a block's field or from a referenced
+  value shall be untrusted: the system shall parse it in an inert document,
+  never in an element of the page, show it only through the editor's schema,
+  and never set it as the HTML of a page element, so markup with handlers
+  stored in it never runs.
+
+Remove on a placeholder removes the block as Delete after the block does
+(`removeBlockAtEnd`), so the undo shortcut brings it back; the caret first
+lands in a neighbouring block (`FR-SECTION-110`). A reader sees no Remove.
+A block whose drawing failed is tried again when the page is drawn again.
+A checklist's rows follow the same rules (`FR-CHECK-074`, `FR-CHECK-075`).
 
 ### Withdrawn requirements
 
@@ -1244,3 +1285,32 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   element is not editable. The report that prompted this, a caret landing
   above the view on a phone, was not reproduced in Chromium before or after
   `FR-CHECK-046`; other mobile browsers were not available to check.
+- `FR-SECTION-118` — `PageSections.resilience.browser.test.ts` ("shows a
+  block of an unknown type as a placeholder that removes it", "moves a block
+  of an unknown type with the page and arranges it", "offers no Remove to a
+  reader of the page"): the placeholder names the type, is no table, text, or
+  checklist, keeps the carets, its Remove (a native button named "Remove
+  gadget block") removes the block, a reorder of the page moves it, and the
+  arranged page draws it as a block. `virtualSections.test.ts` keeps an
+  unknown kind as its own widget kind, never a checklist;
+  `pageSections.svelte.test.ts` and `viewSources.test.ts` keep a block of an
+  unknown type.
+- `FR-SECTION-119` — `PageSections.resilience.browser.test.ts` ("draws every
+  other block when one throws, and logs it once"): a table block whose table
+  throws when read shows "This table block can't be shown" with Remove, the
+  text blocks around it are drawn, and drawing the page again logs nothing
+  more for that block.
+- `FR-SECTION-120` — `pageSections.svelte.test.ts` ("shows them as zero
+  values, keeps an unknown type, and drops no block", "writes only the name
+  an edit changes and keeps the stored rest"), `pageBlocks.test.ts` ("keeps
+  names the app does not own and values it showed as zero values"), and
+  `virtualSections.test.ts` ("reads a value or level of another type as its
+  zero value").
+- `FR-SECTION-121` — `references.svelte.test.ts` ("reads a referenced value
+  without running its handlers"): a referenced value holding
+  `<img onerror>`, `<details ontoggle>`, and an element the page defines
+  resolves to its text and runs nothing; it fails when the value is parsed in
+  an element of the page. `ChecklistBlock.resilience.browser.test.ts` ("never
+  runs handlers stored in an entry label") draws a label holding the same
+  markup in a real browser and finds no handler run and none of the markup
+  in the row.
