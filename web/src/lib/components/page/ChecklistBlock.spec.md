@@ -444,7 +444,11 @@ These requirements are proposed. When they are accepted, an entry's `label`
 is no field of its block: `FR-CHECK-067` merges two relabels of one entry by
 their edits, `FR-CHECK-072` keeps the label it showed as the entry's own
 rich text, and `FR-CHECK-073` no longer reads a label of another type from a
-field (a label with no stored text reads as empty).
+field (a label with no stored text reads as empty). `FR-CHECK-069` records a
+relabel as the steps of the label's own editor, taken as the label is typed
+(`FR-CHECK-087`), in the page's undo order; once the entry is removed and
+that removal undone, those steps take nothing back, and the label stays as
+it was when removed (DR-0068, settled by its spike).
 
 - **FR-CHECK-079** (proposed, DR-0068) An entry's label shall be stored
   once, as rich text in the page's labels root under the entry's id.
@@ -456,10 +460,10 @@ field (a label with no stored text reads as empty).
   once each device has the other's.
 - **FR-CHECK-080** (proposed, DR-0068) When a writer removes an entry, the
   system shall remove its label in the same update and the same step of the
-  page's history, and an undo of the removal shall bring both back. (Subject
-  to the spike in DR-0068: if the labels root cannot join the page's
-  history, the label is left unread and swept later, and this requirement
-  changes with it.)
+  page's history, and an undo of the removal shall bring both back. (The
+  spike in DR-0068 settled that the labels root joins the page's history,
+  so the fallback of leaving the label unread and sweeping it later is not
+  taken.)
 - **FR-CHECK-081** (proposed, DR-0068) When an entry's label is still stored
   as HTML in a field of its block, the system shall show that field's
   characters literally, markup included, and the label's first edit shall

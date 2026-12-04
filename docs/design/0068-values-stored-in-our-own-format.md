@@ -1113,7 +1113,7 @@ was split so that each part is accepted where it becomes true.
 | 2 | The fixtures (with the coverage of (i)), `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh`; the manifest is not yet append-only. Before the fixtures are written, the crate's vocabulary gives `ref` its `path` attribute (a), so `names.json` lists it and states that `property` holds a property id; the crate's `Reference` carries `path`, and `references()` gives each distinct page, block, property, and path once | no | `FR-COLLAB-069`, `FR-COLLAB-077` |
 | 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`), `is_canonical_v1` among them, and web parity: every fixture through WASM, and the JSON it gives passes the editor's schema | no | — |
 | 4 | Containment and Repair (c): the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
-| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
+| 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-CHECK-069` (amended, the spike below), `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
 | 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`056`, `FR-COLLAB-058`–`059`, `FR-COLLAB-079`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`084`, `FR-PROP-086`, `FR-SEED-020` |
 | 6a | Properties of pages by id (l), landing before 6 or with it (no release between them) and before the value-chips record's package 3 (DR-0070): the root `map:property-names`; a page's user property, its header, and its value paths keyed by its id; the id derived from the page and the name (the frozen namespace and byte form, with their fixture) or drawn when taken; a create in one update, a removal in one update leaving a tombstone; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id, refusing a name the page shows; `ref.property` resolved as an id with its `path`; a table cell linked to a page's property by its id; the by-name projection for the server's properties column and the offline GraphQL store (`crates/planrs-local-graphql`), one rule in both; duplicating a page keeps property ids; checklist entries plain blocks, linking a page from an entry removed (d); a page's user properties, references, and cells by name, and entries that point at a page, left unread (h); demo reseeded | yes | `FR-PROP-088`–`101`, `FR-COLLAB-065`–`067`, `FR-COLLAB-070`–`076`, `FR-COLLAB-078`, `FR-CHECK-089`–`090`, `NFR-RELIABILITY-040`–`041` |
 | 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
@@ -1131,20 +1131,131 @@ costs a write or time, never content):
   number (`delete_keeping_unknown` in `diff.rs`): each kept block splits
   the removal, and each removal performed shifts the children after it.
 
-**Open spike, before package 5.** Does `text:labels` join the page's undo
-history (the page editor's undo manager covers the body and the block roots
-today, `RichTextEditor.svelte`), so that removing an entry and its `label`
-is one undo step and undo brings both back? The label editor's own undo is
-per bound `doc`. If it cannot join, the fallback is to leave the `label`
-element when its entry is removed: an entry reads its label by its id, so
-an orphan is never shown, and undo of the removal brings back the entry
-block with its id, which finds its label again. An orphan is swept only
-when no undo step can restore its entry. Undo steps are per tab (an undo
-manager reverts only its own tab's changes), so only the tab that removed
-the entry can restore it; that tab sweeps the label, as a write of its own,
-when the removal leaves its history (trimmed past its depth, or the page
-closed). A label orphaned by a tab that ended before sweeping stays stored,
-unread, until a general sweep.
+Settled by the spike, before package 5 (the evidence is
+`web/src/lib/collab/labelsUndo.spike.test.ts`, which builds the page editor
+and the label editors package 5 would, on Tiptap's Collaboration binding):
+`text:labels` joins the page's history, so removing an entry and its `label`
+is one undo step and undo brings both back. The fallback (leave the `label`
+when its entry goes, and sweep it once the removal leaves the tab's
+history) is not taken, and `FR-CHECK-080` holds as written; its note that it
+is subject to this spike goes when package 5 accepts it.
+
+- **One manager holds the labels.** The page editor's undo manager takes
+  `text:labels` into its scope beside the body and the block roots
+  (`addToScope`, where `RichTextEditor.svelte` adds `pageBlockTypes`). A
+  transaction under the binding's origin (`ySyncPluginKey`) that removes an
+  entry block and its `label` is one step; undo brings both back, the label
+  in its place with its `id` and content as before, and redo removes both
+  again.
+- **A label comes back as a new element.** Yjs restores a removed type as a
+  new object; the removed one stays removed. A label editor binds a `doc`
+  element as it binds a root (Collaboration's `fragment` option; a
+  `Y.XmlElement` is a `Y.XmlFragment`) and makes no root. An editor bound to
+  a removed `doc` is dead: it shows nothing written to the restored label,
+  and what is typed in it still goes out as an update, into the removed
+  element, which no reader sees. So the row is keyed by its element, the
+  first `label` its entry's id finds (the lookup of `FR-CHECK-086`), not by
+  the document as today (`ChecklistRowContent.svelte`): a removal unmounts
+  the editor before it can write, which is the only way `FR-CHECK-082`'s
+  "writes nothing" holds, and an undo mounts a new editor on the restored
+  element, with an empty history of its own.
+- **Typing in a label is one manager's step.** Every binding writes under
+  one origin, `ySyncPluginKey`, so a page manager holding `text:labels` also
+  takes the typing the label editor's own manager takes: two steps for one
+  edit. Once the label's manager undoes it (under its own origin, which the
+  page's does not track), the page's step is stale, and the page's next undo
+  drops it silently and takes back the older step under it as well.
+  Package 5 therefore keeps each label editor's own manager per bound `doc`,
+  as now, and the page editor's manager takes no transaction whose every
+  change lies inside a label. The page editor wraps the `captureTransaction`
+  of the manager `yUndoPlugin` made, where it already widens that manager's
+  scope (`addToScope` in `RichTextEditor.svelte`), with that predicate over
+  `transaction.changed`; the wrapped rule still refuses what the plugin's
+  refuses (`addToHistory: false`). That is what the spike tests
+  (`skipTypingInLabels`). The page editor does not build a manager of its
+  own and pass it as `yUndoOptions.undoManager`: that manager would have to
+  copy the plugin's tracked origins, delete filter, and `addToHistory`
+  capture, and the plugin skips its destroy-listener cleanup for a manager
+  it was given. Adding or removing a `label` changes the root itself and
+  stays the page's step: a label added alone, and an entry block added with
+  its label in one transaction, are each one page step that undo and redo
+  take whole. Hence a rule for package 5: the page editor never writes
+  inside an existing `label` (its attributes, its `doc`, or its text); such
+  a write goes through the core or through the label's own editor. Under the
+  predicate, a page-editor write that lies only inside labels would be
+  recorded by no manager when no label editor is mounted on that label, and
+  one that also changes the body or the blocks would be recorded twice, by
+  the page's manager and by a mounted label editor's.
+- **No manager is lent to the label editors.** A label editor that borrows
+  the page's manager (`yUndoOptions.undoManager`) keeps its typing undoable
+  across a removal and its undo (Yjs follows removed text to its restored
+  copy), but Tiptap's undo plugin destroys the manager it was given when the
+  editor unmounts, which stops the page's history; and the timeline
+  (`pageUndoTimeline`) records a step for each editor whose manager grew
+  (`trackHistory`), so one manager in several editors is counted more than
+  once.
+- **Package 5's obligation, not the spike's evidence: a checklist removes
+  entries through the core.** Removing an entry from its checklist is the
+  core's write (`writeEntryChecklist`, `writePageBlocksOutcome`), whose
+  update reaches the editor's replica under `REMOTE_ORIGIN`
+  (`sendPageUpdate`), as another replica's does, so no manager takes it (the
+  spike's remote test shows that much); its step is the page history's
+  (`removeChecklistItem`, `pushPageHistoryBatched`). Package 5 makes the
+  core remove the entry's `label` in the same update as the entry (beside
+  its fields, `remove_block_trees`), and makes that step's undo re-add the
+  entry with its label's rich text, remembered at the removal as
+  `knownEntryBlocks` remembers the entry, in one update of the core (the add
+  of `FR-CHECK-085`), so the label comes back as a new element with its id
+  and content as before, as it does from the manager. Package 5 also makes a
+  cross-section deletion that removes a checklist block in the page
+  editor's transaction (`applyCrossSectionDeletion`, `removePageBlockTrees`)
+  remove its entries' labels in that transaction, mirroring the core, so the
+  page manager's undo brings them back. Package 5's tests are the evidence
+  for both.
+- **Other tabs stay out.** Another replica's update, applied under
+  `REMOTE_ORIGIN`, that removes, adds, or types into a label is no step of
+  this tab, and this tab's undo of its own removal keeps another replica's
+  later changes to the labels root. Undo steps stay per tab.
+- **A removal and its undo lose the label's typing steps.** Typing in a
+  label before its entry was removed is not undone after the removal's undo:
+  the editor that held those steps was unmounted (they leave the timeline,
+  `pageUndoTimeline.forget`), and the restored label is other text to Yjs (a
+  re-add by the core is no Yjs redo, so even a shared manager would not
+  reach it). Today a label saved on blur is a page-history step that
+  survives this; with no save on blur (`FR-CHECK-087`) it is not. Accepted:
+  the label comes back as it was when removed. This amends `FR-CHECK-069`
+  (a relabel is a step undo takes back): a relabel is the label editor's
+  steps, taken as it is typed, in the page's undo order, and once its entry
+  is removed and the removal undone they take nothing back
+  (`ChecklistBlock.spec.md` states it beside the label requirements).
+
+Notes for package 5, which the spike does not test:
+
+- **Skipped typing leaves the page's redo stack.** Label typing the
+  predicate skips is no capture, so it never clears the page manager's redo
+  stack, as a captured step does (`UndoManager`'s capture). After a page
+  undo and some typing in a label, the page's next edit grows its undo stack
+  by one and shrinks its redo stack by one, which `trackHistory`
+  (`RichTextEditor.svelte`) reads as a redo, so the timeline gets no step
+  for that edit. This happens today too, label editors binding roots the
+  page's manager does not hold; package 5 handles it.
+- **A page step that changes only the labels root needs its own
+  `trackHistory`.** Adding or removing a `label` alone in the page editor's
+  transaction is no ProseMirror transaction of the page editor, so its
+  `onTransaction` never tells the timeline; the writer calls `trackHistory`
+  itself, as `writePageBlockValue` does after its block write.
+- **The spike's test file is temporary.** Package 5 moves its pins of
+  library behaviour (an editor bound to a removed label stays dead, typing
+  in a label recorded by both managers, the stale step and the older step
+  the page's next undo takes with it, a lent manager destroyed with its
+  editor) into `RichTextEditor.roots.collab.test.ts` and deletes
+  `labelsUndo.spike.test.ts`; the rest is covered by package 5's own tests.
+
+Row 5 keeps its scope: the predicate the page editor wraps around its
+manager's capture, the row keyed by its element, the core removing a label
+with its entry, and the re-add with the label are how it meets
+`FR-CHECK-080` and `FR-CHECK-082`; it amends `FR-CHECK-069` as above, and
+its tests take over what they keep of the spike's.
 
 ## Code anchors
 
