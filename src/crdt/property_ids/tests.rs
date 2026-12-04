@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::*;
-use crate::crdt::{EMPTY_UPDATE, UpdateRecorder};
+use crate::crdt::{EMPTY_UPDATE, PROPERTIES_SECTION, UpdateRecorder};
 use serde_json::json;
 use yrs::{DeepObservable, WriteTxn, updates::decoder::Decode};
 
@@ -1093,4 +1093,60 @@ fn the_listing_is_oldest_first() {
     );
     // Another device lists the same.
     assert_eq!(ids(&copy(&document)), ids(&document));
+}
+
+// FR-COLLAB-065, DR-0068 (e), (l): the names root is a root of every
+// document, live from this package: on the server, a change to it, a
+// rename merged from another device, is a change of the properties, which
+// the listing projection is rebuilt for.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_names_root_change_is_a_change_of_the_properties() {
+    let mut server = CrdtDocument::new();
+    assert!(
+        server
+            .doc
+            .transact()
+            .root_refs()
+            .any(|(name, _)| name == PROPERTY_NAMES_ROOT)
+    );
+    let mut device = CrdtDocument::new();
+    let id = device
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    server.apply_update(&device.encode_state()).unwrap();
+    server.take_properties_changed();
+    server.take_section_changes();
+
+    // A rename writes only the names root, and still counts.
+    let before = server.encode_state();
+    device.apply_update(&before).unwrap();
+    let (rename, _) = update_of(&mut device, |device| device.rename_property(&id, "State"));
+    server
+        .apply_update_and_encode_delta(crate::crdt::decode_update(&rename).unwrap())
+        .unwrap();
+    assert!(server.take_properties_changed());
+    assert_eq!(server.take_section_changes(), [PROPERTIES_SECTION]);
+    assert!(!server.take_properties_changed());
+
+    // A names entry another writer leaves, with no value beside it, counts
+    // too, though nothing reads it.
+    let peer = yrs::Doc::new();
+    peer.transact_mut()
+        .apply_update(yrs::Update::decode_v1(&server.encode_state()).unwrap())
+        .unwrap();
+    let names = peer.get_or_insert_map(PROPERTY_NAMES_ROOT);
+    let known = peer.transact().state_vector();
+    names.insert(
+        &mut peer.transact_mut(),
+        "0190a000-0000-7000-8000-000000000009",
+        "Orphan",
+    );
+    let orphan = peer.transact().encode_state_as_update_v1(&known);
+    server
+        .apply_update_and_encode_delta(crate::crdt::decode_update(&orphan).unwrap())
+        .unwrap();
+    assert!(server.take_properties_changed());
+    assert_eq!(server.take_section_changes(), [PROPERTIES_SECTION]);
+    assert_eq!(listed_one(&server).name, "State");
 }
