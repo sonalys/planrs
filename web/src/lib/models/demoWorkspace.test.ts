@@ -167,13 +167,17 @@ describe('planDemoWorkspace', () => {
         expect(entries.length).toBeGreaterThan(0)
         for (const entry of entries) {
           expect(entry.parent).toBe(block.id)
+          // FR-COLLAB-040: a whole read gives every declared field, the
+          // indent the demo leaves out as 0.
           expect(Object.keys(entry).sort()).toEqual([
             'checked',
             'id',
+            'indent',
             'label',
             'parent',
             'type',
           ])
+          expect(entry.indent).toBe(0)
           expect(entry.type).toBe('entry')
           expect(typeof entry.checked).toBe('boolean')
           expect(typeof entry.label).toBe('string')
