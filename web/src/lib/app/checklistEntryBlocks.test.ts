@@ -363,9 +363,9 @@ describe('the page history of entries', () => {
 
     await stepPageHistory('undo')
     expect(entries(copy).map(({ id, label, checked, indent }) => ({ id, label, checked, indent }))).toEqual([
-      { id: 'e1', label: '<p>A</p>', checked: false, indent: undefined },
+      { id: 'e1', label: '<p>A</p>', checked: false, indent: 0 },
       { id: 'e2', label: '<p>B</p>', checked: true, indent: 1 },
-      { id: 'e3', label: '<p>C</p>', checked: false, indent: undefined },
+      { id: 'e3', label: '<p>C</p>', checked: false, indent: 0 },
     ])
     await stepPageHistory('redo')
     expect(labels(copy)).toEqual(['<p>A</p>', '<p>C</p>'])
@@ -381,7 +381,7 @@ describe('the page history of entries', () => {
     expect(readBlock(copy.document, 'e3')?.indent).toBe(1)
 
     await stepPageHistory('undo')
-    expect(readBlock(copy.document, 'e3')?.indent).toBeUndefined()
+    expect(readBlock(copy.document, 'e3')?.indent).toBe(0)
     await stepPageHistory('undo')
     expect(ids()).toEqual(['e1', 'e2', 'e3'])
     await stepPageHistory('redo')

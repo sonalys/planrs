@@ -251,8 +251,9 @@ describe('pasting entries into a checklist of entry blocks', () => {
     expect(entries.map(({ checked, label, page }) => ({ checked, label, page }))).toEqual([
       { checked: true, label: '<p>Pack</p>', page: undefined },
       {
-        checked: undefined,
-        label: undefined,
+        // FR-COLLAB-040: a pointing entry's own fields read as zero values.
+        checked: false,
+        label: '',
         page: { $ref: POINTED, label: 'title', done: 'done' },
       },
     ])
@@ -360,8 +361,8 @@ describe('unlinking a view of a checklist of entry blocks', () => {
     expect(copied()).toEqual([
       { checked: true, label: '<p>One</p>', indent: 0, page: undefined },
       {
-        checked: undefined,
-        label: undefined,
+        checked: false,
+        label: '',
         indent: 1,
         page: { $ref: POINTED, label: 'title', done: 'done' },
       },

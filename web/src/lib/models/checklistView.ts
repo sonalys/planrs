@@ -8,7 +8,7 @@ import {
   checklistValueIsProperty,
   ENTRY_BLOCK_MAPPING,
 } from './checklist'
-import { checklistIndent } from './checklistIndent'
+import { type ChecklistRowAnnotation, checklistIndent } from './checklistIndent'
 import type { ChecklistItemState } from './checklist'
 import { REDACTED_REFERENCE } from './references'
 import type { CoreBlock, ReferenceAnnotation } from './types'
@@ -62,8 +62,8 @@ function checklistViewItemState(
  * top level, so moving and removing the rows around it, and it, work as for
  * any row; it has no indent of its own.
  */
-export function checklistEntryAnnotation(entry: CoreBlock): ReferenceAnnotation {
-  if (!isEntryBlock(entry)) return { $ref: entry.id as DocumentId }
+export function checklistEntryAnnotation(entry: CoreBlock): ChecklistRowAnnotation {
+  if (!isEntryBlock(entry)) return { $ref: entry.id as DocumentId, foreign: true }
   const { page, indent } = normalizeEntry(entry)
   return {
     $ref: entry.id as DocumentId,

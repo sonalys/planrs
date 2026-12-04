@@ -192,8 +192,8 @@ describe('checklistEntryItems', () => {
     // Moving and removing name every row, the placeholder included.
     expect(entries.map(checklistEntryAnnotation)).toEqual([
       { $ref: 'e1', properties: { label: 'label', done: 'checked' }, indent: 1 },
-      { $ref: 'v1' },
-      { $ref: 'x1' },
+      { $ref: 'v1', foreign: true },
+      { $ref: 'x1', foreign: true },
       { $ref: 'e2', properties: { label: 'title', done: 'done' } },
     ])
     // A block that is no entry points at no page.
