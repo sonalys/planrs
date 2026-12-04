@@ -99,7 +99,7 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
                 Severity::Error,
                 "A function is written only in an expression this checker reads: \
                  as what filter, map, reduce, all, any, count, find, sum, avg, min, max, \
-                 median, or percentile is given",
+                 median, percentile, or sort_by is given",
             ),
             Ok(_) => diagnostic(0, length, Severity::Warning, NOT_CHECKED),
             Err(message) => rhai_error(expression, message),
@@ -1004,8 +1004,9 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The functions a lambda is given to (DR-0065, FR-AUTO-101, FR-AUTO-103).
-pub(super) const LIST_FUNCTIONS: [&str; 13] = [
+/// The functions a lambda is given to (DR-0065, FR-AUTO-101, FR-AUTO-103,
+/// FR-AUTO-105).
+pub(super) const LIST_FUNCTIONS: [&str; 14] = [
     "filter",
     "map",
     "reduce",
@@ -1019,11 +1020,12 @@ pub(super) const LIST_FUNCTIONS: [&str; 13] = [
     "max",
     "median",
     "percentile",
+    "sort_by",
 ];
 
 /// Why a lambda written anywhere else is refused (FR-AUTO-073).
 const AS_VALUE: &str = "A function is written only as what filter, map, reduce, all, any, \
-                        count, find, sum, avg, min, max, median, or percentile is given";
+                        count, find, sum, avg, min, max, median, percentile, or sort_by is given";
 
 /// The name a value is read from: `old` for `old.tags`, `tags` for
 /// `tags.map(…)`; none for a literal.
@@ -2282,6 +2284,62 @@ mod tests {
         );
     }
 
+    // FR-AUTO-105: sort, sort_by, reverse, unique, take, and skip give the
+    // list's own type; sort_by's key is typed from the items; a count that
+    // is no whole number and a receiver that is no list are refused.
+    #[test]
+    fn list_shaping_keeps_the_lists_type() {
+        let texts = Type::List {
+            item: Some(Box::new(Type::String)),
+        };
+        let entries = Type::List {
+            item: Some(Box::new(checklist())),
+        };
+        for (expression, ty) in [
+            ("tags.sort()", texts.clone()),
+            ("tags.reverse()", texts.clone()),
+            ("tags.unique()", texts.clone()),
+            ("tags.take(2)", texts.clone()),
+            ("tags.skip(progress)", texts),
+            ("tasks.sort_by(|t| t.label)", entries.clone()),
+            ("tasks.sort_by(|t| t.checked).take(1)", entries),
+            ("tags.skip(1).first()", Type::String),
+            ("sort(())", Type::List { item: None }),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(
+            stored("tasks.sort_by(|t| t.label).map(|t| t.label)"),
+            json!(["Plan", "Ship", "Test"])
+        );
+        assert_eq!(
+            stored("tasks.sort_by(|t| !t.checked).take(1).map(|t| t.label)"),
+            json!(["Ship"])
+        );
+        assert_eq!(
+            only("tags.take(\"a\")", None).message,
+            "‘take’ takes []anything, a whole number; got []text, text"
+        );
+        assert_eq!(
+            only("status.sort()", None).message,
+            "‘sort’ takes []anything; got text"
+        );
+        assert!(
+            only("tasks.sort_by(|t| t.nope)", None)
+                .message
+                .contains("no ‘nope’")
+        );
+        // Rhai's own comparer form is no function of the language.
+        let found = check("tags.sort(|a, b| a)", &env(), None);
+        assert!(
+            found
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.starts_with("A function is written only")),
+            "{found:?}"
+        );
+    }
+
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
     // one that reads the list it goes through, one whose body gives the
     // wrong type, or one with the wrong parameters is refused, at the
@@ -2326,7 +2384,7 @@ mod tests {
     #[test]
     fn a_lambda_is_only_what_a_list_function_is_given() {
         let as_value = "A function is written only as what filter, map, reduce, all, any, count, \
-                        find, sum, avg, min, max, median, or percentile is given";
+                        find, sum, avg, min, max, median, percentile, or sort_by is given";
         assert_eq!(only("[|x| x]", None).message, as_value);
         assert_eq!(only("#{ f: |x| x }", None).message, as_value);
         assert_eq!(only("tasks.map(|t| |u| u)", None).message, as_value);

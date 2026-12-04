@@ -215,8 +215,8 @@ and loses, is
 ### Lists and their functions (DR-0065)
 
 - **FR-AUTO-072** The system shall let an expression give a list function
-  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`, and those of
-  `FR-AUTO-101` and `FR-AUTO-103`) a function
+  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`, those of
+  `FR-AUTO-101` and `FR-AUTO-103`, and `sort_by`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
   from the list's items (and `reduce`'s initial value), its body (a boolean
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
@@ -273,6 +273,26 @@ and loses, is
   number shall stay whole where all the arguments are whole (`clamp`,
   `mod`), a number not there shall count as 0, and a result no whole or
   finite number holds shall be nothing rather than a failure of the run.
+- **FR-AUTO-105** The system shall give an expression `sort()`,
+  `sort_by(|item| key)`, `reverse()`, `unique()`, `take(n)`, and
+  `skip(n)` of a list, each giving a new list of that list's items, of its
+  type, and changing no list it reads: sorted as `FR-AUTO-106` says, by the
+  items or by what the function gives for each; in the opposite order;
+  with each value once, the first kept (two items being the same when of
+  one kind and equal: numbers by value, text by its characters, times,
+  durations, booleans, objects by their fields, lists by their items); the
+  first `n`; or those after the first `n` (a negative `n`, or one not
+  there, counting as 0, and an `n` past the end taking or skipping them
+  all); a list that is not there giving an empty list. Rhai's own `sort`,
+  `sort_by`, and `reverse`, which change a list in place, shall not be
+  reached by those names.
+- **FR-AUTO-106** When the system sorts a list, it shall order its items
+  (or the keys the function gives for them) ascending and stably by the
+  kind of the first one that has an order: numbers by value, whole and not
+  together; text by its characters' code points, the same on the server
+  and in the browser; times earliest first; durations shortest first;
+  false before true; items of another kind, values that are not there, and
+  a number that is no number shall follow, in their original order.
 
 ### The automations page and editor
 
@@ -932,6 +952,16 @@ and loses, is
   `number_helpers_are_typed` in `src/dsl/service/check.rs`;
   `number_helpers_are_offered_after_a_number` in
   `src/dsl/service/complete.rs`.
+- `FR-AUTO-105` — `lists_are_shaped_into_new_lists` in
+  `src/dsl/service/lists.rs` (each function, nothing, counts negative, past
+  the end, and not whole, equality by kind, a bound list unchanged, Rhai's
+  in-place `sort`, `sort_by`, and `reverse` unreachable);
+  `list_shaping_keeps_the_lists_type` in `src/dsl/service/check.rs`;
+  `list_shaping_is_offered_after_a_list` in `src/dsl/service/complete.rs`.
+- `FR-AUTO-106` — `sorting_orders_one_kind_and_keeps_the_rest_last` in
+  `src/dsl/service/lists.rs` (numbers exactly, text by code point beyond
+  UTF-16's order, booleans, times, durations, mixed kinds, keys of mixed
+  kinds, a number that is no number).
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
   `src/lib.rs` (watched and written by its keys, not run when another

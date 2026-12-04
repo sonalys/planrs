@@ -7,8 +7,18 @@
 //! (numbers, whole or not, are one kind); items of another kind, and values
 //! that are not there, are skipped. A list that is not there reads as an
 //! empty one.
+//!
+//! And those that shape a list (`FR-AUTO-105`, `FR-AUTO-106`): `sort`,
+//! `sort_by`, `reverse`, `unique`, `take`, and `skip`, each giving a new
+//! list of its items. Rhai's own `sort`, `sort_by`, and `reverse` change a
+//! list in place; these, registered on the engine itself, shadow them.
 
-use rhai::{Array, Dynamic, Engine, EvalAltResult, FLOAT, FnPtr, INT, NativeCallContext};
+use std::cmp::Ordering;
+use std::collections::HashSet;
+
+use rhai::{
+    Array, Dynamic, Engine, EvalAltResult, FLOAT, FnPtr, INT, ImmutableString, NativeCallContext,
+};
 
 use super::numbers::Num;
 use super::times::{Duration, Time};
@@ -142,6 +152,7 @@ pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "min", |values| extreme(values, false));
     register_reader(engine, "max", |values| extreme(values, true));
     register_reader(engine, "median", |values| quantile(values, 0.5));
+    register_shaping(engine);
     // FR-AUTO-103: p second, before the lambda.
     engine.register_fn(
         "percentile",
@@ -162,6 +173,221 @@ pub(super) fn register(engine: &mut Engine) {
         "percentile",
         |(): (), p: Dynamic, _: FnPtr| -> Outcome<Dynamic> { percentile(&[], &p) },
     );
+}
+
+/// Adds the functions that shape a list to `engine` (FR-AUTO-105).
+fn register_shaping(engine: &mut Engine) {
+    engine.register_fn("sort", |list: Array| {
+        sorted(list.into_iter().map(|item| (Key::of(&item), item)))
+    });
+    engine.register_fn("sort", |(): ()| Array::new());
+    // Rhai's own comparer form, which sorts in place, is not reachable.
+    engine.register_fn("sort", |_: Array, _: FnPtr| -> Outcome<Array> {
+        Err("‘sort’ takes only the list: write sort_by(|item| key) to sort by a key".into())
+    });
+    engine.register_fn(
+        "sort_by",
+        |context: NativeCallContext<'_>, list: Array, key: FnPtr| -> Outcome<Array> {
+            let keyed = list
+                .into_iter()
+                .map(|item| {
+                    let key = key.call_within_context::<Dynamic>(&context, (item.clone(),))?;
+                    Ok((Key::of(&key), item))
+                })
+                .collect::<Outcome<Vec<_>>>()?;
+            Ok(sorted(keyed.into_iter()))
+        },
+    );
+    engine.register_fn("sort_by", |(): (), _: FnPtr| Array::new());
+    engine.register_fn("reverse", |mut list: Array| {
+        list.reverse();
+        list
+    });
+    engine.register_fn("reverse", |(): ()| Array::new());
+    engine.register_fn("unique", |list: Array| unique(list));
+    engine.register_fn("unique", |(): ()| Array::new());
+    engine.register_fn("take", |list: Array, count: Dynamic| -> Outcome<Array> {
+        let count = how_far("take", &count)?;
+        Ok(list.into_iter().take(count).collect())
+    });
+    engine.register_fn("take", |(): (), count: Dynamic| -> Outcome<Array> {
+        how_far("take", &count)?;
+        Ok(Array::new())
+    });
+    engine.register_fn("skip", |list: Array, count: Dynamic| -> Outcome<Array> {
+        let count = how_far("skip", &count)?;
+        Ok(list.into_iter().skip(count).collect())
+    });
+    engine.register_fn("skip", |(): (), count: Dynamic| -> Outcome<Array> {
+        how_far("skip", &count)?;
+        Ok(Array::new())
+    });
+}
+
+/// How many items `take` or `skip` counts: a negative count, and nothing,
+/// are 0.
+fn how_far(name: &str, count: &Dynamic) -> Outcome<usize> {
+    if count.is_unit() {
+        return Ok(0);
+    }
+    count.as_int().map_or_else(
+        |_| {
+            Err(format!(
+                "‘{name}’ takes a whole number, not {}",
+                super::times::kind(count)
+            )
+            .into())
+        },
+        |count| Ok(usize::try_from(count.max(0)).unwrap_or(usize::MAX)),
+    )
+}
+
+/// What `sort` orders an item by (FR-AUTO-106).
+#[derive(Debug, Clone)]
+enum Key {
+    Number(Num),
+    Text(ImmutableString),
+    Time(Time),
+    Duration(Duration),
+    Boolean(bool),
+}
+
+impl Key {
+    /// What `value` is ordered by, if it is of a kind that has an order; a
+    /// float that is no number has none.
+    fn of(value: &Dynamic) -> Option<Self> {
+        if let Some(number) = Num::of(value) {
+            return (!number.is_nan()).then_some(Self::Number(number));
+        }
+        if let Ok(text) = value.as_immutable_string_ref() {
+            return Some(Self::Text(text.clone()));
+        }
+        if let Ok(boolean) = value.as_bool() {
+            return Some(Self::Boolean(boolean));
+        }
+        if let Some(time) = value.read_lock::<Time>() {
+            return Some(Self::Time(*time));
+        }
+        value
+            .read_lock::<Duration>()
+            .map(|duration| Self::Duration(*duration))
+    }
+
+    /// Two keys of one kind in order: numbers by value, text by its
+    /// characters' code points (UTF-8 bytes order as code points do),
+    /// times, durations, false before true. A total order, as sorting
+    /// needs.
+    fn order(&self, other: &Self) -> Ordering {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => a.order(*b),
+            (Self::Text(a), Self::Text(b)) => a.as_str().cmp(b.as_str()),
+            (Self::Time(a), Self::Time(b)) => a.cmp(b),
+            (Self::Duration(a), Self::Duration(b)) => a.cmp(b),
+            (Self::Boolean(a), Self::Boolean(b)) => a.cmp(b),
+            // One kind only (`sorted`).
+            _ => Ordering::Equal,
+        }
+    }
+}
+
+/// FR-AUTO-106: the items whose key is of the kind of the first key that
+/// has an order, stably in that order, then the others as they were.
+fn sorted(keyed: impl Iterator<Item = (Option<Key>, Dynamic)>) -> Array {
+    let mut kind = None;
+    let mut ordered = Vec::new();
+    let mut rest = Array::new();
+    for (key, item) in keyed {
+        match key {
+            Some(key) => {
+                let this = std::mem::discriminant(&key);
+                if *kind.get_or_insert(this) == this {
+                    ordered.push((key, item));
+                } else {
+                    rest.push(item);
+                }
+            }
+            None => rest.push(item),
+        }
+    }
+    ordered.sort_by(|(a, _), (b, _)| a.order(b));
+    ordered
+        .into_iter()
+        .map(|(_, item)| item)
+        .chain(rest)
+        .collect()
+}
+
+/// What two items have the same of when `unique` takes them as one: of one
+/// kind and equal (FR-AUTO-105).
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Same {
+    Nothing,
+    Boolean(bool),
+    Whole(INT),
+    /// A number with a fraction, by its bits.
+    Fraction(u64),
+    Text(ImmutableString),
+    Time(Time),
+    Duration(Duration),
+    List(Vec<Self>),
+    Object(Vec<(String, Self)>),
+    /// Equal to nothing: a number that is no number, or a value of no kind
+    /// above.
+    Alone(usize),
+}
+
+impl Same {
+    fn of(value: &Dynamic, alone: &mut usize) -> Self {
+        if value.is_unit() {
+            return Self::Nothing;
+        }
+        if let Ok(boolean) = value.as_bool() {
+            return Self::Boolean(boolean);
+        }
+        if let Ok(int) = value.as_int() {
+            return Self::Whole(int);
+        }
+        if let Ok(float) = value.as_float() {
+            if (-super::numbers::WHOLE_LIMIT..super::numbers::WHOLE_LIMIT).contains(&float)
+                && float.fract() == 0.0
+            {
+                // 1.0 is 1, and -0.0 is 0, as `==` has them.
+                #[allow(clippy::cast_possible_truncation)]
+                return Self::Whole(float as INT);
+            }
+            if !float.is_nan() {
+                return Self::Fraction(float.to_bits());
+            }
+        } else if let Ok(text) = value.as_immutable_string_ref() {
+            return Self::Text(text.clone());
+        } else if let Some(time) = value.read_lock::<Time>() {
+            return Self::Time(*time);
+        } else if let Some(duration) = value.read_lock::<Duration>() {
+            return Self::Duration(*duration);
+        } else if let Ok(items) = value.as_array_ref() {
+            return Self::List(items.iter().map(|item| Self::of(item, alone)).collect());
+        } else if let Ok(entries) = value.as_map_ref() {
+            // A map's keys are in order.
+            return Self::Object(
+                entries
+                    .iter()
+                    .map(|(name, value)| (name.to_string(), Self::of(value, alone)))
+                    .collect(),
+            );
+        }
+        *alone += 1;
+        Self::Alone(*alone)
+    }
+}
+
+/// FR-AUTO-105: the items with each value once, the first kept; hashed, so
+/// in a time bounded by the list's size.
+fn unique(list: Array) -> Array {
+    let mut seen = HashSet::new();
+    let mut alone = 0;
+    list.into_iter()
+        .filter(|item| seen.insert(Same::of(item, &mut alone)))
+        .collect()
 }
 
 /// FR-AUTO-103: the `p`-th percentile, `p` a number from 0 to 100 (beyond
@@ -316,9 +542,9 @@ fn extreme(values: &[Dynamic], largest: bool) -> Dynamic {
         .iter()
         .any(|item| matches!(item, Item::Number(Num::Float(_))));
     let wanted = if largest {
-        std::cmp::Ordering::Greater
+        Ordering::Greater
     } else {
-        std::cmp::Ordering::Less
+        Ordering::Less
     };
     let best = items.into_iter().reduce(|best, item| {
         let order = match (item, best) {
@@ -326,7 +552,7 @@ fn extreme(values: &[Dynamic], largest: bool) -> Dynamic {
             (Item::Time(a), Item::Time(b)) => a.cmp(&b),
             (Item::Duration(a), Item::Duration(b)) => a.cmp(&b),
             // One kind only (`gather`).
-            _ => std::cmp::Ordering::Equal,
+            _ => Ordering::Equal,
         };
         if order == wanted { item } else { best }
     });
@@ -342,9 +568,11 @@ fn extreme(values: &[Dynamic], largest: bool) -> Dynamic {
 
 #[cfg(test)]
 mod tests {
+    use rhai::Dynamic;
     use serde_json::{Value, json};
 
-    use super::super::testing::value;
+    use super::super::testing::{fails, run, value};
+    use super::super::times::from_script;
 
     // FR-AUTO-101: sum, avg, min, and max of a list's numbers, times, or
     // durations, and of what a lambda gives for each item; whole numbers
@@ -500,6 +728,125 @@ mod tests {
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
-        assert!(super::super::testing::fails("[1, 2].percentile(\"a\")"));
+        assert!(fails("[1, 2].percentile(\"a\")"));
+    }
+
+    // FR-AUTO-105: sort, sort_by, reverse, unique, take, and skip give a
+    // new list of the list's items and change nothing; Rhai's own in-place
+    // sort, sort_by, and reverse are not reachable by those names.
+    #[test]
+    fn lists_are_shaped_into_new_lists() {
+        for (expression, expected) in [
+            ("[3, 1, 2].sort()", json!([1, 2, 3])),
+            ("[3, 1, 2].sort_by(|x| -x)", json!([3, 2, 1])),
+            (
+                "[\"bb\", \"a\", \"cc\", \"d\"].sort_by(|x| x.len())",
+                json!(["a", "d", "bb", "cc"]),
+            ),
+            (
+                "[#{ n: 2, l: \"b\" }, #{ n: 1, l: \"a\" }].sort_by(|t| t.n)",
+                json!([{ "n": 1, "l": "a" }, { "n": 2, "l": "b" }]),
+            ),
+            ("[3, 1, 2].reverse()", json!([2, 1, 3])),
+            ("[1, 2, 1, 3, 2].unique()", json!([1, 2, 3])),
+            ("[1, 1.0, 2, 2.5, 2.5].unique()", json!([1, 2, 2.5])),
+            ("[\"a\", \"A\", \"a\"].unique()", json!(["a", "A"])),
+            ("[(), (), 1, \"1\"].unique()", json!([null, 1, "1"])),
+            (
+                "[#{ a: 1 }, #{ a: 1.0 }, #{ a: 2 }].unique()",
+                json!([{ "a": 1 }, { "a": 2 }]),
+            ),
+            ("[[1], [1], [2]].unique()", json!([[1], [2]])),
+            ("[today, today, now].unique().count()", json!(2)),
+            ("[time.hour, 60 * time.minute].unique().count()", json!(1)),
+            ("[0.0 / 0.0, 0.0 / 0.0].unique().count()", json!(2)),
+            ("[1, 2, 3].take(2)", json!([1, 2])),
+            ("[1, 2, 3].take(-1)", json!([])),
+            ("[1, 2, 3].take(10)", json!([1, 2, 3])),
+            ("[1, 2, 3].take(9223372036854775807)", json!([1, 2, 3])),
+            ("[1, 2, 3].take(())", json!([])),
+            ("[1, 2, 3].skip(1)", json!([2, 3])),
+            ("[1, 2, 3].skip(-5)", json!([1, 2, 3])),
+            ("[1, 2, 3].skip(10)", json!([])),
+            ("[1, 2, 3].skip(())", json!([1, 2, 3])),
+            ("take((), 2)", json!([])),
+            ("skip((), 2)", json!([])),
+            ("sort(())", json!([])),
+            ("reverse(())", json!([])),
+            ("unique(())", json!([])),
+            ("sort_by((), |x| x)", json!([])),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
+        let tags = Dynamic::from_array(vec!["b".into(), "c".into(), "a".into()]);
+        let given = run(
+            "[tags.sort(), tags.reverse(), tags.sort_by(|t| t), tags.unique(), tags]",
+            &[("tags", tags)],
+        )
+        .unwrap();
+        assert_eq!(
+            from_script(&given).unwrap(),
+            json!([
+                ["a", "b", "c"],
+                ["a", "c", "b"],
+                ["a", "b", "c"],
+                ["b", "c", "a"],
+                ["b", "c", "a"]
+            ])
+        );
+        for expression in [
+            "[3, 1, 2].sort(|a, b| a - b)",
+            "[3, 1, 2].sort_by(|a, b| a - b)",
+            "[1, 2].take(1.5)",
+            "[1, 2].skip(\"a\")",
+        ] {
+            assert!(fails(expression), "{expression}");
+        }
+    }
+
+    // FR-AUTO-106: ascending and stable by the kind of the first item that
+    // has an order: numbers whole and not together, text by code point,
+    // times, durations, false before true; items of another kind, nothing,
+    // and a number that is no number last, as they were.
+    #[test]
+    fn sorting_orders_one_kind_and_keeps_the_rest_last() {
+        for (expression, expected) in [
+            ("[2, 1.5, 3, -1].sort()", json!([-1, 1.5, 2, 3])),
+            ("[2, 2.0, 1].sort()", json!([1, 2, 2.0])),
+            (
+                "[\"b\", \"a\", \"B\", \"é\", \"😀\", \"～\", \"z\"].sort()",
+                json!(["B", "a", "b", "z", "é", "～", "😀"]),
+            ),
+            ("[true, false, true].sort()", json!([false, true, true])),
+            (
+                "[now, today].sort()",
+                json!(["2026-12-03", "2026-12-03T12:00:00Z"]),
+            ),
+            (
+                "[time.hour, time.minute].sort().map(|d| d.minutes())",
+                json!([1.0, 60.0]),
+            ),
+            (
+                "[3, \"a\", 1, (), true, 2.5].sort()",
+                json!([1, 2.5, 3, "a", null, true]),
+            ),
+            ("[\"b\", 1, \"a\"].sort()", json!(["a", "b", 1])),
+            ("[(), 2, 1].sort()", json!([1, 2, null])),
+            (
+                "[#{ a: 2 }, #{ a: 1 }].sort()",
+                json!([{ "a": 2 }, { "a": 1 }]),
+            ),
+            (
+                "[#{ k: \"x\" }, #{ k: 2 }, #{ k: 1 }, #{}].sort_by(|t| t.k)",
+                json!([{ "k": "x" }, { "k": 2 }, { "k": 1 }, {}]),
+            ),
+            ("[2, 0.0 / 0.0, 1].sort().take(2)", json!([1, 2])),
+            (
+                "[9223372036854775807, 9.223372036854775e18].sort()",
+                json!([9.223_372_036_854_775e18, 9_223_372_036_854_775_807_i64]),
+            ),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
     }
 }

@@ -987,6 +987,29 @@ mod tests {
         }
     }
 
+    // FR-AUTO-105: after a list, the functions that shape it, giving its
+    // own type; inside sort_by's lambda, its item and fields.
+    #[test]
+    fn list_shaping_is_offered_after_a_list() {
+        let offered = at_end("tags.", None);
+        assert_eq!(find(&offered, "sort").detail, "→ []text");
+        assert_eq!(find(&offered, "sort").insert, "sort()");
+        assert_eq!(find(&offered, "take").detail, "a whole number → []text");
+        assert_eq!(find(&offered, "skip").insert, "skip(");
+        for label in ["reverse", "unique", "sort_by"] {
+            assert!(offered.iter().any(|offer| offer.label == label), "{label}");
+        }
+        assert_eq!(
+            labels(&at_end("tasks.sort_by(|t| t.", None))[..2],
+            ["checked", "label"]
+        );
+        assert!(
+            !at_end("status.", None)
+                .iter()
+                .any(|offer| offer.label == "sort")
+        );
+    }
+
     #[test]
     fn at_the_top_names_then_functions_matching_the_fragment() {
         let offered = at_end("1 + pro", None);
