@@ -409,6 +409,14 @@ and loses, is
 - **FR-AUTO-097** When a writer closes the picker without picking (Escape,
   its Close button, or a press outside it), the system shall change
   nothing and return the focus to the control that opened it.
+- **FR-AUTO-098** When the node in focus in the picker's tree is a
+  checklist or a table of the page, or lies inside one (an entry, an
+  entry's tick or label, a row, a cell), the system shall also show in the
+  preview, under what `FR-AUTO-093` shows, that block as a view's preview
+  draws it ([`FR-SECTION-078`](../../web/src/lib/components/page/PageSections.spec.md)),
+  with the part in focus marked (the entry, its tick, its label, the row,
+  the cell) and scrolled into sight within the preview, and nothing in it
+  that takes the focus or a press.
 
 #### Values inside values (DR-0065)
 
@@ -707,6 +715,14 @@ and loses, is
   the opener; a variable's own node in focus when it is changed; nothing
   of a view of another page's checklist in the tree. Picking through the
   tree in `AutomationsPage.test.ts`.
+- `FR-AUTO-098` — `web/src/lib/components/view/ViewBlockPreview.test.ts`
+  (an entry, its tick, its label, a row, and a cell marked; no mark draws
+  the block as before; more entries and rows when asked; the entries the
+  page holds given) and `ValueTreePicker.browser.test.ts` in Chromium (a
+  checklist drawn with its entries; an entry's tick marked and scrolled
+  into sight; moving between the entries of one checklist keeps one drawn
+  block and reads it once; a table's row and cell marked; Tab never lands
+  in the drawn block; a property draws no block).
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
   in `src/crdt.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.
