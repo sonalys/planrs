@@ -45,6 +45,7 @@ const { accessState } = await import('./access.svelte')
 const {
   blockChecklistItems,
   checklistListFor,
+  setBlockChecklistEntryValue,
   setChecklistEntryPage,
   setChecklistList,
 } = await import('./blockChecklists.svelte')
@@ -427,6 +428,20 @@ describe('an entry block that points at a page', () => {
     const register = () => JSON.parse(copy.document.references())
     expect(register()).toEqual({ [pointed]: 'properties' })
 
+    // What the page the entries point at holds, as its subscription brings
+    // it.
+    const showPage = (title: string, done: boolean) => {
+      setBlockChecklistEntryValue(checklist, 'e1' as DocumentId, 'title', title, true)
+      setBlockChecklistEntryValue(
+        checklist,
+        'e1' as DocumentId,
+        'done',
+        { type: 'boolean', value: done },
+        true,
+      )
+    }
+    showPage('Plan', true)
+
     // Offered only while the entry points at a page.
     expect(checklistEntryEditorPointing(editEntry('e1', pointed, { label: 'Plan', checked: true }))).toBe(true)
     unpointChecklistEntryEditor()
@@ -443,7 +458,17 @@ describe('an entry block that points at a page', () => {
     expect(register()).toEqual({ [pointed]: 'properties' })
     expect(checklistEntryEditorPointing(editEntry('e1', pointed, { label: 'Plan', checked: true }))).toBe(false)
 
-    editEntry('e2', pointed, { label: 'Other', checked: false })
+    // The page is renamed and unticked while the editor is open: the entry
+    // keeps what it shows when the button is pressed.
+    editEntry('e2', pointed, { label: 'Plan', checked: true })
+    setBlockChecklistEntryValue(checklist, 'e2' as DocumentId, 'title', 'Other', true)
+    setBlockChecklistEntryValue(
+      checklist,
+      'e2' as DocumentId,
+      'done',
+      { type: 'boolean', value: false },
+      true,
+    )
     unpointChecklistEntryEditor()
     expect(readBlock(copy.document, 'e2')).toMatchObject({ label: 'Other', checked: false })
     // No entry uses the page any more: it leaves the register.
@@ -520,5 +545,43 @@ describe('one action is one update of the page', () => {
     expect(labels(copy)).toEqual(['<p>One</p>', '<p>Two</p>', '<p>A</p>', '<p>B</p>', '<p>C</p>'])
     expect(copy.sent).toHaveLength(2)
     expect(runs()).toBe(2)
+  })
+})
+
+describe('stopping an entry pointing at a page', () => {
+  // FR-CHECK-072: the label is the title as it reads, never markup.
+  it('stops pointing with the title as it reads', () => {
+    const copy = checklistPage(['<p>One</p>'])
+    const pointed = newDocumentId()
+    expect(setChecklistEntryPage('e1', { $ref: pointed, label: 'title', done: 'done' })).toBe(true)
+    setBlockChecklistEntryValue(checklist, 'e1' as DocumentId, 'title', 'x <y> & z', true)
+    expect(row('e1').label).toBe('x <y> & z')
+    checklistEntryEditorState.checklistEntryEditor = {
+      mode: 'edit',
+      key: `block:${checklist}:e1`,
+      index: 0,
+      entryBlock: 'e1',
+      shown: { label: '', checked: false },
+      targetId: pointed,
+      loading: false,
+      fields: [],
+      label: 'title',
+      done: 'done',
+      newPropertyOpen: false,
+      newPropertyName: '',
+      error: '',
+    }
+
+    unpointChecklistEntryEditor()
+
+    expect(readBlock(copy.document, 'e1')).toMatchObject({
+      label: 'x &lt;y&gt; &amp; z',
+      checked: false,
+    })
+    expect(readBlock(copy.document, 'e1')?.page ?? null).toBeNull()
+    // The entry reads the same text it showed.
+    const shown = new DOMParser().parseFromString(row('e1').label, 'text/html').body
+    expect(shown.textContent).toBe('x <y> & z')
+    expect(shown.children).toHaveLength(0)
   })
 })

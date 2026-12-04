@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/svelte'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { accessState } from '@/lib/app/access.svelte'
+import { setBlockChecklistEntryValue } from '@/lib/app/blockChecklists.svelte'
 import { checklistEntryEditorState } from '@/lib/app/checklistEntryEditor.svelte'
 import {
   pageDocumentState,
@@ -60,6 +61,15 @@ function openPage(): void {
   } as unknown as DocumentSocket
   accessState.pageCanWrite = true
   refreshSnapshot()
+  // What the page `e1` points at holds, as its subscription brings it.
+  setBlockChecklistEntryValue(checklist, 'e1' as typeof POINTED, 'title', 'Plan', true)
+  setBlockChecklistEntryValue(
+    checklist,
+    'e1' as typeof POINTED,
+    'done',
+    { type: 'boolean', value: true },
+    true,
+  )
 }
 
 function editing(id: string, targetId: typeof POINTED | null): void {

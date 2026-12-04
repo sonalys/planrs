@@ -139,17 +139,32 @@ export function openEditChecklistEntryEditor(item: ChecklistItemState): void {
   if (page !== null) void loadChecklistEntryTarget(page, true)
 }
 
+/** Plain text as rich text, as the core writes it (`plain_to_rich_text`). */
+function plainTextLabel(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
 /**
  * FR-CHECK-072: the label and checked state a row shows, as an entry would
- * hold them: no label for one that is redacted, not loaded, or not available
- * offline.
+ * hold them: its label as rich text, so a page's title of `x <y> & z` reads
+ * so in the entry, never as markup, and no label for one that is redacted,
+ * not loaded, or not available offline.
  */
 function shownEntryValues(item: ChecklistItemState): {
   label: string
   checked: boolean
 } {
   const known = item.loaded && !item.offline && item.label !== REDACTED_REFERENCE
-  return { label: known ? item.label : '', checked: item.done }
+  // A text property is plain text; a reference and a `checklist_label` are
+  // rich text already.
+  const rich = item.labelIsReference === true || item.mapping.label === 'checklist_label'
+  const label = known ? (rich ? item.label : plainTextLabel(item.label)) : ''
+  return { label, checked: item.done }
 }
 
 /** DR-0060: the page entry block `id` of the open page points at now. */
@@ -181,7 +196,10 @@ export function unpointChecklistEntryEditor(): void {
   const id = editor.entryBlock
   const previous = storedEntryPage(id)
   if (!previous) return
-  const own = editor.shown
+  // What the row shows now, not when the editor opened: the page may have
+  // been renamed or ticked meanwhile.
+  const item = editedChecklistItems(editor).find((entry) => entry.key === editor.key)
+  const own = item ? shownEntryValues(item) : editor.shown
   if (!unpointChecklistEntry(id, own)) return
   pushPageHistory({
     undo: () => {
