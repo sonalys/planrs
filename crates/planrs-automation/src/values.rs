@@ -205,6 +205,48 @@ pub(crate) fn stored_value(
     Ok(Some(typed_value(kind, value, item_type)))
 }
 
+/// What a field of a block stores when an expression writes `value` over
+/// `current` (DR-0066): the bare value, of the kind the editor saw the
+/// field as (`value_type`) or, without one, of the kind it holds. `()`
+/// and a value of another kind are refused: a block's field keeps its kind.
+pub(crate) fn field_value(
+    value_type: Option<crate::ValueType>,
+    current: Option<&Value>,
+    value: Value,
+) -> Result<Value, String> {
+    use crate::ValueType as Kind;
+    if value.is_null() {
+        return Err("is a field of a block, which () cannot remove".into());
+    }
+    check_integers(&value)?;
+    let integer = |value: &Value| value.as_i64().is_some() || value.as_u64().is_some();
+    let (fits, kind) = match value_type {
+        Some(Kind::Boolean) => (value.is_boolean(), "yes or no"),
+        Some(Kind::Integer) => (integer(&value), "a whole number"),
+        Some(Kind::Float) => (value.is_number(), "a number"),
+        Some(Kind::List) => (value.is_array(), "a list"),
+        Some(Kind::Dict | Kind::Coordinates) => (value.is_object(), "a dictionary"),
+        Some(_) => (value.is_string(), "text"),
+        None => match current {
+            // A field never written takes any kind.
+            None | Some(Value::Null) => (true, ""),
+            Some(Value::Bool(_)) => (value.is_boolean(), "yes or no"),
+            Some(current @ Value::Number(_)) if integer(current) => {
+                (integer(&value), "a whole number")
+            }
+            Some(Value::Number(_)) => (value.is_number(), "a number"),
+            Some(Value::String(_)) => (value.is_string(), "text"),
+            Some(Value::Array(_)) => (value.is_array(), "a list"),
+            Some(Value::Object(_)) => (value.is_object(), "a dictionary"),
+        },
+    };
+    if fits {
+        Ok(value)
+    } else {
+        Err(format!("holds {kind}, and {value} is not {kind}"))
+    }
+}
+
 /// What is stored when an expression adds `item` at the end of the list
 /// `current` holds.
 pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Value, String> {

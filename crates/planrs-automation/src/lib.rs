@@ -23,10 +23,12 @@ pub use analysis::{
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::listing;
 pub use model::{
-    Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger, ValueType,
-    split_path,
+    Action, Automation, BLOCK_KEYS, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger,
+    ValueType, split_path,
 };
-pub use run::{Failure, Fired, Outcome, Write, fired, fired_with, run, run_with};
+pub use run::{
+    Failure, Fired, Outcome, Write, fired, fired_in, fired_with, run, run_in, run_with,
+};
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 
 /// NFR-AUTO-002: runs automation code that reads what a member wrote, and
@@ -135,11 +137,13 @@ mod tests {
                 writes: vec![
                     Write {
                         document: None,
+                        block: None,
                         property: "Status".into(),
                         value: Some(json!({ "type": "string", "value": "Done" })),
                     },
                     Write {
                         document: None,
+                        block: None,
                         property: "Log".into(),
                         value: Some(json!({
                             "type": "list",
@@ -474,7 +478,7 @@ mod tests {
     fn an_unknown_field_is_not_understood() {
         for value in [
             json!({ "name": "x", "later": true }),
-            json!({ "name": "x", "context": { "a": { "kind": "property", "name": "A", "block": "b" } } }),
+            json!({ "name": "x", "context": { "a": { "kind": "property", "name": "A", "row": "b" } } }),
             json!({ "name": "x", "when": [{ "kind": "schedule", "every_minutes": 1, "on": "09:00" }] }),
             json!({ "name": "x", "then": [{ "kind": "set", "handle": "a", "value": "1", "to": "d" }] }),
         ] {
@@ -585,11 +589,13 @@ mod tests {
                 writes: vec![
                     Write {
                         document: Some("row-1".into()),
+                        block: None,
                         property: "Done".into(),
                         value: Some(json!({ "type": "boolean", "value": true })),
                     },
                     Write {
                         document: None,
+                        block: None,
                         property: "Done rows".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
                     },
@@ -901,6 +907,7 @@ mod tests {
         let slot = |document: &str, property: &str, value_type: ValueType| Slot {
             name: property.to_owned(),
             document: Some(document.to_owned()),
+            block: None,
             value_type: Some(value_type),
             item_type: None,
             path: Vec::new(),
@@ -936,7 +943,7 @@ mod tests {
         assert!(analysis.runs_offline);
         assert_eq!(analysis.lists, ["b1".to_owned()].into());
         let in_list = |property: &str| Location {
-            block: Some("b1".into()),
+            list: Some("b1".into()),
             ..here(property)
         };
         assert_eq!(analysis.watches, [in_list("done")].into());
@@ -1227,7 +1234,7 @@ mod tests {
         let automation = close_open_tasks();
         let analysis = analyze(&automation).unwrap();
         assert!(analysis.writes.contains(&Location {
-            block: Some("b1".into()),
+            list: Some("b1".into()),
             ..here("done")
         }));
         assert!(analysis.writes.contains(&here("Log")));
@@ -1420,11 +1427,13 @@ mod tests {
                 writes: vec![
                     Write {
                         document: None,
+                        block: None,
                         property: "Ticked".into(),
                         value: Some(json!({ "type": "integer", "value": 1 })),
                     },
                     Write {
                         document: Some("e1".into()),
+                        block: None,
                         property: "title".into(),
                         value: Some(json!("Write spec (done)")),
                     },
@@ -1487,6 +1496,7 @@ mod tests {
             Outcome::Ran {
                 writes: vec![Write {
                     document: None,
+                    block: None,
                     property: "Note".into(),
                     value: Some(json!({ "type": "string", "value": "Draft → Ready" })),
                 }]

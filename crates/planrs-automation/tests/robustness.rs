@@ -602,6 +602,7 @@ fn members(rng: &mut Rng) -> Members {
     let slot = |document: &str, property: &str| Slot {
         name: property.to_owned(),
         document: Some(document.to_owned()),
+        block: None,
         value_type: None,
         item_type: None,
         path: Vec::new(),
