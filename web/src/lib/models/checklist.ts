@@ -248,16 +248,3 @@ export function checklistPropertyValue(
   }
   return value
 }
-
-export function withChecklistEntryMapping(
-  annotation: ReferenceAnnotation,
-): ReferenceAnnotation {
-  if (annotation.section !== undefined) return annotation
-  if (annotation.properties && !Array.isArray(annotation.properties)) {
-    return annotation
-  }
-  return {
-    $ref: annotation.$ref,
-    properties: { label: 'label', done: 'done' },
-  }
-}

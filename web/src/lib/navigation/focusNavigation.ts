@@ -215,21 +215,6 @@ export function focusChecklistDraftLabel(
   return true
 }
 
-export function focusChecklistLabel(targetId: string): boolean {
-  const editor = document.querySelector<HTMLElement>(
-    `[data-focus-key="checklist:${CSS.escape(targetId)}"] .rich-text-content`,
-  )
-  if (!editor) return false
-  editor.focus()
-  const range = document.createRange()
-  range.selectNodeContents(editor)
-  range.collapse(false)
-  const selection = window.getSelection()
-  selection?.removeAllRanges()
-  selection?.addRange(range)
-  return true
-}
-
 const COMPOUND_EDITOR = '.list-editor, .dict-editor'
 
 /**
