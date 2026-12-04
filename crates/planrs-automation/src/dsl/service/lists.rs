@@ -12,14 +12,22 @@
 //! `sort_by`, `reverse`, `unique`, `take`, and `skip`, each giving a new
 //! list of its items. Rhai's own `sort`, `sort_by`, and `reverse` change a
 //! list in place; these, registered on the engine itself, shadow them.
+//!
+//! And those that make a new list or text of a list's items
+//! (`FR-AUTO-139`–`FR-AUTO-141`): `append`, `append_all`, and `join`.
+//! Rhai's own `append` adds a list's items in place; this one shadows it.
 
+use std::any::TypeId;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use rhai::{
     Array, Dynamic, Engine, EvalAltResult, FLOAT, FnPtr, INT, ImmutableString, NativeCallContext,
+    Position,
 };
 
+use super::catalog::MAX_ITEMS;
+use super::functions::text;
 use super::numbers::Num;
 use super::times::{Duration, Time};
 
@@ -187,6 +195,7 @@ pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "max", |values| extreme(values, true));
     register_reader(engine, "median", |values| quantile(values, 50.0));
     register_shaping(engine);
+    register_combining(engine);
     // FR-AUTO-103: p second, before the lambda.
     engine.register_fn(
         "percentile",
@@ -270,6 +279,106 @@ fn register_shaping(engine: &mut Engine) {
         how_far("skip", &count)?;
         Ok(Array::new())
     });
+}
+
+/// Adds the functions that make a new list or text of a list's items to
+/// `engine` (FR-AUTO-139–FR-AUTO-141).
+fn register_combining(engine: &mut Engine) {
+    // FR-AUTO-139: one to eight items after a list or nothing, each of any
+    // type. Rhai's own `append(list, other)` adds the other's items in
+    // place; one registered on the engine itself for those exact types
+    // comes first, so a list given is one item here too.
+    for count in 1..=MAX_ITEMS {
+        for receiver in [TypeId::of::<Array>(), TypeId::of::<()>()] {
+            let mut types = vec![receiver];
+            types.extend(std::iter::repeat_n(TypeId::of::<Dynamic>(), count));
+            engine.register_raw_fn("append", types, appended);
+        }
+    }
+    engine.register_raw_fn(
+        "append",
+        [TypeId::of::<Array>(), TypeId::of::<Array>()],
+        appended,
+    );
+    // FR-AUTO-140.
+    engine.register_fn(
+        "append_all",
+        |mut list: Array, other: Array| -> Outcome<Array> {
+            crate::engine::charge(list.len().saturating_add(other.len()))?;
+            list.extend(other);
+            Ok(list)
+        },
+    );
+    engine.register_fn("append_all", |list: Array, (): ()| -> Outcome<Array> {
+        charged(&list)?;
+        Ok(list)
+    });
+    engine.register_fn("append_all", |(): (), other: Array| -> Outcome<Array> {
+        charged(&other)?;
+        Ok(other)
+    });
+    engine.register_fn("append_all", |(): (), (): ()| Array::new());
+    for receiver in [TypeId::of::<Array>(), TypeId::of::<()>()] {
+        engine.register_raw_fn(
+            "append_all",
+            [receiver, TypeId::of::<Dynamic>()],
+            |_, args: &mut [&mut Dynamic]| -> Outcome<Array> {
+                let other = args
+                    .get(1)
+                    .map_or_else(String::new, |other| super::times::kind(other));
+                Err(format!("‘append_all’ takes a list, not {other}").into())
+            },
+        );
+    }
+    // FR-AUTO-141.
+    engine.register_fn(
+        "join",
+        |list: Array, separator: Dynamic| -> Outcome<ImmutableString> {
+            charged(&list)?;
+            joined(&list, &separator)
+        },
+    );
+    engine.register_fn("join", |(): (), _: Dynamic| ImmutableString::new());
+}
+
+/// FR-AUTO-139: a new list of the items of the first argument, a list or
+/// nothing, then the others, in order. The first may be the variable
+/// itself, which is read, never changed.
+fn appended(_: NativeCallContext<'_>, args: &mut [&mut Dynamic]) -> Outcome<Array> {
+    let Some((list, items)) = args.split_first_mut() else {
+        return Ok(Array::new());
+    };
+    let list = list.as_array_ref().ok();
+    let length = list.as_ref().map_or(0, |list| list.len());
+    crate::engine::charge(length.saturating_add(items.len()))?;
+    let mut appended = Array::with_capacity(length.saturating_add(items.len()));
+    if let Some(list) = list {
+        appended.extend(list.iter().cloned());
+    }
+    appended.extend(items.iter_mut().map(|item| std::mem::take(&mut **item)));
+    Ok(appended)
+}
+
+/// FR-AUTO-141: the items written as `text` writes them, `separator`
+/// between each two; past the longest text an expression may build, the
+/// engine's own error, before building more.
+fn joined(list: &[Dynamic], separator: &Dynamic) -> Outcome<ImmutableString> {
+    let separator = text(separator);
+    let mut joined = String::new();
+    for (index, item) in list.iter().enumerate() {
+        if index > 0 {
+            joined.push_str(&separator);
+        }
+        joined.push_str(&text(item));
+        if joined.len() > crate::engine::MAX_STRING_BYTES {
+            return Err(EvalAltResult::ErrorDataTooLarge(
+                "Length of string".to_owned(),
+                Position::NONE,
+            )
+            .into());
+        }
+    }
+    Ok(joined.into())
 }
 
 /// How many items `take` or `skip` counts: a negative count, and nothing,

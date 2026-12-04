@@ -236,8 +236,9 @@ expression field as the mention a page shows, is
 - **FR-AUTO-074** Every expression shall end: one that would take more
   than the engine's operations, depth, or sizes shall fail with why rather
   than run on; a list function the engine runs natively (`FR-AUTO-101`–
-  `FR-AUTO-106`) shall count one operation for each item of the list it
-  goes through, a stored list longer than the engine's own cap included.
+  `FR-AUTO-106`, `FR-AUTO-139`–`FR-AUTO-141`) shall count one operation for
+  each item of the lists it goes through, a stored list longer than the
+  engine's own cap included.
 - **FR-AUTO-075** The system shall offer, while a writer writes the body of
   a function given to a list function, its parameters and their fields.
 - **FR-AUTO-101** The system shall give an expression `sum`, `avg`, `min`,
@@ -308,6 +309,27 @@ expression field as the mention a page shows, is
   and in the browser; times earliest first; durations shortest first;
   false before true; items of another kind, values that are not there, and
   a number that is no number shall follow, in their original order.
+- **FR-AUTO-139** The system shall give an expression `append(item, …)` of
+  a list: a new list of that list's items followed by the one to eight
+  items it is given, in the order written, of its type, and changing no
+  list it reads, so a write stores what it gives
+  (`row.#Tags = row.#Tags.append("blocked")`); a list that is not there
+  giving a list of the items. The checker shall refuse an item that is not
+  of the list's item type, and Rhai's own `append`, which changes a list in
+  place, shall not be reached by that name.
+- **FR-AUTO-140** The system shall give an expression `append_all(other)`
+  of a list: a new list of that list's items followed by every item of
+  `other`, in order, of its type, and changing neither list; a list that is
+  not there, on either side, reading as an empty one. The checker shall
+  refuse an `other` that is not a list of the list's item type.
+- **FR-AUTO-141** The system shall give an expression `join(separator)` of
+  a list of text: one text of its items in order, the separator between
+  each two; an empty list, or one that is not there, giving empty text,
+  and a separator that is not there reading as empty text. The checker
+  shall refuse a list whose items are not text and say to write each as
+  text first (`.map(|x| text(x)).join(", ")`); a list whose items' type is
+  not known until it runs shall have each item written as `text` writes
+  it.
 
 ### The automations page and editor
 
@@ -1311,6 +1333,23 @@ then they stand as written.
   `src/dsl/service/lists.rs` (numbers exactly, text by code point beyond
   UTF-16's order, booleans, times, durations, mixed kinds, keys of mixed
   kinds, a number that is no number).
+- `FR-AUTO-139`, `FR-AUTO-140`, `FR-AUTO-141` —
+  `lists_are_appended_and_joined` in `src/dsl/service/lists.rs` (one and
+  eight items, a list given as one item, nothing as an item, a list that
+  is not there, a bound list unchanged, Rhai's in-place `append`
+  unreachable, `append_all` of lists that are not there, `join` of empty
+  lists, nothing as the separator, items whose type is not known written
+  as `text` writes them, a joined text past the engine's size failing);
+  `appending_and_joining_are_typed` in `src/dsl/service/check.rs` (the
+  list's type kept, an item or a list of another type refused, nine items
+  refused, `join` of a list that is not of text refused with the hint);
+  `appending_and_joining_are_offered_after_a_list` in
+  `src/dsl/service/complete.rs`; through WASM, "offers append, append_all,
+  and join with their types" in `web/src/lib/models/automations.test.ts`.
+  `FR-AUTO-074`: `native_list_work_is_charged_by_the_lists_length` in
+  `src/lib.rs` (`append`, `append_all`, and `join` over 1,000-item lists in
+  a lambda stopped with too many operations; appending to a list at the
+  cap or a 5,000-item stored list fails with the engine's size error).
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
   `src/lib.rs` (watched and written by its keys, not run when another
@@ -1482,7 +1521,8 @@ then they stand as written.
   checklists of the page with entries that point at pages, members before
   and after a change (reordered, one added, one taken out), and a
   definition that writes only blocks' fields (10,000 rounds found none,
-  2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
+  2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`,
+  `FR-AUTO-139`–`FR-AUTO-141`)
   and `user` with ids well and badly written (`FR-AUTO-107`,
   `FR-AUTO-108`), and `value` and `old` chips well and badly written,
   templates, raw strings, and comments (DR-0070), are among the tokens

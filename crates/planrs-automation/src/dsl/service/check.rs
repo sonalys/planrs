@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use super::catalog::{
-    Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, takes_function,
-    value_index,
+    Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, param_at, takes_count,
+    takes_function, value_index,
 };
 use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
@@ -255,10 +255,12 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
         Class::Duration => arg.ty == Type::Duration,
         Class::List => matches!(arg.ty, Type::List { .. }),
         Class::Object => matches!(arg.ty, Type::Record { .. } | Type::Dict),
-        Class::Item => match &first.ty {
+        Class::Item | Class::Items => match &first.ty {
             Type::List { item: Some(item) } => alike(&Typed::plain((**item).clone()), arg),
             _ => true,
         },
+        // FR-AUTO-140: a list, of the first's items when both are known.
+        Class::Like => matches!(arg.ty, Type::List { .. }) && alike(first, arg),
         Class::Same => alike(previous, arg),
         Class::Scalar => {
             is_text(&arg.ty)
@@ -278,7 +280,21 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
                 Type::Integer | Type::Float | Type::Time | Type::Duration
             )
         }),
+        // FR-AUTO-141: what `join` reads.
+        Class::Texts => list_of(&arg.ty, is_text),
         Class::Test | Class::Each | Class::Fold | Class::AmountEach | Class::OrderedEach => false,
+    }
+}
+
+/// What a refused call of `name` with `args` is told to write instead, if
+/// anything: a list that is not of text is joined once each item is text
+/// (FR-AUTO-141).
+fn hint(name: &str, args: &[Typed]) -> &'static str {
+    match args.first().map(|first| &first.ty) {
+        Some(list @ Type::List { .. }) if name == "join" && !list_of(list, is_text) => {
+            ": write each item as text first, .map(|x| text(x)).join(…)"
+        }
+        _ => "",
     }
 }
 
@@ -1005,24 +1021,20 @@ impl<'a> Checker<'a> {
         // two text literals are not read as times there.
         let texts = form == Form::Infix && args.iter().all(|arg| arg.literal);
         let fits_args = |function: &Function| {
-            function.params.len() == args.len()
+            takes_count(function, args.len())
                 && !(texts
                     && function
                         .params
                         .iter()
                         .all(|param| param.class == Class::Time))
-                && function
-                    .params
-                    .iter()
-                    .zip(args)
-                    .enumerate()
-                    .all(|(index, (param, arg))| {
-                        let previous = index
-                            .checked_sub(1)
-                            .and_then(|index| args.get(index))
-                            .unwrap_or(&anything);
-                        fits_param(param.class, arg, first, previous)
-                    })
+                && args.iter().enumerate().all(|(index, arg)| {
+                    let previous = index
+                        .checked_sub(1)
+                        .and_then(|index| args.get(index))
+                        .unwrap_or(&anything);
+                    param_at(function, index)
+                        .is_some_and(|param| fits_param(param.class, arg, first, previous))
+                })
         };
         let mut fitting = candidates
             .iter()
@@ -1075,7 +1087,11 @@ impl<'a> Checker<'a> {
             span.1,
             Severity::Error,
             // "; or " between overloads, as a signature may hold "or".
-            format!("‘{name}’ takes {}; got {got}", takes.join("; or ")),
+            format!(
+                "‘{name}’ takes {}; got {got}{}",
+                takes.join("; or "),
+                hint(name, args)
+            ),
         );
         // What every candidate gives, when they agree whatever the
         // arguments.
@@ -2667,7 +2683,7 @@ mod tests {
             (_, Class::List) => &["[1, 2]", "[\"a\", \"b\"]", "[1.5]", "[today]"],
             (_, Class::Object) => &["#{ a: 1 }", "#{ a: \"x\", b: true }"],
             (_, Class::Scalar) => &["1", "2.5", "\"a\"", "true", "today", "time.hour"],
-            (_, Class::Item) => match args.first().map(String::as_str) {
+            (_, Class::Item | Class::Items) => match args.first().map(String::as_str) {
                 Some("[1, 2]") => &["2"],
                 Some("[1.5]") => &["1.5"],
                 Some("[today]") => &["now"],
@@ -2689,6 +2705,10 @@ mod tests {
             ],
             (_, Class::AmountEach) => &["|x| 2", "|x| 0.5", "|x| time.hour"],
             (_, Class::OrderedEach) => &["|x| 2", "|x| 0.5", "|x| today", "|x| time.hour"],
+            // FR-AUTO-140: a list of the first's items.
+            (_, Class::Like) => return args.first().cloned().into_iter().collect(),
+            // FR-AUTO-141: lists of text.
+            (_, Class::Texts) => &["[\"a\", \"b\"]", "tags", "[link, page, user]"],
         };
         literals
             .iter()

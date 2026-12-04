@@ -69,7 +69,22 @@ pub(super) enum Class {
     /// A lambda written there, `|item| …`, giving a number, a time, or a
     /// duration for an item (FR-AUTO-101).
     OrderedEach,
+    /// One to [`MAX_ITEMS`] items of the list the first parameter takes,
+    /// each an argument; only last (FR-AUTO-139).
+    Items,
+    /// A list of the items of the list the first parameter takes
+    /// (FR-AUTO-140).
+    Like,
+    /// A list of text, or one whose items' type is not known
+    /// (FR-AUTO-141).
+    Texts,
 }
+
+/// The most items one call gives a parameter of [`Class::Items`]: Rhai
+/// matches a value of any type to the first 16 arguments of a call only,
+/// trying every choice of them, so a few keep that search short
+/// (FR-AUTO-139).
+pub(super) const MAX_ITEMS: usize = 8;
 
 impl Class {
     /// Whether the parameter takes a lambda written there (DR-0065).
@@ -103,6 +118,9 @@ impl Class {
             Self::Ordered => "[]number, []time, or []duration",
             Self::AmountEach => "a function |item| … giving a number or a duration",
             Self::OrderedEach => "a function |item| … giving a number, a time, or a duration",
+            Self::Items => "one to eight items of the list",
+            Self::Like => "a list of the same items",
+            Self::Texts => "[]text",
         }
     }
 }
@@ -970,6 +988,34 @@ static FUNCTIONS: &[Function] = &[
         &[param("list", Class::List), param("count", Class::Integer)],
         Returns::List,
     ),
+    // FR-AUTO-139–FR-AUTO-141: new lists and text from a list's items.
+    entry(
+        "append",
+        "append",
+        Form::Call,
+        "with items added",
+        "A new list of the items, then the one to eight given, the list itself unchanged: tags.append(\"blocked\").",
+        &[param("list", Class::List), param("item", Class::Items)],
+        Returns::List,
+    ),
+    entry(
+        "append_all",
+        "append_all",
+        Form::Call,
+        "with a list added",
+        "A new list of the items, then every item of the other list: tags.append_all(more).",
+        &[param("list", Class::List), param("other", Class::Like)],
+        Returns::List,
+    ),
+    entry(
+        "join_items",
+        "join",
+        Form::Call,
+        "joined",
+        "The texts in one, the separator between each two: tags.join(\", \").",
+        &[param("list", Class::Texts), param("separator", Class::Text)],
+        Returns::Text,
+    ),
     entry(
         "length",
         "length",
@@ -1582,11 +1628,36 @@ pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usiz
         .skip(skip)
         .map(|(index, param)| match (param.class, receiver) {
             (Class::Item, Some(Type::List { item: Some(item) })) => item.name(),
+            (Class::Items, Some(Type::List { item: Some(item) })) => format!("{}, …", item.name()),
             (Class::Same, Some(first)) if index == 1 && *first != Type::Any => first.name(),
+            (Class::Like, Some(list @ Type::List { .. })) => list.name(),
             (class, _) => class.name().to_owned(),
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The parameter of `function` that takes its argument at `index`: the
+/// last takes every argument after it when it takes items (FR-AUTO-139).
+pub(super) fn param_at(function: &Function, index: usize) -> Option<&'static Param> {
+    function.params.get(index).or_else(|| {
+        function
+            .params
+            .last()
+            .filter(|last| last.class == Class::Items && index < function.params.len() - 1 + MAX_ITEMS)
+    })
+}
+
+/// Whether `function` takes `count` arguments: as many as its
+/// parameters, or, when the last takes items, one to [`MAX_ITEMS`] of
+/// them (FR-AUTO-139).
+pub(super) fn takes_count(function: &Function, count: usize) -> bool {
+    match function.params.last() {
+        Some(last) if last.class == Class::Items => {
+            (function.params.len()..function.params.len() + MAX_ITEMS).contains(&count)
+        }
+        _ => count == function.params.len(),
+    }
 }
 
 /// Where the value of a function that gives [`Returns::Same`] is: the

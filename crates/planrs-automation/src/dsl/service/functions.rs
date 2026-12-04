@@ -244,7 +244,9 @@ fn count(length: usize) -> INT {
     INT::try_from(length).unwrap_or(INT::MAX)
 }
 
-fn text(value: &Dynamic) -> ImmutableString {
+/// `value` as text: nothing as empty text, a time or a duration as it is
+/// written, anything else as Rhai writes it.
+pub(super) fn text(value: &Dynamic) -> ImmutableString {
     if value.is_unit() {
         return ImmutableString::new();
     }
