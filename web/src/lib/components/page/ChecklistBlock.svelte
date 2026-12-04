@@ -814,22 +814,29 @@
   function clipboardEntries(
     values: Array<{ part: SelectedLabelPart; value: CopiedLabel }>,
   ): ChecklistClipboardEntry[] {
-    return values.map(({ part, value }) => ({
-      html: value.html,
-      text: value.text,
-      ...(part.item ? { indent: part.item.indent, done: part.item.done } : {}),
-      // FR-CHECK-040: an entry taken whole names its item so a paste can
-      // clone all of its data; a partly selected one pastes as its text.
-      ...(part.item && part.full
-        ? {
-            reference: {
-              $ref: part.item.targetId,
-              label: part.item.mapping.label,
-              done: part.item.mapping.done,
-            },
-          }
-        : {}),
-    }))
+    return values.map(({ part, value }) => {
+      // DR-0060: an entry block is no document; its label and checked
+      // state are all of it. One that points at a page names that page.
+      const document = part.item?.entryBlock
+        ? part.item.entryBlock.page
+        : part.item?.targetId
+      return {
+        html: value.html,
+        text: value.text,
+        ...(part.item ? { indent: part.item.indent, done: part.item.done } : {}),
+        // FR-CHECK-040: an entry taken whole names its item so a paste can
+        // clone all of its data; a partly selected one pastes as its text.
+        ...(part.item && part.full && document
+          ? {
+              reference: {
+                $ref: document,
+                label: part.item.mapping.label,
+                done: part.item.mapping.done,
+              },
+            }
+          : {}),
+      }
+    })
   }
 
   function writeChecklistClipboard(

@@ -1,8 +1,10 @@
 import { withDocumentSocket } from '@/lib/api/documentSockets'
-import { errorText } from '@/lib/api/wasm'
+import { errorText, readBlock } from '@/lib/api/wasm'
 import {
   checklistDoneProperty,
   type ChecklistEntryEditor,
+  checklistEntryPage,
+  type ChecklistEntryPage,
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import type { DocumentId } from '@/lib/models/ids'
@@ -20,7 +22,9 @@ import {
   linkedChecklistState,
   updateLinkedChecklistArray,
 } from './linkedChecklist.svelte'
-import { applySectionValues } from './pageDocument.svelte'
+import { setChecklistEntryPage } from './blockChecklists.svelte'
+import { applySectionValues, pageDocumentState } from './pageDocument.svelte'
+import { pushPageHistory } from './pageHistory'
 import { loadReferenceTarget } from './references.svelte'
 import { routingState } from './routing.svelte'
 
@@ -108,20 +112,29 @@ export function openEditChecklistEntryEditor(item: ChecklistItemState): void {
     closeChecklistEntryEditor()
     return
   }
+  // DR-0060: an entry block edits the page it points at, if any.
+  const page = item.entryBlock ? item.entryBlock.page : item.targetId
   checklistEntryEditorState.checklistEntryEditor = {
     mode: 'edit',
     key: item.key,
     index: item.index,
-    targetId: item.targetId,
-    loading: true,
+    ...(item.entryBlock ? { entryBlock: item.targetId } : {}),
+    targetId: page,
+    loading: page !== null,
     fields: [],
-    label: item.mapping.label,
-    done: item.mapping.done,
+    label: page === null ? '' : item.mapping.label,
+    done: page === null ? '' : item.mapping.done,
     newPropertyOpen: false,
     newPropertyName: '',
     error: '',
   }
-  void loadChecklistEntryTarget(item.targetId, true)
+  if (page !== null) void loadChecklistEntryTarget(page, true)
+}
+
+/** DR-0060: the page entry block `id` of the open page points at now. */
+function storedEntryPage(id: string): ChecklistEntryPage | null {
+  const document = pageDocumentState.crdt
+  return document ? checklistEntryPage(readBlock(document, id)?.page) : null
 }
 
 export function closeChecklistEntryEditor(): void {
@@ -137,6 +150,14 @@ export function checklistEntryEditorUnpublished(
       : checklistItemsState.checklistItems.find(
           (entry) => entry.key === editor.key,
         )
+  if (editor.entryBlock !== undefined) {
+    const page = storedEntryPage(editor.entryBlock)
+    return (
+      (page?.$ref ?? null) !== editor.targetId ||
+      (page?.label ?? '') !== editor.label ||
+      (page?.done ?? '') !== editor.done
+    )
+  }
   if (!item) return true
   return (
     item.targetId !== editor.targetId ||
@@ -282,6 +303,28 @@ export async function saveChecklistEntryEditor(): Promise<void> {
     return
   }
   editor.error = ''
+  if (editor.entryBlock !== undefined) {
+    // DR-0060: the entry block now points at the page; one step of the
+    // page's history (FR-CHECK-069) takes it back to what it was.
+    const id = editor.entryBlock
+    const page: ChecklistEntryPage = {
+      $ref: editor.targetId,
+      label: editor.label,
+      done: editor.done,
+    }
+    const previous = storedEntryPage(id)
+    if (!setChecklistEntryPage(id, page)) return
+    pushPageHistory({
+      undo: () => {
+        setChecklistEntryPage(id, previous)
+      },
+      redo: () => {
+        setChecklistEntryPage(id, page)
+      },
+    })
+    closeChecklistEntryEditor()
+    return
+  }
   const annotation: ReferenceAnnotation = {
     $ref: editor.targetId,
     properties: {

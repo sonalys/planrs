@@ -11,16 +11,33 @@ import {
   DocumentSocket,
   isDocumentRefused,
 } from '@/lib/api/socket'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  errorText,
+  parseSnapshot,
+  readBlocksInside,
+  setBlockFields,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import {
   checklistEntryMapping,
+  checklistEntryPage,
+  type ChecklistEntryPage,
   type ChecklistItemState,
 } from '@/lib/models/checklist'
-import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
-import { rebaseChecklistList } from '@/lib/models/checklistRebase'
-import { checklistViewItems } from '@/lib/models/checklistView'
-import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import {
+  checklistIndent,
+  normalizeChecklistIndents,
+} from '@/lib/models/checklistIndent'
+import { rebaseChecklistList } from '@/lib/models/checklistRebase'
+import {
+  checklistEntryAnnotation,
+  checklistEntryItems,
+  checklistEntryPages,
+  checklistViewItems,
+} from '@/lib/models/checklistView'
+import { type DocumentId, newSectionId, tryDocumentId } from '@/lib/models/ids'
+import {
+  type CoreBlock,
   isReferenceAnnotation,
   type PageSectionEntry,
   type ReferenceAnnotation,
@@ -34,11 +51,15 @@ import {
   updateLinkedChecklistArray,
 } from './linkedChecklist.svelte'
 import { noticesState } from './notices.svelte'
-import { applySectionValues } from './pageDocument.svelte'
+import {
+  applySectionValues,
+  pageDocumentState,
+  writePageBlocks,
+} from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
-import { viewSourceBlock } from './viewSources.svelte'
+import { viewSourceBlock, viewSourceBlocksInside } from './viewSources.svelte'
 
 class BlockChecklistsState {
   /**
@@ -49,6 +70,116 @@ class BlockChecklistsState {
 }
 
 export const blockChecklistsState = new BlockChecklistsState()
+
+/**
+ * DR-0060: a checklist whose entries are blocks inside a checklist block of
+ * a page: a checklist block of the open page that names no list document,
+ * or a view of such a block of another page.
+ */
+interface EntryChecklistSource {
+  /** The page that holds the entries. */
+  pageId: DocumentId
+  /** The checklist block they lie inside. */
+  blockId: string
+  /** A view of another page's checklist, read-only (FR-CHECK-046). */
+  view: boolean
+}
+
+function entryChecklistSource(
+  section: PageSectionEntry | undefined,
+): EntryChecklistSource | null {
+  if (section?.type === 'checklist') {
+    const pageId = routingState.selectedId
+    if (section.checklist || !pageId) return null
+    // A page made before FR-CHECK-054 shows its own `checklist` section in a
+    // block that names no list, while that block holds no entries.
+    if (
+      checklistItemsState.checklistRefs.length > 0 &&
+      (pageDocumentState.snapshot.inside?.[section.id]?.length ?? 0) === 0
+    ) {
+      return null
+    }
+    return { pageId, blockId: section.id, view: false }
+  }
+  if (section?.type === 'view' && !section.draft && section.view) {
+    // FR-SECTION-117: a view of a checklist whose entries are blocks of its
+    // page reads them from that page.
+    const target = viewSourceBlock(section.view.$ref, section.view.block)
+    if (target?.type !== 'checklist' || target.checklist) return null
+    return { pageId: section.view.$ref, blockId: target.id, view: true }
+  }
+  return null
+}
+
+/** The entries of `source`, in order, each read whole. */
+function entryChecklistBlocks(
+  source: EntryChecklistSource,
+): readonly CoreBlock[] {
+  return source.view
+    ? viewSourceBlocksInside(source.pageId, source.blockId)
+    : (pageDocumentState.snapshot.inside?.[source.blockId] ?? [])
+}
+
+/** The key of an entry-block checklist's values, by the block showing it. */
+function entryChecklistKey(pageId: DocumentId, sectionId: string): string {
+  return blockChecklistKey(pageId, `${ENTRY_SECTION_PREFIX}${sectionId}`)
+}
+
+const ENTRY_SECTION_PREFIX = 'entries:'
+
+function isEntryChecklistKey(key: string): boolean {
+  return key.includes(`|${ENTRY_SECTION_PREFIX}`)
+}
+
+class EntryChecklistsState {
+  /**
+   * Bumped when values of the pages entries point at arrive, at most once
+   * per frame of the screen (FR-CHECK-062).
+   */
+  revision = $state(0)
+  /**
+   * DR-0060: every checklist the page shows whose entries are blocks, by the
+   * block that shows it, read from the page document (or, for a view, the
+   * viewed page): what it shows is always what the page holds.
+   */
+  checklists = $derived.by(entryChecklists)
+}
+
+const entryChecklistsState = new EntryChecklistsState()
+
+function entryChecklists(): Record<string, BlockChecklistState> {
+  void entryChecklistsState.revision
+  const checklists: Record<string, BlockChecklistState> = {}
+  for (const section of pageSectionsState.pageAndCanvasSections) {
+    const source = entryChecklistSource(section)
+    if (!source) continue
+    const blocks = entryChecklistBlocks(source)
+    const { values, redacted, unanswered } = blockChecklistMaps(
+      entryChecklistKey(source.pageId, section.id),
+    )
+    checklists[section.id] = {
+      sourceId: source.pageId,
+      section: `${ENTRY_SECTION_PREFIX}${section.id}`,
+      sectionId: section.id,
+      annotations: blocks.map(checklistEntryAnnotation),
+      items: checklistEntryItems(
+        section.id,
+        blocks,
+        values,
+        redacted,
+        pagePropertiesState.propertyDocumentOptions,
+        shownOffline(unanswered),
+      ),
+      entries: { blockId: source.blockId, view: source.view, blocks },
+    }
+  }
+  return checklists
+}
+
+/** The checklist of entry blocks block `sectionId` shows, if it shows one. */
+function entryChecklistFor(sectionId: string): BlockChecklistState | null {
+  return entryChecklistsState.checklists[sectionId] ?? null
+}
 
 /**
  * DR-0037: the list a block shows. A checklist block names its own list in
@@ -95,11 +226,21 @@ export async function checklistListReady(id: DocumentId): Promise<boolean> {
 }
 
 interface BlockChecklistState {
+  /** The list document, or for entry blocks the page that holds them. */
   sourceId: DocumentId
   section: string
   sectionId: string
+  /**
+   * The entries in order, as the list writers change them. For entry
+   * blocks, each names the entry's block (`checklistEntryAnnotation`).
+   */
   annotations: ReferenceAnnotation[]
   items: ChecklistItemState[]
+  /**
+   * DR-0060: set when the entries are blocks inside block `blockId` of the
+   * page `sourceId`, in their order, each read whole.
+   */
+  entries?: { blockId: string; view: boolean; blocks: readonly CoreBlock[] }
 }
 
 export function blockChecklistKey(sourceId: DocumentId, section: string) {
@@ -221,6 +362,11 @@ export function refreshBlockChecklistsOnNetworkChange(): void {
 
 /** Recompute a view's rows from the item values already received. */
 function refreshBlockChecklistItems(key: string): void {
+  if (isEntryChecklistKey(key)) {
+    // DR-0060: the rows are derived from the page and these values.
+    entryChecklistsState.revision += 1
+    return
+  }
   const state = blockChecklistsState.blockChecklists[key]
   if (!state) return
   const { values, redacted, unanswered } = blockChecklistMaps(key)
@@ -245,7 +391,8 @@ function refreshBlockChecklistItems(key: string): void {
  */
 function syncBlockChecklistItemSockets(
   key: string,
-  sourceId: DocumentId,
+  /** The list the entries are parts of; none for pages entries point at. */
+  sourceId: DocumentId | undefined,
   annotations: ReferenceAnnotation[],
 ): void {
   const { values, redacted, unanswered } = blockChecklistMaps(key)
@@ -457,6 +604,7 @@ function stopBlockChecklist(key: string): void {
   blockChecklistItemValues.delete(key)
   blockChecklistItemRedacted.delete(key)
   blockChecklistItemUnanswered.delete(key)
+  entryPagesAsked.delete(key)
   if (key in blockChecklistsState.blockChecklists) {
     const next = { ...blockChecklistsState.blockChecklists }
     delete next[key]
@@ -469,6 +617,7 @@ function stopAllBlockChecklists(): void {
     ...blockChecklistSourceSockets.keys(),
     ...blockChecklistReplicas.keys(),
     ...blockChecklistItemSockets.keys(),
+    ...entryPagesAsked.keys(),
     ...Object.keys(blockChecklistsState.blockChecklists),
   ])) {
     stopBlockChecklist(key)
@@ -603,6 +752,8 @@ function sectionChecklistSource(sectionId: string) {
 }
 
 export function blockChecklistItems(sectionId: string): ChecklistItemState[] {
+  const entries = entryChecklistFor(sectionId)
+  if (entries) return entries.items
   const source = sectionChecklistSource(sectionId)
   if (!source) return checklistItemsState.checklistItems
   return blockChecklist(source.sourceId, source.section)?.items ?? []
@@ -611,8 +762,18 @@ export function blockChecklistItems(sectionId: string): ChecklistItemState[] {
 export function blockChecklistForSection(
   sectionId: string,
 ): BlockChecklistState | null {
+  const entries = entryChecklistFor(sectionId)
+  if (entries) return entries
   const source = sectionChecklistSource(sectionId)
   return source ? blockChecklist(source.sourceId, source.section) : null
+}
+
+/**
+ * DR-0060: whether block `sectionId` shows a checklist whose entries are
+ * blocks of a page, rather than a list document's.
+ */
+export function holdsEntryBlocks(sectionId: string | undefined): boolean {
+  return sectionId !== undefined && entryChecklistFor(sectionId) !== null
 }
 
 /**
@@ -629,13 +790,22 @@ export async function refreshBlockChecklist(
   const state = blockChecklistForSection(sectionId)
   if (!state) return
   const key = blockChecklistKey(state.sourceId, state.section)
-  if (entryIds.length === 0) {
+  // DR-0060: an entry block shows what the page holds; only the page an
+  // entry points at is read again.
+  const documents = state.entries
+    ? entryIds.flatMap((id) => {
+        const page = entryPageOf(state, id)
+        return page ? [page.$ref] : []
+      })
+    : entryIds
+  if (state.entries && documents.length === 0) return
+  if (documents.length === 0) {
     await loadBlockChecklist(sectionId, state.sourceId, state.section)
     return
   }
   const { values, redacted, unanswered } = blockChecklistMaps(key)
   await Promise.all(
-    entryIds.map(async (id) => {
+    documents.map(async (id) => {
       try {
         const itemDocument = new WasmCrdtDocument()
         itemDocument.loadSnapshot(await readPageState(id))
@@ -669,20 +839,36 @@ export function setBlockChecklistEntryValue(
   const state = blockChecklistForSection(sectionId)
   // A nested path is left to the entry's subscription.
   if (!state || path === '' || path.includes('.')) return
+  // DR-0060: an entry block's own values change with the page at once; the
+  // values of a page an entry points at are kept by that page's id.
+  const document = state.entries ? entryPageOf(state, entryId)?.$ref : entryId
+  if (!document) return
   const key = blockChecklistKey(state.sourceId, state.section)
   const { values } = blockChecklistMaps(key)
-  const current = values.get(entryId) ?? {}
+  const current = values.get(document) ?? {}
   const properties =
     current.properties && typeof current.properties === 'object'
       ? (current.properties as Record<string, unknown>)
       : {}
   values.set(
-    entryId,
+    document,
     isProperty
       ? { ...current, properties: { ...properties, [path]: value } }
       : { ...current, [path]: value },
   )
   refreshBlockChecklistItems(key)
+}
+
+/** DR-0060: the page entry `entryId` of an entry-block checklist points at. */
+function entryPageOf(
+  state: BlockChecklistState,
+  entryId: string,
+): ChecklistEntryPage | null {
+  const item = state.items.find((entry) => entry.targetId === entryId)
+  const page = item?.entryBlock?.page
+  return page && item
+    ? { $ref: page, label: item.mapping.label, done: item.mapping.done }
+    : null
 }
 
 export function checklistListFor(sectionId?: string): ReferenceAnnotation[] {
@@ -702,6 +888,12 @@ export async function setChecklistList(
   // paste/draft paths, so normalize once to keep removed parents from
   // leaving orphaned indents.
   const normalized = normalizeChecklistIndents(next)
+  const entries = sectionId ? entryChecklistFor(sectionId) : null
+  if (entries) {
+    // DR-0060: what changed from the list on screen, written to the entries
+    // it names, so a change someone else made meanwhile stays.
+    return writeEntryChecklist(entries, entries.annotations, normalized)
+  }
   if (sectionId && blockChecklistForSection(sectionId)) {
     // DR-0051: `next` was computed from the list on screen; the replica may
     // already hold entries the screen does not show yet (one just added, or
@@ -766,6 +958,13 @@ export async function writeBlockChecklist(
 ): Promise<ReplicaWrite | null> {
   const state = blockChecklistForSection(sectionId)
   if (!state) return null
+  if (state.entries) {
+    // DR-0060: one update of the page, stored or rolled back with it.
+    const next = change(state.annotations)
+    if (!writeEntryChecklist(state, state.annotations, next)) return null
+    options.applied?.(next)
+    return { key: null, outcome: Promise.resolve('stored') }
+  }
   const key = blockChecklistKey(state.sourceId, state.section)
   try {
     if (!(await checklistListReady(state.sourceId))) {
@@ -792,6 +991,202 @@ export async function writeBlockChecklist(
     noticesState.editorError = errorText(error)
     return null
   }
+}
+
+/**
+ * DR-0060: the last whole value this session knew of an entry block it made
+ * or removed, by its id, so that adding it, and an undo or a redo that puts
+ * it back, writes it as it was: its label, its checked state, and the page
+ * it points at.
+ */
+const knownEntryBlocks = new Map<string, CoreBlock>()
+
+/** Remember an entry block whole, for the write that adds it (again). */
+export function rememberEntryBlock(entry: CoreBlock): void {
+  const { parent: _parent, ...whole } = entry
+  knownEntryBlocks.set(entry.id, whole)
+}
+
+/**
+ * Of `values` in their order, the ones that already stand in increasing
+ * order of `place`, as many as there can be: the entries a reorder leaves
+ * where they are, so only the others are moved.
+ */
+function longestOrdered<T>(values: readonly T[], place: (value: T) => number): Set<T> {
+  const tails: number[] = []
+  const previous: number[] = []
+  values.forEach((value, index) => {
+    const at = place(value)
+    let low = 0
+    let high = tails.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (place(values[tails[middle] as number] as T) < at) low = middle + 1
+      else high = middle
+    }
+    previous[index] = low > 0 ? (tails[low - 1] as number) : -1
+    tails[low] = index
+  })
+  const kept = new Set<T>()
+  let index = tails.length > 0 ? (tails[tails.length - 1] as number) : -1
+  while (index >= 0) {
+    kept.add(values[index] as T)
+    index = previous[index] as number
+  }
+  return kept
+}
+
+/**
+ * DR-0060, FR-CHECK-067: write a change of an entry-block checklist's list
+ * (`base`, the list on screen, made `wanted`) as changes of the entries it
+ * names, in one update of the page: the entries it leaves out are removed
+ * with their fields, the ones it adds are added whole where they go, the
+ * ones whose order it changes are moved before the entry that follows them,
+ * and the indents it changes are written as each entry's field. Nothing
+ * else is written, so entries another person added, moved, ticked, or
+ * relabelled meanwhile keep that change, and an entry another person
+ * removed stays removed (FR-CHECK-068). A list entry that names a document
+ * and no entry becomes an entry that points at that page.
+ */
+function writeEntryChecklist(
+  state: BlockChecklistState,
+  base: readonly ReferenceAnnotation[],
+  wanted: readonly ReferenceAnnotation[],
+): boolean {
+  const entries = state.entries
+  if (!entries || entries.view) return false
+  const parent = entries.blockId
+  return writePageBlocks((document, made) => {
+    const current = new Map(
+      readBlocksInside(document, parent).map((entry) => [entry.id, entry]),
+    )
+    const baseById = new Map(base.map((annotation) => [annotation.$ref as string, annotation]))
+    const wantedIds = new Set(wanted.map((annotation) => annotation.$ref as string))
+    const removed = [...baseById.keys()].filter(
+      (id) => !wantedIds.has(id) && current.has(id),
+    )
+    for (const id of removed) rememberEntryBlock(current.get(id) as CoreBlock)
+    if (removed.length > 0) made(document.removeBlockTrees(JSON.stringify(removed)))
+    // The entries the change shows, in its order: kept, put back, or new.
+    const shown: Array<{
+      id: string
+      indent: number
+      add: CoreBlock | null
+    }> = []
+    const named = new Set<string>()
+    for (const annotation of wanted) {
+      const id = annotation.$ref as string
+      if (named.has(id)) continue
+      named.add(id)
+      const indent = checklistIndent(annotation)
+      if (current.has(id)) {
+        shown.push({ id, indent, add: null })
+        continue
+      }
+      // Shown when the change was made and gone now: removed meanwhile.
+      if (baseById.has(id)) continue
+      const known = knownEntryBlocks.get(id)
+      if (known) {
+        shown.push({ id, indent, add: known })
+        continue
+      }
+      const mapping = checklistEntryMapping(annotation)
+      const entryId = newSectionId() as string
+      shown.push({
+        id: entryId,
+        indent,
+        add: {
+          id: entryId,
+          type: 'entry',
+          page: {
+            $ref: annotation.$ref,
+            label: mapping.label || 'title',
+            done: mapping.done || 'done',
+          },
+        },
+      })
+    }
+    // What keeps its order stays; the rest goes before what follows it,
+    // from the last entry up, so what follows is already in its place.
+    const basePlace = new Map(base.map((annotation, at) => [annotation.$ref as string, at]))
+    const stays = longestOrdered(
+      shown.filter((entry) => !entry.add && basePlace.has(entry.id)),
+      (entry) => basePlace.get(entry.id) as number,
+    )
+    let following: string | null = null
+    let moving: string[] = []
+    let movingBefore: string | null = null
+    const move = () => {
+      if (moving.length === 0) return
+      made(document.moveBlocks(JSON.stringify(moving), parent, movingBefore))
+      moving = []
+    }
+    for (let at = shown.length - 1; at >= 0; at -= 1) {
+      const entry = shown[at]
+      if (!entry) continue
+      if (stays.has(entry)) {
+        move()
+      } else if (entry.add) {
+        move()
+        const { indent: _indent, parent: _parent, ...whole } = entry.add
+        made(
+          document.addBlock(
+            JSON.stringify(entry.indent > 0 ? { ...whole, indent: entry.indent } : whole),
+            following,
+            parent,
+          ),
+        )
+        const page = checklistEntryPage(whole.page)
+        if (page) made(document.setReference(page.$ref, 'properties'))
+      } else {
+        if (moving.length === 0) movingBefore = following
+        moving.unshift(entry.id)
+      }
+      following = entry.id
+    }
+    move()
+    for (const entry of shown) {
+      if (entry.add) continue
+      const was = baseById.get(entry.id)
+      if (was && checklistIndent(was) === entry.indent) continue
+      made(
+        setBlockFields(document, entry.id, {
+          indent: entry.indent > 0 ? entry.indent : null,
+        }),
+      )
+    }
+  })
+}
+
+/**
+ * DR-0060, FR-CHECK-067: change fields of the entry block `entryId` of the
+ * open page (its `checked`, `label`, or `indent`) one by one, in one update
+ * of the page; a change someone else makes to its other fields stays. An
+ * entry that is gone is not written (FR-CHECK-068).
+ */
+export function setChecklistEntryFields(
+  entryId: string,
+  fields: Readonly<Record<string, unknown>>,
+): boolean {
+  return writePageBlocks((document, made) => {
+    made(setBlockFields(document, entryId, fields))
+  })
+}
+
+/**
+ * DR-0060: point the entry block `entryId` of the open page at a page, whose
+ * properties then give its label and checked state, or, with null, back at
+ * the values it holds itself. The page goes into the register of what the
+ * page depends on, for its properties.
+ */
+export function setChecklistEntryPage(
+  entryId: string,
+  page: ChecklistEntryPage | null,
+): boolean {
+  return writePageBlocks((document, made) => {
+    made(document.patchBlock(entryId, JSON.stringify({ page })))
+    if (page) made(document.setReference(page.$ref, 'properties'))
+  })
 }
 
 /**
@@ -907,13 +1302,57 @@ export function syncBlockChecklists() {
     }
     void loadBlockChecklist(section.id, source.sourceId, source.section)
   }
+  // DR-0060: an entry block holds its values; one that points at a page
+  // reads them from that page, by a subscription of its own (FR-CHECK-062–065).
+  for (const state of Object.values(entryChecklistsState.checklists)) {
+    const key = blockChecklistKey(state.sourceId, state.section)
+    wanted.add(key)
+    untrack(() =>
+      watchEntryPages(key, checklistEntryPages(state.entries?.blocks ?? [])),
+    )
+  }
   const stale = [
     ...new Set([
       ...Object.keys(blockChecklistsState.blockChecklists),
       ...blockChecklistReplicas.keys(),
+      ...blockChecklistItemSockets.keys(),
+      ...entryPagesAsked.keys(),
     ]),
   ].filter((key) => !wanted.has(key))
   for (const key of stale) stopBlockChecklist(key)
+}
+
+/** The pages entries point at whose first values were asked for, by key. */
+const entryPagesAsked = new Map<string, Set<DocumentId>>()
+
+/**
+ * Subscribe to the pages the entries of an entry-block checklist point at,
+ * and read each one's first values once; the rows follow what arrives.
+ */
+function watchEntryPages(key: string, pages: ReferenceAnnotation[]): void {
+  const { redacted } = blockChecklistMaps(key)
+  const refused = redacted.size
+  // A page an entry points at is a page of its own, not a part of this one.
+  syncBlockChecklistItemSockets(key, undefined, pages)
+  let asked = entryPagesAsked.get(key)
+  if (!asked) {
+    asked = new Set()
+    entryPagesAsked.set(key, asked)
+  }
+  const current = new Set(pages.map((page) => page.$ref))
+  for (const id of asked) if (!current.has(id)) asked.delete(id)
+  const fresh = pages.filter((page) => !asked.has(page.$ref))
+  for (const page of fresh) asked.add(page.$ref)
+  // A page the device may not read is redacted without a subscription.
+  if (fresh.length === 0) {
+    if (redacted.size !== refused) queueBlockChecklistRefresh(key)
+    return
+  }
+  void readBlockChecklistItemValues(key, fresh)
+    .then(() => queueBlockChecklistRefresh(key))
+    .catch((error) => {
+      noticesState.editorError = errorText(error)
+    })
 }
 
 export function stopBlockChecklistsOnPageChange() {

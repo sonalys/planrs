@@ -8,6 +8,7 @@ import {
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import {
+  addPageBlocks,
   insertPageBlock,
   movePageBlock,
   movePageBlocksAfter,
@@ -476,6 +477,89 @@ describe('blocks inside a block', () => {
     expect(readBlocksInside(wasm, 'b2').map(({ label }) => label)).toEqual([
       'One',
       'Two',
+    ])
+  })
+
+  it('adds entries with where they lie, their places, and their fields in the editor transaction, as the core reads them', () => {
+    // FR-CHECK-070, FR-COLLAB-033, FR-COLLAB-035: one transaction of the
+    // JavaScript replica, so the editor's history holds it as one step.
+    const { doc, write, sent, structural, wasm, roots, jsIds } = checklistPage()
+    const undo = new Y.UndoManager(pageBlockTypes(doc), {
+      trackedOrigins: new Set([PAGE_STRUCTURE_ORIGIN]),
+    })
+    write((current) =>
+      expect(
+        addPageBlocks(current, [
+          {
+            block: { id: 'e3', type: 'entry', checked: true, label: '<p>Three</p>', indent: 1 },
+            parent: 'b2',
+            before: 'e2',
+          },
+          {
+            block: { id: 'e4', type: 'entry', checked: false, label: 'Four', parent: 'b9' },
+            parent: 'b2',
+          },
+          // Its parent is not shown, nor added before it: left out.
+          { block: { id: 'e5', type: 'entry', label: 'Five' }, parent: 'gone' },
+        ]),
+      ).toBe(2),
+    )
+    expect(sent).toHaveLength(1)
+    expect(structural).toEqual([true])
+    expect(jsIds()).toEqual(['b1', 'b2', 'b4'])
+    expect(roots().blocks.get('e3')).toEqual({ id: 'e3', type: 'entry' })
+    expect(roots().fields.get('e3|label')).toBe('<p>Three</p>')
+    expect(roots().parents.get('e4')).toBe('b2')
+    expect(readBlocksInside(wasm, 'b2')).toEqual([
+      { id: 'e1', type: 'entry', checked: false, label: 'One', indent: 0, parent: 'b2' },
+      { id: 'e3', type: 'entry', checked: true, label: '<p>Three</p>', indent: 1, parent: 'b2' },
+      { id: 'e2', type: 'entry', checked: true, label: 'Two', indent: 0, parent: 'b2' },
+      { id: 'e4', type: 'entry', checked: false, label: 'Four', parent: 'b2' },
+    ])
+
+    // A block the document shows is changed in its place; a null field goes.
+    write((current) =>
+      addPageBlocks(current, [
+        { block: { id: 'e3', type: 'entry', indent: null }, parent: 'b2', before: 'e1' },
+      ]),
+    )
+    expect(readBlocksInside(wasm, 'b2').map(({ id }) => id)).toEqual([
+      'e1',
+      'e3',
+      'e2',
+      'e4',
+    ])
+    expect(readBlock(wasm, 'e3')).toEqual({
+      id: 'e3',
+      type: 'entry',
+      checked: true,
+      label: '<p>Three</p>',
+      parent: 'b2',
+    })
+
+    // The editor's undo takes the steps back, fields and places included.
+    while (undo.canUndo()) undo.undo()
+    expect(readBlocksInside(wasm, 'b2').map(({ id }) => id)).toEqual(['e1', 'e2'])
+    expect(roots().fields.has('e3|label')).toBe(false)
+  })
+
+  it('puts a removed entry back whole at the place asked for', () => {
+    // FR-CHECK-069, FR-CHECK-070: a place the order kept for the gone block
+    // is not its.
+    const { write, wasm, roots } = checklistPage()
+    write((current) => {
+      removePageBlockTrees(current, ['e1'])
+      current.order.push(['e1'])
+    })
+    write((current) =>
+      addPageBlocks(current, [
+        { block: { id: 'e1', type: 'entry', label: 'Again' }, parent: 'b2', before: 'e2' },
+      ]),
+    )
+    expect(roots().order.toArray().filter((id) => id === 'e1')).toHaveLength(1)
+    expect(readBlocksInside(wasm, 'b2').map(({ id, label }) => [id, label])).toEqual([
+      ['e1', 'Again'],
+      ['e2', 'Two'],
     ])
   })
 

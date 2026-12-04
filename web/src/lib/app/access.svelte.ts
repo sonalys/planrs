@@ -654,6 +654,11 @@ export function canWriteReference(
 
 export function checklistItemCanWrite(item: ChecklistItemState): boolean {
   if (!accessState.pageCanWrite) return false
+  // DR-0060: an entry block is written with the page that holds it; one
+  // that points at a page writes that page's values too.
+  if (item.entryBlock) {
+    return item.entryBlock.page === null || canWriteReference(item.entryBlock.page)
+  }
   const parentId =
     linkedChecklistState.checklistSourceId ||
     routingState.selectedId ||

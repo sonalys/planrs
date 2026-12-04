@@ -263,13 +263,22 @@ export async function createChecklistSourceDocument(
 }
 
 /**
- * FR-CHECK-054: a checklist block made from the block menu or a slash
- * command, with an empty list of its own under the page. The block names the
- * list at once and can be placed straight away; the list is made meanwhile,
- * and reads and writes of it wait for that. The block starts with no entries
- * shown, so its first entry can be typed at once (FR-CHECK-026).
+ * FR-CHECK-054, FR-CHECK-070: a checklist block made from the block menu or
+ * a slash command. Its entries are blocks inside it, in the page (DR-0060),
+ * so the block alone is the new checklist and nothing else is made. The
+ * block starts with no entries, so its first entry can be typed at once
+ * (FR-CHECK-026).
+ *
+ * A page made before FR-CHECK-054 whose own checklist section still holds
+ * entries shows them in a block that names no list and holds no entries; a
+ * new block there gets an empty list document of its own under the page, as
+ * before: the block names the list at once and can be placed straight away,
+ * the list is made meanwhile, and reads and writes of it wait for that.
  */
 export function newChecklistBlock(sectionId: SectionId): PageSectionEntry {
+  if (checklistItemsState.checklistRefs.length === 0) {
+    return { id: sectionId, type: 'checklist' }
+  }
   const listId = newDocumentId()
   const pageId = routingState.selectedId
   notePendingChecklistList(

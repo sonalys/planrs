@@ -28,7 +28,7 @@ import { listRoot, mapRoot } from './pageBody'
  *
  * These helpers mirror the Rust document API (`insert_page_block`,
  * `remove_page_block`, `set_page_block`, `set_page_blocks`,
- * `remove_block_trees` in `src/crdt.rs`).
+ * `remove_block_trees`, `add_blocks` in `src/crdt.rs`).
  */
 const PAGE_BLOCKS_ROOT = mapRoot('blocks')
 const PAGE_BLOCK_ORDER_ROOT = listRoot('display-order')
@@ -37,6 +37,14 @@ const FIELDS_ROOT = mapRoot('fields')
 
 /** What separates a block's id from a field's name in a key of `map:fields`. */
 const FIELD_KEY_SEPARATOR = '|'
+
+/**
+ * DR-0060: the values a block of each type keeps as fields, one entry of
+ * `map:fields` each, as `block_fields` in `src/crdt.rs` names them.
+ */
+const BLOCK_FIELDS: Readonly<Record<string, readonly string[]>> = {
+  entry: ['checked', 'label', 'indent'],
+}
 
 /** Origin of a structural write the app makes to the page document. */
 export const PAGE_STRUCTURE_ORIGIN = 'planrs-page-structure'
@@ -284,6 +292,79 @@ export function insertPageBlock(
   index: PageBlockPlace,
 ): boolean {
   return insertPageBlocks(roots, [block], index)
+}
+
+/**
+ * A block to add: the block read whole (its fields beside its other values,
+ * `parent` ignored), the block it lies inside or none for the top, and the
+ * block it goes before or none for last.
+ */
+export interface NewPageBlock {
+  block: object
+  parent?: string | null
+  before?: string | null
+}
+
+/**
+ * DR-0060: add `blocks` in their order, each with where it lies
+ * (`map:parents`), its place in the order before the block it names or last,
+ * and its fields (`map:fields`, a `null` value removing one), as
+ * `add_blocks` in `src/crdt.rs` does: the editor's transaction can then add
+ * a checklist's entries with the text around them as one step of its
+ * history. A block the document already shows is changed and keeps its
+ * place; a block whose parent is neither shown nor added before it is left
+ * out. Returns how many were added. The caller makes it one transaction.
+ */
+export function addPageBlocks(
+  roots: PageBlockRoots,
+  blocks: readonly NewPageBlock[],
+): number {
+  const shown = new Set(allShownEntries(roots).map(({ block }) => block.id))
+  let added = 0
+  for (const { block, parent, before } of blocks) {
+    const { parent: _lies, ...record } = stored(block)
+    const id = blockId(record)
+    if (id.includes(FIELD_KEY_SEPARATOR)) {
+      throw new Error(`a block's id may not hold '${FIELD_KEY_SEPARATOR}'`)
+    }
+    if (parent != null && (parent === id || !shown.has(parent))) continue
+    const type = typeof record.type === 'string' ? record.type : ''
+    const fields: Array<[string, unknown]> = []
+    for (const name of BLOCK_FIELDS[type] ?? []) {
+      if (!(name in record)) continue
+      fields.push([name, record[name]])
+      delete record[name]
+    }
+    // Where it lies is its entry of `map:parents`, not the block's.
+    if (parent != null) {
+      if (roots.parents.get(id) !== parent) roots.parents.set(id, parent)
+    } else if (roots.parents.has(id)) {
+      roots.parents.delete(id)
+    }
+    if (JSON.stringify(roots.blocks.get(id)) !== JSON.stringify(record)) {
+      roots.blocks.set(id, record as PageBlock)
+    }
+    for (const [name, value] of fields) {
+      const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
+      if (value === null) {
+        if (roots.fields.has(key)) roots.fields.delete(key)
+      } else if (!roots.fields.has(key) || roots.fields.get(key) !== value) {
+        roots.fields.set(key, value)
+      }
+    }
+    if (!shown.has(id)) {
+      // A place the list kept for a block that was gone is not its.
+      deleteOrderIndexes(roots.order, orderIndexesOf(roots.order, id))
+      const at =
+        before != null && roots.blocks.has(before)
+          ? roots.order.toArray().indexOf(before)
+          : -1
+      roots.order.insert(at < 0 ? roots.order.length : at, [id])
+    }
+    shown.add(id)
+    added += 1
+  }
+  return added
 }
 
 /**

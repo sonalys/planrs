@@ -872,11 +872,20 @@ export async function connectDocument(id: DocumentId): Promise<void> {
 
 let snapshotRefreshFrame: number | null = null
 
-/** Whether `transaction` changed the page's blocks or their order. */
+/**
+ * Whether `transaction` changed the page's blocks: the blocks, their order,
+ * where each lies, or their fields (DR-0060), such as a checklist's entries
+ * the editor added or its undo took back.
+ */
 function changesPageBlocks(doc: Y.Doc, transaction: Y.Transaction): boolean {
-  const { blocks, order } = pageBlockRoots(doc)
+  const { blocks, order, parents, fields } = pageBlockRoots(doc)
   const changed: ReadonlyMap<unknown, unknown> = transaction.changed
-  return changed.has(blocks) || changed.has(order)
+  return (
+    changed.has(blocks) ||
+    changed.has(order) ||
+    changed.has(parents) ||
+    changed.has(fields)
+  )
 }
 
 function scheduleSnapshotRefresh(): void {
@@ -966,6 +975,49 @@ export function applySectionValues(entries: Array<[string, unknown]>): void {
   } catch (error) {
     noticesState.editorError = errorText(error)
   }
+}
+
+/**
+ * DR-0060: change the open page's blocks through the core. `write` makes its
+ * changes to the page's WASM copy and hands each update to `made`; they go
+ * out as one update of the page, and the page shows them at once. What the
+ * copy took before a change the core refused goes out too, so the copy and
+ * the page never differ. False when nothing could be written (read-only, not
+ * connected) or the core refused a change.
+ */
+export function writePageBlocks(
+  write: (document: WasmCrdtDocument, made: (update: Uint8Array) => void) => void,
+): boolean {
+  const document = pageDocumentState.crdt
+  if (!document) return false
+  if (!requireLocalWrite()) return false
+  if (!pageDocumentState.socket) {
+    noticesState.editorError = 'Connect to a page before editing'
+    return false
+  }
+  const updates: Uint8Array[] = []
+  let refused: unknown = null
+  try {
+    write(document, (update) => {
+      if (update.length > 0) updates.push(update)
+    })
+  } catch (error) {
+    refused = error
+  }
+  if (updates.length > 0) {
+    sendPageUpdate(
+      updates.length === 1
+        ? (updates[0] as Uint8Array)
+        : Y.mergeUpdates(updates),
+    )
+    refreshSnapshot()
+    touchSelectedDocument()
+  }
+  if (refused !== null) {
+    noticesState.editorError = errorText(refused)
+    return false
+  }
+  return true
 }
 
 /**

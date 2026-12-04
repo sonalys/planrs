@@ -7,6 +7,7 @@ import {
   type ChecklistDraft,
   checklistDoneProperty,
   type ChecklistItemState,
+  ENTRY_BLOCK_MAPPING,
 } from '@/lib/models/checklist'
 import {
   checklistIndent,
@@ -17,6 +18,7 @@ import {
 import {
   type DocumentId,
   newDocumentId,
+  newSectionId,
   tryDocumentId,
   uuidv7,
 } from '@/lib/models/ids'
@@ -43,6 +45,7 @@ import {
   checklistListFor,
   checklistListReady,
   noteRefusedChecklistEntry,
+  rememberEntryBlock,
   seedBlockChecklistEntry,
   setChecklistList,
   writeBlockChecklist,
@@ -377,33 +380,48 @@ function makeBlockChecklistEntry(
 }
 
 /**
+ * DR-0060, FR-CHECK-070: a new entry of a checklist whose entries are blocks
+ * of the page: an `entry` block with its label (rich text) and its checked
+ * state, added inside the checklist block by the list write that places it.
+ */
+function makeEntryBlock(label: string): ReferenceAnnotation {
+  const id = newSectionId() as string as DocumentId
+  rememberEntryBlock({ id, type: 'entry', checked: false, label })
+  return { $ref: id, properties: { ...ENTRY_BLOCK_MAPPING } }
+}
+
+/**
  * Creates one checklist entry and inserts it after `draft.afterTargetId`,
  * then moves the draft below it so later entries keep their order.
  */
 async function createChecklistEntry(
   draft: ChecklistDraft,
-  plain: string,
+  html: string,
   indent: number,
 ): Promise<void> {
   if (isReadOnlyView(draft.sectionId)) return
+  const plain = richTextToPlainText(html)
   const block = blockChecklistForSection(draft.sectionId)
   // FR-CHECK-054: an entry is a part of its list, so a list that is still
   // being made must exist before the entry is placed under it.
   if (block && !(await checklistListReady(block.sourceId))) {
     throw new Error('This checklist could not be created')
   }
-  const made = block
-    ? makeBlockChecklistEntry(draft.sectionId, block.sourceId, plain)
-    : null
-  const reference = made
-    ? made.reference
-    : await createChecklistDocument(
-        plain,
-        false,
-        linkedChecklistState.checklistSourceId ||
-          routingState.selectedId ||
-          undefined,
-      )
+  const made =
+    block && !block.entries
+      ? makeBlockChecklistEntry(draft.sectionId, block.sourceId, plain)
+      : null
+  const reference = block?.entries
+    ? makeEntryBlock(html)
+    : made
+      ? made.reference
+      : await createChecklistDocument(
+          plain,
+          false,
+          linkedChecklistState.checklistSourceId ||
+            routingState.selectedId ||
+            undefined,
+        )
   const entry = { ...reference, indent }
   const created = tryDocumentId(reference.$ref)
   // The entry follows the one the row followed when it was entered; redo
@@ -503,7 +521,7 @@ function queueChecklistEntry(
 ): Promise<void> {
   const plain = richTextToPlainText(html)
   const job = checklistEntryQueue.then(() =>
-    createChecklistEntry(draft, plain, indent),
+    createChecklistEntry(draft, html, indent),
   )
   checklistEntryQueue = job.catch((error) => {
     noticesState.editorError = `Could not add "${plain}": ${errorText(error)}`

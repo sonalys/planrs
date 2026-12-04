@@ -25,6 +25,7 @@ import {
   checklistListFor,
   refreshBlockChecklist,
   setBlockChecklistEntryValue,
+  setChecklistEntryFields,
   setChecklistList,
 } from './blockChecklists.svelte'
 import { beginChecklistDraft } from './checklistEntries.svelte'
@@ -70,8 +71,9 @@ class ChecklistItemsState {
       // DR-0057: a checklist or view object on one of the page's canvases.
       pageSectionsState.pageAndCanvasSections.some(
         (section) =>
-          // FR-CHECK-054: a checklist block that names its own list.
-          (section.type === 'checklist' && section.checklist !== undefined) ||
+          // FR-CHECK-054: a checklist block that names its own list, or,
+          // DR-0060, holds its entries as blocks inside it.
+          section.type === 'checklist' ||
           // DR-0037: a view whose block is a checklist of another page.
           (section.type === 'view' &&
             !section.draft &&
@@ -195,6 +197,13 @@ async function updateChecklistValue(
 ): Promise<boolean> {
   if (path === '') return false
   if (!checklistItemCanWrite(item)) return false
+  if (item.entryBlock && item.entryBlock.page === null) {
+    // DR-0060: a field of the entry's block, in one update of the page.
+    if (!force && checklistValueMatches(item, path, value)) return true
+    return setChecklistEntryFields(item.targetId, { [path]: value })
+  }
+  // An entry that points at a page writes that page.
+  const document = item.entryBlock?.page ?? item.targetId
   const isProperty = checklistEntryPathIsProperty(item, path)
   const next =
     isProperty && booleanProperty
@@ -231,7 +240,7 @@ async function updateChecklistValue(
   }
   try {
     await withDocumentSocket(
-      item.targetId,
+      document,
       (checklistDocument, checklistSocket) => {
         const update = isProperty
           ? checklistDocument.setProperty(path, JSON.stringify(next))
@@ -328,9 +337,12 @@ async function writeChecklistLabel(
   ) {
     return
   }
+  // DR-0060: an entry block holds its label as rich text, like
+  // `checklist_label`.
+  const ownLabel = item.entryBlock?.page === null
   const isProperty = checklistEntryPathIsProperty(item, item.mapping.label)
   const next =
-    isProperty && item.mapping.label !== 'checklist_label'
+    isProperty && !ownLabel && item.mapping.label !== 'checklist_label'
       ? richTextToPlainText(value)
       : value
   // The editor reports HTML, so compare what would be stored: an untouched
@@ -355,19 +367,21 @@ async function writeChecklistLabel(
       },
     })
   }
-  if (isProperty && item.mapping.label === 'title') {
+  if (isProperty && !ownLabel && item.mapping.label === 'title') {
     const title = typeof next === 'string' ? next : ''
+    // An entry that points at a page renames that page.
+    const document = item.entryBlock?.page ?? item.targetId
     documentsState.pageTitles = {
       ...documentsState.pageTitles,
-      [item.targetId]: title,
+      [document]: title,
     }
-    documentsState.documents = documentsState.documents.map((document) =>
-      document.id === item.targetId
+    documentsState.documents = documentsState.documents.map((summary) =>
+      summary.id === document
         ? {
-            ...document,
-            properties: { ...document.properties, title },
+            ...summary,
+            properties: { ...summary.properties, title },
           }
-        : document,
+        : summary,
     )
   }
 }
