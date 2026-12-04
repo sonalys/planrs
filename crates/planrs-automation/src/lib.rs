@@ -2122,8 +2122,7 @@ mod tests {
         ticks.when = vec![Trigger::Changed {
             handle: "tasks.checked".into(),
         }];
-        let one = page_entry_done();
-        let mut entry = one.clone();
+        let mut entry = page_entry_done();
         entry.when = vec![Trigger::Changed {
             handle: "task".into(),
         }];
@@ -2477,7 +2476,7 @@ mod tests {
         );
         // A list of other pages, or a value of another page, needs the
         // device.
-        let mut other_pages = scheduled.clone();
+        let mut other_pages = scheduled;
         if let Some(Handle::List { in_page, .. }) = other_pages.context.get_mut("tasks") {
             *in_page = false;
         }
