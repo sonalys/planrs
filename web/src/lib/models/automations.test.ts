@@ -695,7 +695,7 @@ describe('automations in the core', () => {
     // The editor takes Build out with a deletion across sections.
     const editor = new Y.Doc()
     Y.applyUpdate(editor, page.encodeState())
-    let removal = new Uint8Array()
+    let removal: Uint8Array = new Uint8Array()
     editor.on('update', (update: Uint8Array) => {
       removal = update
     })
