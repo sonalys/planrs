@@ -464,10 +464,14 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-117** When a view's block is a checklist whose entries are
   blocks of its page (DR-0060), the system shall show those entries in their
   order on that page, each with its checked state and label, and an entry
-  that points at a page with that page's label and checked state; the view
-  and its preview shall follow a change to any of those entries on that page
-  without a reload. A checklist that names a list document of its own keeps
-  showing that list's entries.
+  that points at a page with that page's label and checked state. The view
+  shall hold only the page and the block it names, and no entry of its own:
+  an entry added to, removed from, or moved in that checklist on its page
+  shall appear, disappear, or move in the view and its preview without a
+  reload, and so shall a change to an entry's checked state or label. When
+  that checklist is removed from its page, the view shall show no entries
+  and say so in its place (`FR-SECTION-081`). A checklist that names a list
+  document of its own keeps showing that list's entries.
 
 ### Copying, removing, and pasting whole blocks
 
@@ -946,7 +950,12 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   `entryChecklistSource` in `blockChecklists.svelte.ts`) with the viewed
   page's entries, follows a change of an entry's label and tick, shows a
   page-pointing entry with its page's values, and writes nothing through it
-  (`FR-CHECK-020`–`021` in `ChecklistBlock.spec.md`).
+  (`FR-CHECK-020`–`021` in `ChecklistBlock.spec.md`); it shows an entry
+  added to the viewed checklist in its place, drops one removed, and moves
+  one moved, each through the one stream the view retained at the start, and
+  once the checklist is removed from its page the view has no rows and
+  resolves to "The block this view shows was removed from …"
+  (`resolveViewTarget` in `viewSource.svelte.ts`).
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.

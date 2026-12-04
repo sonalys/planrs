@@ -2,7 +2,12 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
-import { pageBlockRoots, setPageBlocks } from '@/lib/collab/pageBlocks'
+import {
+  addPageBlocks,
+  pageBlockRoots,
+  removePageBlock,
+  setPageBlocks,
+} from '@/lib/collab/pageBlocks'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
 
@@ -11,7 +16,10 @@ import { newDocumentId, newSectionId } from '@/lib/models/ids'
  * shows those entries, read from that page and live, read-only to everyone
  * (FR-CHECK-020, FR-CHECK-021, FR-CHECK-046, FR-SECTION-117); an entry that
  * points at a page shows that page's label and checked state, read by a
- * subscription of its own (FR-CHECK-062–065).
+ * subscription of its own (FR-CHECK-062–065). A view is only a pointer: an
+ * entry added to, removed from, or moved in the viewed checklist shows in the
+ * view through the stream it already holds, and the checklist removed leaves
+ * the view nothing to show but why (FR-SECTION-117, FR-SECTION-081).
  */
 
 const fake = vi.hoisted(() => {
@@ -65,6 +73,8 @@ const { pageDocumentState, refreshSnapshot } = await import(
 const { routingState } = await import('./routing.svelte')
 const { accessState } = await import('./access.svelte')
 const { retainViewSource } = await import('./viewSources.svelte')
+const { resolveViewTarget } = await import('./viewSource.svelte')
+const { pageSectionsState } = await import('./pageSections.svelte')
 const {
   blockChecklistForSection,
   blockChecklistItems,
@@ -180,6 +190,127 @@ describe('a view of a checklist whose entries are blocks of its page', () => {
     // Nothing is written through the view.
     expect(await setChecklistList(view, [])).toBe(false)
     expect(rows()).toHaveLength(2)
+    release()
+  })
+})
+
+/**
+ * The open page holds one view of block `list` of a page streamed with
+ * `sourcePage()`'s content, retained once. `change` makes a change on the
+ * viewed page and sends it down that one stream, as the server would.
+ */
+function openView() {
+  const viewed = newDocumentId()
+  const view = newSectionId()
+  const document = new WasmCrdtDocument()
+  document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+  document.insertPageBlock(
+    0,
+    JSON.stringify({ id: view, type: 'view', view: { $ref: viewed, block: 'list' } }),
+  )
+  routingState.selectedId = newDocumentId()
+  pageDocumentState.crdt = document
+  pageDocumentState.socket = { sendUpdate: () => {} } as unknown as DocumentSocket
+  refreshSnapshot()
+
+  const source = sourcePage()
+  const release = retainViewSource(viewed)
+  const stream = socketOf(viewed, 'stream')
+  stream.handlers.onInitial?.(Y.encodeStateAsUpdate(source))
+
+  const change = (make: (roots: ReturnType<typeof pageBlockRoots>) => void) => {
+    const updates: Uint8Array[] = []
+    const record = (update: Uint8Array) => updates.push(update)
+    source.on('update', record)
+    source.transact(() => make(pageBlockRoots(source)))
+    source.off('update', record)
+    for (const update of updates) stream.handlers.onUpdate?.(update, null)
+  }
+  const rows = () =>
+    blockChecklistItems(view).map((item) => ({
+      id: item.targetId,
+      label: item.label,
+    }))
+  // Every change reached the view through the stream retained at the start.
+  const streams = () =>
+    fake.sockets.filter(
+      (socket) => socket.documentId === viewed && socket.mode.kind === 'stream',
+    )
+  return { view, change, rows, streams, stream, release }
+}
+
+describe('a view of a checklist is a pointer to it', () => {
+  // FR-SECTION-117
+  it('shows an entry added to the viewed checklist, in its place', () => {
+    const { view, change, rows, streams, stream, release } = openView()
+    expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
+
+    change((roots) =>
+      addPageBlocks(roots, [
+        {
+          block: { id: 'e3', type: 'entry', label: '<p>Call Ana</p>' },
+          parent: 'list',
+          before: 'e2',
+        },
+      ]),
+    )
+    expect(rows().map(({ id }) => id)).toEqual(['e1', 'e3', 'e2'])
+    expect(rows()[1]).toEqual({ id: 'e3', label: '<p>Call Ana</p>' })
+    expect(blockChecklistForSection(view)?.entries?.view).toBe(true)
+    expect(streams()).toEqual([stream])
+    release()
+  })
+
+  // FR-SECTION-117
+  it('drops an entry removed from the viewed checklist', () => {
+    const { change, rows, streams, stream, release } = openView()
+    expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
+
+    change((roots) => removePageBlock(roots, 'e1'))
+    expect(rows().map(({ id }) => id)).toEqual(['e2'])
+    expect(streams()).toEqual([stream])
+    release()
+  })
+
+  // FR-SECTION-117
+  it('moves an entry moved in the viewed checklist', () => {
+    const { change, rows, streams, stream, release } = openView()
+    expect(rows().map(({ id }) => id)).toEqual(['e1', 'e2'])
+
+    change((roots) => {
+      roots.order.delete(roots.order.toArray().indexOf('e1'), 1)
+      roots.order.push(['e1'])
+    })
+    expect(rows().map(({ id }) => id)).toEqual(['e2', 'e1'])
+    expect(rows()[1]).toEqual({ id: 'e1', label: '<p>Buy milk</p>' })
+    expect(streams()).toEqual([stream])
+    release()
+  })
+
+  // FR-SECTION-117, FR-SECTION-081
+  it('shows nothing but why once the viewed checklist is removed', () => {
+    const { view, change, rows, streams, stream, release } = openView()
+    // What the page's view block resolves, as the page body does.
+    const target = () => {
+      const config = pageSectionsState.pageSections.find(
+        (section) => section.id === view,
+      )?.view
+      if (!config) throw new Error('the view block is not on the page')
+      return resolveViewTarget(config)
+    }
+    expect(rows()).toHaveLength(2)
+    expect(target().status).toBe('ready')
+
+    change((roots) => removePageBlock(roots, 'list'))
+    expect(rows()).toEqual([])
+    expect(blockChecklistForSection(view)).toBeNull()
+    expect(target()).toEqual({
+      status: 'error',
+      message: expect.stringContaining(
+        'The block this view shows was removed from',
+      ),
+    })
+    expect(streams()).toEqual([stream])
     release()
   })
 })
