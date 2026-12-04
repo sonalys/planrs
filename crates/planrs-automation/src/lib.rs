@@ -1252,6 +1252,10 @@ mod tests {
             // 5,000 items charged as 5,000, 25 times over.
             "a.take(25).map(|x| big.take(1).count())",
             "a.take(25).map(|x| big.max())",
+            // FR-AUTO-139–FR-AUTO-141: each copies or reads every item.
+            "a.map(|x| b.take(999).append(x).count())",
+            "a.map(|x| b.take(500).append_all(b.take(499)).count())",
+            "a.map(|x| b.map(|y| \"\").join(\"\").len())",
         ] {
             let failed = evaluate(expression).unwrap_err();
             assert!(
@@ -1270,6 +1274,18 @@ mod tests {
         let failed = evaluate("big.sort().count()").unwrap_err();
         assert!(failed.contains("Size of array"), "{failed}");
         assert_eq!(evaluate("b.sort().first()"), Ok(json!(0)));
+        // FR-AUTO-139, FR-AUTO-140: appending to a list at the cap, or to
+        // a stored list past it, fails with the engine's size error.
+        for expression in [
+            "b.append(1)",
+            "big.append(1)",
+            "b.append_all([1])",
+            "[1].append_all(big)",
+        ] {
+            let failed = evaluate(expression).unwrap_err();
+            assert!(failed.contains("Size of array"), "{expression}: {failed}");
+        }
+        assert_eq!(evaluate("b.take(999).append(7).last()"), Ok(json!(7)));
     }
 
     // DR-0065, NFR-AUTO-002: one run's expressions share a budget, so a

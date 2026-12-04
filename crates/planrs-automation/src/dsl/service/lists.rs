@@ -1207,7 +1207,8 @@ mod tests {
         }
     }
 
-    // NFR-AUTO-002, FR-AUTO-101–FR-AUTO-106: every list and number
+    // NFR-AUTO-002, FR-AUTO-101–FR-AUTO-106, FR-AUTO-139–FR-AUTO-141:
+    // every list and number
     // function, given extreme, mixed, missing, and wrong arguments (lambdas
     // among them) in a seeded random order, ends soon with a value or an
     // error, never a panic; nothing a member writes allocates by a number.
@@ -1226,6 +1227,9 @@ mod tests {
             "unique",
             "take",
             "skip",
+            "append",
+            "append_all",
+            "join",
             "floor",
             "ceil",
             "abs",
