@@ -5,6 +5,7 @@
 
 use serde_json::{Map, Value};
 
+use crate::json::{self, JsonError};
 use crate::tree::{Attrs, Element, Marks, Node, Run, Text};
 use crate::{MAX_TYPE_DEPTH, WALK_DEPTH};
 
@@ -13,6 +14,20 @@ use crate::{MAX_TYPE_DEPTH, WALK_DEPTH};
 pub enum StoredError {
     Malformed,
     TooDeep,
+    /// A text holds a Yjs embed, and the read refuses one ([`Embeds::Refuse`]).
+    Embed,
+}
+
+/// What a read does with a Yjs embed: an insert of a text that is not a
+/// string. A text holding one reads with offsets short of Yrs's (DR-0068
+/// (b)), so a reader that checks a tree before it is bound or diffed
+/// refuses it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Embeds {
+    /// Leave it out, as [`from_stored_json`] does.
+    Skip,
+    /// Refuse the tree: [`StoredError::Embed`].
+    Refuse,
 }
 
 /// The stored shape of a value. Empty runs are not stored.
@@ -75,9 +90,22 @@ fn stored_children(nodes: &[Node], depth: usize) -> Vec<Value> {
 /// reads as JavaScript holds it ([`crate::javascript_numbers`]: `2.0` is 2,
 /// 9007199254740993 the double 9007199254740992), as from XML, so that
 /// tree → canonical form → tree is the identity; the bridge from Yrs
-/// (package 3) must read its values the same way.
+/// (package 4) must read its values the same way.
 pub fn from_stored_json(value: &Value) -> Result<Vec<Node>, StoredError> {
-    children(value, 0)
+    children(value, 0, Embeds::Skip)
+}
+
+/// Reads stored JSON text as a tree, as [`from_stored_json`] does, with
+/// embeds as `embeds` says. The text is bounded before it is parsed: one
+/// nested deeper than [`crate::MAX_JSON_NESTING`] is too deep, so no tree
+/// a value may hold is refused and no nesting stops the reader. It takes
+/// no size limit: a tree is what the core or a binding already holds.
+pub fn from_stored_json_str(json: &str, embeds: Embeds) -> Result<Vec<Node>, StoredError> {
+    let value = json::read(json).map_err(|error| match error {
+        JsonError::Malformed => StoredError::Malformed,
+        JsonError::TooDeep => StoredError::TooDeep,
+    })?;
+    children(&value, 0, embeds)
 }
 
 /// A value with its numbers as JavaScript holds them.
@@ -90,7 +118,7 @@ fn as_javascript(value: &Value) -> Value {
 /// The nodes of a list at `depth` (the top list at 0): each is a shared
 /// type one level deeper, a Yjs text as much as an element, and none may
 /// lie deeper than `MAX_TYPE_DEPTH`.
-fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
+fn children(value: &Value, depth: usize, embeds: Embeds) -> Result<Vec<Node>, StoredError> {
     let items = value.as_array().ok_or(StoredError::Malformed)?;
     if !items.is_empty() && depth >= MAX_TYPE_DEPTH {
         return Err(StoredError::TooDeep);
@@ -110,7 +138,7 @@ fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
             };
             let children = match object.get("children") {
                 None => Vec::new(),
-                Some(nested) => children(nested, depth + 1)?,
+                Some(nested) => children(nested, depth + 1, embeds)?,
             };
             out.push(Node::Element(Element {
                 name: name.to_owned(),
@@ -125,8 +153,10 @@ fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
             let mut runs = Vec::with_capacity(delta.len());
             for insert in delta {
                 let insert = insert.as_object().ok_or(StoredError::Malformed)?;
-                let Some(text) = insert.get("insert").and_then(Value::as_str) else {
-                    continue;
+                let text = match insert.get("insert") {
+                    Some(Value::String(text)) => text,
+                    Some(_) if embeds == Embeds::Refuse => return Err(StoredError::Embed),
+                    _ => continue,
                 };
                 let marks: Marks = match insert.get("attributes") {
                     None => Marks::new(),

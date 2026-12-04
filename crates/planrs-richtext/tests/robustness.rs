@@ -20,10 +20,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_richtext::Edit;
 use planrs_richtext::{
-    Attrs, Limits, MARK_COPY_FACTOR, MARK_OVERHEAD, MAX_FIELD_BYTES, Marks, Node, Parsed, Scope,
-    StoredError, align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json,
-    from_stored_json, is_canonical_v1, mentions, normalize, parse, parse_work, plain_text,
-    references, serialize, to_pm_json, to_stored_json,
+    Attrs, Embeds, Limits, MARK_COPY_FACTOR, MARK_OVERHEAD, MAX_FIELD_BYTES, MAX_JSON_NESTING,
+    Marks, Node, Parsed, PmError, Scope, StoredError, align_bytes, apply, conform, depth,
+    diff_plain, diff_rich, from_pm_json, from_pm_json_str, from_stored_json, from_stored_json_str,
+    is_canonical_v1, mentions, normalize, parse, parse_work, plain_text, references, serialize,
+    to_pm_json, to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -762,14 +763,21 @@ fn arbitrary_json_never_stops_the_json_readers() {
             value = json!({ "type": "doc", "content": [value] });
         }
         check("json readers", &value, || {
-            if let Ok(nodes) = from_pm_json(&value, Limits::BODY) {
-                spells_back(&nodes);
-                reads_consistently(&nodes);
+            let from_pm = from_pm_json(&value, Limits::BODY);
+            if let Ok(nodes) = &from_pm {
+                spells_back(nodes);
+                reads_consistently(nodes);
             }
-            match from_stored_json(&value) {
-                Ok(nodes) if depth(&nodes) < Limits::BODY.max_depth => reads_consistently(&nodes),
+            let stored = from_stored_json(&value);
+            match &stored {
+                Ok(nodes) if depth(nodes) < Limits::BODY.max_depth => reads_consistently(nodes),
                 Ok(_) | Err(StoredError::Malformed | StoredError::TooDeep) => {}
+                Err(StoredError::Embed) => panic!("only a strict read refuses an embed"),
             }
+            // Read from its text, as the browser hands it, the same.
+            let text = value.to_string();
+            assert_eq!(from_pm_json_str(&text, Limits::BODY), from_pm);
+            assert_eq!(from_stored_json_str(&text, Embeds::Skip), stored);
         });
     }
 }
@@ -940,11 +948,7 @@ fn values_near_the_mark_budget_spell_back_or_are_refused() {
                     "the same value either way"
                 );
             }
-            Err(error) => assert_eq!(
-                error,
-                planrs_richtext::PmError::TooLarge,
-                "{href} x {lines}"
-            ),
+            Err(error) => assert_eq!(error, PmError::TooLarge, "{href} x {lines}"),
         }
     }
     assert!(kept > 0 && refused > 0, "{kept} kept, {refused} refused");
@@ -1035,4 +1039,147 @@ fn mark_values_spelled_as_json_read_back_as_written() {
             }
         });
     }
+}
+
+/// How deeply JSON text nests arrays and objects, its strings holding no
+/// bracket.
+fn nesting(text: &str) -> usize {
+    let mut depth = 0_usize;
+    let mut most = 0;
+    for byte in text.bytes() {
+        match byte {
+            b'[' | b'{' => {
+                depth += 1;
+                most = most.max(depth);
+            }
+            b']' | b'}' => depth -= 1,
+            _ => {}
+        }
+    }
+    most
+}
+
+#[test]
+fn json_text_as_deep_as_a_tree_may_nest_reads() {
+    // DR-0068 (b): the deepest value a root holds, its text at
+    // `MAX_TYPE_DEPTH` carrying a mark whose value nests as deep as a `json`
+    // attribute may (127), reads from its stored and its ProseMirror JSON
+    // text, which nest exactly `MAX_JSON_NESTING` levels; one level more is
+    // too deep.
+    let quotes = Limits::ROOT.max_depth - 2;
+    let value = format!("{}[]{}", "[".repeat(126), "]".repeat(126));
+    let xml = format!(
+        "<rich-text v=\"1\">{}<p><_--x-mark json=\"{value}\">deep</_--x-mark></p>{}</rich-text>",
+        "<quote>".repeat(quotes),
+        "</quote>".repeat(quotes),
+    );
+    let Ok(Parsed::RichText(tree)) = parse(&xml, Limits::ROOT) else {
+        panic!("the deepest value is rich text");
+    };
+    assert_eq!(depth(&tree), Limits::ROOT.max_depth);
+
+    let stored = to_stored_json(&tree).to_string();
+    assert_eq!(nesting(&stored), MAX_JSON_NESTING);
+    assert_eq!(
+        from_stored_json_str(&stored, Embeds::Refuse).as_ref(),
+        Ok(&tree)
+    );
+    let deeper = stored.replacen("[]", "[[]]", 1);
+    assert_eq!(nesting(&deeper), MAX_JSON_NESTING + 1);
+    assert_eq!(
+        from_stored_json_str(&deeper, Embeds::Skip),
+        Err(StoredError::TooDeep)
+    );
+
+    let mut attrs = json!({});
+    for _ in 1..127 {
+        attrs = json!({ "k": attrs });
+    }
+    let mut node = json!({ "type": "p", "content": [{
+        "type": "text",
+        "text": "deep",
+        "marks": [{ "type": "x-mark", "attrs": attrs }],
+    }] });
+    for _ in 0..quotes {
+        node = json!({ "type": "quote", "content": [node] });
+    }
+    let doc = json!({ "type": "doc", "content": [node] });
+    let text = doc.to_string();
+    assert_eq!(nesting(&text), MAX_JSON_NESTING);
+    let read = from_pm_json_str(&text, Limits::ROOT);
+    assert!(
+        read.as_ref()
+            .is_ok_and(|nodes| depth(nodes) == Limits::ROOT.max_depth)
+    );
+    assert_eq!(read, from_pm_json(&doc, Limits::ROOT));
+    let deeper = text.replacen("{}", "{\"k\":{}}", 1);
+    assert_eq!(nesting(&deeper), MAX_JSON_NESTING + 1);
+    assert_eq!(
+        from_pm_json_str(&deeper, Limits::ROOT),
+        Err(PmError::TooDeep)
+    );
+}
+
+#[test]
+fn json_text_nested_past_any_tree_is_refused_without_recursion() {
+    // NFR-RELIABILITY-031: 100,000 nested arrays, closed or not, or nested
+    // objects, are refused before they are parsed, on a stack far too small for a
+    // reader that recursed once per level.
+    let levels = 100_000;
+    let inputs = [
+        format!("{}{}", "[".repeat(levels), "]".repeat(levels)),
+        "[".repeat(levels),
+        // Within the size limit: 25,000 objects.
+        format!("{}{}", "{\"a\":".repeat(levels / 4), "}".repeat(levels / 4)),
+        format!(
+            "{{\"type\":\"doc\",\"content\":{}{}}}",
+            "[".repeat(levels),
+            "]".repeat(levels)
+        ),
+    ];
+    let refused = std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            inputs
+                .iter()
+                .map(|input| {
+                    (
+                        from_stored_json_str(input, Embeds::Skip),
+                        from_pm_json_str(input, Limits::ROOT),
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .expect("a thread")
+        .join()
+        .expect("no overflow");
+    for outcome in refused {
+        assert_eq!(outcome, (Err(StoredError::TooDeep), Err(PmError::TooDeep)));
+    }
+    // Brackets inside strings are no nesting.
+    let brackets = format!("\"{}\\\"{}\"", "[".repeat(levels), "{".repeat(levels));
+    let text = format!("[{{\"text\":[{{\"insert\":{brackets}}}]}}]");
+    assert!(from_stored_json_str(&text, Embeds::Skip).is_ok());
+}
+
+#[test]
+fn a_strict_read_refuses_an_embed() {
+    // DR-0068 (b): a Yjs embed (an insert that is not a string) is left out
+    // by a tolerant read, so its text reads short of Yrs's offsets; a strict
+    // read refuses the tree instead.
+    let text = r#"[{"element":"p","children":[{"text":[{"insert":"a"},{"insert":{"image":"x"}},{"insert":"b"}]}]}]"#;
+    let skipped = from_stored_json_str(text, Embeds::Skip);
+    assert_eq!(
+        skipped,
+        from_stored_json(&serde_json::from_str(text).expect("JSON"))
+    );
+    assert_eq!(skipped.map(|nodes| plain_text(&nodes)), Ok("ab".to_owned()));
+    assert_eq!(
+        from_stored_json_str(text, Embeds::Refuse),
+        Err(StoredError::Embed)
+    );
+    assert_eq!(
+        from_stored_json_str(&text.replace(r#"{"image":"x"}"#, "5"), Embeds::Refuse),
+        Err(StoredError::Embed)
+    );
 }
