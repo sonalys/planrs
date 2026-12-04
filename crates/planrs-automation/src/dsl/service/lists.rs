@@ -342,7 +342,7 @@ fn register_combining(engine: &mut Engine) {
 }
 
 /// FR-AUTO-139: a new list of the items of the first argument, a list or
-/// nothing, then the others, in order. The first may be the variable
+/// nothing, then the others that are there, in order. The first may be the variable
 /// itself, which is read, never changed.
 fn appended(_: NativeCallContext<'_>, args: &mut [&mut Dynamic]) -> Outcome<Array> {
     let Some((list, items)) = args.split_first_mut() else {
@@ -355,7 +355,14 @@ fn appended(_: NativeCallContext<'_>, args: &mut [&mut Dynamic]) -> Outcome<Arra
     if let Some(list) = list {
         appended.extend(list.iter().cloned());
     }
-    appended.extend(items.iter_mut().map(|item| std::mem::take(&mut **item)));
+    // FR-AUTO-147: an item that is not there adds nothing, as the Add to
+    // list action stores none and `append_all(())` adds none.
+    appended.extend(
+        items
+            .iter_mut()
+            .map(|item| std::mem::take(&mut **item))
+            .filter(|item| !item.is_unit()),
+    );
     Ok(appended)
 }
 
@@ -1076,7 +1083,10 @@ mod tests {
             // A list given is one item, never its items.
             ("[[1]].append([2])", json!([[1], [2]])),
             ("[1].append([2], [3])", json!([1, [2], [3]])),
-            ("[1].append(())", json!([1, null])),
+            // FR-AUTO-147: an item that is not there adds nothing.
+            ("[1].append(())", json!([1])),
+            ("[1].append((), 2, ())", json!([1, 2])),
+            ("().append(())", json!([])),
             ("().append(\"a\")", json!(["a"])),
             ("append((), [1], 2)", json!([[1], 2])),
             ("[1, 2].append_all([3, 4])", json!([1, 2, 3, 4])),

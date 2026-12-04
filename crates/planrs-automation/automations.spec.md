@@ -342,6 +342,10 @@ expression field as the mention a page shows, is
 - **FR-AUTO-146** When `join` runs on a list whose items' type was not
   known when it was checked, the system shall write each item as `text`
   writes it.
+- **FR-AUTO-147** When `append` is given an item that is not there, the
+  system shall add nothing for it, as the action that adds to a list
+  stores nothing and `append_all` of a list that is not there adds
+  nothing.
 
 ### The automations page and editor
 
@@ -1376,6 +1380,8 @@ then they stand as written.
   separator refused without it).
 - `FR-AUTO-146` — `lists_are_appended_and_joined` (items of several kinds,
   and a separator, written as `text` writes them).
+- `FR-AUTO-147` — `lists_are_appended_and_joined` (nothing among the items,
+  alone, and after nothing, adding nothing).
 - `FR-AUTO-074` — `native_list_work_is_charged_by_the_lists_length` in
   `src/lib.rs` (`append`, `append_all`, and `join` over 1,000-item lists in
   a lambda stopped with too many operations; appending to a list at the
