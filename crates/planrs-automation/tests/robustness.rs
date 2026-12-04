@@ -209,12 +209,12 @@ const TOKENS: &[&str] = &[
     "\"0B7E3F4A-9C2D-4E1F-8A6B-5C4D3E2F1A0B\"",
     "has",
     // DR-0070: values written in place, and templates.
-    "value",
-    "value(",
+    "v_",
+    "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
+    "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1",
+    "_f_checked",
+    ".v_col_0190a000_0000_7000_8000_00000000c011",
     "old(",
-    "value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"string\\\"}\")",
-    "old(\"{\\\"kind\\\":\\\"list\\\",\\\"block\\\":\\\"b\\\",\\\"fields\\\":{}}\")",
-    "value(\"{}\")",
     "`a ${",
     "}`",
     "\\${",
@@ -224,6 +224,9 @@ const TOKENS: &[&str] = &[
     "/*",
     "*/",
     "//",
+    "##",
+    "\r",
+    "\r\n",
     // spaces and odd characters
     " ",
     " ",
@@ -281,10 +284,10 @@ const VALID: &[&str] = &[
     "status == user(\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\") || \
      !tags.contains(user(\"5c4d3e2f-1a0b-4e1f-8a6b-0b7e3f4a9c2d\")) && ().contains(status)",
     // DR-0070: values written in place, and templates.
-    "value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"string\\\"}\") \
-     != old(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"string\\\"}\")",
-    "value(\"{\\\"kind\\\":\\\"list\\\",\\\"block\\\":\\\"b\\\",\\\"in_page\\\":true,\\\"fields\\\":\
-     {\\\"checked\\\":{\\\"name\\\":\\\"checked\\\",\\\"type\\\":\\\"boolean\\\"}}}\").count(|t| t.checked) > 0",
+    "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001 \
+     != old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001)",
+    "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1\
+     .count(|t| t.checked && t.v_col_0190a000_0000_7000_8000_00000000c011 > 0) > 0",
     "`done at ${count}% by ${status}, ${tags.count()} tags`",
     "`${ `${task.label}!` } ``${count}`` \\${count} ${if task.checked { \"yes\" } else { \"no\" }}`",
     "tasks.map(|t| `${t.label}: ${t.checked}`).count() > 0",
@@ -851,7 +854,6 @@ fn no_expression_stops_the_language_service_or_a_run() {
                     assert!(call.from < call.to && call.to <= length);
                     assert!(expression.get(call.bytes.clone()).is_some());
                 }
-                let _ = dsl::counted_bytes(&expression, &calls);
             },
         );
         let length = expression.encode_utf16().count();

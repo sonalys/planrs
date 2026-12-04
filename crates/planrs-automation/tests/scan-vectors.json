@@ -1,812 +1,901 @@
 {
-  "about": "The calls of value and old in an expression's code (DR-0070, FR-AUTO-114), read by the Rust scanner (crates/planrs-automation/src/dsl/service/scan.rs) and the expression field's (web/src/lib/models/expressionDocument.ts). Each call: its kind, where it is in UTF-16 code units (a chip to past its ')', a call that is no chip to past its '('), and the address of a chip, its escapes read (null for a call that is no chip).",
+  "about": "The chips of an expression's code and its calls of old (DR-0070, FR-AUTO-112-FR-AUTO-114), read by the Rust scanner (crates/planrs-automation/src/dsl/service/scan.rs) and the expression field's (web/src/lib/models/expressionDocument.ts). Each found: its kind (value, column, or old), where it is in UTF-16 code units (a chip's name; a call of old from its name to past its '('), and the ids a chip names (a value's document, and its property, block, field, row, or cell; a column's id), or whether a call of old is written exactly old(<value chip>).",
   "cases": [
     {
-      "name": "a value chip",
-      "text": "value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"source\\\":{\\\"label\\\":\\\"Status\\\"}}\")",
-      "calls": [
+      "name": "a property's chip",
+      "text": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 0,
-          "to": 86,
-          "address": "{\"kind\":\"property\",\"name\":\"Status\",\"source\":{\"label\":\"Status\"}}"
+          "to": 80
+        }
+      ]
+    },
+    {
+      "name": "a block's, a field's, a row's, and a cell's chips",
+      "text": "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1 + v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_f_checked + v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_row_0190a000_0000_7000_8000_000000000a01 + v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_row_0190a000_0000_7000_8000_000000000a01_col_0190a000_0000_7000_8000_00000000c011",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "from": 0,
+          "to": 79
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "field",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "field": "checked",
+          "from": 82,
+          "to": 171
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "row",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "row": "0190a000-0000-7000-8000-000000000a01",
+          "from": 174,
+          "to": 294
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "cell",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
+          "row": "0190a000-0000-7000-8000-000000000a01",
+          "column": "0190a000-0000-7000-8000-00000000c011",
+          "from": 297,
+          "to": 458
         }
       ]
     },
     {
       "name": "an old chip beside a value chip",
-      "text": "old(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"source\\\":{\\\"label\\\":\\\"Status\\\"}}\") != value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"source\\\":{\\\"label\\\":\\\"Status\\\"}}\")",
-      "calls": [
+      "text": "old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001) != v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "old",
+          "chip": true,
           "from": 0,
-          "to": 84,
-          "address": "{\"kind\":\"property\",\"name\":\"Status\",\"source\":{\"label\":\"Status\"}}"
+          "to": 4
         },
         {
           "kind": "value",
-          "from": 88,
-          "to": 174,
-          "address": "{\"kind\":\"property\",\"name\":\"Status\",\"source\":{\"label\":\"Status\"}}"
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 4,
+          "to": 84
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 89,
+          "to": 169
         }
       ]
     },
     {
       "name": "a chip in a condition",
-      "text": "count > 0 && value(\"{\\\"kind\\\":\\\"list\\\",\\\"block\\\":\\\"b1\\\",\\\"in_page\\\":true,\\\"fields\\\":{\\\"checked\\\":{\\\"name\\\":\\\"checked\\\",\\\"type\\\":\\\"boolean\\\"}},\\\"source\\\":{\\\"label\\\":\\\"Tasks\\\"}}\").count(|t| t.checked) == 0",
-      "calls": [
+      "text": "count > 0 && v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1.count(|t| t.checked) == 0",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "block",
+          "block": "0190a000-0000-7000-8000-0000000b10c1",
           "from": 13,
-          "to": 177,
-          "address": "{\"kind\":\"list\",\"block\":\"b1\",\"in_page\":true,\"fields\":{\"checked\":{\"name\":\"checked\",\"type\":\"boolean\"}},\"source\":{\"label\":\"Tasks\"}}"
+          "to": 92
         }
       ]
     },
     {
-      "name": "a chip inside a string literal is text",
-      "text": "\"a value(\\\"x\\\") b\" + value(\"y\")",
-      "calls": [
+      "name": "a column chip after a dot",
+      "text": "r.v_col_0190a000_0000_7000_8000_00000000c011",
+      "found": [
         {
-          "kind": "value",
-          "from": 21,
-          "to": 31,
-          "address": "y"
-        }
-      ]
-    },
-    {
-      "name": "character literals",
-      "text": "'v' + '\\'' + value(\"a\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 13,
-          "to": 23,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "a character literal holding a quote",
-      "text": "'\"' + value(\"a\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 6,
-          "to": 16,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "a line comment",
-      "text": "// value(\"a\")\nvalue(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 14,
-          "to": 24,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "nested block comments",
-      "text": "/* /* value(\"a\") */ value(\"b\") */ value(\"c\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 34,
-          "to": 44,
-          "address": "c"
-        }
-      ]
-    },
-    {
-      "name": "an unterminated block comment",
-      "text": "/* value(\"a\")",
-      "calls": []
-    },
-    {
-      "name": "a template's text",
-      "text": "`value(\"a\")` + value(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 15,
-          "to": 25,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "a template's code",
-      "text": "`done ${value(\"a\")} and ${ old(\"b\") }`",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 8,
-          "to": 18,
-          "address": "a"
-        },
-        {
-          "kind": "old",
-          "from": 27,
-          "to": 35,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "templates inside a template's code",
-      "text": "`${ `${old(\"a\")}` } ${value(\"b\")}`",
-      "calls": [
-        {
-          "kind": "old",
-          "from": 7,
-          "to": 15,
-          "address": "a"
-        },
-        {
-          "kind": "value",
-          "from": 22,
-          "to": 32,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "text after a template's code",
-      "text": "`${value(\"a\")}value(\"b\")`",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 3,
-          "to": 13,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "braces inside a template's code",
-      "text": "`${ #{ k: value(\"a\") }.k + if true { value(\"b\") } else { 1 } } value(\"c\")`",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 10,
-          "to": 20,
-          "address": "a"
-        },
-        {
-          "kind": "value",
-          "from": 37,
-          "to": 47,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "a string holding a brace inside a template's code",
-      "text": "`${ \"}\" + value(\"a\") }`",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 10,
-          "to": 20,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "a line comment inside a template's code",
-      "text": "`${ // }\nvalue(\"a\") }`",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 9,
-          "to": 19,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "an escaped interpolation",
-      "text": "`\\${value(\"a\")}` + value(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 19,
-          "to": 29,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "a doubled backtick",
-      "text": "`a``value(\"x\")`` b` + value(\"y\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 22,
-          "to": 32,
-          "address": "y"
-        }
-      ]
-    },
-    {
-      "name": "a backslash before a template's closing backtick",
-      "text": "`a\\` + value(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 7,
-          "to": 17,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "a dollar alone",
-      "text": "`$ {value(\"a\")} $` + value(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 21,
-          "to": 31,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "an unterminated template",
-      "text": "`${value(\"a\")} value(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 3,
-          "to": 13,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "a method is no chip",
-      "text": "x.value(\"a\")",
-      "calls": [
-        {
-          "kind": "value",
+          "kind": "column",
+          "column": "0190a000-0000-7000-8000-00000000c011",
           "from": 2,
-          "to": 8,
-          "address": null
+          "to": 44
         }
       ]
     },
     {
-      "name": "a method after spaces is no chip",
-      "text": "x . value(\"a\")",
-      "calls": [
+      "name": "a column chip after spaces and a dot",
+      "text": "r . v_col_0190a000_0000_7000_8000_00000000c011 + r./* c */v_col_0190a000_0000_7000_8000_00000000c011",
+      "found": [
         {
-          "kind": "value",
+          "kind": "column",
+          "column": "0190a000-0000-7000-8000-00000000c011",
           "from": 4,
-          "to": 10,
-          "address": null
-        }
-      ]
-    },
-    {
-      "name": "a method after a comment is no chip",
-      "text": "x./* c */old(\"a\")",
-      "calls": [
+          "to": 46
+        },
         {
-          "kind": "old",
-          "from": 9,
-          "to": 13,
-          "address": null
+          "kind": "column",
+          "column": "0190a000-0000-7000-8000-00000000c011",
+          "from": 58,
+          "to": 100
         }
       ]
     },
     {
-      "name": "a field named value is no call",
-      "text": "t.value + old.status + old .x",
-      "calls": []
+      "name": "a column chip not after a dot is no chip",
+      "text": "v_col_0190a000_0000_7000_8000_00000000c011 + 1",
+      "found": []
     },
     {
-      "name": "a call after a range",
-      "text": "1..value(\"a\")",
-      "calls": [
+      "name": "a value chip after a dot is no chip",
+      "text": "x.v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": []
+    },
+    {
+      "name": "a chip after a range",
+      "text": "1..v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 3,
-          "to": 13,
-          "address": "a"
+          "to": 83
         }
       ]
     },
     {
-      "name": "a space before the bracket",
-      "text": "value (\"a\")",
-      "calls": [
+      "name": "names that are no chips",
+      "text": "myv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001x + _v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 + V_0190A000_0000_7000_8000_00000000D0C1_PROP_0190A000_0000_7000_8000_000000000001 + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001_ + v_status + v_0190a000-0000-7000-8000-00000000d0c1 + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": []
+    },
+    {
+      "name": "two chips apart",
+      "text": "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 0,
-          "to": 7,
-          "address": null
-        }
-      ]
-    },
-    {
-      "name": "a comment before the bracket",
-      "text": "old/* c */(\"a\")",
-      "calls": [
-        {
-          "kind": "old",
-          "from": 0,
-          "to": 11,
-          "address": null
-        }
-      ]
-    },
-    {
-      "name": "arguments that are no one literal",
-      "text": "value() + value(x) + old(\"a\" + \"b\") + value(\"a\", 1) + value('a')",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
+          "to": 80
         },
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 81,
+          "to": 161
+        }
+      ]
+    },
+    {
+      "name": "a function's parameter named as a chip, refused by the checker",
+      "text": "tags.map(|v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001| v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 10,
-          "to": 16,
-          "address": null
-        },
-        {
-          "kind": "old",
-          "from": 21,
-          "to": 25,
-          "address": null
+          "to": 90
         },
         {
           "kind": "value",
-          "from": 38,
-          "to": 44,
-          "address": null
-        },
-        {
-          "kind": "value",
-          "from": 54,
-          "to": 60,
-          "address": null
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 92,
+          "to": 172
         }
       ]
     },
     {
-      "name": "an escape the checker does not read",
-      "text": "value(\"\\u0041\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
-        }
-      ]
-    },
-    {
-      "name": "escapes the checker reads",
-      "text": "value(\"\\x41\\t\\\"\\\\\\n\\r\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 0,
-          "to": 23,
-          "address": "A\t\"\\\n\r"
-        }
-      ]
-    },
-    {
-      "name": "an escaped single quote is no escape of a string",
-      "text": "value(\"a\\'b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
-        }
-      ]
-    },
-    {
-      "name": "a line break in the address",
-      "text": "value(\"a\nb\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
-        }
-      ]
-    },
-    {
-      "name": "an unterminated address",
-      "text": "value(\"abc",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
-        }
-      ]
-    },
-    {
-      "name": "names that hold value or old",
-      "text": "myvalue(\"a\") + value2(\"a\") + values(\"a\") + _old(\"a\") + Value(\"a\") + OLD(\"a\")",
-      "calls": []
+      "name": "a number before a name",
+      "text": "2v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 + 1.v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": []
     },
     {
       "name": "a letter outside ASCII is no part of a name",
-      "text": "évalue(\"a\")",
-      "calls": [
+      "text": "év_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 1,
-          "to": 11,
-          "address": "a"
+          "to": 81
         }
       ]
     },
     {
       "name": "positions count UTF-16 units",
-      "text": "\"😀\" == value(\"😀 é\")",
-      "calls": [
+      "text": "\"😀\" == v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 8,
-          "to": 21,
-          "address": "😀 é"
+          "to": 88
         }
       ]
     },
     {
-      "name": "raw strings are text",
-      "text": "#\"value(\"a\")\"# + ##\"x\"# value(\"b\")\"## + value(\"c\")",
-      "calls": [
+      "name": "old with a space before the bracket",
+      "text": "old (v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
         {
-          "kind": "value",
-          "from": 40,
-          "to": 50,
-          "address": "c"
-        }
-      ]
-    },
-    {
-      "name": "an object literal",
-      "text": "#{ a: value(\"a\") }",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 6,
-          "to": 16,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "a chip right after a chip",
-      "text": "value(\"a\")value(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
+          "kind": "old",
+          "chip": false,
           "from": 0,
-          "to": 10,
-          "address": "a"
+          "to": 5
         },
         {
           "kind": "value",
-          "from": 10,
-          "to": 20,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "a line break ends a string",
-      "text": "\"abc\nvalue(\"a\")",
-      "calls": [
-        {
-          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 5,
-          "to": 15,
-          "address": "a"
+          "to": 85
         }
       ]
     },
     {
-      "name": "a lambda's parameter named value",
-      "text": "tasks.map(|value| value + 1)",
-      "calls": []
-    },
-    {
-      "name": "a number before a name",
-      "text": "2value(\"a\") + 1.value(\"b\")",
-      "calls": [
+      "name": "old with a comment before the bracket",
+      "text": "old/* c */(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 0,
+          "to": 11
+        },
         {
           "kind": "value",
-          "from": 16,
-          "to": 22,
-          "address": null
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 11,
+          "to": 91
         }
       ]
     },
     {
-      "name": "a carriage return ends a line comment",
-      "text": "// note\rvalue(\"a\")",
-      "calls": [
+      "name": "old of no chip",
+      "text": "old(status) + old() + old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 )",
+      "found": [
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 0,
+          "to": 4
+        },
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 14,
+          "to": 18
+        },
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 22,
+          "to": 26
+        },
         {
           "kind": "value",
-          "from": 8,
-          "to": 18,
-          "address": "a"
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 26,
+          "to": 106
         }
       ]
     },
     {
-      "name": "a line continuation with a carriage return",
-      "text": "\"a\\\r\nb\" + value(\"x\")",
-      "calls": [
+      "name": "old after a dot is no call",
+      "text": "x.old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
         {
           "kind": "value",
-          "from": 10,
-          "to": 20,
-          "address": "x"
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 6,
+          "to": 86
         }
       ]
     },
     {
-      "name": "a call inside a line continued with a carriage return",
-      "text": "\"a\\\r\nvalue(\"x\")\"",
-      "calls": []
+      "name": "old as an object is no call",
+      "text": "old.status != status && old .x",
+      "found": []
     },
     {
-      "name": "a call inside a line continued",
-      "text": "\"a\\\nvalue(\"x\")\"",
-      "calls": []
+      "name": "a chip inside a string literal is text",
+      "text": "\"a v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 b\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 89,
+          "to": 169
+        }
+      ]
+    },
+    {
+      "name": "character literals",
+      "text": "'v' + '\\'' + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 13,
+          "to": 93
+        }
+      ]
+    },
+    {
+      "name": "a character literal holding a quote",
+      "text": "'\"' + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 6,
+          "to": 86
+        }
+      ]
+    },
+    {
+      "name": "a line comment",
+      "text": "// v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001\nv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 84,
+          "to": 164
+        }
+      ]
+    },
+    {
+      "name": "nested block comments",
+      "text": "/* /* v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 */ v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002 */ v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000003",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000003",
+          "from": 174,
+          "to": 254
+        }
+      ]
+    },
+    {
+      "name": "an unterminated block comment",
+      "text": "/* v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": []
     },
     {
       "name": "a line comment's marker inside a string",
-      "text": "\"//\" + value(\"a\")",
-      "calls": [
+      "text": "\"//\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 7,
-          "to": 17,
-          "address": "a"
+          "to": 87
         }
       ]
     },
     {
       "name": "a block comment's marker inside a string",
-      "text": "\"/*\" + value(\"a\")",
-      "calls": [
+      "text": "\"/*\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 7,
-          "to": 17,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "comment markers inside a template's text",
-      "text": "`a // b /* c` + value(\"a\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 16,
-          "to": 26,
-          "address": "a"
+          "to": 87
         }
       ]
     },
     {
       "name": "a quote inside a block comment",
-      "text": "/* \" */ value(\"a\")",
-      "calls": [
+      "text": "/* \" */ v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 8,
-          "to": 18,
-          "address": "a"
+          "to": 88
         }
       ]
     },
     {
       "name": "a backtick inside a line comment",
-      "text": "// a ` b\nvalue(\"a\")",
-      "calls": [
+      "text": "// a ` b\nv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 9,
-          "to": 19,
-          "address": "a"
+          "to": 89
         }
       ]
     },
     {
       "name": "an apostrophe inside a line comment",
-      "text": "// don't\nvalue(\"a\")",
-      "calls": [
+      "text": "// don't\nv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 9,
-          "to": 19,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "a backslash before an escaped interpolation",
-      "text": "`\\\\${value(\"a\")}` + value(\"b\")",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 20,
-          "to": 30,
-          "address": "b"
-        }
-      ]
-    },
-    {
-      "name": "a brace inside a comment inside a template's code",
-      "text": "`${ /* } */ value(\"a\") }`",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 12,
-          "to": 22,
-          "address": "a"
-        }
-      ]
-    },
-    {
-      "name": "a template holding a brace inside a template's code",
-      "text": "`${ `}` + value(\"a\") }`",
-      "calls": [
-        {
-          "kind": "value",
-          "from": 10,
-          "to": 20,
-          "address": "a"
+          "to": 89
         }
       ]
     },
     {
       "name": "an escaped backslash ends a string",
-      "text": "\"\\\\\" + value(\"a\")",
-      "calls": [
+      "text": "\"\\\\\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 7,
-          "to": 17,
-          "address": "a"
+          "to": 87
         }
       ]
     },
     {
       "name": "an interpolation's marker inside a string",
-      "text": "\"${\" + value(\"a\")",
-      "calls": [
+      "text": "\"${\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 7,
-          "to": 17,
-          "address": "a"
+          "to": 87
         }
       ]
     },
     {
-      "name": "a space before the address",
-      "text": "value( \"a\")",
-      "calls": [
+      "name": "a line break ends a string",
+      "text": "\"abc\nv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 5,
+          "to": 85
         }
       ]
     },
     {
-      "name": "a space after the address",
-      "text": "value(\"a\" )",
-      "calls": [
+      "name": "an object literal",
+      "text": "#{ a: v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 }",
+      "found": [
         {
           "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 6,
+          "to": 86
         }
       ]
     },
     {
-      "name": "an empty address",
-      "text": "value(\"\")",
-      "calls": [
+      "name": "a template's text",
+      "text": "`v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
         {
           "kind": "value",
-          "from": 0,
-          "to": 9,
-          "address": ""
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 85,
+          "to": 165
         }
       ]
     },
     {
-      "name": "a bracket inside the address",
-      "text": "value(\"a)\")",
-      "calls": [
+      "name": "a template's code",
+      "text": "`done ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001} and ${ old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002) }`",
+      "found": [
         {
           "kind": "value",
-          "from": 0,
-          "to": 11,
-          "address": "a)"
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 8,
+          "to": 88
+        },
+        {
+          "kind": "old",
+          "chip": true,
+          "from": 97,
+          "to": 101
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 101,
+          "to": 181
         }
       ]
     },
     {
-      "name": "a short hexadecimal escape",
-      "text": "value(\"\\x4\")",
-      "calls": [
+      "name": "templates inside a template's code",
+      "text": "`${ `${old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)}` } ${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002}`",
+      "found": [
+        {
+          "kind": "old",
+          "chip": true,
+          "from": 7,
+          "to": 11
+        },
         {
           "kind": "value",
-          "from": 0,
-          "to": 6,
-          "address": null
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 11,
+          "to": 91
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 99,
+          "to": 179
+        }
+      ]
+    },
+    {
+      "name": "text after a template's code",
+      "text": "`${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001}v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002`",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 3,
+          "to": 83
+        }
+      ]
+    },
+    {
+      "name": "braces inside a template's code",
+      "text": "`${ #{ k: v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 }.k + if true { v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002 } else { 1 } } v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000003`",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 10,
+          "to": 90
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 107,
+          "to": 187
+        }
+      ]
+    },
+    {
+      "name": "a string holding a brace inside a template's code",
+      "text": "`${ \"}\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 }`",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 10,
+          "to": 90
+        }
+      ]
+    },
+    {
+      "name": "a line comment inside a template's code",
+      "text": "`${ // }\nv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 }`",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 9,
+          "to": 89
+        }
+      ]
+    },
+    {
+      "name": "a brace inside a comment inside a template's code",
+      "text": "`${ /* } */ v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 }`",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 12,
+          "to": 92
+        }
+      ]
+    },
+    {
+      "name": "a template holding a brace inside a template's code",
+      "text": "`${ `}` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 }`",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 10,
+          "to": 90
+        }
+      ]
+    },
+    {
+      "name": "comment markers inside a template's text",
+      "text": "`a // b /* c` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 16,
+          "to": 96
+        }
+      ]
+    },
+    {
+      "name": "an escaped interpolation",
+      "text": "`\\${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001}` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 89,
+          "to": 169
+        }
+      ]
+    },
+    {
+      "name": "a backslash before an escaped interpolation",
+      "text": "`\\\\${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001}` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 90,
+          "to": 170
+        }
+      ]
+    },
+    {
+      "name": "a doubled backtick",
+      "text": "`a``v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001`` b` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 92,
+          "to": 172
+        }
+      ]
+    },
+    {
+      "name": "a backslash before a template's closing backtick",
+      "text": "`a\\` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 7,
+          "to": 87
+        }
+      ]
+    },
+    {
+      "name": "a dollar alone",
+      "text": "`$ {v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001} $` + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000002",
+          "from": 91,
+          "to": 171
+        }
+      ]
+    },
+    {
+      "name": "an unterminated template",
+      "text": "`${v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001} v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 3,
+          "to": 83
+        }
+      ]
+    },
+    {
+      "name": "raw strings are text",
+      "text": "#\"v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001\"# + ##\"x\"# v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002\"## + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000003",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000003",
+          "from": 180,
+          "to": 260
         }
       ]
     },
     {
       "name": "an unterminated raw string",
-      "text": "#\"value(\"a\") + value(\"b\")",
-      "calls": []
+      "text": "#\"v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001 + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000002",
+      "found": []
     },
     {
       "name": "a run of hashes before a chip",
-      "text": "## value(\"a\")",
-      "calls": [
+      "text": "## v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
           "from": 3,
-          "to": 13,
-          "address": "a"
+          "to": 83
         }
       ]
     },
     {
-      "name": "a next-line character before the bracket",
-      "text": "value(\"a\")",
-      "calls": [
+      "name": "a carriage return ends a line comment",
+      "text": "// note\rv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
         {
           "kind": "value",
-          "from": 0,
-          "to": 7,
-          "address": null
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 8,
+          "to": 88
         }
       ]
     },
     {
-      "name": "a byte order mark before the bracket",
-      "text": "value﻿(\"a\")",
-      "calls": []
+      "name": "a line continuation with a carriage return",
+      "text": "\"a\\\r\nb\" + v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 10,
+          "to": 90
+        }
+      ]
+    },
+    {
+      "name": "a chip inside a line continued with a carriage return",
+      "text": "\"a\\\r\nv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001\"",
+      "found": []
+    },
+    {
+      "name": "a chip inside a line continued",
+      "text": "\"a\\\nv_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001\"",
+      "found": []
+    },
+    {
+      "name": "a next-line character before old's bracket",
+      "text": "old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 0,
+          "to": 5
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 5,
+          "to": 85
+        }
+      ]
+    },
+    {
+      "name": "a byte order mark before old's bracket",
+      "text": "old﻿(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 5,
+          "to": 85
+        }
+      ]
     },
     {
       "name": "nothing",
       "text": "",
-      "calls": []
+      "found": []
     }
   ]
 }

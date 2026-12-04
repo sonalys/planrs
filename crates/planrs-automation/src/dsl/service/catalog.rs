@@ -146,9 +146,9 @@ pub(super) enum Returns {
     Extreme,
     /// A user of the workspace (FR-AUTO-107).
     User,
-    /// The value of the page its address names, of the type the address
-    /// gives (FR-AUTO-112, DR-0070).
-    Value,
+    /// The value it is given as it was before the change, of its type
+    /// (FR-AUTO-113, DR-0070).
+    Old,
 }
 
 /// One parameter of a [`Function`].
@@ -289,9 +289,8 @@ const SECONDS: &[Param] = &[param("seconds", Class::Integer)];
 /// The name and id of the function that gives a user by their id, which
 /// takes only an id written there (FR-AUTO-107).
 pub(super) const USER: &str = "user";
-/// A value of the page, and the same before the change, by its address
-/// (DR-0070).
-pub(super) const VALUE_AT: &str = "value";
+/// The function that gives a value as it was before the change, given a
+/// chip (DR-0070).
 pub(super) const OLD_AT: &str = "old";
 
 static FUNCTIONS: &[Function] = &[
@@ -720,17 +719,8 @@ static FUNCTIONS: &[Function] = &[
         &[param("id", Class::Text)],
         Returns::User,
     ),
-    // FR-AUTO-112, FR-AUTO-113 (DR-0070): a value of the page by the
-    // address the field writes when one is picked with #.
-    entry(
-        VALUE_AT,
-        VALUE_AT,
-        Form::Call,
-        "the value",
-        "A value of the page, written by typing # and picking one.",
-        &[param("address", Class::Text)],
-        Returns::Value,
-    ),
+    // FR-AUTO-113 (DR-0070): a value picked with # as it was before the
+    // change.
     entry(
         OLD_AT,
         OLD_AT,
@@ -738,8 +728,8 @@ static FUNCTIONS: &[Function] = &[
         "the value before the change",
         "The value as it was before the change that runs the automation: \
          type old( and pick a value.",
-        &[param("address", Class::Text)],
-        Returns::Value,
+        VALUE,
+        Returns::Old,
     ),
     entry(
         "starts_with",
@@ -1625,8 +1615,8 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()
         }
-        (Returns::Same | Returns::Value, _) => "the value's type".to_owned(),
-        (Returns::List, Some(first)) if *first != Type::Any => first.name(),
+        (Returns::List | Returns::Old, Some(first)) if *first != Type::Any => first.name(),
+        (Returns::Same | Returns::Old, _) => "the value's type".to_owned(),
         (Returns::List, _) => "the list".to_owned(),
         (Returns::Mapped, _) => "[]anything".to_owned(),
         (Returns::Total, _) => "the initial value's type".to_owned(),

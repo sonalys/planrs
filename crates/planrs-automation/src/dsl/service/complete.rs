@@ -3,12 +3,12 @@
 //! members of the `time` package, and the fields an object literal may
 //! still have.
 
-use super::catalog::{Form, Function, OLD_AT, USER, VALUE_AT, functions, returns_name, signature};
+use super::catalog::{Form, Function, OLD_AT, USER, functions, returns_name, signature};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of,
 };
-use super::scan::{Place, place};
+use super::scan::{Place, place, value_chip};
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
 use crate::engine;
@@ -513,9 +513,9 @@ fn members(receiver: &Typed) -> Vec<Offer> {
             });
         }
     }
-    // FR-AUTO-107, FR-AUTO-112, FR-AUTO-113: a user and a value are
-    // written by themselves, never as a method.
-    for function in calls().filter(|function| !matches!(function.id, USER | VALUE_AT | OLD_AT)) {
+    // FR-AUTO-107, FR-AUTO-113: a user and an old value are written by
+    // themselves, never as a method.
+    for function in calls().filter(|function| !matches!(function.id, USER | OLD_AT)) {
         let Some(first) = function.params.first() else {
             continue;
         };
@@ -584,7 +584,12 @@ fn names(env: &Env, expected: Option<&Type>, old_call: bool) -> Vec<Offer> {
     let mut offers: Vec<Offer> = env
         .iter()
         .filter(|(name, _)| {
-            builtin(name).is_none() && name.as_str() != TIME && name.as_str() != engine::OLD
+            builtin(name).is_none()
+                && name.as_str() != TIME
+                && name.as_str() != engine::OLD
+                // A chip is picked with `#` and shown by its value's name
+                // (DR-0070), never offered by its ids.
+                && value_chip(name).is_none()
         })
         .map(|(name, ty)| Offer {
             label: name.clone(),
@@ -641,9 +646,7 @@ fn names(env: &Env, expected: Option<&Type>, old_call: bool) -> Vec<Offer> {
     });
     // FR-AUTO-113 (DR-0070): `old(` is offered, which the field follows
     // with the values to pick; a value itself is written by typing `#`.
-    for function in
-        calls().filter(|function| function.id != VALUE_AT && (old_call || function.id != OLD_AT))
-    {
+    for function in calls().filter(|function| old_call || function.id != OLD_AT) {
         let params = function
             .params
             .iter()
@@ -1175,48 +1178,64 @@ mod tests {
         assert_eq!(labels(&complete("old.", 4, &env, None))[0], "status");
     }
 
-    // FR-AUTO-112 (DR-0070): after a chip, what its address's type takes.
+    // FR-AUTO-112 (DR-0070): after a chip, what its type takes, the
+    // documents giving its type; a row's columns are chips too, offered by
+    // their ids after a `.`.
     #[test]
     fn after_a_chip_its_type() {
-        let chip =
-            |kind: &str, address: serde_json::Value| format!("{kind}({:?})", address.to_string());
-        let list = chip(
-            "value",
-            serde_json::json!({ "kind": "list", "block": "b1", "in_page": true, "fields": {
-                "checked": { "name": "checked", "type": "boolean" },
-                "label": { "name": "label", "type": "string" }
-            } }),
+        let doc = "v_0190a000_0000_7000_8000_00000000d0c1";
+        let list = format!("{doc}_blk_0190a000_0000_7000_8000_0000000b10c1");
+        let entry = format!("{list}_f_checked");
+        let rows = format!("{doc}_blk_0190a000_0000_7000_8000_0000000b10c2");
+        let status = format!("{doc}_prop_0190a000_0000_7000_8000_00000000a001");
+        let column = "v_col_0190a000_0000_7000_8000_00000000c011";
+        let mut env = env();
+        env.insert(
+            list.clone(),
+            Type::List {
+                item: Some(Box::new(checklist())),
+            },
         );
-        let entry = chip(
-            "old",
-            serde_json::json!({ "kind": "object", "fields": {
-                "checked": { "name": "checked", "block": "e1", "type": "boolean" },
-                "label": { "name": "label", "block": "e1", "type": "string" }
-            } }),
+        env.insert(entry.clone(), Type::Boolean);
+        env.insert(status.clone(), Type::String);
+        env.insert(
+            rows.clone(),
+            Type::List {
+                item: Some(Box::new(Type::Record {
+                    fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
+                })),
+            },
         );
-        let status = chip(
-            "old",
-            serde_json::json!({ "kind": "property", "name": "Status", "type": "string" }),
-        );
+        let at =
+            |expression: &str| complete(expression, expression.encode_utf16().count(), &env, None);
         for expression in [format!("{list}."), format!("`${{ {list}.")] {
-            let offered = at_end(&expression, None);
+            let offered = at(&expression);
             for label in ["filter", "count", "sort_by"] {
                 find(&offered, label);
             }
             assert!(!labels(&offered).contains(&"checked"), "{expression}");
         }
         assert_eq!(
-            labels(&at_end(&format!("{list}.filter(|t| t."), None))[..2],
+            labels(&at(&format!("{list}.filter(|t| t.")))[..2],
             ["checked", "label"]
         );
         assert_eq!(
-            labels(&at_end(&format!("{entry}."), None))[..2],
+            labels(&at(&format!("old({list}).filter(|t| t.")))[..2],
             ["checked", "label"]
         );
-        let offered = at_end(&format!("{status}.st"), None);
+        assert!(labels(&at(&format!("{entry}."))).contains(&"is_set"));
+        let typing = format!("old({status}).st");
+        let offered = at(&typing);
         let starts = find(&offered, "starts_with");
-        let end = status.encode_utf16().count() + 3;
+        let end = typing.encode_utf16().count();
         assert_eq!((starts.from, starts.to), (end - 2, end));
+        assert_eq!(labels(&at(&format!("{rows}.map(|r| r.")))[0], column);
+        // A chip is picked with `#`, never offered by its ids.
+        assert!(
+            !labels(&at("v_"))
+                .iter()
+                .any(|label| label.starts_with("v_"))
+        );
     }
 
     #[test]

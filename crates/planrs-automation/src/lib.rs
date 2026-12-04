@@ -18,7 +18,7 @@ mod values;
 
 pub use analysis::{
     Analysis, MAX_ACTIONS, MAX_CONDITIONS, MAX_EXPRESSION_BYTES, MAX_HANDLES, MAX_NAME_BYTES,
-    MAX_TRIGGERS, MAX_WRITTEN_EXPRESSION_BYTES, Problem, analyze, conflicts,
+    MAX_TRIGGERS, Problem, analyze, conflicts,
 };
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::listing;
@@ -323,25 +323,26 @@ mod tests {
         );
     }
 
-    const NOT_YET: &str = "values written in place, value(…) and old(…), cannot be saved yet: \
-                           pick the value under What and use its name";
+    const NOT_YET: &str = "values written in place cannot be saved yet: pick the value under \
+                           What and use its name";
+
+    /// A chip of a property of a document (DR-0070).
+    const STATUS_CHIP: &str = "v_0190a000_0000_7000_8000_00000000d0c1_prop_\
+                               0190a000_0000_7000_8000_00000000a001";
 
     // DR-0070: until the automation's values are derived from its chips
-    // (package 2), a chip would run as nothing, so a call of `value` or
-    // `old` is refused wherever it is, and nothing is refused for `old.x`.
+    // (package 2), a chip would read nothing, so a chip or a call of `old`
+    // is refused wherever it is; `old.x` and a chip in text are not.
     #[test]
     fn values_in_place_are_refused_until_they_are_derived() {
-        let status = format!(
-            "{:?}",
-            json!({ "kind": "property", "name": "Status", "type": "string" }).to_string()
-        );
+        let column = ".v_col_0190a000_0000_7000_8000_00000000c011";
         for (index, condition) in [
-            format!("value({status}) != \"Done\""),
-            format!("old({status}) == status"),
-            format!("value ({status}) != \"Done\""),
-            format!("value({status}).len() % 2 == 0"),
-            format!("`${{value({status})}}` != \"\""),
-            "value(1) == 1".to_owned(),
+            format!("{STATUS_CHIP} != \"Done\""),
+            format!("old({STATUS_CHIP}) == status"),
+            "old(status) == status".to_owned(),
+            format!("{STATUS_CHIP}.len() % 2 == 0"),
+            format!("`${{{STATUS_CHIP}}}` != \"\""),
+            format!("status{column} == 1"),
         ]
         .into_iter()
         .enumerate()
@@ -356,70 +357,28 @@ mod tests {
             );
         }
         let mut automation = mark_done();
-        automation.conditions = vec![
-            "old.status != status && \"value(\\\"x\\\")\" != status // value(\"y\")".to_owned(),
-        ];
+        automation.conditions = vec![format!(
+            "old.status != status && \"{STATUS_CHIP}\" != status // {STATUS_CHIP}"
+        )];
         assert!(analyze(&automation).is_ok());
     }
 
-    // FR-AUTO-122 (DR-0070): a value written in place counts 16 bytes
-    // toward an expression's 2,048, whatever its address; an address holds
-    // at most 4,096, refused where it is.
+    // FR-AUTO-122 (DR-0070): a chip counts as written toward an
+    // expression's 2,048 bytes, measured before anything scans it.
     #[test]
-    fn an_expression_counts_a_chip_as_sixteen_bytes() {
-        let address = |label: usize| {
-            json!({
-                "kind": "property", "name": "Status", "type": "string",
-                "source": { "label": "x".repeat(label) }
-            })
-            .to_string()
-        };
-        let chip = format!("value({:?})", address(3_000));
-        assert!(chip.len() > MAX_EXPRESSION_BYTES);
+    fn a_chip_counts_as_written() {
         let with = |condition: String| {
             let mut automation = mark_done();
             automation.conditions = vec![condition];
-            analyze(&automation)
+            analyze(&automation).unwrap_err()
         };
-        // Within the limit as counted, refused only as not yet derived
-        // (`values_in_place_are_refused_until_they_are_derived`).
-        let room = MAX_EXPRESSION_BYTES - dsl::CHIP_BYTES - " != \"\"".len();
-        for condition in [
-            format!("{chip} != \"Done\""),
-            format!("{chip} != \"{}\"", "a".repeat(room)),
-        ] {
-            let problems = with(condition).unwrap_err();
-            assert_eq!(problems[0].message, NOT_YET);
-        }
-        let problems = with(format!("{chip} != \"{}\"", "a".repeat(room + 1))).unwrap_err();
-        assert_eq!(
-            (problems[0].part, problems[0].message.as_str()),
-            (
-                Part::Condition(0),
-                "an expression holds at most 2048 bytes, each value picked counting 16"
-            )
-        );
-        // Past the cap, refused, also in Rhai the checker does not read.
-        for condition in [
-            format!("value({:?}) != \"Done\"", address(5_000)),
-            format!("value({:?}).len() % 2 == 0", address(5_000)),
-        ] {
-            let problems = with(condition).unwrap_err();
-            assert_eq!(
-                (problems[0].part, problems[0].message.as_str()),
-                (
-                    Part::Condition(0),
-                    "A value's address holds at most 4096 bytes: type # and pick a value"
-                )
-            );
-        }
-        // Past the written ceiling, refused before it is read.
-        let written = format!("{} == \"\"", "#".repeat(MAX_WRITTEN_EXPRESSION_BYTES));
-        let problems = with(written).unwrap_err();
-        assert_eq!(
-            problems[0].message,
-            "an expression holds at most 65536 bytes as written, the values picked in it included"
-        );
+        let room = MAX_EXPRESSION_BYTES - " != \"\"".len() - STATUS_CHIP.len();
+        let fits = with(format!("{STATUS_CHIP} != \"{}\"", "a".repeat(room)));
+        assert_eq!(fits[0].message, NOT_YET);
+        let over = with(format!("{STATUS_CHIP} != \"{}\"", "a".repeat(room + 1)));
+        assert_eq!(over[0].message, "an expression holds at most 2048 bytes");
+        let long = with(format!("{} == \"\"", "#".repeat(100_000)));
+        assert_eq!(long[0].message, "an expression holds at most 2048 bytes");
     }
 
     // FR-AUTO-007

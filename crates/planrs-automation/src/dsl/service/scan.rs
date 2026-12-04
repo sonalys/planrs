@@ -1,68 +1,164 @@
-//! The chips of an expression (DR-0070): each call of `value` or `old` in
-//! its code, found by its characters alone, so also in Rhai the checker
+//! The chips of an expression (DR-0070): each value of a document written
+//! in place, found by its characters alone, so also in Rhai the checker
 //! does not read.
 //!
-//! A chip is a call written exactly `value("<address>")` or
-//! `old("<address>")`: the name, not after a `.`, then `(`, one string
-//! literal on one line whose escapes the checker's tokenizer reads
-//! (`\\ \" \n \r \t \xHH`), and `)`. Any other call of either name
-//! (`value ("…")`, `value(x)`, `x.value("…")`) is a call that is no chip.
+//! A chip is a plain Rhai name built from ids only, with no label and no
+//! text in it; each id is a UUID in lower case with its hyphens written
+//! `_`, so it is 36 characters long and the parts never run together:
+//!
+//! ```text
+//! value  := "v_" DOC "_prop_" PROPERTY                    a property
+//!         | "v_" DOC "_blk_" BLOCK                         a block: a checklist,
+//!                                                          a table, an entry
+//!         | "v_" DOC "_blk_" BLOCK "_f_" FIELD             a field of a block
+//!         | "v_" DOC "_blk_" BLOCK "_row_" ROW             a row of a table
+//!         | "v_" DOC "_blk_" BLOCK "_row_" ROW "_col_" COLUMN   one cell
+//! column := "." "v_col_" COLUMN                           a row's field
+//! old    := "old(" value ")"
+//! ```
+//!
+//! `FIELD` is one or more name characters. A value chip is a name in the
+//! code that is not after a `.`; a column chip is one right after a `.`.
+//! Any call of `old` (not after a `.`) is reported, as a chip's when it is
+//! written exactly `old(<value chip>)`.
 //!
 //! Code is told from text as Rhai tells it: string and character literals
-//! (a backslash escapes the next character, an unescaped line break ends
-//! one), raw strings (`#"…"#`, `##"…"##`), templates (`` `…` ``, in which
-//! ```` `` ```` is a backtick, `\${` is `${`, and `${` starts code that its
-//! own closing `}` ends), and comments (`//` to the end of the line,
-//! `/* … */`, nested). The field's scanner reads the same cases
-//! (`tests/scan-vectors.json`). The scan is one pass, with no recursion,
-//! and ends on any text.
+//! (a backslash escapes the next character, also a line break, `\r\n`
+//! too; an unescaped line feed ends one), raw strings (`#"…"#`,
+//! `##"…"##`), templates (`` `…` ``, in which ```` `` ```` is a backtick,
+//! `\${` is `${`, and `${` starts code that its own closing `}` ends), and
+//! comments (`//` to a line feed or a carriage return, `/* … */`, nested).
+//! The field's scanner reads the same cases (`tests/scan-vectors.json`).
+//! The scan is one pass, with no recursion, and ends on any text.
 
 use std::ops::Range;
 
 use serde::Serialize;
 
-use super::tokens::{Chars, is_name_char, string};
+use super::tokens::{Chars, is_name_char};
 
-/// What a chip counts toward an expression's bytes, whatever its address
-/// (FR-AUTO-122).
-pub const CHIP_BYTES: usize = 16;
-
-/// The most bytes a chip's address holds (FR-AUTO-122).
-pub const MAX_ADDRESS_BYTES: usize = 4_096;
-
-/// Which function a call calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CallKind {
-    /// `value(…)`: a value of the page, as it is.
-    Value,
-    /// `old(…)`: the value as it was before the change that runs the
-    /// automation.
-    Old,
+/// Where a value chip's value is: the document's property, block, a field
+/// of the block, a row of the table block, or one cell of the row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "at", rename_all = "snake_case")]
+pub enum At {
+    Property {
+        property: String,
+    },
+    Block {
+        block: String,
+    },
+    Field {
+        block: String,
+        field: String,
+    },
+    Row {
+        block: String,
+        row: String,
+    },
+    Cell {
+        block: String,
+        row: String,
+        column: String,
+    },
 }
 
-/// A call of `value` or `old` in an expression's code.
+/// What a value chip names: a document, by its id, and where in it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Call {
-    pub kind: CallKind,
-    /// Where it is, in UTF-16 code units: from its name to past its `)`
-    /// for a chip, and to past its `(` for a call that is no chip.
+pub struct Address {
+    pub document: String,
+    #[serde(flatten)]
+    pub at: At,
+}
+
+/// What [`scan`] found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum What {
+    /// A value of a document, written in place (FR-AUTO-112).
+    Value(Address),
+    /// A field of a table's row, after a `.`: the column's id.
+    Column { column: String },
+    /// A call of `old`; `chip` when it is written exactly
+    /// `old(<value chip>)` (FR-AUTO-113).
+    Old { chip: bool },
+}
+
+/// A chip, or a call of `old`, in an expression's code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Found {
+    #[serde(flatten)]
+    pub what: What,
+    /// Where it is, in UTF-16 code units: a chip's name, or a call's name
+    /// to past its `(`.
     pub from: usize,
     pub to: usize,
     /// The same, in bytes of the expression.
     #[serde(skip)]
     pub bytes: Range<usize>,
-    /// The address, its escapes read, for a chip; none for a call that is
-    /// no chip.
-    pub address: Option<String>,
 }
 
-impl Call {
-    /// Whether it is a chip.
-    #[must_use]
-    pub const fn is_chip(&self) -> bool {
-        self.address.is_some()
+/// A UUID written as a chip writes it (lower case, `_` for `-`) at the
+/// start of `text`: the UUID, with its hyphens, and the rest of `text`.
+fn uuid(text: &str) -> Option<(String, &str)> {
+    let written = text.get(..36)?;
+    let sound = written
+        .bytes()
+        .enumerate()
+        .all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'_',
+            _ => matches!(byte, b'0'..=b'9' | b'a'..=b'f'),
+        });
+    sound.then(|| {
+        (
+            written.replace('_', "-"),
+            text.get(36..).unwrap_or_default(),
+        )
+    })
+}
+
+/// What a value chip's `name` names, if it is one (DR-0070).
+#[must_use]
+pub fn value_chip(name: &str) -> Option<Address> {
+    let (document, rest) = uuid(name.strip_prefix("v_")?)?;
+    if let Some(rest) = rest.strip_prefix("_prop_") {
+        let (property, rest) = uuid(rest)?;
+        return rest.is_empty().then_some(Address {
+            document,
+            at: At::Property { property },
+        });
     }
+    let (block, rest) = uuid(rest.strip_prefix("_blk_")?)?;
+    let at = if rest.is_empty() {
+        At::Block { block }
+    } else if let Some(field) = rest.strip_prefix("_f_") {
+        if field.is_empty() || !field.chars().all(is_name_char) {
+            return None;
+        }
+        At::Field {
+            block,
+            field: field.to_owned(),
+        }
+    } else {
+        let (row, rest) = uuid(rest.strip_prefix("_row_")?)?;
+        if rest.is_empty() {
+            At::Row { block, row }
+        } else {
+            let (column, rest) = uuid(rest.strip_prefix("_col_")?)?;
+            if !rest.is_empty() {
+                return None;
+            }
+            At::Cell { block, row, column }
+        }
+    };
+    Some(Address { document, at })
+}
+
+/// The column a column chip's `name` names, if it is one (DR-0070).
+#[must_use]
+pub fn column_chip(name: &str) -> Option<String> {
+    let (column, rest) = uuid(name.strip_prefix("v_col_")?)?;
+    rest.is_empty().then_some(column)
 }
 
 /// Where the end of a text is, as [`scan`] reads its code.
@@ -92,9 +188,10 @@ enum Frame {
     Template { start: usize },
 }
 
-/// Every call of `value` and `old` in the code of `expression`, in order.
+/// Every chip and every call of `old` in the code of `expression`, in
+/// order.
 #[must_use]
-pub fn scan(expression: &str) -> Vec<Call> {
+pub fn scan(expression: &str) -> Vec<Found> {
     let chars = Chars::new(expression);
     let mut bytes = Vec::with_capacity(chars.chars.len() + 1);
     let mut byte = 0;
@@ -104,29 +201,28 @@ pub fn scan(expression: &str) -> Vec<Call> {
     }
     bytes.push(byte);
     let byte_at = |index: usize| bytes.get(index).copied().unwrap_or(byte);
-    let mut calls = Vec::new();
-    walk(&chars, |kind, start, end, address| {
-        calls.push(Call {
-            kind,
+    let mut found = Vec::new();
+    walk(&chars, |what, start, end| {
+        found.push(Found {
+            what,
             from: chars.offset(start),
             to: chars.offset(end),
             bytes: byte_at(start)..byte_at(end),
-            address,
         });
     });
-    calls
+    found
 }
 
 /// Where the end of `chars` is: in code, in text, or in a template's
 /// `${…}` (FR-AUTO-119).
 pub(super) fn place(chars: &Chars) -> Place {
-    walk(chars, |_, _, _, _| {})
+    walk(chars, |_, _, _| {})
 }
 
-/// Walks the code of `chars`, handing `found` each call of `value` or
-/// `old` (its kind, the indexes of its first character and past its last,
-/// and a chip's address), and says where its end is.
-fn walk(chars: &Chars, mut found: impl FnMut(CallKind, usize, usize, Option<String>)) -> Place {
+/// Walks the code of `chars`, handing `found` each chip and call of `old`
+/// (what it is, and the indexes of its first character and past its
+/// last), and says where its end is.
+fn walk(chars: &Chars, mut found: impl FnMut(What, usize, usize)) -> Place {
     let mut frames = vec![Frame::Code {
         braces: 0,
         interpolation: None,
@@ -214,26 +310,18 @@ fn walk(chars: &Chars, mut found: impl FnMut(CallKind, usize, usize, Option<Stri
                             .unwrap_or_default()
                             .iter()
                             .collect();
-                        let kind = match name.as_str() {
-                            "value" => CallKind::Value,
-                            "old" => CallKind::Old,
-                            _ => continue,
-                        };
-                        let (bracket, _) = trivia(chars, index);
-                        if chars.get(bracket) != Some('(') {
-                            continue;
-                        }
-                        let chip = if after_dot || bracket != index {
-                            None
-                        } else {
-                            chip(chars, bracket)
-                        };
-                        match chip {
-                            Some((address, close)) => {
-                                index = close + 1;
-                                found(kind, start, index, Some(address));
+                        if name == "old" && !after_dot {
+                            let (bracket, _) = trivia(chars, index);
+                            if chars.get(bracket) == Some('(') {
+                                let chip = bracket == index && old_chip(chars, bracket + 1);
+                                found(What::Old { chip }, start, bracket + 1);
                             }
-                            None => found(kind, start, bracket + 1, None),
+                        } else if after_dot {
+                            if let Some(column) = column_chip(&name) {
+                                found(What::Column { column }, start, index);
+                            }
+                        } else if let Some(address) = value_chip(&name) {
+                            found(What::Value(address), start, index);
                         }
                         true
                     }
@@ -270,35 +358,6 @@ fn walk(chars: &Chars, mut found: impl FnMut(CallKind, usize, usize, Option<Stri
         },
         _ => Place::Code,
     }
-}
-
-/// The bytes `expression`, whose calls [`scan`] gives as `calls`, counts
-/// toward its limit (FR-AUTO-122): each chip whose address holds at most
-/// [`MAX_ADDRESS_BYTES`] counts [`CHIP_BYTES`], and everything else its
-/// own, a chip of a longer address too.
-#[must_use]
-pub fn counted_bytes(expression: &str, calls: &[Call]) -> usize {
-    calls
-        .iter()
-        .filter(|call| {
-            call.address
-                .as_ref()
-                .is_some_and(|address| address.len() <= MAX_ADDRESS_BYTES)
-        })
-        .fold(expression.len(), |counted, chip| {
-            counted.saturating_sub(chip.bytes.len()) + CHIP_BYTES
-        })
-}
-
-/// Whether a chip of `calls` has an address longer than
-/// [`MAX_ADDRESS_BYTES`] (FR-AUTO-122).
-#[must_use]
-pub fn holds_a_long_address(calls: &[Call]) -> bool {
-    calls.iter().any(|call| {
-        call.address
-            .as_ref()
-            .is_some_and(|address| address.len() > MAX_ADDRESS_BYTES)
-    })
 }
 
 /// Past the spaces and comments from `index`, and whether the last comment
@@ -398,92 +457,140 @@ fn hash(chars: &Chars, index: usize, braces: &mut usize) -> (usize, bool) {
     (quote, true)
 }
 
-/// The address of a chip whose `(` is at `open` and the index of its `)`:
-/// one string literal on one line, with the checker's escapes, then `)`.
-fn chip(chars: &Chars, open: usize) -> Option<(String, usize)> {
-    let start = open + 1;
-    if chars.get(start) != Some('"') {
-        return None;
+/// Whether a value chip and then `)` start at `start`: `old(<chip>)`.
+fn old_chip(chars: &Chars, start: usize) -> bool {
+    let mut end = start;
+    while chars.get(end).is_some_and(is_name_char) {
+        end += 1;
     }
-    // Its closing quote on this line, read once, before its escapes are.
-    let mut at = start + 1;
-    loop {
-        match chars.get(at)? {
-            '\n' => return None,
-            '\\' => at += 2,
-            '"' => break,
-            _ => at += 1,
-        }
-    }
-    let (address, close) = string(chars, start)?;
-    (chars.get(close) == Some(')')).then_some((address, close))
+    let name: String = chars
+        .chars
+        .get(start..end)
+        .unwrap_or_default()
+        .iter()
+        .collect();
+    chars.get(end) == Some(')') && value_chip(&name).is_some()
 }
 
 #[cfg(test)]
 mod tests {
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use super::*;
 
-    // FR-AUTO-114 (DR-0070): the cases the field's scanner reads too, each
-    // with the calls it holds.
+    // FR-AUTO-112–FR-AUTO-114 (DR-0070): the cases the field's scanner
+    // reads too, each with the chips and calls of `old` it holds.
     #[test]
     fn chips_are_found_where_code_is() {
         let vectors: Value =
             serde_json::from_str(include_str!("../../../tests/scan-vectors.json")).unwrap();
         let cases = vectors["cases"].as_array().unwrap();
-        assert!(cases.len() > 30);
+        assert!(cases.len() > 50);
         for case in cases {
             let text = case["text"].as_str().unwrap();
-            let calls = scan(text);
+            let found = scan(text);
             assert_eq!(
-                serde_json::to_value(&calls).unwrap(),
-                case["calls"],
+                serde_json::to_value(&found).unwrap(),
+                case["found"],
                 "{}: {text}",
                 case["name"]
             );
-            for call in &calls {
+            for each in &found {
                 // The bytes and the UTF-16 offsets name one text.
-                let piece = text.get(call.bytes.clone()).unwrap();
+                let piece = text.get(each.bytes.clone()).unwrap();
                 let units: usize = piece.chars().map(char::len_utf16).sum();
-                assert_eq!(units, call.to - call.from, "{text}");
+                assert_eq!(units, each.to - each.from, "{text}");
             }
         }
     }
 
-    #[test]
-    fn a_chip_holds_its_address_as_written() {
-        let address = json!({ "kind": "property", "name": "Sta\"tus\\" }).to_string();
-        let written = format!("value({address:?})");
-        let calls = scan(&written);
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].address.as_deref(), Some(address.as_str()));
-        assert_eq!(calls[0].bytes, 0..written.len());
+    const DOC: &str = "0190a000-0000-7000-8000-00000000d0c1";
+    const BLOCK: &str = "0190a000-0000-7000-8000-0000000b10c1";
+    const ROW: &str = "0190a000-0000-7000-8000-000000000a01";
+    const COLUMN: &str = "0190a000-0000-7000-8000-00000000c011";
+
+    /// A UUID as a chip writes it.
+    fn written(id: &str) -> String {
+        id.replace('-', "_")
     }
 
-    // FR-AUTO-122: a chip counts 16 bytes whatever its address; a call that
-    // is no chip counts as written.
+    // FR-AUTO-112 (DR-0070): a chip is a name of ids only, read back into
+    // the ids it names; anything else of the prefix names nothing.
     #[test]
-    fn a_chip_counts_sixteen_bytes() {
-        let counted = |text: &str| counted_bytes(text, &scan(text));
-        let long = "a".repeat(3_000);
-        assert_eq!(counted(&format!("value(\"{long}\")")), CHIP_BYTES);
+    fn chips_name_their_ids() {
+        let (doc, block) = (written(DOC), written(BLOCK));
+        let address = |at: At| {
+            Some(Address {
+                document: DOC.to_owned(),
+                at,
+            })
+        };
         assert_eq!(
-            counted(&format!("old(\"{long}\") == value(\"x\") + 1")),
-            CHIP_BYTES + " == ".len() + CHIP_BYTES + " + 1".len()
+            value_chip(&format!("v_{doc}_prop_{block}")),
+            address(At::Property {
+                property: BLOCK.to_owned()
+            })
         );
-        let stray = format!("value (\"{long}\")");
-        assert_eq!(counted(&stray), stray.len());
-        let text = "\"value(\\\"x\\\")\"";
-        assert_eq!(counted(text), text.len());
-        assert_eq!(counted(""), 0);
-        // A chip past the address's cap counts as written, and is told.
-        let at_cap = format!("value(\"{}\")", "a".repeat(MAX_ADDRESS_BYTES));
-        assert_eq!(counted(&at_cap), CHIP_BYTES);
-        assert!(!holds_a_long_address(&scan(&at_cap)));
-        let past = format!("value(\"{}\") + 1", "a".repeat(MAX_ADDRESS_BYTES + 1));
-        assert_eq!(counted(&past), past.len());
-        assert!(holds_a_long_address(&scan(&past)));
+        assert_eq!(
+            value_chip(&format!("v_{doc}_blk_{block}")),
+            address(At::Block {
+                block: BLOCK.to_owned()
+            })
+        );
+        assert_eq!(
+            value_chip(&format!("v_{doc}_blk_{block}_f_checked")),
+            address(At::Field {
+                block: BLOCK.to_owned(),
+                field: "checked".to_owned()
+            })
+        );
+        assert_eq!(
+            value_chip(&format!("v_{doc}_blk_{block}_row_{}", written(ROW))),
+            address(At::Row {
+                block: BLOCK.to_owned(),
+                row: ROW.to_owned()
+            })
+        );
+        assert_eq!(
+            value_chip(&format!(
+                "v_{doc}_blk_{block}_row_{}_col_{}",
+                written(ROW),
+                written(COLUMN)
+            )),
+            address(At::Cell {
+                block: BLOCK.to_owned(),
+                row: ROW.to_owned(),
+                column: COLUMN.to_owned()
+            })
+        );
+        assert_eq!(
+            column_chip(&format!("v_col_{}", written(COLUMN))),
+            Some(COLUMN.to_owned())
+        );
+        for name in [
+            "v_".to_owned(),
+            "v_status".to_owned(),
+            format!("v_{doc}"),
+            format!("v_{DOC}_prop_{block}"),
+            format!("v_{}_prop_{block}", doc.to_uppercase()),
+            format!("v_{doc}_prop_{block}_"),
+            format!("v_{doc}_prop_{block}x"),
+            format!("v_{doc}_blk_{block}_f_"),
+            format!("v_{doc}_blk_{block}_f"),
+            format!("v_{doc}_blk_{block}_row_{block}_col_"),
+            format!("v_{doc}_page_{block}"),
+            format!("x_{doc}_prop_{block}"),
+            format!("v_col_{block}"),
+        ] {
+            assert_eq!(value_chip(&name), None, "{name}");
+        }
+        for name in [
+            format!("v_col_{}_", written(COLUMN)),
+            format!("v_col_{COLUMN}"),
+            format!("v_{doc}_prop_{block}"),
+        ] {
+            assert_eq!(column_chip(&name), None, "{name}");
+        }
     }
 
     // NFR-AUTO-002: a run of `#`s, followed by anything, is read once.
@@ -508,8 +615,9 @@ mod tests {
                 code: 3
             }
         );
-        assert_eq!(scan("## value(\"a\")").len(), 1);
-        assert_eq!(scan("##\"value(\"a\")\"## + 1").len(), 0);
+        let chip = format!("v_{}_blk_{}", written(DOC), written(BLOCK));
+        assert_eq!(scan(&format!("## {chip}")).len(), 1);
+        assert_eq!(scan(&format!("##\"{chip}\"## + 1")).len(), 0);
     }
 
     // FR-AUTO-119: the completer reads a template's `${…}` as code, and
@@ -606,10 +714,17 @@ mod tests {
             "1",
             "😀",
             "é",
-            "value(\"a\")",
-            "old(\"{}\")",
-            "\\x4",
-            "\\u0041",
+            "v_",
+            "_blk_",
+            "v_0190a000_0000_7000_8000_00000000d0c1",
+            "_prop_0190a000_0000_7000_8000_0000000b10c1",
+            "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1",
+            "v_col_0190a000_0000_7000_8000_00000000c011",
+            "_f_checked",
+            "old(",
+            "\r",
+            "\r\n",
+            "##",
         ];
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         for _ in 0..20_000 {
@@ -625,7 +740,6 @@ mod tests {
                 assert!(text.get(call.bytes.clone()).is_some(), "{text:?}");
                 last = call.to;
             }
-            let _ = counted_bytes(&text, &scan(&text));
         }
         // Deep and long.
         for text in [
@@ -633,7 +747,8 @@ mod tests {
             "/*".repeat(50_000),
             "#".repeat(50_000) + "\"",
             "{".repeat(50_000) + &"}".repeat(50_000),
-            "value(".repeat(20_000),
+            "old(".repeat(20_000),
+            "v_".repeat(50_000),
         ] {
             let _ = scan(&text);
         }

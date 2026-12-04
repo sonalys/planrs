@@ -17,14 +17,9 @@ pub const MAX_TRIGGERS: usize = 16;
 pub const MAX_CONDITIONS: usize = 16;
 pub const MAX_ACTIONS: usize = 16;
 /// The longest name and expression, in bytes; a value written in place in
-/// an expression counts as [`crate::dsl::CHIP_BYTES`] (DR-0070).
+/// an expression counts as written (DR-0070).
 pub const MAX_NAME_BYTES: usize = 200;
 pub const MAX_EXPRESSION_BYTES: usize = 2_048;
-/// The longest expression as written, its chips' addresses included
-/// (DR-0070): read before anything scans it. Room for the counted limit and
-/// a dozen chips of the longest address, or a few hundred of the usual ones
-/// (a few hundred bytes each).
-pub const MAX_WRITTEN_EXPRESSION_BYTES: usize = 65_536;
 
 /// Properties an automation may not touch: they are not content (FR-DOC-001).
 const STRUCTURAL_PROPERTIES: [&str; 4] = ["content_type", "folder", "parent", "source"];
@@ -219,48 +214,23 @@ fn check_expression(
     if expression.trim().is_empty() {
         return vec![Problem::new(part, "is empty")];
     }
-    // FR-AUTO-122 (DR-0070): an expression is measured as written before
-    // anything scans it; then a chip's address is capped, also where the
-    // checker does not read the expression, and a chip within the cap
-    // counts as `CHIP_BYTES`.
-    if expression.len() > MAX_WRITTEN_EXPRESSION_BYTES {
+    // FR-AUTO-122 (DR-0070): measured as written, chips included, before
+    // anything scans it.
+    if expression.len() > MAX_EXPRESSION_BYTES {
         return vec![Problem::new(
             part,
-            format!(
-                "an expression holds at most {MAX_WRITTEN_EXPRESSION_BYTES} bytes as written, \
-                 the values picked in it included"
-            ),
-        )];
-    }
-    let calls = crate::dsl::scan(expression);
-    if crate::dsl::holds_a_long_address(&calls) {
-        return vec![Problem::new(
-            part,
-            format!(
-                "A value's address holds at most {} bytes: type # and pick a value",
-                crate::dsl::MAX_ADDRESS_BYTES
-            ),
-        )];
-    }
-    if crate::dsl::counted_bytes(expression, &calls) > MAX_EXPRESSION_BYTES {
-        return vec![Problem::new(
-            part,
-            format!(
-                "an expression holds at most {MAX_EXPRESSION_BYTES} bytes, each value \
-                 picked counting {}",
-                crate::dsl::CHIP_BYTES
-            ),
+            format!("an expression holds at most {MAX_EXPRESSION_BYTES} bytes"),
         )];
     }
     // Values written in place run once the automation's values are derived
     // from them (DR-0070, package 2, which replaces this refusal); until
-    // then a chip would run as nothing, so no automation holds a call of
-    // `value` or `old`.
-    if !calls.is_empty() {
+    // then a chip would read nothing, so no automation holds a chip or a
+    // call of `old`.
+    if !crate::dsl::scan(expression).is_empty() {
         return vec![Problem::new(
             part,
-            "values written in place, value(…) and old(…), cannot be saved yet: \
-             pick the value under What and use its name",
+            "values written in place cannot be saved yet: pick the value under What \
+             and use its name",
         )];
     }
     if let Err(error) = engine::compile(bindings, expression) {
