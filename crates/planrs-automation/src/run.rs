@@ -115,7 +115,7 @@ impl Values<'_> {
     }
 }
 
-/// A yes-or-no value that is not there is no: `&&`, `||`, and `!` then
+/// A true or false value that is not there is false: `&&`, `||`, and `!` then
 /// never fail on it (FR-AUTO-046).
 fn present(slot: &Slot, value: Value) -> Value {
     if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {

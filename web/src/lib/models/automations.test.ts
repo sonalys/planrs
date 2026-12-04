@@ -185,8 +185,8 @@ describe('automation variables and drafts', () => {
       ['ticked', 'Ticked', true],
       ['status', 'Status', true],
     ])
-    expect(typeLabel(handleType(task))).toBe('{ checked: yes or no, label: text }')
-    expect(variableDescription(task)).toBe('Checklist entry · { checked: yes or no, label: text }')
+    expect(typeLabel(handleType(task))).toBe('{ checked: true or false, label: text }')
+    expect(variableDescription(task)).toBe('Checklist entry · { checked: true or false, label: text }')
     expect(typeLabel(handleType(log))).toBe('list of date')
     // Adding the same value again uses the name it has.
     expect(addVariable(draft, variable(task))).toBe('write_spec')
@@ -422,7 +422,7 @@ describe('For each', () => {
     const draft = closeOpen()
     const [each] = draft.actions
     if (each.kind !== 'for_each') throw new Error('no For each')
-    expect(typeLabel(handleType(launch))).toBe('list of { checked: yes or no, label: text }')
+    expect(typeLabel(handleType(launch))).toBe('list of { checked: true or false, label: text }')
     expect(forEachPaths(draft, each).map((entry) => entry.path)).toEqual([
       'task.checked',
       'task.label',
@@ -475,7 +475,7 @@ describe('For each', () => {
     // A write of the wrong type in an item is the For each's problem.
     each.writes[0].value = '"yes"'
     expect(analyze(draft).problems).toMatchObject([
-      { part: 'action', index: 0, message: 'in each item, This gives text; yes or no is needed' },
+      { part: 'action', index: 0, message: 'in each item, This gives text; true or false is needed' },
     ])
   })
 })
@@ -830,7 +830,7 @@ describe('the expression language', () => {
     expect(condition.diagnostics).toEqual([])
     expect(condition.understood).toBe(true)
     expect(condition.type).toEqual({ type: 'boolean' })
-    expect(condition.type_name).toBe('yes or no')
+    expect(condition.type_name).toBe('true or false')
     expect(check('write_spec.label.length()', env, null).type).toEqual({ type: 'integer' })
     expect(check('write_spec', env, null).type).toEqual(env.write_spec)
   })
@@ -849,7 +849,7 @@ describe('the expression language', () => {
       to: 4,
     })
     expect(check('status.count()', env, null).diagnostics[0].severity).toBe('error')
-    // A condition that gives no yes or no; a number written to text.
+    // A condition that gives neither true nor false; a number written to text.
     expect(check('ticked + 1', env, { type: 'boolean' }).diagnostics[0].severity).toBe('error')
     expect(check('ticked + 1', env, { type: 'string' }).diagnostics[0].severity).toBe('error')
     expect(check('ticked + 1', env, { type: 'integer' }).diagnostics).toEqual([])

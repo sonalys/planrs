@@ -71,7 +71,7 @@ and loses, is
   names) or `schedule` (every so many minutes, on the server).
 - **Expression** — Rhai, read as the automation language: literals, names,
   fields, functions and operators, each with the types it takes and gives.
-- **Condition** — an expression that must be yes (`true`).
+- **Condition** — an expression that must be true.
 - **Action** — `set` the value a path names to an expression's value, or
   `append` an expression's value to the list it holds.
 - **Run** — evaluating an automation once: it ran (with the properties it
@@ -213,7 +213,7 @@ and loses, is
 - **FR-AUTO-072** The system shall let an expression give a list function
   (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
-  from the list's items (and `reduce`'s initial value), its body (yes or no
+  from the list's items (and `reduce`'s initial value), its body (true or false
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
 - **FR-AUTO-073** The system shall refuse to save an expression that writes
   a function anywhere other than as what a list function is given, that
@@ -238,7 +238,7 @@ and loses, is
   its parts: WHAT it works with (values picked from the page, each with
   the name expressions call it and its type), WHEN (a value or one of its
   fields, named first, changes, or on a schedule), IF (expressions that
-  give yes or no), and THEN (set a value, or add to the list in a value,
+  give true or false), and THEN (set a value, or add to the list in a value,
   to what an expression gives), and show where it runs and its Rhai
   listing as it is built.
 - **FR-AUTO-032** When a writer saves an automation that cannot run (a
@@ -502,12 +502,12 @@ and loses, is
   functions and operators, each with the types it takes and the type it
   gives, used by the browser and the server alike, and every function in
   it shall give an answer for a value that is not there instead of failing
-  the run: a comparison with nothing is no, nothing counts as zero in
+  the run: a comparison with nothing is false, nothing counts as zero in
   arithmetic and as empty text.
 - **FR-AUTO-047** The system shall tell, for an expression and the types of
   the names it may use, the type it gives and each problem with where it
   is: a name or a field that is not there, a function given types it does
-  not take, a condition that does not give yes or no, a written value that
+  not take, a condition that does not give true or false, a written value that
   does not fit the type of what it is written to; Rhai the checker does not
   read shall run unchecked, with a warning.
 - **FR-AUTO-048** The system shall tell what can be written at a place in
@@ -537,7 +537,7 @@ and loses, is
   duration shall not be stored, and writing one shall be refused with what
   to write instead.
 - **FR-AUTO-059** The system shall type a value chosen by a condition
-  (`if c { a } else { b }`, `choose(c, a, b)`: the condition yes or no,
+  (`if c { a } else { b }`, `choose(c, a, b)`: the condition true or false,
   the result the type the branches share), a value with a fallback
   (`a ?? b`), and an object built in an expression (`#{ name: value }`,
   merged with `+`), which fits where an object is needed when every field

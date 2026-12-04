@@ -221,7 +221,7 @@ pub(crate) fn field_value(
     check_integers(&value)?;
     let integer = |value: &Value| value.as_i64().is_some() || value.as_u64().is_some();
     let (fits, kind) = match value_type {
-        Some(Kind::Boolean) => (value.is_boolean(), "yes or no"),
+        Some(Kind::Boolean) => (value.is_boolean(), "true or false"),
         Some(Kind::Integer) => (integer(&value), "a whole number"),
         Some(Kind::Float) => (value.is_number(), "a number"),
         Some(Kind::List) => (value.is_array(), "a list"),
@@ -230,7 +230,7 @@ pub(crate) fn field_value(
         None => match current {
             // A field never written takes any kind.
             None | Some(Value::Null) => (true, ""),
-            Some(Value::Bool(_)) => (value.is_boolean(), "yes or no"),
+            Some(Value::Bool(_)) => (value.is_boolean(), "true or false"),
             Some(current @ Value::Number(_)) if integer(current) => {
                 (integer(&value), "a whole number")
             }

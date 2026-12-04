@@ -580,7 +580,7 @@ impl<'a> Checker<'a> {
                 condition.to,
                 Severity::Error,
                 format!(
-                    "The condition of ‘if’ is yes or no; this gives {}",
+                    "The condition of ‘if’ is true or false; this gives {}",
                     tested.ty.name()
                 ),
             );
@@ -1331,7 +1331,7 @@ mod tests {
                 16,
                 "‘+’ takes a number, a number or a time, a duration or a duration, a time or \
                  a duration, a duration or text, text or text, a value or a value, text or \
-                 an object, an object; got a whole number, yes or no"
+                 an object, an object; got a whole number, true or false"
             )
         );
         assert_eq!(
@@ -1345,11 +1345,11 @@ mod tests {
         );
         assert_eq!(
             only("count(tags, 1)", None).message,
-            "‘count’ takes a list or a list, a function |item| … giving yes or no; got a list of text, a whole number"
+            "‘count’ takes a list or a list, a function |item| … giving true or false; got a list of text, a whole number"
         );
         assert_eq!(
             only("count()", None).message,
-            "‘count’ takes a list or a list, a function |item| … giving yes or no; got nothing"
+            "‘count’ takes a list or a list, a function |item| … giving true or false; got nothing"
         );
         assert_eq!(
             only("tags.has(1)", None).message,
@@ -1369,7 +1369,7 @@ mod tests {
     fn what_is_expected_must_fit() {
         assert_eq!(
             only("progress + 1", Some(&Type::Boolean)),
-            error(0, 12, "This gives a whole number; yes or no is needed")
+            error(0, 12, "This gives a whole number; true or false is needed")
         );
         assert_eq!(
             only("\"x\"", Some(&Type::Integer)),
@@ -1613,7 +1613,7 @@ mod tests {
             error(
                 from,
                 to,
-                "The condition of ‘if’ is yes or no; this gives a whole number"
+                "The condition of ‘if’ is true or false; this gives a whole number"
             )
         );
         assert_eq!(
@@ -1634,7 +1634,7 @@ mod tests {
         );
         assert_eq!(
             only("choose(progress, 1, 2)", None).message,
-            "‘choose’ takes yes or no, anything, the same type; got a whole number, a whole \
+            "‘choose’ takes true or false, anything, the same type; got a whole number, a whole \
              number, a whole number"
         );
     }
@@ -1789,7 +1789,7 @@ mod tests {
         let (from, to) = span(expression, "\"yes\"");
         assert_eq!(
             only(expression, Some(&partial)),
-            error(from, to, "‘checked’ is yes or no; this gives text")
+            error(from, to, "‘checked’ is true or false; this gives text")
         );
         let expression = "#{ checked: true, nope: 1 }";
         let (from, to) = span(expression, "nope");
@@ -1947,8 +1947,8 @@ mod tests {
     }
 
     // A value that is not there fails no call; it gives the type the
-    // catalog says, or nothing. `&&` and `||` take a missing yes or no as
-    // no where it is read; a number divided by nothing is divided by zero.
+    // catalog says, or nothing. `&&` and `||` take a missing true or false as
+    // false where it is read; a number divided by nothing is divided by zero.
     #[test]
     fn every_entry_takes_a_value_that_is_not_there() {
         for function in functions() {
@@ -2059,7 +2059,7 @@ mod tests {
         );
         assert_eq!(
             only("tasks.filter(|t| t.label)", None).message,
-            "This gives text; yes or no is needed"
+            "This gives text; true or false is needed"
         );
         assert_eq!(
             only("tasks.filter(|a, b| a)", None).message,

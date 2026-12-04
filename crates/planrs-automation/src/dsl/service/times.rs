@@ -6,7 +6,7 @@
 //! midnight. Everything is UTC, so there are no locations.
 //!
 //! Every function takes a value that is not there (`()`): one that gives
-//! yes or no then gives no, any other nothing. Text where a time is taken
+//! true or false then gives false, any other nothing. Text where a time is taken
 //! is read as one (`2026-12-04`, RFC 3339, `2026-12-04 09:30`); text that
 //! does not read as a time counts as not there. Arithmetic is checked: what
 //! overflows, or leaves the times chrono can write, is an error, as is a
@@ -550,7 +550,7 @@ fn kind(value: &Dynamic) -> String {
         "()" => "nothing".to_owned(),
         "i64" => "a whole number".to_owned(),
         "f64" => "a number".to_owned(),
-        "bool" => "yes or no".to_owned(),
+        "bool" => "true or false".to_owned(),
         "string" => "text".to_owned(),
         "array" => "a list".to_owned(),
         "map" => "an object".to_owned(),

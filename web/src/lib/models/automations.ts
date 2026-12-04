@@ -222,7 +222,7 @@ const VALUE_TYPE_LABELS: Record<ValueType, string> = {
   user: 'member',
   integer: 'whole number',
   float: 'number',
-  boolean: 'yes or no',
+  boolean: 'true or false',
   date: 'date',
   list: 'list',
   dict: 'dictionary',
@@ -480,7 +480,7 @@ export interface Diagnostic {
 /** What the checker found of an expression (FR-AUTO-047). */
 export interface Checked {
   type: DslType
-  /** The type in words: "yes or no", "a whole number". */
+  /** The type in words: "true or false", "a whole number". */
   type_name: string
   /** Whether the checker read all of it; Rhai beyond it is not typed. */
   understood: boolean
@@ -491,7 +491,7 @@ export interface Checked {
 export interface Completion {
   label: string
   kind: 'value' | 'field' | 'function' | 'keyword'
-  /** Its types in a line: `text → yes or no`. */
+  /** Its types in a line: `text → true or false`. */
   detail: string
   /** One sentence on what it does. */
   info: string
@@ -645,7 +645,7 @@ export interface AutomationDraft {
   /** Its knowledge base: the variables its expressions may read. */
   variables: DraftVariable[]
   when: TriggerBlock[]
-  /** Expressions of the DSL that must all be yes. */
+  /** Expressions of the DSL that must all be true. */
   conditions: string[]
   actions: ActionBlock[]
 }

@@ -83,7 +83,7 @@ impl Type {
     pub fn plural(&self) -> String {
         match self {
             Self::String => "text".into(),
-            Self::Boolean => "yes or no".into(),
+            Self::Boolean => "true or false".into(),
             Self::Record { .. } => "objects".into(),
             Self::Dict => "dictionaries".into(),
             Self::List { .. } => "lists".into(),
@@ -98,7 +98,7 @@ impl Type {
         }
     }
 
-    /// How people read the type: "text", "a whole number", "yes or no".
+    /// How people read the type: "text", "a whole number", "true or false".
     #[must_use]
     pub fn name(&self) -> String {
         match self {
@@ -110,7 +110,7 @@ impl Type {
             Self::User => "a member".into(),
             Self::Integer => "a whole number".into(),
             Self::Float => "a number".into(),
-            Self::Boolean => "yes or no".into(),
+            Self::Boolean => "true or false".into(),
             Self::Time => "a time".into(),
             Self::Duration => "a duration".into(),
             Self::List { item: Some(item) } => format!("a list of {}", item.plural()),
@@ -176,7 +176,7 @@ pub enum CompletionKind {
 pub struct Completion {
     pub label: String,
     pub kind: CompletionKind,
-    /// Its types in a line: `text → yes/no`, `whole number`.
+    /// Its types in a line: `text → true or false`, `whole number`.
     pub detail: String,
     /// One sentence on what it does.
     pub info: String,

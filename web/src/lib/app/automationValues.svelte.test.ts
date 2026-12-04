@@ -204,7 +204,7 @@ describe('the page values an automation may use', () => {
         fields: { checked: 'checked', label: 'label' },
       },
     })
-    expect(top?.variable?.description).toBe('Checklist · list of { checked: yes or no, label: text }')
+    expect(top?.variable?.description).toBe('Checklist · list of { checked: true or false, label: text }')
     const entries = pickerLevel(variables, ['Checklist: Checklist 1'])
     expect(entries.map((entry) => [entry.name, entry.hint, entry.count])).toEqual([
       ['Entry 1', 'Write spec', 2],

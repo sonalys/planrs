@@ -1357,7 +1357,7 @@ mod tests {
         );
         assert_eq!(
             with(&|each| each["then"][0]["value"] = json!("task.label")).unwrap(),
-            "in each item, This gives text; yes or no is needed"
+            "in each item, This gives text; true or false is needed"
         );
         assert!(
             with(&|each| each["then"][0] =
@@ -1526,7 +1526,7 @@ mod tests {
         assert!(analyze(&wrong).is_err());
     }
 
-    // FR-AUTO-046: a yes-or-no value that is not there is no, so and, or,
+    // FR-AUTO-046: a true or false value that is not there is false, so and, or,
     // and not never fail on it.
     #[test]
     fn a_missing_yes_or_no_is_no() {
@@ -1997,7 +1997,7 @@ mod tests {
         // the note before it neither.
         assert!(fails(&with("()", untyped.clone()), &stored).contains("() cannot remove"));
         let wrong = fails(&with("\"yes\"", untyped.clone()), &stored);
-        assert!(wrong.contains("holds yes or no"), "{wrong}");
+        assert!(wrong.contains("holds true or false"), "{wrong}");
         // The kind the editor saw counts before what is stored.
         let typed =
             json!({ "kind": "property", "name": "indent", "block": "e1", "type": "integer" });
