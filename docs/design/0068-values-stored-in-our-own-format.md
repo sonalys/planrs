@@ -687,12 +687,23 @@ them, unread; a root costs memory, not correctness.
   the base holds without a readable manifest fails; each entry of the
   base's manifest must be in the manifest unchanged, but for
   `names.json`, which grows with the vocabulary: it is checked by its
-  structure, every key the base lists present and every value equal, the
-  base's `markOrder` kept in its order and its `contentRules` kept as the
-  first rules, so a new element, attribute, mark, or rule is additive (the
-  strings of `names.json` speak of kinds and of `holds`, never listing
-  elements, so a new element changes none of them); it needs `jq` and
-  fails without it. `scripts/check-fixtures.test.sh`, run by
+  structure, so a new element, attribute, mark, kind, root, or rule is
+  additive and anything else fails (the strings of `names.json` speak of
+  kinds and of `holds`, never listing elements, so a new element changes
+  none of them). The maps `elements`, each element's `attributes`, `marks`,
+  `kinds`, `holdsMeans`, `roots`, and `depth`, and the top level, may gain
+  keys and keep every key of the base. Everything else is exact: an
+  attribute's descriptor (so a new constraint key on it, `oneOf`,
+  `pattern`, `min`, fails), each element's `kind` and `holds`, each mark
+  with its keys' descriptors, each entry of `kinds`, `holdsMeans`, and
+  `depth`, and every other top-level value (`escapes`, `order`, ...). Two
+  lists may grow, the base's values a subset in any order since neither is
+  ordered by meaning: an attribute's `oneOf` (decided after package 2c's
+  review: a new allowed value reads as itself where it read as the default
+  before, which only a new writer writes) and a root's `holds`. The base's
+  `markOrder` keeps its order, a new mark placed among its marks, and its
+  `contentRules` stay the first rules, a new one appended. The check needs
+  `jq` and fails without it. `scripts/check-fixtures.test.sh`, run by
   `make spec-check`, tests the check and its append-only path against a
   temporary repository. Already now the check fails when a file under
   `fixtures/rich-text/` is untracked.
