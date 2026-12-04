@@ -95,11 +95,14 @@ function mergedUpdate(updates: Uint8Array[]): Uint8Array | undefined {
  * will point at them. Nothing is sent: the caller applies the operations as
  * one all-or-nothing batch (FR-SYNC-014), with the list itself when it is
  * new. With `cloneWhole` off every entry is recreated from its copied label.
+ * An entry that points at a page `named` holds, or that an earlier pasted
+ * entry points at, is left out: a list names a page once (FR-CHECK-077).
  */
 function planPastedChecklistEntries(
   entries: ChecklistClipboardEntry[],
   parentId: string | undefined,
   cloneWhole = true,
+  named: ReadonlySet<string> = new Set(),
 ): {
   operations: DocumentBatchOperation[]
   annotations: ReferenceAnnotation[]
@@ -112,6 +115,7 @@ function planPastedChecklistEntries(
     content_type: PAGE_CONTENT_TYPE,
     ...(parentId ? { parent: parentId } : {}),
   }
+  const pages = new Set(named)
   for (const entry of entries) {
     const indent = entry.indent ?? 0
     const indentFields = indent > 0 ? { indent } : {}
@@ -119,6 +123,8 @@ function planPastedChecklistEntries(
     // the page is not a part of the checklist and is not cloned.
     const page = entry.page ? tryDocumentId(entry.page.$ref) : null
     if (entry.page && page) {
+      if (pages.has(page)) continue
+      pages.add(page)
       annotations.push({
         $ref: page,
         properties: { label: entry.page.label, done: entry.page.done },
@@ -193,8 +199,9 @@ function adoptBatchDocuments(
 async function createPastedChecklistEntries(
   entries: ChecklistClipboardEntry[],
   parentId?: string,
+  named: ReadonlySet<string> = new Set(),
 ): Promise<ReferenceAnnotation[]> {
-  let plan = planPastedChecklistEntries(entries, parentId)
+  let plan = planPastedChecklistEntries(entries, parentId, true, named)
   // Entries that point at pages need no document.
   if (plan.operations.length === 0) return plan.annotations
   let created: DocumentSummary[]
@@ -203,7 +210,7 @@ async function createPastedChecklistEntries(
   } catch {
     // A source could not be cloned (gone, unreadable, or not on this device
     // while offline): recreate every entry from its copied label instead.
-    plan = planPastedChecklistEntries(entries, parentId, false)
+    plan = planPastedChecklistEntries(entries, parentId, false, named)
     created = await workspace.applyDocumentBatch(plan.operations)
   }
   adoptBatchDocuments(created, plan.titles)
@@ -484,17 +491,24 @@ function pasteChecklist(
   const work = (async () => {
     // FR-CHECK-048: an entry is placed under the checklist that receives it,
     // which for a checklist stored in a list document is that list.
+    // FR-CHECK-077: a page the list names already is not named again.
     const created = await createPastedChecklistEntries(
       entries,
       blockState.sourceId,
+      new Set(blockState.annotations.map((annotation) => annotation.$ref)),
     )
     if (undone || !sameChecklist() || created.length === 0) return []
-    await updateBlockChecklistArray(sectionId, (current) =>
-      normalizeChecklistIndents(
-        insertChecklistEntriesAfter(current, target.afterItem, created),
-      ),
-    )
-    return created
+    // What the paste put in the list, so its undo takes away only that: the
+    // list the write changes may name a pasted page by now.
+    let inserted: ReferenceAnnotation[] = []
+    await updateBlockChecklistArray(sectionId, (current) => {
+      const there = new Set(current.map((annotation) => annotation.$ref))
+      inserted = created.filter((annotation) => !there.has(annotation.$ref))
+      return normalizeChecklistIndents(
+        insertChecklistEntriesAfter(current, target.afterItem, inserted),
+      )
+    })
+    return inserted
   })()
 
   const undo = (): void => {
