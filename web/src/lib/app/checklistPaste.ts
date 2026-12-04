@@ -3,6 +3,7 @@ import { readPageState } from '@/lib/api/documentSockets'
 import {
   errorText,
   parseSnapshot,
+  readBlock,
   readBlocksInside,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
@@ -34,6 +35,7 @@ import {
   tryDocumentId,
 } from '@/lib/models/ids'
 import {
+  type CoreBlock,
   type DocumentSummary,
   isReferenceAnnotation,
   type PageSectionEntry,
@@ -67,12 +69,17 @@ import { pushPageHistory } from './pageHistory'
 import {
   findPageSection,
   isReadOnlyView,
+  pageSectionIndex,
   type PageSectionKey,
   pageSectionsState,
   savePageSection,
 } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
-import { viewSourceBlock } from './viewSources.svelte'
+import {
+  viewSourceBlock,
+  viewSourceBlocksInside,
+  viewSourceState,
+} from './viewSources.svelte'
 import { sectionCommandsState } from './sectionCommands.svelte'
 
 class ChecklistPasteState {
@@ -392,6 +399,10 @@ export async function unlinkChecklistBlock(
   if (section?.type !== 'view' || !section.view) return
   // DR-0037: a view names a block of its page; clone that block's list.
   const target = viewSourceBlock(section.view.$ref, section.view.block)
+  if (target?.type === 'checklist' && !target.checklist) {
+    unlinkEntryChecklist(section, section.view.$ref, target.id)
+    return
+  }
   const sourceList =
     target?.type === 'checklist' ? (target.checklist?.$ref ?? null) : null
   if (!sourceList) return
@@ -473,6 +484,72 @@ export async function unlinkChecklistBlock(
   } catch (error) {
     noticesState.editorError = errorText(error)
   }
+}
+
+/**
+ * DR-0060, FR-CHECK-045, FR-SECTION-014: turn view `view` of the checklist
+ * of entry blocks inside block `blockId` of page `pageId` into a checklist of
+ * this page. In one update of this page the view's block becomes a
+ * checklist block holding copies of the entries the view shows, under new
+ * ids, with their labels, checked states, indents, and the pages they point
+ * at. Reading the viewed page and writing this one is all it takes; the
+ * viewed page is not written, and its grants are not copied. One step of the
+ * page's history makes the block the view again; redo copies the entries as
+ * they were when it was undone. A view on a canvas, which has no page block
+ * to hold entries, is left as it is.
+ */
+function unlinkEntryChecklist(
+  view: PageSectionEntry,
+  pageId: DocumentId,
+  blockId: string,
+): void {
+  if (pageSectionIndex(view.id) < 0) return
+  if (!requirePageWrite()) return
+  // An entry list not read yet would copy as an empty checklist.
+  if (viewSourceState(pageId)?.status !== 'ready') {
+    showWarning('This checklist has not loaded yet.')
+    return
+  }
+  const unlinked: PageSectionEntry = { id: view.id, type: 'checklist' }
+  let copies: CoreBlock[] = viewSourceBlocksInside(pageId, blockId).map(
+    ({ id: _id, parent: _parent, ...entry }) => ({
+      ...entry,
+      id: newSectionId(),
+    }),
+  )
+  const unlink = () =>
+    writePageBlocks((document, made) => {
+      made(document.setBlock(JSON.stringify(unlinked)))
+      made(
+        document.addBlocks(
+          JSON.stringify(
+            copies.map((entry) => ({ block: entry, parent: view.id })),
+          ),
+        ),
+      )
+      for (const page of checklistEntryPages(copies)) {
+        made(document.setReference(page.$ref, 'properties'))
+      }
+    })
+  if (!unlink()) return
+  pushPageHistory({
+    undo: () => {
+      writePageBlocks((document, made) => {
+        if (readBlock(document, view.id)?.type !== 'checklist') return
+        const held = readBlocksInside(document, view.id)
+        copies = held.map(({ parent: _parent, ...entry }) => entry)
+        made(
+          document.removeBlockTrees(
+            JSON.stringify(held.map((entry) => entry.id)),
+          ),
+        )
+        made(document.setBlock(JSON.stringify(view)))
+      })
+    },
+    redo: () => {
+      if (findPageSection(view.id)?.type === 'view') unlink()
+    },
+  })
 }
 
 function pasteChecklist(

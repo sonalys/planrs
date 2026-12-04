@@ -94,12 +94,17 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
   from the page document.
 - **FR-SECTION-014** When a writer unlinks a view of a checklist, the system
-  shall clone the viewed checklist's list and entry documents, keep the
-  source author as creator and copy the source access grants, and replace
-  only that view with a checklist of this page holding the clone. A writer
-  without write access to the source shall not unlink it. The unlink action
-  is offered in the view's source picker (`FR-SECTION-054`) only while the
-  view shows a checklist.
+  shall replace only that view with a checklist of this page holding a copy
+  of the viewed checklist's entries, and leave the viewed checklist
+  unchanged. For a checklist stored in a list document, the system shall
+  clone its list and entry documents, keep the source author as creator,
+  and copy the source access grants, and a writer without write access to
+  the source shall not unlink it. For a checklist of entry blocks (DR-0060),
+  the copies become entries of this page with no grants of their own, so
+  read access to the source and write access to this page suffice, and only
+  a view that is a block of the page offers it. The unlink action is offered
+  in the view's source picker (`FR-SECTION-054`) only while the view shows a
+  checklist.
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
@@ -686,7 +691,11 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   and grant copying. `viewSource.test.ts` offers Unlink only while the view
   shows a checklist the writer can write, and unlinks that block's list
   (`unlinkChecklistBlock` in `checklistPaste.ts` turns the view into a
-  checklist block naming the clone, DR-0037).
+  checklist block naming the clone, DR-0037); for a checklist of entry
+  blocks it offers Unlink to a writer of the page who reads the source, and
+  not without either or for a view on a canvas (`viewSourceCanUnlink`);
+  `checklistPaste.test.ts` copies the entries into the page
+  (`FR-CHECK-045`).
 - `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
   `[data-page-block-handle]` and no left drag rail.
 - `FR-SECTION-016` — the live app types into a collaborative page and asserts

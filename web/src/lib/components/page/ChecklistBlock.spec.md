@@ -324,9 +324,14 @@ remain references.
   entry block of the page after the receiving entry, with its copied label,
   checked state, and indentation, all in one write of the page, and shall
   make no document.
-- **FR-CHECK-045** Unlinking a checklist view shall copy the list and all of
-  its entries with one all-or-nothing request, and the copy shall then be a
-  checklist of the page.
+- **FR-CHECK-045** Unlinking a checklist view shall make the view's block a
+  checklist of the page holding a copy of every entry of the viewed
+  checklist: a checklist stored in a list document by copying the list and
+  all of its entries with one all-or-nothing request; a checklist of entry
+  blocks by writing copies of its entries, with their labels, checked
+  states, indentation, and the pages they point at, as entry blocks of the
+  page in one write of the page, making no document and leaving the viewed
+  page unchanged.
 - **FR-CHECK-044** When this session changes the entries of a checklist, the
   system shall show the change at once and shall not replace it with an
   older list read back from the server: a checklist stored in its own list
@@ -704,7 +709,12 @@ remain references.
   unlinking the checklist view from its source picker sends one
   `ApplyDocumentBatch`, the block reads as an editable checklist with no source
   control, and one undo makes it a view again (`unlinkChecklistBlock` in
-  `checklistPaste.ts`).
+  `checklistPaste.ts`). `checklistPaste.test.ts` ("unlinking a view of a
+  checklist of entry blocks") unlinks a view of a checklist of entry blocks
+  and finds the block a checklist holding copies of the viewed entries under
+  new ids (one pointing at the same page, registered), sent as one update
+  with no document batch, made a view again by one undo and a checklist again
+  by redo (`unlinkEntryChecklist`).
 - `FR-CHECK-044` — verified in the running app: six of six pastes followed by
   a keyboard reorder kept every row rendered; before, a read that ran ahead of
   the save emptied the block (`blockChecklistRevisions` and

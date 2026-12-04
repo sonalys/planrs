@@ -24,6 +24,9 @@ const fake = vi.hoisted(() => ({
   summaries: {} as Record<string, { properties: Record<string, unknown> }>,
   /** The sections the open page's block objects stand for (DR-0057). */
   objects: [] as PageSectionEntry[],
+  /** Whether this page may be written, and the source read. */
+  pageCanWrite: true,
+  canRead: true,
 }))
 
 vi.mock('./viewSources.svelte', () => ({
@@ -61,7 +64,12 @@ vi.mock('./pageSections.svelte', () => ({
   },
 }))
 vi.mock('./access.svelte', () => ({
-  accessState: { pageCanWrite: true },
+  accessState: {
+    get pageCanWrite() {
+      return fake.pageCanWrite
+    },
+  },
+  canReadReference: () => fake.canRead,
   canWriteReference: () => true,
   requirePageWrite: () => true,
 }))
@@ -157,6 +165,8 @@ beforeEach(() => {
   fake.saved = []
   fake.history = []
   fake.unlinked = []
+  fake.pageCanWrite = true
+  fake.canRead = true
 })
 
 describe('view target', () => {
@@ -362,6 +372,31 @@ describe('view source picker', () => {
     const tableEditor = viewSourceState.viewSourceEditor
     if (!tableEditor) throw new Error('picker missing')
     expect(viewSourceCanUnlink(tableEditor)).toBe(false)
+  })
+
+  // FR-SECTION-014, FR-CHECK-045: a checklist of entry blocks (DR-0060).
+  it('offers unlink of a checklist of entry blocks to a writer of this page who reads the source', async () => {
+    const entries = newSectionId()
+    fake.sources[SOURCE] = ready([{ id: entries, type: 'checklist' }])
+    fake.sections = [{ id: viewId, type: 'view', view: viewOf(SOURCE, entries) }]
+    openViewSourceEditor(viewId)
+    const editor = viewSourceState.viewSourceEditor
+    if (!editor) throw new Error('picker missing')
+    expect(viewSourceCanUnlink(editor)).toBe(true)
+
+    fake.canRead = false
+    expect(viewSourceCanUnlink(editor)).toBe(false)
+    fake.canRead = true
+    fake.pageCanWrite = false
+    expect(viewSourceCanUnlink(editor)).toBe(false)
+    fake.pageCanWrite = true
+
+    // A view object on a canvas has no page block to hold the entries.
+    const object = newDocumentId()
+    fake.objects = [{ id: object, type: 'view', view: viewOf(SOURCE, entries) }]
+    fake.sections = []
+    expect(viewSourceCanUnlink({ ...editor, sectionId: object })).toBe(false)
+    fake.objects = []
   })
 })
 

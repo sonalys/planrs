@@ -9,12 +9,14 @@ import {
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { documentId, newSectionId } from '@/lib/models/ids'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { accessState } from './access.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
 import {
   newChecklistBlock,
   pasteChecklistEntries,
   pasteChecklistSection,
+  unlinkChecklistBlock,
 } from './checklistPaste'
 import { workspace } from './connection.svelte'
 import { pageDocumentState, refreshSnapshot } from './pageDocument.svelte'
@@ -33,7 +35,25 @@ import { routingState } from './routing.svelte'
  * takes them away.
  */
 
+// The pages views of this page show, as the device read them.
+const viewed = vi.hoisted(() => ({
+  blocks: {} as Record<string, PageSectionEntry[]>,
+  inside: {} as Record<string, CoreBlock[]>,
+}))
+vi.mock('./viewSources.svelte', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./viewSources.svelte')>()),
+  viewSourceState: (pageId: string) => {
+    const blocks = viewed.blocks[pageId]
+    return blocks ? { status: 'ready', error: '', blocks, revision: 1 } : null
+  },
+  viewSourceBlock: (pageId: string, blockId: string) =>
+    viewed.blocks[pageId]?.find((block) => block.id === blockId) ?? null,
+  viewSourceBlocksInside: (pageId: string, blockId: string) =>
+    viewed.inside[`${pageId}|${blockId}`] ?? [],
+}))
+
 const PAGE = documentId('0190a000-0000-7000-8000-000000000c01')
+const VIEWED = documentId('0190a000-0000-7000-8000-000000000c04')
 const LEGACY_ENTRY = documentId('0190a000-0000-7000-8000-000000000c02')
 const POINTED = documentId('0190a000-0000-7000-8000-000000000c03')
 
@@ -290,5 +310,85 @@ describe('pasting entries into a checklist of entry blocks', () => {
     // The page is what the page depends on for its properties, not a copy.
     expect(JSON.parse(document.references())).toEqual({ [POINTED]: 'properties' })
     expect(batches).toEqual([])
+  })
+})
+
+describe('unlinking a view of a checklist of entry blocks', () => {
+  beforeAll(() => initWasm())
+
+  // FR-CHECK-045, FR-SECTION-014, FR-CHECK-054, FR-CHECK-071
+  it('makes the view a checklist of this page holding copies of the entries, in one update, and undo makes it the view again', async () => {
+    const view = newSectionId()
+    const source = newSectionId()
+    const viewBlock: PageSectionEntry = {
+      id: view,
+      type: 'view',
+      view: { $ref: VIEWED, block: source },
+    }
+    viewed.blocks[VIEWED] = [{ id: source, type: 'checklist' }]
+    viewed.inside[`${VIEWED}|${source}`] = [
+      {
+        id: 's1',
+        type: 'entry',
+        checked: true,
+        label: '<p>One</p>',
+        indent: 0,
+        parent: source,
+      },
+      {
+        id: 's2',
+        type: 'entry',
+        page: { $ref: POINTED, label: 'title', done: 'done' },
+        indent: 1,
+        parent: source,
+      },
+    ]
+    const document = new WasmCrdtDocument()
+    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    document.insertPageBlock(0, JSON.stringify(viewBlock))
+    const sent: Uint8Array[] = []
+    routingState.selectedId = PAGE
+    pageDocumentState.crdt = document
+    pageDocumentState.socket = {
+      sendUpdate: (update: Uint8Array) => sent.push(update),
+    } as unknown as DocumentSocket
+    accessState.pageCanWrite = true
+    refreshSnapshot()
+    const batches = spyBatches()
+    const copied = () =>
+      readBlocksInside(document, view).map(({ checked, label, indent, page }) => ({
+        checked,
+        label,
+        indent: indent ?? 0,
+        page,
+      }))
+
+    await unlinkChecklistBlock(view)
+
+    expect(parseSnapshot(document).blocks).toEqual([{ id: view, type: 'checklist' }])
+    expect(copied()).toEqual([
+      { checked: true, label: '<p>One</p>', indent: 0, page: undefined },
+      {
+        checked: undefined,
+        label: undefined,
+        indent: 1,
+        page: { $ref: POINTED, label: 'title', done: 'done' },
+      },
+    ])
+    // Copies under ids of their own: the viewed entries stay the viewed
+    // page's, and nothing of that page is written or cloned.
+    const ids = readBlocksInside(document, view).map(({ id }) => id)
+    expect(ids).not.toContain('s1')
+    expect(ids).not.toContain('s2')
+    expect(JSON.parse(document.references())).toEqual({ [POINTED]: 'properties' })
+    expect(sent).toHaveLength(1)
+    expect(batches).toEqual([])
+
+    await stepPageHistory('undo')
+    expect(parseSnapshot(document).blocks).toEqual([viewBlock])
+    expect(readBlocksInside(document, view)).toEqual([])
+    await stepPageHistory('redo')
+    expect(parseSnapshot(document).blocks).toEqual([{ id: view, type: 'checklist' }])
+    expect(readBlocksInside(document, view).map(({ id }) => id)).toEqual(ids)
   })
 })
