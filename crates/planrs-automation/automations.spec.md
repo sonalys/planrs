@@ -214,7 +214,7 @@ and loses, is
 - **FR-AUTO-072** The system shall let an expression give a list function
   (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
-  from the list's items (and `reduce`'s initial value), its body (true or false
+  from the list's items (and `reduce`'s initial value), its body (a boolean
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
 - **FR-AUTO-073** The system shall refuse to save an expression that writes
   a function anywhere other than as what a list function is given, that
@@ -239,7 +239,7 @@ and loses, is
   its parts: WHAT it works with (values picked from the page, each with
   the name expressions call it and its type), WHEN (a value or one of its
   fields, named first, changes, or on a schedule), IF (expressions that
-  give true or false), and THEN (set a value, or add to the list in a value,
+  give a boolean), and THEN (set a value, or add to the list in a value,
   to what an expression gives), and show where it runs and its Rhai
   listing as it is built.
 - **FR-AUTO-032** When a writer saves an automation that cannot run (a
@@ -548,7 +548,7 @@ and loses, is
 - **FR-AUTO-047** The system shall tell, for an expression and the types of
   the names it may use, the type it gives and each problem with where it
   is: a name or a field that is not there, a function given types it does
-  not take, a condition that does not give true or false, a written value that
+  not take, a condition that does not give a boolean, a written value that
   does not fit the type of what it is written to; Rhai the checker does not
   read shall run unchecked, with a warning.
 - **FR-AUTO-048** The system shall tell what can be written at a place in
@@ -578,7 +578,7 @@ and loses, is
   duration shall not be stored, and writing one shall be refused with what
   to write instead.
 - **FR-AUTO-059** The system shall type a value chosen by a condition
-  (`if c { a } else { b }`, `choose(c, a, b)`: the condition true or false,
+  (`if c { a } else { b }`, `choose(c, a, b)`: the condition a boolean,
   the result the type the branches share), a value with a fallback
   (`a ?? b`), and an object built in an expression (`#{ name: value }`,
   merged with `+`), which fits where an object is needed when every field
@@ -864,7 +864,7 @@ and loses, is
   and `a_blocks_field_keeps_its_kind` in `src/values.rs`; in `src/crdt.rs`,
   `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run` and
   `an_automation_write_keeps_the_declared_kind_of_a_field` (a tick holding
-  text is written as true or false, never as text; the document accepts
+  text is written as a boolean, never as text; the document accepts
   the text from a peer).
 - `FR-AUTO-085`, `FR-AUTO-053` — `a_checklist_of_the_page_fires_on_what_it_reads`
   (a tick, a label, an indent, an entry added, removed, and reordered,

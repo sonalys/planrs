@@ -214,7 +214,7 @@ describe('the page values an automation may use', () => {
         fields: { checked: 'checked', label: 'label' },
       },
     })
-    expect(top?.variable?.description).toBe('Checklist · list of { checked: true or false, label: text }')
+    expect(top?.variable?.description).toBe('Checklist · list of { checked: boolean, label: text }')
     const entries = nodesAt(variables, ['Checklist: Checklist 1'])
     expect(entries.map((node) => [node.label, node.hint, node.children.length])).toEqual([
       ['Entry 1', 'Write spec', 2],

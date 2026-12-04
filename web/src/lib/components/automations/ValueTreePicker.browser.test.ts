@@ -212,7 +212,7 @@ describe('ValueTreePicker', () => {
     await userEvent.keyboard('c')
     expect(document.activeElement).toBe(item('Checklist: Tasks'))
     // A node that holds more is a value too: its type, and what lies in it.
-    expect(text(preview())).toMatch(/Type\s*list of \{ checked: true or false, label: text \}/)
+    expect(text(preview())).toMatch(/Type\s*list of \{ checked: boolean, label: text \}/)
     expect(text(within(preview()).getByRole('list', { name: 'In Checklist: Tasks' }))).toMatch(/Entry 1\s*Write spec/)
     // Expand, into it, expand, into it.
     await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}')

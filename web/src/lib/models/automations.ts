@@ -222,7 +222,7 @@ const VALUE_TYPE_LABELS: Record<ValueType, string> = {
   user: 'member',
   integer: 'whole number',
   float: 'number',
-  boolean: 'true or false',
+  boolean: 'boolean',
   date: 'date',
   list: 'list',
   dict: 'dictionary',
@@ -415,7 +415,7 @@ export interface Diagnostic {
 /** What the checker found of an expression (FR-AUTO-047). */
 export interface Checked {
   type: DslType
-  /** The type in words: "true or false", "a whole number". */
+  /** The type in words: "a boolean", "a whole number". */
   type_name: string
   /** Whether the checker read all of it; Rhai beyond it is not typed. */
   understood: boolean
@@ -426,7 +426,7 @@ export interface Checked {
 export interface Completion {
   label: string
   kind: 'value' | 'field' | 'function' | 'keyword'
-  /** Its types in a line: `text → true or false`. */
+  /** Its types in a line: `text → a boolean`. */
   detail: string
   /** One sentence on what it does. */
   info: string

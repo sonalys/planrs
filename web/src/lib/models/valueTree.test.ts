@@ -164,9 +164,9 @@ describe('the picker\'s tree of the page\'s values', () => {
   // FR-AUTO-093
   it('gives each node its type in words and what it holds now', () => {
     const root = valueTree(all)
-    expect(find(root, 'Checklist: Tasks').type).toBe('list of { checked: true or false, label: text }')
+    expect(find(root, 'Checklist: Tasks').type).toBe('list of { checked: boolean, label: text }')
     expect(find(root, 'Status')).toMatchObject({ type: 'text', value: 'Draft' })
-    expect(find(root, 'checked')).toMatchObject({ type: 'true or false', value: 'true' })
+    expect(find(root, 'checked')).toMatchObject({ type: 'boolean', value: 'true' })
     // A row or an entry is told apart by a look at it; a step by its count.
     expect(find(root, 'Entry 1').hint).toBe('Write spec')
     expect(find(root, 'Entry 1').value).toBeUndefined()

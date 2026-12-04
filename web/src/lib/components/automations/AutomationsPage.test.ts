@@ -214,7 +214,7 @@ describe('AutomationsPage', () => {
     await pick('Properties', 'Status')
     await pick('Checklist: Launch', 'Write spec')
     expect(screen.getByRole('textbox', { name: 'Value 2: name' })).toHaveValue('write_spec')
-    expect(screen.getByText('Checklist entry · { checked: true or false, label: text }')).toBeInTheDocument()
+    expect(screen.getByText('Checklist entry · { checked: boolean, label: text }')).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add a trigger' }))
     await fireEvent.change(screen.getByRole('combobox', { name: 'When 1: value' }), {

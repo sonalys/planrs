@@ -129,7 +129,7 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("+", |(): (), object: rhai::Map| object);
     engine.register_fn("+", |object: rhai::Map, (): ()| object);
 
-    // A true or false that is not there is false; a number that is not there
+    // A boolean that is not there is false; a number that is not there
     // is 0.
     engine.register_fn("!", |(): ()| true);
     engine.register_fn("-", |(): ()| ZERO);
@@ -166,7 +166,7 @@ pub fn register(engine: &mut Engine) {
     }
 }
 
-/// Whether `test` gives true for `item`; anything but true or false fails, as
+/// Whether `test` gives true for `item`; anything but a boolean fails, as
 /// Rhai's own `filter` does.
 fn passes(context: &NativeCallContext<'_>, test: &FnPtr, item: Dynamic) -> Outcome<bool> {
     test.call_within_context::<bool>(context, (item,))
@@ -264,7 +264,7 @@ fn choose(condition: &Dynamic, value: Dynamic, other: Dynamic) -> Outcome<Dynami
     match condition.as_bool() {
         Ok(true) => Ok(value),
         Ok(false) => Ok(other),
-        Err(found) => Err(format!("‘choose’ takes true or false first, not {found}").into()),
+        Err(found) => Err(format!("‘choose’ takes a boolean first, not {found}").into()),
     }
 }
 
