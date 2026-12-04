@@ -25,7 +25,10 @@ import type {
  * of it (FR-DOC-011): its checklist entries, the list of each checklist block
  * with its entries (FR-CHECK-054), and the rows of its tables. Each of those gets
  * its own copy, so the duplicate shares nothing editable with the original.
- * Pages that the original merely links to are left shared.
+ * Pages that the original merely links to are left shared. A checklist whose
+ * entries are blocks of the page (DR-0060) needs nothing here: its entries
+ * come with the page's state, and an entry that points at a page keeps
+ * pointing at it (FR-CHECK-048, FR-CHECK-050).
  *
  * A document is a part of the one it is placed under, and of no other
  * (DR-0023): a view of another page's checklist is a link. A table row also

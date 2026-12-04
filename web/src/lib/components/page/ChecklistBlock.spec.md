@@ -340,7 +340,9 @@ remain references.
 - **FR-CHECK-048** When a page is duplicated, the system shall copy every
   entry that was added to, pasted into, or copied with one of the page's
   checklists, so that changing an entry of the duplicate leaves the original
-  unchanged.
+  unchanged: the entry blocks of a checklist come with the copy of the page,
+  with their labels, checked states, and indentation, and an entry stored as
+  a document of its own is cloned.
 - **FR-CHECK-049** When a page that holds a view of another page's checklist
   is duplicated, the duplicate's view shall show that same checklist, not a
   copy of it.
@@ -350,7 +352,7 @@ remain references.
   lifts.
 - **FR-CHECK-050** When a page whose checklist has an entry pointing at
   another page is duplicated, the duplicate's entry shall point at that same
-  page.
+  page, and that page shall not be copied.
 - **FR-CHECK-054** Each checklist block of a page shall hold its own entries:
   when a writer adds a checklist with the block menu or a slash command,
   pastes one, or unlinks a view of one, the system shall give that block
@@ -725,7 +727,10 @@ remain references.
   change back from the rows right after it.
 - `FR-CHECK-048` — `deepClone.test.ts` clones the entries placed under the
   page and under its pasted list, once each however many blocks show the
-  list. An entry is placed under the checklist that receives it by
+  list; a page whose checklist holds entry blocks is planned as the page
+  alone, and its copy holds the same entries with their fields and the
+  register of the page an entry points at ("copies a checklist of entry
+  blocks with the page"), since the server clones the page's whole state. An entry is placed under the checklist that receives it by
   `createChecklistEntry`, `pasteChecklist`, `createChecklistSourceDocument`,
   and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `DemoPlanner.checklistList`
   in `web/src/lib/models/demoWorkspace.ts`, which places each seeded entry under
@@ -747,7 +752,9 @@ remain references.
   to leave it in front of the checkbox (the `mousedown` listener in
   `ChecklistBlock.svelte`).
 - `FR-CHECK-050` — `deepClone.test.ts` leaves an entry that points at a
-  document placed elsewhere naming that document.
+  document placed elsewhere naming that document, for a list document's
+  entry and for an entry block that points at a page, and clones neither
+  page.
 - `FR-CHECK-054` — `checklistPaste.test.ts` makes two checklist blocks with
   `newChecklistBlock` and asserts each is a block of its own with no list
   (`FR-CHECK-070`) and, on a page whose own checklist section holds entries,

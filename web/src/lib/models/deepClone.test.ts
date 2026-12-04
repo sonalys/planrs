@@ -1,5 +1,10 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  initWasm,
+  parseSnapshot,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import * as Y from 'yjs'
 import { readCanvasOverlays } from '@/lib/collab/canvasObjects'
 import { canvasOrders } from './canvas'
@@ -189,6 +194,74 @@ describe('planDeepClone', () => {
     expect(copiedList.sections.checklist).toMatchObject([
       { $ref: copy(listEntry) },
     ])
+  })
+
+  // FR-CHECK-048, FR-CHECK-050, DR-0060
+  it('copies a checklist of entry blocks with the page, pointing entries still at their pages', async () => {
+    const checklist = newSectionId()
+    const root = new WasmCrdtDocument()
+    root.defineShape('page', JSON.stringify({ checklist: 'array' }))
+    root.insertPageBlock(0, JSON.stringify({ id: checklist, type: 'checklist' }))
+    root.addBlocks(
+      JSON.stringify([
+        {
+          block: { id: 'e1', type: 'entry', checked: true, label: '<p>One</p>' },
+          parent: checklist,
+        },
+        {
+          block: { id: 'e2', type: 'entry', checked: false, label: 'Two', indent: 1 },
+          parent: checklist,
+        },
+        {
+          block: {
+            id: 'e3',
+            type: 'entry',
+            page: { $ref: linkedPage, label: 'title', done: 'done' },
+          },
+          parent: checklist,
+        },
+      ]),
+    )
+    root.setReference(linkedPage, 'properties')
+    const states = new Map<DocumentId, Uint8Array>([[page, root.encodeState()]])
+    const parents = new Map<DocumentId, string>([[linkedPage, otherPage]])
+    let next = 0
+
+    const plan = await planDeepClone({
+      rootId: page,
+      rootProperties: { folder: 'archive' },
+      state: async (documentId) => states.get(documentId) ?? null,
+      parentOf: async (documentId) => parents.get(documentId) ?? null,
+      newId: () => {
+        next += 1
+        return id(`0c${String(next).padStart(3, '0')}`)
+      },
+    })
+
+    if (!plan) throw new Error('no plan')
+    // The page alone: its entries are blocks of it, not documents, and the
+    // page an entry points at is a link, not a part.
+    expect(plan.operations.map((operation) => operation.sourceId)).toEqual([page])
+    // The copy is the page's state as the server clones it, with the plan's
+    // update: the entries, their fields, and the register come with it.
+    const copy = new WasmCrdtDocument()
+    copy.loadSnapshot(root.encodeState())
+    const update = plan.operations[0]?.update
+    if (update) copy.applyUpdate(update)
+    expect(readBlocksInside(copy, checklist)).toEqual(
+      readBlocksInside(root, checklist),
+    )
+    expect(readBlocksInside(copy, checklist).map(({ label, checked }) => [label, checked])).toEqual([
+      ['<p>One</p>', true],
+      ['Two', false],
+      [undefined, undefined],
+    ])
+    expect(readBlocksInside(copy, checklist)[2]?.page).toEqual({
+      $ref: linkedPage,
+      label: 'title',
+      done: 'done',
+    })
+    expect(JSON.parse(copy.references())).toEqual({ [linkedPage]: 'properties' })
   })
 
   // FR-CHECK-054, FR-CHECK-049
