@@ -63,6 +63,7 @@ pub(super) fn run(expression: &str, values: &[(&str, Dynamic)]) -> Result<Dynami
     trigger.insert("handle".into(), "".into());
     scope.push_constant_dynamic("trigger", Dynamic::from_map(trigger));
     let engine = engine();
+    engine::start_expression();
     let ast = engine
         .compile_expression_with_scope(&scope, expression)
         .map_err(|error| error.to_string())?;

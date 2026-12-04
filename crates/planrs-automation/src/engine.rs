@@ -68,6 +68,37 @@ const OVER_BUDGET: &str = "the run takes too many operations";
 /// What stops an expression past its own operations.
 const OVER_LIMIT: &str = "the expression takes too many operations";
 
+/// Starts counting an expression's operations afresh, as [`evaluate`]
+/// does.
+pub(crate) fn start_expression() {
+    LEFT.set(MAX_OPERATIONS);
+}
+
+/// Draws `operations` from what the expression and the run may still take,
+/// as every step Rhai counts does: a native list function charges the
+/// length of the list it goes through (`FR-AUTO-074`), so a stored list
+/// longer than the engine's own cap is charged as long as it is. Past
+/// either, the evaluation stops as the count stops it.
+pub(crate) fn charge(operations: usize) -> Result<(), Box<rhai::EvalAltResult>> {
+    let operations = u64::try_from(operations).unwrap_or(u64::MAX);
+    let (left, budget) = (LEFT.get(), BUDGET.get());
+    let why = if left < operations {
+        LEFT.set(0);
+        OVER_LIMIT
+    } else if budget < operations {
+        BUDGET.set(0);
+        OVER_BUDGET
+    } else {
+        LEFT.set(left - operations);
+        BUDGET.set(budget - operations);
+        return Ok(());
+    };
+    Err(Box::new(rhai::EvalAltResult::ErrorTerminated(
+        Dynamic::from(why),
+        rhai::Position::NONE,
+    )))
+}
+
 /// Runs `body` as one run: every expression it evaluates draws on one
 /// budget of [`MAX_RUN_OPERATIONS`] (DR-0065).
 pub(crate) fn run_budget<T>(body: impl FnOnce() -> T) -> T {
@@ -231,7 +262,7 @@ pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, Stri
 /// its date or RFC 3339 text. A duration, and a float that is no number
 /// (`0.0 / 0.0`), fail: neither can be stored.
 pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, String> {
-    LEFT.set(MAX_OPERATIONS);
+    start_expression();
     let value = ENGINE
         .with(|engine| engine.eval_ast_with_scope::<Dynamic>(&mut bindings.scope, ast))
         .map_err(|error| stopped(&error).unwrap_or_else(|| error.to_string()))?;

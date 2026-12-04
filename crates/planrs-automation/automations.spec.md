@@ -228,7 +228,9 @@ and loses, is
   function.
 - **FR-AUTO-074** Every expression shall end: one that would take more
   than the engine's operations, depth, or sizes shall fail with why rather
-  than run on.
+  than run on; a list function the engine runs natively (`FR-AUTO-101`–
+  `FR-AUTO-106`) shall count one operation for each item of the list it
+  goes through, a stored list longer than the engine's own cap included.
 - **FR-AUTO-075** The system shall offer, while a writer writes the body of
   a function given to a list function, its parameters and their fields.
 - **FR-AUTO-101** The system shall give an expression `sum`, `avg`, `min`,
@@ -274,8 +276,10 @@ and loses, is
   hundreds, digits held to −15…15), and `mod(a, b)` (what is left with the
   divisor's sign: `mod(-1, 7)` is 6; nothing for a divisor of 0); a whole
   number shall stay whole where all the arguments are whole (`clamp`,
-  `mod`), a number not there shall count as 0, and a result no whole or
-  finite number holds shall be nothing rather than a failure of the run.
+  `mod`), a number not there shall count as 0 (except in `abs`, which
+  gives nothing for it, as a duration's `abs` does), and a result no whole
+  or finite number holds shall be nothing rather than a failure of the
+  run.
 - **FR-AUTO-105** The system shall give an expression `sort()`,
   `sort_by(|item| key)`, `reverse()`, `unique()`, `take(n)`, and
   `skip(n)` of a list, each giving a new list of that list's items, of its
@@ -292,7 +296,8 @@ and loses, is
 - **FR-AUTO-106** When the system sorts a list, it shall order its items
   (or the keys the function gives for them) ascending and stably by the
   kind of the first one that has an order: numbers by value, whole and not
-  together; text by its characters' code points, the same on the server
+  together; text (a character being one-character text) by its
+  characters' code points, the same on the server
   and in the browser; times earliest first; durations shortest first;
   false before true; items of another kind, values that are not there, and
   a number that is no number shall follow, in their original order.
@@ -636,8 +641,11 @@ and loses, is
   the names it may use, the type it gives and each problem with where it
   is: a name or a field that is not there, a function given types it does
   not take, a condition that does not give a boolean, a written value that
-  does not fit the type of what it is written to; Rhai the checker does not
-  read shall run unchecked, with a warning.
+  does not fit the type of what it is written to; a call given a value of
+  a type not known, which several forms of a function take that give
+  different types (`abs` of a dictionary's value), shall give a type not
+  known; Rhai the checker does not read shall run unchecked, with a
+  warning.
 - **FR-AUTO-048** The system shall tell what can be written at a place in
   an expression: the names, the fields of an object after a `.`, and the
   functions that take the type before a `.`, each with its types, those
@@ -953,6 +961,25 @@ and loses, is
   and the whole number 0 as written failing it);
   `an_empty_sum_of_durations_is_no_time_in_a_run` in `src/lib.rs` (a
   condition and a value over an empty checklist and over one entry).
+- `FR-AUTO-047` — `overloads_of_a_value_not_known_give_a_type_not_known`
+  in `src/dsl/service/check.rs` (`abs`, `clamp`, `mod`, and `round` of a
+  dictionary's value, compared and run; one form, known arguments, and
+  nothing keeping the catalog's type).
+- `FR-AUTO-074` — `native_list_work_is_charged_by_the_lists_length` in
+  `src/lib.rs` (on the production engine under a run's budget: nested
+  list work over 1,000-item lists, a lambda over budget inside `sort_by`,
+  `sum`, and `percentile`, and a 5,000-item stored list through `take` and
+  `max`, each stopped with too many operations within seconds; the same
+  work within the limit runs; sorting past the cap fails at once).
+- `FR-AUTO-102`, `FR-AUTO-103` — `aggregates_of_nothing_agree_with_their_types`
+  in `src/dsl/service/check.rs` (avg, min, max, median, and percentile of
+  empty and all-skipped lists: the checker's type, and nothing at run
+  time).
+- `FR-AUTO-103` — `percentiles_are_exact_and_durations_round_toward_zero`
+  in `src/dsl/service/lists.rs` (the 7th and 29th percentile of 0 to 100
+  exactly; negative durations toward zero, as `avg`).
+- `FR-AUTO-105`, `FR-AUTO-106` — `characters_are_text_to_sort_and_unique`
+  in `src/dsl/service/lists.rs`.
 - `FR-AUTO-103` — `medians_and_percentiles` in `src/dsl/service/lists.rs`
   (odd and even counts, numbers and durations, interpolation, `p` clamped,
   not there, and not finite, by a lambda, items skipped, empty lists);

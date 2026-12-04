@@ -862,7 +862,7 @@ impl<'a> Checker<'a> {
         // Rhai's own operators on two pieces of text run before any other:
         // two text literals are not read as times there.
         let texts = form == Form::Infix && args.iter().all(|arg| arg.literal);
-        let fitting = candidates.iter().find(|function| {
+        let fits_args = |function: &Function| {
             function.params.len() == args.len()
                 && !(texts
                     && function
@@ -881,9 +881,28 @@ impl<'a> Checker<'a> {
                             .unwrap_or(&anything);
                         fits_param(param.class, arg, first, previous)
                     })
-        });
-        if let Some(function) = fitting {
-            return (result(function, args), Some(*function));
+        };
+        let mut fitting = candidates
+            .iter()
+            .copied()
+            .filter(|function| fits_args(function));
+        if let Some(function) = fitting.next() {
+            let ty = result(function, args);
+            // FR-AUTO-047: a value not known fits every overload; when
+            // those that fit give different types, the call's is not known
+            // either (`abs` of a dictionary's value is a number or a
+            // duration). The first still decides the rest. Nothing is
+            // resolved by the catalog's order, which the engine's own
+            // registrations for nothing follow (`-()` is 0).
+            let unknown = args
+                .iter()
+                .any(|arg| arg.of == Of::Value && arg.ty == Type::Any);
+            let ty = if unknown && fitting.any(|other| result(other, args) != ty) {
+                Type::Any
+            } else {
+                ty
+            };
+            return (ty, Some(function));
         }
         let mut takes: Vec<String> = Vec::new();
         for function in &candidates {
@@ -913,7 +932,8 @@ impl<'a> Checker<'a> {
             span.0,
             span.1,
             Severity::Error,
-            format!("‘{name}’ takes {}; got {got}", takes.join(" or ")),
+            // "; or " between overloads, as a signature may hold "or".
+            format!("‘{name}’ takes {}; got {got}", takes.join("; or ")),
         );
         // What every candidate gives, when they agree whatever the
         // arguments.
@@ -1500,9 +1520,9 @@ mod tests {
             error(
                 0,
                 16,
-                "‘+’ takes a number, a number or a time, a duration or a duration, a time or \
-                 a duration, a duration or text, text or text, a value or a value, text or \
-                 an object, an object; got a whole number, a boolean"
+                "‘+’ takes a number, a number; or a time, a duration; or a duration, a time; \
+                 or a duration, a duration; or text, text; or text, a value; or a value, \
+                 text; or an object, an object; got a whole number, a boolean"
             )
         );
         assert_eq!(
@@ -1510,17 +1530,19 @@ mod tests {
             error(
                 0,
                 12,
-                "‘>’ takes a number, a number or a time, a time or a duration, a duration or \
-                 text, text; got text, a whole number"
+                "‘>’ takes a number, a number; or a time, a time; or a duration, a duration; \
+                 or text, text; got text, a whole number"
             )
         );
         assert_eq!(
             only("count(tags, 1)", None).message,
-            "‘count’ takes []anything or []anything, a function |item| … giving true or false; got []text, a whole number"
+            "‘count’ takes []anything; or []anything, a function |item| … giving true or \
+             false; got []text, a whole number"
         );
         assert_eq!(
             only("count()", None).message,
-            "‘count’ takes []anything or []anything, a function |item| … giving true or false; got nothing"
+            "‘count’ takes []anything; or []anything, a function |item| … giving true or \
+             false; got nothing"
         );
         assert_eq!(
             only("tags.has(1)", None).message,
@@ -1608,7 +1630,7 @@ mod tests {
             error(
                 15,
                 26,
-                "‘time.date’ takes a whole number, a whole number, a whole number or a whole \
+                "‘time.date’ takes a whole number, a whole number, a whole number; or a whole \
                  number, a whole number, a whole number, a whole number, a whole number; got \
                  nothing"
             )
@@ -1865,9 +1887,9 @@ mod tests {
         assert_eq!(clean("now.sub(today)"), Type::Duration);
         assert_eq!(
             only("today + 3", None).message,
-            "‘+’ takes a number, a number or a time, a duration or a duration, a time or a \
-             duration, a duration or text, text or text, a value or a value, text or an \
-             object, an object; got a time, a whole number"
+            "‘+’ takes a number, a number; or a time, a duration; or a duration, a time; or \
+             a duration, a duration; or text, text; or text, a value; or a value, text; or \
+             an object, an object; got a time, a whole number"
         );
         assert_eq!(
             only("today.add(3)", None),
@@ -2253,13 +2275,14 @@ mod tests {
         }
         assert_eq!(
             only("tags.sum()", None).message,
-            "‘sum’ takes []number or []duration or []anything, a function |item| … giving a \
-             number or a duration; got []text"
+            "‘sum’ takes []number or []duration; or []anything, a function |item| … giving \
+             a number or a duration; got []text"
         );
         assert_eq!(
             only("tags.min()", None).message,
-            "‘min’ takes a number, a number or []number, []time, or []duration or []anything, \
-             a function |item| … giving a number, a time, or a duration; got []text"
+            "‘min’ takes a number, a number; or []number, []time, or []duration; or \
+             []anything, a function |item| … giving a number, a time, or a duration; got \
+             []text"
         );
         let expression = "tasks.sum(|t| t.label)";
         let (from, to) = span(expression, "t.label");
@@ -2342,6 +2365,84 @@ mod tests {
         assert!(!checked("[1.5].sum(\"number\")").diagnostics.is_empty());
     }
 
+    // FR-AUTO-047, FR-AUTO-104: a value not known fits every overload; when
+    // those that fit give different types the call's type is not known, so
+    // `abs` of a dictionary's value is no duration and compares with a
+    // number; one overload, known arguments, and nothing keep the type the
+    // catalog gives, as the engine does.
+    #[test]
+    fn overloads_of_a_value_not_known_give_a_type_not_known() {
+        let mut env = env();
+        env.insert("data".to_owned(), Type::Dict);
+        let typed = |expression: &str| {
+            let found = check(expression, &env, None);
+            assert_eq!(found.diagnostics, [], "{expression}");
+            found.ty
+        };
+        for (expression, ty) in [
+            ("abs(data.delta)", Type::Any),
+            ("clamp(data.delta, 0, 1)", Type::Any),
+            ("mod(data.delta, 7)", Type::Any),
+            ("round(data.delta, data.digits)", Type::Any),
+            ("abs(data.delta) > 3", Type::Boolean),
+            ("round(data.delta, 2)", Type::Float),
+            ("round(data.delta)", Type::Integer),
+            ("abs(score)", Type::Float),
+            ("abs(now - due)", Type::Duration),
+            ("abs(())", Type::Duration),
+            ("-()", Type::Integer),
+            ("\"2026-12-03\" + time.hour", Type::Time),
+        ] {
+            assert_eq!(typed(expression), ty, "{expression}");
+        }
+        let data = to_script(&json!({ "delta": -5, "digits": 1 }), &Type::Dict).unwrap();
+        for (expression, value) in [
+            ("abs(data.delta) > 3", json!(true)),
+            ("abs(data.delta)", json!(5)),
+            ("clamp(data.delta, 0, 1)", json!(0)),
+            ("mod(data.delta, 7)", json!(2)),
+        ] {
+            let given = run(expression, &[("data", data.clone())]).unwrap();
+            assert_eq!(from_script(&given).unwrap(), value, "{expression}");
+        }
+    }
+
+    // FR-AUTO-102, FR-AUTO-103: over an empty list, and one whose items
+    // are all skipped, avg, min, max, median, and percentile give nothing,
+    // which fits the type the checker gives them.
+    #[test]
+    fn aggregates_of_nothing_agree_with_their_types() {
+        for (expression, ty) in [
+            ("[1].filter(|x| x > 5).avg()", Type::Float),
+            ("[1].filter(|x| x > 5).min()", Type::Integer),
+            ("[1.5].filter(|x| x > 5).max()", Type::Float),
+            ("dates.filter(|d| d.year() > 3000).min()", Type::Time),
+            ("[1].filter(|x| x > 5).median()", Type::Float),
+            ("[1].filter(|x| x > 5).percentile(90)", Type::Float),
+            (
+                "[1].map(|x| x * time.hour).filter(|d| d > time.day).avg()",
+                Type::Duration,
+            ),
+            (
+                "tasks.filter(|t| t.label == \"none\").max(|t| due)",
+                Type::Time,
+            ),
+            (
+                "tasks.filter(|t| t.label == \"none\").median(|t| now - due)",
+                Type::Duration,
+            ),
+            ("[(), ()].avg()", Type::Any),
+            ("[(), \"a\"].max()", Type::Any),
+            ("[\"a\", true].percentile(50)", Type::Any),
+            ("[].min()", Type::Any),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+            let given = run(expression, &values()).unwrap();
+            assert!(given.is_unit(), "{expression}: {given:?}");
+            assert!(holds(&given, &ty) || given.is_unit(), "{expression}");
+        }
+    }
+
     // FR-AUTO-103: median and percentile give a number for numbers and a
     // duration for durations, directly or by a lambda with p second, and
     // refuse a list, a p, or a body of another kind.
@@ -2365,13 +2466,13 @@ mod tests {
         );
         assert_eq!(
             only("tags.median()", None).message,
-            "‘median’ takes []number or []duration or []anything, a function |item| … giving \
-             a number or a duration; got []text"
+            "‘median’ takes []number or []duration; or []anything, a function |item| … \
+             giving a number or a duration; got []text"
         );
         assert_eq!(
             only("[1, 2].percentile(\"a\")", None).message,
-            "‘percentile’ takes []number or []duration, a number or []anything, a number, a \
-             function |item| … giving a number or a duration; got []whole number, text"
+            "‘percentile’ takes []number or []duration, a number; or []anything, a number, \
+             a function |item| … giving a number or a duration; got []whole number, text"
         );
         assert_eq!(
             only("tasks.percentile(90, |t| t.label)", None).message,
@@ -2409,11 +2510,11 @@ mod tests {
         );
         assert_eq!(
             only("abs(status)", None).message,
-            "‘abs’ takes a duration or a number; got text"
+            "‘abs’ takes a duration; or a number; got text"
         );
         assert_eq!(
             only("round(score, 1.5)", None).message,
-            "‘round’ takes a number or a time, a duration or a duration, a duration or a \
+            "‘round’ takes a number; or a time, a duration; or a duration, a duration; or a \
              number, a whole number; got a number, a number"
         );
         assert_eq!(

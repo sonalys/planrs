@@ -1121,6 +1121,72 @@ mod tests {
         }
     }
 
+    // FR-AUTO-074: a native list function charges the list it goes
+    // through by its length, a stored list longer than the engine's own cap
+    // too, so nested list work, and a lambda over budget inside sort_by,
+    // sum, or percentile, stops with too many operations, soon.
+    #[test]
+    fn native_list_work_is_charged_by_the_lists_length() {
+        let list = |count: i64| {
+            (
+                json!((0..count).rev().collect::<Vec<_>>()),
+                dsl::Type::List {
+                    item: Some(Box::new(dsl::Type::Integer)),
+                },
+            )
+        };
+        let names = ["a", "b", "big"];
+        let evaluate = |expression: &str| {
+            let ast = engine::compile(&engine::Bindings::names(names), expression).unwrap();
+            let mut values = engine::Bindings::values(
+                names.map(|name| {
+                    let (value, ty) = list(if name == "big" { 5_000 } else { 1_000 });
+                    (name.to_owned(), value, ty)
+                }),
+                0,
+                &Value::Null,
+                (Value::Null, dsl::Type::Any),
+            )
+            .unwrap();
+            let started = std::time::Instant::now();
+            let given = engine::run_budget(|| engine::evaluate(&mut values, &ast));
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{expression}"
+            );
+            given
+        };
+        for expression in [
+            "a.map(|x| b.sort().count())",
+            "a.sort_by(|x| b.sort().count())",
+            "a.sum(|x| b.sort().count())",
+            "a.percentile(50, |x| b.sort().count())",
+            "a.map(|x| b.unique().count())",
+            "a.map(|x| b.reverse().count())",
+            "a.map(|x| b.skip(999).count())",
+            // 5,000 items charged as 5,000, 25 times over.
+            "a.take(25).map(|x| big.take(1).count())",
+            "a.take(25).map(|x| big.max())",
+        ] {
+            let failed = evaluate(expression).unwrap_err();
+            assert!(
+                failed.contains("too many operations"),
+                "{expression}: {failed}"
+            );
+        }
+        // Within the limit, the same work runs.
+        assert_eq!(
+            evaluate("a.take(10).map(|x| big.take(1).count()).count()"),
+            Ok(json!(10))
+        );
+        assert_eq!(evaluate("big.max()"), Ok(json!(4_999)));
+        // A list longer than the engine's cap is charged when sorted, and
+        // what sorting gives is past the cap (DR-0065): an error, at once.
+        let failed = evaluate("big.sort().count()").unwrap_err();
+        assert!(failed.contains("Size of array"), "{failed}");
+        assert_eq!(evaluate("b.sort().first()"), Ok(json!(0)));
+    }
+
     // DR-0065, NFR-AUTO-002: one run's expressions share a budget, so a
     // For each over many items cannot take long whatever its writes do;
     // an over-budget run writes nothing.

@@ -123,6 +123,12 @@ const fn how_many(count: usize) -> FLOAT {
     count as FLOAT
 }
 
+/// Charges going through `list` to the expression's and the run's
+/// operations (FR-AUTO-074): native work is counted by the list's length.
+fn charged(list: &Array) -> Outcome<()> {
+    crate::engine::charge(list.len())
+}
+
 /// What `each` gives for every item of `list`, in order (DR-0065).
 fn mapped(context: &NativeCallContext<'_>, each: &FnPtr, list: Array) -> Outcome<Array> {
     list.into_iter()
@@ -133,11 +139,15 @@ fn mapped(context: &NativeCallContext<'_>, each: &FnPtr, list: Array) -> Outcome
 /// Adds `name` for a list, for a list that is not there (`none`), and for
 /// either with a lambda, which `read` reads what it gives for each item of.
 fn register_reader(engine: &mut Engine, name: &'static str, read: fn(&[Dynamic]) -> Dynamic) {
-    engine.register_fn(name, move |list: Array| read(&list));
+    engine.register_fn(name, move |list: Array| -> Outcome<Dynamic> {
+        charged(&list)?;
+        Ok(read(&list))
+    });
     engine.register_fn(name, move |(): ()| read(&[]));
     engine.register_fn(
         name,
         move |context: NativeCallContext<'_>, list: Array, each: FnPtr| -> Outcome<Dynamic> {
+            charged(&list)?;
             Ok(read(&mapped(&context, &each, list)?))
         },
     );
@@ -150,9 +160,13 @@ pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "sum", sum);
     // FR-AUTO-102: a run's `sum` the checker types as a duration or a
     // number is given the zero of its type last (`check::to_run`).
-    engine.register_fn("sum", |list: Array, zero: ImmutableString| {
-        sum_or(&list, &zero)
-    });
+    engine.register_fn(
+        "sum",
+        |list: Array, zero: ImmutableString| -> Outcome<Dynamic> {
+            charged(&list)?;
+            Ok(sum_or(&list, &zero))
+        },
+    );
     engine.register_fn("sum", |(): (), zero: ImmutableString| sum_or(&[], &zero));
     engine.register_fn(
         "sum",
@@ -160,7 +174,10 @@ pub(super) fn register(engine: &mut Engine) {
          list: Array,
          each: FnPtr,
          zero: ImmutableString|
-         -> Outcome<Dynamic> { Ok(sum_or(&mapped(&context, &each, list)?, &zero)) },
+         -> Outcome<Dynamic> {
+            charged(&list)?;
+            Ok(sum_or(&mapped(&context, &each, list)?, &zero))
+        },
     );
     engine.register_fn("sum", |(): (), _: FnPtr, zero: ImmutableString| {
         sum_or(&[], &zero)
@@ -168,12 +185,15 @@ pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "avg", avg);
     register_reader(engine, "min", |values| extreme(values, false));
     register_reader(engine, "max", |values| extreme(values, true));
-    register_reader(engine, "median", |values| quantile(values, 0.5));
+    register_reader(engine, "median", |values| quantile(values, 50.0));
     register_shaping(engine);
     // FR-AUTO-103: p second, before the lambda.
     engine.register_fn(
         "percentile",
-        |list: Array, p: Dynamic| -> Outcome<Dynamic> { percentile(&list, &p) },
+        |list: Array, p: Dynamic| -> Outcome<Dynamic> {
+            charged(&list)?;
+            percentile(&list, &p)
+        },
     );
     engine.register_fn("percentile", |(): (), p: Dynamic| -> Outcome<Dynamic> {
         percentile(&[], &p)
@@ -184,7 +204,10 @@ pub(super) fn register(engine: &mut Engine) {
          list: Array,
          p: Dynamic,
          each: FnPtr|
-         -> Outcome<Dynamic> { percentile(&mapped(&context, &each, list)?, &p) },
+         -> Outcome<Dynamic> {
+            charged(&list)?;
+            percentile(&mapped(&context, &each, list)?, &p)
+        },
     );
     engine.register_fn(
         "percentile",
@@ -194,8 +217,9 @@ pub(super) fn register(engine: &mut Engine) {
 
 /// Adds the functions that shape a list to `engine` (FR-AUTO-105).
 fn register_shaping(engine: &mut Engine) {
-    engine.register_fn("sort", |list: Array| {
-        sorted(list.into_iter().map(|item| (Key::of(&item), item)))
+    engine.register_fn("sort", |list: Array| -> Outcome<Array> {
+        charged(&list)?;
+        Ok(sorted(list.into_iter().map(|item| (Key::of(&item), item))))
     });
     engine.register_fn("sort", |(): ()| Array::new());
     // Rhai's own comparer form, which sorts in place, is not reachable.
@@ -205,6 +229,7 @@ fn register_shaping(engine: &mut Engine) {
     engine.register_fn(
         "sort_by",
         |context: NativeCallContext<'_>, list: Array, key: FnPtr| -> Outcome<Array> {
+            charged(&list)?;
             let keyed = list
                 .into_iter()
                 .map(|item| {
@@ -216,14 +241,19 @@ fn register_shaping(engine: &mut Engine) {
         },
     );
     engine.register_fn("sort_by", |(): (), _: FnPtr| Array::new());
-    engine.register_fn("reverse", |mut list: Array| {
+    engine.register_fn("reverse", |mut list: Array| -> Outcome<Array> {
+        charged(&list)?;
         list.reverse();
-        list
+        Ok(list)
     });
     engine.register_fn("reverse", |(): ()| Array::new());
-    engine.register_fn("unique", |list: Array| unique(list));
+    engine.register_fn("unique", |list: Array| -> Outcome<Array> {
+        charged(&list)?;
+        Ok(unique(list))
+    });
     engine.register_fn("unique", |(): ()| Array::new());
     engine.register_fn("take", |list: Array, count: Dynamic| -> Outcome<Array> {
+        charged(&list)?;
         let count = how_far("take", &count)?;
         Ok(list.into_iter().take(count).collect())
     });
@@ -232,6 +262,7 @@ fn register_shaping(engine: &mut Engine) {
         Ok(Array::new())
     });
     engine.register_fn("skip", |list: Array, count: Dynamic| -> Outcome<Array> {
+        charged(&list)?;
         let count = how_far("skip", &count)?;
         Ok(list.into_iter().skip(count).collect())
     });
@@ -278,6 +309,10 @@ impl Key {
         }
         if let Ok(text) = value.as_immutable_string_ref() {
             return Some(Self::Text(text.clone()));
+        }
+        // A character is one-character text.
+        if let Ok(character) = value.as_char() {
+            return Some(Self::Text(character.to_string().into()));
         }
         if let Ok(boolean) = value.as_bool() {
             return Some(Self::Boolean(boolean));
@@ -377,6 +412,9 @@ impl Same {
             }
         } else if let Ok(text) = value.as_immutable_string_ref() {
             return Self::Text(text.clone());
+        } else if let Ok(character) = value.as_char() {
+            // A character is one-character text.
+            return Self::Text(character.to_string().into());
         } else if let Some(time) = value.read_lock::<Time>() {
             return Self::Time(*time);
         } else if let Some(duration) = value.read_lock::<Duration>() {
@@ -426,19 +464,21 @@ fn percentile(values: &[Dynamic], p: &Dynamic) -> Outcome<Dynamic> {
     if !p.is_finite() {
         return Ok(Dynamic::UNIT);
     }
-    Ok(quantile(values, p.clamp(0.0, 100.0) / 100.0))
+    Ok(quantile(values, p.clamp(0.0, 100.0)))
 }
 
-/// FR-AUTO-103: the value `fraction` (0 to 1) of the way through the sorted
-/// numbers or durations, between neighbours as a spreadsheet's
+/// FR-AUTO-103: the value `p` percent (0 to 100) of the way through the
+/// sorted numbers or durations, between neighbours as a spreadsheet's
 /// PERCENTILE.INC: a number, or a duration to the millisecond toward zero;
-/// the median at one half; nothing for none.
-fn quantile(values: &[Dynamic], fraction: FLOAT) -> Dynamic {
+/// the median at 50; nothing for none.
+fn quantile(values: &[Dynamic], p: FLOAT) -> Dynamic {
     let items = gather(values, AMOUNTS);
     let Some(last) = items.len().checked_sub(1) else {
         return Dynamic::UNIT;
     };
-    let rank = fraction * how_many(last);
+    // Divided last, so a whole rank is exact: the 7th percentile of 101
+    // values is the 8th, not a hair past it.
+    let rank = p * how_many(last) / 100.0;
     // `rank` lies in 0..=last, so the conversions are exact.
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     let low = (rank.floor() as usize).min(last);
@@ -451,9 +491,16 @@ fn quantile(values: &[Dynamic], fraction: FLOAT) -> Dynamic {
             millis.get(low).copied().unwrap_or_default(),
             millis.get(high).copied().unwrap_or_default(),
         );
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-        let between = ((i128::from(high) - i128::from(low)) as FLOAT * step).trunc() as i128;
-        let millis = (i128::from(low) + between).clamp(i128::from(low), i128::from(high));
+        #[allow(clippy::cast_precision_loss)]
+        let between = (i128::from(high) - i128::from(low)) as FLOAT * step;
+        #[allow(clippy::cast_possible_truncation)]
+        let mut millis = i128::from(low) + between.trunc() as i128;
+        // Toward zero, as a duration divided is: below zero, a part of a
+        // millisecond rounds up.
+        if millis < 0 && between.fract() > 0.0 {
+            millis += 1;
+        }
+        let millis = millis.clamp(i128::from(low), i128::from(high));
         return i64::try_from(millis).map_or(Dynamic::UNIT, |millis| {
             Dynamic::from(Duration::from_millis(millis))
         });
@@ -762,6 +809,72 @@ mod tests {
             assert_eq!(value(expression), expected, "{expression}");
         }
         assert!(fails("[1, 2].percentile(\"a\")"));
+    }
+
+    // FR-AUTO-103: a whole rank is exact, so the 7th and 29th percentile
+    // of 0 to 100 are 7 and 29; a duration between two milliseconds rounds
+    // toward zero, below zero as above, as avg does.
+    #[test]
+    fn percentiles_are_exact_and_durations_round_toward_zero() {
+        let hundred = format!(
+            "[{}]",
+            (0..=100)
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        for (p, expected) in [(7, 7.0), (29, 29.0), (50, 50.0), (99, 99.0), (100, 100.0)] {
+            assert_eq!(
+                value(&format!("{hundred}.percentile({p})")),
+                json!(expected),
+                "{p}"
+            );
+        }
+        for (expression, expected) in [
+            (
+                "[-3 * time.millisecond, -2 * time.millisecond].median().milliseconds()",
+                json!(-2),
+            ),
+            (
+                "[-3 * time.millisecond, -2 * time.millisecond].avg().milliseconds()",
+                json!(-2),
+            ),
+            (
+                "[2 * time.millisecond, 3 * time.millisecond].median().milliseconds()",
+                json!(2),
+            ),
+            (
+                "[-1 * time.millisecond, 0 * time.millisecond].median().milliseconds()",
+                json!(0),
+            ),
+            (
+                "[-4 * time.millisecond, -2 * time.millisecond].percentile(25).milliseconds()",
+                json!(-3),
+            ),
+            (
+                "[-4 * time.millisecond, -3 * time.millisecond].percentile(25).milliseconds()",
+                json!(-3),
+            ),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
+    }
+
+    // FR-AUTO-105, FR-AUTO-106: a character is one-character text to sort
+    // and to `unique`.
+    #[test]
+    fn characters_are_text_to_sort_and_unique() {
+        for (expression, expected) in [
+            ("['b', \"a\", 'c'].sort()", json!(["a", "b", "c"])),
+            ("[\"b\", 'a', 1].sort()", json!(["a", "b", 1])),
+            ("['a', \"a\", 'b', \"b\"].unique()", json!(["a", "b"])),
+            (
+                "[2, 1].sort_by(|x| if x == 1 { 'z' } else { 'y' })",
+                json!([2, 1]),
+            ),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
     }
 
     // FR-AUTO-105: sort, sort_by, reverse, unique, take, and skip give a
