@@ -363,7 +363,7 @@ mod tests {
         assert!(analyze(&automation).is_ok());
     }
 
-    // FR-AUTO-122 (DR-0070): a chip counts as written toward an
+    // FR-AUTO-124 (DR-0070): a chip counts as written toward an
     // expression's 2,048 bytes, measured before anything scans it.
     #[test]
     fn a_chip_counts_as_written() {
@@ -379,6 +379,33 @@ mod tests {
         assert_eq!(over[0].message, "an expression holds at most 2048 bytes");
         let long = with(format!("{} == \"\"", "#".repeat(100_000)));
         assert_eq!(long[0].message, "an expression holds at most 2048 bytes");
+        // An action's value, and the list a For each goes through, alike:
+        // told once, nothing more read of it.
+        let too_long = format!("{STATUS_CHIP} + \"{}\"", "a".repeat(MAX_EXPRESSION_BYTES));
+        for action in [
+            Action::Set {
+                handle: "status".to_owned(),
+                value: too_long,
+            },
+            Action::ForEach {
+                list: format!("{}.filter(|t| t.checked)", "#".repeat(100_000)),
+                item: "t".to_owned(),
+                then: vec![Action::Set {
+                    handle: "t.checked".to_owned(),
+                    value: "true".to_owned(),
+                }],
+            },
+        ] {
+            let mut automation = mark_done();
+            automation.then = vec![action];
+            let problems = analyze(&automation).unwrap_err();
+            let messages: Vec<&str> = problems
+                .iter()
+                .filter(|problem| problem.part == Part::Action(0))
+                .map(|problem| problem.message.as_str())
+                .collect();
+            assert_eq!(messages, ["an expression holds at most 2048 bytes"]);
+        }
     }
 
     // FR-AUTO-007

@@ -130,6 +130,10 @@ fn holds_nul(automation: &Automation) -> bool {
 /// The list variable a For each goes through (DR-0065): its name and its
 /// handle, when `list` is one, or what `filter` keeps of one.
 fn each_list<'a>(automation: &'a Automation, list: &str) -> Option<(String, &'a crate::Handle)> {
+    // FR-AUTO-124: nothing longer than an expression is read.
+    if list.len() > MAX_EXPRESSION_BYTES {
+        return None;
+    }
     let root = crate::dsl::filtered_list(list)?;
     let handle = automation.context.get(&root)?;
     matches!(handle, crate::Handle::List { .. }).then_some((root, handle))
@@ -214,7 +218,7 @@ fn check_expression(
     if expression.trim().is_empty() {
         return vec![Problem::new(part, "is empty")];
     }
-    // FR-AUTO-122 (DR-0070): measured as written, chips included, before
+    // FR-AUTO-124 (DR-0070): measured as written, chips included, before
     // anything scans it.
     if expression.len() > MAX_EXPRESSION_BYTES {
         return vec![Problem::new(
@@ -767,6 +771,11 @@ fn check_for_each(
     part: Part,
     (list, item, then): (&str, &str, &[Action]),
 ) -> Vec<Problem> {
+    // FR-AUTO-124: a list longer than an expression is told so, and
+    // nothing more is read of it.
+    if list.len() > MAX_EXPRESSION_BYTES {
+        return check_expression(bindings, env, part, list, None);
+    }
     let mut problems = Vec::new();
     let Some((
         _,
