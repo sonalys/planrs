@@ -70,10 +70,12 @@ expression field as the mention a page shows, is
 - **Value** (slot) — a property of the page or of another document (a
   table row's, a page a checklist entry points at), or a field of a block
   of the page (an entry's `checked`, `label`, `indent`), with its type.
+  *On acceptance of `FR-CHECK-089` (DR-0068), no entry points at a page.*
 - **Checklist of the page** — a checklist block of the page whose entries
   are blocks inside it (DR-0060 stage 2); an entry either holds its tick
   and label as fields of its block or points at a page whose properties
   hold them.
+  *On acceptance of `FR-CHECK-089` (DR-0068), every entry holds its tick and label.*
 - **Path** — how a trigger or an action names a value: a variable
   (`status`), or a field of an object (`task.checked`).
 - **Trigger** — `changed` (a change a device makes to the value a path
@@ -389,17 +391,23 @@ expression field as the mention a page shows, is
   text), so a change of its formatting alone changes nothing they read,
   and write plain text to it, escaped, in place of its formatting, the
   text it already shows writing nothing (DR-0066).
+  *Its clause on an entry that points at a page, or one of a checklist of
+  other documents, is withdrawn on acceptance of `FR-CHECK-089` (DR-0068).*
 - **FR-AUTO-041** The system shall read and write a value where it is
   stored: a property of the page, and an entry of a checklist of the page
   (its tick, label, and indent, fields of the entry's block), in the page,
   by the page's own update (DR-0066); a cell in its row's document, and
   the tick and label of an entry that points at a page in that page, each
   other document written by an update of its own.
+  *Its clause on the tick and label of an entry that points at a page is
+  withdrawn on acceptance of `FR-CHECK-089` (DR-0068).*
 - **FR-AUTO-042** When an automation with a schedule uses a value of
   another document (a table's cell or row, a list of other documents), the
   system shall refuse it: a schedule uses the page's own values, its
   properties and its blocks' fields, a checklist of the page whole
   included (DR-0066).
+  *Its clause on a list of other documents is withdrawn on acceptance of
+  `FR-CHECK-089` (DR-0068).*
 - **FR-AUTO-043** The system shall keep with an automation what the editor
   picked each variable as (its label, its block, its fields' labels), and
   nothing that checks or runs the automation shall depend on it.
@@ -415,6 +423,9 @@ expression field as the mention a page shows, is
   only the page (its properties, its blocks' fields, a checklist of the
   page whose entries are all the page's) runs inside the change
   (`FR-AUTO-010`, `FR-AUTO-014`, DR-0066), and never again on the device.
+  *Its clauses on a list of other documents and on a checklist one of
+  whose entries points at a page are withdrawn on acceptance of
+  `FR-CHECK-089` (DR-0068).*
 - **FR-AUTO-045** The system shall let expressions read an object
   variable's values by field (`task.checked`), let a trigger name the
   object (a change to any field) or one field, and let an action name one
@@ -569,6 +580,8 @@ expression field as the mention a page shows, is
   anything else (a `map` gives values, not the list's items), holds
   another, or calls its item by a name the automation has, shall be
   refused.
+  *Its clause on an entry that points at a page is withdrawn on
+  acceptance of `FR-CHECK-089` (DR-0068).*
 
 #### The page's own blocks (DR-0066)
 
@@ -609,6 +622,8 @@ expression field as the mention a page shows, is
   page it uses holds an entry that points at a page, the system shall fail
   the run, writing nothing, and say why: the server runs a schedule on the
   page alone (`FR-AUTO-042`).
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a
+  page.*
 - **FR-AUTO-089** When an automation that names a field of a block of the
   page is written, the system shall refuse it, naming the variable, when
   the field names a document beside the block, a block with no id, a value

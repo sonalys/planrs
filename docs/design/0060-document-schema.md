@@ -8,7 +8,10 @@ builds on DR-0058; its invariant that the server writes to no document is
 amended by DR-0062 (the server writes one to run a scheduled automation,
 as its author); what a block's field may hold and how a block is read
 whole in stage 2 are amended by DR-0067; DR-0068 (proposed) would amend
-stage 2 (an entry's `label` is no field) and supersede stage 7
+stage 2 (an entry's `label` is no field; an entry is a plain block that
+never points at a page, and no checklist lists documents) and the rule
+that nothing derives an id from a name (a property's id is derived from
+its page and name), and supersede stage 7
 
 ## Context
 

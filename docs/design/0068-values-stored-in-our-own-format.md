@@ -60,7 +60,7 @@ The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
 [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
 (`FR-PROP-080`–`087`),
 [`ChecklistBlock.spec.md`](../../web/src/lib/components/page/ChecklistBlock.spec.md)
-(`FR-CHECK-079`–`088`),
+(`FR-CHECK-079`–`090`),
 [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
 (`FR-SECTION-122`–`126`),
 [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md)
@@ -463,10 +463,15 @@ Settled with package 1 (the crate `planrs-richtext`):
   typed into the other stays stored, unread, until the sweep.
 - **Text properties stay plain text**: a property of type text is a scalar
   in `map:properties`, never rich text, and is shown as its characters.
-- **Checklist entries are blocks only** (DR-0060 stage 2). An entry that
-  points at a page and a document entry of a list document are no longer
-  read; they go with the reset (h). An entry is read from its block's
-  fields and its `label` element; it has no `done` key.
+- **A checklist entry is a plain block** (DR-0060 stage 2): it holds its
+  tick in its block's fields and its label in its `label` element, and
+  nothing else; there is no `done` key. Linking a page from an entry is
+  removed: no entry points at a page, and no checklist is kept in a list
+  document (`FR-CHECK-089`). An entry stored before that points at a page,
+  and a document entry of a list document, are not read and go with the
+  reset (h) (`FR-CHECK-090`); the requirements about them are withdrawn
+  when `FR-CHECK-089` is accepted, as `ChecklistBlock.spec.md` and
+  `automations.spec.md` mark.
 
 ### (e) Dictionaries and lists in shared roots
 
@@ -603,7 +608,7 @@ are never freed). What reads as what, and from which package:
 | A list or dictionary stored whole (`value` in its header) | that value, until its first write (e) | 6 |
 | A user property keyed by its name in `map:properties` (the system keys `title`, `folder`, `parent`, `content_type`, `source`, `path` excepted) | not read: the names root names none of them (l); the page shows no user property until one is created; the system keys read as before | 6a |
 | A reference value, or a `ref`, naming a property by its name | a missing property: a name is no id | 6a |
-| A checklist entry that points at a page, or a document entry of a list document | not read: a checklist shows its block entries only (d) | 6a |
+| A checklist entry that points at a page, or a document entry of a list document | not read: a checklist shows its entry blocks only, the page it pointed at unchanged, and no entry can be pointed at a page again (d) | 6a |
 
 Package 5 carries the test that an old page with labelled entries opens
 with no notice and its labels show their fields as literal text.
@@ -812,8 +817,9 @@ package 6a properties do too.
   read-only until a writer repairs a misfit section, and Repair flattens
   that section to plain text. Properties stored before package 6a are reset
   too: a page's user properties stop showing (its system keys stay),
-  references to a property by name read as missing, and checklist entries
-  that are no blocks are dropped. A property's id derived from its name
+  references to a property by name read as missing, entries that point at a
+  page and checklists of list documents are dropped, and an entry can no
+  longer link a page. A property's id derived from its name
   merges two creates of one name, and also an offline create with a
   property renamed away from that name on a device it has not met (l).
   Four wire version bumps (packages 5, 6, 6a, and 8), each reloading open
@@ -880,7 +886,7 @@ was split so that each part is accepted where it becomes true.
 | 4 | Containment and Repair (c): the misfit check per bound unit before binding and on remote changes; a misfit label read-only as its plain text; a misfit body section making the page's text read-only with Repair; the core's Repair write; FR-EDITOR-048's page-wide block replaced | no | `FR-COLLAB-053`, `FR-EDITOR-058`, `FR-CHECK-083` |
 | 5 | The schema rename and the labels, together (h), after the spike below: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link mark declaring only `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed. Labels in `text:labels`: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text, old label roots never bound; `whole_block` gives the plain `label` from the tree; an automation reads a label from the tree and writes it as plain text over rich text (`automation_field_value` and `write_automation_properties` in `src/crdt.rs` leave the HTML readers), and `FR-AUTO-040` changes for that. Conformance tests over the fixtures, load and edit path, the validator after every transaction in the browser suite, tests of list keys, undo protection, colour, and alignment, and an old page with labelled entries opening with no notice; the manifest becomes append-only; demo reseeded | yes | `FR-COLLAB-043`–`046`, `FR-COLLAB-049`–`052`, `FR-COLLAB-060`, `FR-COLLAB-063`–`064`, `NFR-RELIABILITY-031`, `FR-CHECK-079`–`082`, `FR-CHECK-084`–`088`, `FR-SECTION-123`, `FR-SECTION-125`, `FR-EDITOR-052`–`056`, `FR-EDITOR-059`, `FR-WS-017`, `FR-SEED-019` |
 | 6 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes | `FR-COLLAB-047`–`048`, `FR-COLLAB-054`–`059`, `NFR-RELIABILITY-033`–`039`, `FR-PROP-080`–`087`, `FR-SEED-020` |
-| 6a | Properties by id (l), landing before the value-chips record's package 3 (DR-0070); before or after 6, value paths are `p/<property id>/…`: the root `map:property-names`; a user property's value, header, and value paths keyed by its id; the id derived from the page and the name (the frozen namespace with its fixture) or drawn; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id; `ref.property` read as an id with its `path`; the by-name projection for the server's properties column and the offline GraphQL store; duplicating a page keeps property ids; checklists read their block entries only; user properties stored by name, references by name, and entries that are no blocks left unread (h); demo reseeded | yes | `FR-PROP-088`–`095`, `FR-COLLAB-065`–`069`, `NFR-RELIABILITY-040` |
+| 6a | Properties by id (l), landing before the value-chips record's package 3 (DR-0070); before or after 6, value paths are `p/<property id>/…`: the root `map:property-names`; a user property's value, header, and value paths keyed by its id; the id derived from the page and the name (the frozen namespace with its fixture) or drawn; the core's API by id (`get_properties`, create, rename, value write, removal) in `src/crdt.rs`, `mod wasm`, and `wasm.ts`; the properties panel by id; `ref.property` read as an id with its `path`; the by-name projection for the server's properties column and the offline GraphQL store; duplicating a page keeps property ids; checklist entries plain blocks, linking a page from an entry removed (d); user properties stored by name, references by name, and entries that are no blocks left unread (h); demo reseeded | yes | `FR-PROP-088`–`095`, `FR-COLLAB-065`–`067`, `FR-COLLAB-069`, `FR-CHECK-089`–`090`, `NFR-RELIABILITY-040` |
 | 7 | Automation writes of values carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement | no | — (its `FR-AUTO` requirement is added then) |
 | 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 5), the core writes the `section` when a text block is added, the fill and `map:collab` removed; mentions from the body's tree (`mentioned_members` in `src/crdt.rs` leaves the HTML readers), after which `rich_text_to_plain`, `plain_to_rich_text`, and `mentioned_in_html` are deleted. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes | `FR-COLLAB-061`–`062`, `FR-SECTION-122`, `FR-SECTION-126`, `FR-EDITOR-057`, `FR-SEED-021` |
 | 9 | Sweep: `normalizeRichText` and the HTML branches removed; references from the core; final reseed | no | `FR-SECTION-124` |
