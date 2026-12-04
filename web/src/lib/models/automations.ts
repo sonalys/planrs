@@ -563,7 +563,7 @@ export type ScheduleBlock = { kind: 'schedule' } & (
 
 type TriggerBlock = { kind: ChangeKind; target: string } | ScheduleBlock
 
-export interface WriteBlock {
+interface WriteBlock {
   kind: 'set' | 'append'
   /** The path of the value it writes: `status`, `task.checked`. */
   target: string
