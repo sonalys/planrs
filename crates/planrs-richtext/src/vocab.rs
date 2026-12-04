@@ -79,15 +79,43 @@ pub(crate) enum Holds {
     Doc,
 }
 
+/// What an element is, as `names.json` states it (`kind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Role {
+    /// A block of a rich-text value: `p`, `h`, `ul`, `ol`, `quote`, `pre`,
+    /// `hr`.
+    Block,
+    /// `li`: held only by `ul` and `ol`.
+    ListItem,
+    /// An inline node between characters: `br`.
+    Inline,
+    /// An inline node that shows a label and holds nothing: `mention`,
+    /// `ref`.
+    Atom,
+    /// The document's grammar around rich text: `section`, `widget`,
+    /// `label`, `doc`.
+    Container,
+}
+
+impl Role {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Block => "block",
+            Self::ListItem => "list-item",
+            Self::Inline => "inline",
+            Self::Atom => "atom",
+            Self::Container => "container",
+        }
+    }
+}
+
 /// One element of the vocabulary.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Spec {
     pub(crate) name: &'static str,
     pub(crate) attrs: &'static [Attr],
     pub(crate) holds: Holds,
-    /// A block of a rich-text value; the others are inline nodes or the
-    /// document's containers.
-    pub(crate) block: bool,
+    pub(crate) role: Role,
 }
 
 const fn optional(name: &'static str, kind: Kind) -> Attr {
@@ -141,7 +169,7 @@ pub(crate) const ELEMENTS: &[Spec] = &[
         name: "p",
         attrs: &[ALIGN],
         holds: Holds::Inline,
-        block: true,
+        role: Role::Block,
     },
     Spec {
         name: "h",
@@ -154,13 +182,13 @@ pub(crate) const ELEMENTS: &[Spec] = &[
             ),
         ],
         holds: Holds::Inline,
-        block: true,
+        role: Role::Block,
     },
     Spec {
         name: "ul",
         attrs: &[],
         holds: Holds::Items,
-        block: true,
+        role: Role::Block,
     },
     Spec {
         name: "ol",
@@ -176,37 +204,37 @@ pub(crate) const ELEMENTS: &[Spec] = &[
             optional("type", Kind::OneOf(&["a", "A", "i", "I"])),
         ],
         holds: Holds::Items,
-        block: true,
+        role: Role::Block,
     },
     Spec {
         name: "li",
         attrs: &[],
         holds: Holds::Item,
-        block: true,
+        role: Role::ListItem,
     },
     Spec {
         name: "quote",
         attrs: &[],
         holds: Holds::Blocks,
-        block: true,
+        role: Role::Block,
     },
     Spec {
         name: "pre",
         attrs: &[optional("lang", Kind::Text)],
         holds: Holds::Text,
-        block: true,
+        role: Role::Block,
     },
     Spec {
         name: "hr",
         attrs: &[],
         holds: Holds::Nothing,
-        block: true,
+        role: Role::Block,
     },
     Spec {
         name: "br",
         attrs: &[],
         holds: Holds::Nothing,
-        block: false,
+        role: Role::Inline,
     },
     Spec {
         name: "mention",
@@ -215,7 +243,7 @@ pub(crate) const ELEMENTS: &[Spec] = &[
             stored("label", Kind::Text, Fallback::Text("")),
         ],
         holds: Holds::Nothing,
-        block: false,
+        role: Role::Atom,
     },
     Spec {
         name: "ref",
@@ -229,7 +257,7 @@ pub(crate) const ELEMENTS: &[Spec] = &[
             stored("label", Kind::Text, Fallback::Text("")),
         ],
         holds: Holds::Nothing,
-        block: false,
+        role: Role::Atom,
     },
     Spec {
         name: "section",
@@ -242,7 +270,7 @@ pub(crate) const ELEMENTS: &[Spec] = &[
             ),
         ],
         holds: Holds::Blocks,
-        block: false,
+        role: Role::Container,
     },
     Spec {
         name: "widget",
@@ -251,19 +279,19 @@ pub(crate) const ELEMENTS: &[Spec] = &[
             stored("kind", Kind::Text, Fallback::Text("checklist")),
         ],
         holds: Holds::Nothing,
-        block: false,
+        role: Role::Container,
     },
     Spec {
         name: "label",
         attrs: &[required("id", Kind::Id)],
         holds: Holds::Doc,
-        block: false,
+        role: Role::Container,
     },
     Spec {
         name: "doc",
         attrs: &[],
         holds: Holds::Blocks,
-        block: false,
+        role: Role::Container,
     },
 ];
 
@@ -275,7 +303,7 @@ pub(crate) fn spec(name: &str) -> Option<&'static Spec> {
 /// A block of a rich-text value: `p`, `h`, `ul`, `ol`, `li`, `quote`,
 /// `pre`, `hr`.
 pub(crate) fn is_block(name: &str) -> bool {
-    spec(name).is_some_and(|spec| spec.block)
+    spec(name).is_some_and(|spec| matches!(spec.role, Role::Block | Role::ListItem))
 }
 
 /// An inline element: `br`, `mention`, `ref`.
@@ -413,8 +441,11 @@ const NAMES: &str = concat!(
 );
 
 /// The vocabulary as `names.json` freezes it (DR-0068 (i)): every element
-/// with each attribute's Yjs type, default, and whether it is always
-/// stored, and every mark with the keys of its value.
+/// with its kind, what it holds, and each attribute's Yjs type, default,
+/// and whether it is always stored; every mark with the keys of its value;
+/// the roots and what they hold, the content rules, the canonical order of
+/// attributes and marks, the escapes of names, text, and attributes, the
+/// characters XML forbids, and the depth limits.
 pub fn names_json() -> Value {
     let mut elements = Map::new();
     for spec in ELEMENTS {
@@ -467,7 +498,7 @@ pub fn names_json() -> Value {
         };
         elements.insert(
             spec.name.into(),
-            json!({ "attributes": attributes, "holds": holds, "block": spec.block }),
+            json!({ "attributes": attributes, "holds": holds, "kind": spec.role.name() }),
         );
     }
     let mut marks = Map::new();
@@ -488,9 +519,69 @@ pub fn names_json() -> Value {
     json!({
         "version": 1,
         "elements": elements,
+        "kinds": {
+            "block": "a block of a value: p, h, ul, ol, quote, pre, hr",
+            "list-item": "li: held only by ul and ol, never among blocks",
+            "inline": "br: an inline node between characters",
+            "atom": "mention and ref: inline nodes that show their label and hold nothing",
+            "container": "the document's grammar around a value (section, widget, label, doc): never inside a value",
+        },
+        "holdsMeans": {
+            "inline": "text with marks, br, mention, and ref",
+            "text": "text without marks",
+            "blocks": "elements of kind block; never li",
+            "li": "li only",
+            "p, then blocks": "a p first, then elements of kind block",
+            "nothing": "no child",
+            "doc": "exactly one doc",
+        },
+        "roots": {
+            "text:body": {
+                "holds": ["section", "widget"],
+                "is": "a page's body: its text and heading blocks as section, its other blocks as widget, in page order",
+            },
+            "text:labels": {
+                "holds": ["label"],
+                "is": "a page's labels: one label per checklist entry",
+            },
+        },
+        "contentRules": [
+            "a li starts with a p",
+            "a section of kind heading holds exactly one h and nothing else",
+            "a pre holds text without marks and no element",
+            "code excludes every other mark",
+            "a label holds exactly one doc, and a doc no attribute",
+            "an element that holds nothing (hr, br, mention, ref, widget) has no child",
+            "a value holds blocks only: text, br, mention, and ref lie in a p or an h",
+        ],
         "marks": marks,
         "markOrder": MARK_ORDER,
         "excludes": { "code": "every other mark" },
+        "order": {
+            "attributes": "by the bytes (UTF-8) of each attribute's stored name, not of its spelling",
+            "marks": "nested outermost first: the marks of markOrder in that order, then the marks the format does not list by the bytes (UTF-8) of their stored key",
+            "runs": "adjacent runs with equal marks are one run; a mark stays open across an element with nothing inside",
+        },
         "names": NAMES,
+        "escapes": {
+            "text": "& < > \" as &amp; &lt; &gt; &quot;, a carriage return as &#xD;",
+            "attribute": "as text, and a tab as &#x9; and a line break as &#xA;",
+            "whitespace": "text of only spaces, tabs, and line breaks where blocks are held is formatting, not read; a stored run of only whitespace there is spelled as references (&#x20;)",
+            "read": "the five named references, and decimal and hex numeric ones with any number of leading zeros; a carriage return (with the line break after it) in text reads as a line break, and a tab, line break, or carriage return in an attribute value as a space",
+        },
+        "integers": "spelled in decimal; -?[0-9]+ with any leading zeros reads as the integer (02 is 2); anything else (+2, a space, 2.0) is no integer and reads as the attribute's default",
+        "forbidden": {
+            "characters": "U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+FFFE, U+FFFF",
+            "rule": "never stored by planrs's writers, never spelled (in a json attribute as JSON escapes), left out by readers; input holding one, raw or as a reference, is malformed and reads as literal text without it",
+        },
+        "depth": {
+            "counting": "an element at the top of a value is at depth 1 and the text inside it at depth 2; mark elements are no level",
+            "maxTypeDepth": crate::MAX_TYPE_DEPTH,
+            "root": crate::MAX_TYPE_DEPTH,
+            "body": crate::Limits::BODY.max_depth,
+            "label": crate::Limits::LABEL.max_depth,
+            "rule": "a value deeper than its place allows, as written or as it reads, reads as literal text",
+        },
+        "maxFieldBytes": crate::MAX_FIELD_BYTES,
     })
 }

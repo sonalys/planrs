@@ -1,14 +1,31 @@
 {
+  "contentRules": [
+    "a li starts with a p",
+    "a section of kind heading holds exactly one h and nothing else",
+    "a pre holds text without marks and no element",
+    "code excludes every other mark",
+    "a label holds exactly one doc, and a doc no attribute",
+    "an element that holds nothing (hr, br, mention, ref, widget) has no child",
+    "a value holds blocks only: text, br, mention, and ref lie in a p or an h"
+  ],
+  "depth": {
+    "body": 99,
+    "counting": "an element at the top of a value is at depth 1 and the text inside it at depth 2; mark elements are no level",
+    "label": 98,
+    "maxTypeDepth": 100,
+    "root": 100,
+    "rule": "a value deeper than its place allows, as written or as it reads, reads as literal text"
+  },
   "elements": {
     "br": {
       "attributes": {},
-      "block": false,
-      "holds": "nothing"
+      "holds": "nothing",
+      "kind": "inline"
     },
     "doc": {
       "attributes": {},
-      "block": false,
-      "holds": "blocks"
+      "holds": "blocks",
+      "kind": "container"
     },
     "h": {
       "attributes": {
@@ -33,13 +50,13 @@
           "type": "number"
         }
       },
-      "block": true,
-      "holds": "inline"
+      "holds": "inline",
+      "kind": "block"
     },
     "hr": {
       "attributes": {},
-      "block": true,
-      "holds": "nothing"
+      "holds": "nothing",
+      "kind": "block"
     },
     "label": {
       "attributes": {
@@ -51,13 +68,13 @@
           "type": "string"
         }
       },
-      "block": false,
-      "holds": "doc"
+      "holds": "doc",
+      "kind": "container"
     },
     "li": {
       "attributes": {},
-      "block": true,
-      "holds": "p, then blocks"
+      "holds": "p, then blocks",
+      "kind": "list-item"
     },
     "mention": {
       "attributes": {
@@ -76,8 +93,8 @@
           "type": "string"
         }
       },
-      "block": false,
-      "holds": "nothing"
+      "holds": "nothing",
+      "kind": "atom"
     },
     "ol": {
       "attributes": {
@@ -104,8 +121,8 @@
           "type": "string"
         }
       },
-      "block": true,
-      "holds": "li"
+      "holds": "li",
+      "kind": "block"
     },
     "p": {
       "attributes": {
@@ -121,8 +138,8 @@
           "type": "string"
         }
       },
-      "block": true,
-      "holds": "inline"
+      "holds": "inline",
+      "kind": "block"
     },
     "pre": {
       "attributes": {
@@ -134,13 +151,13 @@
           "type": "string"
         }
       },
-      "block": true,
-      "holds": "text"
+      "holds": "text",
+      "kind": "block"
     },
     "quote": {
       "attributes": {},
-      "block": true,
-      "holds": "blocks"
+      "holds": "blocks",
+      "kind": "block"
     },
     "ref": {
       "attributes": {
@@ -184,8 +201,8 @@
           "type": "string"
         }
       },
-      "block": false,
-      "holds": "nothing"
+      "holds": "nothing",
+      "kind": "atom"
     },
     "section": {
       "attributes": {
@@ -207,13 +224,13 @@
           "type": "string"
         }
       },
-      "block": false,
-      "holds": "blocks"
+      "holds": "blocks",
+      "kind": "container"
     },
     "ul": {
       "attributes": {},
-      "block": true,
-      "holds": "li"
+      "holds": "li",
+      "kind": "block"
     },
     "widget": {
       "attributes": {
@@ -231,12 +248,39 @@
           "type": "string"
         }
       },
-      "block": false,
-      "holds": "nothing"
+      "holds": "nothing",
+      "kind": "container"
     }
+  },
+  "escapes": {
+    "attribute": "as text, and a tab as &#x9; and a line break as &#xA;",
+    "read": "the five named references, and decimal and hex numeric ones with any number of leading zeros; a carriage return (with the line break after it) in text reads as a line break, and a tab, line break, or carriage return in an attribute value as a space",
+    "text": "& < > \" as &amp; &lt; &gt; &quot;, a carriage return as &#xD;",
+    "whitespace": "text of only spaces, tabs, and line breaks where blocks are held is formatting, not read; a stored run of only whitespace there is spelled as references (&#x20;)"
   },
   "excludes": {
     "code": "every other mark"
+  },
+  "forbidden": {
+    "characters": "U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+FFFE, U+FFFF",
+    "rule": "never stored by planrs's writers, never spelled (in a json attribute as JSON escapes), left out by readers; input holding one, raw or as a reference, is malformed and reads as literal text without it"
+  },
+  "holdsMeans": {
+    "blocks": "elements of kind block; never li",
+    "doc": "exactly one doc",
+    "inline": "text with marks, br, mention, and ref",
+    "li": "li only",
+    "nothing": "no child",
+    "p, then blocks": "a p first, then elements of kind block",
+    "text": "text without marks"
+  },
+  "integers": "spelled in decimal; -?[0-9]+ with any leading zeros reads as the integer (02 is 2); anything else (+2, a space, 2.0) is no integer and reads as the attribute's default",
+  "kinds": {
+    "atom": "mention and ref: inline nodes that show their label and hold nothing",
+    "block": "a block of a value: p, h, ul, ol, quote, pre, hr",
+    "container": "the document's grammar around a value (section, widget, label, doc): never inside a value",
+    "inline": "br: an inline node between characters",
+    "list-item": "li: held only by ul and ol, never among blocks"
   },
   "markOrder": [
     "link",
@@ -283,6 +327,27 @@
       "keys": {}
     }
   },
+  "maxFieldBytes": 262144,
   "names": "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) is _HH (two upper-case hex digits), and the empty name is _; an element named like a mark, and an element or attribute name that starts with xml in any case, has its first byte escaped; a mark key the format does not list gets no other escape: it is _- and its escaped bytes, with its value's strings as attributes, when its value is an object of strings, and _-- and its escaped bytes otherwise, with the value's JSON as its one attribute json (U+FFFE and U+FFFF as JSON escapes); only a name's canonical spelling is read, and an end tag repeats its start tag",
+  "order": {
+    "attributes": "by the bytes (UTF-8) of each attribute's stored name, not of its spelling",
+    "marks": "nested outermost first: the marks of markOrder in that order, then the marks the format does not list by the bytes (UTF-8) of their stored key",
+    "runs": "adjacent runs with equal marks are one run; a mark stays open across an element with nothing inside"
+  },
+  "roots": {
+    "text:body": {
+      "holds": [
+        "section",
+        "widget"
+      ],
+      "is": "a page's body: its text and heading blocks as section, its other blocks as widget, in page order"
+    },
+    "text:labels": {
+      "holds": [
+        "label"
+      ],
+      "is": "a page's labels: one label per checklist entry"
+    }
+  },
   "version": 1
 }
