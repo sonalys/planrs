@@ -243,6 +243,38 @@ one-field-per-line editors; see the open questions.
   the system shall apply the new type, keeping a value that can be read as
   that type and otherwise starting from the type's empty value.
 
+### Stored values (proposed, DR-0068)
+
+These requirements are proposed. When they are accepted, `FR-PROP-001`
+stores a list's item type in the property and its items one by one
+(`FR-COLLAB-047`), the Context and the typed-value definition say so, and
+`FR-PROP-043`'s rename is the one `FR-PROP-082` describes.
+
+- **FR-PROP-080** (proposed, DR-0068) When two people add, change, or
+  remove different items of one list or dictionary value at the same time,
+  the system shall keep every one of those changes once each device has the
+  other's.
+- **FR-PROP-081** (proposed, DR-0068) When a writer moves a list item, the
+  system shall change only the item's place, so a change another person
+  makes to that item at the same time stays.
+- **FR-PROP-082** (proposed, DR-0068) When a writer renames a dictionary
+  key, the system shall write the entry under the new key, at the old
+  key's place and with its value, and remove the old key, in one update.
+- **FR-PROP-083** (proposed, DR-0068) When a writer saves a list or
+  dictionary value from the property editor, the system shall write only
+  the items that changed, and nothing when none did.
+- **FR-PROP-084** (proposed, DR-0068) A list or dictionary value shall read
+  as its whole value, in its order, wherever it is shown or read (the
+  properties table, table cells, views, references, automations, the page
+  listing), the same as a value stored whole.
+- **FR-PROP-085** (proposed, DR-0068) When a list or dictionary value is
+  still stored whole, the system shall read that value, and the first write
+  of the property shall store its items one by one and drop the whole value
+  in one update.
+- **FR-PROP-086** (proposed, DR-0068) A text property shall hold plain text:
+  the system shall show a stored text value as its characters, markup
+  included, and never parse it.
+
 ### Value validation
 
 - **FR-PROP-026** A date value shall be accepted only when it is a `YYYY-MM-DD`
@@ -579,6 +611,18 @@ one-field-per-line editors; see the open questions.
   copied link into a cell, adds the row's page as a referrer of its image,
   and asks for no new preview; `linkPreviews.test.ts` adds each reference once
   and reports one that fails.
+- `FR-PROP-080`–`FR-PROP-086` (proposed, DR-0068) — tests to come with the
+  record's package 5: in `src/crdt.rs`, two copies that add, change, and
+  remove different items of one list and of one dictionary, and that move
+  an item while the other changes it, hold every change once merged
+  (`FR-PROP-080`–`081`); a key renamed in one update at its place
+  (`FR-PROP-082`); a value stored whole read as it is and converted by its
+  first write (`FR-PROP-085`); `get_properties` composing the same value as
+  before (`FR-PROP-084`); `pageProperties.svelte.test.ts`,
+  `ListValueEditor.test.ts`, and `DictValueEditor.test.ts`: saving an
+  unchanged value makes no update and changing one item writes that item
+  (`FR-PROP-083`); `PropertyValueDisplay.test.ts` shows a text value
+  holding `<b>x</b>` as those characters (`FR-PROP-086`).
 
 ## Open questions
 

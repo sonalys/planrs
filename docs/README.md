@@ -39,6 +39,13 @@ Status is separate from code state. If code and an accepted/implemented spec
 disagree, the spec is authoritative until it is deliberately changed; drift is a
 bug. Update the status date whenever the status changes.
 
+A requirement proposed inside an accepted or implemented spec carries its own
+status: `(proposed, DR-NNNN)` right after its ID, under a heading that ends in
+the same words. It is not authoritative until accepted, and existing
+requirements it would change stay as they are until then; the section names
+them. Its acceptance criteria name the tests to come. Accepting it removes the
+marker and updates the requirements it changes in the same commit.
+
 ## Writing rules
 
 - Requirements use stable IDs (`FR-<AREA>-<NNN>`, `NFR-<AREA>-<NNN>`) and the

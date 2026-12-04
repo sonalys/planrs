@@ -502,6 +502,56 @@ members or public links.
   nothing, and the server shall know, when it stores an update, whether the
   update changed the register (DR-0060).
 
+### Stored values (proposed, DR-0068)
+
+These requirements are proposed. When they are accepted, `FR-COLLAB-033`
+and `FR-COLLAB-040`–`041` lose an entry's `label` as a field (it is rich
+text of its own, `FR-COLLAB-044`), `FR-COLLAB-041` loses a text block's
+`value`, `FR-COLLAB-039` reads mentions from the label's tree, and
+`NFR-RELIABILITY-024` and `NFR-RELIABILITY-028` count the shared value roots
+as properties.
+
+- **FR-COLLAB-043** (proposed, DR-0068) Rich text shall be stored in
+  planrs's rich-text format: only the element names, attributes, and mark
+  keys the format lists, with the types and defaults it gives them, and no
+  name, attribute, key, or default that an editor library adds, whichever
+  writer (the editor, the core, a script) stores it.
+- **FR-COLLAB-044** (proposed, DR-0068) Each text shall have one stored
+  source: a page's text and heading blocks only in the page's body root, and
+  a checklist entry's label only in the page's labels root under the
+  entry's id; a block record or a field shall hold no copy of either, and
+  nothing shall fill one from the other.
+- **FR-COLLAB-045** (proposed, DR-0068) The plain text of rich text, the
+  members it mentions, and the documents it references shall be read from
+  the stored tree by the core, with the same result in the browser, on the
+  device, and on the server, and never by parsing HTML.
+- **FR-COLLAB-046** (proposed, DR-0068) When a writer hands rich text as
+  text, the core shall read it as rich text only when it is a
+  `<rich-text v="1">` document, and otherwise as literal characters, markup
+  included.
+- **FR-COLLAB-047** (proposed, DR-0068) The items of a list or dictionary
+  value shall be held one by one in the document's shared value roots, keyed
+  by the value's path and ordered by a shared list of paths, with the
+  property holding the value's type alone; no value, label, or item shall
+  have a root of its own.
+- **FR-COLLAB-048** (proposed, DR-0068) When a writer (an automation, a
+  script, the property editor, the core itself) hands the core a whole value
+  for a property, a field, or a text, the core shall write only what differs
+  from the stored value, and nothing when they are equal.
+- **FR-COLLAB-049** (proposed, DR-0068) When plain text is written over rich
+  text, the core shall change only the range that differs, keeping the marks
+  and elements of every character outside it.
+- **FR-COLLAB-050** (proposed, DR-0068) An element, attribute, or mark key
+  the format does not list shall be kept as stored and never removed or
+  renamed by a write that does not remove the block holding it; an unknown
+  element shall read as its text, and a known attribute or mark of another
+  type as its default.
+- **FR-COLLAB-051** (proposed, DR-0068) Text stored before the format (a
+  page body under its old root and names, an entry's own label root, a
+  block record's HTML copy) shall not be read: the blocks it held read as
+  empty until written, and the page that holds it opens, takes edits, and is
+  never blocked or broken by it.
+
 ## Offline and synchronization
 
 - **FR-SYNC-001** The browser shall persist a workspace snapshot containing the
@@ -814,6 +864,27 @@ members or public links.
   document, the server shall leave the document's listing properties as
   stored instead of rebuilding and rewriting them; a change to a value
   nested in a property is a change to that property.
+- **NFR-RELIABILITY-031** (proposed, DR-0068) No text, rich text, or stored
+  tree a member writes, within the document's limits, shall make the core's
+  rich-text parser, serializer, or diff stop the core or the server; input
+  past the size or depth limit reads as literal text. Measured by seeded
+  randomized tests that never panic.
+- **NFR-RELIABILITY-032** (proposed, DR-0068) Parsing rich text shall take
+  time linear in its size, and diffing a list or rich text shall align at
+  most 1,000 items or blocks on each side, keeping the common start and end
+  of anything longer, so a write's time is bounded by its size.
+- **NFR-RELIABILITY-033** (proposed, DR-0068) A write that changes one
+  item, one key, or one run of characters of a value shall make an update
+  whose size is bounded by that change, not by the value. Measured by
+  asserting update byte sizes.
+- **NFR-RELIABILITY-034** (proposed, DR-0068) Repeated writes to one value
+  shall grow the encoded document by a bounded amount (1,000 edits of one
+  item, not 1,000 times the value), removing items shall free their content
+  but for small tombstones, and moving an item shall not delete and insert
+  its content again.
+- **NFR-RELIABILITY-035** (proposed, DR-0068) The number of a document's
+  roots shall not grow with the number of its values, list items, dictionary
+  entries, or labels.
 - **NFR-OBS-001** The server shall emit OpenTelemetry traces for HTTP, GraphQL,
   repository, CRDT, ReBAC, and WebSocket work, and shall include the active
   `trace_id` and `span_id` in console logs.
@@ -860,6 +931,7 @@ evidence is concentrated in these suites:
 | Offline download a link level at a time (`FR-SYNC-042`) | [`offline.svelte.test.ts`](../../web/src/lib/app/offline.svelte.test.ts): a page, its checklist list and table rows, then the list's entries, each level requested together and released together, the next level only after the whole level arrived; a level of 300 requested 256 then 44 |
 | Offline storage upgrades (`FR-SYNC-034`) | the upgrade, `stale`, and `blocked` cases of [`offline.test.ts`](../../web/src/lib/api/offline.test.ts) and the reload warning in [`connection.svelte.test.ts`](../../web/src/lib/app/connection.svelte.test.ts) |
 | Offline pages and trash (`FR-SYNC-019`–`023`) | the trash cases of the "documents made offline" suite in [`workspaceSocket.test.ts`](../../web/src/lib/api/workspaceSocket.test.ts); `core_imports_a_workspace_whose_relations_include_a_system_grant` (also `FR-SYNC-033`) in [`src/workspace_core.rs`](../../src/workspace_core.rs); verified in the running app with the network cut: a page created, a page duplicated with its entries, a page trashed, a page trashed online restored, and a trash-then-restore pair, all visible in a second session after reconnecting |
+| Stored values, proposed (`FR-COLLAB-043`–`051`, `NFR-RELIABILITY-031`–`035`, DR-0068) | Tests to come with the record's packages: the frozen fixtures under `fixtures/rich-text/v1/` and their manifest checked by `make spec-check` (`FR-COLLAB-043`); the unit, round-trip, and seeded never-panic tests of the crate `planrs-richtext` (`FR-COLLAB-045`–`046`, `FR-COLLAB-049`–`050`, `NFR-RELIABILITY-031`–`032`); tests in `src/crdt.rs` that two copies adding and changing different items of one list or dictionary merge, that a whole-value write equal to the stored one makes no update and one item changed makes an update bounded by it, that 1,000 edits of one item and 100 items added and removed keep the encoded size bounded, and that a document's roots stay two for any number of values (`FR-COLLAB-047`–`048`, `NFR-RELIABILITY-033`–`035`); `RichTextEditor.roots.collab.test.ts` (a body only in its root, labels in one root, no record copy, `FR-COLLAB-044`); a page stored in the old layout opened in `PageSections.resilience.browser.test.ts` (`FR-COLLAB-051`) |
 | Sharing | Specs linked in the capability map |
 | Deployment | [`README.md`](../../README.md), [`Makefile`](../../Makefile), `.gitea/workflows/ci.yml` |
 

@@ -3,7 +3,8 @@
 Status: accepted (2026-12-03); supersedes DR-0014's storage of a page's
 blocks (one array) and its last-writer-wins claim; amends DR-0019 (the name
 of the page body's root), DR-0052 (wire version 2), and DR-0056 (what the
-reader of updates accepts)
+reader of updates accepts); DR-0068 (proposed) would amend what a `text:`
+root holds, the page body's root name, and the schema gate
 
 ## Context
 
