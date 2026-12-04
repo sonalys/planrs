@@ -2,7 +2,7 @@
 //! FR-AUTO-010–FR-AUTO-014). Pure: the caller reads the document, passes the
 //! stored values and the time, and writes what comes back.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -95,21 +95,44 @@ impl Values<'_> {
         values::script_value(values::value_at(before, &location.path))
     }
 
+    /// What `slot` holds, as it is or as it was: a field of a block bare,
+    /// as stored (DR-0066), never unwrapped as a typed property; a field of
+    /// a block, and a list's member's value (`member`), that is not of the
+    /// type the automation gives it, nothing (FR-AUTO-091).
+    fn value(&self, slot: &Slot, old: bool, member: bool) -> Value {
+        let location = slot.location();
+        let value = if location.block.is_some() {
+            let whole = location.whole();
+            let held = match self.previous.get(&whole) {
+                Some(before) if old => before.as_ref(),
+                _ => self.stored.get(&whole),
+            };
+            held.cloned().unwrap_or(Value::Null)
+        } else if old {
+            self.before(&location)
+        } else {
+            self.now(&location)
+        };
+        if (member || location.block.is_some()) && !values::reads_as(slot.value_type, &value) {
+            Value::Null
+        } else {
+            value
+        }
+    }
+
+    /// What an expression reads of `slot`: [`Self::value`], a true or false
+    /// value that is not there false (FR-AUTO-046).
+    fn read(&self, slot: &Slot, old: bool, member: bool) -> Value {
+        present(slot, self.value(slot, old, member))
+    }
+
     /// One member of a list as an object of its fields (DR-0065), as it is
     /// or as it was.
     fn member(&self, member: &BTreeMap<String, Slot>, old: bool) -> Value {
         Value::Object(
             member
                 .iter()
-                .map(|(field, slot)| {
-                    let location = slot.location();
-                    let value = if old {
-                        self.before(&location)
-                    } else {
-                        self.now(&location)
-                    };
-                    (field.clone(), present(slot, value))
-                })
+                .map(|(field, slot)| (field.clone(), self.read(slot, old, true)))
                 .collect(),
         )
     }
@@ -148,15 +171,7 @@ fn list_changed(
                 members
                     .iter()
                     .filter_map(|member| member.get(field))
-                    .map(|slot| {
-                        let location = slot.location();
-                        let value = if old {
-                            values.before(&location)
-                        } else {
-                            values.now(&location)
-                        };
-                        (location, value)
-                    })
+                    .map(|slot| (slot.location(), values.value(slot, old, true)))
                     .collect::<BTreeMap<Location, Value>>()
             };
             let (after, before) = (read(now, false), read(was, true));
@@ -234,7 +249,19 @@ pub fn fired_in(
                         return None;
                     }
                     let (now, was) = lists(name);
-                    list_changed(&values, now, was, field)
+                    if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                        // Above the cap no member is compared: it fires
+                        // when its members or a value of theirs changed,
+                        // and the run fails with why (FR-AUTO-092).
+                        now != was
+                            || now
+                                .iter()
+                                .chain(was)
+                                .flat_map(BTreeMap::values)
+                                .any(|slot| previous.contains_key(&slot.location().whole()))
+                    } else {
+                        list_changed(&values, now, was, field)
+                    }
                 }
                 _ => automation
                     .slots_at(handle)?
@@ -255,18 +282,35 @@ pub fn fired_in(
             ) =>
         {
             let (now, was) = lists(handle.trim());
+            if now == was {
+                return None;
+            }
             let added = matches!(trigger, Trigger::Added { .. });
-            let items: Vec<Value> = if added {
+            // In time bounded by the list's size (FR-AUTO-092): above the
+            // cap no member is compared, and the run fails with why.
+            let items: Vec<Value> = if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                Vec::new()
+            } else if added {
+                let held: BTreeSet<&BTreeMap<String, Slot>> = was.iter().collect();
                 now.iter()
-                    .filter(|member| !was.contains(member))
+                    .filter(|member| !held.contains(member))
                     .map(|member| values.member(member, false))
                     .collect()
             } else {
+                let held: BTreeSet<&BTreeMap<String, Slot>> = now.iter().collect();
                 was.iter()
-                    .filter(|member| !now.contains(member))
+                    .filter(|member| !held.contains(member))
                     .map(|member| values.member(member, true))
                     .collect()
             };
+            if now.len() > MAX_MEMBERS || was.len() > MAX_MEMBERS {
+                let handle = handle.clone();
+                return Some(if added {
+                    Fired::Added { handle, items }
+                } else {
+                    Fired::Removed { handle, items }
+                });
+            }
             (!items.is_empty()).then(|| {
                 let handle = handle.clone();
                 if added {
@@ -442,8 +486,11 @@ fn run_checked(
     // so `task.checked` navigates it. A value inside a property is read
     // from where its keys lead (DR-0065).
     let values = Values { stored, previous };
-    let read = |slot: &Slot| present(slot, values.now(&slot.location()));
-    let read_old = |slot: &Slot| present(slot, values.before(&slot.location()));
+    let read = |slot: &Slot| values.read(slot, false, false);
+    let read_old = |slot: &Slot| values.read(slot, true, false);
+    // A list's member's value of another type is not there (FR-AUTO-091).
+    let read_member = |slot: &Slot| values.read(slot, false, true);
+    let read_member_old = |slot: &Slot| values.read(slot, true, true);
     let object = |fields: &BTreeMap<String, Slot>, read: &dyn Fn(&Slot) -> Value| {
         Value::Object(
             fields
@@ -461,10 +508,10 @@ fn run_checked(
             // members the list held before the change (DR-0066).
             Handle::List { .. } => {
                 let now = members.get(name);
-                let held = if old {
-                    lists.before.get(name).or(now)
+                let (held, read): (_, &dyn Fn(&Slot) -> Value) = if old {
+                    (lists.before.get(name).or(now), &read_member_old)
                 } else {
-                    now
+                    (now, &read_member)
                 };
                 Value::Array(
                     held.into_iter()
@@ -556,7 +603,7 @@ fn run_checked(
                 })?;
                 for (number, member) in members.get(&root).into_iter().flatten().enumerate() {
                     let at = |error: String| fail(format!("item {}: {error}", number + 1));
-                    let entry = object(member, &read);
+                    let entry = object(member, &read_member);
                     // The list narrowed to this item: kept when what
                     // `filter` keeps of it is not empty.
                     let kept = bindings
@@ -600,7 +647,7 @@ fn run_checked(
     // what the first left.
     let mut working: BTreeMap<Location, Option<Value>> = BTreeMap::new();
     let mut order: Vec<Location> = Vec::new();
-    let mut ordered: std::collections::BTreeSet<Location> = std::collections::BTreeSet::new();
+    let mut ordered: BTreeSet<Location> = BTreeSet::new();
     for Planned {
         part,
         slot,

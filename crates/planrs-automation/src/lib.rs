@@ -2211,6 +2211,137 @@ mod tests {
         );
     }
 
+    /// A checklist of the page `c1` with ticks and labels, the entry `e1`'s
+    /// tick, and properties an action sets `handle` to `value` of, run when
+    /// `when` fires.
+    fn checklist_note(when: Value, handle: &str, value: &str) -> Automation {
+        automation(json!({
+            "name": "Note",
+            "context": {
+                "tasks": {
+                    "kind": "list", "block": "c1", "in_page": true,
+                    "fields": {
+                        "checked": { "name": "checked", "type": "boolean" },
+                        "label": { "name": "label", "type": "string" }
+                    }
+                },
+                "first": { "kind": "property", "name": "checked", "block": "e1", "type": "boolean" },
+                "note": { "kind": "property", "name": "Note", "type": "string" },
+                "count": { "kind": "property", "name": "Count", "type": "integer" },
+                "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                "labels": { "kind": "property", "name": "Labels", "type": "list", "item_type": "string" }
+            },
+            "when": [when],
+            "then": [{ "kind": "set", "handle": handle, "value": value }]
+        }))
+    }
+
+    // FR-AUTO-091, FR-AUTO-046 (DR-0067): a field of a block, and a list's
+    // member's value, holding another type than the automation gives it
+    // reads as not there: false for a tick, nothing otherwise. A block's
+    // field is read bare: one holding `{ type, value }` is no tick. One
+    // malformed member does not fail the run over its list.
+    #[test]
+    fn a_field_of_another_kind_reads_as_not_there() {
+        let changed = json!({ "kind": "changed", "handle": "tasks" });
+        let stored = BTreeMap::from([
+            (field("e1", "checked"), json!("yes")),
+            (field("e1", "label"), json!("Plan")),
+            (field("e2", "checked"), json!(true)),
+            (field("e2", "label"), json!(7)),
+            (
+                field("e3", "checked"),
+                json!({ "type": "boolean", "value": true }),
+            ),
+            (field("e3", "label"), json!(["Ship"])),
+        ]);
+        let members = entries("tasks", &["e1", "e2", "e3"]);
+        let written = |handle: &str, value: &str| {
+            let automation = checklist_note(changed.clone(), handle, value);
+            let Outcome::Ran { writes } = run_in(
+                &automation,
+                &stored,
+                &BTreeMap::new(),
+                &members,
+                &members,
+                &Fired::Changed {
+                    handle: "tasks".into(),
+                },
+                0,
+            )
+            .unwrap() else {
+                panic!("did not run");
+            };
+            writes[0].value.as_ref().unwrap()["value"].clone()
+        };
+        assert_eq!(written("count", "tasks.count(|t| t.checked)"), json!(1));
+        assert_eq!(written("flag", "first"), json!(false));
+        assert_eq!(
+            written("labels", "tasks.map(|t| t.label)"),
+            json!(["Plan", null, null])
+        );
+        // A tick changing from one malformed value to another reads as no
+        // change of the ticks.
+        let ticks = checklist_note(
+            json!({ "kind": "changed", "handle": "tasks.checked" }),
+            "note",
+            "\"x\"",
+        );
+        let previous = BTreeMap::from([(field("e1", "checked"), Some(json!("no")))]);
+        assert!(fired_in(&ticks, &stored, &previous, &members, &members).is_none());
+        let previous = BTreeMap::from([(field("e2", "checked"), Some(json!("no")))]);
+        assert!(fired_in(&ticks, &stored, &previous, &members, &members).is_some());
+    }
+
+    // FR-AUTO-092 (DR-0067): the members a list gained and lost are found
+    // by a set; above the cap a trigger on the list fires without comparing
+    // its members, and the run fails with why. The same members now and
+    // before fire neither added nor removed.
+    #[test]
+    fn a_list_above_the_cap_fails_without_comparing_members() {
+        let ids: Vec<String> = (0..=MAX_MEMBERS).map(|n| format!("e{n}")).collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let stored = BTreeMap::new();
+        let none = BTreeMap::new();
+        for when in ["added", "removed", "changed"] {
+            let automation =
+                checklist_note(json!({ "kind": when, "handle": "tasks" }), "note", "\"x\"");
+            let (now, was) = if when == "removed" {
+                (entries("tasks", &ids[1..]), entries("tasks", &ids))
+            } else {
+                (entries("tasks", &ids), entries("tasks", &ids[1..]))
+            };
+            let fired = fired_in(&automation, &stored, &none, &now, &was).unwrap();
+            assert!(
+                match &fired {
+                    Fired::Added { items, .. } | Fired::Removed { items, .. } => items.is_empty(),
+                    Fired::Changed { .. } => when == "changed",
+                    Fired::Schedule => false,
+                },
+                "{when}: {fired:?}"
+            );
+            let failure = run_in(&automation, &stored, &none, &now, &was, &fired, 0).unwrap_err();
+            assert!(failure.to_string().contains("more than 1000"), "{failure}");
+            assert!(fired_in(&automation, &stored, &none, &now, &now).is_none());
+        }
+        // Below the cap the entry added is told, the others found by a set.
+        let below = &ids[..MAX_MEMBERS];
+        let automation = checklist_note(
+            json!({ "kind": "added", "handle": "tasks" }),
+            "note",
+            "\"x\"",
+        );
+        let fired = fired_in(
+            &automation,
+            &stored,
+            &none,
+            &entries("tasks", below),
+            &entries("tasks", &below[1..]),
+        )
+        .unwrap();
+        assert!(matches!(&fired, Fired::Added { items, .. } if items.len() == 1));
+    }
+
     // FR-AUTO-086 (DR-0066): a checklist of the page gets and loses
     // entries: `trigger.added` and `trigger.removed` hold each as an object
     // of the list's fields, a removed one as it was; an entry moved within

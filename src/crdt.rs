@@ -984,12 +984,15 @@ pub enum AutomationResult {
     Failed { message: String },
 }
 
-/// An entry block inside another, as a list of the page reads it
-/// (DR-0066): its id, and the page it points at (`{ $ref, label, done }`,
-/// as stored) when it points at one.
+/// A block inside another, as a list of the page reads it (DR-0066): its
+/// id, its type, and, for an entry, the page it points at (`{ $ref,
+/// label, done }`, as stored) when it points at one. A block that is no
+/// entry is no member of its list (FR-AUTO-091).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct EntryBlock {
     pub id: String,
+    #[serde(rename = "type")]
+    pub block_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page: Option<Value>,
 }
@@ -1150,9 +1153,11 @@ fn page_list_members(
             .filter(|_| checklist(block))
             .map_or(&[][..], Vec::as_slice);
         let was = inside.get(block).map_or(held, Vec::as_slice);
+        // Only entries are members, and numbered (FR-AUTO-091, FR-AUTO-054).
         let members = |entries: &[EntryBlock]| {
             entries
                 .iter()
+                .filter(|entry| entry.block_type == "entry")
                 .map(|entry| {
                     fields
                         .iter()
@@ -1249,7 +1254,7 @@ fn written_label(
             .unwrap_or_else(|| field.to_owned())
     };
     let names = |slot: &planrs_automation::Slot| {
-        slot.block.as_deref().map(str::trim) == Some(block) && slot.name.trim() == write.property
+        slot.location().block.as_deref() == Some(block) && slot.name.trim() == write.property
     };
     for (name, list) in members {
         let Some(handle) = automation.context.get(name) else {
@@ -1792,20 +1797,25 @@ impl CrdtDocument {
             let Some(yrs::Out::Any(Any::Map(record))) = self.page_blocks.get(&txn, &id) else {
                 continue;
             };
-            if !matches!(record.get("type"), Some(Any::String(kind)) if &**kind == "entry")
-                || !matches!(record.get("id"), Some(Any::String(stored)) if **stored == *id)
-            {
+            if !matches!(record.get("id"), Some(Any::String(stored)) if **stored == *id) {
                 continue;
             }
+            let block_type = match record.get("type") {
+                Some(Any::String(kind)) => kind.to_string(),
+                _ => String::new(),
+            };
             // An entry whose `page` names no page is the page's own
-            // (FR-COLLAB-040).
+            // (FR-COLLAB-040); a block of another type points at nothing.
             let page = record
                 .get("page")
+                .filter(|_| block_type == "entry")
                 .and_then(|page| any_to_json(page.clone()).ok())
                 .filter(|page| entry_page(Some(page)).is_some());
-            view.entry(parent.clone())
-                .or_default()
-                .push(EntryBlock { id, page });
+            view.entry(parent.clone()).or_default().push(EntryBlock {
+                id,
+                block_type,
+                page,
+            });
         }
         view
     }
@@ -3454,7 +3464,12 @@ impl CrdtDocument {
             .filter(|(parent, _)| {
                 self.shown_block_type(&txn, parent).as_deref() == Some("checklist")
             })
-            .flat_map(|(_, entries)| entries.iter().map(|entry| entry.id.as_str()))
+            .flat_map(|(_, entries)| {
+                entries
+                    .iter()
+                    .filter(|entry| entry.block_type == "entry")
+                    .map(|entry| entry.id.as_str())
+            })
             .collect();
         let (variable, handle, block) = entries
             .into_iter()
@@ -3565,7 +3580,6 @@ impl CrdtDocument {
                         ));
                     }
                     (None, Some(block)) => {
-                        let block = block.trim();
                         let Some(block_type) = self.shown_block_type(&txn, block) else {
                             return Err(refused(format!(
                                 "'{name}' is a field of a block the page no longer shows"

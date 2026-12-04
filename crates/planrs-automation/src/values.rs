@@ -247,6 +247,24 @@ pub(crate) fn field_value(
     }
 }
 
+/// Whether an expression reads `value` as the type `value_type` gives it
+/// (FR-AUTO-091, DR-0067): nothing, and any value when the type is not
+/// known, always; otherwise a value of that type as an expression reads
+/// one (a page, a member, a link, a date, and a color as text).
+pub(crate) fn reads_as(value_type: Option<crate::ValueType>, value: &Value) -> bool {
+    use crate::ValueType as Kind;
+    match value_type {
+        _ if value.is_null() => true,
+        None => true,
+        Some(Kind::Boolean) => value.is_boolean(),
+        Some(Kind::Integer) => value.as_i64().is_some() || value.as_u64().is_some(),
+        Some(Kind::Float) => value.is_number(),
+        Some(Kind::List) => value.is_array(),
+        Some(Kind::Dict | Kind::Coordinates) => value.is_object(),
+        Some(_) => value.is_string(),
+    }
+}
+
 /// What is stored when an expression adds `item` at the end of the list
 /// `current` holds.
 pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Value, String> {

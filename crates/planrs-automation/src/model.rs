@@ -101,7 +101,9 @@ impl Slot {
         Location {
             list: None,
             document: id(&self.document),
-            block: id(&self.block),
+            // A block is named by its id as the page holds it, spaces and
+            // all: the core names members by the ids it reads (DR-0067).
+            block: self.block.clone().filter(|block| !block.trim().is_empty()),
             property: self.name.trim().to_owned(),
             // A key is the dictionary's as written, spaces too.
             path: self.path.clone(),
