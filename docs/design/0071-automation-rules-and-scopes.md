@@ -1,15 +1,18 @@
 # DR-0071: An automation is rules, each starting with an `on` header of events on the page's own values or of schedules, or one formula of assignments; the change's values are in scope only under a header on that value; any value counts where a boolean is needed
 
-Status: proposed (2026-12-04); decided by the user after a proof of
-concept, to be reviewed by the user before its packages start; each
-requirement is accepted with the package that delivers it. When accepted, it
-amends DR-0062 (one WHEN list of triggers, stored beside the conditions),
-DR-0063 (a condition must give a boolean; `trigger` and `old` of every
-value), DR-0064 (one anchor per interval, counted from when the server
-learnt it; one status per automation), DR-0066 ("What fires it": triggers
+Status: proposed (2026-12-04); the user's decisions and this record's own
+choices (listed below, for the user to confirm), to be reviewed by the
+user with its open questions before its packages start; each requirement
+is accepted with the package that delivers it. When accepted, it amends
+DR-0062 (one WHEN list of triggers, stored beside the conditions), DR-0063
+(a condition must give a boolean; `trigger` and `old` of every value),
+DR-0064 (one anchor per interval, counted from when the server learnt it;
+one status per automation), DR-0065 (a test function's body a boolean; a
+For each through a list value only), DR-0066 ("What fires it": triggers
 and `trigger.added`), and DR-0070 (decision 2, `old(<chip>)` everywhere;
-decision 5, a trigger's stored shape; decision 9, triggers picked as
-values). It follows DR-0070's chips and lands inside its packages 2 and 6.
+decision 4, the scanner's chips and calls of `old`; decision 5, a
+trigger's stored shape; decision 9, triggers picked as values). It follows
+DR-0070's chips and lands inside its packages 2 and 6.
 
 ## Context
 
@@ -21,8 +24,8 @@ script that uses the values. The user first asked for WHEN to be inferred
 from what the script reads (reads minus writes, LEVEL: run on every change
 while the condition holds), then refined it twice: events as expressions in
 the conditions (`#X.changed && …`, `old` valid where an event on X is known
-to hold), and finally scopes: a block starts with the events that run it,
-and only the block's own events bring the change's values into scope.
+to hold), and finally scopes: a rule starts with the events that run it,
+and only the rule's own events bring the change's values into scope.
 
 Inferring WHEN from what a script reads runs work for changes the writer
 never named. The planner's edge cases and the worked examples showed it:
@@ -49,11 +52,12 @@ never named. The planner's edge cases and the worked examples showed it:
 - **Deleted blocks and type changes.** A watched checklist removed, or a
   list property turned into text, silently changes what "changed" means.
 - **Offline merges and other automations' writes** run nothing, as today
-  (`FR-AUTO-016`, `FR-AUTO-013`); scopes do not change that.
+  (`FR-AUTO-016`, `FR-AUTO-013`); scopes do not change that (but see open
+  question 10 for formulas).
 
 A proof of concept (branch `planrs-poc-scopes`, never merged) built the
 scopes idea in the crate behind a feature: the header grammar, the lexical
-scope rule, truthiness by a rewrite, runs of several blocks on one
+scope rule, truthiness by a rewrite, runs of several rules on one
 snapshot, formula mode with time inference, and a report of the user's ten
 worked examples, more of its own, and refusals, played over simulated
 changes and firings. Its findings and the user's decisions after it are
@@ -61,7 +65,7 @@ below.
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-150`–`FR-AUTO-196`, proposed).
+(`FR-AUTO-150`–`FR-AUTO-203`, proposed).
 
 ## Decision
 
@@ -97,23 +101,28 @@ on #Tasks.changed {
 }
 ```
 
-- **Handlers**: every rule has an `on` header (a rule with a header is a
-  **block**); a change or a firing runs each block whose header names it.
-  **Formula**: exactly one rule with no
+- **Handlers**: every rule has an `on` header; a change or a firing runs
+  each rule whose header names it. **Formula**: exactly one rule with no
   `on` and no conditions, holding assignments only (decision 7). Rules with
   and without a header mixed, several rules without one, or no rule at all,
   are refused, naming the rule (`FR-AUTO-150`–`FR-AUTO-151`). The mode is
   chosen when the automation is created (decision 10).
+- **A header left out and an empty one.** A rule with no `on` has no
+  header; `"on": ""` is a header that names no event, refused as any
+  header without one is (`FR-AUTO-153`). The editor's empty header
+  (decision 10) is never stored: an automation that cannot run is not
+  saved (`FR-AUTO-032`).
 - Writes keep DR-0070's shape (`{ kind, target: { value: "<chip>" } |
   { item: "<field>" }, value }`, a For each with `list`, `item`, `then`).
   Stored shape 2 of DR-0070 holds `rules` in place of `when`, `if`, and
   `then`; it is introduced with this record, so no automation is ever stored
   with shape 2 and a WHEN list.
-- **Limits**: at most 16 rules, 8 events in a header, 8 distinct schedules
-  over an automation's headers, and a header of at most 2,048 bytes as
-  written, measured before it is read, as an expression is
-  (`FR-AUTO-124`, `FR-AUTO-152`). The 64 automations of a document, the 32
-  derived values, and the run's operations stay as they are.
+- **Limits** (this record's choice): at most 16 rules, 8 events in a
+  header, 8 distinct schedules over an automation's headers, and a header of
+  at most 2,048 bytes as written, measured before it is read, as an
+  expression is (`FR-AUTO-124`, `FR-AUTO-152`). The 64 automations of a
+  document, the 32 derived values, and the run's operations stay as they
+  are.
 - **The engine stays expression-only.** Rhai is built without custom
   syntax and `on … { … }` is no Rhai: the header is read by a small grammar
   on the checker's own tokenizer (`dsl/service/header.rs`, UTF-16 offsets),
@@ -139,7 +148,8 @@ ZONE     := STRING                                  an IANA name; UTC when left 
 
 A chip is DR-0070's identifier of ids, shown as the value's current name:
 `v_<doc>_blk_<releases>.v_col_<status>.changed` is shown
-`#Releases.#Status.changed` (`FR-AUTO-153`).
+`#Releases.#Status.changed` (`FR-AUTO-153`). The zone of `every` is this
+record's choice; the user decided a zone for every schedule.
 
 - `#X.changed` is any change of what X reads: a property's new value (a
   write of the value it holds is none, `FR-AUTO-010`); for a checklist of
@@ -147,16 +157,20 @@ A chip is DR-0070's identifier of ids, shown as the value's current name:
   or removed, or their order (`FR-AUTO-085`, `FR-AUTO-159`).
 - `#X.<field>.changed` is that field of any entry or row reading otherwise,
   an entry or a row added or removed counting as nothing → a value or a
-  value → nothing: a header on a table's `#Status` starts when a row with a
-  Status is added or removed (`FR-AUTO-161`). It is the reading
-  `FR-AUTO-085` gives a checklist's field, extended to a table's columns.
+  value → nothing (`FR-AUTO-161`): it counts when it holds a value in that
+  field, false and empty text included, so an entry added unticked counts
+  for `checked`, and not when the field is not there. A header on a table's
+  `#Status` starts when a row with a Status is added or removed. It is the
+  reading `FR-AUTO-085` gives a checklist's field, extended to a table's
+  columns.
 - `#X.added` and `#X.removed` are X gaining or losing entries (a checklist
-  of the page), items (a list, each as often as it is there), or keys (a
-  dictionary) (`FR-AUTO-160`). A single value and a field have no such
-  event (`FR-AUTO-156`). Of a table, they are refused as `FR-AUTO-086`
-  refuses them today, while its rows are documents of their own, pending
-  open question 1 (a field's event already starts on rows added and
-  removed).
+  of the page), items (a list property, each as often as it is there), or
+  keys (a dictionary property) (`FR-AUTO-160`; the properties are this
+  record's choice, carried over from `FR-AUTO-056`). A single value and a
+  field have no such event (`FR-AUTO-156`). Of a table, they are refused as
+  `FR-AUTO-086` refuses them today, while its rows are documents of their
+  own, pending open question 1 (a field's event already starts on rows
+  added and removed).
 - Schedules take literal arguments only, so the server projects them from
   the stored text without running anything (decision 6). A schedule
   anywhere but a header is refused, found by its name by the scanner
@@ -174,18 +188,20 @@ A header names values of the automation's own page only: its properties
 and its blocks, its checklists and tables included (a table's rows count as
 the page's while they are still documents of their own). A header on
 another page's value, a chip pasted from another page included, is refused
-at the event, saying that the value may be read inside the block and is
+at the event, saying that the value may be read inside the rule and is
 never watched (`FR-AUTO-155`). A formula watches only the page's values
 (decision 7). Values of other pages are read, and written where
 `FR-AUTO-041` allows, beside the write on the device (`FR-AUTO-044`), but a
-change to them starts nothing on this page.
+change to them starts nothing on this page. A value held in another
+document, a table's row, is seen to change only by a device that has the
+page open, as today (`FR-AUTO-044`, `FR-AUTO-158`).
 
 ### 4. The lexical scope rule, and the change's values as functions
 
-A block's **scope** is the value X when every event of its header is an
+A rule's **scope** is the value X when every event of its header is an
 event on X (`.changed`, `.<field>.changed`, `.added`, `.removed`); a header
 naming two values, or any schedule, has no scope, and a formula has none.
-Four functions read the change, and are valid only in a block whose scope
+Four functions read the change, and are valid only in a rule whose scope
 is their value (`FR-AUTO-162`):
 
 - `old(#X)` — X as it was before the change (nothing when it held
@@ -197,13 +213,13 @@ is their value (`FR-AUTO-162`):
   change added or removed, a removed one as it was; empty when there is
   none (`FR-AUTO-164`). So `if added(#Tasks)` reads as "if entries were
   added" (decision 8).
-- `edited(#X)` — for a checklist or a table, the entries or rows it held
-  before and after whose fields read otherwise, in their order
-  (`FR-AUTO-165`). `.changed` also starts on a change that only adds,
-  removes, or reorders, so a block may start with `edited(#X)` empty. An
-  entry or a row the change added is not in it, so a block that must catch
-  a new row goes through `#X` instead (pending open question 2).
-- `old(item.field)` — for an item of `#X` in a block scoped to X, or of
+- `edited(#X)` — for a checklist or a table (this record's choice), the
+  entries or rows it held before and after whose fields read otherwise, in
+  their order (`FR-AUTO-165`). `.changed` also starts on a change that only
+  adds, removes, or reorders, so a rule may start with `edited(#X)` empty.
+  An entry or a row the change added is not in it, so a rule that must
+  catch a new row goes through `#X` instead (pending open question 2).
+- `old(item.field)` — for an item of `#X` in a rule scoped to X, or of
   `edited(#X)` (or of what a list function that keeps its items gives of
   them, `filter`, `sort_by`, `take`, …), the field as it was; an entry the
   change added, read as an item of the whole `#X`, has `old` nothing
@@ -228,37 +244,73 @@ after a chip is a dictionary's key (DR-0070): `#Meta.added` is the key
 no member access. After a checklist's or a table's chip, the member forms
 (`#Tasks.added`, `#Tasks.added()`) are refused with the function to write;
 that the change's parts are functions while list functions are methods
-(`#Tasks.count(…)`) is open question 8. The run gives each function in
-scope a hidden name, as DR-0070 rewrites `old(<chip>)`, and maps its places
-back (decision 11).
+(`#Tasks.count(…)`) is open question 8.
 
-### 5. Runs: each matching block once, one snapshot, all or nothing
+**What this changes in DR-0070.** Its decision 2 gave `old(<chip>)`
+everywhere and refused anything else in the brackets (`FR-AUTO-113`), and
+its decision 4 made a call of `old` not written `old(<chip>)` a problem
+(`FR-AUTO-114`). This record accepts `old(<item>.<field>)` as
+`FR-AUTO-167` and `FR-AUTO-168` say, and `added(`, `removed(`, and
+`edited(` beside `old(`. DR-0070's scanner and its shared cases
+(`crates/planrs-automation/tests/scan-vectors.json`) learn the three calls
+and the item form (a plain name, a `.`, and a field name or a column chip),
+so the derived values and the field's chips see them (package T1).
 
-- A change the device makes (one local update, as `FR-AUTO-087` counts
-  it) starts each block whose header holds an event it makes true, once
-  however many of its events are, in the order of the rules; a value read
-  in a block and not named in its header starts nothing (`FR-AUTO-158`,
-  `FR-AUTO-171`). On the server, a minute starts each block whose header
-  holds a schedule due in it.
-- Every block reads the values as the run started, as an automation's
-  expressions already do (`FR-AUTO-017`); their writes apply in order, each
-  on what the ones before wrote: an addition to a list (the `append` write)
-  adds to what earlier blocks left, and a set replaces it, so two blocks
-  that set one value from the snapshot keep only the later's value, which
-  the checker warns of today (`FR-AUTO-172`, pending open question 3).
-- One failing block fails the run: nothing of any block is written, and
-  the report names the rule and why (`FR-AUTO-173`). Across automations
-  nothing changes: ascending id, each reading what the ones before left
+**How an item carries its old fields.** The run gives each item of `#X` in
+a rule scoped to X, and each item of `edited(#X)`, a hidden field (`_old`
+in the proof of concept) holding its fields as they were, nothing for an
+entry the change added; `old(item.field)` runs as `item._old.field`, as
+`old(<chip>)` runs under a hidden name. The checker reads the written text,
+where an item has no such field, so `item._old` written by hand is refused
+as a field the item lacks. Every hidden name's places are mapped back
+(decision 11).
+
+### 5. Runs: each matching rule once, one snapshot, all or nothing
+
+- **Which rules.** A change the device makes (one local update, as
+  `FR-AUTO-087` counts it) starts each rule whose header holds an event it
+  makes true, once however many of its events are, in the order of the
+  rules; a value read in a rule and not named in its header starts nothing
+  (`FR-AUTO-158`, `FR-AUTO-171`). On the server, a minute starts each rule
+  whose header holds a schedule due in it.
+- **One snapshot** (the user's decision). Every rule of a run reads the
+  same values (`FR-AUTO-172`): the page's values as the change left them,
+  after the automations before this one in order of id (`FR-AUTO-010`); for
+  a run beside the write, as the device's copy of the page holds them when
+  the run starts, right after the change, so an update from elsewhere
+  merged in between is read too; another document's values as the device's
+  own copy of it holds them then (`FR-AUTO-044`); on the server, the stored
+  document at the due minute. `now`, `today`, and `time` are the moment of
+  the change or the due minute (`FR-AUTO-055`).
+- **How writes combine** (pending open question 3). The writes apply in
+  order, each on what the earlier ones wrote: an addition to a list (the
+  `append` write) adds to what earlier rules left, and a set replaces it,
+  so two rules that set one value from the snapshot keep only the later's
+  value (`FR-AUTO-197`); the checker warns of that (`FR-AUTO-198`).
+- **All or nothing, before writing.** Every rule is evaluated and every
+  write checked before any is made; a failure then (a condition or a value
+  that fails, a write that cannot be made of its values) fails the run,
+  which writes nothing of any rule and reports the rule and why
+  (`FR-AUTO-173`). A run beside the write that writes several documents
+  keeps `FR-AUTO-083`'s rule: when writing one document fails after others
+  were written, the member is told what was changed.
+- **Reports by rule.** A run's report names each matching rule and whether
+  it ran (with what it wrote), skipped at a condition, or failed with why
+  (`FR-AUTO-202`, this record's choice). Across automations nothing
+  changes: ascending id, each reading what the ones before left
   (`FR-AUTO-010`).
-- Where it runs: when every matching block uses only the page, the run is
-  inside the change, in its update (`FR-AUTO-010`, `FR-AUTO-014`);
-  otherwise the matching blocks run together beside the write on the
-  device (`FR-AUTO-044`); a block with a schedule, and a formula the
-  server wakes, use only the page's values (`FR-AUTO-042`).
+- **Where it runs** (this record's choice). When every matching rule uses
+  only the page, the run is inside the change, in its update and undo step
+  (`FR-AUTO-010`, `FR-AUTO-014`). When any matching rule uses another
+  document, all of the run's matching rules run together beside the write
+  on the device (`FR-AUTO-044`, `FR-AUTO-199`): their writes to the page
+  leave the change's update and are an update of their own, so undoing the
+  change no longer undoes them in one step. A rule with a schedule, and a
+  formula the server wakes, use only the page's values (`FR-AUTO-042`).
 - Resolving a stored automation fills a derived WHEN, the union of its
   headers' events, so `watched`, `conflicts`, `touched_by`, and
   `scheduled_automations` keep working; `fired_in` gives the matching
-  blocks; `Problem` and a skipped result carry the rule's index.
+  rules; `Problem` and a skipped result carry the rule's index.
 
 ### 6. Schedules: several, each in its own zone, `every` on the clock
 
@@ -267,9 +319,10 @@ back (decision 11).
   `every(time.hour)`) is projected once, in the automation's one row, its
   `next_run_at` the earliest of them. When a minute is due,
   `schedule::rules_due(automation, last_due, due)` tells which schedules
-  are; schedules due in one minute make one run (`FR-AUTO-171`).
+  are; schedules due in one minute make one run (`FR-AUTO-171`). What
+  `main` does between packages T2 and T3 is open question 12.
 - **Catch-up.** A server down past due times runs the automation once when
-  it is back, every missed schedule counting as due, so each block with one
+  it is back, every missed schedule counting as due, so each rule with one
   runs once (`FR-AUTO-179`, amending `FR-AUTO-023`).
 - **An `at` already past never fires.** The editor warns at the event
   (`FR-AUTO-180`); the status says so for that schedule.
@@ -283,12 +336,13 @@ back (decision 11).
   since midnight is a multiple of n. The stored schedule (DR-0064) gains a
   zone for an interval. What `every` does past that (an interval that
   divides no hour or day, several days, weeks, the hours the clocks skip
-  or repeat) is open question 5; `FR-AUTO-177` and `FR-AUTO-178` carry the
-  proof of concept's answer, pending it. This replaces the interval's
-  anchor (`FR-AUTO-068`, DR-0064's `anchor_at`): every device computes the
-  same times without knowing when the server learnt the schedule, and a
-  copy or a re-save does not move them. The column is no longer read, and
-  package T3 drops it.
+  or repeat) is open question 5: `FR-AUTO-177` carries the proof of
+  concept's behaviour, pending it, and `FR-AUTO-178` the recommended
+  refusal, which applies only if the question is answered that way. This
+  replaces the interval's anchor (`FR-AUTO-068`, DR-0064's `anchor_at`):
+  every device computes the same times without knowing when the server
+  learnt the schedule, and a copy or a re-save does not move them. The
+  column is no longer read, and package T3 drops it.
 - **A status per schedule.** The status endpoint answers each distinct
   schedule with its next run, computed on read from the definition and the
   last due time, with no new column (`FR-AUTO-181`).
@@ -308,39 +362,63 @@ back (decision 11).
   otherwise; a change of one runs it (LEVEL), and each assignment writes
   its value, the value already held writing nothing (`FR-AUTO-010`,
   `FR-AUTO-183`). Another page's values are read, never watched. Every
-  assignment reads the run's snapshot (decision 5).
-- **`today` → a midnight check in UTC** (`FR-AUTO-184`). `today` is the
-  UTC date (`FR-AUTO-017`, `FR-AUTO-058`), so it changes only at midnight
-  UTC and a check at another zone's midnight would read the same day. A
-  zoned day (`time.today("<zone>")`) would move the check to that zone's
-  midnight; it is a follow-up.
+  assignment reads the run's snapshot (decision 5), so one that reads what
+  another assignment writes reads it as it was (open question 11).
+- **`today` → a midnight check in UTC** (`FR-AUTO-184`, this record's
+  choice). `today` is the UTC date (`FR-AUTO-017`, `FR-AUTO-058`), so it
+  changes only at midnight UTC and a check at another zone's midnight would
+  read the same day. A zoned day (`time.today("<zone>")`) would move the
+  check to that zone's midnight; it is a follow-up.
 - **A comparison of `now` with a value → a one-off wake-up**
-  (`FR-AUTO-185`): `X < now` and `now > X` at X; `X - now < D` and
-  `time.till(X) < D` at X − D; `now - X > D` and `time.since(X) > D` at
-  X + D; and their mirrors. The server computes the instant from the
-  document's values whenever it stores an update that changes them, and
-  arms it only when it lies ahead. It fires once at the minute of the
-  instant; a strict comparison (`<`, `>`) is still false at the instant
-  itself, so it fires the minute after. The projection keeps the last
-  instant fired for each wake-up, so a recomputation that gives the same
-  instant (another value changed) fires nothing, and a new instant arms it
-  again.
+  (`FR-AUTO-185`; its details are this record's choice):
+  - The shapes: a comparison (`<`, `<=`, `>`, `>=`) of `now` with an
+    expression X; of `X - now` or `time.till(X)` with an expression D; of
+    `now - X` or `time.since(X)` with D; either way round; X and D reading
+    the page's values and not `now`. The instant is X, X − D, or X + D. Any
+    other reading of `now` is warned (`FR-AUTO-186`).
+  - The server evaluates X and D on the stored document whenever it stores
+    an update that changes a value they read: unlike a schedule, whose
+    literal arguments it reads without running anything, a wake-up runs
+    part of the formula on the server, within the engine's limits
+    (`NFR-AUTO-002`). An X or a D that gives nothing arms no wake-up (a
+    comparison with nothing is false, `FR-AUTO-046`).
+  - A wake-up is armed only for an instant ahead, and fires once at the
+    first whole minute at which the comparison is true: the instant's own
+    minute when the instant is on the minute and the comparison is not
+    strict, the next minute otherwise (a strict comparison is false at the
+    instant itself, and an instant inside a minute is passed only at the
+    next).
+  - Each wake-up's armed instant and the last instant it fired are kept
+    with the automation's projection, in a new column of
+    `document_automations`, so a recomputation that gives the same instant
+    fires nothing and a new instant arms it again.
+  - A formula holds at most 8 wake-ups (`FR-AUTO-203`).
+  - Package T3b changes `FR-AUTO-005` (a formula with a midnight check or a
+    wake-up needs the server), `FR-AUTO-020` (the server runs it then),
+    `FR-AUTO-021` (it learns a formula's wake-ups from the stored update,
+    their instants from the values), `FR-AUTO-022` (one whose author can no
+    longer write fails and waits for the next), and `FR-AUTO-030` (the list
+    shows them).
 - **Warnings**: `now` read otherwise in a formula (`#Age = now -
-  #Created`), and a comparison with `now` or `today` in a block whose
-  header holds no schedule, are computed only when the values that start
-  them change (`FR-AUTO-186`); an assignment adding to the list it writes
-  (`#Log = #Log.append(…)`) adds again at every run (`FR-AUTO-187`); a
-  formula that watches nothing and reads no time never runs
-  (`FR-AUTO-188`).
+  #Created`) is computed only when what the formula watches changes
+  (`FR-AUTO-186`); a rule comparing a time with `now` or `today` under a
+  header with no schedule is checked only when its header's values change
+  (`FR-AUTO-200`); a rule reading `today` under a header whose schedule
+  names another zone than UTC reads the UTC date, which is not that zone's
+  day around its midnight (`FR-AUTO-201`, this record's choice); an
+  assignment adding to the list it writes (`#Log = #Log.append(…)`) adds
+  again at every run (`FR-AUTO-187`); a formula that watches nothing and
+  reads no time never runs (`FR-AUTO-188`).
 
 ### 8. Truthiness
 
-- Where a boolean is needed (a rule's condition, the condition of `if`,
-  an operand of `&&`, `||`, and `!`, the body of a test lambda given to
-  `filter`, `all`, `any`, `count`, `find`), any value counts: true unless
-  it is its zero value (DR-0067): false, 0, 0.0, empty text, an empty list,
-  an empty dictionary or object, a zero duration, and nothing. A time, a
-  user, a page, a place, and a link are true (`FR-AUTO-189`).
+- Where a boolean is needed (a rule's condition, the condition of `if` and
+  of `choose(c, a, b)`, an operand of `&&`, `||`, and `!`, the body of a
+  test function given to `filter`, `all`, `any`, `count`, `find`), any
+  value counts: true unless it is its zero value (DR-0067): false, 0, 0.0,
+  empty text, an empty list, an empty dictionary or object, a zero
+  duration, and nothing. A time, a user, a page, a place, and a link are
+  true (`FR-AUTO-189`).
 - The checker accepts any type there; `to_run` wraps every such operand
   not known to be a boolean in `truthy(…)`, as it gives a `sum` its zero.
   `truthy` is an entry of the catalog (anything → a boolean), typed,
@@ -352,23 +430,27 @@ back (decision 11).
   being a boolean; its operands follow Rhai's own rules (`FR-AUTO-191`).
 - This changes `FR-AUTO-011` (a condition that is not `true` or `false` no
   longer fails a run), `FR-AUTO-047` (no "condition does not give a
-  boolean" problem), `FR-AUTO-059` (`if`'s condition is any value), and
-  `FR-AUTO-072` (a test lambda's body is any value).
+  boolean" problem), `FR-AUTO-059` (the condition of `if` and `choose` is
+  any value), and `FR-AUTO-072` (a test function's body is any value).
 
 ### 9. Loop rules computed from the scripts
 
-- A header event that overlaps a value one of the automation's own blocks
+- A header event that overlaps a value one of the automation's own rules
   writes is refused when it is saved enabled, naming the event and the
   write, with the narrower event suggested where there is one: `on
   #Releases.changed` beside a write to `row.#Tags` is refused, `on
   #Releases.#Status.changed` is not (`FR-AUTO-175`, the field granularity
   of `FR-AUTO-079`). A formula never watches what it writes, by
   construction.
+- `.added` and `.removed` of a checklist overlap nothing an automation
+  writes: no action adds or removes a checklist's entries (`FR-AUTO-079`).
+  Of a list or a dictionary property, which a write replaces whole, they
+  overlap every write to that property and are refused beside one
+  (`FR-AUTO-175`), as the proof of concept does.
 - Across the page's enabled automations, a header event or a formula's
   watched value overlapping what another writes is refused, both ways, as
-  `FR-AUTO-064` says of triggers; reading in a block what another writes is
-  allowed. `.added` and `.removed` overlap nothing an automation writes (no
-  action adds entries).
+  `FR-AUTO-064` says of triggers; reading in a rule what another writes is
+  allowed.
 - Both are computed at saving from the derived WHEN (decision 5) and the
   writes, as today.
 
@@ -389,10 +471,12 @@ back (decision 11).
   and, read-only, when it runs in words: the values it watches, its
   midnight check, its wake-ups (`FR-AUTO-195`). The list says the same for
   every automation, rule by rule (`FR-AUTO-030`).
+- In a text value (`FR-AUTO-120`), `#` offers an old value, and the
+  change's parts, only in a rule scoped to it (`FR-AUTO-170`).
 - Turning a formula into rules puts its assignments in one card with an
   empty header, refused on saving until it has an event (`FR-AUTO-196`).
-  The reverse is not offered: conditions, additions, For each, and the
-  change's values do not fit assignments.
+  The reverse is not offered (this record's choice): conditions,
+  additions, For each, and the change's values do not fit assignments.
 - Guides for package T4: `forms` (a `fieldset` with its `legend` first;
   helper buttons `type="button"`), `dynamic-sort` (move the existing
   nodes, keep the focus on the control, announce once in `role="status"`),
@@ -403,14 +487,15 @@ back (decision 11).
 ### 11. Run errors land on the written text
 
 The run compiles a rewritten text: hidden names for the change's
-functions and `old`, `truthy(…)` around operands, DR-0070's derived names
-for chips. A run's error carries Rhai's place in that text; the run maps it
-back through the rewrite's pieces to the written text: the rule, the part
-(the header, a condition, an action, a For each's list), and the UTF-16
-range, an error inside an inserted `truthy(…)` landing on the operand it
-wraps. Values are named by their chips' current names, never by a hidden
-name or an id (`FR-AUTO-174`). Problems found on saving already are on the
-written text, since the checker reads it.
+functions and `old`, an item's hidden old field, `truthy(…)` around
+operands, DR-0070's derived names for chips. A run's error carries Rhai's
+place in that text; the run maps it back through the rewrite's pieces to
+the written text: the rule, the part (the header, a condition, an action,
+a For each's list), and the UTF-16 range, an error inside an inserted
+`truthy(…)` landing on the operand it wraps. Values are named by their
+chips' current names, never by a hidden name or an id (`FR-AUTO-174`).
+Problems found on saving already are on the written text, since the
+checker reads it.
 
 ### Worked examples, as rules
 
@@ -455,7 +540,7 @@ on #Releases.#Status.changed {
 // 9. Only the change that matters runs it: editing Notes runs nothing
 on #Status.changed { if #Status == "Done" { #Summary = `Shipped: ${#Notes}` } }
 
-// 11. Two blocks, three schedules, one minute: one run, but both blocks set #Activity from the
+// 11. Two rules, three schedules, one minute: one run, but both rules set #Activity from the
 //     snapshot, so on a Monday at 09:00 only the second line is kept (open question 3)
 on schedule("0 9 * * 1-5") { #Activity = `${#Activity}
 Weekday: ${#Tasks.count(|t| !t.checked)} open` }
@@ -468,46 +553,91 @@ refused, and a formula reading only it watches nothing and never runs.
 
 ### Packages
 
-Each package leaves `main` working.
+Each package leaves `main` working, and is accepted with its requirements
+once the open questions it touches are answered. A note on an existing
+requirement names the package whose acceptance changes it.
 
-- **T0** — this record and `FR-AUTO-150`–`FR-AUTO-196`, proposed.
+- **T0** — this record and `FR-AUTO-150`–`FR-AUTO-203`, proposed.
 - **L1 truthiness** (independent of the rest) — `truthy` in the catalog,
   the `to_run` rewrite, the root conversion, the checker no longer asking
-  for a boolean. Accepts `FR-AUTO-189`–`FR-AUTO-191` and the changes to
+  for a boolean. Accepts `FR-AUTO-189`–`FR-AUTO-191`; changes
   `FR-AUTO-011`, `FR-AUTO-047`, `FR-AUTO-059`, `FR-AUTO-072`.
-- **T1 header and scope** (after DR-0070 package 1) — the scanner's chips
-  in headers, `dsl/service/header.rs`, the scope check, the four functions
-  typed, `old(item.field)`, reads at field granularity (`reads.rs`).
-  Accepts `FR-AUTO-153`–`FR-AUTO-157`, `FR-AUTO-162`–`FR-AUTO-170`, and
-  `FR-AUTO-178`.
-- **T2 rules and runs** (inside DR-0070 package 2) — `rules` in stored
-  shape 2, the derived WHEN, the block loop in `fired_in` and `run_in`, one
-  snapshot, all or nothing, `Problem` with a rule's index, formula mode's
-  watched values, the loop rules, run errors mapped back; the proof of
+- **T1 header and scope** (after DR-0070 package 1) — the scanner and
+  `scan-vectors.json` learning headers, `added(`, `removed(`, `edited(`,
+  and `old(<item>.<field>)`; `dsl/service/header.rs` with a clock handed
+  to the checker for a past `at`; the scope check; the four functions
+  typed; an item's hidden old field; reads at field granularity
+  (`reads.rs`); the rules' time warnings. Accepts `FR-AUTO-153`–
+  `FR-AUTO-157`, `FR-AUTO-162`–`FR-AUTO-170`, `FR-AUTO-178` (if open
+  question 5 is answered so), `FR-AUTO-180`, `FR-AUTO-200`,
+  `FR-AUTO-201`; changes `FR-AUTO-002`, `FR-AUTO-053`, `FR-AUTO-076`,
+  `FR-AUTO-077`, `FR-AUTO-113`, `FR-AUTO-114`, `FR-AUTO-116`,
+  `FR-AUTO-117`.
+- **T2 rules and runs** (inside DR-0070 package 2; needs the list
+  functions of another branch, `FR-AUTO-139` onward: `append`,
+  `append_all`, `join`, which the examples use) — `rules` in stored shape
+  2, the derived WHEN, the rule loop in `fired_in` and `run_in`, one
+  snapshot, how writes combine, all or nothing, reports by rule, where a
+  run happens, `Problem` with a rule's index, formula mode's watched values
+  and warnings, the loop rules, run errors mapped back; the proof of
   concept's examples and refusals as one table test in `src/lib.rs`.
-  Accepts `FR-AUTO-150`–`FR-AUTO-152`, `FR-AUTO-158`–`FR-AUTO-161`,
+  Schedules in headers as open question 12 answers. Accepts
+  `FR-AUTO-150`–`FR-AUTO-152`, `FR-AUTO-158`–`FR-AUTO-161`,
   `FR-AUTO-171`–`FR-AUTO-175`, `FR-AUTO-182`, `FR-AUTO-183`,
-  `FR-AUTO-186`–`FR-AUTO-188`, and the changes to `FR-AUTO-004`,
-  `FR-AUTO-005`, `FR-AUTO-007`, `FR-AUTO-008`, `FR-AUTO-010`,
-  `FR-AUTO-015`, `FR-AUTO-017`, `FR-AUTO-044`, `FR-AUTO-045`,
-  `FR-AUTO-053`, `FR-AUTO-063`, `FR-AUTO-064`, `FR-AUTO-079`,
-  `FR-AUTO-082`, `FR-AUTO-083`, `FR-AUTO-085`, `FR-AUTO-086`,
-  `FR-AUTO-092`, `FR-AUTO-113`, `FR-AUTO-114`.
+  `FR-AUTO-186`–`FR-AUTO-188`, `FR-AUTO-197`–`FR-AUTO-199`,
+  `FR-AUTO-202`; changes `FR-AUTO-004`, `FR-AUTO-005`, `FR-AUTO-007`,
+  `FR-AUTO-008`, `FR-AUTO-010`, `FR-AUTO-015`, `FR-AUTO-044`,
+  `FR-AUTO-045`, `FR-AUTO-063`, `FR-AUTO-064`, `FR-AUTO-079`,
+  `FR-AUTO-082`, `FR-AUTO-083`, `FR-AUTO-085`, `FR-AUTO-086` (its
+  events), `FR-AUTO-092`, `FR-AUTO-129`.
 - **T3 schedules** — several schedules, `every` on the clock with zones,
   `rules_due`, catch-up, the status per schedule, `anchor_at` dropped;
   PostgreSQL tests. Accepts `FR-AUTO-176`, `FR-AUTO-177`,
-  `FR-AUTO-179`–`FR-AUTO-181`, and the changes to `FR-AUTO-020`,
-  `FR-AUTO-021`, `FR-AUTO-023`, `FR-AUTO-025`, `FR-AUTO-042`,
-  `FR-AUTO-065`–`FR-AUTO-067`, `FR-AUTO-069`; replaces `FR-AUTO-068`.
+  `FR-AUTO-179`–`FR-AUTO-181`; changes `FR-AUTO-020`, `FR-AUTO-021`,
+  `FR-AUTO-023`, `FR-AUTO-025`, `FR-AUTO-042`, `FR-AUTO-065`–
+  `FR-AUTO-067`, `FR-AUTO-069`, `FR-AUTO-071`; replaces `FR-AUTO-068`.
 - **T3b time in formulas** — the midnight check, wake-ups with their
-  bookkeeping. Accepts `FR-AUTO-184`, `FR-AUTO-185`.
+  bookkeeping column. Accepts `FR-AUTO-184`, `FR-AUTO-185`,
+  `FR-AUTO-203`; changes `FR-AUTO-005`, `FR-AUTO-020`, `FR-AUTO-021`,
+  `FR-AUTO-022`, `FR-AUTO-030`, `FR-AUTO-042`.
 - **T4 editor** (replaces DR-0070 package 4's trigger picker; targets still
   pick values there) — rule cards, the formula's assignments and "Runs
-  when", the mode at creation. Accepts `FR-AUTO-192`–`FR-AUTO-196` and the
-  changes to `FR-AUTO-030`, `FR-AUTO-031`, `FR-AUTO-070`, `FR-AUTO-118`.
+  when", the mode at creation. Accepts `FR-AUTO-192`–`FR-AUTO-196`;
+  changes `FR-AUTO-030`, `FR-AUTO-031`, `FR-AUTO-070`, `FR-AUTO-120`;
+  withdraws the trigger clause of `FR-AUTO-118`.
 - **T5 removal of the old triggers** (inside DR-0070 package 6) — WHEN,
   `trigger`, `trigger.added` and `trigger.removed`, and the trigger kinds
-  removed from Rust and the web. Withdraws `FR-AUTO-056`.
+  removed from Rust and the web. Replaces `FR-AUTO-056` (by `FR-AUTO-160`
+  and `FR-AUTO-164`); withdraws the `trigger` of `FR-AUTO-017` and
+  `trigger.added` and `trigger.removed` of `FR-AUTO-086`.
+
+## Choices of this record, for the user to confirm
+
+The user decided the rules, headers, own-page triggers, the scope rule
+and its four functions, one snapshot, several schedules each in its zone,
+`every` on the clock, formulas of assignments, truthiness, and the
+editor's cards. These were chosen here, to fill what the decisions left
+unsaid; the user confirms or changes each before the packages start:
+
+1. `today` is the UTC date, so a formula reading it is checked at midnight
+   UTC (`FR-AUTO-184`), and a zoned schedule reading it is warned
+   (`FR-AUTO-201`).
+2. The limits: a header of at most 2,048 bytes as written; 16 rules, 8
+   events a header, 8 distinct schedules an automation (`FR-AUTO-152`);
+   8 wake-ups a formula (`FR-AUTO-203`).
+3. A zone on `every`, optional, UTC when left out (`FR-AUTO-153`,
+   `FR-AUTO-176`).
+4. `.added` and `.removed` on list and dictionary properties, as
+   `FR-AUTO-056` allows today (`FR-AUTO-160`, `FR-AUTO-164`), overlapping
+   every write to that property (`FR-AUTO-175`).
+5. `edited` only on checklists and tables (`FR-AUTO-165`, `FR-AUTO-166`).
+6. A formula turned into rules one way only (`FR-AUTO-196`).
+7. A run whose matching rules use another document happening beside the
+   write, all of them, their page writes leaving the change's update
+   (`FR-AUTO-199`).
+8. The wake-ups' details: the comparison shapes, nothing arming none, the
+   first whole minute, and the bookkeeping column (`FR-AUTO-185`).
+9. Reports by rule (`FR-AUTO-202`).
 
 ## Proof of concept
 
@@ -523,7 +653,7 @@ scripts/cargo run -p planrs-automation --features poc-scopes --example poc_repor
 ```
 
 - **Confirmed**: the lexical scope rule is decidable on the checker's tree
-  and its messages name the fix; a block matched by two events runs once;
+  and its messages name the fix; a rule matched by two events runs once;
   schedules due in one minute make one run; one snapshot with all-or-
   nothing failure; the field-level loop rule with its suggested header; a
   formula's field granularity (a rename of an entry runs no progress
@@ -550,35 +680,48 @@ scripts/cargo run -p planrs-automation --features poc-scopes --example poc_repor
 
 - **Positive** — What starts a run is written where the run is: a reader
   sees `on #Status.changed` and knows that editing Notes runs nothing.
-  Values read in a block never trigger it, so appends and rewrites do not
+  Values read in a rule never trigger it, so appends and rewrites do not
   repeat on unrelated changes, and the loop rules are computed from what
   the writer named. `old` means one thing: the value before the change that
-  started this block. A formula covers the spreadsheet case (a value always
+  started this rule. A formula covers the spreadsheet case (a value always
   derived from others) without headers, and time-based formulas wake
   themselves. Schedules are part of the script, each with its zone, so a
   page's automations read the same in every zone, and `every` previews the
   same times on every device, offline. `if added(#Tasks)` and `if
   #Tasks` read as members say them.
 - **Negative** — Two modes to learn, and a formula cannot become rules
-  and back freely. A block that wants the change's values of two values
+  and back freely. A rule that wants the change's values of two values
   must be split into two rules. Truthiness hides a wrong type in a
   condition (`if #Count` where a comparison was meant) that the checker
   used to refuse; the editor no longer says "needs a boolean". The
-  catch-up and wake-up bookkeeping add state to the server's projection.
-  `every` moves an interval's runs to the clock: an existing interval's
-  next run can come up to one interval sooner than before. Reacting to a
-  change on another page has no form (example 10).
-- **Invariants** — Only a header's events start a block, and only values
+  catch-up and wake-up bookkeeping add state to the server's projection,
+  and wake-ups make the server evaluate parts of formulas on stored
+  updates. `every` moves an interval's runs to the clock: an existing
+  interval's next run can come up to one interval sooner than before. A
+  run that uses another document takes the page's writes out of the
+  change's update, so undoing the change leaves them. A formula's value
+  goes stale after an offline merge (two devices each tick one of two
+  tasks; each writes Progress 50, and the merge keeps 50 with both
+  ticked) and against the server's runs of it, since nothing runs on a
+  merge (open question 10). One formula's assignments read the snapshot,
+  so `#A = #B * 2` beside `#C = #A + 1` writes C from the old A, and a value
+  derived from a derived value has no form at all: another formula may not
+  watch what this one writes (`FR-AUTO-064`), and what an automation
+  writes runs nothing (`FR-AUTO-013`) (open question 11). `today` is the
+  UTC date: a rule on `every(time.day, "Europe/Berlin")` runs at 23:00
+  UTC and reads the day before (`FR-AUTO-201` warns). Reacting to a change
+  on another page has no form (example 10).
+- **Invariants** — Only a header's events start a rule, and only values
   of the automation's own page start anything; what an automation writes
-  runs nothing (`FR-AUTO-013`); a run reads one snapshot and writes all or
-  nothing; `old`, `added`, `removed`, and `edited` are read only in their
-  value's scope; a schedule's arguments are literals the server reads
-  without running the script; every place told to a writer is in the
-  written text.
-- **Follow-up** — The open questions below, decided by the user before
-  the packages start; a zoned `today`; reacting to another page (example
-  10) needs a decision of its own (a read on the server, or a cross-page
-  trigger with its access rules).
+  runs nothing (`FR-AUTO-013`); a run reads one snapshot and writes
+  nothing when it fails before writing; `old`, `added`, `removed`, and
+  `edited` are read only in their value's scope; a schedule's arguments are
+  literals the server reads without running the script; every place told to
+  a writer is in the written text.
+- **Follow-up** — The open questions below and the choices above,
+  decided by the user before the packages start; a zoned `today`; reacting
+  to another page (example 10) needs a decision of its own (a read on the
+  server, or a cross-page trigger with its access rules).
 
 ## Alternatives considered
 
@@ -622,11 +765,16 @@ waits on.
    while `on #Releases.added` stays refused (`FR-AUTO-086`): in the proof
    of concept, `on #Releases.#Status.changed` already starts when a row is
    added, so a table effectively has an "added" event under another name.
-   Options: allow `.added` and `.removed` (and `added(#X)`, `removed(#X)`)
-   on a table; or not fire a field's event for rows added and removed.
-   **Recommended**: allow them on a table; its rows become blocks of the
-   page at DR-0060 stage 3 anyway. Touches `FR-AUTO-156`, `FR-AUTO-160`,
-   `FR-AUTO-161`, `FR-AUTO-164`, `FR-AUTO-166`.
+   Evidence either way: a row is a document of its own until DR-0060 stage
+   3, so its change is seen only by a device that has the page open
+   (`FR-AUTO-044`, `FR-AUTO-158`), and rows added and removed are told from
+   the rows the device holds for the table before and after the change, as
+   a field's event already needs. Options: allow `.added` and `.removed`
+   (and `added(#X)`, `removed(#X)`) on a table; or not fire a field's event
+   for rows added and removed. **Recommended**: allow them on a table; its
+   rows become blocks of the page at DR-0060 stage 3 anyway. Touches
+   `FR-AUTO-156`, `FR-AUTO-160`, `FR-AUTO-161`, `FR-AUTO-164`,
+   `FR-AUTO-166`.
 2. **`edited(#X)` leaves out what was added.** Example 8 (`for row in
    edited(#Releases).filter(|r| … old(r.#Status) != "Blocked")`) misses a
    row added already Blocked, while example 8b, through the whole list with
@@ -635,14 +783,16 @@ waits on.
    together), or let the part a field's header brings be "the entries whose
    field changed, added ones included". Touches `FR-AUTO-165`,
    `FR-AUTO-167`.
-3. **Two blocks setting one value in a run.** With one snapshot and sets,
-   two blocks that update one value keep only the later write: example 11
+3. **Two rules setting one value in a run.** With one snapshot and sets,
+   two rules that update one value keep only the later write: example 11
    loses its weekday line on a Monday at 09:00, and the proof of concept
-   warns. Options: blocks read the values as earlier blocks of the run
-   left them (sequential); an "add to" write kind for text and lists; or
-   refuse two blocks that write one value. **Recommended**: refuse two
-   blocks writing one value (simple and explicit), the warning promoted to
-   an error; sequential reads if the user prefers. Touches `FR-AUTO-172`.
+   warns. Options: rules read the values as earlier rules of the run left
+   them (sequential), which reopens the user's one-snapshot decision
+   (decision 5); an "add to" write kind for text and lists; or refuse two
+   rules that write one value. **Recommended**: refuse two rules writing one
+   value (simple and explicit), the warning promoted to an error;
+   sequential reads if the user prefers. Touches `FR-AUTO-197`,
+   `FR-AUTO-198`; `FR-AUTO-172` (the snapshot) is not pending.
 4. **A formula's "keep the value".** `else { #Priority }` reads the
    formula's own target: every run writes (mostly the same value), and
    while the condition holds any watched change overwrites a member's
@@ -659,7 +809,8 @@ waits on.
    rule. **Recommended**: only intervals that divide an hour or a day,
    others refused with a hint to write `schedule("<cron>")`; weeks on
    Mondays; days counted since 1970-01-01 in the zone. Touches
-   `FR-AUTO-177`, `FR-AUTO-178`.
+   `FR-AUTO-177` (the proof of concept's behaviour) and `FR-AUTO-178` (the
+   recommended refusal, which applies only if the answer is this one).
 6. **`${now}` at midnight prints a date.** The language writes a time at
    midnight as its date alone, and clock-aligned schedules make that
    common (example 15's `every(time.hour)` writing `` `hourly at ${now}` ``
@@ -683,23 +834,66 @@ waits on.
    concern: **recommended** as a hint of the editor, `${if added(#Tasks) {
    … } else { "" }}` inside the template. Touches no requirement.
 
+## Open questions from the review
+
+10. **A formula after a merge, and against the server.** Two devices each
+    tick one of two tasks offline; each runs the progress formula on its
+    own copy and writes 50; the merge holds both ticks and Progress 50, and
+    nothing runs on a merge (`FR-AUTO-016`). The same happens between a
+    device and the server: a midnight check or a wake-up runs on the stored
+    document without a device's changes not yet sent, and nothing runs
+    again when they arrive. Options: the server recomputes a formula when
+    it stores an update from a member's device that changes a value the
+    formula watches, as the automation's author, writing only a value that
+    differs (so it writes nothing after a device's own run, and its own
+    write runs nothing, `FR-AUTO-013`); or accept, the value catching up at
+    the next local change. **Recommended**: recompute on the server; a
+    formula is a derived value, and members expect it right after a merge;
+    the server already evaluates formulas on stored updates for wake-ups.
+    Touches `FR-AUTO-183` (and `FR-AUTO-016` for formulas).
+11. **An assignment reading another's target.** `#A = #B * 2` beside
+    `#C = #A + 1` writes C from A as it was before the run, since every
+    assignment reads the snapshot, and A is not watched, being written.
+    A value derived from a derived value has no other form: another formula
+    watching A is refused (`FR-AUTO-064`). Options: refuse an assignment
+    that reads another assignment's target, with the inlined form as the
+    hint (`#C = #B * 2 + 1`); order a formula's assignments so each reads
+    the ones before, which reopens the one snapshot for formulas; or let
+    formulas chain across automations, which reopens `FR-AUTO-013`.
+    **Recommended**: refuse. Touches `FR-AUTO-182`, `FR-AUTO-183`.
+12. **`main` between packages T2 and T3.** T2 brings rules with schedules
+    in their headers, but which rules a due minute runs (`rules_due`),
+    several distinct schedules, the zone of `every`, and the clock come
+    with T3. Options: T2 accepts at most one distinct schedule an
+    automation and runs it as today (an interval on DR-0064's anchor, no
+    zone on `every`), refusing more until T3; or move T3's schedule model
+    ahead of T2. **Recommended**: the refusal; T2 stays small, and `main`
+    never runs one schedule two ways. Touches the timing of `FR-AUTO-152`
+    and `FR-AUTO-176`–`FR-AUTO-181`, not their text.
+
 ## Other open questions
 
-- Whether a header may name a value inside a dictionary
-  (`on #Meta.owner.changed`), as `FR-AUTO-076` and `FR-AUTO-077` watch one
-  today; until decided, a dictionary is watched whole.
+13. Whether a header may name a value inside a dictionary
+    (`on #Meta.owner.changed`), as `FR-AUTO-076` and `FR-AUTO-077` watch
+    one today; until decided, a dictionary is watched whole.
+    **Recommended**: yes, by its keys, as `FR-AUTO-077` reads a value
+    inside a property today. Touches `FR-AUTO-153`, `FR-AUTO-076`,
+    `FR-AUTO-077`.
 
 ## Code anchors
 
 - Reference implementation (never merged): branch `planrs-poc-scopes`,
   `crates/planrs-automation/src/dsl/service/poc/` (`header.rs` the
-  grammar, `body.rs` the scope rule, the rewrite, truthiness, reads, and
-  wake-ups, `run.rs` the runs, `mod.rs` the modes, the limits, and the loop
-  rule, `demo.rs` the examples and refusals).
+  grammar, `body.rs` the scope rule, the rewrite with an item's `_old`,
+  truthiness, reads, and wake-ups, `run.rs` the runs, `mod.rs` the modes,
+  the limits, and the loop rule, `demo.rs` the examples and refusals,
+  `tests.rs` the table test).
 - To come: `crates/planrs-automation/src/dsl/service/header.rs`,
-  `reads.rs`, `check.rs` (`to_run`, the scope check), `catalog.rs`
-  (`truthy`), `src/model.rs` (`rules`, the derived WHEN), `src/run.rs`
-  (`fired_in`, `run_in`), `src/analysis.rs` (`conflicts`),
+  `reads.rs`, `scan.rs` and `tests/scan-vectors.json` (the change's
+  functions and the item form), `check.rs` (`to_run`, the scope check),
+  `catalog.rs` (`truthy`), `src/model.rs` (`rules`, the derived WHEN),
+  `src/run.rs` (`fired_in`, `run_in`), `src/analysis.rs` (`conflicts`),
   `src/schedule.rs` (`every` on the clock, `rules_due`),
-  `src/ports/repository.rs` (`scheduled_automations`, wake-ups),
+  `src/ports/repository.rs` (`scheduled_automations`, wake-ups) and a
+  migration adding the wake-ups' column to `document_automations`,
   `web/src/lib/components/automations/` (rule cards, the formula).
