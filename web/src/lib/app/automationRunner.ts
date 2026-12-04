@@ -304,6 +304,7 @@ async function run(
         JSON.stringify(automation),
         JSON.stringify(stored),
         JSON.stringify(members),
+        '{}',
         JSON.stringify({ kind: 'changed', handle }),
         Date.now(),
       ),

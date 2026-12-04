@@ -584,6 +584,7 @@ describe('automations in the core', () => {
         JSON.stringify(automation),
         JSON.stringify(stored),
         '{}',
+        '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
         Date.UTC(2026, 11, 4),
       ),
@@ -724,6 +725,70 @@ describe('automations in the core', () => {
     twin.mergeTrustedUpdate(removal)
     expect(parseAutomationRuns(twin.takeAutomationRuns())).toEqual([])
     expect(JSON.parse(twin.takeLocalChanges())).toEqual({})
+  })
+
+  // FR-AUTO-044, FR-AUTO-086, FR-AUTO-040 (DR-0066): the device runs a
+  // checklist of the page holding an entry that points at a page with its
+  // members now and as they were, an entry's label read as the text it
+  // shows.
+  it('runs a checklist with a pointing entry on the device, with its members before', () => {
+    const tasks: AutomationHandle = {
+      kind: 'list',
+      block: 'list',
+      in_page: true,
+      fields: { checked: { name: 'checked', type: 'boolean' }, label: { name: 'label', type: 'string' } },
+      source: { kind: 'checklist', label: 'Tasks' },
+    }
+    const welcome = {
+      name: 'Welcome',
+      enabled: true,
+      context: { tasks, note: { kind: 'property' as const, name: 'Note', type: 'string' as const } },
+      when: [{ kind: 'removed' as const, handle: 'tasks' }],
+      if: [],
+      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+      then: [
+        {
+          kind: 'set' as const,
+          handle: 'note',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: a Rhai template, not a JavaScript one.
+          value: '`${trigger.removed[0].label} of ${old.tasks.count()}`',
+        },
+      ],
+    }
+    const own = (id: string) => ({
+      checked: { name: 'checked', block: id, type: 'boolean' },
+      label: { name: 'label', block: id, type: 'string' },
+    })
+    const pointing = {
+      checked: { name: 'done', document: 'p1', type: 'boolean' },
+      label: { name: 'title', document: 'p1', type: 'string' },
+    }
+    const stored = [
+      { block: 'e1', property: 'checked', value: false },
+      { block: 'e1', property: 'label', value: '<p>Plan</p>' },
+      // Removed: nothing now, and what it held before the change.
+      { block: 'e2', property: 'checked', value: null, changed: true, old: true },
+      { block: 'e2', property: 'label', value: null, changed: true, old: '<p>Build &amp; <b>test</b></p>' },
+      { document: 'p1', property: 'done', value: { type: 'boolean', value: true } },
+      { document: 'p1', property: 'title', value: 'Release' },
+    ]
+    const run = (before: unknown) =>
+      JSON.parse(
+        runAutomation(
+          JSON.stringify(welcome),
+          JSON.stringify(stored),
+          JSON.stringify({ tasks: [own('e1'), pointing] }),
+          JSON.stringify(before),
+          JSON.stringify({ kind: 'changed', handle: 'tasks' }),
+          0,
+        ),
+      ) as { outcome: string; writes?: unknown[] }
+    expect(run({ tasks: [own('e1'), own('e2'), pointing] })).toEqual({
+      outcome: 'ran',
+      writes: [{ property: 'Note', value: { type: 'string', value: 'Build & test of 3' } }],
+    })
+    // Without the members before, the list lost nothing.
+    expect(run({})).toEqual({ outcome: 'idle' })
   })
 
   it('says nothing of a run that skipped or changed nothing', () => {
@@ -869,6 +934,7 @@ describe('the expression language', () => {
             old: null,
           },
         ]),
+        '{}',
         '{}',
         JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
         0,

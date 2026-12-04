@@ -44,8 +44,9 @@ export {
    * is its catalog; `checkExpression` types an expression and says what is
    * wrong with it, by position; `completeExpression` says what can be
    * written at a cursor; `runAutomation` runs one against values gathered
-   * from several documents, a page's block's field named by `block`
-   * (DR-0066). All take and return JSON.
+   * from several documents, a page's block's field named by `block` (an
+   * entry's label read as plain text), with the members its lists hold
+   * now and held before the change (DR-0066). All take and return JSON.
    */
   automationFunctions,
   checkExpression,

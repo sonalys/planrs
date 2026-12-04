@@ -283,15 +283,20 @@ export function localCredentialVerifier(password: string, salt: string): string;
  * that fired it, `null` for none: FR-AUTO-053),
  * `members_json` the members of its lists by the list's name, each a
  * member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
- * DR-0065; `{}` for none),
+ * DR-0065; `{}` for none), `members_before_json` the members each list
+ * held before the change, which a list gets and loses members by and
+ * `old` reads (DR-0066; a list it does not name held what it holds
+ * now, `{}` for all),
  * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
  * anything else, and the trigger it fires is told from the changed
- * values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+ * values (FR-AUTO-056). An entry's label (a block's `label`, rich
+ * text) is read as the plain text it shows, as inside the write
+ * (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
  * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
  */
-export function runAutomation(definition_json: string, stored_json: string, members_json: string, fired_json: string, now: number): string;
+export function runAutomation(definition_json: string, stored_json: string, members_json: string, members_before_json: string, fired_json: string, now: number): string;
 
 /**
  * FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
@@ -322,7 +327,7 @@ export interface InitOutput {
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

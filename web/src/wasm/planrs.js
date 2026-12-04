@@ -2017,27 +2017,33 @@ export function localCredentialVerifier(password, salt) {
  * that fired it, `null` for none: FR-AUTO-053),
  * `members_json` the members of its lists by the list's name, each a
  * member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
- * DR-0065; `{}` for none),
+ * DR-0065; `{}` for none), `members_before_json` the members each list
+ * held before the change, which a list gets and loses members by and
+ * `old` reads (DR-0066; a list it does not name held what it holds
+ * now, `{}` for all),
  * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
  * anything else, and the trigger it fires is told from the changed
- * values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+ * values (FR-AUTO-056). An entry's label (a block's `label`, rich
+ * text) is read as the plain text it shows, as inside the write
+ * (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
  * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
  * @param {string} definition_json
  * @param {string} stored_json
  * @param {string} members_json
+ * @param {string} members_before_json
  * @param {string} fired_json
  * @param {number} now
  * @returns {string}
  */
-export function runAutomation(definition_json, stored_json, members_json, fired_json, now) {
-    let deferred7_0;
-    let deferred7_1;
+export function runAutomation(definition_json, stored_json, members_json, members_before_json, fired_json, now) {
+    let deferred8_0;
+    let deferred8_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        const val5 = +now;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        const val6 = +now;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
         try {
             ptr0 = passStringToWasm0(definition_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len0 = WASM_VECTOR_LEN;
@@ -2045,32 +2051,35 @@ export function runAutomation(definition_json, stored_json, members_json, fired_
             len1 = WASM_VECTOR_LEN;
             ptr2 = passStringToWasm0(members_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len2 = WASM_VECTOR_LEN;
-            ptr3 = passStringToWasm0(fired_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            ptr3 = passStringToWasm0(members_before_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len3 = WASM_VECTOR_LEN;
+            ptr4 = passStringToWasm0(fired_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len4 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr4) { wasm.__wbindgen_export5(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.runAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5);
+        wasm.runAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val6);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr6 = r0;
-        var len6 = r1;
+        var ptr7 = r0;
+        var len7 = r1;
         if (r3) {
-            ptr6 = 0; len6 = 0;
+            ptr7 = 0; len7 = 0;
             throw takeFromExternrefTable0(r2);
         }
-        deferred7_0 = ptr6;
-        deferred7_1 = len6;
-        return getStringFromWasm0(ptr6, len6);
+        deferred8_0 = ptr7;
+        deferred8_1 = len7;
+        return getStringFromWasm0(ptr7, len7);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export5(deferred7_0, deferred7_1, 1);
+        wasm.__wbindgen_export5(deferred8_0, deferred8_1, 1);
     }
 }
 

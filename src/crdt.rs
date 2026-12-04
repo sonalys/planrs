@@ -160,6 +160,132 @@ fn field_write(block_type: &str, name: &str, value: &Value) -> Result<FieldWrite
     Ok((name.to_owned(), Some(stored)))
 }
 
+/// Whether the field `name` of a block holds rich text (HTML): an entry's
+/// label, the only such field ([`block_fields`]). Automations read it as
+/// plain text and write plain text to it (FR-AUTO-040, DR-0066).
+fn is_rich_text_field(name: &str) -> bool {
+    name == "label"
+}
+
+/// A block's field as an automation reads it (FR-AUTO-040): an entry's
+/// label as the plain text it shows, any other field as stored.
+fn automation_field_value(name: &str, value: Value) -> Value {
+    match value {
+        Value::String(html) if is_rich_text_field(name) => Value::String(rich_text_to_plain(&html)),
+        value => value,
+    }
+}
+
+/// Drops from `previous` each entry's label a change left showing the same
+/// text (its formatting alone changed): what a run reads of it did not
+/// change (DR-0066).
+fn keep_changed_labels(
+    stored: &BTreeMap<planrs_automation::Location, Value>,
+    previous: &mut BTreeMap<planrs_automation::Location, Option<Value>>,
+) {
+    previous.retain(|location, before| {
+        location.block.is_none()
+            || !is_rich_text_field(&location.property)
+            || before.as_ref() != stored.get(location)
+    });
+}
+
+/// The text rich text (HTML) shows: its tags and comments dropped and its
+/// character references unescaped, so a mention or a reference reads as
+/// its visible text; trimmed, as the editor's plain text is. A `<` that
+/// opens no tag and an `&` that names no character are text.
+fn rich_text_to_plain(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(['<', '&']) {
+        text.push_str(&rest[..start]);
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+        } else if rest.starts_with('<') {
+            let opens_tag = rest[1..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
+            if opens_tag {
+                rest = tag_end(rest).map_or("", |end| &rest[end..]);
+            } else {
+                text.push('<');
+                rest = &rest[1..];
+            }
+        } else if let Some((character, length)) = character_reference(rest) {
+            text.push(character);
+            rest = &rest[length..];
+        } else {
+            text.push('&');
+            rest = &rest[1..];
+        }
+    }
+    text.push_str(rest);
+    text.trim().to_owned()
+}
+
+/// Where the tag `html` starts with ends: past its `>`, a `>` inside a
+/// quoted attribute value not counting; `None` when it never ends.
+fn tag_end(html: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (index, character) in html.char_indices() {
+        match quote {
+            Some(open) => {
+                if character == open {
+                    quote = None;
+                }
+            }
+            None if matches!(character, '"' | '\'') => quote = Some(character),
+            None if character == '>' => return Some(index + 1),
+            None => {}
+        }
+    }
+    None
+}
+
+/// The character the reference `html` starts with names (`&amp;`,
+/// `&#38;`, `&#x26;`), and its length; `None` for one it does not know.
+fn character_reference(html: &str) -> Option<(char, usize)> {
+    let (end, _) = html
+        .char_indices()
+        .take(34)
+        .find(|(_, character)| *character == ';')?;
+    let name = &html[1..end];
+    let character = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+    } else if let Some(decimal) = name.strip_prefix('#') {
+        decimal.parse::<u32>().ok().and_then(char::from_u32)
+    } else {
+        match name {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{a0}'),
+            _ => None,
+        }
+    }?;
+    (character != '\0').then_some((character, end + 1))
+}
+
+/// Plain text as rich text that shows it (FR-AUTO-040): `&`, `<`, `>`, and
+/// `"` escaped, as the page's own labels are.
+fn plain_to_rich_text(text: &str) -> String {
+    let mut html = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => html.push_str("&amp;"),
+            '<' => html.push_str("&lt;"),
+            '>' => html.push_str("&gt;"),
+            '"' => html.push_str("&quot;"),
+            _ => html.push(character),
+        }
+    }
+    html
+}
+
 /// The size of a plain value: the bytes of its strings, keys, and
 /// buffers, and 8 for every other value it holds. Walked with a stack, so
 /// a deep value cannot exhaust the call stack.
@@ -3058,8 +3184,9 @@ impl CrdtDocument {
     /// What a run reads (DR-0066): the document's properties, and the
     /// fields of every block the automation names and of every member its
     /// lists hold or held before the change (an entry moved to another
-    /// checklist keeps its fields), as stored; with each property and field
-    /// `changes` touched as it was before.
+    /// checklist keeps its fields), as stored, an entry's label as the plain
+    /// text it shows (FR-AUTO-040); with each property and field `changes`
+    /// touched as it was before.
     #[expect(
         clippy::type_complexity,
         reason = "the two maps a run takes, built in one place"
@@ -3105,7 +3232,7 @@ impl CrdtDocument {
                 if blocks.contains(block) {
                     stored.insert(
                         Location::field(block.to_owned(), field.to_owned()),
-                        any_to_json(value)?,
+                        automation_field_value(field, any_to_json(value)?),
                     );
                 }
             }
@@ -3119,10 +3246,13 @@ impl CrdtDocument {
             for (field, before) in fields {
                 previous.insert(
                     Location::field(block.clone(), field.clone()),
-                    before.clone(),
+                    before
+                        .clone()
+                        .map(|value| automation_field_value(field, value)),
                 );
             }
         }
+        keep_changed_labels(&stored, &mut previous);
         Ok((stored, previous))
     }
 
@@ -3265,7 +3395,10 @@ impl CrdtDocument {
     /// that names another document, or a document and a block, a field of
     /// a block the document does not show, a field its block's type does
     /// not have or a value not of the field's kind, or that removes a
-    /// field, writes nothing. The writes run no automation (FR-AUTO-013).
+    /// field, writes nothing. An entry's label is written as the plain text
+    /// given, escaped, in place of its formatting; text it already shows
+    /// writes nothing (FR-AUTO-040). The writes run no automation
+    /// (FR-AUTO-013).
     pub fn write_automation_properties(
         &mut self,
         writes: &[planrs_automation::Write],
@@ -3273,6 +3406,7 @@ impl CrdtDocument {
         enum Planned<'a> {
             Property(&'a str, Option<Any>),
             Field(String, Any),
+            Unchanged,
         }
         let refused = |message: String| CrdtError::InvalidAutomation(message);
         let mut planned = Vec::with_capacity(writes.len());
@@ -3303,6 +3437,25 @@ impl CrdtDocument {
                                 "'{name}' is a field of a block, which is set, never removed"
                             )));
                         };
+                        let rich = match value {
+                            Value::String(text)
+                                if block_type == "entry" && is_rich_text_field(name) =>
+                            {
+                                let shown = match self.fields.get(&txn, &field_key(block, name)) {
+                                    Some(yrs::Out::Any(Any::String(html))) => {
+                                        Some(rich_text_to_plain(&html))
+                                    }
+                                    _ => None,
+                                };
+                                if shown.as_deref() == Some(text.as_str()) {
+                                    planned.push(Planned::Unchanged);
+                                    continue;
+                                }
+                                Some(Value::String(plain_to_rich_text(text)))
+                            }
+                            _ => None,
+                        };
+                        let value = rich.as_ref().unwrap_or(value);
                         let (field, Some(value)) = field_write(&block_type, name, value)? else {
                             return Err(refused(format!(
                                 "'{name}' is a field of a block, which is set, never removed"
@@ -3341,6 +3494,7 @@ impl CrdtDocument {
                         self.properties.remove(&mut txn, name).is_some()
                     }
                     Planned::Field(key, value) => self.fields.try_update(&mut txn, key, value),
+                    Planned::Unchanged => false,
                 };
                 if wrote {
                     changed.push(index);
@@ -4400,7 +4554,7 @@ fn any_to_json(value: Any) -> Result<Value, CrdtError> {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::{CrdtDocument, SetSection};
+    use super::{CrdtDocument, SetSection, automation_field_value, keep_changed_labels};
     use std::collections::BTreeMap;
     use wasm_bindgen::prelude::*;
 
@@ -5067,10 +5221,15 @@ mod wasm {
     /// that fired it, `null` for none: FR-AUTO-053),
     /// `members_json` the members of its lists by the list's name, each a
     /// member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
-    /// DR-0065; `{}` for none),
+    /// DR-0065; `{}` for none), `members_before_json` the members each list
+    /// held before the change, which a list gets and loses members by and
+    /// `old` reads (DR-0066; a list it does not name held what it holds
+    /// now, `{}` for all),
     /// `fired_json` `{ kind: "schedule" }` for a schedule; for a change
     /// anything else, and the trigger it fires is told from the changed
-    /// values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+    /// values (FR-AUTO-056). An entry's label (a block's `label`, rich
+    /// text) is read as the plain text it shows, as inside the write
+    /// (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
     /// `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
     /// or `{ outcome: "idle" }` when the change fires none of its triggers;
     /// nothing is written.
@@ -5083,6 +5242,7 @@ mod wasm {
         definition_json: &str,
         stored_json: &str,
         members_json: &str,
+        members_before_json: &str,
         fired_json: &str,
         now: f64,
     ) -> Result<String, JsValue> {
@@ -5108,28 +5268,35 @@ mod wasm {
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for entry in stored {
+            // A block's field as a run reads it: an entry's label as text.
+            let read = |value: serde_json::Value| match &entry.block {
+                Some(_) => automation_field_value(&entry.property, value),
+                None => value,
+            };
+            let old = read(entry.old);
+            let value = read(entry.value);
             let location = match entry.block {
                 Some(block) => planrs_automation::Location::field(block, entry.property),
                 None => planrs_automation::Location::property(entry.document, entry.property),
             };
             if entry.changed {
-                previous.insert(
-                    location.clone(),
-                    (!entry.old.is_null()).then_some(entry.old),
-                );
+                previous.insert(location.clone(), (!old.is_null()).then_some(old));
             }
-            if !entry.value.is_null() {
-                values.insert(location, entry.value);
+            if !value.is_null() {
+                values.insert(location, value);
             }
         }
+        keep_changed_labels(&values, &mut previous);
         let members: planrs_automation::Members =
             serde_json::from_str(members_json).map_err(js_error)?;
+        let before: planrs_automation::Members =
+            serde_json::from_str(members_before_json).map_err(js_error)?;
         let fired: serde_json::Value = serde_json::from_str(fired_json).map_err(js_error)?;
         let scheduled = fired.get("kind").and_then(serde_json::Value::as_str) == Some("schedule");
         let fired = if scheduled {
             planrs_automation::Fired::Schedule
         } else if let Some(fired) =
-            planrs_automation::fired_with(&automation, &values, &previous, &members)
+            planrs_automation::fired_in(&automation, &values, &previous, &members, &before)
         {
             fired
         } else {
@@ -5140,11 +5307,12 @@ mod wasm {
             reason = "milliseconds since the epoch fit an i64 for millions of years"
         )]
         let now = now as i64;
-        let report = match planrs_automation::run_with(
+        let report = match planrs_automation::run_in(
             &automation,
             &values,
             &previous,
             &members,
+            &before,
             &fired,
             now,
         ) {
@@ -9139,6 +9307,126 @@ mod tests {
         for id in ["e1", "e2", "e3"] {
             assert_eq!(field_of(&reader, id, "checked"), Some(json!(false)), "{id}");
         }
+    }
+
+    // FR-AUTO-040: an entry's label is rich text; an automation reads the
+    // text it shows and writes plain text, escaped.
+    #[test]
+    fn rich_text_reads_as_the_text_it_shows() {
+        for (html, text) in [
+            ("<p>Ship &amp; <strong>go</strong></p>", "Ship & go"),
+            (
+                r#"<p>Ask <span data-user-id="bob" class="mention" title="a > b">@bob</span></p>"#,
+                "Ask @bob",
+            ),
+            (
+                "<p><a data-ref='d1' href=\"/d1\">Spec</a> &lt;draft&gt; &#38;&#x26;&quot;</p>",
+                "Spec <draft> &&\"",
+            ),
+            ("Plain & simple; a < b", "Plain & simple; a < b"),
+            ("<!-- note --><p> x&nbsp;</p>", "x"),
+            ("&unknown; &#0; &#xZZ;", "&unknown; &#0; &#xZZ;"),
+            ("<p>cut", "cut"),
+            ("<span", ""),
+        ] {
+            assert_eq!(rich_text_to_plain(html), text, "{html}");
+        }
+        assert_eq!(
+            plain_to_rich_text(r#"Ship & go <now> "x""#),
+            "Ship &amp; go &lt;now&gt; &quot;x&quot;"
+        );
+        for text in ["Ship & go", "a < b > c", "\"quoted\"", "é ✓"] {
+            assert_eq!(rich_text_to_plain(&plain_to_rich_text(text)), text);
+        }
+        assert_eq!(
+            automation_field_value("label", json!("<b>x</b>")),
+            json!("x")
+        );
+        assert_eq!(
+            automation_field_value("checked", json!("<b>x</b>")),
+            json!("<b>x</b>")
+        );
+    }
+
+    // FR-AUTO-040, FR-AUTO-085 (DR-0066): a run reads an entry's label as the
+    // text it shows, so a change of its formatting alone fires nothing, and
+    // writes plain text, escaped, in place of the label's formatting; the
+    // text the label already shows writes nothing.
+    #[test]
+    fn an_entrys_label_is_read_and_written_as_plain_text() {
+        let labels = json!({
+            "name": "Labels",
+            "context": {
+                "tasks": tasks_list(),
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.label" }],
+            "then": [{
+                "kind": "set",
+                "handle": "note",
+                "value": "tasks.reduce(|all, t| all + t.label + \";\", \"\")"
+            }]
+        });
+        let entries = [
+            entry("e1", "<p>Ship &amp; <strong>go</strong></p>", false),
+            entry(
+                "e2",
+                r#"<p>Ask <span data-user-id="bob" class="mention">@bob</span></p>"#,
+                false,
+            ),
+        ];
+        let mut device = checklist_device(&entries, &[("a1", labels)]);
+        let note = |document: &CrdtDocument| {
+            property(document, "Note").and_then(|note| note.get("value").cloned())
+        };
+        // Its formatting alone: the label reads the same.
+        device
+            .set_block_fields("e1", &json!({ "label": "<p>Ship &amp; go</p>" }))
+            .unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        assert_eq!(note(&device), None);
+        // Its text: the list reads every label as text.
+        device
+            .set_block_fields("e1", &json!({ "label": "<p>Ship <em>now</em></p>" }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Labels", &["Note"])]
+        );
+        assert_eq!(note(&device), Some(json!("Ship now;Ask @bob;")));
+
+        let write = |block: &str, text: &str| planrs_automation::Write {
+            document: None,
+            block: Some(block.into()),
+            property: "label".into(),
+            value: Some(json!(text)),
+        };
+        // The text it shows: nothing written, its formatting kept.
+        assert_eq!(
+            device
+                .write_automation_properties(&[write("e2", "Ask @bob")])
+                .unwrap(),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            field_of(&device, "e2", "label"),
+            Some(json!(
+                r#"<p>Ask <span data-user-id="bob" class="mention">@bob</span></p>"#
+            ))
+        );
+        // Other text: escaped, in place of the label's formatting.
+        assert_eq!(
+            device
+                .write_automation_properties(&[write("e2", "Ask <bob> & \"ann\"")])
+                .unwrap(),
+            [0]
+        );
+        assert_eq!(
+            field_of(&device, "e2", "label"),
+            Some(json!("Ask &lt;bob&gt; &amp; &quot;ann&quot;"))
+        );
+        // What an automation writes runs nothing (FR-AUTO-013).
+        assert!(device.run_triggered_automations(NOW).is_empty());
     }
 
     /// Adds or removes an entry: sets Note to what it was and its label.

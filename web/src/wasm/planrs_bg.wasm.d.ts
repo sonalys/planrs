@@ -11,7 +11,7 @@ export const automationNextRun: (a: number, b: number, c: number, d: number, e: 
 export const checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
 export const completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
-export const runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+export const runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
 export const scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
 export const updateId: (a: number, b: number, c: number) => void;
 export const verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
