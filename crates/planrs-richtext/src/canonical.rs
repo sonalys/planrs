@@ -49,6 +49,7 @@ pub(crate) fn conform_blocks(nodes: &[Node], depth: usize) -> Vec<Node> {
 /// One block of a sequence of blocks as the format holds it: one block, the
 /// blocks of a `li` outside a list, or nothing when it reads as nothing.
 pub(crate) fn conform_unit(unit: &Unit<'_>, depth: usize) -> Vec<Node> {
+    crate::cost::charge(1);
     let Some(element) = unit.element() else {
         if unit.is_blank() {
             return Vec::new();
@@ -223,9 +224,12 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
     for node in nodes {
         match node {
             Node::Text(text) => {
-                let clean = without_forbidden(&text.text);
-                if !clean.is_empty() {
-                    out.push(Node::marked(clean, conform_marks(&text.marks)));
+                for run in &text.runs {
+                    crate::cost::charge(1 + run.text.len());
+                    let clean = without_forbidden(&run.text);
+                    if !clean.is_empty() {
+                        out.push(Node::marked(clean, conform_marks(&run.marks)));
+                    }
                 }
             }
             Node::Element(element) => match element.name.as_str() {
@@ -345,9 +349,10 @@ fn block_ok(element: &Element, depth: usize) -> bool {
     let children = &element.children;
     match spec.holds {
         Holds::Inline => children.iter().all(inline_ok),
-        Holds::Text => children.iter().all(
-            |node| matches!(node, Node::Text(text) if text.marks.is_empty() && clean(&text.text)),
-        ),
+        Holds::Text => children.iter().all(|node| {
+            matches!(node, Node::Text(text)
+                    if text.runs.iter().all(|run| run.marks.is_empty() && clean(&run.text)))
+        }),
         Holds::Blocks => blocks_ok(children, depth),
         Holds::Items => children.iter().all(|node| match node {
             Node::Element(item) if item.name == "li" => {
@@ -364,7 +369,10 @@ fn block_ok(element: &Element, depth: usize) -> bool {
 
 fn inline_ok(node: &Node) -> bool {
     match node {
-        Node::Text(text) => marks_ok(&text.marks) && clean(&text.text),
+        Node::Text(text) => text
+            .runs
+            .iter()
+            .all(|run| marks_ok(&run.marks) && clean(&run.text)),
         Node::Element(element) => {
             vocab::is_inline(&element.name) && attrs_ok(element) && element.children.is_empty()
         }

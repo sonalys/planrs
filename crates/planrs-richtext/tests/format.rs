@@ -20,7 +20,39 @@ fn tree(xml: &str) -> Vec<Node> {
 }
 
 fn tree_json(inner: &str) -> Value {
-    json!(tree(&doc(inner)))
+    flat(&tree(&doc(inner)))
+}
+
+/// A tree as JSON with each run listed as `{ "text", "marks" }` in its
+/// element's children, so the expectations read flatly.
+fn flat(nodes: &[Node]) -> Value {
+    let mut out = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Text(text) => {
+                for run in &text.runs {
+                    let mut object = serde_json::Map::new();
+                    object.insert("text".into(), json!(run.text));
+                    if !run.marks.is_empty() {
+                        object.insert("marks".into(), json!(run.marks));
+                    }
+                    out.push(Value::Object(object));
+                }
+            }
+            Node::Element(element) => {
+                let mut object = serde_json::Map::new();
+                object.insert("element".into(), json!(element.name));
+                if !element.attrs.is_empty() {
+                    object.insert("attrs".into(), json!(element.attrs));
+                }
+                if !element.children.is_empty() {
+                    object.insert("children".into(), flat(&element.children));
+                }
+                out.push(Value::Object(object));
+            }
+        }
+    }
+    Value::Array(out)
 }
 
 fn literal(xml: &str) -> bool {
@@ -207,7 +239,7 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
     let inner = r#"<p future="1">a<_-sup>2</_-sup><b--x1y2>c</b--x1y2><widget-x id="w"><p>in</p></widget-x></p><h level="two">t</h><aside><p>x</p></aside>"#;
     let nodes = tree(&doc(inner));
     assert_eq!(
-        json!(nodes),
+        flat(&nodes),
         json!([
             { "element": "p", "attrs": { "future": "1" }, "children": [
                 { "text": "a" },
@@ -507,6 +539,21 @@ fn the_validator_checks_bodies_and_labels() {
 }
 
 #[test]
+fn a_tree_is_json_in_the_stored_shape() {
+    // The runs between two elements are one Yjs text.
+    let nodes = tree(&doc("<p>a<b>b</b><br/>c</p>"));
+    assert_eq!(
+        json!(nodes),
+        json!([{ "element": "p", "children": [
+            { "text": [{ "insert": "a" }, { "insert": "b", "attributes": { "b": {} } }] },
+            { "element": "br" },
+            { "text": [{ "insert": "c" }] },
+        ] }])
+    );
+    assert_eq!(json!(nodes), to_stored_json(&nodes));
+}
+
+#[test]
 fn the_stored_shape_groups_runs_into_one_text() {
     let nodes = tree(&doc(r#"<p>a<b>b</b><mention label="A" user="u"/>c</p>"#));
     let stored = to_stored_json(&nodes);
@@ -563,16 +610,15 @@ fn emoji_and_combining_characters_are_kept_in_text_attributes_and_marks() {
     let inner = r#"<p><link href="https://x/😀"><b>e&#x301;😀</b></link><mention label="Zoë 😀" user="u"/></p>"#;
     let nodes = tree(&doc(inner));
     assert_eq!(
-        json!(nodes),
+        flat(&nodes),
         json!([{ "element": "p", "children": [
             { "text": "e\u{301}😀", "marks": { "link": { "href": "https://x/😀", "title": null }, "b": {} } },
             { "element": "mention", "attrs": { "label": "Zoë 😀", "user": "u" } },
         ] }])
     );
     assert_eq!(tree(&serialize(&nodes)), nodes);
-    // A run takes its UTF-8 bytes as positions.
-    assert_eq!(Node::text("e\u{301}😀").width(), 7);
-    assert_eq!(planrs_richtext::width(&nodes), 1);
+    // A text counts its UTF-8 bytes as offsets.
+    assert!(matches!(Node::text("e\u{301}😀"), Node::Text(text) if text.len() == 7));
 }
 
 #[test]
@@ -634,7 +680,7 @@ fn the_canonical_form_is_xml_a_standard_parser_reads() {
         doc("<p>a&#xD;b\tc\nde<aside t=\"1&#x9;2&#xA;3&#xD;4\"/></p>")
     );
     assert_eq!(
-        json!(tree(&xml)),
+        flat(&tree(&xml)),
         json!([{ "element": "p", "children": [
             { "text": "a\rb\tc\nde" },
             { "element": "aside", "attrs": { "t": "1\t2\n3\r4" } },

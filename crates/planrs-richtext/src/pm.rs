@@ -14,8 +14,7 @@ use serde_json::{Map, Value};
 
 use crate::Limits;
 use crate::canonical::conform;
-use crate::tree::depth;
-use crate::tree::{Attrs, Element, Marks, Node, Text};
+use crate::tree::{Attrs, Element, Marks, Node, Run, Text, depth};
 use crate::vocab::{self, MARK_ORDER};
 
 /// Why `ProseMirror` JSON is not read.
@@ -33,55 +32,67 @@ pub enum PmError {
 pub fn to_pm_json(nodes: &[Node]) -> Value {
     let mut doc = Map::new();
     doc.insert("type".into(), Value::from("doc"));
-    let content: Vec<Value> = conform(nodes).iter().map(node_json).collect();
+    let mut content = Vec::new();
+    nodes_json(&conform(nodes), &mut content);
     if !content.is_empty() {
         doc.insert("content".into(), Value::Array(content));
     }
     Value::Object(doc)
 }
 
-fn node_json(node: &Node) -> Value {
+/// The JSON of nodes: an element as one node, a text as one text node per
+/// run.
+fn nodes_json(nodes: &[Node], out: &mut Vec<Value>) {
+    for node in nodes {
+        match node {
+            Node::Text(text) => out.extend(text.runs.iter().map(run_json)),
+            Node::Element(element) => out.push(element_json(element)),
+        }
+    }
+}
+
+fn run_json(run: &Run) -> Value {
     let mut object = Map::new();
-    match node {
-        Node::Text(text) => {
-            object.insert("type".into(), Value::from("text"));
-            object.insert("text".into(), Value::from(text.text.clone()));
-            let marks: Vec<Value> = MARK_ORDER
-                .iter()
-                .filter_map(|mark| {
-                    let value = text.marks.get(*mark)?;
-                    let mut json = Map::new();
-                    json.insert("type".into(), Value::from(*mark));
-                    if !vocab::mark_keys(mark).is_empty() {
-                        json.insert("attrs".into(), value.clone());
-                    }
-                    Some(Value::Object(json))
-                })
-                .collect();
-            if !marks.is_empty() {
-                object.insert("marks".into(), Value::Array(marks));
+    object.insert("type".into(), Value::from("text"));
+    object.insert("text".into(), Value::from(run.text.clone()));
+    let marks: Vec<Value> = MARK_ORDER
+        .iter()
+        .filter_map(|mark| {
+            let value = run.marks.get(*mark)?;
+            let mut json = Map::new();
+            json.insert("type".into(), Value::from(*mark));
+            if !vocab::mark_keys(mark).is_empty() {
+                json.insert("attrs".into(), value.clone());
             }
-        }
-        Node::Element(element) => {
-            object.insert("type".into(), Value::from(element.name.clone()));
-            if let Some(spec) = vocab::spec(&element.name)
-                && !spec.attrs.is_empty()
-            {
-                let attrs: Map<String, Value> = spec
-                    .attrs
-                    .iter()
-                    .map(|attr| {
-                        let value = element.attrs.get(attr.name).cloned().unwrap_or(Value::Null);
-                        (attr.name.to_owned(), value)
-                    })
-                    .collect();
-                object.insert("attrs".into(), Value::Object(attrs));
-            }
-            if !element.children.is_empty() {
-                let content = element.children.iter().map(node_json).collect();
-                object.insert("content".into(), Value::Array(content));
-            }
-        }
+            Some(Value::Object(json))
+        })
+        .collect();
+    if !marks.is_empty() {
+        object.insert("marks".into(), Value::Array(marks));
+    }
+    Value::Object(object)
+}
+
+fn element_json(element: &Element) -> Value {
+    let mut object = Map::new();
+    object.insert("type".into(), Value::from(element.name.clone()));
+    if let Some(spec) = vocab::spec(&element.name)
+        && !spec.attrs.is_empty()
+    {
+        let attrs: Map<String, Value> = spec
+            .attrs
+            .iter()
+            .map(|attr| {
+                let value = element.attrs.get(attr.name).cloned().unwrap_or(Value::Null);
+                (attr.name.to_owned(), value)
+            })
+            .collect();
+        object.insert("attrs".into(), Value::Object(attrs));
+    }
+    if !element.children.is_empty() {
+        let mut content = Vec::new();
+        nodes_json(&element.children, &mut content);
+        object.insert("content".into(), Value::Array(content));
     }
     Value::Object(object)
 }
@@ -116,15 +127,31 @@ pub fn from_pm_json(doc: &Value, limits: Limits) -> Result<Vec<Node>, PmError> {
 fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec<Node>, PmError> {
     match object.get("content") {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| node(item, depth + 1, most))
-            .collect(),
+        Some(Value::Array(items)) => {
+            // Adjacent text nodes are the runs of one text.
+            let mut nodes: Vec<Node> = Vec::with_capacity(items.len());
+            for item in items {
+                match node(item, depth + 1, most)? {
+                    Read::Run(run) => match nodes.last_mut() {
+                        Some(Node::Text(text)) => text.runs.push(run),
+                        _ => nodes.push(Node::Text(Text { runs: vec![run] })),
+                    },
+                    Read::Element(element) => nodes.push(element),
+                }
+            }
+            Ok(nodes)
+        }
         Some(_) => Err(PmError::Malformed),
     }
 }
 
-fn node(value: &Value, depth: usize, most: usize) -> Result<Node, PmError> {
+/// A node of the JSON: a run of text, or an element.
+enum Read {
+    Run(Run),
+    Element(Node),
+}
+
+fn node(value: &Value, depth: usize, most: usize) -> Result<Read, PmError> {
     if depth > most {
         return Err(PmError::TooDeep);
     }
@@ -157,7 +184,7 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Node, PmError> {
             }
             Some(_) => return Err(PmError::Malformed),
         }
-        return Ok(Node::Text(Text {
+        return Ok(Read::Run(Run {
             text: text.to_owned(),
             marks,
         }));
@@ -171,9 +198,9 @@ fn node(value: &Value, depth: usize, most: usize) -> Result<Node, PmError> {
             .collect(),
         Some(_) => return Err(PmError::Malformed),
     };
-    Ok(Node::Element(Element {
+    Ok(Read::Element(Node::Element(Element {
         name: kind.to_owned(),
         attrs,
         children: content(object, depth, most)?,
-    }))
+    })))
 }

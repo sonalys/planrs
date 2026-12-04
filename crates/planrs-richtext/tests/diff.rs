@@ -2,8 +2,8 @@
 //! edits performed (DR-0068 (f), (g)).
 
 use planrs_richtext::{
-    ApplyError, Edit, Limits, MAX_EDITS, Node, Parsed, apply, conform, diff_plain, diff_rich,
-    mentions, normalize, parse, plain_text, serialize,
+    ApplyError, Edit, Limits, MAX_EDITS, Marks, Node, Parsed, apply, conform, diff_plain,
+    diff_rich, mentions, normalize, parse, plain_text, serialize,
 };
 use serde_json::json;
 
@@ -49,20 +49,45 @@ fn plain(old: &str, new: &str) -> (Vec<Edit>, Vec<Node>) {
     (edits, result)
 }
 
-fn insert(parent: &[usize], at: usize, nodes: Vec<Node>) -> Edit {
-    Edit::Insert {
+fn insert_nodes(parent: &[usize], index: usize, nodes: Vec<Node>) -> Edit {
+    Edit::InsertNodes {
         parent: parent.to_vec(),
-        at,
+        index,
         nodes,
     }
 }
 
-fn delete(parent: &[usize], at: usize, len: usize) -> Edit {
-    Edit::Delete {
+fn remove_nodes(parent: &[usize], index: usize, count: usize) -> Edit {
+    Edit::RemoveNodes {
         parent: parent.to_vec(),
+        index,
+        count,
+    }
+}
+
+fn insert_marked(text: &[usize], at: usize, insert: &str, marks: Marks) -> Edit {
+    Edit::InsertText {
+        text: text.to_vec(),
+        at,
+        insert: insert.to_owned(),
+        marks,
+    }
+}
+
+fn insert_text(text: &[usize], at: usize, insert: &str) -> Edit {
+    insert_marked(text, at, insert, Marks::new())
+}
+
+fn delete_text(text: &[usize], at: usize, len: usize) -> Edit {
+    Edit::DeleteText {
+        text: text.to_vec(),
         at,
         len,
     }
+}
+
+fn bold() -> Marks {
+    [("b".to_owned(), json!({}))].into()
 }
 
 #[test]
@@ -77,13 +102,14 @@ fn an_equal_value_writes_nothing() {
 fn text_inserted_deleted_and_replaced_by_characters() {
     // FR-COLLAB-048: only the characters that differ.
     let (edits, _) = rich("<p>hello</p>", "<p>hello world</p>");
-    assert_eq!(edits, vec![insert(&[0], 5, vec![Node::text(" world")])]);
+    // A path of child indexes reaches the paragraph's text: [0, 0].
+    assert_eq!(edits, vec![insert_text(&[0, 0], 5, " world")]);
     let (edits, _) = rich("<p>hello world</p>", "<p>hello</p>");
-    assert_eq!(edits, vec![delete(&[0], 5, 6)]);
+    assert_eq!(edits, vec![delete_text(&[0, 0], 5, 6)]);
     let (edits, result) = rich("<p>the cat sat</p>", "<p>the dog sat</p>");
     assert_eq!(
         edits,
-        vec![delete(&[0], 4, 3), insert(&[0], 4, vec![Node::text("dog")])]
+        vec![delete_text(&[0, 0], 4, 3), insert_text(&[0, 0], 4, "dog")]
     );
     assert_eq!(result, doc("<p>the dog sat</p>"));
 }
@@ -94,7 +120,7 @@ fn marks_change_as_formatting_on_kept_characters() {
     assert_eq!(
         edits,
         vec![Edit::Format {
-            parent: vec![0],
+            text: vec![0, 0],
             at: 6,
             len: 5,
             marks: [("b".to_owned(), Some(json!({})))].into(),
@@ -105,7 +131,7 @@ fn marks_change_as_formatting_on_kept_characters() {
     assert_eq!(
         edits,
         vec![Edit::Format {
-            parent: vec![0],
+            text: vec![0, 0],
             at: 0,
             len: 1,
             marks: [("b".to_owned(), None)].into(),
@@ -120,7 +146,7 @@ fn marks_change_as_formatting_on_kept_characters() {
     assert_eq!(
         diff_rich(&old, &tree("<p>x</p>")),
         vec![Edit::Format {
-            parent: vec![0],
+            text: vec![0, 0],
             at: 0,
             len: 1,
             marks: [("b--q1".to_owned(), None)].into(),
@@ -143,7 +169,7 @@ fn attributes_that_differ_are_set() {
     assert_eq!(
         edits,
         vec![
-            insert(&[0], 1, vec![Node::text("b")]),
+            insert_text(&[0, 0], 1, "b"),
             Edit::RemoveAttr {
                 node: vec![0],
                 name: "align".into(),
@@ -155,9 +181,9 @@ fn attributes_that_differ_are_set() {
 #[test]
 fn blocks_are_inserted_deleted_and_moved_whole() {
     let (edits, _) = rich("<p>a</p><p>c</p>", "<p>a</p><p>b</p><p>c</p>");
-    assert_eq!(edits, vec![insert(&[], 1, tree("<p>b</p>"))]);
+    assert_eq!(edits, vec![insert_nodes(&[], 1, tree("<p>b</p>"))]);
     let (edits, _) = rich("<p>a</p><p>b</p><p>c</p>", "<p>a</p><p>c</p>");
-    assert_eq!(edits, vec![delete(&[], 1, 1)]);
+    assert_eq!(edits, vec![remove_nodes(&[], 1, 1)]);
     // A move is one removal and one insertion; the blocks between stay.
     let (edits, result) = rich(
         "<p>a</p><p>b</p><p>c</p><p>d</p>",
@@ -165,7 +191,10 @@ fn blocks_are_inserted_deleted_and_moved_whole() {
     );
     assert_eq!(
         edits,
-        vec![delete(&[], 3, 1), insert(&[], 0, tree("<p>d</p>"))]
+        vec![
+            remove_nodes(&[], 3, 1),
+            insert_nodes(&[], 0, tree("<p>d</p>"))
+        ]
     );
     assert_eq!(result, doc("<p>d</p><p>a</p><p>b</p><p>c</p>"));
     // A block of another name is replaced.
@@ -173,8 +202,8 @@ fn blocks_are_inserted_deleted_and_moved_whole() {
     assert_eq!(
         edits,
         vec![
-            delete(&[], 0, 1),
-            insert(&[], 0, tree(r#"<h level="1">t</h>"#))
+            remove_nodes(&[], 0, 1),
+            insert_nodes(&[], 0, tree(r#"<h level="1">t</h>"#))
         ]
     );
 }
@@ -188,7 +217,7 @@ fn containers_are_diffed_inside() {
     assert_eq!(
         edits,
         vec![
-            insert(
+            insert_nodes(
                 &[0],
                 2,
                 tree("<ul><li><p>three</p></li></ul>")
@@ -199,11 +228,11 @@ fn containers_are_diffed_inside() {
                     })
                     .collect()
             ),
-            insert(&[0, 1, 0], 3, vec![Node::text("s")]),
+            insert_text(&[0, 1, 0, 0], 3, "s"),
         ]
     );
     let (edits, _) = rich("<quote><p>a</p></quote>", "<quote><p>a</p><p>b</p></quote>");
-    assert_eq!(edits, vec![insert(&[0], 1, tree("<p>b</p>"))]);
+    assert_eq!(edits, vec![insert_nodes(&[0], 1, tree("<p>b</p>"))]);
 }
 
 #[test]
@@ -217,13 +246,14 @@ fn unknown_content_is_matched_by_its_text_and_kept() {
     assert_eq!(diff_plain(&old, &plain_text(&old)), vec![]);
     // An edit of its text is made inside it.
     let (edits, result) = rich(stored, "<p>a2bXcd</p><p>x</p>");
-    assert_eq!(edits, vec![insert(&[0, 2], 1, vec![Node::text("X")])]);
+    // The paragraph's runs "a" and "2" are one text; the aside is child 1.
+    assert_eq!(edits, vec![insert_text(&[0, 1, 0], 1, "X")]);
     assert_eq!(
         result,
         doc(r#"<p future="1">a<_-sup>2</_-sup><aside>bXc</aside>d</p><figure><p>x</p></figure>"#)
     );
     let (edits, _) = plain(stored, "a2bYcd\nx");
-    assert_eq!(edits, vec![insert(&[0, 2], 1, vec![Node::text("Y")])]);
+    assert_eq!(edits, vec![insert_text(&[0, 1, 0], 1, "Y")]);
     // An edit across its edge replaces it whole.
     let (_, result) = rich(stored, "<p>a2bZ</p><p>x</p>");
     assert_eq!(
@@ -250,15 +280,19 @@ fn a_diff_past_the_edit_cap_replaces_the_middle() {
         &format!("<p>first</p>{new}<p>last</p>"),
     );
     assert_eq!(edits.len(), 2);
-    assert_eq!(edits.first(), Some(&delete(&[], 1, count)));
+    assert_eq!(edits.first(), Some(&remove_nodes(&[], 1, count)));
     assert!(
-        matches!(edits.get(1), Some(Edit::Insert { at: 1, nodes, .. }) if nodes.len() == count)
+        matches!(edits.get(1), Some(Edit::InsertNodes { index: 1, nodes, .. }) if nodes.len() == count)
     );
     // Under the cap, paired blocks are diffed in place.
     let (edits, _) = rich("<p>a</p><p>b</p>", "<p>a</p><p>c</p>");
     assert_eq!(
         edits,
-        vec![delete(&[1], 0, 1), insert(&[1], 0, vec![Node::text("c")])]
+        // The whole text goes, and the new one is made where it was.
+        vec![
+            remove_nodes(&[1], 0, 1),
+            insert_nodes(&[1], 0, vec![Node::text("c")])
+        ]
     );
 }
 
@@ -266,14 +300,7 @@ fn a_diff_past_the_edit_cap_replaces_the_middle() {
 fn plain_text_edits_keep_marks_outside_the_change() {
     // FR-COLLAB-049: inserted characters take the marks before them.
     let (edits, result) = plain("<p>he<b>llo</b> world</p>", "hellooo world");
-    assert_eq!(
-        edits,
-        vec![insert(
-            &[0],
-            5,
-            vec![Node::marked("oo", [("b".to_owned(), json!({}))].into())]
-        )]
-    );
+    assert_eq!(edits, vec![insert_marked(&[0, 0], 5, "oo", bold())]);
     assert_eq!(serialize(&result), doc("<p>he<b>llooo</b> world</p>"));
     // After a space without marks, inserted text has none.
     let (_, result) = plain("<p>he<b>llo</b> world</p>", "hello there world");
@@ -352,9 +379,12 @@ fn text_between_blocks_is_replaced_as_a_paragraph() {
 #[test]
 fn edits_that_do_not_fit_are_refused() {
     let mut nodes = tree("<p>a</p>");
-    assert!(apply(&mut nodes, &[delete(&[3], 0, 1)]).is_err());
-    assert!(apply(&mut nodes, &[delete(&[0], 0, 5)]).is_err());
-    assert!(apply(&mut nodes, &[insert(&[0], 9, vec![])]).is_err());
+    assert!(apply(&mut nodes, &[remove_nodes(&[3], 0, 1)]).is_err());
+    assert!(apply(&mut nodes, &[remove_nodes(&[0], 0, 2)]).is_err());
+    assert!(apply(&mut nodes, &[delete_text(&[0, 0], 0, 5)]).is_err());
+    assert!(apply(&mut nodes, &[insert_nodes(&[0], 9, vec![])]).is_err());
+    assert!(apply(&mut nodes, &[insert_text(&[0], 0, "x")]).is_err());
+    assert!(apply(&mut nodes, &[delete_text(&[0, 0, 0], 0, 1)]).is_err());
     assert_eq!(nodes, tree("<p>a</p>"));
 }
 
@@ -364,14 +394,14 @@ fn positions_count_utf8_bytes_of_runs_and_one_per_element() {
     // an emoji, a surrogate pair in UTF-16, is 4; a combining acute accent
     // is 2; an element is 1.
     let (edits, _) = rich("<p>a😀b</p>", "<p>a😀Xb</p>");
-    assert_eq!(edits, vec![insert(&[0], 5, vec![Node::text("X")])]);
+    assert_eq!(edits, vec![insert_text(&[0, 0], 5, "X")]);
     let (edits, _) = rich("<p>a😀b</p>", "<p>ab</p>");
-    assert_eq!(edits, vec![delete(&[0], 1, 4)]);
+    assert_eq!(edits, vec![delete_text(&[0, 0], 1, 4)]);
     let (edits, result) = rich("<p>😀e\u{301}x</p>", "<p><b>😀e\u{301}</b>x</p>");
     assert_eq!(
         edits,
         vec![Edit::Format {
-            parent: vec![0],
+            text: vec![0, 0],
             at: 0,
             len: 7,
             marks: [("b".to_owned(), Some(json!({})))].into(),
@@ -383,36 +413,31 @@ fn positions_count_utf8_bytes_of_runs_and_one_per_element() {
     assert_eq!(
         edits,
         vec![
-            delete(&[0], 1, 2),
-            insert(&[0], 1, vec![Node::text("\u{300}")])
+            delete_text(&[0, 0], 1, 2),
+            insert_text(&[0, 0], 1, "\u{300}")
         ]
     );
     let (edits, _) = rich(
         r#"<p>😀<mention label="A" user="u"/>x</p>"#,
         r#"<p>😀<mention label="A" user="u"/>xy</p>"#,
     );
-    assert_eq!(edits, vec![insert(&[0], 6, vec![Node::text("y")])]);
+    // The text after the mention is child 2; "y" joins it at its end.
+    assert_eq!(edits, vec![insert_text(&[0, 2], 1, "y")]);
 }
 
 #[test]
 fn plain_diffs_count_utf8_bytes_too() {
     let (edits, _) = plain("<p>he<b>😀</b>y</p>", "he😀😀y");
-    assert_eq!(
-        edits,
-        vec![insert(
-            &[0],
-            6,
-            vec![Node::marked("😀", [("b".to_owned(), json!({}))].into())]
-        )]
-    );
+    assert_eq!(edits, vec![insert_marked(&[0, 0], 6, "😀", bold())]);
     let (edits, result) = plain(r#"<p>😀<mention label="A" user="u"/>!</p>"#, "😀@B!");
     assert_eq!(
         edits,
-        vec![delete(&[0], 4, 1), insert(&[0], 4, vec![Node::text("@B")])]
+        // The mention goes; "@B" joins the text that ends where it was.
+        vec![remove_nodes(&[0], 1, 1), insert_text(&[0, 0], 4, "@B")]
     );
     assert_eq!(mentions(&result), Vec::<String>::new());
     let (edits, _) = plain("<p>x<aside>😀a</aside></p>", "x😀ba");
-    assert_eq!(edits, vec![insert(&[0, 1], 4, vec![Node::text("b")])]);
+    assert_eq!(edits, vec![insert_text(&[0, 1, 0], 4, "b")]);
     let (_, result) = plain("<p>a😀</p><p>e\u{301}b</p>", "a😀e\u{301}b");
     assert_eq!(serialize(&result), doc("<p>a😀e\u{301}b</p>"));
 }
@@ -421,14 +446,14 @@ fn plain_diffs_count_utf8_bytes_too() {
 fn a_position_inside_a_character_is_refused() {
     let mut nodes = tree("<p>😀</p>");
     assert_eq!(
-        apply(&mut nodes, &[insert(&[0], 2, vec![Node::text("x")])]),
+        apply(&mut nodes, &[insert_text(&[0, 0], 2, "x")]),
         Err(ApplyError::OutOfRange)
     );
     assert_eq!(
-        apply(&mut nodes, &[delete(&[0], 0, 3)]),
+        apply(&mut nodes, &[delete_text(&[0, 0], 0, 3)]),
         Err(ApplyError::OutOfRange)
     );
-    assert_eq!(apply(&mut nodes, &[delete(&[0], 0, 4)]), Ok(()));
+    assert_eq!(apply(&mut nodes, &[delete_text(&[0, 0], 0, 4)]), Ok(()));
     assert_eq!(serialize(&nodes), doc("<p/>"));
 }
 
@@ -438,7 +463,7 @@ fn a_block_the_format_does_not_list_is_edited_inside() {
     // wholly inside one that holds only runs is made inside it.
     let stored = r#"<p>a</p><aside future="1">hello</aside><p>b</p>"#;
     let (edits, result) = rich(stored, "<p>a</p><p>hello world</p><p>b</p>");
-    assert_eq!(edits, vec![insert(&[1], 5, vec![Node::text(" world")])]);
+    assert_eq!(edits, vec![insert_text(&[1, 0], 5, " world")]);
     assert_eq!(
         result,
         doc(r#"<p>a</p><aside future="1">hello world</aside><p>b</p>"#)
@@ -446,15 +471,73 @@ fn a_block_the_format_does_not_list_is_edited_inside() {
     let (edits, result) = plain(stored, "a\nhelp\nb");
     assert_eq!(
         edits,
-        vec![delete(&[1], 3, 2), insert(&[1], 3, vec![Node::text("p")])]
+        vec![delete_text(&[1, 0], 3, 2), insert_text(&[1, 0], 3, "p")]
     );
     assert_eq!(
         serialize(&result),
         doc(r#"<p>a</p><aside future="1">help</aside><p>b</p>"#)
     );
-    // A change that breaks its line, or empties it, puts a paragraph there.
+    // A line break keeps it with what comes before the break, and a new
+    // paragraph after it takes what follows; emptying leaves it empty, with
+    // the empty line as a paragraph after it. It is never removed.
     let (_, result) = plain(stored, "a\nhel\nlo\nb");
-    assert_eq!(serialize(&result), doc("<p>a</p><p>hel<br/>lo</p><p>b</p>"));
+    assert_eq!(
+        serialize(&result),
+        doc(r#"<p>a</p><aside future="1">hel</aside><p>lo</p><p>b</p>"#)
+    );
+    let (_, result) = plain(stored, "a\n\nhello\nb");
+    assert_eq!(
+        serialize(&result),
+        doc(r#"<p>a</p><aside future="1"/><p><br/>hello</p><p>b</p>"#)
+    );
     let (_, result) = plain(stored, "a\n\nb");
-    assert_eq!(serialize(&result), doc("<p>a</p><p/><p>b</p>"));
+    assert_eq!(
+        serialize(&result),
+        doc(r#"<p>a</p><aside future="1"/><p/><p>b</p>"#)
+    );
+    // The rich diff empties it when the paragraph in its place cannot be
+    // written inside it, and puts the paragraph after it.
+    let (_, result) = rich(stored, "<p>a</p><p/><p>b</p>");
+    assert_eq!(result, doc(r#"<p>a</p><aside future="1"/><p/><p>b</p>"#));
+    let (_, result) = rich(stored, "<p>a</p><p>hel<br/>lo</p><p>b</p>");
+    assert_eq!(
+        result,
+        doc(r#"<p>a</p><aside future="1"/><p>hel<br/>lo</p><p>b</p>"#)
+    );
+    let (_, result) = rich(stored, r#"<p>a</p><h level="2">hello</h><p>b</p>"#);
+    assert_eq!(
+        result,
+        doc(r#"<p>a</p><aside future="1"/><h level="2">hello</h><p>b</p>"#)
+    );
+}
+
+#[test]
+fn inserted_characters_join_the_text_at_their_edge() {
+    // An insert at a text's edge joins that text; between elements, or
+    // into an empty paragraph, it makes a new text.
+    let (edits, _) = rich("<p><br/>x</p>", "<p>y<br/>x</p>");
+    assert_eq!(edits, vec![insert_nodes(&[0], 0, vec![Node::text("y")])]);
+    let (edits, _) = rich("<p>x<br/></p>", "<p>x<br/>y</p>");
+    assert_eq!(edits, vec![insert_nodes(&[0], 2, vec![Node::text("y")])]);
+    let (edits, _) = rich("<p>a<br/>b</p>", "<p>az<br/>b</p>");
+    assert_eq!(edits, vec![insert_text(&[0, 0], 1, "z")]);
+    let (edits, _) = rich("<p/>", "<p>new</p>");
+    assert_eq!(edits, vec![insert_nodes(&[0], 0, vec![Node::text("new")])]);
+    // An element inside a text splits it: what follows moves after it.
+    let (edits, result) = rich("<p>abcd</p>", "<p>ab<br/>cd</p>");
+    assert_eq!(
+        edits,
+        vec![
+            delete_text(&[0, 0], 2, 2),
+            insert_nodes(
+                &[0],
+                1,
+                vec![
+                    Node::element("br", planrs_richtext::Attrs::new(), vec![]),
+                    Node::text("cd")
+                ]
+            ),
+        ]
+    );
+    assert_eq!(result, doc("<p>ab<br/>cd</p>"));
 }

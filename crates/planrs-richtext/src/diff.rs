@@ -1,14 +1,22 @@
 //! Every write is diffed into minimal edits (DR-0068 (f)), and the edits
 //! performed on a tree.
 //!
-//! An [`Edit`] addresses an element by a [`Path`] of positions from the
-//! value's top, and a place among its children by position: a run counts
-//! its UTF-8 bytes, the offset unit of the core's Yrs documents
-//! (`OffsetKind::Bytes`), and an element counts one. The bridge to Yrs
-//! finds the Yjs text a position lies in by walking the children; no
-//! position falls inside a character.
-//! The edits of one diff are performed in order; each one's positions hold
-//! in the tree the edits before it left.
+//! An [`Edit`] addresses a node as Yrs does: a [`Path`] of child indexes
+//! from the value's top, where a Yjs text is one child of its element
+//! however many runs it holds, and a UTF-8 byte offset inside a text, the
+//! offset unit of the core's Yrs documents (`OffsetKind::Bytes`); no offset
+//! falls inside a character. The edits of one diff are performed in order,
+//! each addressed in the tree the edits before it left.
+//!
+//! Characters inserted where a text ends join that text; where a text
+//! starts and none ends, they go at its start; anywhere else (between
+//! elements, into an empty `p`) they make a new text. An element inserted
+//! inside a text splits it: the text keeps what lies before, and what
+//! follows moves to a new text after the inserted nodes.
+//!
+//! The diff works in flat positions (a text counts its bytes, an element
+//! one); each flat change is translated into edits against the tree the
+//! edits before it left.
 
 use std::collections::BTreeMap;
 
@@ -20,33 +28,48 @@ use crate::canonical::{
 };
 use crate::cost::{charge, marks_size};
 use crate::read::{self, Leaf, LeafKind, block_units, inline_text, text_nodes};
-use crate::tree::{Attrs, Element, Marks, Node, Text, merge_runs, width};
+use crate::tree::{Attrs, Element, Marks, Node, Run, Text, merge_runs, width};
 use crate::vocab::{self, MARK_ORDER};
-use crate::xml::{is_forbidden, spell};
+use crate::xml::{is_forbidden, spell, without_forbidden};
 use crate::{MAX_EDITS, WALK_DEPTH};
 
-/// The positions of an element, from the value's top down.
+/// The child indexes of a node, from the value's top down, as Yjs counts
+/// an element's children (a text is one child).
 pub type Path = Vec<usize>;
 
 /// Marks set (`Some`) or removed (`None`) by key.
 pub type MarkChanges = BTreeMap<String, Option<Value>>;
 
-/// One change of a stored value.
+/// One change of a stored value, addressed as Yrs addresses nodes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Edit {
-    /// Inserts nodes among the children of `parent` at position `at`.
-    Insert {
+    /// Inserts nodes among the children of the element at `parent` (the
+    /// value's top when empty), before child `index`.
+    InsertNodes {
         parent: Path,
-        at: usize,
+        index: usize,
         nodes: Vec<Node>,
     },
-    /// Removes `len` positions of the children of `parent` from `at`.
-    Delete { parent: Path, at: usize, len: usize },
-    /// Sets and removes marks on the text in `len` positions of the
-    /// children of `parent` from `at`; elements there are left as they are.
-    Format {
+    /// Removes `count` children of the element at `parent` from `index`.
+    RemoveNodes {
         parent: Path,
+        index: usize,
+        count: usize,
+    },
+    /// Inserts characters with marks into the text at `text`, at byte `at`.
+    InsertText {
+        text: Path,
+        at: usize,
+        insert: String,
+        marks: Marks,
+    },
+    /// Removes `len` bytes of the text at `text` from byte `at`.
+    DeleteText { text: Path, at: usize, len: usize },
+    /// Sets and removes marks on `len` bytes of the text at `text` from
+    /// byte `at`.
+    Format {
+        text: Path,
         at: usize,
         len: usize,
         marks: MarkChanges,
@@ -61,14 +84,53 @@ pub enum Edit {
     RemoveAttr { node: Path, name: String },
 }
 
+/// A change in flat positions: a path of flat positions to an element,
+/// and a place among its children where a text counts its bytes and an
+/// element one.
+#[derive(Clone, Debug)]
+enum Flat {
+    Insert {
+        parent: Path,
+        at: usize,
+        nodes: Vec<Node>,
+    },
+    Delete {
+        parent: Path,
+        at: usize,
+        len: usize,
+    },
+    Format {
+        parent: Path,
+        at: usize,
+        len: usize,
+        marks: MarkChanges,
+    },
+    SetAttr {
+        node: Path,
+        name: String,
+        value: Value,
+    },
+    RemoveAttr {
+        node: Path,
+        name: String,
+    },
+}
+
 /// An edit does not fit the tree it is performed on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApplyError {
-    /// No element lies at a path.
-    NoSuchElement,
-    /// A position lies past the end of an element's children, or inside
-    /// a character.
+    /// No node of the kind the edit needs lies at a path.
+    NoSuchNode,
+    /// An index lies past the end of an element's children, or an offset
+    /// past the end of a text or inside a character.
     OutOfRange,
+}
+
+/// The characters of a text, each with the run it lies in.
+fn characters(text: &Text) -> impl Iterator<Item = (&Run, char)> {
+    text.runs
+        .iter()
+        .flat_map(|run| run.text.chars().map(move |c| (run, c)))
 }
 
 /// The edits that make a stored value read as `new` (FR-COLLAB-048): `new`
@@ -82,7 +144,7 @@ pub fn diff_rich(old: &[Node], new: &[Node]) -> Vec<Edit> {
     let new = conform(new);
     let mut edits = Vec::new();
     diff_blocks(old, &new, &[], false, 0, &mut edits);
-    edits
+    addressed(old, edits)
 }
 
 /// The edits that make a stored value's plain text `new` (FR-COLLAB-049):
@@ -93,6 +155,10 @@ pub fn diff_rich(old: &[Node], new: &[Node]) -> Vec<Edit> {
 /// the first; a range that changes what a `mention` or a `ref` shows
 /// removes it whole and stores the new characters as text (FR-COLLAB-060).
 pub fn diff_plain(old: &[Node], new: &str) -> Vec<Edit> {
+    addressed(old, plain_edits(old, &without_forbidden(new)))
+}
+
+fn plain_edits(old: &[Node], new: &str) -> Vec<Flat> {
     let leaves = read::leaves(old);
     let new_chars: Vec<char> = new.chars().collect();
     let mut old_chars: Vec<char> = Vec::new();
@@ -108,7 +174,7 @@ pub fn diff_plain(old: &[Node], new: &str) -> Vec<Edit> {
         return Vec::new();
     }
     if leaves.is_empty() {
-        return vec![Edit::Insert {
+        return vec![Flat::Insert {
             parent: Vec::new(),
             at: width(old),
             nodes: read::literal(new),
@@ -294,7 +360,7 @@ fn diff_blocks(
     parent: &[usize],
     items: bool,
     depth: usize,
-    edits: &mut Vec<Edit>,
+    edits: &mut Vec<Flat>,
 ) {
     let mut visible = Vec::new();
     let mut old_keys = Vec::new();
@@ -347,14 +413,14 @@ fn diff_blocks(
         if extra < old_to
             && let (Some(first), Some(last)) = (visible.get(extra), visible.get(old_to - 1))
         {
-            edits.push(Edit::Delete {
+            edits.push(Flat::Delete {
                 parent: parent.to_vec(),
                 at: first.pos,
                 len: last.pos + last.width - first.pos,
             });
         }
         if new_from + paired < new_to {
-            edits.push(Edit::Insert {
+            edits.push(Flat::Insert {
                 parent: parent.to_vec(),
                 at: insert_at,
                 nodes: new.get(new_from + paired..new_to).unwrap_or(&[]).to_vec(),
@@ -370,17 +436,39 @@ fn diff_blocks(
     }
 }
 
-fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits: &mut Vec<Edit>) {
-    // An element the format does not list that holds only runs reads as a
-    // paragraph of their text: a paragraph of plain text in its place is
-    // written inside it, so it is never replaced (FR-COLLAB-050).
-    if let (Some(old), Node::Element(new_element)) = (unit.element(), new)
-        && let Some(text) = only_runs(old)
-        && let Some(wanted) = plain_paragraph(new_element)
-        && !wanted.is_empty()
-        && !wanted.contains('\n')
+fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits: &mut Vec<Flat>) {
+    // An element the format does not list is never removed by a diff
+    // (FR-COLLAB-050): one that holds only runs takes a paragraph of one
+    // line of plain text inside; otherwise it is emptied, and the new block
+    // follows it.
+    if let Some(old) = unit.element()
+        && vocab::spec(&old.name).is_none()
+        && !vocab::is_inline(&old.name)
     {
-        edit_runs(&text, &wanted, &child_path(parent, unit.pos), edits);
+        let path = child_path(parent, unit.pos);
+        let inside = match (only_runs(old), new) {
+            (Some(text), Node::Element(new_element)) => plain_paragraph(new_element)
+                .filter(|wanted| !wanted.is_empty() && !wanted.contains('\n'))
+                .map(|wanted| (text, wanted)),
+            _ => None,
+        };
+        if let Some((text, wanted)) = inside {
+            edit_runs(&text, &wanted, &path, edits);
+            return;
+        }
+        let held = width(&old.children);
+        if held > 0 {
+            edits.push(Flat::Delete {
+                parent: path,
+                at: 0,
+                len: held,
+            });
+        }
+        edits.push(Flat::Insert {
+            parent: parent.to_vec(),
+            at: unit.pos + 1,
+            nodes: vec![new.clone()],
+        });
         return;
     }
     let same = match (unit.element(), new) {
@@ -390,12 +478,12 @@ fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits
         _ => None,
     };
     let Some((old, new_element)) = same else {
-        edits.push(Edit::Delete {
+        edits.push(Flat::Delete {
             parent: parent.to_vec(),
             at: unit.pos,
             len: unit.width,
         });
-        edits.push(Edit::Insert {
+        edits.push(Flat::Insert {
             parent: parent.to_vec(),
             at: unit.pos,
             nodes: vec![new.clone()],
@@ -446,12 +534,12 @@ fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits
                 continue;
             }
             edits.push(match wanted {
-                Some(value) => Edit::SetAttr {
+                Some(value) => Flat::SetAttr {
                     node: path.clone(),
                     name: attr.name.to_owned(),
                     value: value.clone(),
                 },
-                None => Edit::RemoveAttr {
+                None => Flat::RemoveAttr {
                     node: path.clone(),
                     name: attr.name.to_owned(),
                 },
@@ -479,24 +567,73 @@ fn plain_paragraph(element: &Element) -> Option<String> {
     }
     let mut text = String::new();
     for node in &element.children {
-        match node {
-            Node::Text(run) if run.marks.is_empty() => text.push_str(&run.text),
-            _ => return None,
+        let Node::Text(runs) = node else {
+            return None;
+        };
+        for run in &runs.runs {
+            if !run.marks.is_empty() {
+                return None;
+            }
+            text.push_str(&run.text);
         }
     }
     Some(text)
 }
 
+/// Rewrites an element the format does not list that holds only runs
+/// (text `old`, at position `start` of `parent`) so that it, and a
+/// paragraph after it when needed, read as `text` followed by `rest`,
+/// without removing it (FR-COLLAB-050). When all of it is one line of
+/// plain text, it is written inside; otherwise the element keeps the text
+/// before the first line break (or is emptied, when there is none) and a
+/// `p` after it takes what follows.
+fn rewrite_runs(
+    old: &str,
+    text: &str,
+    rest: Vec<Node>,
+    parent: &[usize],
+    start: usize,
+    edits: &mut Vec<Flat>,
+) {
+    let path = child_path(parent, start);
+    let mut rest_text = String::new();
+    let plain_rest = rest.iter().all(|node| match node {
+        Node::Text(runs) => runs.runs.iter().all(|run| {
+            rest_text.push_str(&run.text);
+            run.marks.is_empty()
+        }),
+        Node::Element(_) => false,
+    });
+    let whole = format!("{text}{rest_text}");
+    if plain_rest && !whole.is_empty() && !whole.contains('\n') {
+        edit_runs(old, &whole, &path, edits);
+        return;
+    }
+    let (head, after) = match text.split_once('\n') {
+        Some((head, after)) if !head.is_empty() => (head, after),
+        _ => ("", text),
+    };
+    edit_runs(old, head, &path, edits);
+    let mut inline = text_nodes(after, &Marks::new(), false);
+    inline.extend(rest);
+    merge_runs(&mut inline);
+    edits.push(Flat::Insert {
+        parent: parent.to_vec(),
+        at: start + 1,
+        nodes: vec![Node::element("p", Attrs::new(), inline)],
+    });
+}
+
 /// Edits runs, whose text is `old`, so that it reads `new`: the common
 /// start and end kept, the rest removed and inserted without marks.
-fn edit_runs(old: &str, new: &str, path: &[usize], edits: &mut Vec<Edit>) {
+fn edit_runs(old: &str, new: &str, path: &[usize], edits: &mut Vec<Flat>) {
     let old_chars: Vec<char> = old.chars().collect();
     let new_chars: Vec<char> = new.chars().collect();
     let (prefix, suffix) = common_ends(&old_chars, &new_chars, |a, b| a == b);
     let at = byte_at(old, prefix);
     let until = byte_at(old, old_chars.len() - suffix);
     if until > at {
-        edits.push(Edit::Delete {
+        edits.push(Flat::Delete {
             parent: path.to_vec(),
             at,
             len: until - at,
@@ -504,7 +641,7 @@ fn edit_runs(old: &str, new: &str, path: &[usize], edits: &mut Vec<Edit>) {
     }
     let inserted = chars_between(&new_chars, prefix, new_chars.len() - suffix);
     if !inserted.is_empty() {
-        edits.push(Edit::Insert {
+        edits.push(Flat::Insert {
             parent: path.to_vec(),
             at,
             nodes: vec![Node::text(inserted)],
@@ -553,7 +690,7 @@ fn diff_inline(
     path: &[usize],
     pre: bool,
     depth: usize,
-    edits: &mut Vec<Edit>,
+    edits: &mut Vec<Flat>,
 ) {
     let mut units: Vec<OldUnit<'_>> = Vec::new();
     let mut owners: Vec<Owner> = Vec::new();
@@ -561,7 +698,7 @@ fn diff_inline(
     for node in old {
         match node {
             Node::Text(text) => {
-                for c in text.text.chars() {
+                for (run, c) in characters(text) {
                     // A character readers leave out is no unit: it stays
                     // unless the change around it removes it.
                     if !is_forbidden(c) {
@@ -569,7 +706,7 @@ fn diff_inline(
                             pos,
                             size: c.len_utf8(),
                             content: Content::Char(c),
-                            marks: Some(&text.marks),
+                            marks: Some(&run.marks),
                             owner: None,
                         });
                     }
@@ -597,7 +734,7 @@ fn diff_inline(
                     for part in &read {
                         match part {
                             Node::Text(text) => {
-                                for c in text.text.chars() {
+                                for (_, c) in characters(text) {
                                     units.push(OldUnit {
                                         pos,
                                         size: c.len_utf8(),
@@ -635,10 +772,10 @@ fn diff_inline(
     for node in new {
         match node {
             Node::Text(text) => {
-                for c in text.text.chars() {
+                for (run, c) in characters(text) {
                     fresh.push(NewUnit {
                         content: Content::Char(c),
-                        marks: Some(&text.marks),
+                        marks: Some(&run.marks),
                         node,
                     });
                 }
@@ -697,7 +834,7 @@ fn diff_inline(
             };
             let at = bytes(owner.first, old_from);
             if old_to > old_from {
-                middle.push(Edit::Delete {
+                middle.push(Flat::Delete {
                     parent: inner.clone(),
                     at,
                     len: bytes(old_from, old_to),
@@ -705,7 +842,7 @@ fn diff_inline(
             }
             let nodes = runs(fresh.get(new_from..new_to).unwrap_or(&[]));
             if !nodes.is_empty() {
-                middle.push(Edit::Insert {
+                middle.push(Flat::Insert {
                     parent: inner,
                     at,
                     nodes,
@@ -739,7 +876,7 @@ fn diff_inline(
                 at
             };
             if until > at {
-                middle.push(Edit::Delete {
+                middle.push(Flat::Delete {
                     parent: path.to_vec(),
                     at,
                     len: until - at,
@@ -747,7 +884,7 @@ fn diff_inline(
             }
             let nodes = runs(fresh.get(new_from..new_to).unwrap_or(&[]));
             if !nodes.is_empty() {
-                middle.push(Edit::Insert {
+                middle.push(Flat::Insert {
                     parent: path.to_vec(),
                     at,
                     nodes,
@@ -777,14 +914,25 @@ fn runs(units: &[NewUnit<'_>]) -> Vec<Node> {
         };
         if let Some(Node::Text(last)) = nodes.last_mut() {
             let same_source = source.is_some_and(|source| std::ptr::eq(source, marks));
-            if same_source || {
-                charge(marks_size(marks));
-                last.marks == *marks
-            } {
-                last.text.push(*c);
-                source = Some(marks);
-                continue;
+            match last.runs.last_mut() {
+                Some(run)
+                    if same_source || {
+                        charge(marks_size(marks));
+                        run.marks == *marks
+                    } =>
+                {
+                    run.text.push(*c);
+                }
+                _ => {
+                    charge(marks_size(marks));
+                    last.runs.push(Run {
+                        text: c.to_string(),
+                        marks: marks.clone(),
+                    });
+                }
             }
+            source = Some(marks);
+            continue;
         }
         charge(marks_size(marks));
         nodes.push(Node::marked(c.to_string(), marks.clone()));
@@ -800,7 +948,7 @@ fn runs(units: &[NewUnit<'_>]) -> Vec<Node> {
 fn formats<'o, 'n>(
     pairs: impl Iterator<Item = (&'o OldUnit<'o>, &'n NewUnit<'n>)>,
     path: &[usize],
-) -> Vec<Edit> {
+) -> Vec<Flat> {
     let mut spans: Vec<(&Marks, &Marks, usize, usize)> = Vec::new();
     for (old, new) in pairs {
         charge(1);
@@ -817,13 +965,13 @@ fn formats<'o, 'n>(
         }
         spans.push((stored, wanted, old.pos, old.size));
     }
-    let mut out: Vec<Edit> = Vec::new();
+    let mut out: Vec<Flat> = Vec::new();
     for (stored, wanted, at, len) in spans {
         let changes = mark_changes(stored, wanted);
         if changes.is_empty() {
             continue;
         }
-        if let Some(Edit::Format {
+        if let Some(Flat::Format {
             at: last_at,
             len: last_len,
             marks,
@@ -835,7 +983,7 @@ fn formats<'o, 'n>(
             *last_len += len;
             continue;
         }
-        out.push(Edit::Format {
+        out.push(Flat::Format {
             parent: path.to_vec(),
             at,
             len,
@@ -890,8 +1038,10 @@ fn mark_changes(stored: &Marks, wanted: &Marks) -> MarkChanges {
 
 /// A position of a text block, and the characters of the plain text it
 /// reads as.
-struct PlainUnit {
+struct PlainUnit<'a> {
     pos: usize,
+    /// The marks of a character of the block's own runs.
+    marks: Option<&'a Marks>,
     /// The bytes it takes among the block's children.
     size: usize,
     from: usize,
@@ -901,9 +1051,7 @@ struct PlainUnit {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PlainKind {
-    Char {
-        child: usize,
-    },
+    Char,
     Atom,
     /// An element the format does not list that holds only runs.
     Inside {
@@ -911,7 +1059,7 @@ enum PlainKind {
     },
 }
 
-impl PlainUnit {
+impl PlainUnit<'_> {
     fn to(&self) -> usize {
         self.from + self.len
     }
@@ -929,20 +1077,21 @@ impl PlainUnit {
     }
 }
 
-fn plain_units(element: &Element) -> Vec<PlainUnit> {
+fn plain_units(element: &Element) -> Vec<PlainUnit<'_>> {
     let mut units = Vec::new();
     let (mut pos, mut from) = (0, 0);
     for (child, node) in element.children.iter().enumerate() {
         match node {
             Node::Text(text) => {
-                for c in text.text.chars() {
+                for (run, c) in characters(text) {
                     if !is_forbidden(c) {
                         units.push(PlainUnit {
                             pos,
+                            marks: Some(&run.marks),
                             size: c.len_utf8(),
                             from,
                             len: 1,
-                            kind: PlainKind::Char { child },
+                            kind: PlainKind::Char,
                         });
                         from += 1;
                     }
@@ -957,6 +1106,7 @@ fn plain_units(element: &Element) -> Vec<PlainUnit> {
                     !vocab::is_inline(&inner.name) && read::only_clean_runs(&inner.children);
                 units.push(PlainUnit {
                     pos,
+                    marks: None,
                     size: 1,
                     from,
                     len,
@@ -975,15 +1125,12 @@ fn plain_units(element: &Element) -> Vec<PlainUnit> {
 }
 
 /// The marks a character inserted after unit `index - 1` takes.
-fn marks_before(element: &Element, units: &[PlainUnit], index: usize) -> Marks {
-    let before = index.checked_sub(1).and_then(|index| units.get(index));
-    match before.map(|unit| unit.kind) {
-        Some(PlainKind::Char { child }) => match element.children.get(child) {
-            Some(Node::Text(text)) => conform_marks(&text.marks),
-            _ => Marks::new(),
-        },
-        _ => Marks::new(),
-    }
+fn marks_before(units: &[PlainUnit<'_>], index: usize) -> Marks {
+    index
+        .checked_sub(1)
+        .and_then(|index| units.get(index))
+        .and_then(|unit| unit.marks)
+        .map_or_else(Marks::new, conform_marks)
 }
 
 /// The byte offset of character `chars` of a text.
@@ -998,31 +1145,34 @@ fn marks_in_runs(children: &[Node], at: usize) -> Marks {
     let mut seen = 0;
     for node in children {
         if let Node::Text(text) = node {
-            seen += text.text.len();
-            if at > 0 && seen >= at {
-                return conform_marks(&text.marks);
+            for run in &text.runs {
+                seen += run.text.len();
+                if at > 0 && seen >= at {
+                    return conform_marks(&run.marks);
+                }
             }
         }
     }
     Marks::new()
 }
 
-fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit> {
+fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Flat> {
     let chars: Vec<char> = leaf.text.chars().collect();
     let text = format!(
         "{}{middle}{}",
         chars_between(&chars, 0, from),
         chars_between(&chars, to, chars.len())
     );
-    // An element the format does not list is edited inside, unless the
-    // change breaks a line or leaves it without text (it would read as no
-    // line at all): then a paragraph takes its place.
-    if matches!(leaf.kind, LeafKind::Runs) && !middle.contains('\n') && !text.is_empty() {
+    // An element the format does not list is edited inside, and never
+    // removed (FR-COLLAB-050).
+    if matches!(leaf.kind, LeafKind::Runs) {
         let mut edits = Vec::new();
-        edit_runs(
+        rewrite_runs(
             &leaf.text,
             &text,
-            &child_path(&leaf.parent, leaf.start),
+            Vec::new(),
+            &leaf.parent,
+            leaf.start,
             &mut edits,
         );
         return edits;
@@ -1032,9 +1182,9 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
     };
     let path = child_path(&leaf.parent, leaf.start);
     let units = plain_units(element);
-    let touched: Vec<&PlainUnit> = units
+    let touched: Vec<&PlainUnit<'_>> = units
         .iter()
-        .filter(|unit| !matches!(unit.kind, PlainKind::Char { .. }) && unit.overlaps(from, to))
+        .filter(|unit| !matches!(unit.kind, PlainKind::Char) && unit.overlaps(from, to))
         .collect();
     if let [unit] = touched.as_slice()
         && let PlainKind::Inside { child } = unit.kind
@@ -1053,7 +1203,7 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
         let at = byte_at(&text, from - unit.from);
         let mut edits = Vec::new();
         if to > from {
-            edits.push(Edit::Delete {
+            edits.push(Flat::Delete {
                 parent: inner.clone(),
                 at,
                 len: byte_at(&text, to - unit.from) - at,
@@ -1061,7 +1211,7 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
         }
         if !middle.is_empty() {
             let marks = marks_in_runs(&owner.children, at);
-            edits.push(Edit::Insert {
+            edits.push(Flat::Insert {
                 parent: inner,
                 at,
                 nodes: vec![Node::marked(middle, marks)],
@@ -1114,11 +1264,11 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
     let marks = if pre {
         Marks::new()
     } else {
-        marks_before(element, &units, first)
+        marks_before(&units, first)
     };
     let mut edits = Vec::new();
     if until > at {
-        edits.push(Edit::Delete {
+        edits.push(Flat::Delete {
             parent: path.clone(),
             at,
             len: until - at,
@@ -1126,7 +1276,7 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
     }
     let nodes = text_nodes(&text, &marks, pre);
     if !nodes.is_empty() {
-        edits.push(Edit::Insert {
+        edits.push(Flat::Insert {
             parent: path,
             at,
             nodes,
@@ -1137,7 +1287,7 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
 
 /// Replaces a leaf that is not a text block with a paragraph of `text`
 /// followed by `rest` (a list item's paragraph inside a list).
-fn replace_opaque(leaf: &Leaf<'_>, text: &str, rest: Vec<Node>) -> Vec<Edit> {
+fn replace_opaque(leaf: &Leaf<'_>, text: &str, rest: Vec<Node>) -> Vec<Flat> {
     let mut inline = text_nodes(text, &Marks::new(), false);
     inline.extend(rest);
     merge_runs(&mut inline);
@@ -1146,12 +1296,12 @@ fn replace_opaque(leaf: &Leaf<'_>, text: &str, rest: Vec<Node>) -> Vec<Edit> {
         node = Node::element("li", Attrs::new(), vec![node]);
     }
     vec![
-        Edit::Delete {
+        Flat::Delete {
             parent: leaf.parent.clone(),
             at: leaf.start,
             len: leaf.width,
         },
-        Edit::Insert {
+        Flat::Insert {
             parent: leaf.parent.clone(),
             at: leaf.start,
             nodes: vec![node],
@@ -1166,7 +1316,7 @@ fn join_leaves(
     last: &Leaf<'_>,
     to: usize,
     middle: &str,
-) -> Vec<Edit> {
+) -> Vec<Flat> {
     let first_chars: Vec<char> = first.text.chars().collect();
     let last_chars: Vec<char> = last.text.chars().collect();
     // What the last leaf keeps after the range, and the characters the
@@ -1177,7 +1327,7 @@ fn join_leaves(
             let end = units
                 .iter()
                 .filter(|unit| {
-                    !matches!(unit.kind, PlainKind::Char { .. }) && unit.from < to && to < unit.to()
+                    !matches!(unit.kind, PlainKind::Char) && unit.from < to && to < unit.to()
                 })
                 .map(PlainUnit::to)
                 .max()
@@ -1202,9 +1352,7 @@ fn join_leaves(
             let start = units
                 .iter()
                 .filter(|unit| {
-                    !matches!(unit.kind, PlainKind::Char { .. })
-                        && unit.from < from
-                        && from < unit.to()
+                    !matches!(unit.kind, PlainKind::Char) && unit.from < from && from < unit.to()
                 })
                 .map(|unit| unit.from)
                 .min()
@@ -1221,28 +1369,39 @@ fn join_leaves(
                 inline_text(&rest, 1, &mut joined);
                 text_nodes(&joined, &Marks::new(), true)
             } else {
-                let mut nodes = text_nodes(&text, &marks_before(element, &units, index), false);
+                let mut nodes = text_nodes(&text, &marks_before(&units, index), false);
                 nodes.extend(rest);
                 merge_runs(&mut nodes);
                 nodes
             };
             let path = child_path(&first.parent, first.start);
             if total > at {
-                edits.push(Edit::Delete {
+                edits.push(Flat::Delete {
                     parent: path.clone(),
                     at,
                     len: total - at,
                 });
             }
             if !nodes.is_empty() {
-                edits.push(Edit::Insert {
+                edits.push(Flat::Insert {
                     parent: path,
                     at,
                     nodes,
                 });
             }
         }
-        LeafKind::Opaque { .. } | LeafKind::Runs => {
+        LeafKind::Runs => {
+            let text = format!("{}{middle}{tail}", chars_between(&first_chars, 0, from));
+            rewrite_runs(
+                &first.text,
+                &text,
+                rest,
+                &first.parent,
+                first.start,
+                &mut edits,
+            );
+        }
+        LeafKind::Opaque { .. } => {
             let text = format!("{}{middle}{tail}", chars_between(&first_chars, 0, from));
             edits.extend(replace_opaque(first, &text, rest));
         }
@@ -1253,7 +1412,7 @@ fn join_leaves(
 /// The removals of everything between two leaves, the last included: the
 /// blocks the range covers. An ancestor of the last leaf that holds more
 /// after it is kept, with what it holds before the leaf removed.
-fn removal(old: &[Node], first: &Leaf<'_>, last: &Leaf<'_>) -> Vec<Edit> {
+fn removal(old: &[Node], first: &Leaf<'_>, last: &Leaf<'_>) -> Vec<Flat> {
     let first_path = child_path(&first.parent, first.start);
     let last_path = child_path(&last.parent, last.start);
     let Some(split) = first_path.iter().zip(&last_path).position(|(a, b)| a != b) else {
@@ -1275,7 +1434,7 @@ fn removal(old: &[Node], first: &Leaf<'_>, last: &Leaf<'_>) -> Vec<Edit> {
     let mut edits = Vec::new();
     let mut delete = |parent: Path, from: usize, to: usize| {
         if to > from {
-            edits.push(Edit::Delete {
+            edits.push(Flat::Delete {
                 parent,
                 at: from,
                 len: to - from,
@@ -1312,18 +1471,6 @@ fn removal(old: &[Node], first: &Leaf<'_>, last: &Leaf<'_>) -> Vec<Edit> {
     edits
 }
 
-/// How many positions the children of the element at `path` take.
-fn children_width(nodes: &[Node], path: &[usize]) -> usize {
-    let mut current = nodes;
-    for &pos in path {
-        match element_index(current, pos).and_then(|index| current.get(index)) {
-            Some(Node::Element(element)) => current = &element.children,
-            _ => return 0,
-        }
-    }
-    width(current)
-}
-
 /// The nodes in positions `[from, to)`, runs cut where they cross.
 fn slice(nodes: &[Node], from: usize, to: usize) -> Vec<Node> {
     let mut out = Vec::new();
@@ -1333,10 +1480,25 @@ fn slice(nodes: &[Node], from: usize, to: usize) -> Vec<Node> {
         let (start, end) = (from.max(at), to.min(at + size));
         if start < end {
             match node {
-                Node::Text(text) => out.push(Node::marked(
-                    text.text.get(start - at..end - at).unwrap_or(""),
-                    text.marks.clone(),
-                )),
+                Node::Text(text) => {
+                    let mut runs = Vec::new();
+                    let mut offset = at;
+                    for run in &text.runs {
+                        let (from, to) = (start.max(offset), end.min(offset + run.text.len()));
+                        if from < to {
+                            runs.push(Run {
+                                text: run
+                                    .text
+                                    .get(from - offset..to - offset)
+                                    .unwrap_or("")
+                                    .to_owned(),
+                                marks: run.marks.clone(),
+                            });
+                        }
+                        offset += run.text.len();
+                    }
+                    out.push(Node::Text(Text { runs }));
+                }
                 Node::Element(_) => out.push(node.clone()),
             }
         }
@@ -1346,17 +1508,27 @@ fn slice(nodes: &[Node], from: usize, to: usize) -> Vec<Node> {
 }
 
 // ---------------------------------------------------------------------------
-// Performing edits.
+// Edits as Yrs addresses nodes.
 
-/// Performs edits on a tree, in order. A run is cut where an edit's
-/// position falls inside it; adjacent runs are left for [`crate::normalize`].
-pub fn apply(nodes: &mut Vec<Node>, edits: &[Edit]) -> Result<(), ApplyError> {
-    for edit in edits {
-        apply_one(nodes, edit)?;
+/// Translates flat changes, in order, into edits addressed as Yrs
+/// addresses nodes, performing each on a copy of the tree so the next is
+/// read against what the earlier ones left.
+fn addressed(old: &[Node], flat: Vec<Flat>) -> Vec<Edit> {
+    let mut tree = old.to_vec();
+    let mut out = Vec::new();
+    for change in flat {
+        let Some(edits) = translate(&tree, change) else {
+            break;
+        };
+        if apply(&mut tree, &edits).is_err() {
+            break;
+        }
+        out.extend(edits);
     }
-    Ok(())
+    out
 }
 
+/// The index of the element at flat position `pos` among nodes.
 fn element_index(children: &[Node], pos: usize) -> Option<usize> {
     let mut at = 0;
     for (index, node) in children.iter().enumerate() {
@@ -1371,64 +1543,406 @@ fn element_index(children: &[Node], pos: usize) -> Option<usize> {
     None
 }
 
+/// The child indexes of the element at a flat path, and its children.
+fn locate_flat<'a>(nodes: &'a [Node], flat: &[usize]) -> Option<(Path, &'a [Node])> {
+    let mut path = Vec::with_capacity(flat.len());
+    let mut current = nodes;
+    for &pos in flat {
+        let index = element_index(current, pos)?;
+        path.push(index);
+        current = &current.get(index)?.as_element()?.children;
+    }
+    Some((path, current))
+}
+
+/// How many flat positions the children of the element at `path` take.
+fn children_width(nodes: &[Node], path: &[usize]) -> usize {
+    locate_flat(nodes, path).map_or(0, |(_, children)| width(children))
+}
+
+/// Each child with the flat positions it spans.
+fn spans(children: &[Node]) -> Vec<(usize, usize)> {
+    let mut at = 0;
+    children
+        .iter()
+        .map(|node| {
+            let span = (at, at + node.width());
+            at = span.1;
+            span
+        })
+        .collect()
+}
+
+fn translate(tree: &[Node], change: Flat) -> Option<Vec<Edit>> {
+    Some(match change {
+        Flat::SetAttr { node, name, value } => {
+            let (parent, siblings) = locate_flat(tree, node.split_last()?.1)?;
+            let mut path = parent;
+            path.push(element_index(siblings, *node.last()?)?);
+            vec![Edit::SetAttr {
+                node: path,
+                name,
+                value,
+            }]
+        }
+        Flat::RemoveAttr { node, name } => {
+            let (parent, siblings) = locate_flat(tree, node.split_last()?.1)?;
+            let mut path = parent;
+            path.push(element_index(siblings, *node.last()?)?);
+            vec![Edit::RemoveAttr { node: path, name }]
+        }
+        Flat::Delete { parent, at, len } => {
+            let (path, children) = locate_flat(tree, &parent)?;
+            let end = at + len;
+            let mut edits = Vec::new();
+            // From the last child back, so earlier indexes hold.
+            let mut whole: Option<(usize, usize)> = None;
+            for (index, (start, stop)) in spans(children).into_iter().enumerate().rev() {
+                let full = match children.get(index)? {
+                    Node::Element(_) => at <= start && start < end,
+                    Node::Text(_) if start == stop => at <= start && start < end,
+                    Node::Text(_) => at <= start && stop <= end,
+                };
+                if full {
+                    whole = Some(match whole {
+                        Some((first, count)) if first == index + 1 => (index, count + 1),
+                        Some((first, count)) => {
+                            edits.push(remove(&path, first, count));
+                            (index, 1)
+                        }
+                        None => (index, 1),
+                    });
+                    continue;
+                }
+                let (from, to) = (at.max(start), end.min(stop));
+                if from < to {
+                    if let Some((first, count)) = whole.take() {
+                        edits.push(remove(&path, first, count));
+                    }
+                    edits.push(Edit::DeleteText {
+                        text: child(&path, index),
+                        at: from - start,
+                        len: to - from,
+                    });
+                }
+            }
+            if let Some((first, count)) = whole {
+                edits.push(remove(&path, first, count));
+            }
+            edits
+        }
+        Flat::Format {
+            parent,
+            at,
+            len,
+            marks,
+        } => {
+            let (path, children) = locate_flat(tree, &parent)?;
+            let end = at + len;
+            let mut edits = Vec::new();
+            for (index, (start, stop)) in spans(children).into_iter().enumerate() {
+                let (from, to) = (at.max(start), end.min(stop));
+                if from < to && matches!(children.get(index), Some(Node::Text(_))) {
+                    edits.push(Edit::Format {
+                        text: child(&path, index),
+                        at: from - start,
+                        len: to - from,
+                        marks: marks.clone(),
+                    });
+                }
+            }
+            edits
+        }
+        Flat::Insert { parent, at, nodes } => {
+            let (path, children) = locate_flat(tree, &parent)?;
+            insert_at(&path, children, at, nodes)
+        }
+    })
+}
+
+fn child(parent: &[usize], index: usize) -> Path {
+    let mut path = parent.to_vec();
+    path.push(index);
+    path
+}
+
+fn remove(parent: &[usize], index: usize, count: usize) -> Edit {
+    Edit::RemoveNodes {
+        parent: parent.to_vec(),
+        index,
+        count,
+    }
+}
+
+fn insert_runs(edits: &mut Vec<Edit>, text: &Path, at: usize, runs: Vec<Run>) {
+    let mut offset = at;
+    for run in runs {
+        if run.text.is_empty() {
+            continue;
+        }
+        let size = run.text.len();
+        edits.push(Edit::InsertText {
+            text: text.clone(),
+            at: offset,
+            insert: run.text,
+            marks: run.marks,
+        });
+        offset += size;
+    }
+}
+
+/// The edits that insert nodes at flat position `at` among children, by
+/// the rule of the module: characters join the text that ends there, else
+/// the one that starts there, else make a text; an element inside a text
+/// splits it.
+fn insert_at(path: &Path, children: &[Node], at: usize, nodes: Vec<Node>) -> Vec<Edit> {
+    let mut nodes = nodes;
+    merge_runs(&mut nodes);
+    // The leading runs, the elements and what lies between them, and the
+    // trailing runs.
+    let mut middle: std::collections::VecDeque<Node> = nodes.into();
+    let lead = match middle.front() {
+        Some(Node::Text(_)) => match middle.pop_front() {
+            Some(Node::Text(text)) => text.runs,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let trail = match middle.back() {
+        Some(Node::Text(_)) => match middle.pop_back() {
+            Some(Node::Text(text)) => text.runs,
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
+    let middle: Vec<Node> = middle.into();
+    let spans = spans(children);
+    let mut edits = Vec::new();
+    // Strictly inside a text.
+    if let Some((index, &(start, stop))) =
+        spans.iter().enumerate().find(|(index, (start, stop))| {
+            *start < at && at < *stop && matches!(children.get(*index), Some(Node::Text(_)))
+        })
+    {
+        let text = child(path, index);
+        let offset = at - start;
+        let lead_len: usize = lead.iter().map(|run| run.text.len()).sum();
+        if middle.is_empty() {
+            let mut runs = lead;
+            runs.extend(trail);
+            insert_runs(&mut edits, &text, offset, runs);
+            return edits;
+        }
+        insert_runs(&mut edits, &text, offset, lead);
+        let kept = match children.get(index) {
+            Some(Node::Text(old)) => slice_text(old, offset, stop - start),
+            _ => Vec::new(),
+        };
+        if stop - start > offset {
+            edits.push(Edit::DeleteText {
+                text,
+                at: offset + lead_len,
+                len: stop - start - offset,
+            });
+        }
+        let mut inserted = middle;
+        let mut runs = trail;
+        runs.extend(kept);
+        if !runs.is_empty() {
+            inserted.push(Node::Text(Text { runs }));
+        }
+        edits.push(Edit::InsertNodes {
+            parent: path.clone(),
+            index: index + 1,
+            nodes: inserted,
+        });
+        return edits;
+    }
+    // At a boundary: the first child at or after `at`.
+    let index = spans
+        .iter()
+        .position(|(start, _)| *start >= at)
+        .unwrap_or(children.len());
+    let before = index
+        .checked_sub(1)
+        .filter(|before| matches!(children.get(*before), Some(Node::Text(_))));
+    let after = Some(index).filter(|after| matches!(children.get(*after), Some(Node::Text(_))));
+    if middle.is_empty() {
+        let mut runs = lead;
+        runs.extend(trail);
+        if let Some(before) = before {
+            let end = spans.get(before).map_or(0, |(start, stop)| stop - start);
+            insert_runs(&mut edits, &child(path, before), end, runs);
+        } else if let Some(after) = after {
+            insert_runs(&mut edits, &child(path, after), 0, runs);
+        } else if !runs.is_empty() {
+            edits.push(Edit::InsertNodes {
+                parent: path.clone(),
+                index,
+                nodes: vec![Node::Text(Text { runs })],
+            });
+        }
+        return edits;
+    }
+    let mut inserted = Vec::new();
+    match after {
+        Some(after) if !trail.is_empty() => insert_runs(&mut edits, &child(path, after), 0, trail),
+        _ => {
+            if !trail.is_empty() {
+                inserted.push(Node::Text(Text { runs: trail }));
+            }
+        }
+    }
+    let mut leading = Vec::new();
+    match before {
+        Some(before) if !lead.is_empty() => {
+            let end = spans.get(before).map_or(0, |(start, stop)| stop - start);
+            insert_runs(&mut edits, &child(path, before), end, lead);
+        }
+        _ => {
+            if !lead.is_empty() {
+                leading.push(Node::Text(Text { runs: lead }));
+            }
+        }
+    }
+    leading.extend(middle);
+    leading.extend(inserted);
+    edits.push(Edit::InsertNodes {
+        parent: path.clone(),
+        index,
+        nodes: leading,
+    });
+    edits
+}
+
+/// The runs of a text in bytes `[from, to)`.
+fn slice_text(text: &Text, from: usize, to: usize) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut offset = 0;
+    for run in &text.runs {
+        let (start, end) = (from.max(offset), to.min(offset + run.text.len()));
+        if start < end {
+            runs.push(Run {
+                text: run
+                    .text
+                    .get(start - offset..end - offset)
+                    .unwrap_or("")
+                    .to_owned(),
+                marks: run.marks.clone(),
+            });
+        }
+        offset += run.text.len();
+    }
+    runs
+}
+
+// ---------------------------------------------------------------------------
+// Performing edits.
+
+/// Performs edits on a tree, in order. Runs are cut where an offset falls
+/// inside one; adjacent runs and texts are left for [`crate::normalize`].
+pub fn apply(nodes: &mut Vec<Node>, edits: &[Edit]) -> Result<(), ApplyError> {
+    for edit in edits {
+        apply_one(nodes, edit)?;
+    }
+    Ok(())
+}
+
 fn children_mut<'a>(
     nodes: &'a mut Vec<Node>,
     path: &[usize],
 ) -> Result<&'a mut Vec<Node>, ApplyError> {
     let mut current = nodes;
-    for &pos in path {
-        let index = element_index(current, pos).ok_or(ApplyError::NoSuchElement)?;
+    for &index in path {
         current = match current.get_mut(index) {
             Some(Node::Element(element)) => &mut element.children,
-            _ => return Err(ApplyError::NoSuchElement),
+            _ => return Err(ApplyError::NoSuchNode),
         };
     }
     Ok(current)
+}
+
+fn node_mut<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> Result<&'a mut Node, ApplyError> {
+    let (last, parent) = path.split_last().ok_or(ApplyError::NoSuchNode)?;
+    children_mut(nodes, parent)?
+        .get_mut(*last)
+        .ok_or(ApplyError::NoSuchNode)
+}
+
+fn text_mut<'a>(nodes: &'a mut Vec<Node>, path: &[usize]) -> Result<&'a mut Text, ApplyError> {
+    match node_mut(nodes, path)? {
+        Node::Text(text) => Ok(text),
+        Node::Element(_) => Err(ApplyError::NoSuchNode),
+    }
 }
 
 fn element_mut<'a>(
     nodes: &'a mut Vec<Node>,
     path: &[usize],
 ) -> Result<&'a mut Element, ApplyError> {
-    let (last, parent) = path.split_last().ok_or(ApplyError::NoSuchElement)?;
-    let children = children_mut(nodes, parent)?;
-    let index = element_index(children, *last).ok_or(ApplyError::NoSuchElement)?;
-    match children.get_mut(index) {
-        Some(Node::Element(element)) => Ok(element),
-        _ => Err(ApplyError::NoSuchElement),
+    match node_mut(nodes, path)? {
+        Node::Element(element) => Ok(element),
+        Node::Text(_) => Err(ApplyError::NoSuchNode),
     }
 }
 
-/// The index of the first child at position `pos`, cutting the run that
+/// Whether byte `at` is an offset of a text: at most its length, and not
+/// inside a character.
+fn is_offset(text: &Text, at: usize) -> bool {
+    let mut offset = 0;
+    for run in &text.runs {
+        if at < offset + run.text.len() {
+            return run.text.is_char_boundary(at - offset);
+        }
+        offset += run.text.len();
+    }
+    at == offset
+}
+
+/// A text and the end of `[at, at + len)` in it, both offsets checked
+/// before anything is cut, so a refused edit changes nothing.
+fn text_range<'a>(
+    nodes: &'a mut Vec<Node>,
+    path: &[usize],
+    at: usize,
+    len: usize,
+) -> Result<(&'a mut Text, usize), ApplyError> {
+    let text = text_mut(nodes, path)?;
+    let end = at.checked_add(len).ok_or(ApplyError::OutOfRange)?;
+    if is_offset(text, at) && is_offset(text, end) {
+        Ok((text, end))
+    } else {
+        Err(ApplyError::OutOfRange)
+    }
+}
+
+/// The index of the first run at byte `at` of a text, cutting the run that
 /// spans it.
-fn split(children: &mut Vec<Node>, pos: usize) -> Result<usize, ApplyError> {
-    let mut at = 0;
+fn split_run(text: &mut Text, at: usize) -> Result<usize, ApplyError> {
+    let mut offset = 0;
     let mut index = 0;
-    while let Some(node) = children.get_mut(index) {
-        if at == pos {
+    while let Some(run) = text.runs.get_mut(index) {
+        if offset == at {
             return Ok(index);
         }
-        let size = node.width();
-        if at + size > pos {
-            let Node::Text(text) = node else {
-                return Err(ApplyError::OutOfRange);
-            };
-            let byte = pos - at;
-            if !text.text.is_char_boundary(byte) {
+        let size = run.text.len();
+        if offset + size > at {
+            let cut = at - offset;
+            if !run.text.is_char_boundary(cut) {
                 return Err(ApplyError::OutOfRange);
             }
-            let tail = Text {
-                text: text.text.split_off(byte),
-                marks: text.marks.clone(),
+            let tail = Run {
+                text: run.text.split_off(cut),
+                marks: run.marks.clone(),
             };
-            children.insert(index + 1, Node::Text(tail));
+            text.runs.insert(index + 1, tail);
             return Ok(index + 1);
         }
-        at += size;
+        offset += size;
         index += 1;
     }
-    if at == pos {
-        Ok(children.len())
+    if offset == at {
+        Ok(text.runs.len())
     } else {
         Err(ApplyError::OutOfRange)
     }
@@ -1436,42 +1950,66 @@ fn split(children: &mut Vec<Node>, pos: usize) -> Result<usize, ApplyError> {
 
 fn apply_one(nodes: &mut Vec<Node>, edit: &Edit) -> Result<(), ApplyError> {
     match edit {
-        Edit::Insert {
+        Edit::InsertNodes {
             parent,
-            at,
+            index,
             nodes: inserted,
         } => {
             let children = children_mut(nodes, parent)?;
-            let index = split(children, *at)?;
-            children.splice(index..index, inserted.iter().cloned());
-        }
-        Edit::Delete { parent, at, len } => {
-            let children = children_mut(nodes, parent)?;
-            let end = at.checked_add(*len).ok_or(ApplyError::OutOfRange)?;
-            let first = split(children, *at)?;
-            let last = split(children, end)?;
-            if last > first {
-                children.drain(first..last);
+            if *index > children.len() {
+                return Err(ApplyError::OutOfRange);
             }
+            children.splice(*index..*index, inserted.iter().cloned());
+        }
+        Edit::RemoveNodes {
+            parent,
+            index,
+            count,
+        } => {
+            let children = children_mut(nodes, parent)?;
+            let end = index.checked_add(*count).ok_or(ApplyError::OutOfRange)?;
+            if end > children.len() {
+                return Err(ApplyError::OutOfRange);
+            }
+            children.drain(*index..end);
+        }
+        Edit::InsertText {
+            text,
+            at,
+            insert,
+            marks,
+        } => {
+            let (text, _) = text_range(nodes, text, *at, 0)?;
+            let index = split_run(text, *at)?;
+            text.runs.insert(
+                index,
+                Run {
+                    text: insert.clone(),
+                    marks: marks.clone(),
+                },
+            );
+        }
+        Edit::DeleteText { text, at, len } => {
+            let (text, end) = text_range(nodes, text, *at, *len)?;
+            let first = split_run(text, *at)?;
+            let last = split_run(text, end)?;
+            text.runs.drain(first..last);
         }
         Edit::Format {
-            parent,
+            text,
             at,
             len,
             marks,
         } => {
-            let children = children_mut(nodes, parent)?;
-            let end = at.checked_add(*len).ok_or(ApplyError::OutOfRange)?;
-            let first = split(children, *at)?;
-            let last = split(children, end)?;
-            for node in children.get_mut(first..last).unwrap_or(&mut []) {
-                if let Node::Text(text) = node {
-                    for (key, value) in marks {
-                        match value {
-                            Some(value) => text.marks.insert(key.clone(), value.clone()),
-                            None => text.marks.remove(key),
-                        };
-                    }
+            let (text, end) = text_range(nodes, text, *at, *len)?;
+            let first = split_run(text, *at)?;
+            let last = split_run(text, end)?;
+            for run in text.runs.get_mut(first..last).unwrap_or(&mut []) {
+                for (key, value) in marks {
+                    match value {
+                        Some(value) => run.marks.insert(key.clone(), value.clone()),
+                        None => run.marks.remove(key),
+                    };
                 }
             }
         }

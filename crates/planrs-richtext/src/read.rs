@@ -48,13 +48,14 @@ impl<'a> Unit<'a> {
         }
     }
 
-    /// Inline nodes that hold nothing: only empty runs.
+    /// Inline nodes that hold nothing: only texts without a character
+    /// readers keep.
     pub(crate) fn is_blank(&self) -> bool {
         self.group
             && self
                 .nodes
                 .iter()
-                .all(|node| matches!(node, Node::Text(text) if text.text.is_empty()))
+                .all(|node| matches!(node, Node::Text(text) if !text.runs.iter().any(|run| readable(&run.text))))
     }
 }
 
@@ -137,9 +138,10 @@ fn push_clean(out: &mut String, text: &str) {
 /// Nodes that are only runs, without a character readers leave out: their
 /// text and their positions agree byte for byte.
 pub(crate) fn only_clean_runs(nodes: &[Node]) -> bool {
-    nodes
-        .iter()
-        .all(|node| matches!(node, Node::Text(text) if !text.text.chars().any(is_forbidden)))
+    nodes.iter().all(|node| {
+        matches!(node, Node::Text(text)
+                if text.runs.iter().all(|run| !run.text.chars().any(is_forbidden)))
+    })
 }
 
 /// Whether a stored string holds a character readers keep.
@@ -154,7 +156,11 @@ pub(crate) fn inline_text(nodes: &[Node], depth: usize, out: &mut String) {
     }
     for node in nodes {
         match node {
-            Node::Text(text) => push_clean(out, &text.text),
+            Node::Text(text) => {
+                for run in &text.runs {
+                    push_clean(out, &run.text);
+                }
+            }
             Node::Element(element) => match element.name.as_str() {
                 "br" => out.push('\n'),
                 "mention" => {
@@ -286,7 +292,7 @@ pub fn literal(text: &str) -> Vec<Node> {
         vec![Node::element(
             "p",
             crate::tree::Attrs::new(),
-            text_nodes(text, &crate::tree::Marks::new(), false),
+            text_nodes(&without_forbidden(text), &crate::tree::Marks::new(), false),
         )]
     }
 }

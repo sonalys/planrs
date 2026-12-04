@@ -36,7 +36,7 @@ use std::fmt::Write as _;
 use serde_json::{Map, Value};
 
 use crate::canonical::{conform, known_attrs};
-use crate::tree::{Attrs, Element, Marks, Node, Text, depth};
+use crate::tree::{Attrs, Element, Marks, Node, Run, Text, depth};
 use crate::vocab;
 use crate::{Limits, MAX_MARK_NESTING};
 
@@ -86,7 +86,8 @@ pub fn parse(input: &str, limits: Limits) -> Result<Parsed, TooLarge> {
 }
 
 /// How much work the parser does on an input, counted as the parser
-/// counts it; zero for input over the size limit. For the test that
+/// counts it, with the work of reading the value as conform does for the
+/// depth check; zero for input over the size limit. For the test that
 /// parsing is linear in its input (NFR-RELIABILITY-032), not an API.
 #[doc(hidden)]
 pub fn parse_work(input: &str, limits: Limits) -> usize {
@@ -94,9 +95,12 @@ pub fn parse_work(input: &str, limits: Limits) -> usize {
         return 0;
     }
     let mut parser = Parser::new(input, limits.max_depth);
-    // Only the work matters here, not what the input reads as.
-    let _ = parser.run();
-    parser.work
+    let Ok(nodes) = parser.run() else {
+        return parser.work;
+    };
+    // The depth check of `parse` reads the value as conform does.
+    let (_, checked) = crate::cost::diff_work(|| depth(&conform(&nodes)));
+    parser.work + checked
 }
 
 /// The XML text form of a value: canonical when the value is.
@@ -235,7 +239,10 @@ fn holds_blocks(name: &str) -> bool {
 fn has_content(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element(_) => true,
-        Node::Text(text) => text.text.chars().any(|c| !is_forbidden(c)),
+        Node::Text(text) => text
+            .runs
+            .iter()
+            .any(|run| run.text.chars().any(|c| !is_forbidden(c))),
     })
 }
 
@@ -470,12 +477,12 @@ impl<'a> Parser<'a> {
                     return Err(Malformed);
                 }
                 self.work += nested_marks + 1 + mark_cost;
-                push_child(
+                push_run(
                     &mut stack,
-                    Node::Text(Text {
+                    Run {
                         text,
                         marks: marks.clone(),
-                    }),
+                    },
                 )?;
             }
         }
@@ -568,6 +575,21 @@ fn innermost_holds_blocks(stack: &[Frame]) -> bool {
             Frame::Mark { .. } => None,
         })
         .unwrap_or(true)
+}
+
+/// Adds a run to the text the innermost element ends with, or to a new
+/// text there: the runs between two elements are one Yjs text.
+fn push_run(stack: &mut [Frame], run: Run) -> Result<(), Malformed> {
+    for frame in stack.iter_mut().rev() {
+        if let Frame::Element { children, .. } = frame {
+            match children.last_mut() {
+                Some(Node::Text(text)) => text.runs.push(run),
+                _ => children.push(Node::Text(Text { runs: vec![run] })),
+            }
+            return Ok(());
+        }
+    }
+    Err(Malformed)
 }
 
 fn push_child(stack: &mut [Frame], node: Node) -> Result<(), Malformed> {
@@ -787,10 +809,18 @@ fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
 struct Level<'a> {
     nodes: &'a [Node],
     next: usize,
+    /// The next run of the text at `next - 1`, while one is being spelled.
+    run: usize,
     /// The marks open at this level: start tag and name, outermost first.
     marks: Vec<(String, String)>,
     close: Option<String>,
     blocks: bool,
+}
+
+/// What the serializer spells next: a run of a text, or an element.
+enum Spelled<'a> {
+    Run(&'a Run),
+    Element(&'a Element),
 }
 
 fn close_marks(out: &mut String, marks: &mut Vec<(String, String)>, keep: usize) {
@@ -808,6 +838,7 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
     let mut stack = vec![Level {
         nodes,
         next: 0,
+        run: 0,
         marks: Vec::new(),
         close: None,
         blocks,
@@ -823,14 +854,28 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
             stack.pop();
             continue;
         };
-        level.next += 1;
-        match node {
+        let node = match node {
             Node::Text(text) => {
-                let clean = without_forbidden(&text.text);
+                let Some(run) = text.runs.get(level.run) else {
+                    level.next += 1;
+                    level.run = 0;
+                    continue;
+                };
+                level.run += 1;
+                Spelled::Run(run)
+            }
+            Node::Element(element) => {
+                level.next += 1;
+                Spelled::Element(element)
+            }
+        };
+        match node {
+            Spelled::Run(run) => {
+                let clean = without_forbidden(&run.text);
                 if clean.is_empty() {
                     continue;
                 }
-                let wanted = spelled_marks(&text.marks);
+                let wanted = spelled_marks(&run.marks);
                 let keep = level
                     .marks
                     .iter()
@@ -850,7 +895,7 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                     escape_into(out, &clean, false);
                 }
             }
-            Node::Element(element) => {
+            Spelled::Element(element) => {
                 // Marks lie on text only, so they stay open across an
                 // element with nothing inside: a mark over many runs that
                 // elements part is spelled once.
@@ -867,6 +912,7 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                     stack.push(Level {
                         nodes: &element.children,
                         next: 0,
+                        run: 0,
                         marks: Vec::new(),
                         blocks: holds_blocks(&element.name),
                         close: Some(name),

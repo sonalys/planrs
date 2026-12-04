@@ -17,6 +17,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use planrs_richtext::Edit;
 use planrs_richtext::{
     Attrs, Limits, MARK_COPY_FACTOR, MARK_COPY_SLACK, MAX_MARK_NESTING, Marks, Node, Parsed, Scope,
     StoredError, align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json,
@@ -554,8 +555,10 @@ fn adversarial_inputs_stay_within_their_bounds() {
         let input = adversarial(&mut rng);
         check("adversarial", &input.get(..200), || {
             let work = parse_work(&input, Limits::BODY);
+            // Linear in the input, but for the fixed slack of the mark
+            // budget, which the parser and conform each read once.
             assert!(
-                work <= 64 * input.len().max(1),
+                work <= 96 * input.len() + 2 * MARK_COPY_SLACK,
                 "{work} for {} bytes",
                 input.len()
             );
@@ -685,6 +688,83 @@ fn arbitrary_json_never_stops_the_json_readers() {
                 Ok(nodes) if depth(&nodes) < Limits::BODY.max_depth => reads_consistently(&nodes),
                 Ok(_) | Err(StoredError::Malformed | StoredError::TooDeep) => {}
             }
+        });
+    }
+}
+
+fn random_path(rng: &mut Rng) -> Vec<usize> {
+    (0..rng.below(4)).map(|_| rng.below(4)).collect()
+}
+
+fn random_edit(rng: &mut Rng) -> Edit {
+    let path = random_path(rng);
+    let at = rng.below(8);
+    match rng.below(7) {
+        0 => Edit::InsertNodes {
+            parent: random_path(rng),
+            index: rng.below(5),
+            nodes: blocks(rng, 3),
+        },
+        1 => Edit::RemoveNodes {
+            parent: random_path(rng),
+            index: rng.below(5),
+            count: rng.below(4),
+        },
+        2 => Edit::InsertText {
+            insert: text(rng),
+            text: path,
+            at,
+            marks: marks(rng),
+        },
+        3 => Edit::DeleteText {
+            text: path,
+            at,
+            len: rng.below(6),
+        },
+        4 => Edit::Format {
+            text: path,
+            at,
+            len: rng.below(6),
+            marks: [(
+                "b".to_owned(),
+                if rng.chance(50) {
+                    Some(json!({}))
+                } else {
+                    None
+                },
+            )]
+            .into(),
+        },
+        5 => Edit::SetAttr {
+            node: random_path(rng),
+            name: "level".into(),
+            value: json!(rng.below(9)),
+        },
+        _ => Edit::RemoveAttr {
+            node: random_path(rng),
+            name: "align".into(),
+        },
+    }
+}
+
+#[test]
+fn arbitrary_edits_never_stop_apply() {
+    // Paths, indexes, and offsets in range and out of it, and offsets
+    // inside a character: an edit fits, or is refused.
+    let mut rng = Rng(0x5eed_000a);
+    for _ in 0..rounds(5_000) {
+        let original = value(&mut rng);
+        let edits: Vec<Edit> = (0..=rng.below(4)).map(|_| random_edit(&mut rng)).collect();
+        check("apply", &(&original, &edits), || {
+            let mut nodes = original.clone();
+            for edit in &edits {
+                let before = nodes.clone();
+                if apply(&mut nodes, std::slice::from_ref(edit)).is_err() {
+                    assert_eq!(nodes, before, "a refused edit changes nothing");
+                }
+            }
+            let _ = plain_text(&nodes);
+            let _ = serialize(&nodes);
         });
     }
 }

@@ -1,11 +1,11 @@
 //! The tree as Yjs stores it (DR-0068 (i), `<name>.stored.json`): an
-//! element is `{ "element", "attrs", "children" }`, and adjacent runs of
-//! text are one Yjs text, `{ "text": [{ "insert", "attributes" }] }`,
-//! whose formatting attributes are the runs' marks.
+//! element is `{ "element", "attrs", "children" }`, and a text is
+//! `{ "text": [{ "insert", "attributes" }] }`, whose formatting attributes
+//! are its runs' marks. Each text of the tree is one Yjs text.
 
 use serde_json::{Map, Value};
 
-use crate::tree::{Attrs, Element, Marks, Node, Text};
+use crate::tree::{Attrs, Element, Marks, Node, Run, Text};
 use crate::{MAX_TYPE_DEPTH, WALK_DEPTH};
 
 /// Why stored JSON is not read.
@@ -25,35 +25,31 @@ fn stored_children(nodes: &[Node], depth: usize) -> Vec<Value> {
     if depth > WALK_DEPTH {
         return out;
     }
-    let mut delta: Vec<Value> = Vec::new();
-    let flush = |delta: &mut Vec<Value>, out: &mut Vec<Value>| {
-        if !delta.is_empty() {
-            let mut text = Map::new();
-            text.insert("text".into(), Value::Array(std::mem::take(delta)));
-            out.push(Value::Object(text));
-        }
-    };
     for node in nodes {
+        let mut object = Map::new();
         match node {
             Node::Text(text) => {
-                if text.text.is_empty() {
-                    continue;
-                }
-                let mut insert = Map::new();
-                insert.insert("insert".into(), Value::from(text.text.clone()));
-                if !text.marks.is_empty() {
-                    let attributes: Map<String, Value> = text
-                        .marks
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect();
-                    insert.insert("attributes".into(), Value::Object(attributes));
-                }
-                delta.push(Value::Object(insert));
+                let delta: Vec<Value> = text
+                    .runs
+                    .iter()
+                    .filter(|run| !run.text.is_empty())
+                    .map(|run| {
+                        let mut insert = Map::new();
+                        insert.insert("insert".into(), Value::from(run.text.clone()));
+                        if !run.marks.is_empty() {
+                            let attributes: Map<String, Value> = run
+                                .marks
+                                .iter()
+                                .map(|(key, value)| (key.clone(), value.clone()))
+                                .collect();
+                            insert.insert("attributes".into(), Value::Object(attributes));
+                        }
+                        Value::Object(insert)
+                    })
+                    .collect();
+                object.insert("text".into(), Value::Array(delta));
             }
             Node::Element(element) => {
-                flush(&mut delta, &mut out);
-                let mut object = Map::new();
                 object.insert("element".into(), Value::from(element.name.clone()));
                 if !element.attrs.is_empty() {
                     let attrs: Map<String, Value> = element
@@ -67,11 +63,10 @@ fn stored_children(nodes: &[Node], depth: usize) -> Vec<Value> {
                 if !children.is_empty() {
                     object.insert("children".into(), Value::Array(children));
                 }
-                out.push(Value::Object(object));
             }
         }
+        out.push(Value::Object(object));
     }
-    flush(&mut delta, &mut out);
     out
 }
 
@@ -116,6 +111,7 @@ fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
                 .get("text")
                 .and_then(Value::as_array)
                 .ok_or(StoredError::Malformed)?;
+            let mut runs = Vec::with_capacity(delta.len());
             for insert in delta {
                 let insert = insert.as_object().ok_or(StoredError::Malformed)?;
                 let Some(text) = insert.get("insert").and_then(Value::as_str) else {
@@ -129,11 +125,12 @@ fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
                         .collect(),
                     Some(_) => return Err(StoredError::Malformed),
                 };
-                out.push(Node::Text(Text {
+                runs.push(Run {
                     text: text.to_owned(),
                     marks,
-                }));
+                });
             }
+            out.push(Node::Text(Text { runs }));
         }
     }
     Ok(out)

@@ -1,4 +1,6 @@
-//! The tree as stored (DR-0068 (a)).
+//! The tree as stored (DR-0068 (a)), shaped as Yjs holds it: an element
+//! holds elements and texts, and a text holds runs of characters, each with
+//! its marks (the formatting attributes of a Yjs text's delta).
 
 use std::collections::BTreeMap;
 
@@ -15,16 +17,18 @@ pub type Attrs = BTreeMap<String, Value>;
 /// object holding every key the format lists for it.
 pub type Marks = BTreeMap<String, Value>;
 
-/// One node of a rich-text value: an element, or a run of text with its
-/// marks. A value is a sequence of nodes.
+/// One node of a rich-text value: an element, or a text. A value is a
+/// sequence of nodes, each one child of what holds it, as Yjs counts them
+/// (a text is one child, however many runs it holds).
+///
+/// Offsets inside a text count its UTF-8 bytes, the offset unit of the
+/// core's Yrs documents (`OffsetKind::Bytes`); no offset falls inside a
+/// character.
 ///
 /// `Deserialize` reads trusted JSON only (the frozen fixtures' trees): it
-/// bounds no depth or size. Input from a member goes through [`crate::parse`],
-/// [`crate::from_pm_json`], or [`crate::from_stored_json`], which do.
-///
-/// Positions count a run's UTF-8 bytes, the offset unit of the core's Yrs
-/// documents (`OffsetKind::Bytes`), and an element as one. A run never
-/// splits inside a character.
+/// bounds no depth or size. Input from a member goes through
+/// [`crate::parse`], [`crate::from_pm_json`], or [`crate::from_stored_json`],
+/// which do.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Node {
@@ -43,28 +47,54 @@ pub struct Element {
     pub children: Vec<Node>,
 }
 
-/// A run of text and the marks every character of it carries.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A Yjs text: its runs, in order. Adjacent runs with equal marks, empty
+/// runs, adjacent texts, and empty texts carry no meaning: readers merge
+/// and skip them, and the canonical form has none.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Text {
+    #[serde(rename = "text")]
+    pub runs: Vec<Run>,
+}
+
+/// A run of characters and the marks every one of them carries.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Run {
+    #[serde(rename = "insert")]
     pub text: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        rename = "attributes"
+    )]
     pub marks: Marks,
 }
 
-impl Node {
-    /// A run of text without marks.
-    pub fn text(text: impl Into<String>) -> Self {
-        Self::Text(Text {
-            text: text.into(),
-            marks: Marks::new(),
-        })
+impl Text {
+    /// How many bytes the text holds: the offsets an edit may name in it
+    /// run from 0 to this.
+    pub fn len(&self) -> usize {
+        self.runs.iter().map(|run| run.text.len()).sum()
     }
 
-    /// A run of text with marks.
+    /// Whether the text holds no character.
+    pub fn is_empty(&self) -> bool {
+        self.runs.iter().all(|run| run.text.is_empty())
+    }
+}
+
+impl Node {
+    /// A text of one run without marks.
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::marked(text, Marks::new())
+    }
+
+    /// A text of one run with marks.
     pub fn marked(text: impl Into<String>, marks: Marks) -> Self {
         Self::Text(Text {
-            text: text.into(),
-            marks,
+            runs: vec![Run {
+                text: text.into(),
+                marks,
+            }],
         })
     }
 
@@ -77,11 +107,12 @@ impl Node {
         })
     }
 
-    /// How many positions the node takes among its siblings.
-    pub fn width(&self) -> usize {
+    /// How many flat positions the node takes: a text its bytes, an element
+    /// one. The diff works in these and addresses its edits as Yjs does.
+    pub(crate) fn width(&self) -> usize {
         match self {
             Self::Element(_) => 1,
-            Self::Text(text) => text.text.len(),
+            Self::Text(text) => text.len(),
         }
     }
 
@@ -99,18 +130,19 @@ impl Node {
     }
 }
 
-/// How many positions a sequence of nodes takes.
-pub fn width(nodes: &[Node]) -> usize {
+/// How many flat positions a sequence of nodes takes.
+pub(crate) fn width(nodes: &[Node]) -> usize {
     nodes.iter().map(Node::width).sum()
 }
 
 /// How deep a value's shared types nest, as `MAX_TYPE_DEPTH` counts them:
-/// an element at the top is at depth 1, a run of text inside it at depth 2.
+/// an element at the top is at depth 1, a text inside it at depth 2.
 /// Walked with a stack of its own, however deep the tree.
 pub fn depth(nodes: &[Node]) -> usize {
     let mut deepest = 0;
     let mut stack: Vec<(&[Node], usize)> = vec![(nodes, 1)];
     while let Some((level, at)) = stack.pop() {
+        crate::cost::charge(level.len());
         for node in level {
             deepest = deepest.max(at);
             if let Node::Element(element) = node {
@@ -121,9 +153,9 @@ pub fn depth(nodes: &[Node]) -> usize {
     deepest
 }
 
-/// Merges adjacent runs with equal marks and drops empty runs, at every
-/// level: what a value reads as is unchanged, and the canonical form has
-/// neither.
+/// Merges adjacent texts and adjacent runs with equal marks and drops
+/// empty runs and texts, at every level: what a value reads as is
+/// unchanged, and the canonical form has none of them.
 pub fn normalize(nodes: &mut Vec<Node>) {
     normalize_at(nodes, 0);
 }
@@ -140,21 +172,31 @@ fn normalize_at(nodes: &mut Vec<Node>, depth: usize) {
     }
 }
 
-/// Merges adjacent runs with equal marks and drops empty runs, at this
-/// level only.
+/// Merges adjacent texts and adjacent runs with equal marks and drops
+/// empty runs and texts, at this level only.
 pub(crate) fn merge_runs(nodes: &mut Vec<Node>) {
     let mut merged: Vec<Node> = Vec::with_capacity(nodes.len());
     for node in nodes.drain(..) {
         match node {
-            Node::Text(text) if text.text.is_empty() => {}
             Node::Text(text) => {
-                if let Some(Node::Text(last)) = merged.last_mut()
-                    && last.marks == text.marks
-                {
-                    last.text.push_str(&text.text);
-                    continue;
+                if !matches!(merged.last(), Some(Node::Text(_))) {
+                    merged.push(Node::Text(Text::default()));
                 }
-                merged.push(Node::Text(text));
+                let Some(Node::Text(at)) = merged.last_mut() else {
+                    continue;
+                };
+                for run in text.runs {
+                    if run.text.is_empty() {
+                        continue;
+                    }
+                    match at.runs.last_mut() {
+                        Some(last) if last.marks == run.marks => last.text.push_str(&run.text),
+                        _ => at.runs.push(run),
+                    }
+                }
+                if at.runs.is_empty() {
+                    merged.pop();
+                }
             }
             element @ Node::Element(_) => merged.push(element),
         }
