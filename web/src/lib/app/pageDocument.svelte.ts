@@ -977,28 +977,45 @@ export function applySectionValues(entries: Array<[string, unknown]>): void {
 }
 
 /**
+ * What a write of the open page's blocks did: whether an update of the page
+ * went out, and why a change was not made, if one was not: the core refused
+ * it, or the page cannot be written here. A write that changed nothing
+ * (`sent` false, `refused` null) is neither a failure nor a step of the
+ * page's history.
+ */
+export interface PageBlocksWrite {
+  sent: boolean
+  refused: unknown
+}
+
+/** Why a write of the open page's blocks was not tried (already shown). */
+const PAGE_NOT_WRITABLE = new Error('The page cannot be written here')
+
+/**
  * DR-0060: change the open page's blocks through the core. `write` makes its
  * changes to the page's WASM copy and hands each update to `made`; they go
  * out as one update of the page, and the page shows them at once. What the
  * copy took before a change the core refused goes out too, so the copy and
- * the page never differ. False when nothing could be written (read-only, not
- * connected) or the core refused a change.
+ * the page never differ, and the refusal is shown. Nothing is sent when the
+ * page cannot be written here (read-only, not connected: refused, and said
+ * so) or nothing changed.
  */
-export function writePageBlocks(
+export function writePageBlocksOutcome(
   write: (document: WasmCrdtDocument, made: (update: Uint8Array) => void) => void,
-): boolean {
+): PageBlocksWrite {
   const document = pageDocumentState.crdt
-  if (!document) return false
-  if (!requireLocalWrite()) return false
+  if (!document) return { sent: false, refused: PAGE_NOT_WRITABLE }
+  if (!requireLocalWrite()) return { sent: false, refused: PAGE_NOT_WRITABLE }
   if (!pageDocumentState.socket) {
     noticesState.editorError = 'Connect to a page before editing'
-    return false
+    return { sent: false, refused: PAGE_NOT_WRITABLE }
   }
   const updates: Uint8Array[] = []
   let refused: unknown = null
   try {
     write(document, (update) => {
-      if (update.length > 0) updates.push(update)
+      // A write that changed nothing gives an update holding nothing.
+      if (!addsNothing(update)) updates.push(update)
     })
   } catch (error) {
     refused = error
@@ -1012,11 +1029,20 @@ export function writePageBlocks(
     refreshSnapshot()
     touchSelectedDocument()
   }
-  if (refused !== null) {
-    noticesState.editorError = errorText(refused)
-    return false
-  }
-  return true
+  if (refused !== null) noticesState.editorError = errorText(refused)
+  return { sent: updates.length > 0, refused }
+}
+
+/**
+ * `writePageBlocksOutcome`, as whether an update of the page went out: true
+ * for a change the page took, in part too (the refusal of the rest is
+ * shown), so its caller records the step an undo takes back; false when
+ * nothing changed or nothing could be written.
+ */
+export function writePageBlocks(
+  write: (document: WasmCrdtDocument, made: (update: Uint8Array) => void) => void,
+): boolean {
+  return writePageBlocksOutcome(write).sent
 }
 
 /**

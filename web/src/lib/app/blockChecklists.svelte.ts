@@ -53,7 +53,12 @@ import {
 import { canvasSectionEntry } from './canvasSections.svelte'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
-import { pageDocumentState, writePageBlocks } from './pageDocument.svelte'
+import {
+  type PageBlocksWrite,
+  pageDocumentState,
+  writePageBlocks,
+  writePageBlocksOutcome,
+} from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
 import { pageSectionsState } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
@@ -872,7 +877,7 @@ export async function setChecklistList(
   if (entries) {
     // DR-0060: what changed from the list on screen, written to the entries
     // it names, so a change someone else made meanwhile stays.
-    return writeEntryChecklist(entries, entries.annotations, normalized)
+    return writeEntryChecklist(entries, entries.annotations, normalized).sent
   }
   if (sectionId && blockChecklistForSection(sectionId)) {
     // DR-0051: `next` was computed from the list on screen; the replica may
@@ -934,11 +939,17 @@ export async function writeBlockChecklist(
   const state = blockChecklistForSection(sectionId)
   if (!state) return null
   if (state.entries) {
-    // DR-0060: one update of the page, stored or rolled back with it.
+    // DR-0060: one update of the page, stored or rolled back with it. A
+    // change the core refused in part is told as refused, as a list
+    // document's is, so its writer says what was lost.
     const next = change(state.annotations)
-    if (!writeEntryChecklist(state, state.annotations, next)) return null
+    const written = writeEntryChecklist(state, state.annotations, next)
+    if (!written.sent) return null
     options.applied?.(next)
-    return { key: null, outcome: Promise.resolve('stored') }
+    return {
+      key: null,
+      outcome: Promise.resolve(written.refused === null ? 'stored' : 'refused'),
+    }
   }
   const key = blockChecklistKey(state.sourceId, state.section)
   try {
@@ -1023,11 +1034,11 @@ function writeEntryChecklist(
   state: BlockChecklistState,
   base: readonly ReferenceAnnotation[],
   wanted: readonly ReferenceAnnotation[],
-): boolean {
+): PageBlocksWrite {
   const entries = state.entries
-  if (!entries || entries.view) return false
+  if (!entries || entries.view) return { sent: false, refused: null }
   const parent = entries.blockId
-  return writePageBlocks((document, made) => {
+  return writePageBlocksOutcome((document, made) => {
     const current = new Map(
       readBlocksInside(document, parent).map((entry) => [entry.id, entry]),
     )
@@ -1146,28 +1157,33 @@ function writeEntryChecklist(
  * DR-0060, FR-CHECK-067: change fields of the entry block `entryId` of the
  * open page (its `checked`, `label`, or `indent`) one by one, in one update
  * of the page; a change someone else makes to its other fields stays. An
- * entry that is gone is not written (FR-CHECK-068).
+ * entry that is gone is not written (FR-CHECK-068). True unless the change
+ * was refused or the page cannot be written: fields that already hold these
+ * values are written as they are, which is no failure.
  */
 export function setChecklistEntryFields(
   entryId: string,
   fields: Readonly<Record<string, unknown>>,
 ): boolean {
-  return writePageBlocks((document, made) => {
-    made(setBlockFields(document, entryId, fields))
-  })
+  return (
+    writePageBlocksOutcome((document, made) => {
+      made(setBlockFields(document, entryId, fields))
+    }).refused === null
+  )
 }
 
 /**
  * DR-0060: point the entry block `entryId` of the open page at a page, whose
  * properties then give its label and checked state, or, with null, back at
  * the values it holds itself. The page goes into the register of what the
- * page depends on, for its properties.
+ * page depends on, for its properties. Nothing is sent when it points there
+ * already.
  */
 export function setChecklistEntryPage(
   entryId: string,
   page: ChecklistEntryPage | null,
-): boolean {
-  return writePageBlocks((document, made) => {
+): PageBlocksWrite {
+  return writePageBlocksOutcome((document, made) => {
     made(document.patchBlock(entryId, JSON.stringify({ page })))
     if (page) made(document.setReference(page.$ref, 'properties'))
   })
@@ -1180,12 +1196,14 @@ export function setChecklistEntryPage(
  * leaves the page's register when the register holds it for its properties,
  * which only entries ask for, and no other entry of the page points at it;
  * a register entry left behind is harmless (a register can lag, DR-0060).
+ * An entry that points at no page any more is left as it is: nothing is
+ * sent, and that is no failure.
  */
 export function unpointChecklistEntry(
   entryId: string,
   own: { label: string; checked: boolean },
-): boolean {
-  return writePageBlocks((document, made) => {
+): PageBlocksWrite {
+  return writePageBlocksOutcome((document, made) => {
     const page = checklistEntryPage(readBlock(document, entryId)?.page)
     if (!page) return
     made(document.patchBlock(entryId, JSON.stringify({ page: null })))

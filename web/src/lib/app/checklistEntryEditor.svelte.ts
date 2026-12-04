@@ -195,20 +195,27 @@ export function unpointChecklistEntryEditor(): void {
   if (!editor || editor.entryBlock === undefined || !editor.shown) return
   const id = editor.entryBlock
   const previous = storedEntryPage(id)
-  if (!previous) return
+  // Pointing at no page any more (someone else stopped it): nothing to do.
+  if (!previous) {
+    closeChecklistEntryEditor()
+    return
+  }
   // What the row shows now, not when the editor opened: the page may have
   // been renamed or ticked meanwhile.
   const item = editedChecklistItems(editor).find((entry) => entry.key === editor.key)
   const own = item ? shownEntryValues(item) : editor.shown
-  if (!unpointChecklistEntry(id, own)) return
-  pushPageHistory({
-    undo: () => {
-      setChecklistEntryPage(id, previous)
-    },
-    redo: () => {
-      unpointChecklistEntry(id, own)
-    },
-  })
+  const written = unpointChecklistEntry(id, own)
+  if (written.refused !== null) return
+  if (written.sent) {
+    pushPageHistory({
+      undo: () => {
+        setChecklistEntryPage(id, previous)
+      },
+      redo: () => {
+        unpointChecklistEntry(id, own)
+      },
+    })
+  }
   closeChecklistEntryEditor()
 }
 
@@ -381,15 +388,20 @@ export async function saveChecklistEntryEditor(): Promise<void> {
       done: editor.done,
     }
     const previous = storedEntryPage(id)
-    if (!setChecklistEntryPage(id, page)) return
-    pushPageHistory({
-      undo: () => {
-        setChecklistEntryPage(id, previous)
-      },
-      redo: () => {
-        setChecklistEntryPage(id, page)
-      },
-    })
+    const written = setChecklistEntryPage(id, page)
+    // A refusal is shown and the editor stays; pointing where it points
+    // already changes nothing and is no step of the history.
+    if (written.refused !== null) return
+    if (written.sent) {
+      pushPageHistory({
+        undo: () => {
+          setChecklistEntryPage(id, previous)
+        },
+        redo: () => {
+          setChecklistEntryPage(id, page)
+        },
+      })
+    }
     closeChecklistEntryEditor()
     return
   }

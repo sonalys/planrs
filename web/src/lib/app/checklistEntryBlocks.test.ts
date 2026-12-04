@@ -37,17 +37,18 @@ vi.mock('@/lib/api/replicas', async (importOriginal) => ({
   },
 }))
 
-const { pageDocumentState, refreshSnapshot } = await import(
-  './pageDocument.svelte'
-)
+const { pageDocumentState, refreshSnapshot, writePageBlocks, writePageBlocksOutcome } =
+  await import('./pageDocument.svelte')
 const { routingState } = await import('./routing.svelte')
 const { accessState } = await import('./access.svelte')
 const {
   blockChecklistItems,
   checklistListFor,
   setBlockChecklistEntryValue,
+  setChecklistEntryFields,
   setChecklistEntryPage,
   setChecklistList,
+  unpointChecklistEntry,
 } = await import('./blockChecklists.svelte')
 const {
   checklistEntryEditorPointing,
@@ -423,8 +424,8 @@ describe('an entry block that points at a page', () => {
     const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
     const pointed = newDocumentId()
     const page = { $ref: pointed, label: 'title', done: 'done' }
-    expect(setChecklistEntryPage('e1', page)).toBe(true)
-    expect(setChecklistEntryPage('e2', page)).toBe(true)
+    expect(setChecklistEntryPage('e1', page).sent).toBe(true)
+    expect(setChecklistEntryPage('e2', page).sent).toBe(true)
     const register = () => JSON.parse(copy.document.references())
     expect(register()).toEqual({ [pointed]: 'properties' })
 
@@ -553,7 +554,7 @@ describe('stopping an entry pointing at a page', () => {
   it('stops pointing with the title as it reads', () => {
     const copy = checklistPage(['<p>One</p>'])
     const pointed = newDocumentId()
-    expect(setChecklistEntryPage('e1', { $ref: pointed, label: 'title', done: 'done' })).toBe(true)
+    expect(setChecklistEntryPage('e1', { $ref: pointed, label: 'title', done: 'done' }).sent).toBe(true)
     setBlockChecklistEntryValue(checklist, 'e1' as DocumentId, 'title', 'x <y> & z', true)
     expect(row('e1').label).toBe('x <y> & z')
     checklistEntryEditorState.checklistEntryEditor = {
@@ -583,5 +584,56 @@ describe('stopping an entry pointing at a page', () => {
     const shown = new DOMParser().parseFromString(row('e1').label, 'text/html').body
     expect(shown.textContent).toBe('x <y> & z')
     expect(shown.children).toHaveLength(0)
+  })
+})
+
+describe('a write of the page that changes nothing, or is refused in part', () => {
+  it('is no failure and no step when it changes nothing', async () => {
+    const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
+    const pointed = newDocumentId()
+    clearNotices()
+    expect(writePageBlocksOutcome(() => {})).toEqual({ sent: false, refused: null })
+    expect(writePageBlocks(() => {})).toBe(false)
+    // Fields that hold these values already: success, nothing sent.
+    expect(setChecklistEntryFields('e1', { checked: false })).toBe(true)
+    // An entry that points at no page: stopping it is no failure.
+    expect(unpointChecklistEntry('e1', { label: 'x', checked: true })).toEqual({
+      sent: false,
+      refused: null,
+    })
+    // Pointing an entry where it points already sends nothing.
+    expect(setChecklistEntryPage('e2', { $ref: pointed, label: 'title', done: 'done' }).sent).toBe(
+      true,
+    )
+    expect(setChecklistEntryPage('e2', { $ref: pointed, label: 'title', done: 'done' })).toEqual({
+      sent: false,
+      refused: null,
+    })
+    expect(copy.sent).toHaveLength(1)
+    expect(noticesState.editorError).toBe('')
+    // A forced undo of a tick the entry holds already reports success.
+    await toggleChecklist(row('e1'), checklist)
+    expect(row('e1').done).toBe(true)
+    expect(setChecklistEntryFields('e1', { checked: true })).toBe(true)
+  })
+
+  it('sends what was made before a refusal, says why, and reports both', () => {
+    const copy = checklistPage(['<p>One</p>'])
+    clearNotices()
+    const written = writePageBlocksOutcome((document, made) => {
+      made(document.setBlockFields('e1', JSON.stringify({ checked: true })))
+      throw new Error('the core refused the rest')
+    })
+    expect(written.sent).toBe(true)
+    expect(String(written.refused)).toContain('the core refused the rest')
+    expect(copy.sent).toHaveLength(1)
+    expect(readBlock(copy.document, 'e1')?.checked).toBe(true)
+    expect(noticesState.editorError).toContain('the core refused the rest')
+    // A page this device may not write is refused, not a write that changed
+    // nothing.
+    accessState.pageCanWrite = false
+    expect(writePageBlocksOutcome(() => {}).refused).not.toBeNull()
+    expect(setChecklistEntryFields('e1', { checked: false })).toBe(false)
+    accessState.pageCanWrite = true
   })
 })
