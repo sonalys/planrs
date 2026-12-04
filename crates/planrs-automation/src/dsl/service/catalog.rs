@@ -149,6 +149,10 @@ pub(super) enum Returns {
     Merged,
     /// The list in the first argument, as it is (`filter`).
     List,
+    /// The list in the first argument with the items after it added: its
+    /// items' type with each added one's, as the branches of an `if` give
+    /// one (FR-AUTO-139, FR-AUTO-140).
+    Appended,
     /// A list of what the lambda gives (`map`).
     Mapped,
     /// What the lambda gives, as the initial value (`reduce`).
@@ -996,7 +1000,7 @@ static FUNCTIONS: &[Function] = &[
         "with items added",
         "A new list of the items, then the one to eight given, the list itself unchanged: tags.append(\"blocked\").",
         &[param("list", Class::List), param("item", Class::Items)],
-        Returns::List,
+        Returns::Appended,
     ),
     entry(
         "append_all",
@@ -1005,7 +1009,7 @@ static FUNCTIONS: &[Function] = &[
         "with a list added",
         "A new list of the items, then every item of the other list: tags.append_all(more).",
         &[param("list", Class::List), param("other", Class::Like)],
-        Returns::List,
+        Returns::Appended,
     ),
     entry(
         "join_items",
@@ -1685,9 +1689,11 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()
         }
-        (Returns::List | Returns::Old, Some(first)) if *first != Type::Any => first.name(),
+        (Returns::List | Returns::Appended | Returns::Old, Some(first)) if *first != Type::Any => {
+            first.name()
+        }
         (Returns::Same | Returns::Old, _) => "the value's type".to_owned(),
-        (Returns::List, _) => "the list".to_owned(),
+        (Returns::List | Returns::Appended, _) => "the list".to_owned(),
         (Returns::Mapped, _) => "[]anything".to_owned(),
         (Returns::Total, _) => "the initial value's type".to_owned(),
         (Returns::Merged, _) => Type::Record {
