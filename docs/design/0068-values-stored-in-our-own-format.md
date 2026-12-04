@@ -690,9 +690,10 @@ Settled with package 2 (the fixtures):
   writer stores for literal text.
 - **Each fixture states how it is checked**, in `<name>.meta.json`, never
   by its name: `input` (`xml` or `stored`), `scope` (`value`, `body`, or
-  `labels`: where its tree lies, for `is_canonical_v1`), `limits` (`value`,
+  `labels`: where its tree lies, for `is_canonical_v1`), `limits` (`root`,
   `body`, or `label`: what holds the input, nothing, a body's `section`, or
-  a label's `doc`, and so how deep it may nest), `richText` (whether the
+  a label's `doc`, and so how deep it may nest; the keys of `names.json`'s
+  `depth`), `richText` (whether the
   input is rich text rather than literal text), and `canonical` (whether
   its tree is canonical v1).
 - **Written by the crate, never by hand.**

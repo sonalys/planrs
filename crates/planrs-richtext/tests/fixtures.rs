@@ -15,9 +15,9 @@
 //!
 //! `<name>.meta.json` states how the fixture is checked, never its name:
 //! `input` (`xml` or `stored`), `scope` (`value`, `body`, or `labels`: where
-//! its tree lies, for `is_canonical_v1`), `limits` (`value`, `body`, or
+//! its tree lies, for `is_canonical_v1`), `limits` (`root`, `body`, or
 //! `label`: what holds the input, nothing, a body's `section`, or a label's
-//! `doc`, and so how deep it may nest), `richText` (whether the input is
+//! `doc`, and so how deep it may nest; the keys of `names.json`'s `depth`), `richText` (whether the input is
 //! rich text rather than literal text), and `canonical` (whether its tree
 //! is canonical v1).
 //!
@@ -114,7 +114,7 @@ impl Input {
 /// tree), a body's `section`, or a label's `label` and `doc`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Room {
-    Value,
+    Root,
     Body,
     Label,
 }
@@ -122,7 +122,7 @@ enum Room {
 impl Room {
     fn limits(self) -> Limits {
         match self {
-            Self::Value => Limits {
+            Self::Root => Limits {
                 max_bytes: MAX_FIELD_BYTES,
                 max_depth: MAX_TYPE_DEPTH,
             },
@@ -133,7 +133,7 @@ impl Room {
 
     fn name(self) -> &'static str {
         match self {
-            Self::Value => "value",
+            Self::Root => "root",
             Self::Body => "body",
             Self::Label => "label",
         }
@@ -191,7 +191,7 @@ impl Meta {
             other => panic!("scope {other}"),
         };
         let room = match text("limits").as_str() {
-            "value" => Room::Value,
+            "root" => Room::Root,
             "body" => Room::Body,
             "label" => Room::Label,
             other => panic!("limits {other}"),
@@ -216,14 +216,14 @@ impl Fixture {
     /// A page's body root: `section` and `widget` at the top.
     fn body(mut self) -> Self {
         self.meta.scope = Scope::Body;
-        self.meta.room = Room::Value;
+        self.meta.room = Room::Root;
         self
     }
 
     /// A page's labels root: `label` at the top.
     fn labels(mut self) -> Self {
         self.meta.scope = Scope::Labels;
-        self.meta.room = Room::Value;
+        self.meta.room = Room::Root;
         self
     }
 
@@ -1122,6 +1122,12 @@ fn every_fixture_reads_as_its_tree() {
             Input::Stored(_) => true,
         };
         assert_eq!(rich_text, fixture.meta.rich_text, "{name}: richText");
+        // `limits` names a key of names.json's `depth`, and its depth.
+        assert_eq!(
+            names_json()["depth"][fixture.meta.room.name()],
+            fixture.limits().max_depth,
+            "{name}: limits"
+        );
     }
 }
 
