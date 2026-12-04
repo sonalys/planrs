@@ -6,7 +6,11 @@ of another document; a schedule reads no block) and DR-0065 (a list's
 members are documents of their own; gaining and losing an entry is a
 follow-up). DR-0070 (proposed) would amend it: a checklist of the page, an
 entry, and their fields are written in place as chips of their ids, not
-named.
+named. DR-0071 (proposed) would amend "What fires it": a rule's header
+events (`.changed`, `.<field>.changed`, `.added`, `.removed`) start it, a
+field's event also on a table's rows added and removed, and the entries a
+change added, removed, and edited are `added`, `removed`, and `edited` of
+the value.
 
 ## Context
 
