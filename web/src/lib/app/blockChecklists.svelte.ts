@@ -768,13 +768,6 @@ export function blockChecklistForSection(
   return source ? blockChecklist(source.sourceId, source.section) : null
 }
 
-/**
- * DR-0060: whether block `sectionId` shows a checklist whose entries are
- * blocks of a page, rather than a list document's.
- */
-export function holdsEntryBlocks(sectionId: string | undefined): boolean {
-  return sectionId !== undefined && entryChecklistFor(sectionId) !== null
-}
 
 /**
  * FR-CHECK-032, FR-CHECK-058: read the given entries again and swap their

@@ -4,7 +4,7 @@ import type { DocumentSocket } from '@/lib/api/socket'
 import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { pageBlockRoots, setPageBlocks } from '@/lib/collab/pageBlocks'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
-import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
+import { newDocumentId, newSectionId } from '@/lib/models/ids'
 
 /*
  * Requirements: a view of a checklist whose entries are blocks of its page
