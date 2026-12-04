@@ -1,5 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
+import { pageBlockRoots } from '@/lib/collab/pageBlocks'
 import {
   initWasm,
   parseSnapshot,
@@ -693,5 +695,71 @@ describe('the pages the entry editor offers', () => {
     authState.session = null
     accessState.accessRelations = []
     documentsState.documents = []
+  })
+})
+
+describe('entries the app does not wholly read', () => {
+  /** The fields of block `id` as the page stores them, read from a copy of it. */
+  function storedFields(copy: Copy, id: string): Record<string, unknown> {
+    const doc = new Y.Doc()
+    Y.applyUpdate(doc, copy.document.encodeState())
+    const fields: Record<string, unknown> = {}
+    for (const [key, value] of pageBlockRoots(doc).fields.entries()) {
+      if (key.startsWith(`${id}|`)) fields[key.slice(id.length + 1)] = value
+    }
+    return fields
+  }
+
+  // FR-CHECK-073
+  it('an entry whose fields hold another type', async () => {
+    const copy = checklistPage(['<p>One</p>'])
+    copy.document.setBlockFields(
+      'e1',
+      JSON.stringify({ checked: 'yes', label: 7, indent: 1.5, color: 'red' }),
+    )
+    refreshSnapshot()
+    expect([row('e1').done, row('e1').label, row('e1').indent]).toEqual([false, '', 0])
+
+    // A tick stores the tick, as a boolean, and nothing else.
+    await toggleChecklist(row('e1'), checklist)
+    expect(storedFields(copy, 'e1')).toEqual({ checked: true, label: 7, indent: 1.5, color: 'red' })
+    expect(row('e1').done).toBe(true)
+
+    // A new label stores the label, as text, and nothing else.
+    await saveChecklistLabel(row('e1'), '<p>Named</p>', checklist)
+    expect(storedFields(copy, 'e1')).toEqual({
+      checked: true,
+      label: '<p>Named</p>',
+      indent: 1.5,
+      color: 'red',
+    })
+    expect(row('e1').label).toBe('<p>Named</p>')
+    expect(noticesState.editorError).toBe('')
+  })
+
+  // FR-CHECK-074
+  it('keeps a block that is no entry in its place, removes it when asked, and undo puts it back', async () => {
+    const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
+    copy.document.addBlocks(
+      JSON.stringify([{ block: { id: 'v1', type: 'view', note: 'kept' }, parent: checklist, before: 'e2' }]),
+    )
+    refreshSnapshot()
+    const ids = () => entries(copy).map(({ id }) => id)
+    expect(ids()).toEqual(['e1', 'v1', 'e2'])
+    expect(row('v1').foreign).toEqual({ type: 'view' })
+
+    // Moving the entries around it keeps it, in its place among them.
+    handleChecklistReorderKeydown(altArrow('ArrowUp'), row('e2').key, checklist)
+    await vi.waitFor(() => expect(ids()).toEqual(['e1', 'e2', 'v1']))
+    // It has no tick to write.
+    await toggleChecklist(row('v1'), checklist)
+    expect(readBlock(copy.document, 'v1')).toMatchObject({ id: 'v1', type: 'view', note: 'kept' })
+
+    await removeChecklistItem(row('v1'), checklist)
+    expect(ids()).toEqual(['e1', 'e2'])
+    await stepPageHistory('undo')
+    expect(ids()).toEqual(['e1', 'e2', 'v1'])
+    expect(readBlock(copy.document, 'v1')).toMatchObject({ id: 'v1', type: 'view', note: 'kept' })
+    expect(row('v1').foreign).toEqual({ type: 'view' })
   })
 })
