@@ -12,7 +12,7 @@ import {
 import { type ChecklistItemState, checklistEntryPage } from '@/lib/models/checklist'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import { INTERNAL_PROPERTY_KEYS, propertyEntry, tableColumnType } from '@/lib/models/properties'
-import type { CoreBlock, PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
+import type { PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
 import { tableCellConfig } from '@/lib/table/tableCells'
 import { blockChecklistForSection } from './blockChecklists.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
@@ -312,7 +312,10 @@ const ENTRY_FIELDS: Readonly<Record<string, Slot>> = {
  * property (`done` and `title` when the entry does not say), values of
  * another document.
  */
-export function entryMember(fields: Record<string, Slot>, entry: CoreBlock): Record<string, Slot> {
+export function entryMember(
+  fields: Record<string, Slot>,
+  entry: { id: string; page?: unknown },
+): Record<string, Slot> {
   const page = checklistEntryPage(entry.page)
   return Object.fromEntries(
     Object.entries(fields).map(([field, saved]): [string, Slot] => {
@@ -356,7 +359,7 @@ function checklistEntries(sectionId: string): {
 } {
   const checklist = blockChecklistForSection(sectionId)
   const items = checklist?.items ?? []
-  const labels: Record<string, string> = { checked: 'ticked', label: 'label' }
+  const labels: Record<string, string> = { checked: 'checked', label: 'label' }
   if (checklist?.entries && !checklist.entries.view) {
     const entries = items.map((item, entryIndex) => {
       const page = item.entryBlock?.page

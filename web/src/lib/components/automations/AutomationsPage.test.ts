@@ -77,7 +77,7 @@ const task: AutomationHandle = {
     kind: 'entry',
     label: 'Launch › Write spec',
     block: 'b1',
-    fields: { checked: 'ticked', label: 'label' },
+    fields: { checked: 'checked', label: 'label' },
   },
 }
 
@@ -171,7 +171,7 @@ describe('AutomationsPage', () => {
     )
     const items = within(screen.getByRole('list', { name: 'Automations' })).getAllByRole('listitem')
     expect(items[0]).toHaveTextContent('Mark done')
-    expect(items[0]).toHaveTextContent('Runs offline · watches Launch › Write spec › ticked')
+    expect(items[0]).toHaveTextContent('Runs offline · watches Launch › Write spec › checked')
     expect(items[0]).toHaveTextContent('writes Status')
     expect(items[1]).toHaveTextContent('Needs the server · every hour')
     expect(items[1]).toHaveTextContent('failed: no access')

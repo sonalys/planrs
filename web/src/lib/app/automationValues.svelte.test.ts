@@ -201,7 +201,7 @@ describe('the page values an automation may use', () => {
         kind: 'checklist',
         label: 'Checklist 1',
         block: checklist,
-        fields: { checked: 'ticked', label: 'label' },
+        fields: { checked: 'checked', label: 'label' },
       },
     })
     expect(top?.variable?.description).toBe('Checklist · list of { checked: yes or no, label: text }')
@@ -226,15 +226,15 @@ describe('the page values an automation may use', () => {
       },
     })
     // An entry's field is a field of its block, never the entry's document.
-    const [ticked] = pickerLevel(variables, ['Checklist: Checklist 1', 'Entry 1'])
-    expect(ticked.variable?.handle).toEqual({
+    const [checkedField] = pickerLevel(variables, ['Checklist: Checklist 1', 'Entry 1'])
+    expect(checkedField.variable?.handle).toEqual({
       kind: 'property',
       name: 'checked',
       block: own,
       type: 'boolean',
-      source: { kind: 'entry', label: 'Checklist 1 › Entry 1 › ticked', block: checklist },
+      source: { kind: 'entry', label: 'Checklist 1 › Entry 1 › checked', block: checklist },
     })
-    expect(ticked.variable?.key).not.toBe(
+    expect(checkedField.variable?.key).not.toBe(
       pickerLevel(variables, ['Checklist: Checklist 1', 'Entry 2'])[0].variable?.key,
     )
     // The members, as the page holds them, each where its values are.

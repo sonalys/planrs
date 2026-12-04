@@ -101,7 +101,7 @@ const launch: AutomationHandle = {
     checked: { name: 'done', type: 'boolean' },
     label: { name: 'title', type: 'string' },
   },
-  source: { kind: 'checklist', label: 'Launch', block: 'b1', fields: { checked: 'ticked', label: 'label' } },
+  source: { kind: 'checklist', label: 'Launch', block: 'b1', fields: { checked: 'checked', label: 'label' } },
 }
 /** A checklist entry: its tick and its label, in the entry's document. */
 const task: AutomationHandle = {
@@ -114,7 +114,7 @@ const task: AutomationHandle = {
     kind: 'entry',
     label: 'Launch › Write spec',
     block: 'b1',
-    fields: { checked: 'ticked', label: 'label' },
+    fields: { checked: 'checked', label: 'label' },
   },
 }
 
@@ -180,7 +180,7 @@ describe('automation variables and drafts', () => {
     expect(draftEnv(draft)).toEqual({ ...types, old: { type: 'record', fields: types } })
     expect(draftPaths(draft).map((entry) => [entry.path, entry.label, entry.single])).toEqual([
       ['write_spec', 'Launch › Write spec', false],
-      ['write_spec.checked', 'Launch › Write spec › ticked', true],
+      ['write_spec.checked', 'Launch › Write spec › checked', true],
       ['write_spec.label', 'Launch › Write spec › label', true],
       ['ticked', 'Ticked', true],
       ['status', 'Status', true],
@@ -489,7 +489,7 @@ describe('automations in the core', () => {
     expect(report.problems).toEqual([])
     expect(report.analysis).toMatchObject({ runs_offline: true, needs_server: false, documents: ['e1'] })
     expect(locationLabels(automation, report.analysis?.watches ?? [])).toEqual([
-      'Launch › Write spec › ticked',
+      'Launch › Write spec › checked',
     ])
     expect(locationLabels(automation, report.analysis?.writes ?? []).sort()).toEqual([
       'Launch › Write spec › label',
