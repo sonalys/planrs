@@ -4,13 +4,16 @@ import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
 import { normalizePageBlock } from '@/lib/models/blockFields'
 import { type DocumentId, newDocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
+import type { HeldValues, PreviewLimits, PreviewMark } from './viewPreviews'
 import { arbitraryJson, seededRandom } from '@/test/arbitraryJson'
 
 /*
  * DR-0067, FR-SECTION-078, FR-SECTION-117, FR-SECTION-120: a view's preview
  * of a block draws whatever the block, its entries, and the documents they
  * name hold. Each block of every type is filled with arbitrary values and
- * drawn through the real loaders; none throws while drawing.
+ * drawn through the real loaders; none throws while drawing. FR-AUTO-098:
+ * nor does the value picker's drawing, with arbitrary entries given, limits,
+ * a mark, and the values of the rows it holds.
  */
 
 const source = vi.hoisted(() => ({
@@ -157,8 +160,31 @@ describe('ViewBlockPreview with arbitrary values', () => {
           }),
         )
 
+        // FR-AUTO-098: as the value picker draws it, half the time.
+        const picker =
+          random() < 0.5
+            ? {
+                inside: Array.from({ length: 3 }, (_, index) => {
+                  const fields = next()
+                  return {
+                    ...(isRecord(fields) ? fields : {}),
+                    id: `p${index}`,
+                    type: random() < 0.7 ? 'entry' : next(),
+                    parent: block.id,
+                  } as CoreBlock
+                }),
+                limits: (random() < 0.5
+                  ? { entries: 2, rows: 1, columns: 1 }
+                  : next()) as PreviewLimits,
+                // A part drawn, or anything.
+                mark: (random() < 0.5
+                  ? { entry: 'p0', field: next(), row: entry, column: 'c1' }
+                  : next()) as PreviewMark,
+                values: (() => next()) as unknown as HeldValues,
+              }
+            : {}
         const { container, unmount } = render(ViewBlockPreview, {
-          props: { pageId: PAGE, block },
+          props: { pageId: PAGE, block, ...picker },
         })
 
         await waitFor(() =>

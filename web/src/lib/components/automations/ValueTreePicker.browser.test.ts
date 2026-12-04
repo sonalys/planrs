@@ -1,4 +1,5 @@
 import { render, screen, within } from '@testing-library/svelte'
+import { SvelteMap } from 'svelte/reactivity'
 import { page, userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { type PageBlock, pageVariables } from '@/lib/app/automationValues.svelte'
@@ -381,6 +382,18 @@ describe('ValueTreePicker', () => {
         },
       } as unknown as PageSectionEntry,
     }
+    // A table wider than the preview: a cell of its last column lies to the
+    // right of what the drawn block shows first.
+    const wideColumns = Array.from({ length: 8 }, (_, index) => ({
+      id: `w${index + 1}`,
+      name: `Column ${index + 1} with a rather long name`,
+      type: 'string',
+    }))
+    blocks.b3 = {
+      id: 'b3',
+      type: 'table',
+      table: { columns: wideColumns, rows: [{ $ref: 'q1' }], cells: {} },
+    } as unknown as PageSectionEntry
     const blockOf = (id: string): PageBlock | null =>
       blocks[id]
         ? { pageId: PAGE, block: blocks[id], inside: id === 'b1' ? entryBlocks : [], values: () => undefined }
@@ -466,11 +479,51 @@ describe('ValueTreePicker', () => {
               },
               ['Table: Plan', name],
               label,
-              { value: `${label} of ${row}`, place: { block: 'b2', row, column } },
+              {
+                value: `${label} of ${row}`,
+                drawn: { value: `${label} of ${row}` },
+                place: { block: 'b2', row, column },
+              },
             ),
           ),
         ]
       }),
+    ]
+
+    const wideVariables: PageVariable[] = [
+      placed(
+        {
+          kind: 'list',
+          block: 'b3',
+          fields: { last: { name: 'Last', type: 'string' } },
+          source: { kind: 'table', label: 'Wide', block: 'b3' },
+        },
+        [],
+        'Table: Wide',
+        { place: { block: 'b3' } },
+      ),
+      placed(
+        {
+          kind: 'object',
+          fields: { last: { name: 'Last', document: 'q1', type: 'string' } },
+          source: { kind: 'row', label: 'Wide › Row 1', block: 'b3' },
+        },
+        ['Table: Wide'],
+        'Row 1',
+        { place: { block: 'b3', row: 'q1' } },
+      ),
+      placed(
+        {
+          kind: 'property',
+          name: 'Last',
+          document: 'q1',
+          type: 'string',
+          source: { kind: 'cell', label: 'Wide › Row 1 › Last', block: 'b3' },
+        },
+        ['Table: Wide', 'Row 1'],
+        'Last',
+        { value: 'far right', place: { block: 'b3', row: 'q1', column: 'w8' } },
+      ),
     ]
 
     function drawn(): HTMLElement | null {
@@ -595,6 +648,63 @@ describe('ValueTreePicker', () => {
       expect(inSightOfPane('Pick Checklist: Tasks')).toBe(true)
     })
 
+    // FR-AUTO-098: a cell of a table wider than the preview, scrolled
+    // sideways into sight.
+    it('brings a cell of a wide table into sight sideways', async () => {
+      render(ValueTreePicker, { variables: wideVariables, blockOf, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Table: Wide'))
+      await userEvent.keyboard('{ArrowRight}{ArrowDown}{ArrowRight}{ArrowRight}')
+      expect(document.activeElement).toBe(item('Last'))
+      await expect.poll(() => drawn()?.querySelectorAll('tbody td').length).toBe(8)
+      const container = drawn() as HTMLElement
+      expect(container.scrollWidth).toBeGreaterThan(container.clientWidth)
+      expect(marked()).toEqual([container.querySelectorAll('tbody td')[7]])
+      await expect.poll(() => inSight(marked()[0], container)).toBe(true)
+      expect(container.scrollLeft).toBeGreaterThan(0)
+    })
+
+    // FR-AUTO-098, FR-AUTO-099: a cell draws its value above its table,
+    // marked in it.
+    it('draws a cell’s value and its table together', async () => {
+      const valueLook = { documents: [] }
+      render(ValueTreePicker, { variables: drawnVariables, blockOf, valueLook, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Table: Plan'))
+      await userEvent.keyboard('{ArrowRight}{ArrowDown}{ArrowDown}{ArrowRight}{ArrowRight}{ArrowDown}')
+      expect(document.activeElement).toBe(item('Owner'))
+      const value = dialog().querySelector<HTMLElement>('.value-tree-value')
+      expect(value).toHaveTextContent('Owner of r2')
+      await expect.poll(() => marked()[0]?.textContent).toBe('Owner of r2')
+      // The value above the table, both pictures.
+      expect((value as HTMLElement).getBoundingClientRect().bottom).toBeLessThanOrEqual(
+        (drawn() as HTMLElement).getBoundingClientRect().top,
+      )
+      expect(value).toHaveAttribute('inert')
+    })
+
+    // FR-AUTO-098: a block the page loses while the picker is open is drawn
+    // no more, and nothing throws.
+    it('draws nothing of a block removed while it is open', async () => {
+      const live = new SvelteMap(Object.entries(blocks))
+      const liveBlockOf = (id: string): PageBlock | null => {
+        const block = live.get(id)
+        return block ? { pageId: PAGE, block, inside: id === 'b1' ? entryBlocks : [], values: () => undefined } : null
+      }
+      render(ValueTreePicker, { variables: drawnVariables, blockOf: liveBlockOf, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Checklist: Tasks'))
+      await userEvent.keyboard('{ArrowRight}{ArrowDown}')
+      await expect.poll(() => drawn()?.querySelectorAll('.view-block-entry').length).toBe(COUNT)
+      live.delete('b1')
+      await expect.poll(() => drawn()).toBeNull()
+      // The details still describe the node in focus; the tree still moves.
+      expect(within(preview()).getByRole('heading', { name: 'Entry 1' })).toBeInTheDocument()
+      await userEvent.keyboard('{ArrowDown}')
+      expect(document.activeElement).toBe(entryItem(2))
+      expect(drawn()).toBeNull()
+    })
+
     it('draws no block for a property', async () => {
       render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
       await open()
@@ -698,6 +808,52 @@ describe('ValueTreePicker', () => {
       expect(document.activeElement).toBe(item('owner'))
       const marked = Array.from(drawnValue()?.querySelectorAll('[data-marked]') ?? [], (part) => part.textContent?.trim())
       expect(marked).toEqual(['owner', 'Ana'])
+    })
+
+    // FR-AUTO-099: the key in focus of a long dictionary, in sight.
+    it('brings the marked key of a long dictionary into sight', async () => {
+      const keys = Array.from({ length: 40 }, (_, index) => `key${index + 1}`)
+      const big = { type: 'dict', value: Object.fromEntries(keys.map((key) => [key, `value of ${key}`])) }
+      const last = keys[keys.length - 1]
+      render(ValueTreePicker, {
+        variables: [
+          placed(
+            { kind: 'property', name: 'Big', type: 'dict', source: { kind: 'property', label: 'Big' } },
+            ['Properties'],
+            'Big',
+            { drawn: { value: big } },
+          ),
+          placed(
+            {
+              kind: 'property',
+              name: 'Big',
+              type: 'string',
+              path: [last],
+              source: { kind: 'property', label: `Big › ${last}` },
+            },
+            ['Properties', 'Big'],
+            last,
+            { value: `value of ${last}`, drawn: { value: big, key: last } },
+          ),
+        ],
+        valueLook,
+        onpick: vi.fn(),
+      })
+      await open()
+      await userEvent.click(item('Properties'))
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}')
+      expect(document.activeElement).toBe(item(last))
+      const container = drawnValue() as HTMLElement
+      expect(container.scrollHeight).toBeGreaterThan(container.clientHeight)
+      const key = container.querySelector('.property-display-key[data-marked]')
+      expect(key).toHaveTextContent(last)
+      await expect
+        .poll(() => {
+          const outer = container.getBoundingClientRect()
+          const inner = (key as Element).getBoundingClientRect()
+          return inner.top >= outer.top && inner.bottom <= outer.bottom
+        })
+        .toBe(true)
     })
 
     it('draws a cell’s value', async () => {
