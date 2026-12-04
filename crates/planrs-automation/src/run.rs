@@ -77,18 +77,33 @@ pub fn fired(
     previous: &BTreeMap<Location, Option<Value>>,
 ) -> Option<Fired> {
     use crate::model::Trigger;
+    // A value inside a property changed when the property did and the value
+    // there is not what it was (DR-0065).
+    let changed = |location: &Location| {
+        previous.get(&location.whole()).is_some_and(|before| {
+            location.path.is_empty()
+                || values::value_at(before.as_ref(), &location.path)
+                    != values::value_at(stored.get(&location.whole()), &location.path)
+        })
+    };
     automation.when.iter().find_map(|trigger| match trigger {
         Trigger::Changed { handle } => automation
             .slots_at(handle)?
             .iter()
-            .any(|slot| previous.contains_key(&slot.location()))
+            .any(|slot| changed(&slot.location()))
             .then(|| Fired::Changed {
                 handle: handle.clone(),
             }),
         Trigger::Added { handle } | Trigger::Removed { handle } => {
             let location = automation.slot_at(handle)?.location();
-            let before = members(&values::script_value(previous.get(&location)?.as_ref()));
-            let after = members(&values::script_value(stored.get(&location)));
+            let before = members(&values::script_value(values::value_at(
+                previous.get(&location.whole())?.as_ref(),
+                &location.path,
+            )));
+            let after = members(&values::script_value(values::value_at(
+                stored.get(&location.whole()),
+                &location.path,
+            )));
             let (items, added) = match trigger {
                 Trigger::Added { .. } => (gained(&before, &after), true),
                 _ => (gained(&after, &before), false),
@@ -188,16 +203,29 @@ pub fn run(
             value
         }
     };
+    // A value inside a property is read from where its keys lead
+    // (DR-0065).
     let read = |slot: &crate::model::Slot| {
-        present(slot, values::script_value(stored.get(&slot.location())))
+        let location = slot.location();
+        present(
+            slot,
+            values::script_value(values::value_at(
+                stored.get(&location.whole()),
+                &location.path,
+            )),
+        )
     };
     let read_old = |slot: &crate::model::Slot| {
         let location = slot.location();
-        let value = match previous.get(&location) {
-            Some(before) => values::script_value(before.as_ref()),
-            None => values::script_value(stored.get(&location)),
+        let whole = location.whole();
+        let before = match previous.get(&whole) {
+            Some(before) => before.as_ref(),
+            None => stored.get(&whole),
         };
-        present(slot, value)
+        present(
+            slot,
+            values::script_value(values::value_at(before, &location.path)),
+        )
     };
     let variable =
         |handle: &crate::Handle, read: &dyn Fn(&crate::model::Slot) -> Value| match handle {
@@ -263,21 +291,34 @@ pub fn run(
         let Some(slot) = automation.slot_at(action.handle()) else {
             return Err(Failure::one(Part::Action(index), "names no value"));
         };
+        // The property is written whole: a value inside it is replaced
+        // there, the dictionaries on the way kept (DR-0065).
         let location = slot.location();
+        let whole = location.whole();
         let current = working
-            .get(&location)
+            .get(&whole)
             .cloned()
-            .unwrap_or_else(|| stored.get(&location).cloned());
-        let property = location.property.clone();
+            .unwrap_or_else(|| stored.get(&whole).cloned());
+        let at = values::value_at(current.as_ref(), &location.path);
+        let property = location
+            .path
+            .is_empty()
+            .then_some(location.property.as_str());
         let next = match action {
-            Action::Set { .. } => values::stored_value(&property, current.as_ref(), value),
-            Action::Append { .. } => values::appended_value(current.as_ref(), value).map(Some),
+            Action::Set { .. } => values::stored_value(property, at, value),
+            Action::Append { .. } => values::appended_value(at, value).map(Some),
         }
-        .map_err(|error| Failure::one(Part::Action(index), format!("'{property}' {error}")))?;
-        if !order.contains(&location) {
-            order.push(location.clone());
+        .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
+        .map_err(|error| {
+            Failure::one(
+                Part::Action(index),
+                format!("'{}' {error}", location.label()),
+            )
+        })?;
+        if !order.contains(&whole) {
+            order.push(whole.clone());
         }
-        working.insert(location, next);
+        working.insert(whole, next);
     }
     let writes = order
         .into_iter()

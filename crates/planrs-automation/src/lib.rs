@@ -80,10 +80,7 @@ mod tests {
 
     /// A property of the automation's own document.
     fn here(property: &str) -> Location {
-        Location {
-            document: None,
-            property: property.to_owned(),
-        }
+        Location::property(None, property.to_owned())
     }
 
     fn stored(progress: i64, status: &str) -> BTreeMap<Location, Value> {
@@ -476,10 +473,7 @@ mod tests {
     }
 
     fn there(document: &str, property: &str) -> Location {
-        Location {
-            document: Some(document.to_owned()),
-            property: property.to_owned(),
-        }
+        Location::property(Some(document.to_owned()), property.to_owned())
     }
 
     // FR-AUTO-040, FR-AUTO-041: a value may be a property of another
@@ -637,6 +631,168 @@ mod tests {
         let mut watcher_off = watcher;
         watcher_off.enabled = false;
         assert!(conflicts("a2", &watcher_off, &others).is_empty());
+    }
+
+    /// A dictionary property `Meta` with a stage and an owner's email.
+    fn meta(stage: &str, email: &str) -> Value {
+        json!({
+            "type": "dict",
+            "value": {
+                "stage": { "type": "string", "value": stage },
+                "owner": { "type": "dict", "value": { "email": email } }
+            }
+        })
+    }
+
+    fn owner_watcher() -> Automation {
+        automation(json!({
+            "name": "Review on a new owner",
+            "context": {
+                "email": { "kind": "property", "name": "Meta", "path": ["owner", "email"], "type": "string" },
+                "stage": { "kind": "property", "name": "Meta", "path": ["stage"], "type": "string" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "changed", "handle": "email" }],
+            "then": [
+                { "kind": "set", "handle": "stage", "value": "\"review\"" },
+                { "kind": "set", "handle": "note", "value": "old.email + \" → \" + email" }
+            ]
+        }))
+    }
+
+    // FR-AUTO-076, FR-AUTO-077 (DR-0065): a value inside a dictionary is a
+    // variable of its own: it fires when it changes and not when another
+    // entry does, `old` reads it as it was, and a write replaces it there,
+    // keeping the dictionary's other entries.
+    #[test]
+    fn a_value_inside_a_dictionary_is_read_watched_and_written_there() {
+        let automation = owner_watcher();
+        let analysis = analyze(&automation).unwrap();
+        let at = |keys: &[&str]| Location {
+            path: keys.iter().map(|key| (*key).to_owned()).collect(),
+            ..here("Meta")
+        };
+        assert_eq!(analysis.watches, [at(&["owner", "email"])].into());
+        assert_eq!(analysis.writes, [at(&["stage"]), here("Note")].into());
+
+        let stored = BTreeMap::from([(here("Meta"), meta("beta", "b@x"))]);
+        // Only the stage changed: the owner's email is as it was.
+        let stage_only = BTreeMap::from([(here("Meta"), Some(meta("alpha", "b@x")))]);
+        assert_eq!(fired(&automation, &stored, &stage_only), None);
+        let new_owner = BTreeMap::from([(here("Meta"), Some(meta("beta", "a@x")))]);
+        let fired_by = fired(&automation, &stored, &new_owner).unwrap();
+        assert_eq!(
+            fired_by,
+            Fired::Changed {
+                handle: "email".into()
+            }
+        );
+        let Outcome::Ran { writes } =
+            run(&automation, &stored, &new_owner, &fired_by, NOON_2026_12_03).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].property, "Meta");
+        assert_eq!(writes[0].value, Some(meta("review", "b@x")));
+        assert_eq!(
+            writes[1].value,
+            Some(json!({ "type": "string", "value": "a@x → b@x" }))
+        );
+
+        // A whole dictionary reads as its entries' values (FR-AUTO-078).
+        let whole = automation_with_meta_whole();
+        let Outcome::Ran { writes } = run(
+            &whole,
+            &stored,
+            &BTreeMap::new(),
+            &Fired::Schedule,
+            NOON_2026_12_03,
+        )
+        .unwrap() else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "string", "value": "beta b@x" }))
+        );
+
+        // Through an entry that is no dictionary, the run writes nothing.
+        let flat = BTreeMap::from([(
+            here("Meta"),
+            json!({ "type": "dict", "value": { "owner": "ann" } }),
+        )]);
+        let failed = run(
+            &automation_writing_inside_text(),
+            &flat,
+            &BTreeMap::new(),
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert!(
+            failed
+                .to_string()
+                .contains("'Meta › owner › email › x' holds no dictionary to hold 'email'"),
+            "{failed}"
+        );
+    }
+
+    fn automation_with_meta_whole() -> Automation {
+        automation(json!({
+            "name": "Copy",
+            "context": {
+                "meta": { "kind": "property", "name": "Meta", "type": "dict" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "schedule", "every_minutes": 5 }],
+            "then": [{ "kind": "set", "handle": "note", "value": "meta.stage + \" \" + meta.owner.email" }]
+        }))
+    }
+
+    fn automation_writing_inside_text() -> Automation {
+        automation(json!({
+            "name": "Write",
+            "context": {
+                "inner": { "kind": "property", "name": "Meta", "path": ["owner", "email", "x"] }
+            },
+            "when": [{ "kind": "schedule", "every_minutes": 5 }],
+            "then": [{ "kind": "set", "handle": "inner", "value": "1" }]
+        }))
+    }
+
+    // FR-AUTO-079: a value inside a property overlaps the property and
+    // whatever lies inside it, not the property's other entries.
+    #[test]
+    fn a_value_inside_a_property_overlaps_the_property() {
+        // Watching the owner's email and writing the stage is no loop.
+        assert!(conflicts("a1", &owner_watcher(), &[]).is_empty());
+        // Watching the whole dictionary and writing inside it is.
+        let mut itself = owner_watcher();
+        itself.context.insert(
+            "meta".into(),
+            serde_json::from_value(json!({ "kind": "property", "name": "Meta" })).unwrap(),
+        );
+        itself.when = vec![Trigger::Changed {
+            handle: "meta".into(),
+        }];
+        assert!(
+            conflicts("a1", &itself, &[])[0]
+                .message
+                .contains("it would run itself")
+        );
+        // Another automation writing the whole dictionary meets the watcher.
+        let writer = automation(json!({
+            "name": "Reset",
+            "context": {
+                "meta": { "kind": "property", "name": "Meta", "type": "dict" },
+                "reset": { "kind": "property", "name": "Reset" }
+            },
+            "when": [{ "kind": "changed", "handle": "reset" }],
+            "then": [{ "kind": "set", "handle": "meta", "value": "#{}" }]
+        }));
+        let problems = conflicts("a2", &owner_watcher(), &[("a1".to_owned(), writer)]);
+        assert_eq!(problems[0].part, Part::Trigger(0));
     }
 
     // FR-AUTO-045: a variable may be an object; expressions navigate its

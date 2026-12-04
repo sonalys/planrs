@@ -431,6 +431,9 @@ fn base(expression: &str, when: &Value) -> Value {
             "count": { "kind": "property", "name": "Count", "type": "integer" },
             "tags": { "kind": "property", "name": "Tags", "type": "list", "item_type": "string" },
             "meta": { "kind": "property", "name": "Meta", "type": "dict" },
+            // DR-0065: values inside a dictionary, at two depths.
+            "stage": { "kind": "property", "name": "Meta", "path": ["stage"], "type": "string" },
+            "email": { "kind": "property", "name": "Meta", "path": ["owner", "email"] },
             "task": {
                 "kind": "object",
                 "fields": {
@@ -441,7 +444,10 @@ fn base(expression: &str, when: &Value) -> Value {
         },
         "when": [when],
         "if": [expression],
-        "then": [{ "kind": "set", "handle": "status", "value": expression }]
+        "then": [
+            { "kind": "set", "handle": "status", "value": expression },
+            { "kind": "set", "handle": "email", "value": expression }
+        ]
     })
 }
 
@@ -471,9 +477,8 @@ fn mutate(rng: &mut Rng, value: &mut Value, depth: usize) {
 
 fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
     let mut stored = BTreeMap::new();
-    let place = |document: Option<&str>, property: &str| Location {
-        document: document.map(str::to_owned),
-        property: property.to_owned(),
+    let place = |document: Option<&str>, property: &str| {
+        Location::property(document.map(str::to_owned), property.to_owned())
     };
     for (document, property) in [
         (None, "Status"),
@@ -484,12 +489,16 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
         (Some("e1"), "title"),
     ] {
         if rng.chance(80) {
-            let value = match rng.below(4) {
+            let value = match rng.below(5) {
                 0 => json!({ "type": "string", "value": random_expression(rng) }),
                 1 => json!({ "type": "integer", "value": random_time(rng) }),
                 2 => {
                     json!({ "type": "list", "item_type": "string", "value": [random_json(rng, 3)] })
                 }
+                3 => json!({
+                    "type": "dict",
+                    "value": { "stage": random_json(rng, 2), "owner": random_json(rng, 3) }
+                }),
                 _ => random_json(rng, 2),
             };
             stored.insert(place(document, property), value);

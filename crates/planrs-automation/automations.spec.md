@@ -352,6 +352,29 @@ uses other documents runs beside the write, is
   page for a variable the automation already has, keeping its name and
   what names it.
 
+#### Values inside values (DR-0065)
+
+- **FR-AUTO-076** The system shall offer as a variable, besides those of
+  `FR-AUTO-040`, every value inside a dictionary at any depth (an entry of
+  a dictionary property or cell, an entry of that entry) and each field of
+  a checklist entry, and read, watch, and write each where it is: a write
+  replaces the value there and keeps the dictionary's other entries, and,
+  where a value on the way is no dictionary, fails and writes nothing of
+  the run.
+- **FR-AUTO-077** When a change to a property leaves the value at a watched
+  place inside it as it was, the system shall not run an automation for
+  that trigger.
+- **FR-AUTO-078** The system shall give expressions a dictionary's entries
+  as their values, at any depth (`meta.owner.email`), not as they are
+  stored.
+- **FR-AUTO-079** For the loop rule (`FR-AUTO-063`, `FR-AUTO-064`), the
+  system shall hold a value inside a property to overlap the property and
+  every value inside that value; values side by side in one dictionary do
+  not overlap.
+- **FR-AUTO-080** The system shall let a writer, at each level of the
+  picker, pick a step that holds more (a row, an entry, a dictionary)
+  itself or open it to pick what lies in it, each by a control of its own.
+
 ### The expression language
 
 - **FR-AUTO-046** The system shall hold one catalog of the language's

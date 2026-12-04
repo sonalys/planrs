@@ -76,6 +76,11 @@ pub struct Slot {
     /// The type of a list's items.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_type: Option<ValueType>,
+    /// The keys, from the property in, of a value inside dictionaries
+    /// (DR-0065): `["owner", "email"]` is the property's `owner` entry's
+    /// `email` entry. None for the property itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
 }
 
 impl Slot {
@@ -90,6 +95,7 @@ impl Slot {
                 .filter(|document| !document.is_empty())
                 .map(str::to_owned),
             property: self.name.trim().to_owned(),
+            path: self.path.iter().map(|key| key.trim().to_owned()).collect(),
         }
     }
 
@@ -116,6 +122,8 @@ pub enum Handle {
         value_type: Option<ValueType>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         item_type: Option<ValueType>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        path: Vec<String>,
         /// What the editor picked it as, for the editor alone: nothing that
         /// checks or runs an automation reads it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,12 +139,55 @@ pub enum Handle {
 }
 
 /// Where a value is: a property of the automation's own document
-/// (`document` none) or of another.
+/// (`document` none) or of another, or a value inside it (`path`, the keys
+/// of dictionaries from the property in; DR-0065).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Location {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
     pub property: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<String>,
+}
+
+impl Location {
+    /// A property, whole.
+    #[must_use]
+    pub const fn property(document: Option<String>, property: String) -> Self {
+        Self {
+            document,
+            property,
+            path: Vec::new(),
+        }
+    }
+
+    /// The property the value is in, whole: where it is stored.
+    #[must_use]
+    pub fn whole(&self) -> Self {
+        Self::property(self.document.clone(), self.property.clone())
+    }
+
+    /// Whether a write to one changes the other: the same value, or one
+    /// inside the other.
+    #[must_use]
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.document == other.document
+            && self.property == other.property
+            && self
+                .path
+                .iter()
+                .zip(&other.path)
+                .all(|(mine, theirs)| mine == theirs)
+    }
+
+    /// How a writer reads it: `Meta › owner › email`.
+    #[must_use]
+    pub fn label(&self) -> String {
+        std::iter::once(self.property.as_str())
+            .chain(self.path.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" › ")
+    }
 }
 
 impl Handle {
@@ -150,6 +201,7 @@ impl Handle {
                 document,
                 value_type,
                 item_type,
+                path,
                 ..
             } => vec![(
                 None,
@@ -158,6 +210,7 @@ impl Handle {
                     document: document.clone(),
                     value_type: *value_type,
                     item_type: *item_type,
+                    path: path.clone(),
                 },
             )],
             Self::Object { fields, .. } => fields

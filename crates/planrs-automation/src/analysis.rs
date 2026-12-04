@@ -90,6 +90,7 @@ fn holds_nul(automation: &Automation) -> bool {
                     field.is_some_and(nul)
                         || nul(&slot.name)
                         || slot.document.as_deref().is_some_and(nul)
+                        || slot.path.iter().any(|key| nul(key))
                 })
         })
         || automation.when.iter().any(|trigger| match trigger {
@@ -167,7 +168,7 @@ pub fn conflicts(
         for (index, trigger) in automation.when.iter().enumerate() {
             if watched(automation, trigger)
                 .iter()
-                .any(|location| own.writes.contains(location))
+                .any(|location| own.writes.iter().any(|written| written.overlaps(location)))
             {
                 problems.push(Problem::new(
                     Part::Trigger(index),
@@ -182,9 +183,12 @@ pub fn conflicts(
     for (index, trigger) in automation.when.iter().enumerate() {
         let watches = watched(automation, trigger);
         if let Some((other, _)) = others.iter().find(|(_, analysis)| {
-            watches
-                .iter()
-                .any(|location| analysis.writes.contains(location))
+            watches.iter().any(|location| {
+                analysis
+                    .writes
+                    .iter()
+                    .any(|written| written.overlaps(location))
+            })
         }) {
             problems.push(Problem::new(
                 Part::Trigger(index),
@@ -203,10 +207,12 @@ pub fn conflicts(
         else {
             continue;
         };
-        if let Some((other, _)) = others
-            .iter()
-            .find(|(_, analysis)| analysis.watches.contains(&location))
-        {
+        if let Some((other, _)) = others.iter().find(|(_, analysis)| {
+            analysis
+                .watches
+                .iter()
+                .any(|watched| watched.overlaps(&location))
+        }) {
             problems.push(Problem::new(
                 Part::Action(index),
                 format!(
@@ -299,6 +305,11 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
             }
             if location.property.is_empty() {
                 problems.push(Problem::new(part, format!("{called} names no property")));
+            } else if location.path.iter().any(String::is_empty) {
+                problems.push(Problem::new(
+                    part,
+                    format!("{called} names an entry with no key"),
+                ));
             } else if STRUCTURAL_PROPERTIES.contains(&location.property.as_str()) {
                 problems.push(Problem::new(
                     part,

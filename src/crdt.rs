@@ -2020,10 +2020,8 @@ impl CrdtDocument {
         ),
         CrdtError,
     > {
-        let here = |property: &String| planrs_automation::Location {
-            document: None,
-            property: property.clone(),
-        };
+        let here =
+            |property: &String| planrs_automation::Location::property(None, property.clone());
         let stored = self
             .get_properties()?
             .iter()
@@ -3633,10 +3631,7 @@ mod wasm {
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for entry in stored {
-            let location = planrs_automation::Location {
-                document: entry.document,
-                property: entry.property,
-            };
+            let location = planrs_automation::Location::property(entry.document, entry.property);
             if entry.changed {
                 previous.insert(
                     location.clone(),
