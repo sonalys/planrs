@@ -1136,6 +1136,33 @@ mod tests {
                 ["a", "b"]
             ])
         );
+        // A list read from a row is copied, never changed: the row keeps it.
+        let row = Dynamic::from_map(rhai::Map::from([(
+            "tags".into(),
+            Dynamic::from_array(vec!["a".into()]),
+        )]));
+        let given = run(
+            "[row.tags.append(\"x\"), row.tags.append_all([\"y\"]), row]",
+            &[("row", row)],
+        )
+        .unwrap();
+        assert_eq!(
+            from_script(&given).unwrap(),
+            json!([["a", "x"], ["a", "y"], { "tags": ["a"] }])
+        );
+        // Appended to inside a lambda that goes through it, which the
+        // checker refuses (FR-AUTO-073): run anyway, it fails at once with
+        // a data race, as any lambda reading its list does, never a panic
+        // or a wait.
+        let tags = Dynamic::from_array(vec!["a".into(), "b".into()]);
+        let started = Instant::now();
+        let failed = run(
+            "[tags.map(|t| tags.append(t).count()), tags]",
+            &[("tags", tags)],
+        )
+        .unwrap_err();
+        assert!(failed.contains("Data race"), "{failed}");
+        assert!(started.elapsed() < Duration::from_secs(1));
         for expression in [
             "[1].append()",
             "append()",

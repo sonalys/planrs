@@ -1353,7 +1353,9 @@ then they stand as written.
   `src/dsl/service/lists.rs` (one and several items, a list given as one
   item, a list that is not there, a bound list and a row's list unchanged,
   the engine's own `append` reached for a list given, appending past the
-  engine's array size failing); `append_takes_one_to_four_items` in
+  engine's array size failing, appending inside a lambda to the list it
+  goes through failing at once, which `appending_and_joining_are_typed`
+  shows refused as `FR-AUTO-073` says); `append_takes_one_to_four_items` in
   `src/dsl/service/catalog.rs`; `appending_and_joining_are_offered_after_a_list`
   in `src/dsl/service/complete.rs`; through WASM, "offers append,
   append_all, and join with their types" in

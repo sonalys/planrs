@@ -2765,7 +2765,8 @@ mod tests {
             (_, Class::Object) => &["#{ a: 1 }", "#{ a: \"x\", b: true }"],
             (_, Class::Scalar) => &["1", "2.5", "\"a\"", "true", "today", "time.hour"],
             (_, Class::Item | Class::Items) => match args.first().map(String::as_str) {
-                Some("[1, 2]") => &["2"],
+                // FR-AUTO-142: a number added to whole numbers too.
+                Some("[1, 2]") => &["2", "2.5"],
                 Some("[1.5]") => &["1.5"],
                 Some("[today]") => &["now"],
                 _ => &["\"b\""],
@@ -2787,6 +2788,10 @@ mod tests {
             (_, Class::AmountEach) => &["|x| 2", "|x| 0.5", "|x| time.hour"],
             (_, Class::OrderedEach) => &["|x| 2", "|x| 0.5", "|x| today", "|x| time.hour"],
             // FR-AUTO-140: a list of the first's items.
+            // FR-AUTO-142: numbers added to whole numbers too.
+            (_, Class::Like) if args.first().is_some_and(|first| first == "[1, 2]") => {
+                &["[1, 2]", "[1.5]"]
+            }
             (_, Class::Like) => return args.first().cloned().into_iter().collect(),
             // FR-AUTO-141: lists of text.
             (_, Class::Texts) => &["[\"a\", \"b\"]", "tags", "[link, page, user]"],
@@ -3458,6 +3463,12 @@ mod tests {
             "‘append’ takes []anything, one to four items of the list; got []time, a whole number"
         );
         assert!(!only("tags.append(today)", None).message.ends_with(hint));
+        // FR-AUTO-073: a lambda that appends to the list it goes through
+        // reads it, and is refused.
+        assert_eq!(
+            only("tags.map(|t| tags.append(t).count())", None).message,
+            "The function given to ‘map’ cannot read ‘tags’, which it goes through"
+        );
     }
 
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
