@@ -21,12 +21,24 @@ function text(...paragraphs: string[]): SectionContent {
   }
 }
 
-describe('ViewTextContent', () => {
+/*
+ * The view loads its editor lazily behind a skeleton. The first test pays the
+ * cold import, which under the full suite's load can take longer than
+ * Testing Library's default one second, so the lookups wait longer, and the
+ * tests outlast Vitest's default five seconds.
+ */
+const EDITOR_LOAD = { timeout: 10_000 }
+
+describe('ViewTextContent', { timeout: 15_000 }, () => {
   // FR-SECTION-079, FR-SECTION-080
   it('shows a text block read-only and follows its changes', async () => {
     const view = render(ViewTextContent, { content: text('First words') })
 
-    const editor = await screen.findByRole('textbox', { name: 'Viewed text' })
+    const editor = await screen.findByRole(
+      'textbox',
+      { name: 'Viewed text' },
+      EDITOR_LOAD,
+    )
     await waitFor(() => expect(editor.textContent).toBe('First words'))
     expect(editor.getAttribute('contenteditable')).toBe('false')
     expect(editor.querySelector('strong')?.textContent).toBe('First words')
@@ -43,7 +55,11 @@ describe('ViewTextContent', () => {
       content: { kind: 'text', doc: '<p>Stored <em>text</em></p>' },
     })
 
-    const editor = await screen.findByRole('textbox', { name: 'Viewed text' })
+    const editor = await screen.findByRole(
+      'textbox',
+      { name: 'Viewed text' },
+      EDITOR_LOAD,
+    )
     await waitFor(() => expect(editor.textContent).toBe('Stored text'))
   })
 
