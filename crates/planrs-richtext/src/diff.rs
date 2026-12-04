@@ -175,6 +175,13 @@ fn chars_between(chars: &[char], from: usize, to: usize) -> String {
 // ---------------------------------------------------------------------------
 // The shortest edit script.
 
+/// [`align`] over bytes, for the test that it keeps a longest common
+/// subsequence. Not an API.
+#[doc(hidden)]
+pub fn align_bytes(old: &[u8], new: &[u8], cap: usize) -> (Vec<(usize, usize)>, bool) {
+    align(old, new, cap)
+}
+
 /// The pairs `(old, new)` a shortest edit script keeps, and whether the
 /// script passed `cap` edits; then only the common start and end are kept.
 fn align<T: PartialEq>(old: &[T], new: &[T], cap: usize) -> (Vec<(usize, usize)>, bool) {

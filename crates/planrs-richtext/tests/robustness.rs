@@ -18,8 +18,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_richtext::{
-    Attrs, Limits, Marks, Node, Parsed, Scope, apply, conform, depth, diff_plain, diff_rich,
-    from_pm_json, from_stored_json, is_canonical_v1, mentions, normalize, parse, plain_text,
+    Attrs, Limits, MARK_COPY_FACTOR, MARK_COPY_SLACK, MAX_MARK_NESTING, Marks, Node, Parsed, Scope,
+    StoredError, align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json,
+    from_stored_json, is_canonical_v1, mentions, normalize, parse, parse_work, plain_text,
     references, serialize, to_pm_json, to_stored_json,
 };
 use serde_json::{Value, json};
@@ -463,6 +464,227 @@ fn the_plain_diff_applied_gives_the_new_text() {
                 vec![],
                 "a second write writes nothing"
             );
+        });
+    }
+}
+
+/// Inputs at and past every bound the parser has: depth, list item chains,
+/// mark nesting, long attribute values, large character references, many
+/// blocks. Each parses or reads as literal text within its work bound, and
+/// what parses reads within its depth.
+fn adversarial(rng: &mut Rng) -> String {
+    let max = Limits::BODY.max_depth;
+    let around = |rng: &mut Rng, at: usize| at.saturating_sub(3) + rng.below(6);
+    let inner = match rng.below(7) {
+        0 => {
+            let levels = around(rng, max - 2);
+            format!(
+                "{}<p>x</p>{}",
+                "<quote>".repeat(levels),
+                "</quote>".repeat(levels)
+            )
+        }
+        1 => {
+            let levels = around(rng, max - 2);
+            let item = if rng.chance(50) { "<li>" } else { "<ul><li>" };
+            let close = if item == "<li>" {
+                "</li>"
+            } else {
+                "</li></ul>"
+            };
+            format!(
+                "<ul>{}<p>x</p>{}</ul>",
+                item.repeat(levels / 2),
+                close.repeat(levels / 2)
+            )
+        }
+        2 => {
+            let levels = around(rng, MAX_MARK_NESTING);
+            let open: String = (0..levels)
+                .map(|m| format!("<_-m{m}>"))
+                .collect::<Vec<_>>()
+                .concat();
+            let close: String = (0..levels)
+                .rev()
+                .map(|m| format!("</_-m{m}>"))
+                .collect::<Vec<_>>()
+                .concat();
+            format!("<p>{open}{}{close}</p>", "a<br/>".repeat(rng.below(50)))
+        }
+        3 => format!(
+            "<p a=\"{}\"><mention user=\"{}\" label=\"{}\"/></p>",
+            "v".repeat(rng.below(60_000)),
+            "u".repeat(rng.below(1_000) + 1),
+            "&amp;".repeat(rng.below(10_000))
+        ),
+        4 => format!(
+            "<p>{}</p>",
+            [
+                "&#1114111;",
+                "&#1114112;",
+                "&#xFFFFFFFF;",
+                "&#99999999999;",
+                "&#xD800;",
+                "&#x10FFFF;",
+                "&#9;"
+            ]
+            .iter()
+            .map(|r| r.repeat(rng.below(3)))
+            .collect::<Vec<_>>()
+            .concat()
+        ),
+        5 => "<p>x</p>".repeat(rng.below(20_000)),
+        _ => {
+            let href = "h".repeat(rng.below(4_000));
+            format!(
+                "<p><link href=\"{href}\">{}</link></p>",
+                "a<b>b</b>".repeat(rng.below(3_000))
+            )
+        }
+    };
+    format!("<rich-text v=\"1\">{inner}</rich-text>")
+}
+
+#[test]
+fn adversarial_inputs_stay_within_their_bounds() {
+    let mut rng = Rng(0x5eed_0007);
+    // Each input is up to 160 KB: the rounds stay at a few thousand however
+    // high PLANRS_FUZZ_ITERATIONS is set.
+    for _ in 0..rounds(300).min(3_000) {
+        let input = adversarial(&mut rng);
+        check("adversarial", &input.get(..200), || {
+            let work = parse_work(&input, Limits::BODY);
+            assert!(
+                work <= 64 * input.len().max(1),
+                "{work} for {} bytes",
+                input.len()
+            );
+            if let Some(nodes) = rich(&input) {
+                assert!(depth(&conform(&nodes)) <= Limits::BODY.max_depth);
+                let output = serialize(&nodes);
+                assert!(
+                    output.len() <= 6 * ((MARK_COPY_FACTOR + 1) * input.len() + MARK_COPY_SLACK)
+                );
+                reads_consistently(&nodes);
+            }
+        });
+    }
+}
+
+/// The length of a longest common subsequence, by dynamic programming.
+fn lcs(old: &[u8], new: &[u8]) -> usize {
+    let mut row = vec![0usize; new.len() + 1];
+    for a in old {
+        let mut diagonal = 0;
+        for (index, b) in new.iter().enumerate() {
+            let above = row[index + 1];
+            row[index + 1] = if a == b {
+                diagonal + 1
+            } else {
+                above.max(row[index])
+            };
+            diagonal = above;
+        }
+    }
+    row[new.len()]
+}
+
+#[test]
+fn the_edit_script_keeps_a_longest_common_subsequence() {
+    // NFR-RELIABILITY-039: under the cap, Myers' script keeps as many items
+    // as a longest common subsequence; past it, the common start and end.
+    let mut rng = Rng(0x5eed_0008);
+    for _ in 0..rounds(3_000) {
+        let sequence = |rng: &mut Rng| -> Vec<u8> {
+            let length = rng.below(40);
+            (0..length).map(|_| b"abc"[rng.below(3)]).collect()
+        };
+        let (old, new) = (sequence(&mut rng), sequence(&mut rng));
+        let cap = if rng.chance(30) { rng.below(6) } else { 1_000 };
+        let (pairs, capped) = align_bytes(&old, &new, cap);
+        assert!(
+            pairs
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1),
+            "{pairs:?}"
+        );
+        assert!(pairs.iter().all(|&(a, b)| old[a] == new[b]));
+        let longest = lcs(&old, &new);
+        if capped {
+            assert!(
+                old.len() + new.len() - 2 * longest > cap,
+                "{old:?} {new:?} {cap}"
+            );
+        } else {
+            assert_eq!(pairs.len(), longest, "{old:?} {new:?}");
+        }
+    }
+}
+
+const JSON_KEYS: &[&str] = &[
+    "type",
+    "content",
+    "text",
+    "marks",
+    "attrs",
+    "element",
+    "children",
+    "insert",
+    "attributes",
+    "doc",
+    "p",
+    "href",
+    "level",
+    "user",
+    "",
+];
+
+fn json_value(rng: &mut Rng, depth: usize) -> Value {
+    match rng.below(if depth > 6 { 4 } else { 8 }) {
+        0 => Value::Null,
+        1 => json!(rng.chance(50)),
+        2 => json!(*rng.pick(&[0.0, 2.0, -1.5, 1e300, 9_007_199_254_740_993.0])),
+        3 => json!(*rng.pick(&["doc", "text", "p", "h", "b", "link", "", "x", "\u{1}", "😀"])),
+        4 | 5 => Value::Array(
+            (0..rng.below(4))
+                .map(|_| json_value(rng, depth + 1))
+                .collect(),
+        ),
+        _ => {
+            let mut object = serde_json::Map::new();
+            for _ in 0..rng.below(5) {
+                object.insert(
+                    (*rng.pick(JSON_KEYS)).to_owned(),
+                    json_value(rng, depth + 1),
+                );
+            }
+            if rng.chance(50) {
+                object.insert(
+                    "type".into(),
+                    json!(*rng.pick(&["doc", "text", "p", "h", "mention", "aside"])),
+                );
+            }
+            Value::Object(object)
+        }
+    }
+}
+
+#[test]
+fn arbitrary_json_never_stops_the_json_readers() {
+    let mut rng = Rng(0x5eed_0009);
+    for _ in 0..rounds(5_000) {
+        let mut value = json_value(&mut rng, 0);
+        if rng.chance(50) {
+            value = json!({ "type": "doc", "content": [value] });
+        }
+        check("json readers", &value, || {
+            if let Ok(nodes) = from_pm_json(&value, Limits::BODY) {
+                reads_consistently(&nodes);
+            }
+            match from_stored_json(&value) {
+                Ok(nodes) if depth(&nodes) < Limits::BODY.max_depth => reads_consistently(&nodes),
+                Ok(_) | Err(StoredError::Malformed | StoredError::TooDeep) => {}
+            }
         });
     }
 }

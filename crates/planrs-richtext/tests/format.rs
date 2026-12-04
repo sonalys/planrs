@@ -161,6 +161,7 @@ fn marks_nest_in_one_canonical_order() {
     );
 }
 
+// FR-COLLAB-043: the canonical form spells only the format.
 #[test]
 fn canonical_forms_round_trip() {
     for inner in [
@@ -401,6 +402,8 @@ fn conform_reads_input_as_the_format_holds_it() {
     assert!(!is_canonical_v1(&input, Scope::Value));
 }
 
+// FR-COLLAB-043: only the format's names, attributes, and marks, of their
+// types, pass the validator.
 #[test]
 fn the_validator_accepts_only_the_format() {
     let ok = |inner: &str| is_canonical_v1(&tree(&doc(inner)), Scope::Value);
