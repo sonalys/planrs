@@ -215,7 +215,8 @@ and loses, is
 ### Lists and their functions (DR-0065)
 
 - **FR-AUTO-072** The system shall let an expression give a list function
-  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`) a function
+  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`, and those of
+  `FR-AUTO-101`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
   from the list's items (and `reduce`'s initial value), its body (a boolean
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
@@ -230,6 +231,25 @@ and loses, is
   than run on.
 - **FR-AUTO-075** The system shall offer, while a writer writes the body of
   a function given to a list function, its parameters and their fields.
+- **FR-AUTO-101** The system shall give an expression `sum`, `avg`, `min`,
+  and `max` of a list of numbers, times, or durations, each over the list
+  itself (`scores.avg()`, `dates.min()`) or over what a function gives for
+  each item (`tasks.sum(|t| t.points)`, `tasks.min(|t| t.due)`, which gives
+  the earliest due date, not the task): `sum` adds numbers or durations,
+  `avg` gives their mean (a number, or a duration to the millisecond toward
+  zero), and `min` and `max` the smallest and largest number, time, or
+  duration, the first of equals. A sum, a smallest, or a largest of whole
+  numbers is a whole number, and a number with a fraction when any item has
+  one. The checker shall type each from the list's items or the function's
+  body, and refuse a list or a body of another kind with what is needed;
+  `min(a, b)` and `max(a, b)` of two numbers shall stay as they were.
+- **FR-AUTO-102** When `sum`, `avg`, `min`, or `max` reads a list, the
+  system shall read only the items of the kind of the first item it reads
+  (numbers, whole or not, being one kind) and skip the rest: values that
+  are not there, text, and items of another kind; with no item left (an
+  empty list, or one that is not there), `sum` shall give 0 and the others
+  nothing; and a result too large for a whole number, a number, or a
+  duration to hold shall be nothing rather than a failure of the run.
 
 ### The automations page and editor
 
@@ -861,6 +881,21 @@ and loses, is
 - `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
   `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).
+- `FR-AUTO-101` — `sums_means_and_extremes` in `src/dsl/service/lists.rs`
+  (each over numbers, times, and durations, directly and by a lambda,
+  whole numbers kept whole, the two-number `min` and `max`);
+  `list_aggregates_are_typed_from_the_items_or_the_lambda` in
+  `src/dsl/service/check.rs` (types, values through the automation's own,
+  a list or a body of another kind refused with what is needed);
+  `list_aggregates_are_offered_with_their_types` in
+  `src/dsl/service/complete.rs`; `numbers_compare_exactly` in
+  `src/dsl/service/numbers.rs`; and each catalog entry's declared types
+  against what the engine gives (`every_entry_gives_what_the_catalog_says`,
+  `every_entry_takes_a_value_that_is_not_there`).
+- `FR-AUTO-102` — `items_of_another_kind_are_skipped` in
+  `src/dsl/service/lists.rs` (nothing, text, other kinds, and a float that
+  is no number skipped; empty lists and lists that are not there; whole,
+  number, and too-large results).
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
   `src/lib.rs` (watched and written by its keys, not run when another

@@ -106,6 +106,7 @@ pub fn register(engine: &mut Engine) {
     }
 
     super::times::register(engine);
+    super::lists::register(engine);
     engine.register_fn(
         "choose",
         |condition: Dynamic, value: Dynamic, other: Dynamic| choose(&condition, value, other),

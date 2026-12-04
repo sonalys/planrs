@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use super::catalog::{Class, Form, Function, Returns, functions, value_index};
+use super::catalog::{
+    Class, Form, Function, Returns, aggregated, functions, takes_function, value_index,
+};
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
 use super::times::parse_time;
@@ -96,7 +98,8 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
                 length,
                 Severity::Error,
                 "A function is written only in an expression this checker reads: \
-                 as what filter, map, reduce, all, any, count, or find is given",
+                 as what filter, map, reduce, all, any, count, find, sum, avg, min, or max \
+                 is given",
             ),
             Ok(_) => diagnostic(0, length, Severity::Warning, NOT_CHECKED),
             Err(message) => rhai_error(expression, message),
@@ -181,7 +184,7 @@ const fn is_text(ty: &Type) -> bool {
 /// the first argument of the call and the one before `arg`.
 pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Typed) -> bool {
     // A lambda is what a lambda parameter takes, and only that (DR-0065).
-    let wants_function = matches!(class, Class::Test | Class::Each | Class::Fold);
+    let wants_function = class.is_function();
     let function = arg.of == Of::Function;
     if function || wants_function {
         return function && wants_function;
@@ -211,8 +214,51 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
                     Type::Integer | Type::Float | Type::Boolean | Type::Time | Type::Duration
                 )
         }
-        Class::Test | Class::Each | Class::Fold => false,
+        // FR-AUTO-101: a list of what an aggregate reads, or of items not
+        // known.
+        Class::Amounts => list_of(&arg.ty, |item| {
+            matches!(item, Type::Integer | Type::Float | Type::Duration)
+        }),
+        Class::Ordered => list_of(&arg.ty, |item| {
+            matches!(
+                item,
+                Type::Integer | Type::Float | Type::Time | Type::Duration
+            )
+        }),
+        Class::Test | Class::Each | Class::Fold | Class::AmountEach | Class::OrderedEach => false,
     }
+}
+
+/// Whether `ty` is a list whose items `holds` takes, or whose items' type
+/// is not known.
+fn list_of(ty: &Type, holds: impl Fn(&Type) -> bool) -> bool {
+    match ty {
+        Type::List { item: None } => true,
+        Type::List { item: Some(item) } => {
+            matches!(**item, Type::Any | Type::Nothing) || holds(item)
+        }
+        _ => false,
+    }
+}
+
+/// What a lambda given as a parameter of `class` must give when its body
+/// gives `ty` and that does not fit: how people read it (FR-AUTO-101).
+fn misfit(class: Class, ty: &Type) -> Option<&'static str> {
+    let (fitting, needed) = match class {
+        Class::AmountEach => (
+            matches!(ty, Type::Integer | Type::Float | Type::Duration),
+            "a number or a duration",
+        ),
+        Class::OrderedEach => (
+            matches!(
+                ty,
+                Type::Integer | Type::Float | Type::Time | Type::Duration
+            ),
+            "a number, a time, or a duration",
+        ),
+        _ => return None,
+    };
+    (!fitting && !matches!(ty, Type::Any | Type::Nothing)).then_some(needed)
 }
 
 /// Whether two values can be the same: equal types, two numbers, two
@@ -276,6 +322,21 @@ pub(super) fn result(function: &Function, args: &[Typed]) -> Type {
             (Some(Type::Dict), _) | (_, Some(Type::Dict)) => Type::Dict,
             _ => Type::Any,
         },
+        // A list function's list, as it is; one that is not there gives an
+        // empty one.
+        Returns::List => match args.first().map(|arg| &arg.ty) {
+            Some(Type::Nothing) => Type::List { item: None },
+            Some(ty) => ty.clone(),
+            None => Type::Any,
+        },
+        // By the list's items; by a lambda, once it is typed (`lambdas`).
+        Returns::Sum | Returns::Mean | Returns::Extreme if !takes_function(function) => {
+            match args.first().map(|arg| &arg.ty) {
+                Some(Type::List { item: Some(item) }) => aggregated(function.returns, item),
+                Some(Type::Nothing) => aggregated(function.returns, &Type::Nothing),
+                _ => Type::Any,
+            }
+        }
         _ => Type::Any,
     }
 }
@@ -295,7 +356,10 @@ const fn fixed(returns: Returns) -> Option<Type> {
         | Returns::Merged
         | Returns::List
         | Returns::Mapped
-        | Returns::Total => None,
+        | Returns::Total
+        | Returns::Sum
+        | Returns::Mean
+        | Returns::Extreme => None,
     }
 }
 
@@ -816,7 +880,7 @@ impl<'a> Checker<'a> {
             };
             let (types, wanted) = match param.class {
                 Class::Test => (vec![item.clone()], Some(Type::Boolean)),
-                Class::Each => (vec![item.clone()], None),
+                Class::Each | Class::AmountEach | Class::OrderedEach => (vec![item.clone()], None),
                 Class::Fold => {
                     let total = args
                         .get(2)
@@ -854,7 +918,17 @@ impl<'a> Checker<'a> {
                 );
             }
             let params: Vec<(Ident, Type)> = params.iter().cloned().zip(types).collect();
-            body_type = Some(self.lambda_body(&params, body, wanted.as_ref()));
+            let ty = self.lambda_body(&params, body, wanted.as_ref());
+            // FR-AUTO-101: an aggregate's lambda gives what it reads.
+            if let Some(needed) = misfit(param.class, &ty) {
+                self.report(
+                    body.from,
+                    body.to,
+                    Severity::Error,
+                    format!("This gives {}; {needed} is needed", ty.name()),
+                );
+            }
+            body_type = Some(ty);
         }
         match function.returns {
             // A list that is not there filters to an empty one.
@@ -863,6 +937,10 @@ impl<'a> Checker<'a> {
                 Some(ty) => ty.clone(),
                 None => Type::Any,
             },
+            // FR-AUTO-101: by what the lambda gives.
+            Returns::Sum | Returns::Mean | Returns::Extreme => {
+                body_type.map_or(given, |ty| aggregated(function.returns, &ty))
+            }
             Returns::Mapped => Type::List {
                 item: body_type
                     .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
@@ -926,12 +1004,14 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The functions a lambda is given to (DR-0065).
-const LIST_FUNCTIONS: [&str; 7] = ["filter", "map", "reduce", "all", "any", "count", "find"];
+/// The functions a lambda is given to (DR-0065, FR-AUTO-101).
+pub(super) const LIST_FUNCTIONS: [&str; 11] = [
+    "filter", "map", "reduce", "all", "any", "count", "find", "sum", "avg", "min", "max",
+];
 
 /// Why a lambda written anywhere else is refused (FR-AUTO-073).
-const AS_VALUE: &str =
-    "A function is written only as what filter, map, reduce, all, any, count, or find is given";
+const AS_VALUE: &str = "A function is written only as what filter, map, reduce, all, any, \
+                        count, find, sum, avg, min, or max is given";
 
 /// The name a value is read from: `old` for `old.tags`, `tags` for
 /// `tags.map(…)`; none for a literal.
@@ -1858,6 +1938,17 @@ mod tests {
             (_, Class::Test) => &["|x| x == x"],
             (_, Class::Each) => &["|x| x"],
             (_, Class::Fold) => &["|total, x| total"],
+            // FR-AUTO-101: lists of what an aggregate reads, and lambdas
+            // giving it; durations only come typed from a lambda.
+            (_, Class::Amounts) => &["[3, 1, 2]", "[1.5, 2]", "[2, 1].map(|x| x * time.hour)"],
+            (_, Class::Ordered) => &[
+                "[3, 1, 2]",
+                "[1.5, 2]",
+                "[today, now]",
+                "[2, 1].map(|x| x * time.hour)",
+            ],
+            (_, Class::AmountEach) => &["|x| 2", "|x| 0.5", "|x| time.hour"],
+            (_, Class::OrderedEach) => &["|x| 2", "|x| 0.5", "|x| today", "|x| time.hour"],
         };
         literals
             .iter()
@@ -1959,9 +2050,10 @@ mod tests {
                 if matches!(function.name, "&&" | "||")
                     || (function.name == "/" && index == 1)
                     // A lambda is written, never missing (DR-0065).
-                    || function.params.get(index).is_some_and(|param| {
-                        matches!(param.class, Class::Test | Class::Each | Class::Fold)
-                    })
+                    || function
+                        .params
+                        .get(index)
+                        .is_some_and(|param| param.class.is_function())
                 {
                     continue;
                 }
@@ -2033,6 +2125,71 @@ mod tests {
         );
     }
 
+    // FR-AUTO-101: sum, avg, min, and max read a list's numbers, times, or
+    // durations, directly or by a lambda typed from its items; they give
+    // the type of what they read (a whole number only when every item is
+    // one), and refuse a list or a lambda of another kind; min and max of
+    // two numbers are as they were.
+    #[test]
+    fn list_aggregates_are_typed_from_the_items_or_the_lambda() {
+        for (expression, ty) in [
+            ("[1, 2].sum()", Type::Integer),
+            ("[1, 2.5].sum()", Type::Float),
+            ("sum(())", Type::Integer),
+            ("tasks.sum(|t| t.label.length())", Type::Integer),
+            ("tasks.sum(|t| due - today)", Type::Duration),
+            ("[1, 2].avg()", Type::Float),
+            ("tasks.avg(|t| now - due)", Type::Duration),
+            ("dates.min()", Type::Time),
+            ("[3, 1].max()", Type::Integer),
+            ("[3, 1.5].min()", Type::Float),
+            ("tasks.max(|t| due)", Type::Time),
+            ("tasks.min(|t| progress * 1.5)", Type::Float),
+            ("min(1, 2)", Type::Integer),
+            ("max(1, 2.5)", Type::Float),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        for (expression, value) in [
+            ("tasks.sum(|t| t.label.length())", json!(12)),
+            ("tasks.sum(|t| if t.checked { 1 } else { 0 })", json!(1)),
+            ("tasks.avg(|t| t.label.length())", json!(4.0)),
+            ("dates.min()", json!("2026-12-01")),
+            ("dates.max()", json!("2026-12-24")),
+            ("tasks.max(|t| due)", json!("2026-12-01")),
+        ] {
+            assert_eq!(stored(expression), value, "{expression}");
+        }
+        assert_eq!(
+            only("tags.sum()", None).message,
+            "‘sum’ takes []number or []duration or []anything, a function |item| … giving a \
+             number or a duration; got []text"
+        );
+        assert_eq!(
+            only("tags.min()", None).message,
+            "‘min’ takes a number, a number or []number, []time, or []duration or []anything, \
+             a function |item| … giving a number, a time, or a duration; got []text"
+        );
+        let expression = "tasks.sum(|t| t.label)";
+        let (from, to) = span(expression, "t.label");
+        assert_eq!(
+            only(expression, None),
+            error(
+                from,
+                to,
+                "This gives text; a number or a duration is needed"
+            )
+        );
+        assert_eq!(
+            only("tasks.max(|t| t.checked)", None).message,
+            "This gives a boolean; a number, a time, or a duration is needed"
+        );
+        assert_eq!(
+            only("tasks.avg(|a, b| 1)", None).message,
+            "The function given to ‘avg’ takes one item: |item| …"
+        );
+    }
+
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
     // one that reads the list it goes through, one whose body gives the
     // wrong type, or one with the wrong parameters is refused, at the
@@ -2076,7 +2233,8 @@ mod tests {
 
     #[test]
     fn a_lambda_is_only_what_a_list_function_is_given() {
-        let as_value = "A function is written only as what filter, map, reduce, all, any, count, or find is given";
+        let as_value = "A function is written only as what filter, map, reduce, all, any, count, \
+                        find, sum, avg, min, or max is given";
         assert_eq!(only("[|x| x]", None).message, as_value);
         assert_eq!(only("#{ f: |x| x }", None).message, as_value);
         assert_eq!(only("tasks.map(|t| |u| u)", None).message, as_value);

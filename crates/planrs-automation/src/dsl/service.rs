@@ -2,9 +2,10 @@
 //!
 //! - `catalog`: the functions and operators, with the types they take and
 //!   give.
-//! - `functions` and `times`: their implementations for the Rhai engine;
-//!   `times` also has Go's `time` package and the conversions of stored
-//!   values to and from what a script holds.
+//! - `functions`, `lists`, and `times`: their implementations for the Rhai
+//!   engine; `lists` reads and shapes lists, `numbers` compares numbers
+//!   exactly; `times` also has Go's `time` package and the conversions of
+//!   stored values to and from what a script holds.
 //! - `rhai_own`: whether the engine has a function the catalog lacks.
 //! - `tokens` and `parser`: the checker's own reader of the Rhai subset the
 //!   DSL types.
@@ -15,6 +16,8 @@ mod catalog;
 mod check;
 mod complete;
 mod functions;
+mod lists;
+mod numbers;
 mod parser;
 mod rhai_own;
 #[cfg(test)]
