@@ -769,7 +769,10 @@ and loses, is
   `crates/planrs-automation/src/dsl/service/check.rs` (names, nested
   lists, lists of objects, `[]anything`, and the checker's messages) and
   in `complete.rs` (a list's detail, what a list function takes and
-  gives), and `automations.test.ts` ("names a list's type as []
+  gives), `a_blocks_field_keeps_its_kind` and
+  `an_append_follows_the_lists_item_type` in the crate's `values.rs` and
+  `missing_values_give_nothing_or_no` in `times.rs` (a run's failure
+  naming a list), and `automations.test.ts` ("names a list's type as []
   and its item's": `typeLabel` and, through WASM, the checker's type and
   message); the picker's type in `valueTree.test.ts`,
   `automationValues.svelte.test.ts`, and `ValueTreePicker.browser.test.ts`.
