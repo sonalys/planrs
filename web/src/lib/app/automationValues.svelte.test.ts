@@ -151,7 +151,7 @@ describe('the page values an automation may use', () => {
       fields: { name: { name: 'title', type: 'string' }, contact: { name: 'Info', path: ['contact'] } },
       source: { kind: 'table', label: 'Table 1', fields: { name: 'Name', contact: 'Contact' } },
     })
-    expect(top?.variable?.description).toBe('Table · list of { name: text, contact: dictionary }')
+    expect(top?.variable?.description).toBe('Table · []{ name: text, contact: dictionary }')
     const handle = top?.variable?.handle
     if (handle?.kind !== 'list') throw new Error('the table is no list')
     expect(listMembers(handle)).toEqual([
@@ -252,7 +252,7 @@ describe('the page values an automation may use', () => {
         fields: { checked: 'checked', label: 'label' },
       },
     })
-    expect(top?.variable?.description).toBe('Checklist · list of { checked: boolean, label: text }')
+    expect(top?.variable?.description).toBe('Checklist · []{ checked: boolean, label: text }')
     const entries = nodesAt(variables, ['Checklist: Checklist 1'])
     expect(entries.map((node) => [node.label, node.hint, node.children.length])).toEqual([
       ['Entry 1', 'Write spec', 2],

@@ -231,7 +231,7 @@ describe('ValueTreePicker', () => {
     await userEvent.keyboard('c')
     expect(document.activeElement).toBe(item('Checklist: Tasks'))
     // A node that holds more is a value too: its type, and what lies in it.
-    expect(text(preview())).toMatch(/Type\s*list of \{ checked: boolean, label: text \}/)
+    expect(text(preview())).toMatch(/Type\s*\[\]\{ checked: boolean, label: text \}/)
     expect(text(within(preview()).getByRole('list', { name: 'In Checklist: Tasks' }))).toMatch(/Entry 1\s*Write spec/)
     // Expand, into it, expand, into it.
     await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowRight}{ArrowRight}')
@@ -565,7 +565,7 @@ describe('ValueTreePicker', () => {
       // technology; the details stay the tree item's description.
       expect(drawn()).toHaveAttribute('inert')
       expect(drawn()).toHaveAttribute('aria-hidden', 'true')
-      expect(item('Checklist: Tasks')).toHaveAccessibleDescription(/Type\s*list of/)
+      expect(item('Checklist: Tasks')).toHaveAccessibleDescription(/Type\s*\[\]\{ checked: boolean \}/)
       // The last entry's tick, far down the drawn list, marked and in sight.
       await userEvent.keyboard('{ArrowRight}')
       await userEvent.click(entryItem(COUNT))
@@ -781,7 +781,7 @@ describe('ValueTreePicker', () => {
       // A picture: inert, and not read twice; the details still describe it.
       expect(drawnValue()).toHaveAttribute('inert')
       expect(drawnValue()).toHaveAttribute('aria-hidden', 'true')
-      expect(item('Tags')).toHaveAccessibleDescription(/Type\s*list of text\s*Now\s*urgent, web, q3/)
+      expect(item('Tags')).toHaveAccessibleDescription(/Type\s*\[\]text\s*Now\s*urgent, web, q3/)
       await userEvent.keyboard('{ArrowDown}')
       expect(document.activeElement).toBe(item('Parent'))
       expect(drawnValue()?.querySelector('.property-display-link')).toHaveTextContent('Roadmap')

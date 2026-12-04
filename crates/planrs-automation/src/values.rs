@@ -8,6 +8,8 @@
 
 use serde_json::{Map, Value};
 
+use crate::dsl::Type;
+
 /// The property types a typed value may name (FR-PROP).
 const PROPERTY_TYPES: [&str; 12] = [
     "string",
@@ -224,7 +226,7 @@ pub(crate) fn field_value(
         Some(Kind::Boolean) => (value.is_boolean(), "a boolean"),
         Some(Kind::Integer) => (integer(&value), "a whole number"),
         Some(Kind::Float) => (value.is_number(), "a number"),
-        Some(Kind::List) => (value.is_array(), "a list"),
+        Some(Kind::List) => (value.is_array(), "[]anything"),
         Some(Kind::Dict | Kind::Coordinates) => (value.is_object(), "a dictionary"),
         Some(_) => (value.is_string(), "text"),
         None => match current {
@@ -236,7 +238,7 @@ pub(crate) fn field_value(
             }
             Some(Value::Number(_)) => (value.is_number(), "a number"),
             Some(Value::String(_)) => (value.is_string(), "text"),
-            Some(Value::Array(_)) => (value.is_array(), "a list"),
+            Some(Value::Array(_)) => (value.is_array(), "[]anything"),
             Some(Value::Object(_)) => (value.is_object(), "a dictionary"),
         },
     };
@@ -297,7 +299,17 @@ pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Val
         && PROPERTY_TYPES.contains(&kind)
         && !fits(kind, &item)
     {
-        return Err(format!("holds a list of {kind}, and {item} is none"));
+        // Named as the checker names types (FR-AUTO-100): `[]whole number`.
+        let item_type = serde_json::from_value::<crate::ValueType>(Value::String(kind.into()))
+            .map_or(Type::Any, |kind| Type::of(kind, None));
+        let list = Type::List {
+            item: Some(Box::new(item_type.clone())),
+        };
+        return Err(format!(
+            "holds {}, and {item} is not {}",
+            list.name(),
+            item_type.name()
+        ));
     }
     items.push(item);
     Ok(typed_value("list", Value::Array(items), item_type))
@@ -486,6 +498,13 @@ mod tests {
                 "{kind:?} {current:?} {value}"
             );
         }
+        // FR-AUTO-100: a list a field holds is named `[]anything`.
+        for (kind, current) in [(Some(ValueType::List), None), (None, Some(json!([1])))] {
+            assert_eq!(
+                field_value(kind, current.as_ref(), json!(1)),
+                Err("holds []anything, and 1 is not []anything".to_owned())
+            );
+        }
     }
 
     #[test]
@@ -570,7 +589,16 @@ mod tests {
             json!({ "type": "list", "item_type": "url", "value": [{ "href": "https://a.example" }] })
         );
         let numbers = json!({ "type": "list", "item_type": "integer", "value": [1] });
-        assert!(appended_value(Some(&numbers), json!("two")).is_err());
+        // FR-AUTO-100: the list is named as the checker names its type.
+        assert_eq!(
+            appended_value(Some(&numbers), json!("two")),
+            Err("holds []whole number, and \"two\" is not a whole number".to_owned())
+        );
+        let dates = json!({ "type": "list", "item_type": "date", "value": [] });
+        assert_eq!(
+            appended_value(Some(&dates), json!(1)),
+            Err("holds []time, and 1 is not a time".to_owned())
+        );
     }
 
     #[test]

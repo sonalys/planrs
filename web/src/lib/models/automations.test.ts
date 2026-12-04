@@ -186,10 +186,33 @@ describe('automation variables and drafts', () => {
     ])
     expect(typeLabel(handleType(task))).toBe('{ checked: boolean, label: text }')
     expect(variableDescription(task)).toBe('Checklist entry · { checked: boolean, label: text }')
-    expect(typeLabel(handleType(log))).toBe('list of date')
+    expect(typeLabel(handleType(log))).toBe('[]date')
     // Adding the same value again uses the name it has.
     expect(addVariable(draft, variable(task))).toBe('write_spec')
     expect(draft.variables).toHaveLength(3)
+  })
+
+  // FR-AUTO-100: a list's type reads `[]` and its item's, with no article:
+  // a list of objects, a list of lists, `[]anything` when its items' type
+  // is not known.
+  it("names a list's type as [] and its item's", () => {
+    expect(typeLabel({ type: 'list' })).toBe('[]anything')
+    expect(typeLabel({ type: 'list', item: { type: 'integer' } })).toBe('[]whole number')
+    expect(typeLabel({ type: 'list', item: { type: 'list', item: { type: 'string' } } })).toBe('[][]text')
+    expect(
+      typeLabel({
+        type: 'list',
+        item: { type: 'record', fields: { checked: { type: 'boolean' }, label: { type: 'string' } } },
+      }),
+    ).toBe('[]{ checked: boolean, label: text }')
+    expect(typeLabel({ type: 'record', fields: { tags: { type: 'list', item: { type: 'reference' } } } })).toBe(
+      '{ tags: []page }',
+    )
+    // A stored list whose items' type is not known, and one of lists.
+    const untyped: AutomationHandle = { ...log, item_type: undefined }
+    expect(typeLabel(handleType(untyped))).toBe('[]anything')
+    expect(variableDescription(untyped)).toBe('Page property · []anything')
+    expect(typeLabel(handleType({ ...log, item_type: 'list' }))).toBe('[][]anything')
   })
 
   // FR-AUTO-031: the draft is the stored automation, and back.
@@ -381,7 +404,7 @@ describe('For each', () => {
     const draft = closeOpen()
     const [each] = draft.actions
     if (each.kind !== 'for_each') throw new Error('no For each')
-    expect(typeLabel(handleType(launch))).toBe('list of { checked: boolean, label: text }')
+    expect(typeLabel(handleType(launch))).toBe('[]{ checked: boolean, label: text }')
     expect(forEachPaths(draft, each).map((entry) => entry.path)).toEqual([
       'task.checked',
       'task.label',
@@ -798,6 +821,19 @@ describe('the expression language', () => {
     expect(condition.type_name).toBe('a boolean')
     expect(check('write_spec.label.length()', env, null).type).toEqual({ type: 'integer' })
     expect(check('write_spec', env, null).type).toEqual(env.write_spec)
+  })
+
+  // FR-AUTO-100: a list's type reads `[]` and its item's, with no
+  // article, in what the checker gives and says.
+  it("names a list's type as [] and its item's", () => {
+    const tags = check('[status]', env, { type: 'integer' })
+    expect(tags.type_name).toBe('[]text')
+    expect(tags.diagnostics[0].message).toBe('This gives []text; a whole number is needed')
+    expect(check('[[status]]', env, null).type_name).toBe('[][]text')
+    expect(check('[write_spec]', env, null).type_name).toBe('[]object')
+    expect(check('ticked', env, { type: 'list' }).diagnostics[0].message).toBe(
+      'This gives a whole number; []anything is needed',
+    )
   })
 
   // FR-AUTO-047: each problem with where it is.

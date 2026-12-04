@@ -87,38 +87,45 @@ impl Type {
             Self::Record { .. } => "objects".into(),
             Self::Dict => "dictionaries".into(),
             Self::List { .. } => "lists".into(),
-            other => {
-                let name = other.name();
-                let name = name
-                    .strip_prefix("a ")
-                    .or_else(|| name.strip_prefix("an "))
-                    .unwrap_or(&name);
-                format!("{name}s")
-            }
+            other => format!("{}s", other.label()),
         }
     }
 
-    /// How people read the type: "text", "a whole number", "a boolean".
+    /// How people read the type: "text", "a whole number", "a boolean"; a
+    /// list as `[]` and its item's type, with no article: "[]text",
+    /// "[][]whole number", "[]anything" when its items' is not known
+    /// (FR-AUTO-100).
     #[must_use]
     pub fn name(&self) -> String {
+        let label = self.label();
+        match self {
+            Self::Any | Self::Nothing | Self::String | Self::List { .. } => label,
+            Self::Record { .. } => format!("an {label}"),
+            _ => format!("a {label}"),
+        }
+    }
+
+    /// The type as a label, with no article: "text", "whole number",
+    /// "[]text" (FR-AUTO-100).
+    fn label(&self) -> String {
         match self {
             Self::Any => "anything".into(),
             Self::Nothing => "nothing".into(),
             Self::String => "text".into(),
-            Self::Url => "a link".into(),
-            Self::Reference => "a page".into(),
-            Self::User => "a member".into(),
-            Self::Integer => "a whole number".into(),
-            Self::Float => "a number".into(),
-            Self::Boolean => "a boolean".into(),
-            Self::Time => "a time".into(),
-            Self::Duration => "a duration".into(),
-            Self::List { item: Some(item) } => format!("a list of {}", item.plural()),
-            Self::List { item: None } => "a list".into(),
-            Self::Dict => "a dictionary".into(),
-            Self::Coordinates => "a place".into(),
-            Self::Color => "a colour".into(),
-            Self::Record { .. } => "an object".into(),
+            Self::Url => "link".into(),
+            Self::Reference => "page".into(),
+            Self::User => "member".into(),
+            Self::Integer => "whole number".into(),
+            Self::Float => "number".into(),
+            Self::Boolean => "boolean".into(),
+            Self::Time => "time".into(),
+            Self::Duration => "duration".into(),
+            Self::List { item: Some(item) } => format!("[]{}", item.label()),
+            Self::List { item: None } => "[]anything".into(),
+            Self::Dict => "dictionary".into(),
+            Self::Coordinates => "place".into(),
+            Self::Color => "colour".into(),
+            Self::Record { .. } => "object".into(),
         }
     }
 }

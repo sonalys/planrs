@@ -552,7 +552,7 @@ fn kind(value: &Dynamic) -> String {
         "f64" => "a number".to_owned(),
         "bool" => "a boolean".to_owned(),
         "string" => "text".to_owned(),
-        "array" => "a list".to_owned(),
+        "array" => "[]anything".to_owned(),
         "map" => "an object".to_owned(),
         other => other.to_owned(),
     }
@@ -1458,6 +1458,10 @@ mod tests {
         ] {
             assert!(fails(wrong), "{wrong}");
         }
+        // FR-AUTO-100: a list given where a time is needed is named
+        // `[]anything`.
+        let wrong = run("time.since([1])", &[]).unwrap_err();
+        assert!(wrong.contains("takes a time, not []anything"), "{wrong}");
     }
 
     #[test]

@@ -19,7 +19,7 @@ export interface ValueNode {
   hint?: string
   /** What picking it gives; none for a node that only holds values. */
   variable?: PageVariable
-  /** Its type in words (`list of { checked: boolean, label: text }`). */
+  /** Its type in words (`[]{ checked: boolean, label: text }`; FR-AUTO-100). */
   type?: string
   /**
    * What it holds now, as a look of at most 40 characters (FR-AUTO-054);

@@ -391,8 +391,8 @@ and loses, is
 #### Picking a value from the tree
 
 - **FR-AUTO-093** The system shall show beside the picker's tree, for the
-  node in focus, its name, its type in words (`list of { checked: true or
-  false, label: text }`), and what it holds now: a single value's value,
+  node in focus, its name, its type in words (`[]{ checked: boolean,
+  label: text }`, `FR-AUTO-100`), and what it holds now: a single value's value,
   or, for a node that holds more, each node inside it with its value; each
   value as a look of at most 40 characters (`FR-AUTO-054`).
 - **FR-AUTO-094** The system shall let a writer move through the picker's
@@ -604,6 +604,13 @@ and loses, is
   (`a ?? b`), and an object built in an expression (`#{ name: value }`,
   merged with `+`), which fits where an object is needed when every field
   it names is one of that object's, of that field's type.
+- **FR-AUTO-100** Wherever the system names a type to a writer (a problem
+  the checker finds, a completion's detail, a run's failure, the picker's
+  type of a node, a variable's description), it shall name a list's type
+  as `[]` followed by its item's type with no article (`[]text`,
+  `[]whole number`, `[][]text`, `[]{ checked: boolean, label: text }`),
+  and `[]anything` when its item's type is not known; every other type
+  keeps its words (`a whole number`, `text`, `an object`).
 
 ## Non-functional requirements
 
@@ -758,6 +765,17 @@ and loses, is
   the marked key of a long dictionary scrolled into sight, a cell's value
   drawn above its table with the cell marked in it, all inert; "This page"
   and Properties draw no value).
+- `FR-AUTO-100` — `a_lists_type_reads_brackets_and_its_item` in
+  `crates/planrs-automation/src/dsl/service/check.rs` (names, nested
+  lists, lists of objects, `[]anything`, and the checker's messages) and
+  in `complete.rs` (a list's detail, what a list function takes and
+  gives), `a_blocks_field_keeps_its_kind` and
+  `an_append_follows_the_lists_item_type` in the crate's `values.rs` and
+  `missing_values_give_nothing_or_no` in `times.rs` (a run's failure
+  naming a list), and `automations.test.ts` ("names a list's type as []
+  and its item's": `typeLabel` and, through WASM, the checker's type and
+  message); the picker's type in `valueTree.test.ts`,
+  `automationValues.svelte.test.ts`, and `ValueTreePicker.browser.test.ts`.
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
   in `src/crdt.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.
