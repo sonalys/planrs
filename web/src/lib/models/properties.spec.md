@@ -278,6 +278,40 @@ stores a list's item type in the property and its items one by one
   the system shall show a stored text value as its characters, markup
   included, and never parse it.
 
+### Properties by id (proposed, DR-0068)
+
+These requirements are proposed and are accepted by DR-0068's package 6a.
+When they are accepted, the requirements of this spec that name a property
+by its name read it by its id and show its name, and the Context says so.
+
+- **FR-PROP-088** (proposed, DR-0068) When a writer renames a property, the
+  system shall change only its name, so its value, the references to it,
+  and what names it by id stay, and a change another person makes to its
+  value at the same time stays too.
+- **FR-PROP-089** (proposed, DR-0068) When two people add a property of the
+  same name to one page at the same time, the system shall keep one
+  property once each device has the other's.
+- **FR-PROP-090** (proposed, DR-0068) When a writer adds a property under a
+  name that a property of the page, on the writer's device, was created
+  with and has since been renamed from, the system shall add a new property
+  and leave the renamed one unchanged.
+- **FR-PROP-091** (proposed, DR-0068) The system shall keep a page's system
+  keys (`title`, `folder`, `parent`, `content_type`, `source`, `path`)
+  under their reserved names and never give them an id.
+- **FR-PROP-092** (proposed, DR-0068) When a page is duplicated, the copy's
+  properties shall keep the original's ids and names.
+- **FR-PROP-093** (proposed, DR-0068) A reference to a property, or to a
+  value inside a dictionary property, shall follow the property through
+  renames, and shall read as missing when the page holds no property with
+  its id or no value at its path.
+- **FR-PROP-094** (proposed, DR-0068) Where properties are read by name
+  (the page listing's properties column on the server, the offline GraphQL
+  store), a name that several properties of one page carry shall read as
+  the oldest of them, the same on every device.
+- **FR-PROP-095** (proposed, DR-0068) A user property stored under its name
+  before properties had ids shall not be read, and a page's system keys
+  shall read as before.
+
 ### Value validation
 
 - **FR-PROP-026** A date value shall be accepted only when it is a `YYYY-MM-DD`
@@ -628,6 +662,19 @@ stores a list's item type in the property and its items one by one
   unchanged value makes no update and changing one item writes that item
   (`FR-PROP-083`); `PropertyValueDisplay.test.ts` shows a text value
   holding `<b>x</b>` as those characters (`FR-PROP-086`).
+- `FR-PROP-088`–`FR-PROP-095` (proposed, DR-0068) — tests to come with the
+  record's package 6a: in `src/crdt.rs`, two copies where one renames a
+  property while the other changes its value hold the new name and the new
+  value once merged (`FR-PROP-088`); two copies that create one name at
+  once hold one property (`FR-PROP-089`); a create under the name a renamed
+  property was created with makes another property (`FR-PROP-090`); the
+  system keys stored by name with no names entry (`FR-PROP-091`); a
+  duplicated page holding the same ids (`FR-PROP-092`); a reference by id
+  and path read through a rename, and read as missing after a removal
+  (`FR-PROP-093`); the by-name projection of two ids carrying one name
+  picking the same one on both copies (`FR-PROP-094`); a property stored by
+  name before not read while the title still is (`FR-PROP-095`);
+  `pageProperties.svelte.test.ts`: the panel renames and edits by id.
 
 ## Open questions
 
