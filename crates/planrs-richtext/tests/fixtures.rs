@@ -25,18 +25,44 @@
 //! the directory) before the tests read them.
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use planrs_richtext::{
-    Limits, Node, Parsed, from_stored_json, literal, names_json, parse, serialize, to_stored_json,
+    Limits, Node, Parsed, Reference, Scope, conform, from_pm_json, from_stored_json,
+    is_canonical_v1, literal, names_json, parse, references, serialize, to_pm_json, to_stored_json,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 /// Set to `1` to write the fixtures.
 const UPDATE: &str = "UPDATE_RICHTEXT_FIXTURES";
+
+/// A value the fixtures' helpers need, or a failure naming what is
+/// missing.
+trait OrFail<T> {
+    fn or_fail(self, what: &str) -> T;
+}
+
+impl<T, E: std::fmt::Debug> OrFail<T> for Result<T, E> {
+    fn or_fail(self, what: &str) -> T {
+        match self {
+            Ok(value) => value,
+            Err(error) => panic!("{what}: {error:?}"),
+        }
+    }
+}
+
+impl<T> OrFail<T> for Option<T> {
+    fn or_fail(self, what: &str) -> T {
+        match self {
+            Some(value) => value,
+            None => panic!("{what}"),
+        }
+    }
+}
 
 const NAMES: &str = "names.json";
 
@@ -109,24 +135,24 @@ const DEEPEST_QUOTES: usize = 97;
 #[allow(clippy::too_many_lines)]
 fn definitions() -> Vec<Fixture> {
     let lists = 48;
+    // Each item starts with its paragraph; the innermost text lies at depth
+    // 2 × 48 + 2 = 98.
     let nested_lists = format!(
-        "{}<p>item</p>{}",
-        "<ul><li>".repeat(lists),
+        "{}{}",
+        "<ul><li><p>item</p>".repeat(lists),
         "</li></ul>".repeat(lists)
     );
+    // 120 marks nested on one run: mark elements are no level of the tree.
     let mark_keys: Vec<String> = (1..=120).map(|index| format!("k{index:03}")).collect();
-    let nested_marks = format!(
-        "<p>{}many marks{}</p>",
-        mark_keys
-            .iter()
-            .map(|key| format!("<_-{key}>"))
-            .collect::<String>(),
-        mark_keys
-            .iter()
-            .rev()
-            .map(|key| format!("</_-{key}>"))
-            .collect::<String>(),
-    );
+    let mut nested_marks = String::from("<p>");
+    for key in &mark_keys {
+        let _ = write!(nested_marks, "<_-{key}>");
+    }
+    nested_marks.push_str("many marks");
+    for key in mark_keys.iter().rev() {
+        let _ = write!(nested_marks, "</_-{key}>");
+    }
+    nested_marks.push_str("</p>");
     vec![
         // Every element, each attribute at its default and at another value.
         value(
@@ -381,7 +407,7 @@ fn definitions() -> Vec<Fixture> {
         ),
         value(
             "tolerated-mark-order",
-            r#"<p><b><link href="h">x</link></b><i><b>y</b></i><s><code>z</code></s></p>"#,
+            r#"<p><b><link href="h">x</link></b><i><b>y</b></i><s><i>z</i></s></p>"#,
         ),
         value(
             "tolerated-runs-merged",
@@ -514,7 +540,7 @@ fn json_text(value: &Value) -> String {
             other => other.clone(),
         }
     }
-    let mut text = serde_json::to_string_pretty(&sorted(value)).expect("JSON");
+    let mut text = serde_json::to_string_pretty(&sorted(value)).or_fail("JSON");
     text.push('\n');
     text
 }
@@ -524,7 +550,7 @@ fn json_text(value: &Value) -> String {
 fn read_json(text: &str) -> Value {
     let mut reader = serde_json::Deserializer::from_str(text);
     reader.disable_recursion_limit();
-    Value::deserialize(&mut reader).expect("JSON")
+    Value::deserialize(&mut reader).or_fail("JSON")
 }
 
 /// What a string reads as: the parsed tree, or the value of the literal
@@ -546,7 +572,7 @@ fn read(input: &Input) -> Vec<Node> {
     match input {
         Input::Xml(text) => read_text(text),
         Input::Stored(tree) => {
-            let stored = from_stored_json(tree).expect("a stored tree");
+            let stored = from_stored_json(tree).or_fail("a stored tree");
             match parse(&serialize(&stored), Limits::BODY) {
                 Ok(Parsed::RichText(nodes)) => nodes,
                 other => panic!("a stored fixture reads as rich text: {other:?}"),
@@ -569,7 +595,7 @@ fn generated() -> BTreeMap<String, Vec<u8>> {
                 files.insert(format!("{name}.input.json"), json_text(tree).into_bytes());
             }
         }
-        let tree_json = serde_json::to_value(&tree).expect("a tree is JSON");
+        let tree_json = serde_json::to_value(&tree).or_fail("a tree is JSON");
         files.insert(
             format!("{name}.tree.json"),
             json_text(&tree_json).into_bytes(),
@@ -590,37 +616,246 @@ fn generated() -> BTreeMap<String, Vec<u8>> {
 /// Writes every fixture file and removes any other file in the directory.
 fn write_all(dir: &Path) {
     let files = generated();
-    fs::create_dir_all(dir).expect("the fixtures directory");
-    for entry in fs::read_dir(dir).expect("the fixtures directory") {
-        let path = entry.expect("an entry").path();
+    fs::create_dir_all(dir).or_fail("the fixtures directory");
+    for entry in fs::read_dir(dir).or_fail("the fixtures directory") {
+        let path = entry.or_fail("an entry").path();
         let stale = path
             .file_name()
             .and_then(|name| name.to_str())
             .is_none_or(|name| !files.contains_key(name));
         if path.is_file() && stale {
-            fs::remove_file(&path).expect("a stale fixture removed");
+            fs::remove_file(&path).or_fail("a stale fixture removed");
         }
     }
     for (name, bytes) in &files {
-        fs::write(dir.join(name), bytes).expect("a fixture written");
+        fs::write(dir.join(name), bytes).or_fail("a fixture written");
     }
 }
 
 /// The files in the fixtures directory, by name, with their bytes.
 fn on_disk() -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
-    for entry in fs::read_dir(fixtures()).expect("the fixtures directory") {
-        let path = entry.expect("an entry").path();
+    for entry in fs::read_dir(fixtures()).or_fail("the fixtures directory") {
+        let path = entry.or_fail("an entry").path();
         if path.is_file() {
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
-                .expect("a UTF-8 file name")
+                .or_fail("a UTF-8 file name")
                 .to_owned();
-            files.insert(name, fs::read(&path).expect("a fixture"));
+            files.insert(name, fs::read(&path).or_fail("a fixture"));
         }
     }
     files
+}
+
+/// A fixture as frozen: its input and its outputs, read from its files.
+struct Frozen {
+    name: String,
+    input: Input,
+    tree: Value,
+    canonical: String,
+    stored: Value,
+}
+
+impl Frozen {
+    /// Where the fixture's tree lies, by its name's first word.
+    fn scope(&self) -> Scope {
+        match self.name.split('-').next() {
+            Some("body") => Scope::Body,
+            Some("labels") => Scope::Labels,
+            _ => Scope::Value,
+        }
+    }
+
+    /// Whether its tree is canonical: not when its name holds the word
+    /// `unknown` or `misfit`.
+    fn canonical_expected(&self) -> bool {
+        !self
+            .name
+            .split('-')
+            .any(|word| matches!(word, "unknown" | "misfit"))
+    }
+}
+
+/// Every fixture in the directory, by its `.tree.json`.
+fn frozen() -> Vec<Frozen> {
+    let files = on_disk();
+    let text = |name: &str| {
+        String::from_utf8(
+            files
+                .get(name)
+                .unwrap_or_else(|| panic!("{name} is missing"))
+                .clone(),
+        )
+        .or_fail("UTF-8")
+    };
+    let found: Vec<Frozen> = files
+        .keys()
+        .filter_map(|file| file.strip_suffix(".tree.json"))
+        .map(|name| {
+            let xml = format!("{name}.xml");
+            let stored = format!("{name}.input.json");
+            let input = match (files.contains_key(&xml), files.contains_key(&stored)) {
+                (true, false) => Input::Xml(text(&xml)),
+                (false, true) => Input::Stored(read_json(&text(&stored))),
+                _ => panic!("{name} has no input, or two"),
+            };
+            Frozen {
+                name: name.to_owned(),
+                input,
+                tree: read_json(&text(&format!("{name}.tree.json"))),
+                canonical: text(&format!("{name}.canonical.xml")),
+                stored: read_json(&text(&format!("{name}.stored.json"))),
+            }
+        })
+        .collect();
+    assert!(found.len() >= 80, "the fixtures are found");
+    found
+}
+
+/// The tree a fixture's `.tree.json` holds.
+fn golden(fixture: &Frozen) -> Vec<Node> {
+    serde_json::from_value(fixture.tree.clone()).or_fail("a tree")
+}
+
+#[test]
+fn every_fixture_reads_as_its_tree() {
+    // DR-0068 (i): a fixture's `.tree.json` is what its input reads as; only
+    // the `literal` fixtures are not rich text.
+    for fixture in frozen() {
+        let name = &fixture.name;
+        let tree = read(&fixture.input);
+        assert_eq!(
+            serde_json::to_value(&tree).or_fail("JSON"),
+            fixture.tree,
+            "{name}"
+        );
+        assert_eq!(golden(&fixture), tree, "{name}");
+        if let Input::Xml(text) = &fixture.input {
+            assert_eq!(
+                matches!(parse(text, Limits::BODY), Ok(Parsed::Literal(_))),
+                name.starts_with("literal-"),
+                "{name}: rich text or literal"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_fixture_spells_its_canonical_form_and_reads_it_back() {
+    // DR-0068 (i): canonical → tree → canonical, and tree → canonical →
+    // tree, are the identity for every fixture.
+    for fixture in frozen() {
+        let name = &fixture.name;
+        let tree = golden(&fixture);
+        assert_eq!(serialize(&tree), fixture.canonical, "{name}");
+        let back = read_text(&fixture.canonical);
+        assert_eq!(back, tree, "{name}: the canonical form reads as the tree");
+        assert_eq!(serialize(&back), fixture.canonical, "{name}");
+    }
+}
+
+#[test]
+fn every_fixture_is_its_stored_json_and_back() {
+    // DR-0068 (i): `.stored.json` is the Yjs tree as stored, and reads back
+    // as the tree.
+    for fixture in frozen() {
+        let name = &fixture.name;
+        let tree = golden(&fixture);
+        assert_eq!(to_stored_json(&tree), fixture.stored, "{name}");
+        assert_eq!(
+            from_stored_json(&fixture.stored).as_ref(),
+            Ok(&tree),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_canonical_fixtures_are_canonical_v1() {
+    // DR-0068 (b), (i): the validator holds for every fixture but those
+    // holding content the format does not list or breaking a content rule;
+    // what they conform to holds it.
+    for fixture in frozen() {
+        let name = &fixture.name;
+        let tree = golden(&fixture);
+        assert_eq!(
+            is_canonical_v1(&tree, fixture.scope()),
+            fixture.canonical_expected(),
+            "{name}: is_canonical_v1"
+        );
+        if fixture.scope() == Scope::Value {
+            let conformed = conform(&tree);
+            assert!(is_canonical_v1(&conformed, Scope::Value), "{name}");
+            if fixture.canonical_expected() {
+                assert_eq!(conformed, tree, "{name}: conform keeps a canonical value");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_value_fixture_reads_back_from_its_pm_json() {
+    // DR-0068 (b): the editor's JSON of a value reads back as what the value
+    // conforms to.
+    for fixture in frozen() {
+        if fixture.scope() != Scope::Value {
+            continue;
+        }
+        let tree = golden(&fixture);
+        assert_eq!(
+            from_pm_json(&to_pm_json(&tree), Limits::BODY),
+            Ok(conform(&tree)),
+            "{}",
+            fixture.name
+        );
+    }
+}
+
+#[test]
+fn the_ref_fixtures_carry_their_paths() {
+    // FR-COLLAB-069: a ref to a property with and without `path`, an empty
+    // one absent; FR-COLLAB-077: each distinct page, block, property, and
+    // path once.
+    let by_name: BTreeMap<String, Vec<Node>> = frozen()
+        .iter()
+        .map(|fixture| (fixture.name.clone(), golden(fixture)))
+        .collect();
+    let reference = |property: &str, path: Option<&str>, section: Option<&str>| Reference {
+        doc: "d1".into(),
+        section: section.map(Into::into),
+        property: Some(property.into()),
+        path: path.map(Into::into),
+    };
+    assert_eq!(
+        references(&by_name["atom-ref-path"]),
+        vec![
+            reference("p1", None, None),
+            reference("p1", Some("/address/city"), None),
+            reference("p2", Some("/k"), Some("b1")),
+        ]
+    );
+    assert_eq!(
+        references(&by_name["atom-ref-path-escaped"])
+            .iter()
+            .map(Reference::keys)
+            .collect::<Vec<_>>(),
+        vec![
+            Some(vec!["a/b".to_owned(), "~c".to_owned()]),
+            Some(vec![String::new()]),
+        ]
+    );
+    let malformed = references(&by_name["atom-ref-path-malformed"]);
+    assert_eq!(malformed.len(), 3);
+    assert!(malformed.iter().all(|reference| reference.keys().is_none()));
+    assert_eq!(
+        references(&by_name["tolerated-ref-path-empty"]),
+        vec![reference("p1", None, None)]
+    );
+    let without_property = references(&by_name["atom-ref-path-without-property"]);
+    assert_eq!(without_property.len(), 1);
+    assert_eq!(without_property[0].path, None);
 }
 
 #[test]
@@ -647,7 +882,7 @@ fn the_fixtures_are_what_the_crate_writes() {
 fn names_json_is_the_vocabulary() {
     // DR-0068 (a), (i): `names.json` lists `ref`'s `path` and states that
     // `property` holds a property id (FR-COLLAB-069).
-    let text = fs::read_to_string(fixtures().join(NAMES)).expect("names.json");
+    let text = fs::read_to_string(fixtures().join(NAMES)).or_fail("names.json");
     let names = read_json(&text);
     assert_eq!(names, names_json());
     let reference = &names["elements"]["ref"]["attributes"];

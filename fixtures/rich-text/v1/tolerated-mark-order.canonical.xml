@@ -1,1 +1,1 @@
-<rich-text v="1"><p><link href="h"><b>x</b></link><b><i>y</i></b><s><code>z</code></s></p></rich-text>
+<rich-text v="1"><p><link href="h"><b>x</b></link><b><i>y</i></b><i><s>z</s></i></p></rich-text>
