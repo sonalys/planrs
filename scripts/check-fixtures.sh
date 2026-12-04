@@ -33,6 +33,9 @@ error() {
 # (`git fetch origin main:main`): a missing one fails, never passes. The
 # check of names.json needs jq.
 # -----------------------------------------------------------------------
+# TODO(DR-0068 package 5): in CI, compare against a fetched origin/main
+# (`git fetch origin main` in the job, FIXTURES_BASE=origin/main): the
+# checkout holds no local `main`, and a missing base fails.
 append_only="${FIXTURES_APPEND_ONLY:-0}"
 base_ref="${FIXTURES_BASE:-main}"
 

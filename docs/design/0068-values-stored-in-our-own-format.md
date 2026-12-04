@@ -291,7 +291,11 @@ Settled with package 1 (the crate `planrs-richtext`):
   as the nearest double, a whole one of magnitude at most 2^53 − 1 is held
   and spelled as that integer (`2.0` is 2), and any other is spelled as
   `JSON.stringify` spells it (`1e+300`), so a JavaScript implementation
-  spells the same. The size cost is pinned by a test: a 1,000-byte link
+  spells the same. A `json` attribute whose JSON holds a number past the
+  double range (`1e400`) or nests more than 127 arrays and objects (the
+  JSON reader's limit) is malformed, and the document reads as literal
+  text; a JavaScript reader checks both itself, since `JSON.parse` does
+  neither. The size cost is pinned by a test: a 1,000-byte link
   over 248 mentions spells 261,458 bytes from an 8,250-byte input and is
   accepted, and one more mention is refused. An attribute the format
   lists is spelled as it reads: one of the wrong type as its default (an

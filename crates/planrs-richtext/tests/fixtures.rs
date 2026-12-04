@@ -694,6 +694,17 @@ fn definitions() -> Vec<Fixture> {
             ] }] }]),
         )
         .not_canonical(),
+        // A json attribute's JSON nests at most 127 arrays and objects (the
+        // JSON reader's limit, which a JavaScript reader must keep too).
+        value(
+            "unknown-mark-json-nested-127",
+            &format!(
+                r#"<p><_--x-n json="{}{}">x</_--x-n></p>"#,
+                "[".repeat(127),
+                "]".repeat(127)
+            ),
+        )
+        .not_canonical(),
         // Not rich text: literal text, as a writer stores it.
         raw(
             "literal-plain-text",
@@ -934,6 +945,22 @@ fn definitions() -> Vec<Fixture> {
         )
         .literal(),
         raw("literal-empty-string", "").literal(),
+        // A json attribute past what JSON reads: a number past the double
+        // range, and JSON nested past 127 arrays and objects.
+        raw(
+            "literal-json-number-out-of-range",
+            r#"<rich-text v="1"><p><_--x-n json="1e400">x</_--x-n></p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-json-nested-too-deep",
+            &format!(
+                r#"<rich-text v="1"><p><_--x-n json="{}{}">x</_--x-n></p></rich-text>"#,
+                "[".repeat(128),
+                "]".repeat(128)
+            ),
+        )
+        .literal(),
         // Depth: the label's limit, and too deep only as it reads (text
         // loose in a list reads two levels deeper, as an item's paragraph).
         value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),
