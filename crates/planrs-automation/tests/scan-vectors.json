@@ -1,5 +1,5 @@
 {
-  "about": "The chips of an expression's code and its calls of old (DR-0070, FR-AUTO-112-FR-AUTO-114), read by the Rust scanner (crates/planrs-automation/src/dsl/service/scan.rs) and the expression field's (web/src/lib/models/expressionDocument.ts). Each found: its kind (value, column, or old), where it is in UTF-16 code units (a chip's name; a call of old from its name to past its '('), and the ids a chip names (a value's document, and its property, block, field, row, or cell; a column's id), or whether a call of old is written exactly old(<value chip>).",
+  "about": "The chips of an expression's code and its calls of old (DR-0070, FR-AUTO-112-FR-AUTO-114), read by the Rust scanner (crates/planrs-automation/src/dsl/service/scan.rs), and to be read by the expression field's (web/src/lib/models/expressionDocument.ts, package 3). Each found: its kind (value, column, or old), where it is in UTF-16 code units (a chip's name; a call of old from its name to past its '('), and the ids a chip names (a value's document, and its property, block, field, row, or cell; a column's id), or whether a call of old is written exactly old(<value chip>).",
   "cases": [
     {
       "name": "a property's chip",
@@ -108,6 +108,18 @@
           "column": "0190a000-0000-7000-8000-00000000c011",
           "from": 2,
           "to": 44
+        }
+      ]
+    },
+    {
+      "name": "a column chip after an optional dot",
+      "text": "r?.v_col_0190a000_0000_7000_8000_00000000c011",
+      "found": [
+        {
+          "kind": "column",
+          "column": "0190a000-0000-7000-8000-00000000c011",
+          "from": 3,
+          "to": 45
         }
       ]
     },
@@ -308,9 +320,15 @@
       ]
     },
     {
-      "name": "old after a dot is no call",
+      "name": "old after a dot is a call of no chip",
       "text": "x.old(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
       "found": [
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 2,
+          "to": 6
+        },
         {
           "kind": "value",
           "document": "0190a000-0000-7000-8000-00000000d0c1",
@@ -318,6 +336,60 @@
           "property": "0190a000-0000-7000-8000-000000000001",
           "from": 6,
           "to": 86
+        }
+      ]
+    },
+    {
+      "name": "old with a bang, Rhai's call with the caller's scope",
+      "text": "old!(v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 0,
+          "to": 5
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 5,
+          "to": 85
+        }
+      ]
+    },
+    {
+      "name": "old with a bang and spaces",
+      "text": "old ! (v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
+        {
+          "kind": "old",
+          "chip": false,
+          "from": 0,
+          "to": 7
+        },
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 7,
+          "to": 87
+        }
+      ]
+    },
+    {
+      "name": "old before an inequality is no call",
+      "text": "old != (v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_000000000001)",
+      "found": [
+        {
+          "kind": "value",
+          "document": "0190a000-0000-7000-8000-00000000d0c1",
+          "at": "property",
+          "property": "0190a000-0000-7000-8000-000000000001",
+          "from": 8,
+          "to": 88
         }
       ]
     },

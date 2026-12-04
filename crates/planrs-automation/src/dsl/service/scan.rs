@@ -18,9 +18,10 @@
 //! ```
 //!
 //! `FIELD` is one or more name characters. A value chip is a name in the
-//! code that is not after a `.`; a column chip is one right after a `.`.
-//! Any call of `old` (not after a `.`) is reported, as a chip's when it is
-//! written exactly `old(<value chip>)`.
+//! code that is not after a `.`; a column chip is one right after a `.`
+//! (`?.` too). Every call of `old` (`old(`, `old!(`, `x.old(`) is reported,
+//! as a chip's when it is written exactly `old(<value chip>)`, not after a
+//! `.`.
 //!
 //! Code is told from text as Rhai tells it: string and character literals
 //! (a backslash escapes the next character, also a line break, `\r\n`
@@ -28,7 +29,8 @@
 //! `##"…"##`), templates (`` `…` ``, in which ```` `` ```` is a backtick,
 //! `\${` is `${`, and `${` starts code that its own closing `}` ends), and
 //! comments (`//` to a line feed or a carriage return, `/* … */`, nested).
-//! The field's scanner reads the same cases (`tests/scan-vectors.json`).
+//! The field's scanner will read the same cases (`tests/scan-vectors.json`,
+//! package 3).
 //! The scan is one pass, with no recursion, and ends on any text.
 
 use std::ops::Range;
@@ -310,10 +312,17 @@ fn walk(chars: &Chars, mut found: impl FnMut(What, usize, usize)) -> Place {
                             .unwrap_or_default()
                             .iter()
                             .collect();
-                        if name == "old" && !after_dot {
-                            let (bracket, _) = trivia(chars, index);
+                        if name == "old" {
+                            // `old(`, `old!(` (Rhai's call with the
+                            // caller's scope), and a method `x.old(`: only
+                            // `old(<chip>)` not after a `.` is a chip's.
+                            let (mut bracket, _) = trivia(chars, index);
+                            if chars.get(bracket) == Some('!') {
+                                bracket = trivia(chars, bracket + 1).0;
+                            }
                             if chars.get(bracket) == Some('(') {
-                                let chip = bracket == index && old_chip(chars, bracket + 1);
+                                let chip =
+                                    !after_dot && bracket == index && old_chip(chars, bracket + 1);
                                 found(What::Old { chip }, start, bracket + 1);
                             }
                         } else if after_dot {
@@ -722,6 +731,8 @@ mod tests {
             "v_col_0190a000_0000_7000_8000_00000000c011",
             "_f_checked",
             "old(",
+            "!",
+            "?.",
             "\r",
             "\r\n",
             "##",

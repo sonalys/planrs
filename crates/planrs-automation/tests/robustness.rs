@@ -1022,19 +1022,24 @@ fn no_definition_stops_what_reads_it() {
     report(&findings);
 }
 
-/// Chips and calls of `old`, each by its line, its column (in characters,
-/// from 1), and its name (`old(` for a call).
-type Places = BTreeSet<(usize, usize, String)>;
+/// A chip or a call of `old` by its line, its column (in characters, from
+/// 1), and its name (`old(` for a call).
+type Place = (usize, usize, String);
+type Places = BTreeSet<Place>;
 
 /// Where Rhai's own syntax tree holds a chip or a call of `old` (DR-0070),
 /// each as its line, its column (in characters, from 1), and what it is:
 /// a value chip's or a column chip's name, or `old(`; and the parameters
 /// of the functions written in it. None when Rhai does not compile it.
 fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
+    let is_chip = |name: &str| dsl::value_chip(name).is_some() || dsl::column_chip(name).is_some();
     let mut engine = rhai::Engine::new_raw();
     engine.set_optimization_level(rhai::OptimizationLevel::None);
     let ast = engine.compile_expression(text).ok()?;
     let mut found = BTreeSet::new();
+    // Chips Rhai holds as no value: a map's key, a function's or a method's
+    // name, which the checker refuses (DR-0070).
+    let mut elsewhere = BTreeSet::new();
     ast.walk(&mut |path: &[rhai::ASTNode<'_>]| {
         let entry = match path.last() {
             Some(rhai::ASTNode::Expr(rhai::Expr::Variable(variable, _, position)))
@@ -1047,8 +1052,22 @@ fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
             {
                 Some((*position, property.2.to_string()))
             }
-            Some(rhai::ASTNode::Expr(rhai::Expr::FnCall(call, position))) if call.name == "old" => {
-                Some((*position, "old(".to_owned()))
+            Some(rhai::ASTNode::Expr(
+                rhai::Expr::FnCall(call, position) | rhai::Expr::MethodCall(call, position),
+            )) if call.name == "old" => Some((*position, "old(".to_owned())),
+            Some(rhai::ASTNode::Expr(
+                rhai::Expr::FnCall(call, _) | rhai::Expr::MethodCall(call, _),
+            )) if is_chip(&call.name) => {
+                elsewhere.insert(call.name.to_string());
+                None
+            }
+            Some(rhai::ASTNode::Expr(rhai::Expr::Map(map, _))) => {
+                for (key, _) in &map.0 {
+                    if is_chip(&key.name) {
+                        elsewhere.insert(key.name.to_string());
+                    }
+                }
+                None
             }
             _ => None,
         };
@@ -1059,12 +1078,12 @@ fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
         }
         true
     });
-    let params = ast
-        .iter_functions()
-        .flat_map(|function| function.params)
-        .map(str::to_owned)
-        .collect();
-    Some((found, params))
+    elsewhere.extend(
+        ast.iter_functions()
+            .flat_map(|function| function.params)
+            .map(str::to_owned),
+    );
+    Some((found, elsewhere))
 }
 
 /// Rhai that compiles, built of terms holding chips in code, in text, and
@@ -1097,6 +1116,14 @@ fn chip_expression(rng: &mut Rng) -> String {
         "@.filter(|t| t.checked && t.% > @).len()",
         "if @ { @ } else { \"@\" }",
         "x.%",
+        // Chips where Rhai holds no value, which the checker refuses: a
+        // key, a function, a method.
+        "#{ @: 1 }.len()",
+        "@(1)",
+        "x.%()",
+        "old!(@)",
+        "@.old()",
+        "r?.%",
     ];
     let mut text = String::new();
     for index in 0..=rng.below(5) {
@@ -1142,7 +1169,8 @@ fn scanned_chips(text: &str) -> Places {
 // DR-0070: for every expression Rhai compiles (the scanner's shared cases
 // and the fuzzed ones), the chips and calls of `old` the scanner finds are
 // those Rhai's own syntax tree holds, where it holds them; a chip the tree
-// holds nowhere is a function's parameter, which the checker refuses.
+// holds as no value (a function's parameter, a map's key, a function's or a
+// method's name) is one the checker refuses.
 #[test]
 fn the_scanner_reads_chips_as_rhai_does() {
     let vectors: Value = serde_json::from_str(include_str!("scan-vectors.json")).unwrap();
@@ -1157,24 +1185,29 @@ fn the_scanner_reads_chips_as_rhai_does() {
     texts.extend((0..rounds(3_000)).map(|_| chip_expression(&mut rng)));
     let mut compared = 0;
     for text in texts {
-        // Rhai counts a lone carriage return as a line of its own; the
-        // positions are compared on text without one.
-        if text.contains('\r') {
-            continue;
-        }
-        let Some((rhai, params)) = rhai_chips(&text) else {
+        let Some((rhai, elsewhere)) = rhai_chips(&text) else {
             continue;
         };
-        // Each line's chips by name, counted: Rhai's columns are a character
-        // short after a template's `\${`, which it reads past uncounted.
-        let by_line = |found: &Places| {
-            let mut counted: BTreeMap<(usize, String), usize> = BTreeMap::new();
-            for (line, _, name) in found {
-                *counted.entry((*line, name.clone())).or_default() += 1;
+        let scanned = scanned_chips(&text);
+        // Where each is: its line and column; each line's names, counted,
+        // after a template's `\${`, past which Rhai counts a column short;
+        // and the whole text's names, counted, with a carriage return, which
+        // Rhai counts as a line of its own.
+        let key: fn(&Place) -> Place = if text.contains('\r') {
+            |(_, _, name)| (0, 0, name.clone())
+        } else if text.contains("\\${") {
+            |(line, _, name)| (*line, 0, name.clone())
+        } else {
+            |place| place.clone()
+        };
+        let counted = |found: &Places| {
+            let mut counted: BTreeMap<Place, usize> = BTreeMap::new();
+            for place in found {
+                *counted.entry(key(place)).or_default() += 1;
             }
             counted
         };
-        let (rhai, scanned) = (by_line(&rhai), by_line(&scanned_chips(&text)));
+        let (rhai, scanned) = (counted(&rhai), counted(&scanned));
         for (place, count) in &rhai {
             assert!(
                 scanned.get(place).is_some_and(|found| found >= count),
@@ -1183,7 +1216,7 @@ fn the_scanner_reads_chips_as_rhai_does() {
         }
         for (place, count) in &scanned {
             assert!(
-                rhai.get(place) == Some(count) || params.contains(&place.1),
+                rhai.get(place) == Some(count) || elsewhere.contains(&place.2),
                 "{text:?}: the scanner found {place:?}, which Rhai holds as {rhai:?}"
             );
         }
