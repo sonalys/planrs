@@ -134,7 +134,9 @@ The behavior is specified in [`product.spec.md`](../specs/product.spec.md)
 - **Invariants** — The limits of size, count, depth, and key shape still
   refuse an update (`FR-COLLAB-038`); a shared type is never a field
   (`NFR-RELIABILITY-025`); nothing a member writes stops the core or the
-  server (`NFR-AUTO-002`, `NFR-RELIABILITY-030`).
+  server (`NFR-AUTO-002`, `NFR-RELIABILITY-030`). A number reads back as
+  the very number written: `serde_json` parses with `float_roundtrip`,
+  never to a neighbouring float.
 - **Follow-up** — Table rows and cells take the same rules in DR-0060
   stage 3; free-form scripts replace `FR-AUTO-084`'s kind check.
 
