@@ -64,7 +64,7 @@ The user decided:
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-112`–`FR-AUTO-128`).
+(`FR-AUTO-112`–`FR-AUTO-129`).
 
 ## Decision
 
@@ -128,7 +128,8 @@ The behavior is specified in
 7. **Copies and pastes.** Duplicating a page keeps its property ids and
    rewrites its automations' chips to the copy's document id (and block
    ids, where the copy's blocks get new ones). A chip pasted into another
-   page's automation keeps pointing at its first page: a read of another
+   page's automation keeps pointing at its first page (`FR-AUTO-129`,
+   `FR-AUTO-117`): a read of another
    document, which runs beside the write as DR-0063 says, and never a
    trigger.
 8. **The field's chip is the page's reference chip.** The page's
@@ -175,7 +176,7 @@ The behavior is specified in
 Each package leaves `main` working; the Rust side reads both stored shapes
 until package 6.
 
-0. This record and `FR-AUTO-112`–`FR-AUTO-128`.
+0. This record and `FR-AUTO-112`–`FR-AUTO-129`.
 1. The language: the scanner, templates, chips typed from the documents
    and missing ones told, `old(<chip>)`, completion after a chip.
 2. Derivation and the web model: resolving stored shape 2 beside the old
