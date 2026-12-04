@@ -1167,10 +1167,17 @@ is subject to this spike goes when package 5 accepts it.
   drops it silently and takes back the older step under it as well.
   Package 5 therefore keeps each label editor's own manager per bound `doc`,
   as now, and the page editor's manager takes no transaction whose every
-  change lies inside a label: the page editor makes the manager
-  `yUndoPlugin` would make, with that `captureTransaction` predicate over
-  `transaction.changed`, and passes it as `yUndoOptions.undoManager`. Adding
-  or removing a `label` changes the root itself and stays the page's step.
+  change lies inside a label. The page editor wraps the `captureTransaction`
+  of the manager `yUndoPlugin` made, where it already widens that manager's
+  scope (`addToScope` in `RichTextEditor.svelte`), with that predicate over
+  `transaction.changed`; the wrapped rule still refuses what the plugin's
+  refuses (`addToHistory: false`). That is what the spike tests
+  (`skipTypingInLabels`). The page editor does not build a manager of its
+  own and pass it as `yUndoOptions.undoManager`: that manager would have to
+  copy the plugin's tracked origins, delete filter, and `addToHistory`
+  capture, and the plugin skips its destroy-listener cleanup for a manager
+  it was given. Adding or removing a `label` changes the root itself and
+  stays the page's step.
 - **No manager is lent to the label editors.** A label editor that borrows
   the page's manager (`yUndoOptions.undoManager`) keeps its typing undoable
   across a removal and its undo (Yjs follows removed text to its restored
@@ -1207,10 +1214,11 @@ is subject to this spike goes when package 5 accepts it.
   survives this; with no save on blur (`FR-CHECK-087`) it is not. Accepted:
   the label comes back as it was when removed.
 
-Row 5 keeps its scope: the predicate and the manager the page editor
-passes, the row keyed by its element, the core removing a label with its
-entry, and the re-add with the label are how it meets `FR-CHECK-080` and
-`FR-CHECK-082`, and its tests take over what they keep of the spike's.
+Row 5 keeps its scope: the predicate the page editor wraps around its
+manager's capture, the row keyed by its element, the core removing a label
+with its entry, and the re-add with the label are how it meets
+`FR-CHECK-080` and `FR-CHECK-082`, and its tests take over what they keep
+of the spike's.
 
 ## Code anchors
 
