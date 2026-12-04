@@ -228,14 +228,21 @@ describe('entries changed on two devices at once', () => {
     const first = checklistPage(['<p>A</p>', '<p>B</p>', '<p>C</p>'])
     const second = secondCopy(first)
 
-    // This device ticks A, indents B under A, and adds D after C.
+    // This device ticks A, indents B under A, and pastes D, an entry that
+    // points at a page, after C.
     await toggleChecklist(row('e1'), checklist)
     await indentChecklistItem(row('e2'), 1, checklist)
-    await setChecklistList(checklist, [
-      ...checklistListFor(checklist),
-      { $ref: 'f0000000-0000-7000-8000-00000000000d' as DocumentId },
-    ])
-    // The list names a page, which the entry now points at.
+    pasteChecklistEntries(
+      row('e3'),
+      [
+        {
+          html: '',
+          text: 'D',
+          page: { $ref: 'f0000000-0000-7000-8000-00000000000d', label: 'title', done: 'done' },
+        },
+      ],
+      checklist,
+    )
     const pointing = entries(first).at(-1)
 
     // The other relabels A, moves C to the top, and adds E first.

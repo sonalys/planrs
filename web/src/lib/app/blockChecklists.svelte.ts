@@ -37,7 +37,7 @@ import {
   checklistEntryPages,
   checklistViewItems,
 } from '@/lib/models/checklistView'
-import { type DocumentId, newSectionId, tryDocumentId } from '@/lib/models/ids'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import {
   type CoreBlock,
   isReferenceAnnotation,
@@ -1026,8 +1026,7 @@ function longestOrdered<T>(values: readonly T[], place: (value: T) => number): S
  * and the indents it changes are written as each entry's field. Nothing
  * else is written, so entries another person added, moved, ticked, or
  * relabelled meanwhile keep that change, and an entry another person
- * removed stays removed (FR-CHECK-068). A list entry that names a document
- * and no entry becomes an entry that points at that page.
+ * removed stays removed (FR-CHECK-068).
  */
 function writeEntryChecklist(
   state: BlockChecklistState,
@@ -1066,26 +1065,11 @@ function writeEntryChecklist(
       }
       // Shown when the change was made and gone now: removed meanwhile.
       if (baseById.has(id)) continue
+      // Every writer that adds an entry remembers it first (a new entry, a
+      // paste, the undo of a removal); an id this session never knew names
+      // no entry, and nothing is added for it.
       const known = knownEntryBlocks.get(id)
-      if (known) {
-        shown.push({ id, indent, add: known })
-        continue
-      }
-      const mapping = checklistEntryMapping(annotation)
-      const entryId = newSectionId() as string
-      shown.push({
-        id: entryId,
-        indent,
-        add: {
-          id: entryId,
-          type: 'entry',
-          page: {
-            $ref: annotation.$ref,
-            label: mapping.label || 'title',
-            done: mapping.done || 'done',
-          },
-        },
-      })
+      if (known) shown.push({ id, indent, add: known })
     }
     // What keeps its order stays; the rest of the entries already there goes
     // before the one that follows it, from the last entry up, so what
