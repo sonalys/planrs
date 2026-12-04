@@ -1,4 +1,5 @@
-import { tryDocumentId } from '@/lib/models/ids'
+import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
+import { type DocumentId, tryDocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import { richTextToPlainText } from './richText'
 
@@ -133,6 +134,30 @@ export function clipboardEntryBlocks(
     })
   }
   return blocks
+}
+
+/**
+ * DR-0060, FR-CHECK-041: the entry blocks of a new checklist made from
+ * copied entries (`clipboardEntryBlocks`), indented as a checklist of their
+ * own: the first at the top, and each at most one deeper than the one
+ * before it.
+ */
+export function newChecklistEntryBlocks(
+  entries: readonly ChecklistClipboardEntry[],
+  newId: () => string,
+): CoreBlock[] {
+  const blocks = clipboardEntryBlocks(entries, newId)
+  const indents = normalizeChecklistIndents(
+    blocks.map((block) => ({
+      $ref: block.id as DocumentId,
+      ...(typeof block.indent === 'number' ? { indent: block.indent } : {}),
+    })),
+  )
+  return blocks.map((block, at) => {
+    const { indent: _indent, ...rest } = block
+    const indent = indents[at]?.indent ?? 0
+    return indent > 0 ? { ...rest, indent } : rest
+  })
 }
 
 /** Remove the entries a paste created, leaving every other entry untouched. */

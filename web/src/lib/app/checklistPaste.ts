@@ -1,12 +1,17 @@
 import * as Y from 'yjs'
 import { readPageState } from '@/lib/api/documentSockets'
-import { errorText, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  errorText,
+  parseSnapshot,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
-import type { PageBlockPlace } from '@/lib/collab/pageBlocks'
 import {
   type ChecklistClipboardEntry,
   clipboardEntryBlocks,
   insertChecklistEntriesAfter,
+  newChecklistEntryBlocks,
   removeChecklistEntries,
 } from '@/lib/editor/checklistClipboard'
 import { onClipboardCommand } from '@/lib/editor/clipboardCommands'
@@ -16,7 +21,10 @@ import {
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
-import { checklistEntryAnnotation } from '@/lib/models/checklistView'
+import {
+  checklistEntryAnnotation,
+  checklistEntryPages,
+} from '@/lib/models/checklistView'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   type DocumentId,
@@ -41,7 +49,6 @@ import {
   blockChecklistForSection,
   blockChecklistKey,
   buildBlockChecklistItems,
-  loadBlockChecklist,
   notePendingChecklistList,
   primeBlockChecklist,
   rememberEntryBlock,
@@ -55,16 +62,13 @@ import {
   updateLinkedChecklistArray,
 } from './linkedChecklist.svelte'
 import { noticesState, showWarning } from './notices.svelte'
-import { applySectionValues } from './pageDocument.svelte'
+import { applySectionValues, writePageBlocks } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import {
   findPageSection,
-  insertPageSection,
   isReadOnlyView,
-  pageSectionIndex,
   type PageSectionKey,
   pageSectionsState,
-  removeSection,
   savePageSection,
 } from './pageSections.svelte'
 import { routingState } from './routing.svelte'
@@ -314,17 +318,23 @@ export function newChecklistBlock(sectionId: SectionId): PageSectionEntry {
 }
 
 /**
- * Right after page block `id`, found where it is when the write is made
- * (FR-SECTION-113); the top of the page when `id` is not a page block.
+ * The page block right after page block `id` as the page shows it now
+ * (FR-SECTION-113): the first block when `id` is not a page block, and null
+ * when `id` is the last.
  */
-function afterSection(id: PageSectionKey): PageBlockPlace {
-  return pageSectionIndex(id) >= 0 ? { after: id } : 0
+function pageBlockAfter(id: PageSectionKey): string | null {
+  const sections = pageSectionsState.pageSections
+  const at = sections.findIndex((section) => section.id === id)
+  return sections[at + 1]?.id ?? null
 }
 
 /**
- * Pasting copied checklist entries always creates a new checklist block. Its
- * content lives in a checklist document of its own, so the copied rows are
- * independent of the page's existing checklist or linked view.
+ * FR-CHECK-041, FR-CHECK-054, DR-0060: pasting copied checklist entries into
+ * page text whose editor does not add blocks itself makes a new checklist
+ * block right after block `sectionId`, holding new entry blocks
+ * (`newChecklistEntryBlocks`) and no document, written with the page in one
+ * update. One step of the page's history takes the block away with its
+ * entries (FR-CHECK-011); redo puts them back as they were then.
  */
 export function pasteChecklistSection(
   sectionId: PageSectionKey,
@@ -333,58 +343,40 @@ export function pasteChecklistSection(
   if (!requirePageWrite()) return
   if (!pageSectionsState.isTemplatePage) return
   const pageId = routingState.selectedId
-  const work = (async () => {
-    const createdSource = await createChecklistSourceDocument(
-      entries,
-      pageId ?? undefined,
-    )
-    if (!createdSource) return null
-    if (routingState.selectedId !== pageId) return null
-    // FR-CHECK-041, FR-CHECK-054: a checklist block of this page that names
-    // the list just made.
-    const block: PageSectionEntry = {
-      id: newSectionId(),
-      type: 'checklist',
-      checklist: { $ref: createdSource.id },
-    }
-    const inserted = await insertPageSection(afterSection(sectionId), block)
-    if (!inserted) return null
-    // Seed the block from the annotations just written. Reading the new
-    // document back over a fresh socket can race the server persistence.
-    const items = await buildBlockChecklistItems(
-      block.id,
-      createdSource.annotations,
-      blockChecklistKey(createdSource.id, 'checklist'),
-    )
-    primeBlockChecklist(
-      createdSource.id,
-      'checklist',
-      block.id,
-      createdSource.annotations,
-      items,
-    )
-    return block
-  })()
-  void work
-    .then((block) => {
-      if (!block) return
-      pushPageHistory({
-        undo: async () => {
-          if (routingState.selectedId !== pageId) return
-          const current = findPageSection(block.id)
-          if (current) await removeSection(current)
-        },
-        redo: async () => {
-          if (routingState.selectedId !== pageId) return
-          await insertPageSection(afterSection(sectionId), block)
-          const source = block.checklist?.$ref
-          if (source) void loadBlockChecklist(block.id, source, 'checklist')
-        },
+  const block: PageSectionEntry = { id: newSectionId(), type: 'checklist' }
+  let inside = newChecklistEntryBlocks(entries, newSectionId)
+  if (inside.length === 0) return
+  const add = () =>
+    writePageBlocks((document, made) => {
+      made(
+        document.addBlocks(
+          JSON.stringify([
+            { block, before: pageBlockAfter(sectionId) },
+            ...inside.map((entry) => ({ block: entry, parent: block.id })),
+          ]),
+        ),
+      )
+      for (const page of checklistEntryPages(inside)) {
+        made(document.setReference(page.$ref, 'properties'))
+      }
+    })
+  if (!add()) return
+  pushPageHistory({
+    undo: () => {
+      if (routingState.selectedId !== pageId) return
+      writePageBlocks((document, made) => {
+        const held = readBlocksInside(document, block.id)
+        if (held.length > 0) {
+          inside = held.map(({ parent: _parent, ...entry }) => entry)
+        }
+        made(document.removeBlockTrees(JSON.stringify([block.id])))
       })
-    })
-    .catch((error) => {
-      noticesState.editorError = errorText(error)
-    })
+    },
+    redo: () => {
+      if (routingState.selectedId !== pageId) return
+      add()
+    },
+  })
 }
 
 /**

@@ -1,12 +1,21 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { DocumentSocket } from '@/lib/api/socket'
-import { initWasm, readBlocksInside, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  initWasm,
+  parseSnapshot,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { documentId, newSectionId } from '@/lib/models/ids'
 import { accessState } from './access.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
-import { newChecklistBlock, pasteChecklistEntries } from './checklistPaste'
+import {
+  newChecklistBlock,
+  pasteChecklistEntries,
+  pasteChecklistSection,
+} from './checklistPaste'
 import { workspace } from './connection.svelte'
 import { pageDocumentState, refreshSnapshot } from './pageDocument.svelte'
 import { stepPageHistory } from './pageHistory'
@@ -203,6 +212,53 @@ describe('pasting entries into a checklist of entry blocks', () => {
       ids,
     )
     expect(batches).toEqual([])
+  })
+
+  // FR-CHECK-041, FR-CHECK-054, FR-CHECK-011, FR-SECTION-012
+  it('pastes into page text a new checklist block after the caret block, holding new entry blocks', async () => {
+    const first = newSectionId()
+    const { document, sent } = openChecklistPage(first, ['<p>One</p>'])
+    const batches = spyBatches()
+    const top = () => parseSnapshot(document).blocks?.map((block) => block.id)
+
+    pasteChecklistSection(first, [
+      { html: '<p>Pack</p>', text: 'Pack', indent: 1, done: true },
+      {
+        html: 'Plan',
+        text: 'Plan',
+        page: { $ref: POINTED, label: 'title', done: 'done' },
+      },
+    ])
+
+    const [, pasted] = top() ?? []
+    expect(top()).toHaveLength(2)
+    expect(parseSnapshot(document).blocks?.[1]).toEqual({
+      id: pasted,
+      type: 'checklist',
+    })
+    const entries = readBlocksInside(document, pasted ?? '')
+    expect(entries.map(({ checked, label, page }) => ({ checked, label, page }))).toEqual([
+      { checked: true, label: '<p>Pack</p>', page: undefined },
+      {
+        checked: undefined,
+        label: undefined,
+        page: { $ref: POINTED, label: 'title', done: 'done' },
+      },
+    ])
+    // A checklist of its own: its first entry at the top.
+    expect(entries[0]?.indent ?? 0).toBe(0)
+    expect(JSON.parse(document.references())).toEqual({ [POINTED]: 'properties' })
+    expect(sent).toHaveLength(1)
+    expect(batches).toEqual([])
+
+    // One step takes the block away with its entries; redo brings both.
+    await stepPageHistory('undo')
+    expect(top()).toEqual([first])
+    await stepPageHistory('redo')
+    expect(top()).toEqual([first, pasted])
+    expect(readBlocksInside(document, pasted ?? '').map(({ id }) => id)).toEqual(
+      entries.map(({ id }) => id),
+    )
   })
 
   // FR-CHECK-050, FR-CHECK-043

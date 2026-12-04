@@ -88,7 +88,8 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   page history with the editor's usual keyboard shortcuts.
 - **FR-SECTION-012** When a writer pastes copied or cut checklist entries into
   a page, the system shall create a new checklist block after the block that
-  holds the caret, whose entries are new entries as described in FR-CHECK-040.
+  holds the caret, whose entries are new entries as described in FR-CHECK-040,
+  each a block of the page inside the new block (DR-0060).
 - **FR-SECTION-013** A heading shall be a native rich-text heading inside a
   text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
   from the page document.
@@ -1147,7 +1148,10 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   local rows. `PageSections.structure.browser.test.ts` selects all on the "All
   features" structure, cuts, pastes, and asserts the rendered structure equals
   the original with no quotation or plain list, the pasted checklist editable,
-  and both views still views. Verified in the running app on the seeded "All
+  and both views still views; a pasted checklist is a block naming no list,
+  with new entry blocks inside it that the page editor adds in the same step
+  (`pageSectionsFromClipboard` returning the blocks and what lies inside
+  them; `insertPageSections` in `RichTextEditor.svelte`). Verified in the running app on the seeded "All
   features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
   rows, and checked states, before and after a reload (`pastePageBlocks` and
   `cloneTableForPaste` in `pageSections.svelte.ts`).

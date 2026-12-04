@@ -1,4 +1,6 @@
+import type { NewPageBlock } from '@/lib/collab/pageBlocks'
 import {
+  newChecklistEntryBlocks,
   parseChecklistClipboard,
   serializeChecklistClipboard,
   type ChecklistClipboardEntry,
@@ -15,7 +17,6 @@ import {
   tryDocumentId,
   trySectionId,
   tryTableRowKey,
-  type DocumentId,
   type SectionId,
 } from '@/lib/models/ids'
 import type {
@@ -54,7 +55,7 @@ export type PageClipboardBlock =
   | { type: 'text'; html: string }
   /**
    * Checklist entries, also of a whole checklist block; a paste makes them a
-   * checklist block of the page with a new list (FR-CHECK-054).
+   * checklist block of the page holding new entries (FR-CHECK-054).
    */
   | { type: 'checklist'; entries: ChecklistClipboardEntry[] }
   /** A table the page owns, with its columns, rows, and cell links. */
@@ -311,13 +312,8 @@ export function imageClipboardHtml(image: ImageBlockConfig, src: string): string
 /** How a pasted block becomes a block of the page it lands on. */
 export interface PageBlockPasteTools {
   newSectionId: () => SectionId
-  /**
-   * Make the copied entries a checklist of this page and return the list that
-   * holds them, or null when none of them could be created.
-   */
-  createChecklist: (
-    entries: ChecklistClipboardEntry[],
-  ) => Promise<DocumentId | null>
+  /** Whether the page can hold a checklist; if not, one is left out. */
+  checklists: boolean
   /**
    * Give a pasted table its own copies of the rows made for the copied table.
    * `sectionId` is the pasted table's block, which those copies belong to.
@@ -337,15 +333,25 @@ export interface PageBlockPasteTools {
   ) => Promise<CanvasSectionConfig>
 }
 
+/** What a paste of page blocks adds to the page. */
+export interface PastedPageBlocks {
+  /** The page blocks, in order. */
+  sections: PageSectionEntry[]
+  /** The blocks inside them (a pasted checklist's entries, DR-0060). */
+  inside: NewPageBlock[]
+}
+
 /**
- * Turn clipboard blocks into the page blocks a paste inserts, in order. A
- * block that cannot be rebuilt is left out; the others still paste.
+ * Turn clipboard blocks into the page blocks a paste inserts, in order, and
+ * the blocks inside them. A block that cannot be rebuilt is left out; the
+ * others still paste.
  */
 export async function pageSectionsFromClipboard(
   blocks: readonly PageClipboardBlock[],
   tools: PageBlockPasteTools,
-): Promise<PageSectionEntry[]> {
+): Promise<PastedPageBlocks> {
   const sections: PageSectionEntry[] = []
+  const inside: NewPageBlock[] = []
   for (const block of blocks) {
     if (block.type === 'text') {
       sections.push({
@@ -400,15 +406,15 @@ export async function pageSectionsFromClipboard(
       })
       continue
     }
-    const list = await tools.createChecklist(block.entries)
-    if (!list) continue
-    // FR-CHECK-041, FR-CHECK-054: a pasted checklist is a checklist block of
-    // the page with a new list of its own, never the copied block's list.
-    sections.push({
-      id: tools.newSectionId(),
-      type: 'checklist',
-      checklist: { $ref: list },
-    })
+    if (!tools.checklists) continue
+    // FR-CHECK-041, FR-CHECK-054, DR-0060: a pasted checklist is a checklist
+    // block of the page holding new entry blocks of its own, never the copied
+    // block or its entries; it makes no document.
+    const id = tools.newSectionId()
+    const entries = newChecklistEntryBlocks(block.entries, tools.newSectionId)
+    if (entries.length === 0) continue
+    sections.push({ id, type: 'checklist' })
+    inside.push(...entries.map((entry) => ({ block: entry, parent: id })))
   }
-  return sections
+  return { sections, inside }
 }

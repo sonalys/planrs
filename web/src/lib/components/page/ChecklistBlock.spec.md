@@ -270,7 +270,9 @@ remain references.
   checklist together with other page content and pastes it into page text, the
   system shall recreate that checklist as a checklist block at its place among
   the pasted blocks, with its entries, indentation, and checked states, and not
-  as plain text, a list, or a quotation.
+  as plain text, a list, or a quotation. The pasted entries shall be new entry
+  blocks of the page inside that block, written with the pasted blocks, and
+  the paste shall make no document.
 - **FR-CHECK-046** A checklist view shall present its entries read-only to
   every user, including a writer of the view's source: the system shall not
   toggle, relabel, add, remove, indent, reorder, cut, or paste entries through
@@ -347,9 +349,11 @@ remain references.
 - **FR-CHECK-054** Each checklist block of a page shall hold its own entries:
   when a writer adds a checklist with the block menu or a slash command,
   pastes one, or unlinks a view of one, the system shall give that block
-  entries of its own (entry blocks inside it, `FR-CHECK-070`, or, for a
-  pasted checklist, an unlinked view, and a new checklist on a page whose own
-  checklist section holds entries, a list document of its own), and an entry
+  entries of its own (entry blocks inside it, `FR-CHECK-070`, also for a
+  pasted checklist and for an unlinked view of a checklist of entry blocks;
+  or, for an unlinked view of a checklist stored in a list document and for a
+  new checklist on a page whose own checklist section holds entries, a list
+  document of its own), and an entry
   added to, changed in, or removed from one checklist block shall not appear
   in or disappear from another block of the same page.
 - **FR-CHECK-067** When two people add, tick, relabel, indent, or reorder
@@ -414,8 +418,11 @@ remain references.
   move does not.
 - `FR-CHECK-011` — `checklistClipboard.test.ts` covers insertion after the
   receiving entry and removal by entry ID; the checklist paste command in
-  `checklistPaste.ts` uses those helpers so undo removes only pasted entries, and then
-  drops a checklist block it created only for that paste when it is empty.
+  `checklistPaste.ts` uses those helpers so undo removes only pasted entries.
+  `checklistPaste.test.ts` undoes a paste into a checklist of entry blocks
+  (only the pasted entries go) and a paste into the page text that made a
+  checklist block (the block goes with its entries, and redo brings both
+  back; `pasteChecklistSection`).
 - `FR-CHECK-012` — `checklist.test.ts` covers mapped reference and text values;
   `ChecklistBlock.clipboard.browser.test.ts` covers copying a mapped reference
   from the read-only label editor.
@@ -510,6 +517,13 @@ remain references.
   their checked states, and the page text holds no `blockquote` and no plain
   list. `ChecklistBlock.svelte` answers the page's copy with its entries
   (`handlePageCopy`); the page writes them under `FR-SECTION-057`.
+  `pageClipboard.test.ts` rebuilds a copied checklist as a checklist block
+  naming no list, with new entry blocks inside it holding the copied labels,
+  checked states, and indents (`pageSectionsFromClipboard`,
+  `newChecklistEntryBlocks` in `checklistClipboard.ts`); the page editor adds
+  them in the transaction that adds the block (`insertPageSections` in
+  `RichTextEditor.svelte`, `addPageBlocks` and `registerEntryPages` in
+  `pageBlocks.ts`), so one undo takes all of it back.
 - `FR-CHECK-046` — `PageSections.view.browser.test.ts` renders a view for a
   writer of the page and the source and asserts disabled checkboxes,
   non-editable labels, no edit or remove action, that a real press on the
@@ -665,10 +679,13 @@ remain references.
   after a reload.
 - `FR-CHECK-041` — verified in the running app: the pasted block has the
   `Checklist` label, no view bar, and no source control, before and after a
-  reload. Since DR-0037 a pasted checklist is stored as a `checklist` block
-  naming its list (`pasteChecklistSection` in `checklistPaste.ts`), so it is
-  told from a view by its block type alone (`isReadOnlyView` in
-  `pageSections.svelte.ts`).
+  reload. A pasted checklist is stored as a `checklist` block holding its
+  entries as blocks inside it (DR-0060; `pasteChecklistSection` in
+  `checklistPaste.ts`, `pageSectionsFromClipboard` in `pageClipboard.ts`), so
+  it is told from a view by its block type alone (`isReadOnlyView` in
+  `pageSections.svelte.ts`); `checklistPaste.test.ts` pastes entries into the
+  page text and finds the new block after the caret block with its entry
+  blocks, written as one update of the page with no document.
 - `FR-CHECK-042` — verified in the running app on a pasted four-entry
   checklist: Alt+ArrowUp twice moves the entry two places and typing continues
   in it; dragging the first row's grip below the third moves it, `Ctrl+Z`
@@ -726,7 +743,8 @@ remain references.
   (`FR-CHECK-070`) and, on a page whose own checklist section holds entries,
   each names a different list, made empty with the page as its `parent`;
   `pageClipboard.test.ts` pastes one copied checklist block twice and gets
-  two different lists; `deepClone.test.ts` duplicates a page and asserts its
+  two different blocks whose entries share no id; `deepClone.test.ts`
+  duplicates a page and asserts its
   checklist block names the cloned list; `PageSections.view.browser.test.ts`
   keeps a checklist block with a list of its own editable. Verified in the
   running app: two `/checklist` blocks on one page keep their own entries

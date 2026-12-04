@@ -4,6 +4,7 @@
   import type * as Y from 'yjs'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
+  import type { NewPageBlock } from '@/lib/collab/pageBlocks'
   import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
@@ -175,13 +176,15 @@
       blocks: PageClipboardBlock[],
       replaceEmpty: boolean,
       /**
-       * Add the blocks made for the paste after `sectionId`, as one step of
-       * the page editor's history (DR-0026). Null when the editor is not
-       * bound to a page document.
+       * Add the blocks made for the paste after `sectionId`, with the blocks
+       * inside them (`inside`: a checklist's entries), as one step of the
+       * page editor's history (DR-0026). Null when the editor is not bound to
+       * a page document.
        */
       insert: (
         sections: PageSectionEntry[],
         replaceEmpty: boolean,
+        inside: readonly NewPageBlock[],
       ) => { replaced: boolean } | null,
     ) => void
     /**
@@ -3831,11 +3834,12 @@
                   target.sectionId,
                   blocks,
                   target.empty,
-                  (sections, replaceEmpty) =>
+                  (sections, replaceEmpty, inside) =>
                     insert(
                       sections.map(sectionFlowInput),
                       sections,
                       replaceEmpty,
+                      inside,
                     ),
                 )
             : undefined}

@@ -49,11 +49,14 @@
   import type { Awareness } from 'y-protocols/awareness'
   import * as Y from 'yjs'
   import {
+    addPageBlocks,
     insertPageBlock,
     insertPageBlocks,
+    type NewPageBlock,
     pageBlockIndex,
     pageBlockRoots,
     pageBlockTypes,
+    registerEntryPages,
     removePageBlock,
     repairPageBlocks,
     setPageBlock,
@@ -1385,13 +1388,16 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
       /**
        * Add sections after the target as one step of this editor's history,
        * together with their entries (`blocks`) in the page's block list
-       * (DR-0026). `replaceEmpty` removes the target if it is still an empty
-       * text section. Null when this editor is not bound to a page document.
+       * (DR-0026) and the blocks inside them (`inside`: a pasted checklist's
+       * entries, DR-0060). `replaceEmpty` removes the target if it is still
+       * an empty text section. Null when this editor is not bound to a page
+       * document.
        */
       insert: (
         sections: FlowSectionInput[],
         blocks: readonly object[],
         replaceEmpty: boolean,
+        inside?: readonly NewPageBlock[],
       ) => { replaced: boolean } | null,
     ) => void
     onpastechecklist?: (
@@ -2655,7 +2661,9 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
    * takes the section away if it is a text section that still holds nothing.
    * `fixedCaret` is the caret's place when it was fixed earlier
    * (FR-IMAGE-003), or null to put them right after the section; by default
-   * the caret now.
+   * the caret now. `inside` are blocks added inside the added ones in the
+   * same step (a pasted checklist's entries, DR-0060), with the pages they
+   * point at registered.
    */
   function insertPageSections(
     afterId: string,
@@ -2663,6 +2671,7 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     blocks: readonly object[],
     replaceEmpty: boolean,
     fixedCaret?: number | null,
+    inside: readonly NewPageBlock[] = [],
   ): { replaced: boolean } | null {
     const page = pageStructureHistory()
     if (!page || !editor || sections.length === 0) return null
@@ -2748,6 +2757,10 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         added,
         held < 0 ? roots.order.length : place === 'before' ? held : held + 1,
       )
+      if (inside.length > 0) {
+        addPageBlocks(roots, inside)
+        registerEntryPages(page.doc, inside)
+      }
       // FR-SECTION-113: the replaced block by its id, wherever it is now.
       if (replaced && held >= 0) removePageBlock(roots, afterId)
       repairPageBlocks(roots)
@@ -3290,8 +3303,15 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
         sectionId,
         empty: section.type !== 'widget' && flowSectionValueEmpty(section),
       },
-      (sections, blocks, replaceEmpty) =>
-        insertPageSections(sectionId, sections, blocks, replaceEmpty, fixedCaret),
+      (sections, blocks, replaceEmpty, inside) =>
+        insertPageSections(
+          sectionId,
+          sections,
+          blocks,
+          replaceEmpty,
+          fixedCaret,
+          inside,
+        ),
     )
     return true
   }
