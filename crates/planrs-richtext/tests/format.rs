@@ -637,7 +637,7 @@ fn names_json_lists_the_vocabulary() {
     assert_eq!(names["roots"]["text:labels"]["holds"], json!(["label"]));
     assert_eq!(
         names["holdsMeans"]["blocks"],
-        "elements of kind block; never li"
+        "elements of kind block; never one of kind list-item"
     );
     assert_eq!(names["depth"]["body"], 99);
     assert_eq!(names["depth"]["label"], 98);

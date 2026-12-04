@@ -5,8 +5,8 @@
     "a pre holds text without marks and no element",
     "code excludes every other mark",
     "a label holds exactly one doc, and a doc no attribute",
-    "an element that holds nothing (hr, br, mention, ref, widget) has no child",
-    "a value holds blocks only: text, br, mention, and ref lie in a p or an h"
+    "an element whose holds is nothing has no child",
+    "a value holds blocks only: text, and elements of kind inline or atom, lie in an element whose holds is inline"
   ],
   "depth": {
     "body": 99,
@@ -266,21 +266,21 @@
     "rule": "never stored by planrs's writers, never spelled (in a json attribute as JSON escapes), left out by readers; input holding one, raw or as a reference, is malformed and reads as literal text without it"
   },
   "holdsMeans": {
-    "blocks": "elements of kind block; never li",
+    "blocks": "elements of kind block; never one of kind list-item",
     "doc": "exactly one doc",
-    "inline": "text with marks, br, mention, and ref",
-    "li": "li only",
+    "inline": "text with marks, and elements of kind inline or atom",
+    "li": "elements of kind list-item only",
     "nothing": "no child",
     "p, then blocks": "a p first, then elements of kind block",
     "text": "text without marks"
   },
   "integers": "spelled in decimal; -?[0-9]+ with any leading zeros reads as the integer (02 is 2); anything else (+2, a space, 2.0) is no integer and reads as the attribute's default",
   "kinds": {
-    "atom": "mention and ref: inline nodes that show their label and hold nothing",
-    "block": "a block of a value: p, h, ul, ol, quote, pre, hr",
-    "container": "the document's grammar around a value (section, widget, label, doc): never inside a value",
-    "inline": "br: an inline node between characters",
-    "list-item": "li: held only by ul and ol, never among blocks"
+    "atom": "an inline node that holds nothing and reads as its label",
+    "block": "a block of a value, held where blocks are held",
+    "container": "the document's grammar around a value, held by a root or by another container: never inside a value",
+    "inline": "an inline node among the characters of a text, holding nothing and read as what it stands for",
+    "list-item": "an item of a list, held only by an element whose holds is li, never where blocks are held"
   },
   "markOrder": [
     "link",

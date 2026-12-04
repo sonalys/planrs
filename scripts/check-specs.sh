@@ -157,6 +157,11 @@ done < <(
 if ! bash scripts/check-fixtures.sh; then
   error "the rich-text fixtures disagree with their hash manifest"
 fi
+# The check itself, its append-only path included, against a temporary
+# repository.
+if ! bash scripts/check-fixtures.test.sh; then
+  error "scripts/check-fixtures.sh fails its own test"
+fi
 
 if ((fail)); then
   printf 'spec-check: failed\n' >&2

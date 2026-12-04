@@ -660,8 +660,14 @@ them, unread; a root costs memory, not correctness.
   base's manifest must be in the manifest unchanged, but for
   `names.json`, which grows with the vocabulary: it is checked by its
   structure, every key the base lists present and every value equal, the
-  base's `markOrder` kept in its order. Already now the check fails when a
-  file under `fixtures/rich-text/` is untracked.
+  base's `markOrder` kept in its order and its `contentRules` kept as the
+  first rules, so a new element, attribute, mark, or rule is additive (the
+  strings of `names.json` speak of kinds and of `holds`, never listing
+  elements, so a new element changes none of them); it needs `jq` and
+  fails without it. `scripts/check-fixtures.test.sh`, run by
+  `make spec-check`, tests the check and its append-only path against a
+  temporary repository. Already now the check fails when a file under
+  `fixtures/rich-text/` is untracked.
 - The serializer's canonical form round-trips: canonical → tree →
   canonical is the identity, for every fixture, and tree → canonical →
   tree is the identity for every tree the parser gives; a fixture's
