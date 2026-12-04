@@ -5,6 +5,7 @@ import { isSameInsertion, moveItemByOffset } from '@/lib/drag/reorder'
 import { replayChecklistMove } from '@/lib/editor/checklistClipboard'
 import type { ChecklistItemState } from '@/lib/models/checklist'
 import {
+  checklistSubtreeEnd,
   indentChecklistEntries,
   moveChecklistSubtree,
   normalizeChecklistIndents,
@@ -51,15 +52,14 @@ function recordChecklistReorder(
   sectionId: string,
 ): void {
   if (pageHistoryState.replayingPageHistory) return
-  // The move carries the row's indented descendants with it.
-  const movedRefs = new Set<string>([moved.$ref])
+  // The move carries the row's indented descendants with it, and a row that
+  // is no entry among them (FR-CHECK-074), as the move itself did.
   const from = before.findIndex((entry) => entry.$ref === moved.$ref)
-  const depth = before[from]?.indent ?? 0
-  for (let index = from + 1; index < before.length; index += 1) {
-    const entry = before[index]
-    if (!entry || (entry.indent ?? 0) <= depth) break
-    movedRefs.add(entry.$ref)
-  }
+  const movedRefs = new Set<string>(
+    from < 0
+      ? [moved.$ref]
+      : before.slice(from, checklistSubtreeEnd(before, from)).map((entry) => entry.$ref),
+  )
   const apply = async (order: ReferenceAnnotation[]): Promise<void> => {
     // FR-SECTION-053: replay only this move on the list as it is now, so
     // entries another writer changed meanwhile are left alone.
