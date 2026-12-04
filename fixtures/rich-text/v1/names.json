@@ -274,7 +274,7 @@
     "p, then blocks": "a p first, then elements of kind block",
     "text": "text without marks"
   },
-  "integers": "spelled in decimal; -?[0-9]+ with any leading zeros reads as the integer (02 is 2); anything else (+2, a space, 2.0) is no integer and reads as the attribute's default",
+  "integers": "spelled in decimal; -?[0-9]+ reads as the integer, its leading zeros trimmed first, however many (02 is 2), with at most 19 digits after them; anything else (+2, a space, 2.0, 20 digits after the zeros) is no integer, and it or an integer out of the attribute's range reads as the attribute's default",
   "kinds": {
     "atom": "an inline node that holds nothing and reads as its label",
     "block": "a block of a value, held where blocks are held",

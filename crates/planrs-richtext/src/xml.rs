@@ -725,12 +725,24 @@ fn typed_attrs(name: &str, attrs: Vec<(String, String)>) -> Result<crate::tree::
 }
 
 /// An integer written as `-?[0-9]+`.
+/// Leading zeros are trimmed before the length is checked, as a
+/// character reference's are, so any number of them reads.
 fn parse_integer(text: &str) -> Option<i64> {
-    let digits = text.strip_prefix('-').unwrap_or(text);
-    if digits.is_empty() || digits.len() > 19 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(digits) => ("-", digits),
+        None => ("", text),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    text.parse().ok()
+    let significant = digits.trim_start_matches('0');
+    if significant.len() > 19 {
+        return None;
+    }
+    if significant.is_empty() {
+        return Some(0);
+    }
+    format!("{sign}{significant}").parse().ok()
 }
 
 /// Text with XML's normalization and its character references replaced.

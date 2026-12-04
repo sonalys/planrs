@@ -570,7 +570,7 @@ pub fn names_json() -> Value {
             "whitespace": "text of only spaces, tabs, and line breaks where blocks are held is formatting, not read; a stored run of only whitespace there is spelled as references (&#x20;)",
             "read": "the five named references, and decimal and hex numeric ones with any number of leading zeros; a carriage return (with the line break after it) in text reads as a line break, and a tab, line break, or carriage return in an attribute value as a space",
         },
-        "integers": "spelled in decimal; -?[0-9]+ with any leading zeros reads as the integer (02 is 2); anything else (+2, a space, 2.0) is no integer and reads as the attribute's default",
+        "integers": "spelled in decimal; -?[0-9]+ reads as the integer, its leading zeros trimmed first, however many (02 is 2), with at most 19 digits after them; anything else (+2, a space, 2.0, 20 digits after the zeros) is no integer, and it or an integer out of the attribute's range reads as the attribute's default",
         "forbidden": {
             "characters": "U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+FFFE, U+FFFF",
             "rule": "never stored by planrs's writers, never spelled (in a json attribute as JSON escapes), left out by readers; input holding one, raw or as a reference, is malformed and reads as literal text without it",

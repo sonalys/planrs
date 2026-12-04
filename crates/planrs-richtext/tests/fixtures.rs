@@ -808,7 +808,15 @@ fn definitions() -> Vec<Fixture> {
         // maximum reads as the default.
         value(
             "tolerated-integer-spellings",
-            r#"<h level="02">a</h><h level="+2">b</h><h level=" 2">c</h><ol start="00"><li><p>x</p></li></ol><ol start="9007199254740992"><li><p>y</p></li></ol>"#,
+            concat!(
+                r#"<h level="02">a</h><h level="+2">b</h><h level=" 2">c</h>"#,
+                r#"<h level="00000000000000000003">twenty digits, zero-padded</h>"#,
+                r#"<h level="-0">minus zero</h>"#,
+                r#"<ol start="00"><li><p>x</p></li></ol>"#,
+                r#"<ol start="9007199254740992"><li><p>y</p></li></ol>"#,
+                r#"<ol start="000000000000000000000009007199254740991"><li><p>z</p></li></ol>"#,
+                r#"<ol start="10000000000000000000"><li><p>twenty significant digits</p></li></ol>"#,
+            ),
         ),
         // Whitespace: kept in an element the format does not list, not
         // read where a `section`, a `label`, a `doc`, or a list holds
