@@ -1,0 +1,185 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as Y from 'yjs'
+import type { DocumentSocket } from '@/lib/api/socket'
+import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { pageBlockRoots, setPageBlocks } from '@/lib/collab/pageBlocks'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
+import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
+
+/*
+ * Requirements: a view of a checklist whose entries are blocks of its page
+ * shows those entries, read from that page and live, read-only to everyone
+ * (FR-CHECK-020, FR-CHECK-021, FR-CHECK-046, FR-SECTION-117); an entry that
+ * points at a page shows that page's label and checked state, read by a
+ * subscription of its own (FR-CHECK-062–065).
+ */
+
+const fake = vi.hoisted(() => {
+  interface Handlers {
+    onInitial?: (state: Uint8Array) => void
+    onUpdate?: (update: Uint8Array, event: null) => void
+    onSectionEvent?: (event: {
+      section: string
+      present: boolean
+      value: unknown
+    }) => void
+  }
+  const sockets: FakeSocket[] = []
+  class FakeSocket {
+    closed = false
+    constructor(
+      readonly documentId: string,
+      readonly mode: { kind: string },
+      readonly handlers: Handlers,
+    ) {
+      sockets.push(this)
+    }
+    connect(): void {}
+    close(): void {
+      this.closed = true
+    }
+    sendUpdate(): void {}
+    sendAwareness(): void {}
+    send(): void {}
+    waitForInitial(): Promise<Uint8Array> {
+      return new Promise(() => {})
+    }
+  }
+  return { sockets, FakeSocket }
+})
+
+vi.mock('@/lib/api/socket', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/socket')>()),
+  DocumentSocket: fake.FakeSocket,
+}))
+// The viewed page and the page an entry points at are readable; the test
+// has no access snapshot for them.
+vi.mock('@/lib/models/referenceAccess', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/models/referenceAccess')>()),
+  referenceAccessKind: () => 'readable',
+}))
+
+const { pageDocumentState, refreshSnapshot } = await import(
+  './pageDocument.svelte'
+)
+const { routingState } = await import('./routing.svelte')
+const { accessState } = await import('./access.svelte')
+const { retainViewSource } = await import('./viewSources.svelte')
+const {
+  blockChecklistForSection,
+  blockChecklistItems,
+  setChecklistList,
+  syncBlockChecklists,
+} = await import('./blockChecklists.svelte')
+
+const POINTED = newDocumentId()
+
+/** The viewed page: a checklist block holding two entries. */
+function sourcePage(): Y.Doc {
+  const doc = new Y.Doc()
+  doc.transact(() => {
+    const roots = pageBlockRoots(doc)
+    setPageBlocks(roots, [{ id: 'list', type: 'checklist' }])
+    const entries = [
+      { id: 'e1', fields: { checked: true, label: '<p>Buy milk</p>' } },
+      { id: 'e2', page: { $ref: POINTED, label: 'title', done: 'done' } },
+    ]
+    for (const { id, page, fields } of entries) {
+      roots.blocks.set(id, { id, type: 'entry', ...(page ? { page } : {}) })
+      roots.parents.set(id, 'list')
+      roots.order.push([id])
+      for (const [name, value] of Object.entries(fields ?? {})) {
+        roots.fields.set(`${id}|${name}`, value)
+      }
+    }
+  })
+  return doc
+}
+
+function socketOf(id: string, kind: string) {
+  const socket = fake.sockets.find(
+    (entry) => entry.documentId === id && entry.mode.kind === kind && !entry.closed,
+  )
+  if (!socket) throw new Error(`no ${kind} socket for ${id}`)
+  return socket
+}
+
+beforeAll(() => initWasm())
+
+beforeEach(() => {
+  fake.sockets.length = 0
+  accessState.pageCanWrite = true
+})
+
+describe('a view of a checklist whose entries are blocks of its page', () => {
+  // FR-CHECK-020, FR-CHECK-021, FR-CHECK-046, FR-SECTION-117
+  it('shows the entries of the viewed page, live and read-only', async () => {
+    const viewed = newDocumentId()
+    const view = newSectionId()
+    const document = new WasmCrdtDocument()
+    document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+    document.insertPageBlock(
+      0,
+      JSON.stringify({ id: view, type: 'view', view: { $ref: viewed, block: 'list' } }),
+    )
+    routingState.selectedId = newDocumentId()
+    pageDocumentState.crdt = document
+    pageDocumentState.socket = { sendUpdate: () => {} } as unknown as DocumentSocket
+    refreshSnapshot()
+
+    const source = sourcePage()
+    const release = retainViewSource(viewed)
+    socketOf(viewed, 'stream').handlers.onInitial?.(Y.encodeStateAsUpdate(source))
+
+    const rows = () =>
+      blockChecklistItems(view).map((item) => ({
+        id: item.targetId,
+        label: item.label,
+        done: item.done,
+        loaded: item.loaded,
+      }))
+    expect(blockChecklistForSection(view)?.entries?.view).toBe(true)
+    expect(rows()).toEqual([
+      { id: 'e1', label: '<p>Buy milk</p>', done: true, loaded: true },
+      { id: 'e2', label: '', done: false, loaded: false },
+    ])
+
+    // A change on the viewed page reaches the view without a reload.
+    const updates: Uint8Array[] = []
+    source.on('update', (update: Uint8Array) => updates.push(update))
+    source.transact(() => {
+      pageBlockRoots(source).fields.set('e1|label', '<p>Buy oat milk</p>')
+      pageBlockRoots(source).fields.set('e1|checked', false)
+    })
+    for (const update of updates) {
+      socketOf(viewed, 'stream').handlers.onUpdate?.(update, null)
+    }
+    expect(rows()[0]).toEqual({
+      id: 'e1',
+      label: '<p>Buy oat milk</p>',
+      done: false,
+      loaded: true,
+    })
+
+    // The entry that points at a page shows that page's values.
+    syncBlockChecklists()
+    socketOf(POINTED, 'sections').handlers.onSectionEvent?.({
+      section: 'properties',
+      present: true,
+      value: { title: 'Pointed page', done: { type: 'boolean', value: true } },
+    })
+    await vi.waitFor(() =>
+      expect(rows()[1]).toEqual({
+        id: 'e2',
+        label: 'Pointed page',
+        done: true,
+        loaded: true,
+      }),
+    )
+
+    // Nothing is written through the view.
+    expect(await setChecklistList(view, [])).toBe(false)
+    expect(rows()).toHaveLength(2)
+    release()
+  })
+})
