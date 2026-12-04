@@ -907,12 +907,15 @@ fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_auto
 }
 
 /// The members of `automation`'s lists of the page (DR-0066): now, the
-/// entries `view` holds inside each list's block, and before the change,
-/// those `inside` says the block held, or those it holds now.
+/// entries `view` holds inside each list's block when `checklist` says it
+/// is a checklist of the page (a view, or a block of another type, holds
+/// none: FR-AUTO-090), and before the change, those `inside` says the
+/// block held, or those it holds now.
 fn page_list_members(
     automation: &planrs_automation::Automation,
     view: &EntriesView,
     inside: &BTreeMap<String, Vec<EntryBlock>>,
+    checklist: impl Fn(&str) -> bool,
 ) -> (planrs_automation::Members, planrs_automation::Members) {
     let mut now = planrs_automation::Members::new();
     let mut before = planrs_automation::Members::new();
@@ -927,7 +930,10 @@ fn page_list_members(
             continue;
         };
         let block = block.trim();
-        let held = view.get(block).map_or(&[][..], Vec::as_slice);
+        let held = view
+            .get(block)
+            .filter(|_| checklist(block))
+            .map_or(&[][..], Vec::as_slice);
         let was = inside.get(block).map_or(held, Vec::as_slice);
         let members = |entries: &[EntryBlock]| {
             entries
@@ -2935,7 +2941,9 @@ impl CrdtDocument {
                 .any(planrs_automation::Handle::is_list_in_page);
             let (members, before) = if has_page_lists {
                 let view = view.get_or_insert_with(|| self.read_entries_view());
-                page_list_members(&automation, view, &changes.inside)
+                page_list_members(&automation, view, &changes.inside, |block| {
+                    self.is_page_checklist(block)
+                })
             } else {
                 Default::default()
             };
@@ -2973,8 +2981,10 @@ impl CrdtDocument {
     /// Runs one automation because its schedule came due (FR-AUTO-020): the
     /// server's run, over the page's properties and its own blocks
     /// (FR-AUTO-042). A checklist of the page holding an entry that points
-    /// at a page fails it, writing nothing (FR-AUTO-088). What it writes
-    /// runs no other automation (FR-AUTO-013).
+    /// at a page fails it, writing nothing (FR-AUTO-088), as does a list or
+    /// an entry naming a block that is no checklist or entry of the page,
+    /// a view among them (FR-AUTO-090). What it writes runs no other
+    /// automation (FR-AUTO-013).
     pub fn run_scheduled_automation(
         &mut self,
         id: &str,
@@ -3002,8 +3012,12 @@ impl CrdtDocument {
         }
         // What this copy's own writes changed stays theirs.
         self.absorb_local_changes();
-        let (members, _) =
-            page_list_members(&automation, &self.read_entries_view(), &BTreeMap::new());
+        let (members, _) = page_list_members(
+            &automation,
+            &self.read_entries_view(),
+            &BTreeMap::new(),
+            |block| self.is_page_checklist(block),
+        );
         if let Some(list) = members.iter().find_map(|(name, list)| {
             list.iter()
                 .any(|member| member.values().any(|slot| slot.document.is_some()))
@@ -3112,9 +3126,83 @@ impl CrdtDocument {
         Ok((stored, previous))
     }
 
+    /// Whether the page shows the block `id` as a checklist.
+    fn is_page_checklist(&self, id: &str) -> bool {
+        let txn = self.doc.transact();
+        self.shown_block_type(&txn, id).as_deref() == Some("checklist")
+    }
+
+    /// Why `automation` cannot read a block of the page it names, or `None`
+    /// (FR-AUTO-081, FR-AUTO-090): a list of the page whose block the page
+    /// no longer shows or is no checklist, or an entry whose block is gone
+    /// or no entry inside a checklist of the page. A view only points at a
+    /// block of another page: nothing reads or writes through it.
+    fn misnamed_block(&self, automation: &planrs_automation::Automation) -> Option<String> {
+        use planrs_automation::Handle;
+        let label = |variable: &str, handle: &Handle| handle.label().unwrap_or(variable).to_owned();
+        {
+            let txn = self.doc.transact();
+            for (variable, handle) in &automation.context {
+                let Handle::List {
+                    block,
+                    in_page: true,
+                    ..
+                } = handle
+                else {
+                    continue;
+                };
+                match self.shown_block_type(&txn, block.trim()).as_deref() {
+                    Some("checklist") => {}
+                    None => {
+                        let list = label(variable, handle);
+                        return Some(format!("its list ‘{list}’ is no longer on this page"));
+                    }
+                    Some(_) => {
+                        let list = label(variable, handle);
+                        return Some(format!("its list ‘{list}’ names no checklist of this page"));
+                    }
+                }
+            }
+        }
+        let entries: Vec<(&str, &Handle, String)> = automation
+            .context
+            .iter()
+            .flat_map(|(variable, handle)| {
+                handle.slots().into_iter().filter_map(move |(_, slot)| {
+                    slot.location()
+                        .block
+                        .map(|block| (variable.as_str(), handle, block))
+                })
+            })
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let view = self.read_entries_view();
+        let txn = self.doc.transact();
+        let in_checklists: BTreeSet<&str> = view
+            .iter()
+            .filter(|(parent, _)| {
+                self.shown_block_type(&txn, parent).as_deref() == Some("checklist")
+            })
+            .flat_map(|(_, entries)| entries.iter().map(|entry| entry.id.as_str()))
+            .collect();
+        let (variable, handle, block) = entries
+            .into_iter()
+            .find(|(_, _, block)| !in_checklists.contains(block.as_str()))?;
+        let entry = label(variable, handle);
+        Some(if self.shown_block_type(&txn, &block).is_none() {
+            format!("its entry ‘{entry}’ is no longer on this page")
+        } else {
+            format!("its entry ‘{entry}’ names no entry of a checklist of this page")
+        })
+    }
+
     /// Runs `automation` and writes what it returns in one transaction; a
-    /// write that cannot be made writes nothing of the run. A checklist of
-    /// the page the page no longer shows fails it (FR-AUTO-081).
+    /// write that cannot be made writes nothing of the run. A list or an
+    /// entry naming a block that is not the page's own checklist or entry
+    /// (gone, a view, or a block of another type) fails it (FR-AUTO-081,
+    /// FR-AUTO-090).
     fn run_automation(
         &mut self,
         id: String,
@@ -3125,27 +3213,11 @@ impl CrdtDocument {
     ) -> AutomationRun {
         let name = automation.name.trim().to_owned();
         let failed = |message: String| AutomationResult::Failed { message };
-        let gone = {
-            let txn = self.doc.transact();
-            automation.context.iter().find_map(|(variable, handle)| {
-                let planrs_automation::Handle::List {
-                    block,
-                    in_page: true,
-                    ..
-                } = handle
-                else {
-                    return None;
-                };
-                self.shown_block_type(&txn, block.trim())
-                    .is_none()
-                    .then(|| handle.label().unwrap_or(variable).to_owned())
-            })
-        };
-        if let Some(list) = gone {
+        if let Some(message) = self.misnamed_block(automation) {
             return AutomationRun {
                 automation: id,
                 name,
-                result: failed(format!("its list ‘{list}’ is no longer on this page")),
+                result: failed(message),
             };
         }
         // NFR-AUTO-002: a panic computing it is a failed run; nothing was
@@ -8698,8 +8770,9 @@ mod tests {
         update == EMPTY_UPDATE
     }
 
-    // FR-AUTO-084 (DR-0066): an automation whose entry the page no longer
-    // shows fails, writing nothing and saying why.
+    // FR-AUTO-084, FR-AUTO-090 (DR-0066): an automation whose entry the page
+    // no longer shows fails, writing nothing and saying why, as a list whose
+    // checklist is gone does.
     #[test]
     fn a_write_to_an_entry_the_page_no_longer_shows_fails_the_run() {
         let label_e1 = json!({
@@ -8727,7 +8800,182 @@ mod tests {
         let AutomationResult::Failed { message } = &runs[0].result else {
             panic!("{runs:?}");
         };
-        assert!(message.contains("no longer shows"), "{message}");
+        assert!(
+            message.contains("‘task’ is no longer on this page"),
+            "{message}"
+        );
+        assert_eq!(property(&device, "Note"), None);
+    }
+
+    /// A view, of id `id`, of the checklist `list` of the page `source`: a
+    /// pointer to a block of another page.
+    fn view_block(id: &str) -> Value {
+        json!({ "id": id, "type": "view", "view": { "$ref": "source", "block": "list" } })
+    }
+
+    /// Sets Count to how many entries the checklist holds when Flag
+    /// changes, or, `scheduled`, every hour.
+    fn count_tasks(scheduled: bool) -> Value {
+        json!({
+            "name": "Count",
+            "context": {
+                "tasks": tasks_list(),
+                "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                "count": { "kind": "property", "name": "Count", "type": "integer" }
+            },
+            "when": [if scheduled {
+                json!({ "kind": "schedule", "every_minutes": 60 })
+            } else {
+                json!({ "kind": "changed", "handle": "flag" })
+            }],
+            "then": [{ "kind": "set", "handle": "count", "value": "tasks.count()" }]
+        })
+    }
+
+    fn flag(value: bool) -> Value {
+        json!({ "type": "boolean", "value": value })
+    }
+
+    // FR-AUTO-090 (DR-0066): a view only points at a block of another page
+    // and is never a value of this one. The checklist `list` turned back
+    // into a view of the same id (an unlink undone) is no list an automation
+    // reads, its entries still inside it or not: a run over it fails,
+    // writing nothing and saying why, on a change and on a schedule.
+    #[test]
+    fn a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule() {
+        let mut device = checklist_device(
+            &three_entries(),
+            &[("a1", count_tasks(false)), ("s1", count_tasks(true))],
+        );
+        device.set_property("Flag", &flag(true)).unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Count", &["Count"])]
+        );
+        assert_eq!(property(&device, "Count"), Some(integer(3)));
+
+        device.set_block(&view_block("list"), None).unwrap();
+        assert_eq!(inside_ids(&device, "list"), ["e1", "e2", "e3"]);
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        device.set_property("Flag", &flag(false)).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(
+            message.contains("‘Tasks’ names no checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(property(&device, "Count"), Some(integer(3)));
+
+        // Empty, as an undone unlink leaves it: still no list of the page.
+        device
+            .remove_block_trees(&["e1".to_owned(), "e2".to_owned(), "e3".to_owned()])
+            .unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(
+            message.contains("‘Tasks’ names no checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(delta, None);
+        assert_eq!(property(&device, "Count"), Some(integer(3)));
+    }
+
+    /// Sets Note when Flag changes, or, `scheduled`, every hour, naming the
+    /// tick of the block `block` as the entry Task.
+    fn note_with_entry(block: &str, scheduled: bool) -> Value {
+        json!({
+            "name": "Mark",
+            "context": {
+                "task": {
+                    "kind": "object",
+                    "fields": {
+                        "checked": { "name": "checked", "block": block, "type": "boolean" }
+                    },
+                    "source": { "kind": "entry", "label": "Task" }
+                },
+                "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [if scheduled {
+                json!({ "kind": "schedule", "every_minutes": 60 })
+            } else {
+                json!({ "kind": "changed", "handle": "flag" })
+            }],
+            "then": [{ "kind": "set", "handle": "note", "value": "\"marked\"" }]
+        })
+    }
+
+    // FR-AUTO-090 (DR-0066): an entry that names a view of the page, or an
+    // entry no longer inside a checklist (its checklist turned into a view),
+    // is no entry of the page: the run fails, writing nothing and saying
+    // why, on a change and on a schedule; an entry of a checklist runs.
+    #[test]
+    fn an_entry_naming_a_view_fails_the_run() {
+        let mut device = checklist_device(
+            &three_entries(),
+            &[
+                ("a1", note_with_entry("v1", false)),
+                ("a2", note_with_entry("e1", false)),
+                ("s1", note_with_entry("v1", true)),
+                ("s2", note_with_entry("e1", true)),
+            ],
+        );
+        device.add_block(&view_block("v1"), None, None).unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        device.set_property("Flag", &flag(true)).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(fired(&runs), ["a1", "a2"]);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(
+            message.contains("‘Task’ names no entry of a checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(runs[1], ran("a2", "Mark", &["Note"]));
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(
+            message.contains("‘Task’ names no entry of a checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(delta, None);
+
+        // Its checklist turned into a view: the entry is in no checklist.
+        device.remove_property("Note").unwrap();
+        device.set_block(&view_block("list"), None).unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        device.set_property("Flag", &flag(false)).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(fired(&runs), ["a1", "a2"]);
+        for run in runs {
+            let AutomationResult::Failed { message } = &run.result else {
+                panic!("{run:?}");
+            };
+            assert!(
+                message.contains("names no entry of a checklist"),
+                "{message}"
+            );
+        }
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s2", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(
+            message.contains("‘Task’ names no entry of a checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(delta, None);
         assert_eq!(property(&device, "Note"), None);
     }
 

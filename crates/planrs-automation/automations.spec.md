@@ -478,6 +478,14 @@ and loses, is
   inside the field, or a name a block holds besides its fields (`id`,
   `type`, `parent`, `page`), and a list of the page's blocks whose field
   names a document, a block, or a value inside the field.
+- **FR-AUTO-090** The system shall never take a view as a value of the
+  page: a view only points at a block of another page, so the page's
+  values offered for an automation hold none, and when an automation runs,
+  on a change or on a schedule, with a list of the page that names a block
+  other than a checklist the page shows, or an entry that names a block
+  other than an entry inside such a checklist (a view, a block of another
+  type, or one the page no longer shows), the run shall fail, writing
+  nothing, and say why (DR-0066).
 
 ### The expression language
 
@@ -808,6 +816,18 @@ and loses, is
   the same update from elsewhere running nothing) and
   [`automationReports.test.ts`](../../web/src/lib/api/automationReports.test.ts)
   (the changes' shape read).
+- `FR-AUTO-090` (DR-0066) — in `src/crdt.rs`:
+  `a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule`
+  (the checklist turned back into a view of the same id fails the run with
+  why, its entries still inside it on a change and none on a schedule,
+  nothing written); `an_entry_naming_a_view_fails_the_run` (an entry
+  naming a view, and an entry whose checklist became a view, fail on a
+  change and on a schedule while an entry of a checklist runs);
+  `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run` (a gone
+  entry fails before the run, as a gone list does). The values offered:
+  `blockVariables` in `web/src/lib/app/automationValues.svelte.ts` offers
+  a table or a checklist block, never a view; a browser test of it is
+  pending.
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
   rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules

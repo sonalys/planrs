@@ -27,7 +27,7 @@ were written for the shape before:
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
 (`FR-AUTO-010`, `FR-AUTO-041`, `FR-AUTO-042`, `FR-AUTO-044`, `FR-AUTO-079`,
-`FR-AUTO-081`–`FR-AUTO-089`).
+`FR-AUTO-081`–`FR-AUTO-090`).
 
 ## Decision
 
@@ -54,6 +54,11 @@ The behavior is specified in
   every member of a list (`list`, which DR-0065 called `block`). A list's
   own place, with no property, is what it holds: a trigger watches it get
   and lose members, and no write reaches it.
+- **A view is a pointer, never a variable.** It only points at a block of
+  another page: the page's values offered hold none, and a run whose list
+  or entry names a block that is not the page's own checklist or entry (a
+  view among them) fails with why, reading and writing nothing through it
+  (`FR-AUTO-090`).
 
 ### Where it runs
 
