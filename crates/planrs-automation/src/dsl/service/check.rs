@@ -3368,7 +3368,7 @@ mod tests {
             ("append((), \"a\")", texts.clone()),
             ("[].append(\"a\", ())", texts.clone()),
             ("[].append_all(tags)", texts.clone()),
-            ("().append_all(tags)", texts.clone()),
+            ("().append_all(tags)", texts),
             ("[].append(())", Type::List { item: None }),
             ("tags.join(\", \")", Type::String),
             ("tags.join(())", Type::String),

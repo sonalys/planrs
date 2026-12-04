@@ -1216,7 +1216,7 @@ mod tests {
             ("[1, 2].append_all([3])", 3),
             ("[\"a\", \"b\"].join(\",\")", 2),
         ] {
-            run(expression, &[]).unwrap();
+            assert!(run(expression, &[]).is_ok(), "{expression}");
             assert_eq!(MAX_OPERATIONS - operations_left(), charged, "{expression}");
         }
     }
