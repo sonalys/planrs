@@ -8,6 +8,7 @@ use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of,
 };
+use super::scan::{Place, place};
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
 use crate::engine;
@@ -26,6 +27,10 @@ struct Offer {
     gives: Type,
 }
 
+/// How deeply templates may nest, one in another's `${…}`, for the
+/// completer to read them.
+const MAX_TEMPLATE_DEPTH: usize = 32;
+
 /// What can be written at `cursor` (a UTF-16 offset) of `expression`.
 #[must_use]
 pub fn complete(
@@ -34,11 +39,49 @@ pub fn complete(
     env: &Env,
     expected: Option<&Type>,
 ) -> Vec<Completion> {
+    complete_in(expression, cursor, env, expected, 0)
+}
+
+/// [`complete`], inside `depth` templates.
+fn complete_in(
+    expression: &str,
+    cursor: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    depth: usize,
+) -> Vec<Completion> {
     let chars = Chars::new(expression);
     let end = chars.index(cursor);
     let before = chars.chars.get(..end).unwrap_or_default();
-    if in_literal(before) {
-        return Vec::new();
+    match place(&Chars::new(&before.iter().collect::<String>())) {
+        // Nothing in text or a comment.
+        Place::Text => return Vec::new(),
+        // FR-AUTO-119 (DR-0070): a template's `${…}` is code, completed as
+        // an expression of its own, with the parameters of the lambdas
+        // around the template.
+        Place::Interpolation { template, code } => {
+            if depth >= MAX_TEMPLATE_DEPTH {
+                return Vec::new();
+            }
+            let scope = lambda_scope(before.get(..template).unwrap_or_default(), env);
+            let inner: String = chars.chars.get(code..).unwrap_or_default().iter().collect();
+            let shift = chars.offset(code);
+            return complete_in(
+                &inner,
+                cursor.saturating_sub(shift),
+                &scope,
+                None,
+                depth + 1,
+            )
+            .into_iter()
+            .map(|completion| Completion {
+                from: completion.from + shift,
+                to: completion.to + shift,
+                ..completion
+            })
+            .collect();
+        }
+        Place::Code => {}
     }
     let mut start = end;
     while start > 0 && chars.get(start - 1).is_some_and(is_name_char) {
@@ -229,27 +272,6 @@ fn written_keys(chars: &[char], brace: usize) -> Vec<String> {
         index += 1;
     }
     keys
-}
-
-/// Whether the end of `chars` is inside a string, a character, or a
-/// template literal.
-fn in_literal(chars: &[char]) -> bool {
-    let mut quote = None;
-    let mut escaped = false;
-    for &c in chars {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' && q != '`' {
-                escaped = true;
-            } else if c == q {
-                quote = None;
-            }
-        } else if matches!(c, '"' | '\'' | '`') {
-            quote = Some(c);
-        }
-    }
-    quote.is_some()
 }
 
 /// The index of the `.` before `start` (spaces between), unless it is part
@@ -1104,6 +1126,53 @@ mod tests {
         assert_eq!(at_end("x(\"a\") + \"b", None), []);
         assert!(!at_end("status == \"a\" && ta", None).is_empty());
         assert_eq!(at_end("12", None), []);
+        // Nor in a template's text, a character, or a comment.
+        assert_eq!(at_end("`done st", None), []);
+        assert_eq!(at_end("`${status}` + `a", None), []);
+        assert_eq!(at_end("`\\${st", None), []);
+        assert_eq!(at_end("'s", None), []);
+        assert_eq!(at_end("status // st", None), []);
+        assert_eq!(at_end("status /* st", None), []);
+        assert!(!at_end("/* a */ st", None).is_empty());
+    }
+
+    // FR-AUTO-119 (DR-0070): a template's `${…}` is code: names, fields
+    // after a `.`, and the parameters of the lambdas around it, each placed
+    // where it is written in the whole expression.
+    #[test]
+    fn inside_an_interpolation_code_is_completed() {
+        let expression = "`😀 ${st";
+        let offered = at_end(expression, Some(&Type::Boolean));
+        let status = find(&offered, "status");
+        assert_eq!((status.from, status.to), (6, 8));
+        assert_eq!(status.insert, "status");
+        // After a `.`, the receiver's fields and functions.
+        let offered = at_end("`a ${b} ${task.", None);
+        assert_eq!(labels(&offered)[..2], ["checked", "label"]);
+        let checked = find(&offered, "checked");
+        assert_eq!((checked.from, checked.to), (15, 15));
+        // A lambda's parameter, around the template and inside it.
+        let offered = at_end("tasks.map(|t| `${t.", None);
+        assert_eq!(labels(&offered)[..2], ["checked", "label"]);
+        let offered = at_end(
+            "tags.map(|g| `${ tasks.filter(|t| t.label == g).count() } ${t",
+            None,
+        );
+        assert!(!labels(&offered).contains(&"t"), "{:?}", labels(&offered));
+        let offered = at_end("tags.map(|g| `${ tasks.filter(|t| g", None);
+        assert_eq!(find(&offered, "g").detail, "text");
+        // A template inside a template's `${…}`.
+        let offered = at_end("`${ `${ta", None);
+        let tags = find(&offered, "tags");
+        assert_eq!((tags.from, tags.to), (7, 9));
+        // In the middle of an expression, up to the cursor.
+        let expression = "`${prog} done`";
+        let offered = complete(expression, 7, &env(), None);
+        let progress = find(&offered, "progress");
+        assert_eq!((progress.from, progress.to), (3, 7));
+        // Too deep.
+        let deep = format!("{}st", "`${".repeat(40));
+        assert_eq!(at_end(&deep, None), []);
     }
 
     #[test]

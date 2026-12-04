@@ -65,13 +65,31 @@ impl Call {
     }
 }
 
-/// What the scan is in.
+/// Where the end of a text is, as [`scan`] reads its code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Place {
+    /// In code, outside every template.
+    Code,
+    /// In text: a string or a character literal, a raw string, a
+    /// template's text, or a comment.
+    Text,
+    /// In the code of a template's `${…}`: the index of the outermost such
+    /// template's backtick, and of the first character of the code of its
+    /// `${…}` that holds the end.
+    Interpolation { template: usize, code: usize },
+}
+
+/// What the walk is in, with where it began.
 enum Frame {
-    /// Code: the braces opened in it and not closed yet, and whether a
-    /// `}` with none open ends it (the code of a template's `${`).
-    Code { braces: usize, interpolation: bool },
-    /// A template's text.
-    Template,
+    /// Code: the braces opened in it and not closed yet, and, for the code
+    /// of a template's `${…}`, which a `}` with none open ends, where it
+    /// begins.
+    Code {
+        braces: usize,
+        interpolation: Option<usize>,
+    },
+    /// A template's text, and where its backtick is.
+    Template { start: usize },
 }
 
 /// Every call of `value` and `old` in the code of `expression`, in order.
@@ -87,13 +105,37 @@ pub fn scan(expression: &str) -> Vec<Call> {
     bytes.push(byte);
     let byte_at = |index: usize| bytes.get(index).copied().unwrap_or(byte);
     let mut calls = Vec::new();
+    walk(&chars, |kind, start, end, address| {
+        calls.push(Call {
+            kind,
+            from: chars.offset(start),
+            to: chars.offset(end),
+            bytes: byte_at(start)..byte_at(end),
+            address,
+        });
+    });
+    calls
+}
+
+/// Where the end of `chars` is: in code, in text, or in a template's
+/// `${…}` (FR-AUTO-119).
+pub(super) fn place(chars: &Chars) -> Place {
+    walk(chars, |_, _, _, _| {})
+}
+
+/// Walks the code of `chars`, handing `found` each call of `value` or
+/// `old` (its kind, the indexes of its first character and past its last,
+/// and a chip's address), and says where its end is.
+fn walk(chars: &Chars, mut found: impl FnMut(CallKind, usize, usize, Option<String>)) -> Place {
     let mut frames = vec![Frame::Code {
         braces: 0,
-        interpolation: false,
+        interpolation: None,
     }];
     // Whether the last of the code read is a `.` before a field or a method
     // (not a range's `..`); spaces and comments leave it as it is.
     let mut dot = false;
+    // Whether the walk ended inside a literal or a comment.
+    let mut open = false;
     let mut index = 0;
     while let Some(c) = chars.get(index) {
         let Some(frame) = frames.last_mut() else {
@@ -101,7 +143,7 @@ pub fn scan(expression: &str) -> Vec<Call> {
         };
         let next = chars.get(index + 1);
         match frame {
-            Frame::Template => {
+            Frame::Template { .. } => {
                 index += match (c, next) {
                     ('`', Some('`')) => 2,
                     ('`', _) => {
@@ -112,7 +154,7 @@ pub fn scan(expression: &str) -> Vec<Call> {
                     ('$', Some('{')) => {
                         frames.push(Frame::Code {
                             braces: 0,
-                            interpolation: true,
+                            interpolation: Some(index + 2),
                         });
                         2
                     }
@@ -124,29 +166,42 @@ pub fn scan(expression: &str) -> Vec<Call> {
                 interpolation,
             } => {
                 if c.is_whitespace() || (c == '/' && matches!(next, Some('/' | '*'))) {
-                    index = trivia(&chars, index);
+                    let closed;
+                    (index, closed) = trivia(chars, index);
+                    open = !closed;
                     continue;
                 }
                 let after_dot = dot;
                 dot = c == '.' && (index == 0 || chars.get(index - 1) != Some('.'));
-                match c {
-                    '"' | '\'' => index = literal(&chars, index, c),
-                    '`' => {
-                        frames.push(Frame::Template);
-                        index += 1;
+                let closed = match c {
+                    '"' | '\'' => {
+                        let closed;
+                        (index, closed) = literal(chars, index, c);
+                        closed
                     }
-                    '#' => index = hash(&chars, index, braces),
+                    '`' => {
+                        frames.push(Frame::Template { start: index });
+                        index += 1;
+                        true
+                    }
+                    '#' => {
+                        let closed;
+                        (index, closed) = hash(chars, index, braces);
+                        closed
+                    }
                     '{' => {
                         *braces += 1;
                         index += 1;
+                        true
                     }
                     '}' => {
-                        if *interpolation && *braces == 0 {
+                        if interpolation.is_some() && *braces == 0 {
                             frames.pop();
                         } else {
                             *braces = braces.saturating_sub(1);
                         }
                         index += 1;
+                        true
                     }
                     c if c.is_ascii_alphabetic() || c == '_' => {
                         let start = index;
@@ -164,42 +219,57 @@ pub fn scan(expression: &str) -> Vec<Call> {
                             "old" => CallKind::Old,
                             _ => continue,
                         };
-                        let open = trivia(&chars, index);
-                        if chars.get(open) != Some('(') {
+                        let (bracket, _) = trivia(chars, index);
+                        if chars.get(bracket) != Some('(') {
                             continue;
                         }
-                        let chip = if after_dot || open != index {
+                        let chip = if after_dot || bracket != index {
                             None
                         } else {
-                            chip(&chars, open)
+                            chip(chars, bracket)
                         };
-                        let (end, address) = match chip {
+                        match chip {
                             Some((address, close)) => {
                                 index = close + 1;
-                                (close + 1, Some(address))
+                                found(kind, start, index, Some(address));
                             }
-                            None => (open + 1, None),
-                        };
-                        calls.push(Call {
-                            kind,
-                            from: chars.offset(start),
-                            to: chars.offset(end),
-                            bytes: byte_at(start)..byte_at(end),
-                            address,
-                        });
+                            None => found(kind, start, bracket + 1, None),
+                        }
+                        true
                     }
                     // A number, with whatever name characters follow it.
                     c if c.is_ascii_digit() => {
                         while chars.get(index).is_some_and(is_name_char) {
                             index += 1;
                         }
+                        true
                     }
-                    _ => index += 1,
-                }
+                    _ => {
+                        index += 1;
+                        true
+                    }
+                };
+                open = !closed;
             }
         }
     }
-    calls
+    match frames.as_slice() {
+        _ if open => Place::Text,
+        [.., Frame::Template { .. }] => Place::Text,
+        [
+            _,
+            Frame::Template { start },
+            Frame::Code {
+                interpolation: Some(code),
+                ..
+            },
+            ..,
+        ] => Place::Interpolation {
+            template: *start,
+            code: *code,
+        },
+        _ => Place::Code,
+    }
 }
 
 /// The bytes `expression` counts toward its limit (FR-AUTO-122): each chip
@@ -214,8 +284,9 @@ pub fn counted_bytes(expression: &str) -> usize {
         })
 }
 
-/// Past the spaces and comments from `index`.
-fn trivia(chars: &Chars, mut index: usize) -> usize {
+/// Past the spaces and comments from `index`, and whether the last comment
+/// ended before the end of the text.
+fn trivia(chars: &Chars, mut index: usize) -> (usize, bool) {
     loop {
         match (chars.get(index), chars.get(index + 1)) {
             (Some(c), _) if c.is_whitespace() => index += 1,
@@ -223,12 +294,15 @@ fn trivia(chars: &Chars, mut index: usize) -> usize {
                 while chars.get(index).is_some_and(|c| c != '\n') {
                     index += 1;
                 }
+                if chars.get(index).is_none() {
+                    return (index, false);
+                }
             }
             (Some('/'), Some('*')) => {
                 let mut depth = 0_usize;
                 loop {
                     match (chars.get(index), chars.get(index + 1)) {
-                        (None, _) => return index,
+                        (None, _) => return (index, false),
                         (Some('/'), Some('*')) => {
                             depth += 1;
                             index += 2;
@@ -244,28 +318,31 @@ fn trivia(chars: &Chars, mut index: usize) -> usize {
                     }
                 }
             }
-            _ => return index,
+            _ => return (index, true),
         }
     }
 }
 
 /// Past the string or character literal whose `quote` is at `index`: its
-/// closing quote, an unescaped line break (which is code), or the end.
-fn literal(chars: &Chars, mut index: usize, quote: char) -> usize {
+/// closing quote, an unescaped line break (which is code), or the end; and
+/// whether it ended before the end of the text.
+fn literal(chars: &Chars, mut index: usize, quote: char) -> (usize, bool) {
     index += 1;
     loop {
         match chars.get(index) {
-            None | Some('\n') => return index,
+            None => return (index, false),
+            Some('\n') => return (index, true),
             Some('\\') => index += 2,
-            Some(c) if c == quote => return index + 1,
+            Some(c) if c == quote => return (index + 1, true),
             Some(_) => index += 1,
         }
     }
 }
 
 /// Past what a `#` at `index` starts: a raw string (`#"…"#`, its `#`s
-/// counted), an object's `#{` (a brace opened), or the `#` alone.
-fn hash(chars: &Chars, index: usize, braces: &mut usize) -> usize {
+/// counted), an object's `#{` (a brace opened), or the `#` alone; and
+/// whether a raw string ended before the end of the text.
+fn hash(chars: &Chars, index: usize, braces: &mut usize) -> (usize, bool) {
     let mut quote = index;
     while chars.get(quote) == Some('#') {
         quote += 1;
@@ -279,18 +356,18 @@ fn hash(chars: &Chars, index: usize, braces: &mut usize) -> usize {
             at += 1;
             seen = match (c, seen) {
                 ('"', _) => Some(0),
-                ('#', Some(count)) if count + 1 == hashes => return at,
+                ('#', Some(count)) if count + 1 == hashes => return (at, true),
                 ('#', Some(count)) => Some(count + 1),
                 _ => None,
             };
         }
-        return at;
+        return (at, false);
     }
     if hashes == 1 && chars.get(index + 1) == Some('{') {
         *braces += 1;
-        return index + 2;
+        return (index + 2, true);
     }
-    index + 1
+    (index + 1, true)
 }
 
 /// The address of a chip whose `(` is at `open` and the index of its `)`:
@@ -367,6 +444,54 @@ mod tests {
         assert_eq!(counted_bytes(""), 0);
     }
 
+    // FR-AUTO-119: the completer reads a template's `${…}` as code, and
+    // offers nothing in text or a comment.
+    #[test]
+    fn the_end_is_in_code_in_text_or_in_a_templates_code() {
+        let at = |text: &str| place(&Chars::new(text));
+        for text in [
+            "a + b",
+            "a + \"b\"",
+            "\"a\nb",
+            "a // b\n",
+            "a /* b */ ",
+            "#\"a\"# + ",
+            "`${a}` + ",
+            "",
+        ] {
+            assert_eq!(at(text), Place::Code, "{text:?}");
+        }
+        for text in [
+            "a + \"b",
+            "'a",
+            "\"a\\",
+            "a // b",
+            "a /* /* b */",
+            "#\"a\"",
+            "`a",
+            "`${a}",
+            "`\\${a",
+            "`${ \"b",
+            "`${ `b ${c} d",
+        ] {
+            assert_eq!(at(text), Place::Text, "{text:?}");
+        }
+        for (text, template, code) in [
+            ("`a ${b", 0, 5),
+            ("x + `a ${ `b ${c", 4, 9),
+            ("`${ \"}\" ", 0, 3),
+            ("`${ #{ a: 1 } + if a { 1 } else { 2 } ", 0, 3),
+            ("`${a} ${b", 0, 8),
+            ("`😀 ${", 0, 5),
+        ] {
+            assert_eq!(
+                at(text),
+                Place::Interpolation { template, code },
+                "{text:?}"
+            );
+        }
+    }
+
     /// A small, seeded xorshift: the same text every run.
     struct Rng(u64);
 
@@ -385,9 +510,38 @@ mod tests {
     #[test]
     fn the_scanner_never_panics() {
         const PIECES: &[&str] = &[
-            "value", "old", "(", ")", "\"", "'", "`", "${", "}", "{", "#", "#{", "##\"", "\"#",
-            "\\", "\\${", "``", "/*", "*/", "//", "\n", ".", "..", " ", "x", "1", "😀", "é",
-            "value(\"a\")", "old(\"{}\")", "\\x4", "\\u0041",
+            "value",
+            "old",
+            "(",
+            ")",
+            "\"",
+            "'",
+            "`",
+            "${",
+            "}",
+            "{",
+            "#",
+            "#{",
+            "##\"",
+            "\"#",
+            "\\",
+            "\\${",
+            "``",
+            "/*",
+            "*/",
+            "//",
+            "\n",
+            ".",
+            "..",
+            " ",
+            "x",
+            "1",
+            "😀",
+            "é",
+            "value(\"a\")",
+            "old(\"{}\")",
+            "\\x4",
+            "\\u0041",
         ];
         let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
         for _ in 0..20_000 {
