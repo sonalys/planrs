@@ -815,8 +815,9 @@ then they stand as written.
   picker's tree directly, each shown as a chip button that opens the tree
   with that value in focus: an action offered single values only, a
   trigger only the values of the automation's own page (its properties and
-  blocks, its checklists and tables included; DR-0071), and a trigger on a
-  list the choice of any field or one field.
+  blocks, its checklists and tables included: triggers come only from the
+  automation's own page, as a later record on triggers holds), and a
+  trigger on a list the choice of any field or one field.
 - **FR-AUTO-120** (proposed, DR-0070) When an action sets a text or a
   link value, or adds to a list of text, the system shall let the writer
   type its value as text, without quotes, `#` inserting a chip of a value,
@@ -1025,7 +1026,8 @@ then they stand as written.
   text and the code in it as code" in `automations.test.ts`.
 - `FR-AUTO-124` (DR-0070) — `a_chip_counts_as_written` in the crate's
   `src/lib.rs` (a chip counted as written, one byte past the limit refused,
-  and a text far past it refused before it is scanned).
+  a text far past it refused before it is scanned, and an action's value
+  and a For each's list alike, told once).
 - `FR-AUTO-112`–`FR-AUTO-118`, `FR-AUTO-120`–`FR-AUTO-123`, `FR-AUTO-129`
   (proposed, DR-0070) — tests to come with the record's packages. The
   language (package 1): `chips_name_their_ids` in
@@ -1034,18 +1036,22 @@ then they stand as written.
   `values_are_typed_from_the_document` in `src/dsl/service/check.rs` (a
   property's, a block's, and a table's chips and a row's column chip typed
   from the documents, `old(<chip>)` alike, where each fits; a chip and a
-  column the documents lack told missing; `v_status` no chip; anything but
-  a chip in `old(…)`, and `old` after a `.`, refused; a parameter named as
-  a chip refused; nothing at run time), `every_entry_gives_what_the_catalog_says`
+  column the documents lack told missing; a chip of another document
+  typed; `v_status` no chip; anything but a chip right inside `old(…)`
+  (`old( <chip> )`, `old (<chip>)`, `old()`, `old(<chip>, 1)`), and `old`
+  after a `.`, refused, `old(<missing chip>)` told missing; a parameter, a
+  key, and a function named as a chip refused, and no message showing a
+  chip's ids; nothing at run time), `every_entry_gives_what_the_catalog_says`
   and `every_entry_takes_a_value_that_is_not_there` (`old` given a chip,
   and refused nothing, with nothing at run time), and
   `old_is_offered_and_value_never` (`old(` only behind `OFFER_OLD_CALL`,
   off until package 3; neither `old` nor a chip offered after a `.` or by
-  its ids; `old.<name>` still completed) and `after_a_chip_its_type` in
+  its ids, nor a row's column after a `.` or as a key; `old.<name>` still
+  completed) and `after_a_chip_its_type` in
   `src/dsl/service/complete.rs` (`FR-AUTO-112`, `FR-AUTO-113`,
   `FR-AUTO-123`); `chips_are_found_where_code_is` (the cases of
   `crates/planrs-automation/tests/scan-vectors.json`, which the field's
-  scanner reads too) and `the_scanner_never_panics` in
+  scanner will read, package 3) and `the_scanner_never_panics` in
   `src/dsl/service/scan.rs`, `the_scanner_reads_chips_as_rhai_does` in
   `tests/robustness.rs` (the chips and calls of `old` the scanner finds,
   each line's, are those Rhai's own syntax tree holds, over the shared

@@ -115,10 +115,12 @@ The behavior is specified in
    saved yet"), since a chip would read nothing.
 5. **Stored shape 2 has no `context`.** A trigger is `{ kind, value:
    "<chip>", field? }`, its value one of the automation's own page (its
-   properties and blocks, its checklists and tables included): another
-   page's values are read, never watched (DR-0071); a write is `{ kind, target: { value: "<chip>" } |
-   { item: "<field>" }, value }`; a For each keeps `list` (an expression
-   starting with a chip) and `item` (a plain name).
+   properties and blocks, its checklists and tables included): the user
+   decided that triggers come only from the automation's own page, and
+   another page's values are read, never watched (a later record on
+   triggers holds the rule). A write is `{ kind, target: { value:
+   "<chip>" } | { item: "<field>" }, value }`; a For each keeps `list` (an
+   expression starting with a chip) and `item` (a plain name).
 6. **Old automations are reset.** `deny_unknown_fields` makes an
    automation stored with `context` or `handle` fail to parse, so it never
    runs (`FR-AUTO-002`). The automations page lists it as needing to be
@@ -198,8 +200,10 @@ until package 6.
   still names its values.
 - **Negative** — Automations stored before this change stop running and
   must be redone. Two scanners, the Rust one and the field's TypeScript
-  one, must agree: one file of cases (`tests/scan-vectors.json`) is read by
-  both suites, and the Rust one is checked against Rhai's own syntax tree.
+  one (package 3), must agree: one file of cases
+  (`tests/scan-vectors.json`) is read by the Rust suite and will be read by
+  the web's, and the Rust scanner is checked against Rhai's own syntax
+  tree.
   A chip is long (79 bytes or more), so an expression holds about twenty.
   The raw text is unreadable without the field; a listing prints names. A
   value of another document not loaded on the device is not known before
@@ -213,7 +217,8 @@ until package 6.
 - **Follow-up** — Chips cannot be clicked in this version: a value is
   replaced by deleting its chip and picking another. Naming a result for
   reuse waits for scripts (`let`). Triggers on chips' events
-  (`#X.changed`) are a separate record (DR-0071).
+  (`#X.changed`), from the automation's own page only, are a later record
+  (triggers).
 
 ## Alternatives considered
 
