@@ -55,6 +55,23 @@ const NAME_SPACE: [char; 26] = [
 /// only by chance, so a second is never needed in practice.
 const RANDOM_ID_TRIES: usize = 8;
 
+/// The `now` a JavaScript caller hands a create (`Date.now()`), as the ms
+/// [`CrdtDocument::create_property`] takes: a fractional one truncated, and
+/// one that is no finite number of at least 0 (NaN from `+undefined`, an
+/// infinity, a negative) as -1, which stores no `created` (`FR-COLLAB-074`).
+#[must_use]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a finite clock in ms truncates to whole ms; a huge one saturates and stores no `created`"
+)]
+pub fn created_from_js_clock(now: f64) -> i64 {
+    if now.is_finite() && now >= 0.0 {
+        now as i64
+    } else {
+        -1
+    }
+}
+
 /// A property name as it is stored and compared: trimmed of its leading and
 /// trailing [`NAME_SPACE`] characters, never normalized (DR-0068 (l)). The
 /// one trim of create, rename, and comparison, in Rust and, through WASM,
@@ -382,7 +399,7 @@ impl CrdtDocument {
         let entry = json_to_any(&Value::Object(entry))?;
         let mut txn = self.doc.transact_mut();
         let id = if self.property_names.contains_key(&txn, &derived) {
-            self.random_property_id(&txn)?
+            self.random_property_id(&txn, |bytes| getrandom::getrandom(bytes))?
         } else {
             derived
         };
@@ -392,13 +409,26 @@ impl CrdtDocument {
     }
 
     /// A random `UUIDv4` neither root holds.
-    fn random_property_id<T: ReadTxn>(&self, txn: &T) -> Result<String, CrdtError> {
-        (0..RANDOM_ID_TRIES)
-            .map(|_| Uuid::new_v4().to_string())
-            .find(|id| {
-                !self.property_names.contains_key(txn, id) && !self.properties.contains_key(txn, id)
-            })
-            .ok_or(CrdtError::NoPropertyId)
+    /// Its bytes come from `draw`; a draw that fails is no id: an error, never
+    /// a panic, which in WASM would trap the core.
+    fn random_property_id<T: ReadTxn>(
+        &self,
+        txn: &T,
+        mut draw: impl FnMut(&mut [u8; 16]) -> Result<(), getrandom::Error>,
+    ) -> Result<String, CrdtError> {
+        for _ in 0..RANDOM_ID_TRIES {
+            let mut bytes = [0; 16];
+            draw(&mut bytes).map_err(|_| CrdtError::NoPropertyId)?;
+            let id = uuid::Builder::from_random_bytes(bytes)
+                .into_uuid()
+                .to_string();
+            if !self.property_names.contains_key(txn, &id)
+                && !self.properties.contains_key(txn, &id)
+            {
+                return Ok(id);
+            }
+        }
+        Err(CrdtError::NoPropertyId)
     }
 
     /// Renames the property `id` (`FR-PROP-088`): writes only its names

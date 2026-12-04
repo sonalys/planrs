@@ -497,7 +497,7 @@ pub const PROPERTIES_ROOT: &str = "map:properties";
 mod property_ids;
 pub use property_ids::{
     PROPERTY_ID_NAMESPACE, PROPERTY_NAMES_ROOT, PropertyById, SYSTEM_PROPERTY_KEYS,
-    derived_property_id, is_property_id, trim_property_name,
+    created_from_js_clock, derived_property_id, is_property_id, trim_property_name,
 };
 
 /// How many roots a document may have (NFR-RELIABILITY-029). Every root
@@ -1015,7 +1015,8 @@ pub enum CrdtError {
     /// A page id that is no UUID, which no property id is derived from.
     #[error("'{0}' is no page id")]
     InvalidPageId(String),
-    /// Every random id drawn for a create was taken.
+    /// No random id could be drawn for a create: the source of randomness
+    /// failed, or every id drawn was taken.
     #[error("no free property id could be drawn")]
     NoPropertyId,
 }
@@ -5057,11 +5058,8 @@ mod wasm {
             value_json: &str,
             now: f64,
         ) -> Result<CreatedProperty, JsValue> {
-            #[allow(
-                clippy::cast_possible_truncation,
-                reason = "Date.now() is a whole number of ms"
-            )]
-            let now = now as i64;
+            // NaN, an infinity, or a negative stores no `created`.
+            let now = super::created_from_js_clock(now);
             let id = self
                 .document
                 .create_property(

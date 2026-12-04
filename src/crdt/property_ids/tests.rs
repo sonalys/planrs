@@ -976,3 +976,71 @@ fn the_names_root_is_registered_with_the_document() {
     let names = raw.transact_mut().get_or_insert_map(PROPERTY_NAMES_ROOT);
     assert!(names.contains_key(&raw.transact(), &id));
 }
+
+// FR-COLLAB-074: the clock a browser hands a create, as the WASM export
+// reads it.
+#[test]
+fn a_javascript_clock_that_is_no_time_stores_no_created() {
+    for (now, ms) in [
+        (f64::NAN, -1),
+        (f64::INFINITY, -1),
+        (f64::NEG_INFINITY, -1),
+        (-0.5, -1),
+        (-1.0, -1),
+        (-0.0, 0),
+        (0.0, 0),
+        (1.9, 1),
+        (1_700_000_000_000.0, 1_700_000_000_000),
+    ] {
+        assert_eq!(created_from_js_clock(now), ms, "{now}");
+    }
+    let mut document = CrdtDocument::new();
+    for (name, now, entry) in [
+        ("Undefined", f64::NAN, json!({ "name": "Undefined" })),
+        ("Negative", -0.5, json!({ "name": "Negative" })),
+        ("Fraction", 1.5, json!({ "name": "Fraction", "created": 1 })),
+    ] {
+        let id = document
+            .create_property(PAGE, name, &json!(0), created_from_js_clock(now))
+            .unwrap();
+        assert_eq!(names_entry(&document, &id), Some(entry));
+    }
+}
+
+// FR-COLLAB-066: a random id is a UUIDv4 built from drawn bytes; a source
+// of randomness that fails, or ids that are all taken, are an error, never
+// a panic.
+#[test]
+fn a_random_id_that_cannot_be_drawn_is_an_error() {
+    let document = CrdtDocument::new();
+    let txn = document.doc.transact();
+    let id = document
+        .random_property_id(&txn, |bytes| {
+            bytes.fill(0xff);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(id, "ffffffff-ffff-4fff-bfff-ffffffffffff");
+    assert!(is_random_id(&id));
+    assert!(matches!(
+        document.random_property_id(&txn, |_| Err(getrandom::Error::UNSUPPORTED)),
+        Err(CrdtError::NoPropertyId)
+    ));
+    drop(txn);
+    write_names_entry(
+        &document,
+        &id,
+        Any::from(HashMap::from([("removed".to_owned(), Any::Bool(true))])),
+    );
+    let txn = document.doc.transact();
+    let mut draws = 0;
+    assert!(matches!(
+        document.random_property_id(&txn, |bytes| {
+            draws += 1;
+            bytes.fill(0xff);
+            Ok(())
+        }),
+        Err(CrdtError::NoPropertyId)
+    ));
+    assert_eq!(draws, RANDOM_ID_TRIES);
+}
