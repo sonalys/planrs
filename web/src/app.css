@@ -8992,8 +8992,7 @@ button.automation-add:hover:not(:disabled) {
 }
 
 .automation-variable-label,
-.automation-variable-what .muted,
-.value-picker-name {
+.automation-variable-what .muted {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -9081,7 +9080,7 @@ button.automation-add:hover:not(:disabled) {
   flex: 1 1 200px;
 }
 
-/* The value picker (FR-AUTO-051): a panel in the flow of the form. */
+/* The value picker (FR-AUTO-051): the button that opens its dialog. */
 
 .value-picker {
   display: flex;
@@ -9116,124 +9115,231 @@ button.automation-add:hover:not(:disabled) {
   width: 100%;
 }
 
-.value-picker-panel {
-  order: 1;
-  flex: 1 1 100%;
-}
-
-/* A floating panel: over the form, attached to what opened it. */
-.value-picker-panel {
-  position: fixed;
-  z-index: 60;
-  inset: auto;
-  display: flex;
+/* The value picker's dialog (FR-AUTO-051, FR-AUTO-093): a tree of the
+   page's values beside a preview of the node in focus. The page under it
+   does not scroll: `dialog:modal` and `dialog::backdrop` above. */
+.value-tree-dialog {
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   box-sizing: border-box;
-  max-width: calc(100vw - 16px);
-  margin: 0;
-  padding: 8px;
+  width: min(760px, calc(100% - 32px));
+  max-height: min(82vh, 640px);
+  padding: 14px 16px 16px;
+  overflow: hidden;
   border: 1px solid var(--border);
-  border-radius: 8px;
+  border-radius: 12px;
   background: var(--page);
   color: var(--text);
-  box-shadow: var(--shadow), 0 0 0 1px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow);
 }
 
-.value-picker-trail {
+.value-tree-dialog[open] {
   display: flex;
-  flex-wrap: wrap;
+}
+
+.value-tree-header {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  color: var(--muted);
-  font-size: 12px;
+  justify-content: space-between;
+  gap: 12px;
 }
 
-.value-picker-step {
-  padding: 2px 6px;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font-size: 12px;
-}
-
-.value-picker-step:disabled {
-  color: var(--text);
+.value-tree-title {
+  margin: 0;
+  font-size: 16px;
   font-weight: 600;
-  opacity: 1;
 }
 
-.value-picker-list {
+.value-tree-search {
+  flex: none;
+}
+
+.value-tree-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  container-type: inline-size;
+}
+
+/* Side by side where there is room; the preview under the tree where
+   there is not. */
+.value-tree-panes {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  gap: 10px;
+  height: 100%;
+}
+
+@container (min-width: 560px) {
+  .value-tree-panes {
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+}
+
+.value-tree-pane {
   display: flex;
   flex-direction: column;
-  max-height: 220px;
+  min-height: 0;
+}
+
+.value-tree {
+  flex: 1 1 auto;
+  min-height: 120px;
   margin: 0;
-  padding: 0;
+  padding: 4px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
   list-style: none;
 }
 
-.value-picker-item {
+.value-tree-item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 28px;
+  padding-inline: calc((var(--level, 1) - 1) * 16px + 2px) 8px;
   border-radius: 4px;
-  background: none;
-  color: var(--text);
   font-size: 13px;
-  text-align: start;
+  cursor: default;
 }
 
-.value-picker-item:hover,
-.value-picker-item:focus-visible {
+.value-tree-item:hover {
   background: var(--hover);
 }
 
-/* A value that holds more: picked by its name, opened by the button
-   beside it (FR-AUTO-080). */
-.value-picker-row {
-  display: flex;
-  align-items: stretch;
-  gap: 2px;
+.value-tree-item[aria-selected='true'] {
+  background: var(--hover);
+  font-weight: 600;
 }
 
-.value-picker-row > .value-picker-item {
-  flex: 1 1 auto;
-  min-width: 0;
+.value-tree-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
-.value-picker-open {
-  display: flex;
+/* The arrow that expands a node: a target of its own (FR-AUTO-080). */
+.value-tree-toggle {
+  display: inline-flex;
   flex: none;
   align-items: center;
-  gap: 4px;
-  min-block-size: 24px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 4px;
-  background: none;
+  justify-content: center;
+  inline-size: 24px;
+  block-size: 24px;
   color: var(--muted);
-  font-size: 12px;
+  cursor: pointer;
+}
+
+.value-tree-toggle:empty {
+  cursor: default;
+}
+
+.value-tree-item[aria-expanded='true'] > .value-tree-toggle svg {
+  rotate: 90deg;
+}
+
+.value-tree-label,
+.value-tree-hint,
+.value-tree-inside-name,
+.value-tree-inside-look {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.value-picker-open:hover,
-.value-picker-open:focus-visible {
-  background: var(--hover);
-  color: var(--text);
-}
-
-.value-picker-name {
-  flex: 1 1 auto;
+.value-tree-label {
+  flex: 0 1 auto;
   min-width: 0;
 }
 
-.value-picker-empty {
-  padding: 6px 8px;
+.value-tree-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+.value-tree-status:empty {
+  display: none;
+}
+
+.value-tree-preview {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.value-tree-where {
+  margin: 0;
+}
+
+.value-tree-name {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.value-tree-facts {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  font-size: 13px;
+}
+
+.value-tree-facts > div {
+  display: flex;
+  gap: 8px;
+}
+
+.value-tree-facts dt {
+  flex: none;
+  min-width: 48px;
+  color: var(--muted);
+}
+
+.value-tree-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.value-tree-inside {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font-size: 12px;
+  list-style: none;
+}
+
+.value-tree-inside li {
+  display: flex;
+  gap: 8px;
+}
+
+.value-tree-inside-name {
+  flex: 0 1 auto;
+}
+
+.value-tree-inside-look {
+  flex: 1 1 auto;
+  color: var(--muted);
+}
+
+@media (pointer: coarse) {
+  .value-tree-item {
+    min-block-size: 36px;
+  }
 }
 
 /* The expression field (FR-AUTO-047–FR-AUTO-049): a text field over a

@@ -41,7 +41,6 @@ import {
   newAutomationDraft,
   parseAutomationRuns,
   parseAutomations,
-  pickerLevel,
   problemsOf,
   renameInExpression,
   renameVariable,
@@ -245,46 +244,6 @@ describe('automation variables and drafts', () => {
     })
     // An object whole is not one value.
     expect(actionExpectedType(draft, { kind: 'set', target: 'write_spec', value: '' })).toBeNull()
-  })
-
-  // FR-AUTO-051, FR-AUTO-080: values are picked from the top down, or
-  // searched; a value that holds more is picked itself or opened.
-  it('goes down the page\'s values a level at a time', () => {
-    const cell: PageVariable = {
-      ...variable(status),
-      key: 'cell',
-      label: 'Tasks › Write spec › Status',
-      path: ['Table: Tasks', 'Write spec'],
-      name: 'Status',
-    }
-    const row: PageVariable = {
-      ...variable(task),
-      key: 'row',
-      label: 'Tasks › Write spec',
-      path: ['Table: Tasks'],
-      name: 'Write spec',
-      preview: 'Draft it',
-    }
-    const all = [variable(status), variable(count), variable(task), row, cell]
-    expect(pickerLevel(all, [])).toEqual([
-      { name: 'Properties', count: 2 },
-      { name: 'Checklist: Launch', count: 1 },
-      { name: 'Table: Tasks', count: 2 },
-    ])
-    // The row is picked whole, or opened for its cells.
-    expect(pickerLevel(all, ['Table: Tasks'])).toEqual([
-      { name: 'Write spec', variable: row, count: 1, hint: 'Draft it' },
-    ])
-    expect(pickerLevel(all, ['Table: Tasks', 'Write spec'])).toEqual([
-      { name: 'Status', variable: cell, count: 0 },
-    ])
-    expect(pickerLevel(all, [], 'write spec').map((entry) => entry.variable?.key)).toEqual([
-      variableKey(task),
-      'row',
-      'cell',
-    ])
-    expect(pickerLevel(all, [], 'write spec')[2].name).toBe('Tasks › Write spec › Status')
-    expect(pickerLevel(all, ['Properties'], 'write spec')).toEqual([])
   })
 
   // FR-AUTO-076: a value inside a dictionary is told apart by its keys.

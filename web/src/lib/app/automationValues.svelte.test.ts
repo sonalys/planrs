@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { pickerLevel } from '@/lib/models/automations'
+import type { PageVariable } from '@/lib/models/automations'
 import { type DocumentId, newColumnId, newDocumentId, newSectionId } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
+import { type ValueNode, valueTree } from '@/lib/models/valueTree'
 import { listMembers, pageVariables } from './automationValues.svelte'
 import { seedBlockChecklistEntry } from './blockChecklists.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
@@ -20,11 +21,19 @@ function openPage(blocks: PageSectionEntry[], inside: Record<string, CoreBlock[]
   return pageId
 }
 
+/** The nodes the picker's tree shows at `trail` under This page (FR-AUTO-051). */
+function nodesAt(variables: readonly PageVariable[], trail: readonly string[]): ValueNode[] {
+  let nodes = valueTree(variables).children
+  for (const step of trail) nodes = nodes.find((node) => node.label === step)?.children ?? []
+  return nodes
+}
+
 /*
- * FR-AUTO-040, FR-AUTO-076, FR-AUTO-080: the page's values an automation
- * may use, each step that holds more above what it holds: a dictionary's
- * entries at any depth, a row whole and then its cells, and a value inside
- * a cell, read where the cell's path leads.
+ * FR-AUTO-040, FR-AUTO-076, FR-AUTO-080, FR-AUTO-093: the page's values an
+ * automation may use, each step that holds more above what it holds in the
+ * picker's tree: a dictionary's entries at any depth, a row whole and then
+ * its cells, and a value inside a cell, read where the cell's path leads;
+ * each single value with what it holds now.
  */
 describe('the page values an automation may use', () => {
   it('offers every value inside a dictionary, at any depth', () => {
@@ -50,15 +59,15 @@ describe('the page values an automation may use', () => {
       path: ['owner', 'email'],
       source: { kind: 'property', label: 'Meta › owner › email' },
     })
-    // Meta is picked itself, or opened for its entries.
-    expect(pickerLevel(variables, ['Properties']).find((entry) => entry.name === 'Meta')).toMatchObject({
-      variable: meta,
-      count: 3,
-    })
-    expect(pickerLevel(variables, ['Properties', 'Meta']).map((entry) => [entry.name, entry.count])).toEqual([
-      ['stage', 0],
-      ['owner', 1],
+    // Meta is picked itself, or expanded for its entries.
+    const metaNode = nodesAt(variables, ['Properties']).find((node) => node.label === 'Meta')
+    expect(metaNode?.variable).toBe(meta)
+    expect(metaNode?.value).toBeUndefined()
+    expect(nodesAt(variables, ['Properties', 'Meta']).map((node) => [node.label, node.children.length, node.value])).toEqual([
+      ['stage', 0, 'beta'],
+      ['owner', 1, undefined],
     ])
+    expect(nodesAt(variables, ['Properties', 'Meta', 'owner'])[0]).toMatchObject({ label: 'email', value: 'a@x' })
   })
 
   it('offers a row whole above its cells, and what lies inside a cell', () => {
@@ -90,14 +99,14 @@ describe('the page values an automation may use', () => {
       },
     ] as typeof pageSectionsState.pageSections
     const variables = pageVariables()
-    const table = pickerLevel(variables, ['Table: Table 1'])
+    const table = nodesAt(variables, ['Table: Table 1'])
     expect(table).toHaveLength(1)
-    expect(table[0]).toMatchObject({ name: 'Row 1', hint: 'Write spec', count: 3 })
+    expect(table[0]).toMatchObject({ label: 'Row 1', hint: 'Write spec' })
     expect(table[0].variable?.handle.kind).toBe('object')
-    const cells = pickerLevel(variables, ['Table: Table 1', 'Row 1'])
-    expect(cells.map((entry) => [entry.name, entry.count])).toEqual([
-      ['Name', 0],
-      ['Contact', 1],
+    const cells = nodesAt(variables, ['Table: Table 1', 'Row 1'])
+    expect(cells.map((node) => [node.label, node.children.length, node.value])).toEqual([
+      ['Name', 0, 'Write spec'],
+      ['Contact', 1, undefined],
     ])
     // The cell's path is its property, then the keys inside it.
     expect(cells[1].variable?.handle).toMatchObject({
@@ -108,7 +117,7 @@ describe('the page values an automation may use', () => {
       type: 'dict',
     })
     // FR-AUTO-081: the table whole is a list of its rows, picked or opened.
-    const top = pickerLevel(variables, []).find((entry) => entry.name === 'Table: Table 1')
+    const top = nodesAt(variables, []).find((node) => node.label === 'Table: Table 1')
     expect(top?.variable?.handle).toMatchObject({
       kind: 'list',
       fields: { name: { name: 'title', type: 'string' }, contact: { name: 'Info', path: ['contact'] } },
@@ -132,7 +141,8 @@ describe('the page values an automation may use', () => {
     section.table.columns.push({ id: added, name: 'Owner', type: 'string' })
     section.table.cells[`${row}|${added}`] = { $ref: row, path: 'Owner' }
     expect(Object.keys(listMembers(handle)?.[0] ?? {})).toEqual(['name', 'contact'])
-    const [city] = pickerLevel(variables, ['Table: Table 1', 'Row 1', 'Contact'])
+    const [city] = nodesAt(variables, ['Table: Table 1', 'Row 1', 'Contact'])
+    expect(city.value).toBe('Porto')
     expect(city.variable?.handle).toMatchObject({
       name: 'Info',
       path: ['contact', 'city'],
@@ -166,7 +176,7 @@ describe('the page values an automation may use', () => {
         },
       },
     ] as typeof pageSectionsState.pageSections
-    const list = pickerLevel(pageVariables(), []).find((entry) => entry.name === 'Table: Table 1')
+    const list = nodesAt(pageVariables(), []).find((node) => node.label === 'Table: Table 1')
     const handle = list?.variable?.handle
     if (handle?.kind !== 'list') throw new Error('the table is no list')
     expect(listMembers(handle)?.[0]).toMatchObject({
@@ -191,7 +201,7 @@ describe('the page values an automation may use', () => {
     // What arrived for the page an entry points at shows on the next read.
     pageDocumentState.snapshot = { ...pageDocumentState.snapshot }
     const variables = pageVariables()
-    const top = pickerLevel(variables, []).find((entry) => entry.name === 'Checklist: Checklist 1')
+    const top = nodesAt(variables, []).find((node) => node.label === 'Checklist: Checklist 1')
     expect(top?.variable?.handle).toEqual({
       kind: 'list',
       block: checklist,
@@ -205,8 +215,8 @@ describe('the page values an automation may use', () => {
       },
     })
     expect(top?.variable?.description).toBe('Checklist · list of { checked: true or false, label: text }')
-    const entries = pickerLevel(variables, ['Checklist: Checklist 1'])
-    expect(entries.map((entry) => [entry.name, entry.hint, entry.count])).toEqual([
+    const entries = nodesAt(variables, ['Checklist: Checklist 1'])
+    expect(entries.map((node) => [node.label, node.hint, node.children.length])).toEqual([
       ['Entry 1', 'Write spec', 2],
       ['Entry 2', 'Release', 2],
     ])
@@ -226,7 +236,13 @@ describe('the page values an automation may use', () => {
       },
     })
     // An entry's field is a field of its block, never the entry's document.
-    const [checkedField] = pickerLevel(variables, ['Checklist: Checklist 1', 'Entry 1'])
+    const [checkedField, labelField] = nodesAt(variables, ['Checklist: Checklist 1', 'Entry 1'])
+    // FR-AUTO-093: each field with what it holds now, the label as text.
+    expect([checkedField.value, labelField.value]).toEqual(['true', 'Write spec'])
+    expect(nodesAt(variables, ['Checklist: Checklist 1', 'Entry 2']).map((node) => node.value)).toEqual([
+      'false',
+      'Release',
+    ])
     expect(checkedField.variable?.handle).toEqual({
       kind: 'property',
       name: 'checked',
@@ -235,7 +251,7 @@ describe('the page values an automation may use', () => {
       source: { kind: 'entry', label: 'Checklist 1 › Entry 1 › checked', block: checklist },
     })
     expect(checkedField.variable?.key).not.toBe(
-      pickerLevel(variables, ['Checklist: Checklist 1', 'Entry 2'])[0].variable?.key,
+      nodesAt(variables, ['Checklist: Checklist 1', 'Entry 2'])[0].variable?.key,
     )
     // The members, as the page holds them, each where its values are.
     const handle = top?.variable?.handle
