@@ -320,4 +320,8 @@ Each stage is merged by itself and leaves the product working.
   returning the blocks inside the pasted ones); the views of a checklist of
   entry blocks in `web/src/lib/app/viewSources.svelte.ts`
   (`viewSourceBlocksInside`) and `web/src/lib/collab/blocksInside.ts`.
+- Stage 2 (DR-0037 follow-up done): the page's own `checklist` section and the
+  linked-checklist state are gone (`linkedChecklist.svelte.ts` removed); a
+  new checklist block always holds entry blocks (`newChecklistBlock` in
+  `checklistPaste.ts`), and only checklist blocks and views read entries.
 - Later stages: to be filled in as each lands.

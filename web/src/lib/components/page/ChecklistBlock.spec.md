@@ -47,10 +47,10 @@ for an entry's page (`FR-CHECK-062`–`FR-CHECK-065`) apply to it alone.
 Checklists stored before DR-0060 keep how they were stored: a checklist block
 that names a list document (`checklist.$ref`, and every checklist object of a
 canvas until its objects are blocks too) holds its entries in that document,
-each entry a document of its own, and a page made before `FR-CHECK-054` may
-still show its own `checklist` section in a block that names no list and holds
-no entries. Those keep working as before; a new checklist on such a page gets a
-list document of its own.
+each entry a document of its own. Those keep working as before. A page's own
+`checklist` section, which a page made before `FR-CHECK-054` may still hold,
+is shown by no block and read by nothing (DR-0037); every new checklist holds
+entry blocks.
 
 A checklist can also be shown as a view of another page's checklist: a view is
 a read-only presentation of that checklist for everyone, and its entries are
@@ -296,7 +296,7 @@ remain references.
   previous control and shall not change the row's indentation.
 - **FR-CHECK-037** When a writer presses Backspace in the empty new-entry row,
   the system shall close that row and place the caret at the end of the entry
-  before it; when the page's own checklist then has no entries, whether through
+  before it; when the checklist then has no entries, whether through
   this or through FR-CHECK-035, the system shall remove the checklist block and
   place the caret in the neighboring block.
 - **FR-CHECK-038** The buttons of a checklist row shall be visible while one of
@@ -358,8 +358,7 @@ remain references.
   pastes one, or unlinks a view of one, the system shall give that block
   entries of its own (entry blocks inside it, `FR-CHECK-070`, also for a
   pasted checklist and for an unlinked view of a checklist of entry blocks;
-  or, for an unlinked view of a checklist stored in a list document and for a
-  new checklist on a page whose own checklist section holds entries, a list
+  or, for an unlinked view of a checklist stored in a list document, a list
   document of its own), and an entry
   added to, changed in, or removed from one checklist block shall not appear
   in or disappear from another block of the same page.
@@ -546,7 +545,7 @@ remain references.
   in `pageSections.svelte.ts` refuses every checklist write that names a view section.
   Verified in the running app on the "All features" page as the workspace
   owner: the view's checkboxes are disabled and its labels are not editable,
-  while the page's own checklist stays editable.
+  while the page's checklist block stays editable.
 - `FR-CHECK-023`–`FR-CHECK-024` — `checklist.test.ts` asserts the typed boolean
   property shape built by the checklist helpers; `ChecklistBlock.test.ts` proves
   the checkbox sends a toggle, and the running app writes a typed boolean to a
@@ -597,11 +596,7 @@ remain references.
   until its subscription answers and then shows its label; online, an entry
   the server is slow to answer stays not loaded, neither offline nor
   redacted (`readBlockChecklistItemValues` and `shownOffline` in
-  `blockChecklists.svelte.ts`). `linkedChecklist.svelte.test.ts`: the same
-  for a linked checklist, judged by the entry's subscription; values that
-  arrive clear the offline state, and the connection returning resolves the
-  entry again (`linkedChecklist.svelte.ts`). Page checklist entries follow
-  the same rule (`awaitChecklistEntry` in `references.svelte.ts`).
+  `blockChecklists.svelte.ts`).
   `ChecklistBlock.test.ts`: an entry not available offline shows
   "[Not available offline]" with its reason as a tooltip, with no loading
   placeholder, redaction, or label editor (`checklistViewItems` in
@@ -613,8 +608,6 @@ remain references.
   server ends as unavailable or answers `forbidden` redacts that entry alone,
   and a block built from entries it has no subscriptions for redacts only
   the refused one (`entryRefused`, using `isDocumentRefused` in `socket.ts`).
-  `linkedChecklist.svelte.test.ts`: a refused linked entry is redacted, and
-  one the device's access model denies is redacted without subscribing.
   `referenceAccessBatch.test.ts`: offline, an entry the member can read under
   the saved offline access snapshot is not redacted by the device's access
   model, and one under a page never shared with them is. DR-0054.
@@ -736,11 +729,11 @@ remain references.
   alone, and its copy holds the same entries with their fields and the
   register of the page an entry points at ("copies a checklist of entry
   blocks with the page"), since the server clones the page's whole state. An entry is placed under the checklist that receives it by
-  `createChecklistEntry`, `pasteChecklist`, `createChecklistSourceDocument`,
+  `createChecklistEntry`, `pasteChecklist`,
   and `unlinkChecklistBlock` in `checklistEntries.svelte.ts`, `checklistPaste.ts`, and by `DemoPlanner.checklistList`
   in `web/src/lib/models/demoWorkspace.ts`, which places each seeded entry under
-  its block's own list (FR-CHECK-054); verified in the running app: duplicating a page with its
-  own checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
+  its block's own list (FR-CHECK-054); verified in the running app: duplicating a page with a
+  checklist and an unlinked one sends one `ApplyDocumentBatch` holding the
   page, the list, and every entry, and unticking an entry of the copy leaves
   the original ticked.
 - `FR-CHECK-049` — `deepClone.test.ts` duplicates a page that holds a view of
@@ -762,8 +755,8 @@ remain references.
   page.
 - `FR-CHECK-054` — `checklistPaste.test.ts` makes two checklist blocks with
   `newChecklistBlock` and asserts each is a block of its own with no list
-  (`FR-CHECK-070`) and, on a page whose own checklist section holds entries,
-  each names a different list, made empty with the page as its `parent`;
+  (`FR-CHECK-070`), also on a page whose own `checklist` section holds
+  entries, with no document made;
   `pageClipboard.test.ts` pastes one copied checklist block twice and gets
   two different blocks whose entries share no id; `deepClone.test.ts`
   duplicates a page and asserts its
