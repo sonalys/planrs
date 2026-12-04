@@ -605,8 +605,27 @@ uses other documents runs beside the write, is
 - `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
   `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).
+- `FR-AUTO-076`, `FR-AUTO-077` —
+  `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
+  `src/lib.rs` (watched and written by its keys, not run when another
+  entry changes, `old` as it was, a failed write through a value that is no
+  dictionary); `a_value_inside_a_dictionary_is_read_and_replaced_by_its_keys`
+  in `src/values.rs`; `web/src/lib/app/automationValues.svelte.test.ts`
+  (every value inside a dictionary property and a cell offered, a cell's
+  path read as its property and keys); `tells a value inside a dictionary
+  from the dictionary` in `web/src/lib/models/automations.test.ts`.
+  Running app: an automation watching `Meta › owner` sets `Meta › stage`
+  when the owner is changed in the page's properties.
+- `FR-AUTO-078` — the same tests: a dictionary, and one inside it, read as
+  values.
+- `FR-AUTO-079` — `a_value_inside_a_property_overlaps_the_property` in
+  `src/lib.rs`.
+- `FR-AUTO-080` — `goes down the page's values a level at a time` in
+  `web/src/lib/models/automations.test.ts` (a row picked or opened, its
+  count, a search across levels); `automationValues.svelte.test.ts` (a
+  dictionary, a row, and a cell's dictionary open).
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
-  rounds of hostile and mutated expressions, lambdas among them (checked, completed at any
+  rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules
   (read, analysed, listed, compared, scheduled at extreme times) end
   without a panic; `PLANRS_FUZZ_ITERATIONS` raises the rounds (30,000 in a

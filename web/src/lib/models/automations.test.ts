@@ -33,6 +33,7 @@ import {
   handleNameFor,
   handleType,
   identifierFor,
+  handleSlots,
   locationLabels,
   newAutomationDraft,
   parseAutomationRuns,
@@ -232,7 +233,8 @@ describe('automation variables and drafts', () => {
     expect(actionExpectedType(draft, { kind: 'set', target: 'write_spec', value: '' })).toBeNull()
   })
 
-  // FR-AUTO-051: values are picked from the top down, or searched.
+  // FR-AUTO-051, FR-AUTO-080: values are picked from the top down, or
+  // searched; a value that holds more is picked itself or opened.
   it('goes down the page\'s values a level at a time', () => {
     const cell: PageVariable = {
       ...variable(status),
@@ -241,22 +243,57 @@ describe('automation variables and drafts', () => {
       path: ['Table: Tasks', 'Write spec'],
       name: 'Status',
     }
-    const all = [variable(status), variable(count), variable(task), cell]
-    expect(pickerLevel(all, [])).toEqual({
-      groups: [
-        { name: 'Properties', count: 2 },
-        { name: 'Checklist: Launch', count: 1 },
-        { name: 'Table: Tasks', count: 1 },
-      ],
-      variables: [],
-    })
-    expect(pickerLevel(all, ['Table: Tasks']).groups).toEqual([{ name: 'Write spec', count: 1 }])
-    expect(pickerLevel(all, ['Table: Tasks', 'Write spec']).variables).toEqual([cell])
-    expect(pickerLevel(all, [], 'write spec').variables.map((entry) => entry.key)).toEqual([
+    const row: PageVariable = {
+      ...variable(task),
+      key: 'row',
+      label: 'Tasks › Write spec',
+      path: ['Table: Tasks'],
+      name: 'Write spec',
+      preview: 'Draft it',
+    }
+    const all = [variable(status), variable(count), variable(task), row, cell]
+    expect(pickerLevel(all, [])).toEqual([
+      { name: 'Properties', count: 2 },
+      { name: 'Checklist: Launch', count: 1 },
+      { name: 'Table: Tasks', count: 2 },
+    ])
+    // The row is picked whole, or opened for its cells.
+    expect(pickerLevel(all, ['Table: Tasks'])).toEqual([
+      { name: 'Write spec', variable: row, count: 1, hint: 'Draft it' },
+    ])
+    expect(pickerLevel(all, ['Table: Tasks', 'Write spec'])).toEqual([
+      { name: 'Status', variable: cell, count: 0 },
+    ])
+    expect(pickerLevel(all, [], 'write spec').map((entry) => entry.variable?.key)).toEqual([
       variableKey(task),
+      'row',
       'cell',
     ])
-    expect(pickerLevel(all, ['Properties'], 'write spec').variables).toEqual([])
+    expect(pickerLevel(all, [], 'write spec')[2].name).toBe('Tasks › Write spec › Status')
+    expect(pickerLevel(all, ['Properties'], 'write spec')).toEqual([])
+  })
+
+  // FR-AUTO-076: a value inside a dictionary is told apart by its keys.
+  it('tells a value inside a dictionary from the dictionary', () => {
+    const meta: AutomationHandle = { kind: 'property', name: 'Meta', type: 'dict' }
+    const owner: AutomationHandle = { ...meta, type: 'string', path: ['owner'] }
+    expect(variableKey(meta)).not.toBe(variableKey(owner))
+    expect(handleSlots(owner)[0].slot.path).toEqual(['owner'])
+    const automation = {
+      name: 'x',
+      enabled: true,
+      context: { owner: { ...owner, source: { kind: 'property' as const, label: 'Meta › owner' } } },
+      when: [],
+      if: [],
+      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+      then: [],
+    }
+    expect(
+      locationLabels(automation, [
+        { property: 'Meta', path: ['owner'] },
+        { property: 'Meta', path: ['stage'] },
+      ]),
+    ).toEqual(['Meta › owner', 'Meta › stage'])
   })
 
   // FR-AUTO-052: renaming a value renames it wherever the automation

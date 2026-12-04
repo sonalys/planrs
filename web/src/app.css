@@ -9101,8 +9101,9 @@ button.automation-add:hover:not(:disabled) {
 
 .value-picker-item {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  gap: 8px;
+  gap: 0 8px;
   width: 100%;
   padding: 6px 8px;
   border: 0;
@@ -9116,6 +9117,40 @@ button.automation-add:hover:not(:disabled) {
 .value-picker-item:hover,
 .value-picker-item:focus-visible {
   background: var(--hover);
+}
+
+/* A value that holds more: picked by its name, opened by the button
+   beside it (FR-AUTO-080). */
+.value-picker-row {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.value-picker-row > .value-picker-item {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.value-picker-open {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 24px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.value-picker-open:hover,
+.value-picker-open:focus-visible {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .value-picker-name {

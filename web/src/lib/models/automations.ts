@@ -30,6 +30,11 @@ export interface Slot {
   document?: string
   type?: ValueType
   item_type?: ValueType
+  /**
+   * The keys, from the property in, of a value inside dictionaries
+   * (DR-0065, FR-AUTO-076): `['owner', 'email']`. None for the property.
+   */
+  path?: string[]
 }
 
 /**
@@ -90,6 +95,8 @@ export interface Automation {
 interface Location {
   document?: string
   property: string
+  /** The keys of a value inside the property (FR-AUTO-076). */
+  path?: string[]
 }
 
 interface AutomationAnalysis {
@@ -226,8 +233,8 @@ export function typeLabel(type: DslType): string {
 /** Every value a variable holds, with the field it is. */
 export function handleSlots(handle: AutomationHandle): Array<{ field: string | null; slot: Slot }> {
   if (handle.kind === 'property') {
-    const { name, document, type, item_type } = handle
-    return [{ field: null, slot: { name, document, type, item_type } }]
+    const { name, document, type, item_type, path } = handle
+    return [{ field: null, slot: { name, document, type, item_type, ...(path?.length ? { path } : {}) } }]
   }
   return Object.entries(handle.fields).map(([field, slot]) => ({ field, slot }))
 }
@@ -284,50 +291,74 @@ export interface PageVariable {
   handle: AutomationHandle
 }
 
-/** One step of a picker that goes down a page's values (FR-AUTO-051). */
-export interface PickerLevel {
-  /** What lies below, each opened to go further down. */
-  groups: Array<{ name: string; count: number; hint?: string }>
-  /** What can be picked here. */
-  variables: PageVariable[]
+/**
+ * One step of a picker's level (FR-AUTO-051, FR-AUTO-080): a value to
+ * pick, a step to open (a table, a checklist), or a value that holds more
+ * (a row, an entry, a dictionary), picked itself or opened.
+ */
+export interface PickerEntry {
+  /** What it is called here; in a search, its whole label. */
+  name: string
+  /** What picking it gives; none for a step that is only opened. */
+  variable?: PageVariable
+  /** How many values lie below it: none when it does not open. */
+  count: number
+  /** A short look at it: a row's first cell, an entry's label. */
+  hint?: string
 }
 
 /**
- * What a picker shows at `trail`: the groups below it and the variables
- * that lie there. With a `query`, every variable below `trail` that
- * matches it, whatever its depth.
+ * What a picker shows at `trail`, in the page's order: each value that
+ * lies there and each step below, one entry where a value holds more.
+ * With a `query`, every value below `trail` that matches it, whatever its
+ * depth.
  */
 export function pickerLevel(
   variables: readonly PageVariable[],
   trail: readonly string[],
   query = '',
-): PickerLevel {
+): PickerEntry[] {
   const below = variables.filter((variable) =>
     trail.every((step, index) => variable.path[index] === step),
   )
   const needle = query.trim().toLowerCase()
   if (needle !== '') {
-    return {
-      groups: [],
-      variables: below.filter((variable) =>
+    return below
+      .filter((variable) =>
         `${variable.label} ${variable.description} ${variable.preview ?? ''} ${(variable.hints ?? []).join(' ')}`
           .toLowerCase()
           .includes(needle),
-      ),
+      )
+      .map((variable) => ({ name: variable.label, variable, count: 0, hint: variable.preview }))
+  }
+  const entries: PickerEntry[] = []
+  const steps = new Map<string, PickerEntry>()
+  const step = (name: string): PickerEntry => {
+    let entry = steps.get(name)
+    if (!entry) {
+      entry = { name, count: 0 }
+      steps.set(name, entry)
+      entries.push(entry)
     }
+    return entry
   }
-  const groups = new Map<string, { count: number; hint?: string }>()
   for (const variable of below) {
-    const step = variable.path[trail.length]
-    if (step === undefined) continue
-    const group = groups.get(step) ?? { count: 0, hint: variable.hints?.[trail.length] }
-    group.count += 1
-    groups.set(step, group)
+    if (variable.path.length > trail.length) {
+      const entry = step(variable.path[trail.length])
+      entry.count += 1
+      entry.hint ??= variable.hints?.[trail.length] || undefined
+      continue
+    }
+    const entry = step(variable.name)
+    if (entry.variable) {
+      // Two values of one name: each its own entry.
+      entries.push({ name: variable.name, variable, count: 0, hint: variable.preview })
+      continue
+    }
+    entry.variable = variable
+    if (variable.preview) entry.hint = variable.preview
   }
-  return {
-    groups: [...groups].map(([name, group]) => ({ name, ...group })),
-    variables: below.filter((variable) => variable.path.length === trail.length),
-  }
+  return entries
 }
 
 const SOURCE_KIND_LABELS: Record<ValueSource['kind'], string> = {
@@ -346,7 +377,10 @@ export function variableDescription(handle: AutomationHandle): string {
 /** Where a variable's values are, to tell two variables apart. */
 export function variableKey(handle: AutomationHandle): string {
   return handleSlots(handle)
-    .map(({ field, slot }) => `${field ?? ''}=${slot.document ?? ''}|${slot.name}`)
+    .map(
+      ({ field, slot }) =>
+        `${field ?? ''}=${slot.document ?? ''}|${slot.name}${slot.path?.length ? `|${JSON.stringify(slot.path)}` : ''}`,
+    )
     .join('&')
 }
 
@@ -1095,13 +1129,17 @@ export function locationLabels(automation: Automation, locations: readonly Locat
   return locations.map((location) => {
     for (const handle of Object.values(automation.context ?? {})) {
       for (const { field, slot } of handleSlots(handle)) {
-        if (slot.name !== location.property || (slot.document ?? undefined) !== location.document)
+        if (
+          slot.name !== location.property ||
+          (slot.document ?? undefined) !== location.document ||
+          JSON.stringify(slot.path ?? []) !== JSON.stringify(location.path ?? [])
+        )
           continue
         const label = handle.source?.label ?? location.property
         return field ? `${label} › ${handle.source?.fields?.[field] ?? field}` : label
       }
     }
-    return location.property
+    return [location.property, ...(location.path ?? [])].join(' › ')
   })
 }
 
