@@ -642,3 +642,96 @@ describe('blocks inside a block', () => {
     ).toEqual(new Map([['b4', 'b1']]))
   })
 })
+
+/*
+ * DR-0067: a page block is written as what changed from the block as the
+ * page showed it. A name the app does not know, and a value shown as its
+ * zero value and not edited, stay as stored.
+ */
+describe('a page block written over a block the app does not wholly read', () => {
+  function stored(blocks: Array<Record<string, unknown>>) {
+    const doc = new Y.Doc()
+    const roots = pageBlockRoots(doc)
+    for (const block of blocks) roots.blocks.set(block.id as string, block as never)
+    roots.order.insert(0, blocks.map((block) => block.id as string))
+    return roots
+  }
+
+  // FR-SECTION-120
+  it('keeps names the app does not own and values it showed as zero values', () => {
+    const roots = stored([
+      {
+        id: 'h',
+        type: 'heading',
+        level: 'big',
+        value: 'Title',
+        color: { hue: 3 },
+        image: 7,
+      },
+    ])
+    // The page shows level 2 and no image; the writer changes the text only.
+    expect(
+      setPageBlock(roots, { id: 'h', type: 'heading', value: 'New title' }),
+    ).toBe(true)
+    expect(roots.blocks.get('h')).toEqual({
+      id: 'h',
+      type: 'heading',
+      level: 'big',
+      value: 'New title',
+      color: { hue: 3 },
+      image: 7,
+    })
+    // An edited name is stored with the right type.
+    setPageBlock(roots, { id: 'h', type: 'heading', value: 'New title', level: 3 })
+    expect(roots.blocks.get('h')).toMatchObject({ level: 3, color: { hue: 3 } })
+  })
+
+  it('writes only what differs from the block the page showed, keeping another writer\'s change', () => {
+    const roots = stored([
+      { id: 'v', type: 'view', draft: true, view: { $ref: 'p1', block: 'b' } },
+    ])
+    const shown = { id: 'v', type: 'view', draft: true, view: { $ref: 'p1', block: 'b' } }
+    // Someone else points the view elsewhere meanwhile.
+    roots.blocks.set('v', { id: 'v', type: 'view', draft: true, view: { $ref: 'p2', block: 'c' } })
+    // This writer only takes the draft away.
+    setPageBlock(roots, { id: 'v', type: 'view', view: shown.view }, shown)
+    expect(roots.blocks.get('v')).toEqual({
+      id: 'v',
+      type: 'view',
+      view: { $ref: 'p2', block: 'c' },
+    })
+  })
+
+  // FR-COLLAB-042
+  it('drops the fields the old type declared when a write changes the type', () => {
+    const roots = stored([{ id: 'e', type: 'entry' }])
+    roots.fields.set('e|checked', true)
+    roots.fields.set('e|label', 'x')
+    roots.fields.set('e|custom', 1)
+    setPageBlock(roots, { id: 'e', type: 'view' })
+    expect(roots.blocks.get('e')).toEqual({ id: 'e', type: 'view' })
+    expect([...roots.fields.keys()]).toEqual(['e|custom'])
+  })
+
+  it('merges a listed block the map holds when the page blocks are set', () => {
+    const roots = stored([{ id: 't', type: 'text', value: 5, extra: 'kept' }])
+    setPageBlocks(roots, [
+      { id: 't', type: 'text', value: '' },
+      { id: 'n', type: 'text', value: 'new' },
+    ])
+    expect(roots.blocks.get('t')).toEqual({ id: 't', type: 'text', value: 5, extra: 'kept' })
+    expect(roots.blocks.get('n')).toEqual({ id: 'n', type: 'text', value: 'new' })
+  })
+
+  it('skips a record that is no object or whose id is not its key', () => {
+    const doc = new Y.Doc()
+    const roots = pageBlockRoots(doc)
+    roots.blocks.set('a', { id: 'a', type: 'text', value: '' })
+    roots.blocks.set('s', 'not a block' as never)
+    roots.blocks.set('m', { id: 'other', type: 'text', value: '' })
+    roots.blocks.set('l', [1, 2] as never)
+    roots.order.insert(0, ['s', 'a', 'm', 'l'])
+    expect(shownPageBlocks(roots).map((block) => block.id)).toEqual(['a'])
+    expect(pageBlockIndex(roots, 'm')).toBe(-1)
+  })
+})

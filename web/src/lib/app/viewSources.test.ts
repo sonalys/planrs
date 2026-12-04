@@ -253,13 +253,21 @@ describe('view sources', () => {
     const state = viewSourceState(page)
     expect(state?.status).toBe('ready')
     expect(state?.error).toBe('')
+    // FR-SECTION-118: a block of no type the app knows is kept, as the
+    // open page keeps it, and shown as a placeholder naming its type.
     expect(state?.blocks.map((block) => block.id)).toEqual([
       'intro',
+      'untyped',
       'title',
       'notes',
       'board',
       'tasks',
     ])
+    expect(viewSourceBlock(page, 'untyped')).toEqual({
+      id: 'untyped',
+      type: '',
+      value: 'not a block',
+    })
     expect(viewSourceBlock(page, 'tasks')).toEqual({
       id: 'tasks',
       type: 'checklist',
@@ -376,6 +384,7 @@ describe('view sources', () => {
       text: 'Plan ahead',
     })
     expect(viewSourceState(page)?.blocks.map((block) => block.id)).toEqual([
+      'untyped',
       'title',
       'notes',
       'board',

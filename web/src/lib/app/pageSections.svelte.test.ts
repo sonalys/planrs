@@ -16,6 +16,7 @@ import {
   movePageSectionsTo,
   pageImageBlobs,
   pageSectionIndex,
+  pageSectionsState,
   removeSection,
   savePageSection,
 } from './pageSections.svelte'
@@ -177,5 +178,52 @@ describe('dragging page blocks', () => {
 
     expect(await movePageSectionsTo(['k'], null)).toBe(true)
     expect(stored(doc)).toEqual([canvas, text('a')])
+  })
+})
+
+/*
+ * DR-0067: the page reads each block once into the shape it draws, and a
+ * write changes only what differs from what it drew.
+ */
+describe('blocks holding values of another type', () => {
+  // FR-SECTION-118, FR-SECTION-120
+  it('shows them as zero values, keeps an unknown type, and drops no block', () => {
+    const blocks = [
+      { id: 'h', type: 'heading', level: 'big', value: 7 },
+      { id: 'c', type: 'canvas', canvas: { objects: 'none' } },
+      { id: 'u', type: 'poll', question: 'Why?' },
+      'no block',
+      { id: 'n' },
+    ] as unknown as PageSectionEntry[]
+    // What the core's snapshot gives the page.
+    pageDocumentState.snapshot = { ...pageDocumentState.snapshot, blocks }
+    pageDocumentState.canvasOverlays = { c: { orders: {} } } as never
+    expect(pageSectionsState.pageSections).toEqual([
+      { id: 'h', type: 'heading', value: '' },
+      { id: 'c', type: 'canvas', canvas: { objects: [] } },
+      { id: 'u', type: 'poll', question: 'Why?' },
+      { id: 'n', type: '' },
+    ])
+  })
+
+  // FR-SECTION-120
+  it('writes only the name an edit changes and keeps the stored rest', async () => {
+    const raw = {
+      id: 'h',
+      type: 'heading',
+      level: 'big',
+      value: 'Old',
+      color: 'red',
+    } as unknown as PageSectionEntry
+    const doc = openPage([raw])
+    const shown = pageSectionsState.pageSections[0] as PageSectionEntry
+    expect(await savePageSection({ ...shown, value: 'New' })).toBe(true)
+    expect(pageBlockRoots(doc).blocks.get('h')).toEqual({
+      id: 'h',
+      type: 'heading',
+      level: 'big',
+      value: 'New',
+      color: 'red',
+    })
   })
 })

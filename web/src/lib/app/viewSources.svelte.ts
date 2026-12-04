@@ -12,6 +12,7 @@ import {
   type SectionContent,
   sectionContent,
 } from '@/lib/editor/sectionContent'
+import { normalizePageBlock } from '@/lib/models/blockFields'
 import { canvasOrders } from '@/lib/models/canvas'
 import type { DocumentId } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
@@ -139,13 +140,13 @@ function showError(pageId: DocumentId, error: string): void {
   })
 }
 
+/**
+ * DR-0067: a block of the source page as the open page reads its own
+ * (`normalizePageBlock`): a value of another type reads as its zero value,
+ * and a block of a type the app does not know is kept.
+ */
 function parseBlock(block: unknown): PageSectionEntry | null {
-  if (!block || typeof block !== 'object' || Array.isArray(block)) return null
-  const { id, type } = block as { id?: unknown; type?: unknown }
-  if (typeof id !== 'string' || id === '' || typeof type !== 'string') {
-    return null
-  }
-  return block as PageSectionEntry
+  return normalizePageBlock(block)
 }
 
 /**
@@ -158,9 +159,7 @@ function withCanvasOverlay(
   overlay: CanvasOverlay | undefined,
 ): PageSectionEntry {
   if (block.type !== 'canvas' || !overlay) return block
-  const objects = Array.isArray(block.canvas?.objects)
-    ? block.canvas.objects
-    : []
+  const objects = block.canvas?.objects ?? []
   return {
     ...block,
     canvas: {

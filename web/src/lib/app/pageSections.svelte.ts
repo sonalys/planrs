@@ -31,6 +31,7 @@ import {
   canvasBlockStoredValue,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
+import { normalizePageBlock } from '@/lib/models/blockFields'
 import { planCanvasBlockCopy } from '@/lib/models/deepClone'
 import {
   type DocumentId,
@@ -102,24 +103,31 @@ class PageSectionsState {
   // editors drop virtual section nodes the command left behind.
   flowRevision = $state(0)
   pageSections = $derived.by(() => {
-    const blocks = pageDocumentState.snapshot.blocks ?? []
+    const blocks: unknown[] = pageDocumentState.snapshot.blocks ?? []
     const overlays = pageDocumentState.canvasOverlays
-    // DR-0031: a canvas lists what its block started with, as changed by
-    // the entries of the page document.
-    return blocks.map((block) => {
+    // DR-0067: each block read once into the shape the page draws, so one
+    // value of another type shows as its zero value instead of failing the
+    // page.
+    return blocks.flatMap((raw) => {
+      const block = normalizePageBlock(raw)
+      if (!block) return []
+      // DR-0031: a canvas lists what its block started with, as changed by
+      // the entries of the page document.
       const overlay = block.type === 'canvas' ? overlays[block.id] : undefined
-      if (!overlay) return block
-      return {
-        ...block,
-        canvas: {
-          ...block.canvas,
-          objects: canvasOrders(
-            block.canvas?.objects ?? [],
-            overlay.orders,
-          ).map(({ id }) => ({ $ref: id })),
-          ...(overlay.height !== undefined ? { height: overlay.height } : {}),
+      if (!overlay) return [block]
+      return [
+        {
+          ...block,
+          canvas: {
+            ...block.canvas,
+            objects: canvasOrders(
+              block.canvas?.objects ?? [],
+              overlay.orders,
+            ).map(({ id }) => ({ $ref: id })),
+            ...(overlay.height !== undefined ? { height: overlay.height } : {}),
+          },
         },
-      }
+      ]
     })
   })
   /**
@@ -352,7 +360,10 @@ export function savePageSection(section: PageSectionEntry): Promise<boolean> {
     return Promise.resolve(true)
   }
   // FR-SECTION-113: the block where it is when the write is made.
-  return applyPageSectionUpdate((roots) => setPageBlock(roots, section))
+  // DR-0067, FR-SECTION-120: only what differs from the block as the page
+  // shows it is written, so a value shown as its zero value, a name the app
+  // does not know, and a change someone else made to another name stay.
+  return applyPageSectionUpdate((roots) => setPageBlock(roots, section, current))
 }
 
 /**

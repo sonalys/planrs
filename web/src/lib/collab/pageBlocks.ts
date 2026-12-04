@@ -1,4 +1,6 @@
-import type * as Y from 'yjs'
+import * as Y from 'yjs'
+import { APP_BLOCK_KEYS, normalizePageBlock } from '@/lib/models/blockFields'
+import { sameValue } from '@/lib/utils/equality'
 import { listRoot, mapRoot } from './pageBody'
 
 /**
@@ -126,14 +128,29 @@ interface ShownEntry {
   block: PageBlock
 }
 
+/**
+ * Whether `value`, the record the map holds for `id`, is a block a reader
+ * takes: a plain object whose `id` is its key (DR-0067). A read skips any
+ * other record, as the core's does.
+ */
+function isShownRecord(value: unknown, id: string): value is PageBlock {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !(value instanceof Y.AbstractType) &&
+    (value as { id?: unknown }).id === id
+  )
+}
+
 /** Every shown block: the first occurrence of each id the map holds. */
 function allShownEntries({ blocks, order }: PageBlockRoots): ShownEntry[] {
   const seen = new Set<string>()
   const entries: ShownEntry[] = []
   order.toArray().forEach((id, index) => {
-    if (seen.has(id)) return
+    if (typeof id !== 'string' || seen.has(id)) return
     const block = blocks.get(id)
-    if (!block) return
+    if (!isShownRecord(block, id)) return
     seen.add(id)
     entries.push({ index, block })
   })
@@ -232,17 +249,79 @@ function blockId(block: object): string {
 }
 
 /**
- * Change block `block.id`; the order is not touched. Nothing is written
- * when the stored value is the same. False, writing nothing, when the
- * block is not shown (FR-SECTION-113).
+ * DR-0067, FR-SECTION-120: the record block `wanted` makes of the stored
+ * `record`: each name the app owns (`APP_BLOCK_KEYS`) that `wanted` gives
+ * otherwise than `shown`, the block as the page showed it, is set (or
+ * removed, when `wanted` leaves it out); every other name the record holds
+ * is kept. So a value shown as its zero value and not edited stays as
+ * stored, and a name the app does not know survives the write.
  */
-export function setPageBlock(roots: PageBlockRoots, block: object): boolean {
+function mergedRecord(
+  record: unknown,
+  wanted: PageBlock,
+  shown: object,
+): PageBlock {
+  const next: Record<string, unknown> =
+    typeof record === 'object' && record !== null && !Array.isArray(record)
+      ? { ...(record as Record<string, unknown>) }
+      : {}
+  next.id = wanted.id
+  const was = shown as Record<string, unknown>
+  for (const key of APP_BLOCK_KEYS) {
+    const value = wanted[key]
+    if (sameValue(value, was[key])) continue
+    if (value === undefined) delete next[key]
+    else next[key] = value
+  }
+  return next as PageBlock
+}
+
+/**
+ * FR-COLLAB-042: a block whose type a write changes loses, in that write,
+ * the fields its old type declared.
+ */
+function dropRetypedFields(
+  roots: PageBlockRoots,
+  id: string,
+  before: unknown,
+  after: PageBlock,
+): void {
+  const type = (value: unknown): string => {
+    const named = (value as { type?: unknown } | null | undefined)?.type
+    return typeof named === 'string' ? named : ''
+  }
+  const old = type(before)
+  if (old === type(after)) return
+  for (const name of BLOCK_FIELDS[old] ?? []) {
+    const key = `${id}${FIELD_KEY_SEPARATOR}${name}`
+    if (roots.fields.has(key)) roots.fields.delete(key)
+  }
+}
+
+/**
+ * Change block `block.id`; the order is not touched. Only the names the app
+ * owns that `block` gives otherwise than `shown`, the block as the page
+ * showed it, are written; without `shown`, the block as the page shows the
+ * stored one now (DR-0067). Nothing is written when nothing differs. False,
+ * writing nothing, when the block is not shown (FR-SECTION-113).
+ */
+export function setPageBlock(
+  roots: PageBlockRoots,
+  block: object,
+  shown?: object | null,
+): boolean {
   const id = blockId(block)
   if (pageBlockIndex(roots, id) < 0) return false
-  const next = stored(block)
-  if (JSON.stringify(roots.blocks.get(id)) !== JSON.stringify(next)) {
+  const record = roots.blocks.get(id)
+  const next = mergedRecord(
+    record,
+    stored(block),
+    shown ?? normalizePageBlock(record) ?? {},
+  )
+  if (JSON.stringify(record) !== JSON.stringify(next)) {
     roots.blocks.set(id, next)
   }
+  dropRetypedFields(roots, id, record, next)
   return true
 }
 
@@ -582,7 +661,9 @@ export function movePageBlocksAfter(
  * rewrite the order of the blocks at the top only when it differs. What lies
  * inside a listed block stays, with its fields and its place among its
  * siblings (FR-COLLAB-036); every other block is deleted, with where it lay
- * and its fields, as `set_page_blocks` does.
+ * and its fields, as `set_page_blocks` does. A block the map holds already
+ * is written as `setPageBlock` writes it: only the names the app owns that
+ * differ from what the page shows of it (DR-0067).
  */
 export function setPageBlocks(
   roots: PageBlockRoots,
@@ -603,9 +684,15 @@ export function setPageBlocks(
   for (const block of values) {
     // The page's blocks lie at the top.
     if (roots.parents.has(block.id)) roots.parents.delete(block.id)
-    if (JSON.stringify(roots.blocks.get(block.id)) !== JSON.stringify(block)) {
-      roots.blocks.set(block.id, block)
+    const record = roots.blocks.get(block.id)
+    const written =
+      record === undefined
+        ? block
+        : mergedRecord(record, block, normalizePageBlock(record) ?? {})
+    if (JSON.stringify(record) !== JSON.stringify(written)) {
+      roots.blocks.set(block.id, written)
     }
+    if (record !== undefined) dropRetypedFields(roots, block.id, record, written)
   }
   const order = roots.order.toArray()
   const atTop = order.filter((id) => !inside.has(id))
