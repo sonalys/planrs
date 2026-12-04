@@ -719,7 +719,13 @@ describe('automations in the core', () => {
     })
     expect(JSON.parse(page.takeLocalChanges())).toEqual({
       fields: { e2: { checked: true, indent: 0, label: 'Build' } },
-      inside: { list: [{ id: 'e1' }, { id: 'e2' }, { id: 'e3' }] },
+      inside: {
+        list: [
+          { id: 'e1', type: 'entry' },
+          { id: 'e2', type: 'entry' },
+          { id: 'e3', type: 'entry' },
+        ],
+      },
     })
 
     twin.mergeTrustedUpdate(removal)
