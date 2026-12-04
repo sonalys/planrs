@@ -1,0 +1,34 @@
+[
+  {
+    "children": [
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "32",
+          "path": "/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k",
+          "property": "p1"
+        },
+        "element": "ref"
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "33",
+          "path": "/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k/k",
+          "property": "p1"
+        },
+        "element": "ref"
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "Tilde",
+          "path": "/a~",
+          "property": "p1"
+        },
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  }
+]

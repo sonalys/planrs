@@ -1,0 +1,7 @@
+{
+  "canonical": false,
+  "input": "xml",
+  "limits": "body",
+  "richText": true,
+  "scope": "value"
+}

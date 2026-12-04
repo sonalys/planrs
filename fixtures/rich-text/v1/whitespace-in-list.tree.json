@@ -1,0 +1,27 @@
+[
+  {
+    "attrs": {
+      "start": 1
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "a"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "li"
+      }
+    ],
+    "element": "ol"
+  }
+]

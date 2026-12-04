@@ -1,0 +1,53 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "b"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "text": [
+                      {
+                        "insert": "x"
+                      }
+                    ]
+                  }
+                ],
+                "element": "p"
+              }
+            ],
+            "element": "li"
+          }
+        ],
+        "element": "ul"
+      }
+    ],
+    "element": "p"
+  }
+]

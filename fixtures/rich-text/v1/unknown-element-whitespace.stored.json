@@ -1,0 +1,57 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "  "
+          }
+        ]
+      },
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "x"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      },
+      {
+        "text": [
+          {
+            "insert": "\n"
+          }
+        ]
+      }
+    ],
+    "element": "figure"
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": " b "
+              }
+            ]
+          }
+        ],
+        "element": "aside"
+      }
+    ],
+    "element": "p"
+  }
+]

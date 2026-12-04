@@ -1,0 +1,44 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "-k": {}
+            },
+            "insert": "dash key"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "": {}
+            },
+            "insert": "empty key"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "element": "9x"
+  },
+  {
+    "element": "-x"
+  },
+  {
+    "element": "a_b"
+  },
+  {
+    "element": "_x"
+  },
+  {
+    "attrs": {
+      "XmLns": "1"
+    },
+    "element": "XMLthing"
+  }
+]

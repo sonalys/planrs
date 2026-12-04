@@ -1,0 +1,19 @@
+[
+  {
+    "children": [
+      {
+        "attrs": {
+          "label": "A"
+        },
+        "element": "mention"
+      },
+      {
+        "attrs": {
+          "label": "B"
+        },
+        "element": "mention"
+      }
+    ],
+    "element": "p"
+  }
+]

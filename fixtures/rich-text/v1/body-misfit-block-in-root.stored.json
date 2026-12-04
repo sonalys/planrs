@@ -1,0 +1,21 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "loose"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "id": "s1",
+      "kind": "text"
+    },
+    "element": "section"
+  }
+]

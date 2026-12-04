@@ -227,6 +227,12 @@ impl Fixture {
         self
     }
 
+    /// A value held by a label's `doc`.
+    fn in_label(mut self) -> Self {
+        self.meta.room = Room::Label;
+        self
+    }
+
     /// Not rich text: it reads as literal text.
     fn literal(mut self) -> Self {
         self.meta.rich_text = false;
@@ -680,6 +686,205 @@ fn definitions() -> Vec<Fixture> {
             r#"<rich-text v="1"><_70>x</_70></rich-text>"#,
         ).literal(),
         value("literal-too-deep", &quotes(DEEPEST_QUOTES + 1)).literal(),
+        // Added after package 2's review.
+        // A `path` at the segment limit, past it, and ending in a lone `~`.
+        value(
+            "atom-ref-path-limits",
+            &format!(
+                r#"<p><ref doc="d1" label="32" path="{}" property="p1"/><ref doc="d1" label="33" path="{}" property="p1"/><ref doc="d1" label="Tilde" path="/a~" property="p1"/></p>"#,
+                "/k".repeat(32),
+                "/k".repeat(33),
+            ),
+        ),
+        // Required attributes missing or empty.
+        value(
+            "misfit-mention-without-user",
+            r#"<p><mention label="A"/><mention label="B" user=""/></p>"#,
+        )
+        .not_canonical(),
+        value(
+            "misfit-ref-without-doc",
+            r#"<p><ref label="A"/><ref doc="" label="B" property="p1"/></p>"#,
+        )
+        .not_canonical(),
+        value(
+            "body-misfit-without-ids",
+            r#"<section kind="text"><p>a</p></section><section id="" kind="text"/><widget kind="table"/>"#,
+        )
+        .body()
+        .not_canonical(),
+        value(
+            "labels-misfit-without-id",
+            r#"<label><doc><p>x</p></doc></label><label id=""><doc/></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        // Body and labels roots holding what they may not.
+        value("labels-misfit-label-without-doc", r#"<label id="e1"/>"#)
+            .labels()
+            .not_canonical(),
+        value(
+            "labels-misfit-label-with-two-docs",
+            r#"<label id="e1"><doc><p>a</p></doc><doc><p>b</p></doc></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        value(
+            "labels-misfit-doc-with-attribute",
+            r#"<label id="e1"><doc x="1"><p>a</p></doc></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        value(
+            "labels-misfit-block-in-root",
+            r#"<p>loose</p><label id="e1"><doc/></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        value(
+            "body-misfit-widget-with-children",
+            r#"<widget id="w1" kind="table"><p>x</p></widget>"#,
+        )
+        .body()
+        .not_canonical(),
+        value(
+            "body-misfit-block-in-root",
+            r#"<p>loose</p><section id="s1" kind="text"/>"#,
+        )
+        .body()
+        .not_canonical(),
+        // Content rules broken.
+        value(
+            "misfit-container-in-value",
+            r#"<section id="s1" kind="text"><p>a</p></section><doc><p>b</p></doc><widget id="w1" kind="table"/>"#,
+        )
+        .not_canonical(),
+        value(
+            "misfit-block-in-paragraph",
+            "<p>a<p>b</p></p><p><ul><li><p>x</p></li></ul></p>",
+        )
+        .not_canonical(),
+        value(
+            "misfit-children-in-empty-elements",
+            r#"<p>a<br>x</br>b<mention label="M" user="u1">y</mention><ref doc="d1" label="R"><b>z</b></ref></p><hr><p>in hr</p></hr>"#,
+        )
+        .not_canonical(),
+        value(
+            "misfit-element-in-pre",
+            r#"<pre>a<br/>b<mention label="M" user="u1"/></pre>"#,
+        )
+        .not_canonical(),
+        // Order: the format's marks first, then the others by the bytes of
+        // their stored key, whatever prefix spells them; attributes by the
+        // bytes of their stored name, not of their spelling.
+        value(
+            "unknown-marks-out-of-order",
+            "<p><_-zz><_-aa><s><b>x</b></s></_-aa></_-zz> <_-_C3_A9><_-b2>y</_-b2></_-_C3_A9></p>",
+        )
+        .not_canonical(),
+        value(
+            "unknown-marks-mixed-prefixes",
+            r#"<p><_--n json="1"><i><_-m a="1"><link href="h">x</link></_-m></i></_--n></p>"#,
+        )
+        .not_canonical(),
+        value(
+            "unknown-attribute-order-by-stored-bytes",
+            r#"<p A="1" b="2" _C3_A9="3" _2Dx="4">t</p>"#,
+        )
+        .not_canonical(),
+        // Name escapes: a leading digit or `-`, `_` itself, `XML` in upper
+        // case, an empty mark key, and a mark key starting with `-`.
+        value(
+            "unknown-names-escaped-more",
+            r#"<p><_-_2Dk>dash key</_-_2Dk> <_->empty key</_-></p><_39x/><_2Dx/><a_5Fb/><_5Fx/><_58MLthing _58mLns="1"/>"#,
+        )
+        .not_canonical(),
+        raw(
+            "literal-name-lower-case-hex",
+            r#"<rich-text v="1"><a_5fb/></rich-text>"#,
+        )
+        .literal(),
+        // Integers: leading zeros read; a sign, a space, or a value past the
+        // maximum reads as the default.
+        value(
+            "tolerated-integer-spellings",
+            r#"<h level="02">a</h><h level="+2">b</h><h level=" 2">c</h><ol start="00"><li><p>x</p></li></ol><ol start="9007199254740992"><li><p>y</p></li></ol>"#,
+        ),
+        // Whitespace: kept in an element the format does not list, not
+        // read where a `section`, a `label`, a `doc`, or a list holds
+        // blocks.
+        value(
+            "unknown-element-whitespace",
+            "<figure>  <p>x</p>\n</figure><p>a<aside> b </aside></p>",
+        )
+        .not_canonical(),
+        value(
+            "body-whitespace-formatting",
+            "\n<section id=\"s1\" kind=\"text\">\n  <p>a</p>\n</section>\n<widget id=\"w1\" kind=\"checklist\"/>\n",
+        )
+        .body(),
+        value(
+            "labels-whitespace-formatting",
+            "\n<label id=\"e1\">\n  <doc>\n    <p>a</p>\n  </doc>\n</label>\n",
+        )
+        .labels(),
+        value(
+            "whitespace-in-list",
+            "<ol start=\"1\">\n  <li>\n    <p>a</p>\n  </li>\n</ol>",
+        ),
+        // Inputs that are not rich text.
+        raw(
+            "literal-xml-declaration",
+            r#"<?xml version="1.0"?><rich-text v="1"><p>x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-processing-instruction",
+            r#"<rich-text v="1"><?pi x?><p>x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-doctype",
+            r#"<!DOCTYPE rich-text><rich-text v="1"><p>x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-text-after-root",
+            r#"<rich-text v="1"><p>x</p></rich-text>tail"#,
+        )
+        .literal(),
+        raw(
+            "literal-duplicate-attribute",
+            r#"<rich-text v="1"><p align="center" align="right">x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-surrogate-reference",
+            r#"<rich-text v="1"><p>&#xD800;</p></rich-text>"#,
+        )
+        .literal(),
+        raw("literal-empty-string", "").literal(),
+        // Depth: the label's limit, and too deep only as it reads (text
+        // loose in a list reads two levels deeper, as an item's paragraph).
+        value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),
+        value("literal-too-deep-in-label", &quotes(DEEPEST_QUOTES)).in_label().literal(),
+        value(
+            "literal-too-deep-as-it-reads",
+            &format!(
+                "{}<ul>loose</ul>{}",
+                "<quote>".repeat(DEEPEST_QUOTES - 1),
+                "</quote>".repeat(DEEPEST_QUOTES - 1)
+            ),
+        )
+        .literal(),
+        // An empty `href` is a link to nothing, kept as written.
+        value("mark-link-empty-href", r#"<p><link href="">x</link></p>"#),
+        // A character XML forbids in an attribute the format does not list.
+        stored(
+            "unknown-forbidden-character-in-attribute",
+            json!([{ "element": "p", "attrs": { "future": "a\u{1}b" }, "children": [{ "text": [{ "insert": "t" }] }] }]),
+        )
+        .not_canonical(),
     ]
 }
 
@@ -1030,6 +1235,14 @@ fn the_ref_fixtures_carry_their_paths() {
     assert_eq!(
         references(&by_name["tolerated-ref-path-empty"]),
         vec![reference("p1", None, None)]
+    );
+    // 32 segments name a value; 33, or a `~` at the end, name none.
+    assert_eq!(
+        references(&by_name["atom-ref-path-limits"])
+            .iter()
+            .map(|reference| reference.keys().map(|keys| keys.len()))
+            .collect::<Vec<_>>(),
+        vec![Some(32), None, None]
     );
     let without_property = references(&by_name["atom-ref-path-without-property"]);
     assert_eq!(without_property.len(), 1);
