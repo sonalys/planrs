@@ -212,11 +212,13 @@ remain references.
   of document entries, arrive while a checklist block is shown, the system
   shall draw the rows that changed together, at most once per frame of the
   screen, instead of rebuilding every row for each entry that arrived.
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page and no checklist lists documents.*
 - **FR-CHECK-063** When the connection to the server closes, is lost, or is
   slow to answer while an entry that points at a page, or a document entry,
   shows its label and checked state, the system shall keep showing them. An
   entry block that holds its own values shows them from the page's copy on
   the device, whatever the connection.
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page and no checklist lists documents.*
 - **FR-CHECK-064** When the page an entry points at (or a document entry's
   document) cannot be read and the entry has nothing to show, the system
   shall show the entry as not available offline while the connection is
@@ -224,12 +226,15 @@ remain references.
   server answers. A page whose access the device does not know yet is such a
   page: the system asks for what it needs to decide, shows the entry as not
   loaded meanwhile, and decides again when it learns the access.
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page and no checklist lists documents.*
 - **FR-CHECK-065** The system shall redact a checklist entry that points at a
   page, or a document entry, only when the server refuses that page, the
   server ends the entry's subscription because the page is unavailable, or
   the device's access model denies it; an entry block that holds its own
   values is never redacted on its own: it is read with its page. Access the
   device does not know yet is no denial (`FR-CHECK-064`).
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068), but for its rule that an entry
+  block is never redacted on its own: no entry points at a page.*
 - **FR-CHECK-055** When a writer presses Enter in the empty new-entry row at
   the end of a checklist block, after its last entry and that entry's
   indented entries, the system shall close the row and add an empty text
@@ -382,14 +387,19 @@ remain references.
   reorders an entry block, or points it at a page, the system shall record
   that change as one step of the page's history, which undo takes back and
   redo makes again, leaving what others changed meanwhile as they left it.
+  *Its clause on pointing an entry at a page is withdrawn on acceptance
+  of `FR-CHECK-089` (DR-0068).*
 - **FR-CHECK-070** When a writer adds a checklist with the block menu or a
   slash command, the system shall add the checklist block alone, and every
   entry added to it shall be a block of the page inside that block, written
   with the page, with no document of its own; an entry that points at a page
   is the only entry with a document, that page.
+  *Its clause on an entry that points at a page is withdrawn on
+  acceptance of `FR-CHECK-089` (DR-0068): no entry has a document.*
 - **FR-CHECK-071** When a user copies or cuts a whole entry that points at a
   page and pastes it into a checklist or into page text, the pasted entry
   shall point at that same page, and the system shall not copy the page.
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page.*
 - **FR-CHECK-072** When a writer stops an entry block pointing at a page from
   the entry's editor, the system shall keep the label and checked state the
   entry showed when the writer did so as the entry's own values, the label
@@ -397,6 +407,7 @@ remain references.
   entry, never as markup), in one write of the page and one step of its
   history, shall leave the page it pointed at unchanged, and shall offer that
   action only while the entry points at a page.
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page.*
 - **FR-CHECK-073** When a field of an entry block holds a value of another
   type than its own, or is missing, the system shall show the entry with
   that field's zero value (not ticked, no label, not indented) and leave the
@@ -419,11 +430,13 @@ remain references.
 - **FR-CHECK-077** When a writer pastes entries that point at pages into a
   checklist stored in a list document, the system shall leave out each entry
   whose page the list already names or an earlier pasted entry names.
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no checklist is stored in a list document.*
 - **FR-CHECK-078** When a writer removes, indents, moves, or stops pointing an
   entry block that points at a page the writer may read but not change, the
   system shall allow it when the writer may change the open page; ticking the
   entry or editing its label needs the writer to be able to change the page
   it points at.
+  *Withdrawn on acceptance of `FR-CHECK-089` (DR-0068): no entry points at a page.*
 
 ### Labels stored as rich text (proposed, DR-0068)
 
@@ -467,6 +480,27 @@ field (a label with no stored text reads as empty).
 - **FR-CHECK-086** (proposed, DR-0068) When two labels carry one entry's id,
   the system shall show the first in the labels root as the entry's label,
   and a label editor bound to another shall rebind to it.
+
+### Entries are plain blocks (proposed, DR-0068)
+
+These requirements are proposed and are accepted by DR-0068's package 6a.
+Linking a page from an entry is removed: when they are accepted,
+`FR-CHECK-062`–`064`, `071`–`072`, and `077`–`078` are withdrawn,
+`FR-CHECK-065` keeps only its rule that an entry block is never redacted on
+its own, `FR-CHECK-069`–`070` lose their clauses on an entry that points at
+a page, the Definitions lose the page an entry points at and the document
+entry of a list document, and the automation requirements that read such
+entries lose those clauses (`FR-AUTO-040`–`042`, `FR-AUTO-044`,
+`FR-AUTO-083`, `FR-AUTO-088`, marked in
+[`automations.spec.md`](../../../../../crates/planrs-automation/automations.spec.md)).
+
+- **FR-CHECK-089** (proposed, DR-0068) A checklist entry shall be a block of
+  the page that holds its own tick and label: the system shall offer no way
+  to point an entry at a page or to keep a checklist in a list document.
+- **FR-CHECK-090** (proposed, DR-0068) When a page holds a checklist entry
+  stored before that points at a page, or a document entry of a list
+  document, the system shall not read it and shall leave the page it
+  pointed at unchanged.
 
 ## Out of scope
 
@@ -954,3 +988,9 @@ field (a label with no stored text reads as empty).
   `ChecklistBlock.focus.browser.test.ts` (typing writes without a blur, and
   an entry removed by a peer while its label is edited unmounts the editor
   and writes nothing).
+- `FR-CHECK-089`–`FR-CHECK-090` (proposed, DR-0068) — tests to come with
+  the record's package 6a: the entry's editor and the block menu offer no
+  link to a page (`FR-CHECK-089`); in `src/crdt.rs` and
+  `blockChecklists.svelte.test.ts`, a page holding an entry that points at
+  a page and a checklist of a list document shows its entry blocks only,
+  and the page pointed at is unchanged (`FR-CHECK-090`).

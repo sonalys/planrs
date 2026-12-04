@@ -1,6 +1,6 @@
 # Properties and Typed Values Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-04)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -267,16 +267,64 @@ stores a list's item type in the property and its items one by one
   as its whole value, in its order, wherever it is shown or read (the
   properties table, table cells, views, references, automations, the page
   listing), the same as a value stored whole.
-- **FR-PROP-085** (proposed, DR-0068) When a list or dictionary value is
-  still stored whole, the system shall read that whole value.
-- **FR-PROP-087** (proposed, DR-0068) The first write of a list or
-  dictionary value still stored whole shall store its items one by one,
-  under ids derived from their content and order, and drop the whole value,
-  in one update, so two devices that make that first write at once end
-  with the same items.
+- **FR-PROP-085** Withdrawn (2026-12-04), before acceptance: no list or dictionary is stored whole
+  under a property id (DR-0068 (e)).
+- **FR-PROP-087** Withdrawn (2026-12-04), before acceptance: with no value stored whole under a
+  property id there is nothing to split (DR-0068 (e)).
 - **FR-PROP-086** (proposed, DR-0068) A text property shall hold plain text:
   the system shall show a stored text value as its characters, markup
   included, and never parse it.
+
+### Properties by id (proposed, DR-0068)
+
+These requirements are proposed and are accepted by DR-0068's package 6a.
+They hold for documents of content type `page`. When they are accepted, the
+requirements of this spec that name a page's property by its name read it
+by its id and show its name, and the Context says so.
+
+- **FR-PROP-088** (proposed, DR-0068) When a writer renames a property, the
+  system shall change only its name, so its value, the references to it,
+  and what names it by id stay, and a change another person makes to its
+  value at the same time stays too.
+- **FR-PROP-089** (proposed, DR-0068) When two people add a property of the
+  same name to one page at the same time, the system shall keep one
+  property once each device has the other's.
+- **FR-PROP-090** (proposed, DR-0068) When a writer adds a property under a
+  name that a property of the page, on the writer's device, was created
+  with and has since been renamed from, the system shall add a new property
+  and leave the renamed one unchanged.
+- **FR-PROP-091** (proposed, DR-0068) The system shall keep a page's system
+  keys (`title`, `folder`, `parent`, `content_type`, `source`, `path`)
+  under their reserved names and never give them an id.
+- **FR-PROP-092** (proposed, DR-0068) When a page is duplicated, the copy's
+  properties shall keep the original's ids and names.
+- **FR-PROP-093** (proposed, DR-0068) A reference to a property, or to a
+  value inside a dictionary property, shall follow the property through
+  renames.
+- **FR-PROP-094** (proposed, DR-0068) Where properties are read by name
+  (the page listing's properties column on the server, the offline GraphQL
+  store), a name that several user properties of one page carry shall read
+  as the one with the smallest claimed creation time, the others after it
+  and ties by id, the same on every device.
+- **FR-PROP-095** (proposed, DR-0068) A user property of a page stored
+  under its name before properties had ids shall not be read.
+- **FR-PROP-096** (proposed, DR-0068) A reference to a property shall read
+  as missing when the page holds no property read under its id, or the
+  property's value holds nothing at the reference's path.
+- **FR-PROP-097** (proposed, DR-0068) A page's system keys shall read as
+  they did before properties had ids.
+- **FR-PROP-098** (proposed, DR-0068) When a writer adds a property under
+  the name of a property removed from the page, the system shall add a new
+  property, and references to the removed one shall stay missing.
+- **FR-PROP-099** (proposed, DR-0068) Where properties are read by name,
+  a page's system keys shall keep their names, and a user property named
+  like a system key shall be left out.
+- **FR-PROP-100** (proposed, DR-0068) When a writer creates or renames a
+  property, the system shall refuse an empty name, a reserved name, and a
+  name a property of the page already shows.
+- **FR-PROP-101** (proposed, DR-0068) The properties of a document whose
+  content type is not `page` (canvas objects, table row documents, entry
+  pages, blob documents) shall stay keyed by their names.
 
 ### Value validation
 
@@ -614,20 +662,40 @@ stores a list's item type in the property and its items one by one
   copied link into a cell, adds the row's page as a referrer of its image,
   and asks for no new preview; `linkPreviews.test.ts` adds each reference once
   and reports one that fails.
-- `FR-PROP-080`–`FR-PROP-087` (proposed, DR-0068) — tests to come with the
+- `FR-PROP-080`–`FR-PROP-084`, `FR-PROP-086` (proposed, DR-0068) — tests to come with the
   record's package 6: in `src/crdt.rs`, two copies that add, change, and
   remove different items of one list and of one dictionary, and that move
   an item while the other changes it, hold every change once merged
   (`FR-PROP-080`–`081`); a key renamed in one update at its place
-  (`FR-PROP-082`); a value stored whole read as it is (`FR-PROP-085`); two
-  copies splitting one whole value at once holding the same items, a split
-  replayed over its result writing nothing, and the derived-id function
-  checked against its frozen fixture (`FR-PROP-087`); `get_properties` composing the same value as
+  (`FR-PROP-082`); `get_properties` composing the same value as
   before (`FR-PROP-084`); `pageProperties.svelte.test.ts`,
   `ListValueEditor.test.ts`, and `DictValueEditor.test.ts`: saving an
   unchanged value makes no update and changing one item writes that item
   (`FR-PROP-083`); `PropertyValueDisplay.test.ts` shows a text value
   holding `<b>x</b>` as those characters (`FR-PROP-086`).
+- `FR-PROP-088`–`FR-PROP-101` (proposed, DR-0068) — tests to come with the
+  record's package 6a: in `src/crdt.rs`, two copies where one renames a
+  property while the other changes its value hold the new name and the new
+  value once merged (`FR-PROP-088`); two copies that create one name at
+  once hold one property (`FR-PROP-089`); a create under the name a renamed
+  property was created with makes another property (`FR-PROP-090`); the
+  system keys stored by name with no names entry (`FR-PROP-091`) and read
+  as before (`FR-PROP-097`); a duplicated page holding the same ids
+  (`FR-PROP-092`); a reference by id and path read through a rename
+  (`FR-PROP-093`) and read as missing after a removal and at a key the
+  value lacks (`FR-PROP-096`); a property stored by name before not read
+  (`FR-PROP-095`); remove then recreate one name giving a new id, the old
+  reference still missing, and a value write queued for the removed
+  property not landing in the new one (`FR-PROP-098`); a canvas object's
+  and a table row's properties still keyed by name (`FR-PROP-101`); the
+  by-name projection, in the server adapter and in
+  `crates/planrs-local-graphql` over the same cases with the same answers:
+  two ids carrying one name pick the smallest `created`, then the smaller
+  id, on both copies, a rename moving the page listing to the new name
+  (`FR-PROP-094`), and a names entry holding a reserved name left out while
+  the system key keeps it (`FR-PROP-099`); `pageProperties.svelte.test.ts`:
+  the panel renames and edits by id and refuses an empty, a reserved, and a
+  shown name on create and rename (`FR-PROP-100`).
 
 ## Open questions
 

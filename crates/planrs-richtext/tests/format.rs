@@ -624,6 +624,20 @@ fn names_json_lists_the_vocabulary() {
         elements.iter().all(|name| !marks.contains(name)),
         "names and mark keys are disjoint"
     );
+    assert_eq!(
+        names["names"],
+        concat!(
+            "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) ",
+            "is _HH (two upper-case hex digits), and the empty name is _; ",
+            "an element named like a mark, and an element or attribute name that starts with xml ",
+            "in any case, has its first byte escaped; ",
+            "a mark key the format does not list gets no other escape: it is _- and its escaped bytes, ",
+            "with its value's strings as attributes, when its value is an object of strings, ",
+            "and _-- and its escaped bytes otherwise, with the value's JSON as its one attribute json ",
+            "(U+FFFE and U+FFFF as JSON escapes); ",
+            "only a name's canonical spelling is read, and an end tag repeats its start tag",
+        )
+    );
 }
 
 #[test]
@@ -886,8 +900,8 @@ fn reserved_and_odd_names_are_escaped() {
         xml,
         doc(concat!(
             r#"<_78mlish _58mL="y" _78mlns="x">"#,
-            r#"<_--flag json="true"><_--nested json="{&quot;a&quot;:1,&quot;b&quot;:null}"><_-_2Dk>t"#,
-            "</_-_2Dk></_--nested></_--flag></_78mlish>",
+            r#"<_-_2Dk><_--flag json="true"><_--nested json="{&quot;a&quot;:1,&quot;b&quot;:null}">t"#,
+            "</_--nested></_--flag></_-_2Dk></_78mlish>",
         ))
     );
     assert_eq!(tree(&xml), stored);
@@ -951,4 +965,121 @@ fn what_parses_spells_back_as_itself() {
     let pm = json!({ "type": "doc", "content": [{ "type": "p", "content": content }] });
     let from_json = planrs_richtext::from_pm_json(&pm, Limits::BODY).expect("within the limits");
     assert_eq!(tree(&serialize(&from_json)), from_json);
+}
+
+#[test]
+fn unknown_marks_are_ordered_by_key() {
+    // The format's marks first, in their order, then the others by key, as
+    // attributes are by name, whichever prefix spells them.
+    let stored = vec![Node::element(
+        "p",
+        Attrs::new(),
+        vec![Node::marked(
+            "t",
+            [
+                ("z".to_owned(), json!({})),
+                ("k".to_owned(), json!(1)),
+                ("a".to_owned(), json!({ "v": "w" })),
+                ("b".to_owned(), json!({})),
+            ]
+            .into(),
+        )],
+    )];
+    let xml = serialize(&stored);
+    assert_eq!(
+        xml,
+        doc(r#"<p><b><_-a v="w"><_--k json="1"><_-z>t</_-z></_--k></_-a></b></p>"#)
+    );
+    assert_eq!(tree(&xml), stored);
+}
+
+#[test]
+fn a_json_mark_value_holding_a_character_xml_forbids_spells_back() {
+    // U+FFFE and U+FFFF are JSON escapes in the json attribute: XML forbids
+    // them raw, and the value reads back as stored.
+    let stored = vec![Node::element(
+        "p",
+        Attrs::new(),
+        vec![Node::marked(
+            "t",
+            [(
+                "k".to_owned(),
+                json!(["\u{FFFE}", { "\u{FFFF}x": "\u{FFFE}\u{FFFF}" }]),
+            )]
+            .into(),
+        )],
+    )];
+    let xml = serialize(&stored);
+    assert!(xml.contains(r"\ufffe") && xml.contains(r"\uffff"), "{xml}");
+    assert!(!xml.contains(['\u{FFFE}', '\u{FFFF}']));
+    assert_eq!(tree(&xml), stored);
+    assert_eq!(
+        tree(&doc(r#"<p><_--k json="&quot;a\uFFFEb&quot;">t</_--k></p>"#)),
+        vec![Node::element(
+            "p",
+            Attrs::new(),
+            vec![Node::marked(
+                "t",
+                [("k".to_owned(), json!("a\u{FFFE}b"))].into()
+            )],
+        )]
+    );
+}
+
+#[test]
+fn a_mark_is_charged_what_it_takes_not_what_it_spells() {
+    // `[[],[],…]` spells 3 bytes an array but takes a JSON node each: over
+    // many runs it is past the mark budget, though it spells small.
+    let arrays = 10_000;
+    let value = format!("[{}]", vec!["[]"; arrays].join(","));
+    let input = |runs: usize| {
+        doc(&format!(
+            r#"<p><_--k json="{value}">{}</_--k></p>"#,
+            "a<br/>".repeat(runs)
+        ))
+    };
+    let per_run = (arrays + 1) * size_of::<Value>();
+    let budget = planrs_richtext::MARK_COPY_FACTOR * MAX_FIELD_BYTES;
+    let over = budget / per_run + 1;
+    assert!(input(over).len() < MAX_FIELD_BYTES / 4);
+    assert_eq!(parse(&input(over), Limits::BODY), Err(TooLarge));
+    let under = budget / (per_run + 64) - 1;
+    let nodes = tree(&input(under));
+    assert_eq!(tree(&serialize(&nodes)), nodes);
+}
+
+#[test]
+fn a_value_both_too_deep_and_too_large_is_decided_by_what_is_seen_first() {
+    // A `"` spells as `&quot;`: 60,000 of them fit the input but not the
+    // canonical form.
+    let max = Limits::BODY.max_depth;
+    let quotes = "\"".repeat(60_000);
+    // Too deep only as it reads: refused, as too large.
+    let loose = format!(
+        "{}<ul>{quotes}</ul>{}",
+        "<quote>".repeat(max - 3),
+        "</quote>".repeat(max - 3)
+    );
+    assert_eq!(parse(&doc(&loose), Limits::BODY), Err(TooLarge));
+    // Too deep as written: literal text.
+    let deep = format!(
+        "{}<p>{quotes}</p>{}",
+        "<quote>".repeat(max),
+        "</quote>".repeat(max)
+    );
+    assert!(literal(&doc(&deep)));
+}
+
+#[test]
+fn parsing_adds_to_the_work_counted_around_it() {
+    // A parse inside a measure adds its work and resets nothing.
+    let old = tree(&doc(&"<p>old</p>".repeat(200)));
+    let new = tree(&doc(&"<p>new</p>".repeat(200)));
+    let (_, diff) = planrs_richtext::diff_work(|| planrs_richtext::diff_rich(&old, &new));
+    let (_, both) = planrs_richtext::diff_work(|| {
+        let edits = planrs_richtext::diff_rich(&old, &new);
+        let parsed = parse(&doc("<ul>x</ul>"), Limits::BODY);
+        (edits, parsed)
+    });
+    assert!(both > diff, "{both} after a diff of {diff}");
 }

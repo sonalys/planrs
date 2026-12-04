@@ -433,10 +433,9 @@ fn diff_blocks(
     }
 }
 
-/// An element the format does not list: it is never removed by a diff
-/// (FR-COLLAB-050).
+/// An unknown block: it is never removed by a diff (FR-COLLAB-050).
 fn is_unknown(node: &Node) -> bool {
-    node.name().is_some_and(|name| vocab::spec(name).is_none())
+    node.name().is_some_and(vocab::is_unknown_block)
 }
 
 /// Removes flat positions `[from, to)` of `children` (those of the element
@@ -496,8 +495,7 @@ fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits
     // line of plain text inside; otherwise it is emptied, and the new block
     // follows it.
     if let Some(old) = unit.element()
-        && vocab::spec(&old.name).is_none()
-        && !vocab::is_inline(&old.name)
+        && vocab::is_unknown_block(&old.name)
     {
         let path = child_path(parent, unit.pos);
         let inside = match (only_runs(old), new) {
@@ -604,8 +602,7 @@ fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits
 
 /// The text of an element the format does not list that holds only runs.
 fn only_runs(element: &Element) -> Option<String> {
-    let unknown = vocab::spec(&element.name).is_none() && !vocab::is_inline(&element.name);
-    if !unknown || !read::only_clean_runs(&element.children) {
+    if !vocab::is_unknown_block(&element.name) || !read::only_clean_runs(&element.children) {
         return None;
     }
     let mut text = String::new();
