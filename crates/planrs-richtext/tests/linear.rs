@@ -11,8 +11,8 @@
 use std::fmt::Write as _;
 
 use planrs_richtext::{
-    Limits, MARK_COPY_FACTOR, MARK_COPY_SLACK, MAX_MARK_NESTING, Node, Parsed, diff_plain,
-    diff_rich, diff_work, parse, parse_work, plain_text, serialize,
+    Limits, MAX_FIELD_BYTES, Node, Parsed, TooLarge, diff_plain, diff_rich, diff_work, parse,
+    parse_work, plain_text, serialize,
 };
 
 /// The most work the parser may do per byte of any input.
@@ -46,9 +46,9 @@ fn runs_deep_down(n: usize) -> String {
 fn runs_under_many_marks(n: usize) -> String {
     let mut open = String::new();
     let mut close = String::new();
-    for mark in 0..MAX_MARK_NESTING {
+    for mark in 0..64 {
         let _ = write!(open, "<_-m{mark} k=\"v\">");
-        let _ = write!(close, "</_-m{}>", MAX_MARK_NESTING - 1 - mark);
+        let _ = write!(close, "</_-m{}>", 64 - 1 - mark);
     }
     doc(&format!("<p>{open}{}{close}</p>", "x<br/>".repeat(n)))
 }
@@ -136,15 +136,16 @@ fn tree(xml: &str) -> Vec<Node> {
 }
 
 #[test]
-fn a_mark_copied_onto_runs_past_the_budget_reads_as_literal_text() {
-    // NFR-RELIABILITY-032: a 128 KB link over 20,000 runs would copy 2.5 GB.
+fn a_mark_copied_onto_runs_past_the_budget_is_refused() {
+    // NFR-RELIABILITY-032: a 128 KB link over 20,000 runs would copy 2.5 GB;
+    // the parser stops copying at the budget, and refuses the value.
     let href = "x".repeat(128 * 1024);
     let xml = doc(&format!(
         "<p><link href=\"{href}\">{}</link></p>",
         "a<br/>".repeat(20_000)
     ));
     assert!(xml.len() <= Limits::BODY.max_bytes);
-    assert!(matches!(parse(&xml, Limits::BODY), Ok(Parsed::Literal(_))));
+    assert_eq!(parse(&xml, Limits::BODY), Err(TooLarge));
     assert!(parse_work(&xml, Limits::BODY) <= WORK_PER_BYTE * xml.len());
     // Within the budget, the mark is read onto every run.
     let fits = doc(&format!(
@@ -159,10 +160,10 @@ fn a_mark_copied_onto_runs_past_the_budget_reads_as_literal_text() {
 }
 
 #[test]
-fn the_canonical_form_is_linear_in_the_input() {
-    // The canonical form spells a mark once over the runs elements part, and
-    // no parsed value carries more marks than the budget, so its spelling
-    // stays within a fixed multiple of the input.
+fn the_canonical_form_fits_the_size_limit_and_reads_back() {
+    // What parses has a canonical form within the size limit (a value whose
+    // canonical form would be larger is refused), and it reads back as the
+    // value.
     let inputs = [
         one_link_over_many_runs(5_000),
         doc(&format!(
@@ -178,13 +179,14 @@ fn the_canonical_form_is_linear_in_the_input() {
         doc(&"<p>x</p>".repeat(10_000)),
     ];
     for input in inputs {
-        let output = serialize(&tree(&input));
-        assert!(
-            output.len() <= 6 * ((MARK_COPY_FACTOR + 1) * input.len() + MARK_COPY_SLACK),
-            "{} bytes spelled as {}",
-            input.len(),
-            output.len()
-        );
+        match parse(&input, Limits::BODY) {
+            Ok(Parsed::RichText(nodes)) => {
+                let output = serialize(&nodes);
+                assert!(output.len() <= MAX_FIELD_BYTES, "{} bytes", output.len());
+                assert_eq!(tree(&output), nodes);
+            }
+            other => assert_eq!(other, Err(TooLarge), "{} bytes", input.len()),
+        }
     }
     // A mark that elements part is spelled once, not once per run.
     let input = one_link_over_many_runs(5_000);

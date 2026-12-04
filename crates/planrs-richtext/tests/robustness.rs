@@ -19,10 +19,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_richtext::Edit;
 use planrs_richtext::{
-    Attrs, Limits, MARK_COPY_FACTOR, MARK_COPY_SLACK, MAX_MARK_NESTING, Marks, Node, Parsed, Scope,
-    StoredError, align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json,
-    from_stored_json, is_canonical_v1, mentions, normalize, parse, parse_work, plain_text,
-    references, serialize, to_pm_json, to_stored_json,
+    Attrs, Limits, MARK_COPY_FACTOR, MAX_FIELD_BYTES, Marks, Node, Parsed, Scope, StoredError,
+    align_bytes, apply, conform, depth, diff_plain, diff_rich, from_pm_json, from_stored_json,
+    is_canonical_v1, mentions, normalize, parse, parse_work, plain_text, references, serialize,
+    to_pm_json, to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -251,6 +251,18 @@ fn has_item_without_paragraph(nodes: &[Node]) -> bool {
     })
 }
 
+/// A value `parse` or `from_pm_json` accepted spells back as itself, its
+/// canonical form within the size limit.
+fn spells_back(nodes: &[Node]) {
+    let xml = serialize(nodes);
+    assert!(xml.len() <= MAX_FIELD_BYTES, "{} bytes", xml.len());
+    assert_eq!(
+        rich(&xml),
+        Some(nodes.to_vec()),
+        "parse(serialize(t)) is t: {xml}"
+    );
+}
+
 /// Everything that is read from a tree, checked against what it conforms to.
 fn reads_consistently(nodes: &[Node]) {
     let conformed = conform(nodes);
@@ -310,6 +322,7 @@ fn random_bytes_never_stop_the_parser() {
         for input in [raw.clone(), format!("<rich-text v=\"1\">{raw}</rich-text>")] {
             check("parse", &input, || {
                 if let Some(nodes) = rich(&input) {
+                    spells_back(&nodes);
                     reads_consistently(&nodes);
                 }
             });
@@ -377,6 +390,7 @@ fn mutated_documents_parse_whole_or_read_as_literal_text() {
         }
         check("mutated parse", &xml, || {
             if let Some(nodes) = rich(&xml) {
+                spells_back(&nodes);
                 reads_consistently(&nodes);
             }
         });
@@ -500,7 +514,7 @@ fn adversarial(rng: &mut Rng) -> String {
             )
         }
         2 => {
-            let levels = around(rng, MAX_MARK_NESTING);
+            let levels = around(rng, 64);
             let open: String = (0..levels)
                 .map(|m| format!("<_-m{m}>"))
                 .collect::<Vec<_>>()
@@ -558,16 +572,13 @@ fn adversarial_inputs_stay_within_their_bounds() {
             // Linear in the input, but for the fixed slack of the mark
             // budget, which the parser and conform each read once.
             assert!(
-                work <= 96 * input.len() + 2 * MARK_COPY_SLACK,
+                work <= 96 * input.len() + 2 * MARK_COPY_FACTOR * MAX_FIELD_BYTES + MAX_FIELD_BYTES,
                 "{work} for {} bytes",
                 input.len()
             );
             if let Some(nodes) = rich(&input) {
                 assert!(depth(&conform(&nodes)) <= Limits::BODY.max_depth);
-                let output = serialize(&nodes);
-                assert!(
-                    output.len() <= 6 * ((MARK_COPY_FACTOR + 1) * input.len() + MARK_COPY_SLACK)
-                );
+                spells_back(&nodes);
                 reads_consistently(&nodes);
             }
         });
@@ -682,6 +693,7 @@ fn arbitrary_json_never_stops_the_json_readers() {
         }
         check("json readers", &value, || {
             if let Ok(nodes) = from_pm_json(&value, Limits::BODY) {
+                spells_back(&nodes);
                 reads_consistently(&nodes);
             }
             match from_stored_json(&value) {

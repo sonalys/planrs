@@ -2,9 +2,8 @@
 //! the validator (DR-0068 (a), (b), (g)).
 
 use planrs_richtext::{
-    Attrs, Limits, MAX_FIELD_BYTES, MAX_MARK_NESTING, Node, Parsed, Scope, TooLarge, conform,
-    depth, from_stored_json, is_canonical_v1, names_json, parse, plain_text, serialize,
-    to_stored_json,
+    Attrs, Limits, MAX_FIELD_BYTES, Node, Parsed, Scope, TooLarge, conform, depth,
+    from_stored_json, is_canonical_v1, names_json, parse, plain_text, serialize, to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -249,7 +248,8 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
                     { "element": "p", "children": [{ "text": "in" }] }
                 ] },
             ] },
-            { "element": "h", "attrs": { "level": "two" }, "children": [{ "text": "t" }] },
+            // A known attribute of the wrong type reads as its default.
+            { "element": "h", "attrs": { "level": 1 }, "children": [{ "text": "t" }] },
             { "element": "aside", "children": [{ "element": "p", "children": [{ "text": "x" }] }] },
         ])
     );
@@ -316,6 +316,18 @@ fn malformed_documents_read_whole_as_literal_text() {
         "<p>x</p></rich-text><p>",
         "<1p>x</1p>",
         "<p><mark:x>x</mark:x></p>",
+        "<_70>x</p>",
+        "<_70>x</_70>",
+        "<p><_-b>x</_-b></p>",
+        "<p><_-_>x</_-_></p>",
+        "<p _61lign=\"center\">x</p>",
+        "<xmlfoo>x</xmlfoo>",
+        "<p xmlns=\"x\">x</p>",
+        "<p><_--b json=\"true\">x</_--b></p>",
+        "<p><_--k json=\"{&quot;a&quot;:&quot;b&quot;}\">x</_--k></p>",
+        "<p><_--k json=\"nope\">x</_--k></p>",
+        "<p><_-k>x</_-K></p>",
+        "<p>&#x110000;</p>",
         "<p><_2b>x</_2b></p>",
         "<p><_ZZ>x</_ZZ></p>",
         "<p><_FF>x</_FF></p>",
@@ -380,21 +392,17 @@ fn a_document_deeper_than_its_place_allows_is_literal_text() {
 }
 
 #[test]
-fn marks_nest_only_so_deep_around_one_text() {
-    let nested = |levels: usize| {
-        let open = (0..levels)
-            .map(|n| format!("<_-m{n}>"))
-            .collect::<Vec<_>>()
-            .concat();
-        let close = (0..levels)
-            .rev()
-            .map(|n| format!("</_-m{n}>"))
-            .collect::<Vec<_>>()
-            .concat();
-        doc(&format!("<p>{open}x{close}</p>"))
-    };
-    assert!(!literal(&nested(MAX_MARK_NESTING)));
-    assert!(literal(&nested(MAX_MARK_NESTING + 1)));
+fn any_number_of_marks_on_one_run_reads_back() {
+    // No nesting limit of its own: the mark budget bounds what marks cost.
+    let marks: planrs_richtext::Marks = (0..200)
+        .map(|n| (format!("m{n}"), json!({ "k": "v" })))
+        .collect();
+    let stored = vec![Node::element(
+        "p",
+        Attrs::new(),
+        vec![Node::marked("x", marks)],
+    )];
+    assert_eq!(tree(&serialize(&stored)), stored);
 }
 
 #[test]
@@ -455,9 +463,6 @@ fn the_validator_accepts_only_the_format() {
     for inner in [
         "<aside/>",
         r#"<p future="1">x</p>"#,
-        r#"<h level="7">x</h>"#,
-        r#"<h level="two">x</h>"#,
-        r#"<p align="left">x</p>"#,
         "<ul><li><ul><li><p>x</p></li></ul></li></ul>",
         "<ul><p>x</p></ul>",
         "<li><p>x</p></li>",
@@ -466,9 +471,6 @@ fn the_validator_accepts_only_the_format() {
         "<p><code><b>x</b></code></p>",
         "<p><_-sup>x</_-sup></p>",
         "<p><b--x>x</b--x></p>",
-        "<p><b x=\"1\">x</b></p>",
-        "<p><color value=\"red\">x</color></p>",
-        "<p><link>x</link></p>",
         "<p><mention/></p>",
         "<p><mention user=\"\"/></p>",
         "<p><ref label=\"x\"/></p>",
@@ -478,6 +480,25 @@ fn the_validator_accepts_only_the_format() {
         "<hr>x</hr>",
     ] {
         assert!(!ok(inner), "{inner} should not be canonical");
+    }
+    // Values of the wrong type, as another client may store them (the
+    // parser reads them as their defaults).
+    let stored: Vec<Node> = serde_json::from_value(json!([
+        { "element": "h", "attrs": { "level": 7 }, "children": [{ "text": [{ "insert": "x" }] }] },
+        { "element": "h", "attrs": { "level": "two" }, "children": [{ "text": [{ "insert": "x" }] }] },
+        { "element": "p", "attrs": { "align": "left" }, "children": [{ "text": [{ "insert": "x" }] }] },
+        { "element": "p", "children": [{ "text": [
+            { "insert": "x", "attributes": { "b": { "x": "1" } } },
+            { "insert": "y", "attributes": { "color": { "value": "red" } } },
+            { "insert": "z", "attributes": { "link": { "href": null, "title": null } } },
+        ] }] },
+    ]))
+    .expect("trees");
+    for node in stored {
+        assert!(
+            !is_canonical_v1(std::slice::from_ref(&node), Scope::Value),
+            "{node:?} should not be canonical"
+        );
     }
 }
 
@@ -839,4 +860,95 @@ fn a_value_too_deep_as_it_reads_is_literal_text() {
     let nodes = tree(&chain(max - 3));
     assert_eq!(plain_text(&conform(&nodes)), "x");
     assert!(depth(&conform(&nodes)) <= max);
+}
+
+#[test]
+fn reserved_and_odd_names_are_escaped() {
+    let stored = vec![Node::element(
+        "xmlish",
+        [
+            ("xmlns".to_owned(), json!("x")),
+            ("XmL".to_owned(), json!("y")),
+        ]
+        .into(),
+        vec![Node::marked(
+            "t",
+            [
+                ("-k".to_owned(), json!({})),
+                ("flag".to_owned(), json!(true)),
+                ("nested".to_owned(), json!({ "a": 1, "b": null })),
+            ]
+            .into(),
+        )],
+    )];
+    let xml = serialize(&stored);
+    assert_eq!(
+        xml,
+        doc(concat!(
+            r#"<_78mlish _58mL="y" _78mlns="x">"#,
+            r#"<_--flag json="true"><_--nested json="{&quot;a&quot;:1,&quot;b&quot;:null}"><_-_2Dk>t"#,
+            "</_-_2Dk></_--nested></_--flag></_78mlish>",
+        ))
+    );
+    assert_eq!(tree(&xml), stored);
+}
+
+#[test]
+fn input_is_normalized_as_xml_normalizes_it() {
+    assert_eq!(
+        tree_json("<p>a\r\nb\rc&#xD;</p><aside t=\"a\tb\nc\r\nd&#xA;\"/>"),
+        json!([
+            { "element": "p", "children": [{ "text": "a\nb\nc\r" }] },
+            { "element": "aside", "attrs": { "t": "a b c d\n" } },
+        ])
+    );
+    // References with any number of leading zeros.
+    assert!(literal(&doc("<p>&#x000;</p>")));
+    assert_eq!(
+        tree_json("<p>&#x0000000041;&#00000000000000066;</p>"),
+        json!([{ "element": "p", "children": [{ "text": "AB" }] }])
+    );
+}
+
+#[test]
+fn a_well_formed_value_past_a_limit_is_refused() {
+    // NFR-RELIABILITY-031: refused, never read as literal text.
+    let href = "x".repeat(128 * 1024);
+    let over = doc(&format!(
+        "<p><link href=\"{href}\">{}</link></p>",
+        "a<br/>".repeat(20_000)
+    ));
+    assert!(over.len() <= MAX_FIELD_BYTES);
+    assert_eq!(parse(&over, Limits::BODY), Err(TooLarge));
+    // Malformed, it is literal text however many marks it would copy.
+    let malformed = format!("{}<p>", &over[..over.len() - "</rich-text>".len()]);
+    assert!(literal(&malformed));
+    // A canonical form past the size limit is refused too.
+    let quotes = doc(&format!("<p>{}</p>", "\"".repeat(MAX_FIELD_BYTES / 2)));
+    assert_eq!(parse(&quotes, Limits::BODY), Err(TooLarge));
+}
+
+#[test]
+fn what_parses_spells_back_as_itself() {
+    // A mark over many lines that elements part is counted once per run
+    // whatever the spelling, so the canonical form reads back.
+    let href = "h".repeat(200);
+    let padded = doc(&format!(
+        "<p><link href=\"{href}\">{}</link></p>",
+        "&#x61;<br   />".repeat(888)
+    ));
+    let nodes = tree(&padded);
+    let canonical = serialize(&nodes);
+    assert!(canonical.len() < padded.len());
+    assert_eq!(tree(&canonical), nodes);
+    // The same value from ProseMirror JSON.
+    let mut content = Vec::new();
+    for _ in 0..888 {
+        content.push(json!({ "type": "text", "text": "a",
+            "marks": [{ "type": "link", "attrs": { "href": href, "title": null } }] }));
+        content.push(json!({ "type": "br" }));
+    }
+    let pm = json!({ "type": "doc", "content": [{ "type": "p", "content": content }] });
+    let from_json = planrs_richtext::from_pm_json(&pm, Limits::BODY).expect("within the limits");
+    assert_eq!(tree(&serialize(&from_json)), from_json);
 }

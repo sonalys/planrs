@@ -6,16 +6,21 @@
 //!   attribute the element declares present (`null` when it holds no
 //!   value), marks in the canonical order. So the JSON always fits the
 //!   editor's schema.
-//! - To the tree: as written, unknown types, attributes, and marks
-//!   included; a `null` attribute is not stored. Writers conform it before
-//!   anything is stored (FR-COLLAB-052).
+//! - To the tree: what the JSON's XML spelling reads as, under the same
+//!   limits as XML: unknown types, attributes, and marks kept (a `null`
+//!   attribute is none, and a value the XML spells as text, such as a
+//!   number in an unknown attribute, reads as text); a known attribute or
+//!   mark of the wrong type read as its default. So a value read from JSON
+//!   spells back as itself. Writers conform it before anything is stored
+//!   (FR-COLLAB-052).
 
 use serde_json::{Map, Value};
 
 use crate::Limits;
 use crate::canonical::conform;
-use crate::tree::{Attrs, Element, Marks, Node, Run, Text, depth};
+use crate::tree::{Attrs, Element, Marks, Node, Run, Text};
 use crate::vocab::{self, MARK_ORDER};
+use crate::xml::{Parsed, TooLarge, parse, serialize};
 
 /// Why `ProseMirror` JSON is not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,10 +123,17 @@ pub fn from_pm_json(doc: &Value, limits: Limits) -> Result<Vec<Node>, PmError> {
         return Err(PmError::Malformed);
     }
     let nodes = content(object, 0, limits.max_depth)?;
-    if depth(&conform(&nodes)) > limits.max_depth {
-        return Err(PmError::TooDeep);
+    // What the JSON's XML spelling reads as, under the parser's limits, so
+    // a value read from JSON spells back as itself, as one read from XML.
+    let xml = serialize(&nodes);
+    if xml.len() > limits.max_bytes {
+        return Err(PmError::TooLarge);
     }
-    Ok(nodes)
+    match parse(&xml, limits) {
+        Ok(Parsed::RichText(nodes)) => Ok(nodes),
+        Ok(Parsed::Literal(_)) => Err(PmError::TooDeep),
+        Err(TooLarge) => Err(PmError::TooLarge),
+    }
 }
 
 fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec<Node>, PmError> {

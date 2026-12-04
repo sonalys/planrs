@@ -43,7 +43,7 @@ pub use read::{Reference, literal, mentions, plain_text, references};
 pub use stored::{StoredError, from_stored_json, to_stored_json};
 pub use tree::{Attrs, Element, Marks, Node, Run, Text, depth, normalize};
 pub use vocab::{MARK_ORDER, names_json};
-pub use xml::{MARK_COPY_FACTOR, MARK_COPY_SLACK, Parsed, TooLarge, parse, parse_work, serialize};
+pub use xml::{MARK_COPY_FACTOR, MARK_OVERHEAD, Parsed, TooLarge, parse, parse_work, serialize};
 
 /// How large a value written as text may be (`MAX_FIELD_BYTES` in
 /// `src/crdt.rs`): larger input is refused, never stored.
@@ -57,11 +57,6 @@ pub const MAX_TYPE_DEPTH: usize = 100;
 /// between the common start and end as one removal and one insertion
 /// (NFR-RELIABILITY-039).
 pub const MAX_EDITS: usize = 1_000;
-
-/// How deep mark elements may nest around one text in the XML text form.
-/// Marks are not levels of the stored tree, so they do not count toward
-/// [`Limits::max_depth`]; this bound keeps parsing linear in the input.
-pub const MAX_MARK_NESTING: usize = 64;
 
 /// How deep the core walks a tree. A stored or parsed tree never nests
 /// deeper than [`MAX_TYPE_DEPTH`], and what it reads as at most two levels
