@@ -10,6 +10,7 @@ import {
   replaceManagedUser,
   safeAvatarUrl,
   userInitial,
+  userMentionOptions,
 } from './users'
 import type { UserDirectoryEntry, UserSummary } from './types'
 
@@ -180,6 +181,34 @@ describe('memberMatchesQuery', () => {
     expect(memberMatchesQuery(ada, 'hopper')).toBe(false)
     expect(memberMatchesQuery({ username: 'grace' }, 'ada')).toBe(false)
     expect(memberMatchesQuery({}, 'ada')).toBe(false)
+  })
+})
+
+// FR-PROFILE-060, FR-AUTO-109
+describe('userMentionOptions', () => {
+  const ada = { ...directoryEntry(ALICE, 'ada_l'), first_name: 'Ada', last_name: 'Lovelace' }
+  const grace = directoryEntry(BOB, 'grace')
+  const people = Array.from({ length: 10 }, (_, index) =>
+    directoryEntry(`0190a000-0000-7000-8000-0000000001${String(index).padStart(2, '0')}`, `person${index}`),
+  )
+
+  it('finds users by username, shown name, or id, at most 8', () => {
+    expect(userMentionOptions([ada, grace], 'love', null)).toEqual([ada])
+    expect(userMentionOptions([ada, grace], '000000000002', null)).toEqual([grace])
+    expect(userMentionOptions(people, '', null)).toHaveLength(8)
+  })
+
+  it('puts the signed-in user first for “me”', () => {
+    expect(userMentionOptions([ada, grace], 'me', grace).map((user) => user.id)).toEqual([
+      grace.id,
+    ])
+    expect(userMentionOptions([ada, grace], 'me', null)).toEqual([])
+  })
+
+  it('puts the writer first whenever they match, when asked', () => {
+    expect(userMentionOptions([ada, grace], '', grace)).toEqual([ada, grace])
+    expect(userMentionOptions([ada, grace], '', grace, { writerFirst: true })).toEqual([grace, ada])
+    expect(userMentionOptions([ada, grace], 'ada', grace, { writerFirst: true })).toEqual([ada])
   })
 })
 

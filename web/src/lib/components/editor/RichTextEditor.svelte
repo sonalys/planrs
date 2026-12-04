@@ -168,11 +168,11 @@
   import { showError } from '@/lib/app/notices.svelte'
   import type { PageSectionHostContext } from '@/lib/components/page/pageSectionHostContext'
   import type { DocumentId, UserId } from '@/lib/models/ids'
-  import type { MemberProfile } from '@/lib/models/types'
   import {
     hasFullName,
+    type MentionUser,
     memberDisplayName,
-    memberMatchesQuery,
+    userMentionOptions,
   } from '@/lib/models/users'
   import MemberAvatar from '@/lib/components/common/MemberAvatar.svelte'
 import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
@@ -1246,9 +1246,6 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
     section: string | null
     property: string | null
   }
-
-  /** A member the mention picker offers, with their name and picture. */
-  type MentionUser = { id: UserId; username: string } & MemberProfile
 
   interface CollaborationConfig {
     doc: Y.Doc
@@ -4344,20 +4341,8 @@ import { isDocumentId, isUserId, newSectionId } from '@/lib/models/ids'
   }
 
   function currentMentionOptions(): MentionUser[] {
-    const query = mentionQuery.trim().toLowerCase()
     // FR-PROFILE-060: a member is found by username or shown name.
-    const matches = users.filter(
-      (user) =>
-        memberMatchesQuery(user, query) ||
-        user.id.toLowerCase().includes(query),
-    )
-    if (query === 'me' && currentUser) {
-      return [
-        currentUser,
-        ...matches.filter((user) => user.id !== currentUser.id),
-      ].slice(0, 8)
-    }
-    return matches.slice(0, 8)
+    return userMentionOptions(users, mentionQuery, currentUser)
   }
 
   function closeMentionPicker(): void {
