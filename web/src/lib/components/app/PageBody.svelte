@@ -17,11 +17,7 @@
     TableRowConfig,
     TableSectionConfig,
   } from '@/lib/models/types'
-  import {
-    accessState,
-    checklistItemCanWrite,
-    checklistSourceCanWrite,
-  } from '@/lib/app/access.svelte'
+  import { accessState, checklistItemCanWrite } from '@/lib/app/access.svelte'
   import { arrangeState, togglePageReorderMode } from '@/lib/app/arrange.svelte'
   import { authState } from '@/lib/app/auth.svelte'
   import { blockChecklistItems } from '@/lib/app/blockChecklists.svelte'
@@ -235,7 +231,6 @@
   {discardViewDraft}
   pageCanWrite={accessState.pageCanWrite}
   pageReorderMode={arrangeState.pageReorderMode}
-  checklistItems={checklistItemsState.checklistItems}
   checklistItemsFor={blockChecklistItems}
   checklistDraft={checklistEntriesState.checklistDraft}
   checklistDraftIndent={indentChecklistDraft}
@@ -260,7 +255,6 @@
   checklistIndent={(item, direction, sectionId) =>
     void indentChecklistItem(item, direction, sectionId)}
   checklistPasteSection={pasteChecklistSection}
-  {checklistSourceCanWrite}
   {collaborationFor}
   remoteSelections={pageDocumentState.remoteSelections}
   linkOptions={referencesState.linkOptions}

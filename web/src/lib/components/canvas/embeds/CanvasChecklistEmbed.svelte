@@ -1,10 +1,7 @@
 <script lang="ts">
   import PageChecklistEntryEditor from '@/lib/components/app/PageChecklistEntryEditor.svelte'
   import ChecklistBlock from '@/lib/components/page/ChecklistBlock.svelte'
-  import {
-    checklistItemCanWrite,
-    checklistSourceCanWrite,
-  } from '@/lib/app/access.svelte'
+  import { accessState, checklistItemCanWrite } from '@/lib/app/access.svelte'
   import { authState } from '@/lib/app/auth.svelte'
   import { blockChecklistItems } from '@/lib/app/blockChecklists.svelte'
   import {
@@ -119,7 +116,7 @@
     drop={checklistReorderState.checklistDrop}
     dropActive={!readOnly && checklistReorderState.checklistDragSection === id}
     reorderable={!readOnly}
-    canWriteSource={() => !readOnly && checklistSourceCanWrite()}
+    canWriteSource={() => !readOnly && accessState.pageCanWrite}
     itemCanWrite={(item) => !readOnly && checklistItemCanWrite(item)}
     onPasteEntries={(item, entries) => pasteChecklistEntries(item, entries, id)}
     onIndent={(item, direction) =>

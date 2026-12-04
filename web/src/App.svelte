@@ -61,14 +61,8 @@
     syncBlockChecklists,
   } from './lib/app/blockChecklists.svelte'
   import { installPageLifecycle, startApp } from './lib/app/boot'
-  import {
-    focusChecklistDraft,
-    focusPendingChecklistEntry,
-  } from './lib/app/checklistEntries.svelte'
+  import { focusChecklistDraft } from './lib/app/checklistEntries.svelte'
   import { watchClipboardPaste } from './lib/app/checklistPaste'
-  import {
-    restoreChecklistReorderFocus,
-  } from './lib/app/checklistReorder.svelte'
   import {
     connectionState,
     scheduleWorkspaceCache,
@@ -83,10 +77,6 @@
     userUsername,
   } from './lib/app/documents.svelte'
   import { layoutState } from './lib/app/layout.svelte'
-  import {
-    migrateChecklistEntries,
-    syncLinkedChecklist,
-  } from './lib/app/linkedChecklist.svelte'
   import {
     archiveInvitation,
     cancelInvitation,
@@ -167,7 +157,6 @@
   $effect(syncRouteHash)
   $effect(ensureMinimumPageSection)
   $effect(keepArrangeModeValid)
-  $effect(restoreChecklistReorderFocus)
   $effect(scheduleWorkspaceCache)
   $effect(paintRemoteSectionFocus)
   installPageLifecycle()
@@ -175,9 +164,6 @@
   // FR-CHECK-063: not available offline only while the network is offline.
   $effect(refreshBlockChecklistsOnNetworkChange)
   $effect(stopBlockChecklistsOnPageChange)
-  $effect(syncLinkedChecklist)
-  $effect(migrateChecklistEntries)
-  $effect(focusPendingChecklistEntry)
   $effect(focusChecklistDraft)
   $effect(syncTableData)
   $effect(stopTableDataOnPageChange)

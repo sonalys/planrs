@@ -143,7 +143,6 @@
     arrangeActiveSection: string | null
     arrangeActiveEntry: PageSectionEntry | null
     arrangeSelection: string[]
-    checklistItems: ChecklistProps['items']
     checklistItemsFor: (sectionId: string) => ChecklistProps['items']
     checklistDraft: ChecklistProps['draft']
     checklistDraftIndent: (direction: -1 | 1) => void
@@ -241,7 +240,6 @@
       layout: ImageLayout,
       editor: ImageBlockEditorSource,
     ) => unknown
-    checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
     remoteSelections: ChecklistProps['remoteSelections']
     linkOptions: ChecklistProps['linkOptions']
@@ -465,7 +463,6 @@
     setLinkBlockAlign,
     linkBlockAdded,
     setImageLayout,
-    checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
     linkOptions,
@@ -3324,8 +3321,7 @@
           drop={checklistDrop}
           dropActive={!readOnlyView && checklistDragSection === section.id}
           reorderable={!readOnlyView}
-          canWriteSource={() =>
-            !readOnlyView && pageCanWrite && checklistSourceCanWrite()}
+          canWriteSource={() => !readOnlyView && pageCanWrite}
           itemCanWrite={(item) =>
             !readOnlyView && checklistItemCanWrite(item)}
           onPasteEntries={(item, entries) =>
