@@ -924,6 +924,7 @@ and loses, is
 - `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
   `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).
+- `FR-AUTO-101`, `FR-AUTO-105` — through WASM, "offers the list functions with their types" in `web/src/lib/models/automations.test.ts` (a list's `sum` and `take` offered with their types, `max` of mixed numbers typed as a number, `sum` of text refused).
 - `FR-AUTO-101` — `sums_means_and_extremes` in `src/dsl/service/lists.rs`
   (each over numbers, times, and durations, directly and by a lambda,
   whole numbers kept whole, the two-number `min` and `max`);

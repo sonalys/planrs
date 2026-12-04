@@ -879,6 +879,21 @@ describe('the expression language', () => {
     expect(complete('"in a str', 9, env)).toEqual([])
   })
 
+  // FR-AUTO-101, FR-AUTO-105: after a list, its aggregates and the
+  // functions that shape it, with the types they give, through WASM.
+  it('offers the list functions with their types', () => {
+    const receiver = '[ticked, 2].'
+    const offered = complete(receiver, receiver.length, env)
+    expect(offered.find((entry) => entry.label === 'sum')).toMatchObject({
+      kind: 'function',
+      detail: '→ a whole number',
+      insert: 'sum()',
+    })
+    expect(offered.find((entry) => entry.label === 'take')?.detail).toBe('a whole number → []whole number')
+    expect(check('[ticked, 2.5].max()', env, null).type).toEqual({ type: 'float' })
+    expect(check('[status].sum()', env, null).diagnostics[0].severity).toBe('error')
+  })
+
   // FR-AUTO-053: `old.<name>` is typed and completed like the value, and
   // a run reads what the change replaced.
   it('reads the value before the change as old', () => {
