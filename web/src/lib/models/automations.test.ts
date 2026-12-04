@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest'
+import * as Y from 'yjs'
 import {
   analyzeAutomation,
   automationFunctions,
@@ -539,7 +540,7 @@ describe('automations in the core', () => {
     const runs = parseAutomationRuns(page.takeAutomationRuns())
     expect(runs).toEqual([{ automation: 'a1', name: 'Mark done', result: 'ran', changed: ['Status'] }])
     expect(describeRun(runs[0])).toBe('Automation “Mark done” changed Status')
-    expect(JSON.parse(page.takeLocalChanges())).toEqual({ Ticked: null })
+    expect(JSON.parse(page.takeLocalChanges())).toEqual({ properties: { Ticked: null } })
 
     const other = new WasmCrdtDocument()
     other.applyUpdate(update)
@@ -566,7 +567,7 @@ describe('automations in the core', () => {
     // The member ticks the entry: its document says what changed, and the
     // page's core ran nothing by itself.
     entry.setProperty('done', JSON.stringify({ type: 'boolean', value: true }))
-    expect(JSON.parse(entry.takeLocalChanges())).toEqual({ done: null })
+    expect(JSON.parse(entry.takeLocalChanges())).toEqual({ properties: { done: null } })
     expect(parseAutomationRuns(entry.takeAutomationRuns())).toEqual([])
 
     const properties = (document: WasmCrdtDocument) =>
@@ -610,6 +611,119 @@ describe('automations in the core', () => {
     expect(JSON.parse(entry.takeLocalChanges())).toEqual({})
     // A copy is written its own document's values only.
     expect(() => page.applyAutomationWrites(JSON.stringify(report.writes))).toThrow()
+  })
+
+  // FR-AUTO-010, FR-AUTO-041, FR-AUTO-086, FR-AUTO-087 (DR-0066): a
+  // checklist of the page is a list of its entry blocks, run inside the
+  // write; the editor's own change is merged as the device's and runs what
+  // it fires, the same change from elsewhere nothing.
+  it("runs a checklist of the page inside the write, the editor's change too", () => {
+    const tasks: AutomationHandle = {
+      kind: 'list',
+      block: 'list',
+      in_page: true,
+      fields: { checked: { name: 'checked', type: 'boolean' }, label: { name: 'label', type: 'string' } },
+      source: { kind: 'checklist', label: 'Tasks' },
+    }
+    const progress = {
+      name: 'Progress',
+      enabled: true,
+      context: { tasks, progress: { kind: 'property' as const, name: 'Progress', type: 'integer' as const } },
+      when: [{ kind: 'changed' as const, handle: 'tasks.checked' }],
+      if: [],
+      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+      then: [
+        { kind: 'set' as const, handle: 'progress', value: 'tasks.count(|t| t.checked) * 100 / max(tasks.count(), 1)' },
+      ],
+    }
+    const welcome = {
+      name: 'Welcome',
+      enabled: true,
+      context: { tasks, note: { kind: 'property' as const, name: 'Note', type: 'string' as const } },
+      when: [
+        { kind: 'added' as const, handle: 'tasks' },
+        { kind: 'removed' as const, handle: 'tasks' },
+      ],
+      if: [],
+      // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+      then: [
+        {
+          kind: 'set' as const,
+          handle: 'note',
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: a Rhai template, not a JavaScript one.
+          value: '`${trigger.kind} ${(trigger.added + trigger.removed)[0].label}`',
+        },
+      ],
+    }
+    expect(usesOtherDocuments(progress)).toBe(false)
+    const analysed = (automation: unknown) =>
+      (JSON.parse(analyzeAutomation(JSON.stringify(automation))) as AutomationReport).analysis
+    expect(locationLabels(welcome, analysed(welcome)?.watches ?? [])).toEqual(['Tasks'])
+    expect(locationLabels(progress, analysed(progress)?.watches ?? [])).toEqual(['Tasks › checked'])
+
+    const page = new WasmCrdtDocument()
+    page.setPageBlocks(JSON.stringify([{ id: 'list', type: 'checklist' }]))
+    page.addBlocks(
+      JSON.stringify(
+        [
+          ['e1', 'Plan', false],
+          ['e2', 'Build', true],
+          ['e3', 'Ship', false],
+        ].map(([id, label, checked]) => ({
+          block: { id, type: 'entry', label, checked, indent: 0 },
+          parent: 'list',
+        })),
+      ),
+    )
+    page.setAutomation('a1', JSON.stringify(progress))
+    page.setAutomation('a2', JSON.stringify(welcome))
+    page.takeAutomationRuns()
+    page.takeLocalChanges()
+
+    // A tick: its field, its value before, and the write in its update.
+    const ticked = page.setBlockFields('e1', JSON.stringify({ checked: true }))
+    expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([
+      { automation: 'a1', name: 'Progress', result: 'ran', changed: ['Progress'] },
+    ])
+    expect(JSON.parse(page.takeLocalChanges())).toEqual({ fields: { e1: { checked: false } } })
+    const reader = new WasmCrdtDocument()
+    reader.applyUpdate(page.encodeState())
+    expect(parseAutomationRuns(reader.takeAutomationRuns())).toEqual([])
+    expect(JSON.parse(reader.takeLocalChanges())).toEqual({})
+    expect(ticked.length).toBeGreaterThan(2)
+
+    // The editor takes Build out with a deletion across sections.
+    const editor = new Y.Doc()
+    Y.applyUpdate(editor, page.encodeState())
+    let removal: Uint8Array = new Uint8Array()
+    editor.on('update', (update: Uint8Array) => {
+      removal = update
+    })
+    editor.transact(() => {
+      const order = editor.getArray<string>('list:display-order')
+      order.delete(order.toArray().indexOf('e2'), 1)
+      editor.getMap('map:blocks').delete('e2')
+      editor.getMap('map:parents').delete('e2')
+      for (const field of ['checked', 'label', 'indent']) editor.getMap('map:fields').delete(`e2|${field}`)
+    })
+    const twin = new WasmCrdtDocument()
+    twin.applyUpdate(page.encodeState())
+
+    const written = page.mergeLocalUpdate(removal)
+    expect(written.length).toBeGreaterThan(2)
+    expect(parseAutomationRuns(page.takeAutomationRuns()).map((run) => run.automation)).toEqual(['a1', 'a2'])
+    expect((JSON.parse(page.snapshot()) as { properties: Record<string, unknown> }).properties.Note).toEqual({
+      type: 'string',
+      value: 'removed Build',
+    })
+    expect(JSON.parse(page.takeLocalChanges())).toEqual({
+      fields: { e2: { checked: true, indent: 0, label: 'Build' } },
+      inside: { list: [{ id: 'e1' }, { id: 'e2' }, { id: 'e3' }] },
+    })
+
+    twin.mergeTrustedUpdate(removal)
+    expect(parseAutomationRuns(twin.takeAutomationRuns())).toEqual([])
+    expect(JSON.parse(twin.takeLocalChanges())).toEqual({})
   })
 
   it('says nothing of a run that skipped or changed nothing', () => {
@@ -720,7 +834,7 @@ describe('the expression language', () => {
     page.takeLocalChanges()
     page.setProperty('Status', JSON.stringify({ type: 'string', value: 'Ready' }))
     expect(JSON.parse(page.takeLocalChanges())).toEqual({
-      Status: { type: 'string', value: 'Draft' },
+      properties: { Status: { type: 'string', value: 'Draft' } },
     })
     const properties = (JSON.parse(page.snapshot()) as { properties: Record<string, unknown> })
       .properties

@@ -43,6 +43,7 @@ export const wasmcrdtdocument_insertPageBlock: (a: number, b: number, c: number,
 export const wasmcrdtdocument_listIds: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_mentions: (a: number, b: number) => void;
+export const wasmcrdtdocument_mergeLocalUpdate: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_mergeTrustedUpdate: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_moveBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_moveBlocks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;

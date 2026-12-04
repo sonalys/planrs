@@ -1,4 +1,4 @@
-import { onLocalChanges } from '@/lib/api/automationReports'
+import { type LocalChanges, onLocalChanges } from '@/lib/api/automationReports'
 import { withDocumentSocket } from '@/lib/api/documentSockets'
 import { addsNothing } from '@/lib/api/socket'
 import { errorText, parseSnapshot, runAutomation } from '@/lib/api/wasm'
@@ -30,6 +30,8 @@ import { tableDataState } from './tableData.svelte'
 
 interface Write {
   document?: string
+  /** A block of the page whose field `property` is (DR-0066). */
+  block?: string
   property: string
   value: unknown
 }
@@ -136,7 +138,9 @@ async function readProperties(
 
 /** Writes a document's part of a run; answers whether anything changed. */
 async function writeDocument(pageId: string, document: string, writes: Write[]): Promise<boolean> {
-  const json = JSON.stringify(writes.map(({ property, value }) => ({ property, value })))
+  const json = JSON.stringify(
+    writes.map(({ block, property, value }) => ({ ...(block ? { block } : {}), property, value })),
+  )
   const crdt = pageDocumentState.crdt
   if (document === pageId) {
     if (!crdt || routingState.selectedId !== pageId) return false
@@ -225,7 +229,8 @@ function writeLabel(
     if (handle?.kind !== 'list') continue
     for (const [index, member] of list.entries()) {
       const field = Object.entries(member).find(
-        ([, slot]) => slot.document === write.document && slot.name === write.property,
+        ([, slot]) =>
+          slot.document === write.document && slot.block === write.block && slot.name === write.property,
       )?.[0]
       if (field === undefined) continue
       const place = handle.source?.kind === 'table' ? 'Row' : 'Entry'
@@ -239,7 +244,7 @@ async function run(
   pageId: string,
   automation: Automation,
   handle: string,
-  changed: { document: string; before: Record<string, unknown> },
+  changed: { document: string; changes: LocalChanges },
 ): Promise<void> {
   const name = automation.name || 'An automation'
   // DR-0065: a list's members are the block's as it is when it runs.
@@ -264,15 +269,36 @@ async function run(
       const properties = await Promise.all(batch.map((document) => readProperties(pageId, document)))
       for (const [index, document] of batch.entries()) read.set(document, properties[index])
     }
-    const stored = slots.map((slot) => ({
-      ...(slot.document ? { document: slot.document } : {}),
-      property: slot.name,
-      value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
-      // FR-AUTO-053: what the change that fired it replaced.
-      ...((slot.document ?? pageId) === changed.document && Object.hasOwn(changed.before, slot.name)
-        ? { changed: true, old: changed.before[slot.name] ?? null }
-        : {}),
-    }))
+    const { properties: before, fields: fieldsBefore } = changed.changes
+    const blocks = new Map<string, Record<string, unknown> | null>()
+    const field = (block: string, name: string): unknown => {
+      if (!blocks.has(block)) {
+        const read = pageDocumentState.crdt?.block(block)
+        blocks.set(block, read ? (JSON.parse(read) as Record<string, unknown> | null) : null)
+      }
+      return blocks.get(block)?.[name] ?? null
+    }
+    const stored = slots.map((slot) =>
+      // DR-0066: a field of a block of the page, read from the page.
+      slot.block
+        ? {
+            block: slot.block,
+            property: slot.name,
+            value: field(slot.block, slot.name),
+            ...(changed.document === pageId && Object.hasOwn(fieldsBefore[slot.block] ?? {}, slot.name)
+              ? { changed: true, old: fieldsBefore[slot.block]?.[slot.name] ?? null }
+              : {}),
+          }
+        : {
+            ...(slot.document ? { document: slot.document } : {}),
+            property: slot.name,
+            value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
+            // FR-AUTO-053: what the change that fired it replaced.
+            ...((slot.document ?? pageId) === changed.document && Object.hasOwn(before, slot.name)
+              ? { changed: true, old: before[slot.name] ?? null }
+              : {}),
+          },
+    )
     const report = JSON.parse(
       runAutomation(
         JSON.stringify(automation),
@@ -322,21 +348,30 @@ async function run(
 
 /**
  * Runs, after the write that made them, the automations a device's own
- * changes to `document` trigger; `before` holds each changed property's
- * value before the change. Not awaited by the writer:
- * a document the automation reads may be the one that writer still holds.
+ * changes to `document` trigger: those watching a property it changed, and
+ * those of the page the core left to the device (DR-0066); `changes` holds
+ * each changed value as it was before. Not awaited by the writer: a
+ * document the automation reads may be the one that writer still holds.
  */
-export function runAutomationsWatching(document: string, before: Record<string, unknown>): void {
+export function runAutomationsWatching(document: string, changes: LocalChanges): void {
   const pageId = routingState.selectedId
   if (!pageId) return
-  const fired = watching(pageId, document, Object.keys(before))
+  const fired = watching(pageId, document, Object.keys(changes.properties))
+  if (document === pageId && changes.automations.length > 0) {
+    for (const [id, automation] of parseAutomations(pageDocumentState.crdt?.automations() ?? '{}')) {
+      if (!changes.automations.includes(id) || fired.some((entry) => entry.id === id)) continue
+      const trigger = automation.when?.find((entry) => entry.kind !== 'schedule')
+      if (trigger) fired.push({ id, automation, handle: trigger.handle })
+    }
+    fired.sort((left, right) => (left.id < right.id ? -1 : left.id > right.id ? 1 : 0))
+  }
   if (fired.length === 0) return
   // One after another, in order of id, each reading what the ones before
   // it wrote (FR-AUTO-010), and after every run a change before this one
   // started: two changes in a row never read the same values.
   queue = queue.then(async () => {
     for (const { automation, handle } of fired)
-      await run(pageId, automation, handle, { document, before })
+      await run(pageId, automation, handle, { document, changes })
   })
 }
 

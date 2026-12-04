@@ -51,9 +51,13 @@ pub fn listing(automation: &Automation) -> String {
     for (name, handle) in &automation.context {
         let place = |slot: &crate::model::Slot| {
             let location = slot.location();
-            match location.document {
-                Some(document) => format!("property({document:?}, {:?})", location.property),
-                None => format!("property({:?})", location.property),
+            match (location.block, location.document) {
+                // A field of a block of the page (DR-0066).
+                (Some(block), _) => format!("field({block:?}, {:?})", location.property),
+                (None, Some(document)) => {
+                    format!("property({document:?}, {:?})", location.property)
+                }
+                (None, None) => format!("property({:?})", location.property),
             }
         };
         let _ = match (handle.label(), handle) {

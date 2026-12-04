@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_automation::{
     Automation, Fired, Location, Members, Schedule, Slot, Trigger, analyze, conflicts, dsl, fired,
-    fired_with, listing, parse, run, run_with, schedule,
+    fired_in, fired_with, listing, parse, run, run_in, run_with, schedule,
 };
 use serde_json::{Value, json};
 
@@ -228,6 +228,12 @@ const VALID: &[&str] = &[
     "tags.map(|x| |y| y)",
     "tasks.filter(|t| !t.checked).map(|t| t.label).count() > 0",
     "tasks.reduce(|n, t| n + if t.checked { 1 } else { 0 }, 0)",
+    // DR-0066: the page's entries and checklists, and what they got and lost.
+    "page_tasks.count(|t| t.checked) > 0",
+    "old.page_tasks.len() != page_tasks.len()",
+    "entry.checked && old.entry.label != entry.label",
+    "trigger.added.len() > 0 && trigger.removed.len() == 0",
+    "(trigger.added + trigger.removed)[0].label",
 ];
 
 fn random_expression(rng: &mut Rng) -> String {
@@ -451,6 +457,23 @@ fn base(expression: &str, when: &Value) -> Value {
                     "checked": { "name": "done", "type": "boolean" },
                     "label": { "name": "title", "type": "string" }
                 }
+            },
+            // DR-0066: an entry of the page, and a checklist of the page.
+            "entry": {
+                "kind": "object",
+                "fields": {
+                    "checked": { "name": "checked", "block": "e1", "type": "boolean" },
+                    "label": { "name": "label", "block": "e1" }
+                }
+            },
+            "page_tasks": {
+                "kind": "list",
+                "block": "c1",
+                "in_page": true,
+                "fields": {
+                    "checked": { "name": "checked", "type": "boolean" },
+                    "label": { "name": "label", "type": "string" }
+                }
             }
         },
         "when": [when],
@@ -467,9 +490,40 @@ fn base(expression: &str, when: &Value) -> Value {
                     { "kind": "set", "handle": "task_item.label", "value": expression },
                     { "kind": "append", "handle": "tags", "value": "task_item.label" }
                 ]
+            },
+            // DR-0066: fields of the page's blocks, one and in each item.
+            { "kind": "set", "handle": "entry.label", "value": expression },
+            {
+                "kind": "for_each",
+                "list": "page_tasks",
+                "item": "page_item",
+                "then": [{ "kind": "set", "handle": "page_item.label", "value": expression }]
             }
         ]
     })
+}
+
+/// A definition with [`base`]'s values that writes only fields of the
+/// page's blocks (DR-0066), untyped so any expression may be written: an
+/// entry's, and, in each item, the page's checklist's; no condition.
+fn page_base(expression: &str, when: &Value) -> Value {
+    let mut definition = base(expression, when);
+    definition["context"]["entry"]["fields"]["checked"] =
+        json!({ "name": "checked", "block": "e1" });
+    definition["context"]["page_tasks"]["fields"] =
+        json!({ "checked": { "name": "checked" }, "label": { "name": "label" } });
+    definition["if"] = json!([]);
+    definition["then"] = json!([
+        { "kind": "set", "handle": "entry.label", "value": expression },
+        { "kind": "set", "handle": "entry.checked", "value": expression },
+        {
+            "kind": "for_each",
+            "list": "page_tasks",
+            "item": "page_item",
+            "then": [{ "kind": "set", "handle": "page_item.checked", "value": expression }]
+        }
+    ]);
+    definition
 }
 
 /// Replaces one value somewhere in `value` with something random.
@@ -523,6 +577,20 @@ fn stored(rng: &mut Rng) -> BTreeMap<Location, Value> {
                 _ => random_json(rng, 2),
             };
             stored.insert(place(document, property), value);
+        }
+    }
+    // DR-0066: the fields of the page's entries, plain values or anything.
+    for block in ["e1", "e2", "e3"] {
+        for field in ["checked", "label", "indent"] {
+            if rng.chance(70) {
+                let value = match rng.below(4) {
+                    0 => json!(rng.chance(50)),
+                    1 => json!(random_expression(rng)),
+                    2 => json!(random_time(rng)),
+                    _ => random_json(rng, 2),
+                };
+                stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
+            }
         }
     }
     stored
@@ -602,6 +670,7 @@ fn members(rng: &mut Rng) -> Members {
     let slot = |document: &str, property: &str| Slot {
         name: property.to_owned(),
         document: Some(document.to_owned()),
+        block: None,
         value_type: None,
         item_type: None,
         path: Vec::new(),
@@ -619,7 +688,69 @@ fn members(rng: &mut Rng) -> Members {
             member
         })
         .collect();
-    Members::from([("tasks".to_owned(), list)])
+    let page_list = (0..rng.below(4)).map(|_| page_member(rng)).collect();
+    Members::from([
+        ("tasks".to_owned(), list),
+        ("page_tasks".to_owned(), page_list),
+    ])
+}
+
+/// A member of the page's checklist (DR-0066): fields of one of the page's
+/// entries, now and then one pointing at a page, or lacking a field.
+fn page_member(rng: &mut Rng) -> BTreeMap<String, Slot> {
+    let block = *rng.pick(&["e1", "e2", "e3"]);
+    let field = |name: &str| Slot {
+        name: name.to_owned(),
+        document: None,
+        block: Some(block.to_owned()),
+        value_type: None,
+        item_type: None,
+        path: Vec::new(),
+    };
+    let mut member = BTreeMap::from([
+        ("checked".to_owned(), field("checked")),
+        ("label".to_owned(), field("label")),
+    ]);
+    if rng.chance(15) {
+        // An entry that points at a page reads that page's properties.
+        for (name, property) in [("checked", "done"), ("label", "title")] {
+            member.insert(
+                name.to_owned(),
+                Slot {
+                    name: property.to_owned(),
+                    document: Some("p1".to_owned()),
+                    block: None,
+                    ..field(name)
+                },
+            );
+        }
+    }
+    if rng.chance(10) {
+        member.remove("label");
+    }
+    member
+}
+
+/// What the lists held before a change: each now and then the same, or
+/// reordered, or with members added or taken out (DR-0066).
+fn members_before(rng: &mut Rng, now: &Members) -> Members {
+    now.iter()
+        .map(|(name, list)| {
+            let mut before = list.clone();
+            match rng.below(4) {
+                0 => {}
+                1 => before.reverse(),
+                2 => {
+                    if !before.is_empty() {
+                        before.remove(rng.below(before.len()));
+                    }
+                }
+                _ if name == "page_tasks" => before.push(page_member(rng)),
+                _ => before.clear(),
+            }
+            (name.clone(), before)
+        })
+        .collect()
 }
 
 // NFR-AUTO-002: an expression, however it is written, is checked, completed
@@ -656,44 +787,66 @@ fn no_expression_stops_the_language_service_or_a_run() {
                 },
             );
         }
-        let when = if rng.chance(50) {
-            json!({ "kind": "changed", "handle": "task.checked" })
-        } else {
-            json!({ "kind": "schedule", "every_minutes": 5 })
-        };
-        let definition = base(&expression, &when);
+        let when = [
+            json!({ "kind": "changed", "handle": "task.checked" }),
+            json!({ "kind": "schedule", "every_minutes": 5 }),
+            // DR-0066: the page's entries and checklists.
+            json!({ "kind": "changed", "handle": "entry" }),
+            json!({ "kind": "changed", "handle": "page_tasks" }),
+            json!({ "kind": "changed", "handle": "page_tasks.checked" }),
+            json!({ "kind": "added", "handle": "page_tasks" }),
+            json!({ "kind": "removed", "handle": "page_tasks" }),
+        ];
+        let when = rng.pick(&when).clone();
         let values = stored(&mut rng);
         let members = members(&mut rng);
+        let before = members_before(&mut rng, &members);
         let now = random_time(&mut rng);
-        contained(
-            &mut findings,
-            || format!("run {expression:?} at {now}"),
-            || {
-                if let Ok(automation) = parse(&definition) {
-                    let _ = analyze(&automation);
-                    let _ = listing(&automation);
-                    let previous: BTreeMap<Location, Option<Value>> = values
-                        .iter()
-                        .map(|(place, value)| (place.clone(), Some(value.clone())))
-                        .collect();
-                    let _ = fired(&automation, &values, &previous);
-                    let _ = fired_with(&automation, &values, &previous, &members);
-                    for fire in [
-                        Fired::Schedule,
-                        Fired::Changed {
-                            handle: "task.checked".into(),
-                        },
-                        Fired::Added {
-                            handle: "tags".into(),
-                            items: vec![json!("x")],
-                        },
-                    ] {
-                        let _ = run(&automation, &values, &previous, &fire, now);
-                        let _ = run_with(&automation, &values, &previous, &members, &fire, now);
+        for definition in [base(&expression, &when), page_base(&expression, &when)] {
+            contained(
+                &mut findings,
+                || format!("run {expression:?} at {now}"),
+                || {
+                    if let Ok(automation) = parse(&definition) {
+                        let _ = analyze(&automation);
+                        let _ = listing(&automation);
+                        let previous: BTreeMap<Location, Option<Value>> = values
+                            .iter()
+                            .map(|(place, value)| (place.clone(), Some(value.clone())))
+                            .collect();
+                        let _ = fired(&automation, &values, &previous);
+                        let _ = fired_with(&automation, &values, &previous, &members);
+                        let in_page = fired_in(&automation, &values, &previous, &members, &before);
+                        for fire in in_page.into_iter().chain([
+                            Fired::Schedule,
+                            Fired::Changed {
+                                handle: "task.checked".into(),
+                            },
+                            Fired::Added {
+                                handle: "tags".into(),
+                                items: vec![json!("x")],
+                            },
+                            Fired::Removed {
+                                handle: "page_tasks".into(),
+                                items: vec![json!({ "checked": true, "label": 1 })],
+                            },
+                        ]) {
+                            let _ = run(&automation, &values, &previous, &fire, now);
+                            let _ = run_with(&automation, &values, &previous, &members, &fire, now);
+                            let _ = run_in(
+                                &automation,
+                                &values,
+                                &previous,
+                                &members,
+                                &before,
+                                &fire,
+                                now,
+                            );
+                        }
                     }
-                }
-            },
-        );
+                },
+            );
+        }
     }
     report(&findings);
 }

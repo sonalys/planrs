@@ -53,8 +53,11 @@ pub struct Analysis {
     /// beside it, on the same device (DR-0063).
     pub documents: BTreeSet<String>,
     /// The blocks whose lists it uses (DR-0065): their members are
-    /// documents of their own, looked up on the device when it runs.
+    /// documents of their own, looked up on the device when it runs, or
+    /// blocks inside it in this document (DR-0066).
     pub lists: BTreeSet<String>,
+    /// The blocks of this document whose fields it uses (DR-0066).
+    pub blocks: BTreeSet<String>,
 }
 
 /// One reason an automation cannot run.
@@ -92,7 +95,11 @@ fn holds_nul(automation: &Automation) -> bool {
                 crate::Handle::List { block, fields, .. } => {
                     nul(block)
                         || fields.iter().any(|(field, slot)| {
-                            nul(field) || nul(&slot.name) || slot.path.iter().any(|key| nul(key))
+                            nul(field)
+                                || nul(&slot.name)
+                                || slot.document.as_deref().is_some_and(nul)
+                                || slot.block.as_deref().is_some_and(nul)
+                                || slot.path.iter().any(|key| nul(key))
                         })
                 }
                 _ => false,
@@ -102,6 +109,7 @@ fn holds_nul(automation: &Automation) -> bool {
                     field.is_some_and(nul)
                         || nul(&slot.name)
                         || slot.document.as_deref().is_some_and(nul)
+                        || slot.block.as_deref().is_some_and(nul)
                         || slot.path.iter().any(|key| nul(key))
                 })
         })
@@ -150,6 +158,12 @@ fn written(automation: &Automation, action: &Action) -> Vec<Location> {
                 .collect()
         }
     }
+}
+
+/// Why an addition to a block's field is refused (DR-0066): the field holds
+/// one value of its own kind.
+fn block_append(handle: &str) -> String {
+    format!("adds to '{handle}', a field of a block, which holds one value: set it instead")
 }
 
 /// What an action is called in a message: the value it writes, or the
@@ -221,11 +235,61 @@ fn check_expression(
 fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
     match trigger {
         Trigger::Changed { handle } => automation.locations_at(handle).unwrap_or_default(),
+        // A list of the page's blocks gets and loses members, which no
+        // write reaches (DR-0066).
         Trigger::Added { handle } | Trigger::Removed { handle } => automation
-            .slot_at(handle)
-            .map_or_default(|slot| vec![slot.location()]),
+            .context
+            .get(handle.trim())
+            .and_then(crate::Handle::members_location)
+            .map_or_else(
+                || {
+                    automation
+                        .slot_at(handle)
+                        .map_or_default(|slot| vec![slot.location()])
+                },
+                |location| vec![location],
+            ),
         Trigger::Schedule(_) => Vec::new(),
     }
+}
+
+/// Problems of a field of a block of the automation's own document named
+/// `called` (DR-0066): a block with an id, no document beside it, no path
+/// inside it, and a name no block's own key has.
+fn block_field_problems(part: Part, called: &str, slot: &crate::model::Slot) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let name = slot.name.trim();
+    if slot.document.is_some() {
+        problems.push(Problem::new(
+            part,
+            format!("{called} names a block and a document: a block is this page's"),
+        ));
+    }
+    if slot
+        .block
+        .as_deref()
+        .is_some_and(|block| block.trim().is_empty())
+    {
+        problems.push(Problem::new(
+            part,
+            format!("{called} names a block with no id"),
+        ));
+    }
+    if !slot.path.is_empty() {
+        problems.push(Problem::new(
+            part,
+            format!("{called} names an entry inside a block's field, which holds no dictionary"),
+        ));
+    }
+    if name.is_empty() {
+        problems.push(Problem::new(part, format!("{called} names no field")));
+    } else if crate::model::BLOCK_KEYS.contains(&name) {
+        problems.push(Problem::new(
+            part,
+            format!("'{name}' is no field of a block an automation may touch"),
+        ));
+    }
+    problems
 }
 
 fn trigger_handle(trigger: &Trigger) -> &str {
@@ -401,8 +465,15 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         } else if RESERVED_NAMES.contains(&name.as_str()) || !engine::usable_name(name) {
             problems.push(Problem::new(part, format!("'{name}' is a reserved word")));
         }
-        // A list: its block, and each field's property in a member.
-        if let crate::Handle::List { block, fields, .. } = handle {
+        // A list: its block, and each field's property, or a block's field,
+        // in a member.
+        if let crate::Handle::List {
+            block,
+            fields,
+            in_page,
+            ..
+        } = handle
+        {
             if block.trim().is_empty() {
                 problems.push(Problem::new(part, format!("'{name}' names no block")));
             } else {
@@ -419,8 +490,26 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                         format!("{called} is no name: letters, digits, and _, not first a digit"),
                     ));
                 }
+                // Where each member keeps it is the member's: the list names
+                // neither a document nor a block (DR-0066).
+                if slot.document.is_some() || slot.block.is_some() {
+                    problems.push(Problem::new(
+                        part,
+                        format!("{called} names a document or a block: each item is its own"),
+                    ));
+                }
                 let property = slot.name.trim();
-                if property.is_empty() {
+                if *in_page {
+                    problems.extend(block_field_problems(
+                        part,
+                        &called,
+                        &crate::model::Slot {
+                            document: None,
+                            block: None,
+                            ..slot.clone()
+                        },
+                    ));
+                } else if property.is_empty() {
                     problems.push(Problem::new(part, format!("{called} names no property")));
                 } else if STRUCTURAL_PROPERTIES.contains(&property) {
                     problems.push(Problem::new(
@@ -463,6 +552,18 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                     format!("{called} names a document with no id"),
                 ));
             }
+            // A field of a block of this page (DR-0066).
+            if slot.is_block_field() {
+                let found = block_field_problems(part, &called, &slot);
+                if found.is_empty() {
+                    if let Some(block) = &location.block {
+                        analysis.blocks.insert(block.clone());
+                    }
+                    analysis.reads.insert(location);
+                }
+                problems.extend(found);
+                continue;
+            }
             if location.property.is_empty() {
                 problems.push(Problem::new(part, format!("{called} names no property")));
             } else if location.path.iter().any(String::is_empty) {
@@ -503,6 +604,25 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
             }
             Trigger::Added { handle } | Trigger::Removed { handle } => {
                 on_device += 1;
+                // A list of the page's blocks gets and loses members: the
+                // device that changes it knows which (DR-0066). A list of
+                // other documents does not.
+                match automation.context.get(handle.trim()) {
+                    Some(list @ crate::Handle::List { in_page: true, .. }) => {
+                        analysis.watches.extend(list.members_location());
+                        continue;
+                    }
+                    Some(crate::Handle::List { .. }) => {
+                        problems.push(Problem::new(
+                            part,
+                            format!(
+                                "'{handle}' is a list of other pages: only a list of this page's entries gets and loses items"
+                            ),
+                        ));
+                        continue;
+                    }
+                    _ => {}
+                }
                 // One list or dictionary: what was added or removed is
                 // told from what it held before (FR-AUTO-056).
                 match automation.slot_at(handle) {
@@ -542,14 +662,15 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         }
     }
     analysis.runs_offline = !automation.when.is_empty() && on_device == automation.when.len();
-    if !analysis.documents.is_empty() || !analysis.lists.is_empty() {
-        // The server runs a schedule on the automation's own document;
-        // values of other documents are read and written on the device.
+    if automation.uses_other_documents() {
+        // The server runs a schedule on the automation's own document: its
+        // properties and its blocks' fields (DR-0066); values of other
+        // documents are read and written on the device.
         for (index, trigger) in automation.when.iter().enumerate() {
             if matches!(trigger, Trigger::Schedule(_)) {
                 problems.push(Problem::new(
                     Part::Trigger(index),
-                    "a schedule can use only this page's properties, not table cells or checklist entries",
+                    "a schedule can use only this page's own values, not another page's (a table's cells, a linked entry)",
                 ));
             }
         }
@@ -597,6 +718,9 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
             ));
             continue;
         };
+        if matches!(action, Action::Append { .. }) && slot.is_block_field() {
+            problems.push(Problem::new(part, block_append(handle)));
+        }
         let expected = expected_value(action, handle, slot.ty()).unwrap_or_else(|problem| {
             problems.push(Problem::new(part, problem));
             None
@@ -630,7 +754,13 @@ fn check_for_each(
     (list, item, then): (&str, &str, &[Action]),
 ) -> Vec<Problem> {
     let mut problems = Vec::new();
-    let Some((_, crate::Handle::List { fields, .. })) = each_list(automation, list) else {
+    let Some((
+        _,
+        crate::Handle::List {
+            fields, in_page, ..
+        },
+    )) = each_list(automation, list)
+    else {
         problems.extend(check_expression(bindings, env, part, list, None));
         problems.push(Problem::new(
             part,
@@ -692,15 +822,20 @@ fn check_for_each(
         let target = match split_path(handle) {
             (name, field) if name == item => field
                 .and_then(|field| fields.get(field))
-                .map(crate::model::Slot::ty),
-            _ => automation.slot_at(handle).map(|slot| slot.ty()),
+                .map(|slot| (slot.ty(), *in_page)),
+            _ => automation
+                .slot_at(handle)
+                .map(|slot| (slot.ty(), slot.is_block_field())),
         };
-        let Some(ty) = target else {
+        let Some((ty, of_block)) = target else {
             problems.push(at(format!(
                 "'{handle}' is neither a field of '{item}' nor one value of this automation"
             )));
             continue;
         };
+        if of_block && matches!(inner, Action::Append { .. }) {
+            problems.push(at(block_append(handle)));
+        }
         let expected = match expected_value(inner, handle, ty) {
             Ok(expected) => expected,
             Err(problem) => {

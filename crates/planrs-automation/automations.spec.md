@@ -34,7 +34,12 @@ server as their author, is
 may be a cell, a row, or an entry, why expressions are a typed language
 with one checker and completer in the core, and why an automation that
 uses other documents runs beside the write, is
-[DR-0063](../../docs/design/0063-automation-dsl-and-variables.md).
+[DR-0063](../../docs/design/0063-automation-dsl-and-variables.md). Why an
+entry of the page is a field of a block of the page and a checklist of the
+page a list of its blocks, both read and written inside the page's own
+update, and why a list fires on what it reads and on the entries it gets
+and loses, is
+[DR-0066](../../docs/design/0066-automations-read-the-pages-own-blocks.md).
 
 ## Actors
 
@@ -53,8 +58,13 @@ uses other documents runs beside the write, is
 - **Variable** (context, handle) — what an automation reads and writes by
   a name its expressions use: one value, or an object with named values (a
   checklist entry's `checked` and `label`, a table row's cells).
-- **Value** (slot) — a property of the page, or of another document (a
-  table row's, a checklist entry's), with its type.
+- **Value** (slot) — a property of the page or of another document (a
+  table row's, a page a checklist entry points at), or a field of a block
+  of the page (an entry's `checked`, `label`, `indent`), with its type.
+- **Checklist of the page** — a checklist block of the page whose entries
+  are blocks inside it (DR-0060 stage 2); an entry either holds its tick
+  and label as fields of its block or points at a page whose properties
+  hold them.
 - **Path** — how a trigger or an action names a value: a variable
   (`status`), or a field of an object (`task.checked`).
 - **Trigger** — `changed` (a change a device makes to the value a path
@@ -111,13 +121,14 @@ uses other documents runs beside the write, is
 
 ### Running on the device that makes a change
 
-- **FR-AUTO-010** When a member's device changes the value of a property,
-  the system shall run on that device each enabled automation of the
-  document that watches the property, once however many of its watched
-  properties the change touched, in ascending order of id, each reading the
-  document as the ones before it left it: when every condition holds its
-  actions write, and otherwise nothing is written. Writing the value a
-  property already holds shall run nothing.
+- **FR-AUTO-010** When a member's device changes a value of the page (a
+  property, a field of one of its blocks, or the entries a checklist of
+  the page holds; DR-0066), the system shall run on that device each
+  enabled automation of the document that watches it, once however many
+  of its watched values the change touched, in ascending order of id, each
+  reading the document as the ones before it left it: when every condition
+  holds its actions write, and otherwise nothing is written. Writing the
+  value a property or a field already holds shall run nothing.
 - **FR-AUTO-011** When a condition is not `true` or `false`, an expression
   fails or gives a number that is not finite, or a write fails, the system
   shall fail that run and write nothing of it.
@@ -292,22 +303,29 @@ uses other documents runs beside the write, is
   object with `checked` and, when its label is plain text, `label`), each
   with its type.
 - **FR-AUTO-041** The system shall read and write a value where it is
-  stored: a property of the page in the page, a cell in its row's document,
-  an entry's tick and label in the entry's document, each document written
-  by an update of its own.
+  stored: a property of the page, and an entry of a checklist of the page
+  (its tick, label, and indent, fields of the entry's block), in the page,
+  by the page's own update (DR-0066); a cell in its row's document, and
+  the tick and label of an entry that points at a page in that page, each
+  other document written by an update of its own.
 - **FR-AUTO-042** When an automation with a schedule uses a value of
-  another document, the system shall refuse it: a schedule uses the page's
-  own properties.
+  another document (a table's cell or row, a list of other documents), the
+  system shall refuse it: a schedule uses the page's own values, its
+  properties and its blocks' fields, a checklist of the page whole
+  included (DR-0066).
 - **FR-AUTO-043** The system shall keep with an automation what the editor
   picked each variable as (its label, its block, its fields' labels), and
   nothing that checks or runs the automation shall depend on it.
 - **FR-AUTO-044** When a member's device changes a value that an automation
   of the open page watches, and the automation uses a value of another
-  document, the system shall run it on that device right after the change,
-  once a change, one run after another, offline too, reading and writing
-  each document through a copy of its own, and only when the member may
-  read and write what it reads and writes; an automation that uses only the page's properties runs inside
-  the change (`FR-AUTO-010`, `FR-AUTO-014`).
+  document (a cell, a list of other documents, or a checklist of the page
+  one of whose entries points at a page when it runs), the system shall
+  run it on that device right after the change, once a change, one run
+  after another, offline too, reading and writing each document through a
+  copy of its own, and only when the member may read and write what it
+  reads and writes; an automation that uses only the page (its properties,
+  its blocks' fields, a checklist of the page whose entries are all the
+  page's) runs inside the change (`FR-AUTO-010`, `FR-AUTO-014`, DR-0066).
 - **FR-AUTO-045** The system shall let expressions read an object
   variable's values by field (`task.checked`), let a trigger name the
   object (a change to any field) or one field, and let an action name one
@@ -351,7 +369,8 @@ uses other documents runs beside the write, is
   as it is there), or a dictionary with a key it did not have or without
   one it had; give expressions what was added and removed
   (`trigger.added`, `trigger.removed`, with `trigger.kind` and
-  `trigger.handle`); and refuse such a trigger on a value that is neither.
+  `trigger.handle`); and refuse such a trigger on a value that is neither
+  and is no checklist of the page (`FR-AUTO-086`).
 - **FR-AUTO-057** The system shall let a writer pick another value of the
   page for a variable the automation already has, keeping its name and
   what names it.
@@ -374,7 +393,10 @@ uses other documents runs beside the write, is
 - **FR-AUTO-079** For the loop rule (`FR-AUTO-063`, `FR-AUTO-064`), the
   system shall hold a value inside a property to overlap the property and
   every value inside that value; values side by side in one dictionary do
-  not overlap.
+  not overlap. A field of a block of the page overlaps that field of that
+  block and the same field of every list, whose members are not known
+  before it runs; the entries a checklist gets and loses overlap nothing an
+  automation writes (DR-0066).
 - **FR-AUTO-080** The system shall let a writer, at each level of the
   picker, pick a step that holds more (a row, an entry, a dictionary)
   itself or open it to pick what lies in it, each by a control of its own.
@@ -386,27 +408,76 @@ uses other documents runs beside the write, is
   entry's label is a property, `label`) or a row (a field a column), whose
   members are the block's as they are when the automation runs, each with
   the fields the list was saved with (a field's column, or, once its
-  column is gone, the member's own property of that name); and shall
-  refuse an action that
-  writes a list or one of its fields whole, a schedule with a list, and
-  members that are not the list's or more than 1,000, writing nothing of
-  the run. A list whose block the page no longer holds shall fail the run,
-  which says why.
+  column is gone, the member's own property of that name; for a checklist
+  of the page, the entry blocks inside it in their order, each field a
+  field of the entry's block, or the property of the page an entry points
+  at; DR-0066); and shall refuse an action that writes a list or one of
+  its fields whole, a schedule with a list of other documents, and members
+  that are not the list's or more than 1,000, writing nothing of the run.
+  A list whose block the page no longer holds shall fail the run, which
+  says why.
 - **FR-AUTO-082** When a member's device changes a field of an entry or a
   row of a list an automation watches (the list, or that field of it), the
-  system shall run the automation on that device, as for a value of
-  another document (`FR-AUTO-044`), reading `old` as each member was.
+  system shall run the automation on that device: inside the change for a
+  checklist of the page whose entries are all the page's (`FR-AUTO-010`),
+  and otherwise as for a value of another document (`FR-AUTO-044`),
+  reading `old` as each member was and as the members the list held
+  (`FR-AUTO-085`).
 - **FR-AUTO-083** The system shall let a writer write in each item of a
   list with For each: it goes through a list variable or what `filter`
   keeps of it, names the item, and sets or adds to the item's fields or the
   automation's single values, its values reading the item; each item it
-  keeps is written in its own document, in the list's order. A run with a
+  keeps is written where its fields are, in the list's order: an entry of
+  the page in the page's own update with the change that ran it, a row or
+  an entry that points at a page in that document. A run with a
   write that cannot be made of its values writes nothing; when writing one
   document fails after others were written, the member is told what was
   changed. A For each that goes through
   anything else (a `map` gives values, not the list's items), holds
   another, or calls its item by a name the automation has, shall be
   refused.
+
+#### The page's own blocks (DR-0066)
+
+- **FR-AUTO-084** When an action writes a field of a block of the page (an
+  entry's tick, label, or indent), the system shall keep the field's
+  kind, the one the editor saw it as or else the one it holds: a value of
+  another kind, `()`, and a write to a block the page no longer shows fail
+  the run, which writes nothing and says why; an addition to such a field
+  is refused when the automation is saved.
+- **FR-AUTO-085** The system shall fire a "changed" trigger on a value of
+  the page's blocks when what it reads is different after the change: a
+  checklist of the page whole when a field of an entry it holds changes,
+  an entry is added to it or removed from it, or its entries are
+  reordered; one field of the list (`tasks.checked`) when that field of
+  any entry changes, an entry added or removed counting with the value it
+  has or had; one entry when any of its fields changes or it is removed.
+  A field the variable does not hold (an entry's indent, for a list or an
+  entry of tick and label) fires nothing.
+- **FR-AUTO-086** The system shall fire an "added" or "removed" trigger on
+  a checklist of the page when a change leaves it holding an entry it did
+  not hold, or without one it held, and give expressions each such entry
+  as an object of the list's fields (`trigger.added`, `trigger.removed`):
+  one removed as it was just before the change. An entry moved to another
+  checklist is removed from the one and added to the other; entries
+  reordered within one are neither. Such a trigger on a list of other
+  documents shall be refused.
+- **FR-AUTO-087** The system shall run an automation for a change of the
+  page's blocks (a field changed; an entry added, removed with its fields,
+  moved to another checklist, or reordered) only on the device whose own
+  change made it: a write of the app, or a change of the page's editor,
+  its undo and redo included; an update received from another device or
+  from the server runs nothing (`FR-AUTO-012`).
+- **FR-AUTO-088** When a scheduled automation runs and a checklist of the
+  page it uses holds an entry that points at a page, the system shall fail
+  the run, writing nothing, and say why: the server runs a schedule on the
+  page alone (`FR-AUTO-042`).
+- **FR-AUTO-089** When an automation that names a field of a block of the
+  page is written, the system shall refuse it, naming the variable, when
+  the field names a document beside the block, a block with no id, a value
+  inside the field, or a name a block holds besides its fields (`id`,
+  `type`, `parent`, `page`), and a list of the page's blocks whose field
+  names a document, a block, or a value inside the field.
 
 ### The expression language
 
@@ -470,9 +541,9 @@ uses other documents runs beside the write, is
 
 ## Out of scope
 
-- Adding rows to a table and entries to a checklist, a variable for "the
-  row that changed", and whole tables and checklists as lists (DR-0063
-  follow-up; DR-0060 stages 2–3 make rows and entries blocks of the page).
+- Adding rows to a table and entries to a checklist (an action), a
+  variable for "the row that changed", and a table's rows as blocks of the
+  page (DR-0060 stage 3; until then a row is a document of its own).
 - Running an automation that uses other documents on a device that does
   not have its page open, online-only actions (web requests,
   notifications), cron expressions and time zones, and a run history beyond
@@ -660,8 +731,12 @@ uses other documents runs beside the write, is
   when the owner is changed in the page's properties.
 - `FR-AUTO-078` — the same tests: a dictionary, and one inside it, read as
   values.
-- `FR-AUTO-079` — `a_value_inside_a_property_overlaps_the_property` in
-  `src/lib.rs`.
+- `FR-AUTO-079` — `a_value_inside_a_property_overlaps_the_property` and
+  `a_blocks_field_overlaps_itself_and_its_lists` (a block's field against
+  another block's, another field, a property, another document's, and a
+  list's; a list's members against everything; watching a checklist of the
+  page and another writing an entry's tick meet; watching entries added
+  and ticking them do not) in `src/lib.rs`.
 - `FR-AUTO-080` — `goes down the page's values a level at a time` in
   `web/src/lib/models/automations.test.ts` (a row picked or opened, its
   count, a search across levels); `automationValues.svelte.test.ts` (a
@@ -685,13 +760,65 @@ uses other documents runs beside the write, is
   core). Running app: a For each over a checklist's open entries ticks
   them when a property changes; with another automation watching the
   ticks, the editor says so as it is built.
+- `FR-AUTO-040`, `FR-AUTO-041`, `FR-AUTO-089` (DR-0066) —
+  `an_entry_of_the_page_is_read_and_written_as_fields_of_its_block` (what
+  it watches, reads, and writes; the same field of another block or a
+  property of that name fires nothing; the write names its block and
+  stores the bare value; the listing) and
+  `a_blocks_field_is_named_by_its_block_alone` (each refusal at its
+  variable) in `src/lib.rs`. Pending the core package (`src/crdt.rs`): the
+  page's update holding a tick and the write of the automation it ran.
+- `FR-AUTO-042` — `a_schedule_uses_only_its_own_documents_values` and
+  `a_schedule_uses_the_pages_own_entries` (a checklist of the page and an
+  entry of the page scheduled and run; a list of other documents refused)
+  in `src/lib.rs`.
+- `FR-AUTO-084` — `a_write_to_a_blocks_field_keeps_its_kind` in
+  `src/lib.rs` (`()`, another kind, the editor's kind before the stored
+  one, nothing of the run written; an addition refused, also in each item)
+  and `a_blocks_field_keeps_its_kind` in `src/values.rs`. Pending the core
+  package: a write to a block the page no longer shows fails the run.
+- `FR-AUTO-085`, `FR-AUTO-053` — `a_checklist_of_the_page_fires_on_what_it_reads`
+  (a tick, a label, an indent, an entry added, removed, and reordered,
+  each against the list whole, its ticks, and one entry) and
+  `old_reads_the_members_a_list_held_before` in `src/lib.rs`.
+- `FR-AUTO-086` — `a_checklist_of_the_page_gets_and_loses_entries` in
+  `src/lib.rs` (the entry added as it is, the entry removed as it was and
+  read by an expression, a reorder neither, a move between two checklists
+  removed from one and added to the other, a list of other documents
+  refused).
+- `FR-AUTO-010`, `FR-AUTO-044`, `FR-AUTO-081`–`FR-AUTO-083` for the page's
+  blocks, `FR-AUTO-084`, `FR-AUTO-087`, `FR-AUTO-088` — in `src/crdt.rs`:
+  `a_tick_and_what_its_automation_writes_are_one_update`;
+  `for_each_writes_the_pages_entries_in_the_changes_update`;
+  `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run`;
+  `a_change_of_the_pages_blocks_from_elsewhere_runs_nothing` (a tick, an
+  entry added, and one removed by an update from elsewhere);
+  `what_an_automation_writes_in_the_pages_blocks_runs_nothing`;
+  `a_checklist_with_an_entry_that_points_at_a_page_is_left_to_the_device`
+  (left to the device, and a scheduled run over it failing with why);
+  `a_scheduled_run_over_the_pages_checklist_writes_one_update`;
+  `entries_added_removed_moved_and_reordered_fire_as_they_read` (added and
+  removed with objects, a move between checklists, a reorder firing the
+  list whole only); `the_editors_own_change_and_its_undo_are_the_devices_own`
+  (the editor's update merged as the device's own, and its undo);
+  `entries_changed_offline_on_two_devices_converge_and_replay`
+  (`FR-AUTO-016`, `FR-AUTO-055`). In the browser,
+  [`automations.test.ts`](../../web/src/lib/models/automations.test.ts)
+  (a tick, the editor's removal of an entry merged as the device's own,
+  the same update from elsewhere running nothing) and
+  [`automationReports.test.ts`](../../web/src/lib/api/automationReports.test.ts)
+  (the changes' shape read).
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
   rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules
   (read, analysed, listed, compared, scheduled at extreme times) end
   without a panic; `PLANRS_FUZZ_ITERATIONS` raises the rounds (30,000 in a
   debug build, with overflow checks, found none after the interval was
-  computed in 128 bits). `a_panic_is_contained_as_an_error` in the crate;
+  computed in 128 bits). The rounds include fields of the page's blocks,
+  checklists of the page with entries that point at pages, members before
+  and after a change (reordered, one added, one taken out), and a
+  definition that writes only blocks' fields (10,000 rounds found none,
+  2026-12-04). `a_panic_is_contained_as_an_error` in the crate;
   the server reads and runs automations through `contained`
   (`src/ports/repository.rs`, `run_automation` in `src/crdt.rs`).
 - `NFR-AUTO-001` —
@@ -737,15 +864,19 @@ uses other documents runs beside the write, is
   `GET /api/documents/{id}/automations` answers `404`
   to a caller who may not read the document. `PLANRS_AUTOMATION_TICK_SECS`
   takes 1 to 86,400.
+- The page's own blocks (DR-0066): a slot's `block` names a block of the
+  automation's document and its `name` the field; a list's `in_page` says
+  its members are the blocks inside its block. A `Location` names a
+  property (`document` none or another), a block's field (`block`), or the
+  property or field in every member of a list (`list`, which DR-0065
+  called `block`); `members_location` is a list's own place, what a
+  trigger watches get and lose members, which no write reaches. `fired_in`
+  and `run_in` take the members each list holds now and held before the
+  change; a member is told by where its values are, so a reorder keeps it.
+  A run's `Write` names a block's field by `block` and stores its bare
+  value (`values::field_value`).
 
 ## Open questions
-
-- Gaining or losing an entry or a row as a trigger (DR-0065, step 5) is
-  not built: only the device that changed a checklist's or a table's
-  members may run it, and the device tells its own changes from others'
-  only for property writes (`takeLocalChanges`). The core would record a
-  local transaction's membership changes too (a checklist's annotations,
-  a table's rows) before such a trigger is offered.
 
 - Should a scheduled automation keep running after its author leaves the
   workspace, under another member, or under the page's owner? Today it

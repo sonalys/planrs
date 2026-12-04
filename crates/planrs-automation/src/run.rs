@@ -68,29 +68,107 @@ fn gained(before: &[Value], after: &[Value]) -> Vec<Value> {
         .collect()
 }
 
-/// The values a path names: a list's in each of its `members` (DR-0065).
-fn slots_at(automation: &Automation, path: &str, members: &Members) -> Option<Vec<Slot>> {
-    let (name, field) = split_path(path);
-    match automation.context.get(name)? {
-        Handle::List { fields, .. } => {
-            if field.is_some_and(|field| !fields.contains_key(field)) {
-                return None;
-            }
-            Some(
-                members
-                    .get(name)
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|member| {
-                        member
-                            .iter()
-                            .filter(|(name, _)| field.is_none_or(|field| field == name.as_str()))
-                            .map(|(_, slot)| slot.clone())
-                    })
-                    .collect(),
-            )
+/// The values a run reads: each as stored now, and, for each a change
+/// replaced, what it held before (`None`: nothing).
+struct Values<'a> {
+    stored: &'a BTreeMap<Location, Value>,
+    previous: &'a BTreeMap<Location, Option<Value>>,
+}
+
+impl Values<'_> {
+    /// What an expression reads at `location` now, `()` for nothing.
+    fn now(&self, location: &Location) -> Value {
+        values::script_value(values::value_at(
+            self.stored.get(&location.whole()),
+            &location.path,
+        ))
+    }
+
+    /// What an expression reads at `location` as it was before the change:
+    /// the value itself where the change left it alone (FR-AUTO-053).
+    fn before(&self, location: &Location) -> Value {
+        let whole = location.whole();
+        let before = match self.previous.get(&whole) {
+            Some(before) => before.as_ref(),
+            None => self.stored.get(&whole),
+        };
+        values::script_value(values::value_at(before, &location.path))
+    }
+
+    /// One member of a list as an object of its fields (DR-0065), as it is
+    /// or as it was.
+    fn member(&self, member: &BTreeMap<String, Slot>, old: bool) -> Value {
+        Value::Object(
+            member
+                .iter()
+                .map(|(field, slot)| {
+                    let location = slot.location();
+                    let value = if old {
+                        self.before(&location)
+                    } else {
+                        self.now(&location)
+                    };
+                    (field.clone(), present(slot, value))
+                })
+                .collect(),
+        )
+    }
+}
+
+/// A yes-or-no value that is not there is no: `&&`, `||`, and `!` then
+/// never fail on it (FR-AUTO-046).
+fn present(slot: &Slot, value: Value) -> Value {
+    if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {
+        Value::Bool(false)
+    } else {
+        value
+    }
+}
+
+/// Whether a list reads otherwise after a change (FR-AUTO-082, DR-0066):
+/// whole, when a member's field, the members, or their order differ; one
+/// field of it, when a member's value of that field does, a member that
+/// was not there, or is no longer, reading nothing there.
+fn list_changed(
+    values: &Values<'_>,
+    now: &[BTreeMap<String, Slot>],
+    was: &[BTreeMap<String, Slot>],
+    field: Option<&str>,
+) -> bool {
+    match field {
+        None => {
+            now.len() != was.len()
+                || now
+                    .iter()
+                    .zip(was)
+                    .any(|(now, was)| values.member(now, false) != values.member(was, true))
         }
-        _ => automation.slots_at(path),
+        Some(field) => {
+            let read = |members: &[BTreeMap<String, Slot>], old: bool| {
+                members
+                    .iter()
+                    .filter_map(|member| member.get(field))
+                    .map(|slot| {
+                        let location = slot.location();
+                        let value = if old {
+                            values.before(&location)
+                        } else {
+                            values.now(&location)
+                        };
+                        (location, value)
+                    })
+                    .collect::<BTreeMap<Location, Value>>()
+            };
+            let (after, before) = (read(now, false), read(was, true));
+            // A member that is not there reads nothing, as a field it lacks.
+            let at = |values: &BTreeMap<Location, Value>, location: &Location| {
+                values.get(location).cloned().unwrap_or(Value::Null)
+            };
+            after
+                .keys()
+                .chain(before.keys())
+                .any(|location| at(&after, location) != at(&before, location))
+        }
     }
 }
 
@@ -116,7 +194,23 @@ pub fn fired_with(
     previous: &BTreeMap<Location, Option<Value>>,
     members: &Members,
 ) -> Option<Fired> {
+    fired_in(automation, stored, previous, members, members)
+}
+
+/// [`fired_with`], with the members each list held before the change
+/// (`before`; a list not given held what it holds now): a list fires when
+/// it reads otherwise, and gets and loses the members one holds that the
+/// other does not, by where their values are (DR-0066).
+#[must_use]
+pub fn fired_in(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    before: &Members,
+) -> Option<Fired> {
     use crate::model::Trigger;
+    let values = Values { stored, previous };
     // A value inside a property changed when the property did and the value
     // there is not what it was (DR-0065).
     let changed = |location: &Location| {
@@ -126,13 +220,62 @@ pub fn fired_with(
                     != values::value_at(stored.get(&location.whole()), &location.path)
         })
     };
+    let lists = |name: &str| {
+        let now = members.get(name).map_or(&[][..], Vec::as_slice);
+        let was = before.get(name).map_or(now, Vec::as_slice);
+        (now, was)
+    };
     automation.when.iter().find_map(|trigger| match trigger {
-        Trigger::Changed { handle } => slots_at(automation, handle, members)?
-            .iter()
-            .any(|slot| changed(&slot.location()))
-            .then(|| Fired::Changed {
+        Trigger::Changed { handle } => {
+            let (name, field) = split_path(handle);
+            let fires = match automation.context.get(name)? {
+                Handle::List { fields, .. } => {
+                    if field.is_some_and(|field| !fields.contains_key(field)) {
+                        return None;
+                    }
+                    let (now, was) = lists(name);
+                    list_changed(&values, now, was, field)
+                }
+                _ => automation
+                    .slots_at(handle)?
+                    .iter()
+                    .any(|slot| changed(&slot.location())),
+            };
+            fires.then(|| Fired::Changed {
                 handle: handle.clone(),
-            }),
+            })
+        }
+        // A list's members got and lost (DR-0066): each an object of its
+        // fields, a lost one as it was; one moved within the list is
+        // neither.
+        Trigger::Added { handle } | Trigger::Removed { handle }
+            if matches!(
+                automation.context.get(handle.trim()),
+                Some(Handle::List { .. })
+            ) =>
+        {
+            let (now, was) = lists(handle.trim());
+            let added = matches!(trigger, Trigger::Added { .. });
+            let items: Vec<Value> = if added {
+                now.iter()
+                    .filter(|member| !was.contains(member))
+                    .map(|member| values.member(member, false))
+                    .collect()
+            } else {
+                was.iter()
+                    .filter(|member| !now.contains(member))
+                    .map(|member| values.member(member, true))
+                    .collect()
+            };
+            (!items.is_empty()).then(|| {
+                let handle = handle.clone();
+                if added {
+                    Fired::Added { handle, items }
+                } else {
+                    Fired::Removed { handle, items }
+                }
+            })
+        }
         Trigger::Added { handle } | Trigger::Removed { handle } => {
             let location = automation.slot_at(handle)?.location();
             let before = items_of(&values::script_value(values::value_at(
@@ -167,6 +310,10 @@ pub struct Write {
     /// Another document; none for the automation's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
+    /// A block of the automation's own document, whose field `property` is
+    /// (DR-0066); its value is the field's, never `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
     pub property: String,
     pub value: Option<Value>,
 }
@@ -253,55 +400,50 @@ pub fn run_with(
     fired: &Fired,
     now: i64,
 ) -> Result<Outcome, Failure> {
-    analyze(automation).map_err(|problems| Failure { problems })?;
-    check_members(automation, members)?;
-    engine::run_budget(|| run_checked(automation, stored, previous, members, fired, now))
+    run_in(automation, stored, previous, members, members, fired, now)
 }
 
-/// [`run_with`] once the automation and its members are known to be sound.
-fn run_checked(
+/// [`run_with`], with the members each list held before the change
+/// (`before`; a list not given held what it holds now), which `old` reads
+/// (FR-AUTO-053, DR-0066).
+pub fn run_in(
     automation: &Automation,
     stored: &BTreeMap<Location, Value>,
     previous: &BTreeMap<Location, Option<Value>>,
     members: &Members,
+    before: &Members,
     fired: &Fired,
     now: i64,
 ) -> Result<Outcome, Failure> {
+    analyze(automation).map_err(|problems| Failure { problems })?;
+    check_members(automation, members)?;
+    check_members(automation, before)?;
+    let lists = Lists { members, before };
+    engine::run_budget(|| run_checked(automation, stored, previous, &lists, fired, now))
+}
+
+/// The members of an automation's lists, as they are and as they were.
+struct Lists<'a> {
+    members: &'a Members,
+    before: &'a Members,
+}
+
+/// [`run_in`] once the automation and its members are known to be sound.
+fn run_checked(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    lists: &Lists<'_>,
+    fired: &Fired,
+    now: i64,
+) -> Result<Outcome, Failure> {
+    let members = lists.members;
     // A property reads as its bare value; an object as a map of its fields,
-    // so `task.checked` navigates it.
-    // A yes-or-no value that is not there is no: `&&`, `||`, and `!` then
-    // never fail on it (FR-AUTO-046).
-    let present = |slot: &Slot, value: Value| {
-        if value.is_null() && slot.value_type == Some(crate::ValueType::Boolean) {
-            Value::Bool(false)
-        } else {
-            value
-        }
-    };
-    // A value inside a property is read from where its keys lead
-    // (DR-0065).
-    let read = |slot: &Slot| {
-        let location = slot.location();
-        present(
-            slot,
-            values::script_value(values::value_at(
-                stored.get(&location.whole()),
-                &location.path,
-            )),
-        )
-    };
-    let read_old = |slot: &Slot| {
-        let location = slot.location();
-        let whole = location.whole();
-        let before = match previous.get(&whole) {
-            Some(before) => before.as_ref(),
-            None => stored.get(&whole),
-        };
-        present(
-            slot,
-            values::script_value(values::value_at(before, &location.path)),
-        )
-    };
+    // so `task.checked` navigates it. A value inside a property is read
+    // from where its keys lead (DR-0065).
+    let values = Values { stored, previous };
+    let read = |slot: &Slot| present(slot, values.now(&slot.location()));
+    let read_old = |slot: &Slot| present(slot, values.before(&slot.location()));
     let object = |fields: &BTreeMap<String, Slot>, read: &dyn Fn(&Slot) -> Value| {
         Value::Object(
             fields
@@ -310,30 +452,40 @@ fn run_checked(
                 .collect(),
         )
     };
-    let variable = |name: &str, handle: &Handle, read: &dyn Fn(&Slot) -> Value| match handle {
-        Handle::Property { .. } => handle.slot(None).map_or(Value::Null, |slot| read(&slot)),
-        Handle::Object { fields, .. } => object(fields, read),
-        // Each member an object of its fields (DR-0065).
-        Handle::List { .. } => Value::Array(
-            members
-                .get(name)
-                .into_iter()
-                .flatten()
-                .map(|member| object(member, read))
-                .collect(),
-        ),
+    let variable = |name: &str, handle: &Handle, old: bool| {
+        let read: &dyn Fn(&Slot) -> Value = if old { &read_old } else { &read };
+        match handle {
+            Handle::Property { .. } => handle.slot(None).map_or(Value::Null, |slot| read(&slot)),
+            Handle::Object { fields, .. } => object(fields, read),
+            // Each member an object of its fields (DR-0065); `old` reads the
+            // members the list held before the change (DR-0066).
+            Handle::List { .. } => {
+                let now = members.get(name);
+                let held = if old {
+                    lists.before.get(name).or(now)
+                } else {
+                    now
+                };
+                Value::Array(
+                    held.into_iter()
+                        .flatten()
+                        .map(|member| object(member, read))
+                        .collect(),
+                )
+            }
+        }
     };
     let old = Value::Object(
         automation
             .context
             .iter()
-            .map(|(name, handle)| (name.clone(), variable(name, handle, &read_old)))
+            .map(|(name, handle)| (name.clone(), variable(name, handle, true)))
             .collect(),
     );
     let handles = automation
         .context
         .iter()
-        .map(|(name, handle)| (name.clone(), variable(name, handle, &read), handle.ty()));
+        .map(|(name, handle)| (name.clone(), variable(name, handle, false), handle.ty()));
     let old_type = crate::dsl::Type::Record {
         fields: automation
             .context
@@ -469,7 +621,15 @@ fn run_checked(
             .path
             .is_empty()
             .then_some(location.property.as_str());
-        let next = if append {
+        let next = if slot.is_block_field() {
+            // A block's field keeps its kind: it is set, never removed or
+            // added to (DR-0066).
+            if append {
+                Err("is a field of a block: it is set, not added to".to_owned())
+            } else {
+                values::field_value(slot.value_type, current.as_ref(), value).map(Some)
+            }
+        } else if append {
             values::appended_value(at, value).map(Some)
         } else {
             values::stored_value(property, at, value)
@@ -487,6 +647,7 @@ fn run_checked(
             let value = working.remove(&location)?;
             Some(Write {
                 document: location.document,
+                block: location.block,
                 property: location.property,
                 value,
             })

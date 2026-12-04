@@ -259,8 +259,10 @@ export class WasmCrdtDocument {
     }
     /**
      * Writes what an automation run returned for this document
-     * (`[{ property, value }]`, `null` removing it), all or nothing,
-     * running no automation (FR-AUTO-013, FR-AUTO-041).
+     * (`[{ property, value }]`, `null` removing it; `{ block, property,
+     * value }` a field of a block of the page, DR-0066), all or
+     * nothing, running no automation (FR-AUTO-013, FR-AUTO-041,
+     * FR-AUTO-084).
      * @param {string} writes_json
      * @returns {Uint8Array}
      */
@@ -621,6 +623,36 @@ export class WasmCrdtDocument {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Merges an update the page's editor made and already holds, its
+     * undo and redo included, as this copy's own change (DR-0066): the
+     * automations it fires run, and the update of what they wrote is
+     * returned for the caller to send after the editor's (the empty
+     * update when they wrote nothing). Their runs and the change are
+     * taken with `takeAutomationRuns` and `takeLocalChanges`.
+     * @param {Uint8Array | number[]} update
+     * @returns {Uint8Array}
+     */
+    mergeLocalUpdate(update) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export3);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_mergeLocalUpdate(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v2 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -1465,10 +1497,15 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The properties this copy's own writes changed since the last
-     * call, as a JSON object from the name to the value before the
-     * change (`null`: none): what automations of other documents may
-     * watch, and what they read as `old` (FR-AUTO-044, FR-AUTO-053).
+     * What this copy's own writes changed since the last call, as JSON
+     * (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
+     * before }, fields?: { block: { field: before } }, inside?: {
+     * block: [{ id, page? }] }, automations?: [id] }`, each value before
+     * the first change (`null`: none), `inside` the entries a block held
+     * before its entries changed, `automations` those of this document
+     * the changes may fire that use another document, left to the
+     * device; `{}` when nothing changed. A value written back to what it
+     * was is not there.
      * @returns {string}
      */
     takeLocalChanges() {
@@ -1974,8 +2011,9 @@ export function localCredentialVerifier(password, salt) {
 
 /**
  * Runs an automation against values gathered from the documents it
- * names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
- * changed?, old? }]` (`changed` with `old`, the value before the change
+ * names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
+ * value, changed?, old? }]` (`block` with `property` a field of a block
+ * of the automation's document, DR-0066; `changed` with `old`, the value before the change
  * that fired it, `null` for none: FR-AUTO-053),
  * `members_json` the members of its lists by the list's name, each a
  * member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
