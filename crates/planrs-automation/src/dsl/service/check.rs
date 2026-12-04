@@ -1913,7 +1913,15 @@ mod tests {
             ("tags.contains(\"a\")".to_owned(), true),
             ("!tags.contains(\"x\")".to_owned(), true),
             ("dates.contains(today)".to_owned(), false),
+            // A time compares as a time, and a whole number as a number.
+            ("dates.contains(dates.last())".to_owned(), true),
+            (
+                "dates.contains(time.parse(\"2026-12-24\"))".to_owned(),
+                true,
+            ),
             ("[1, 2].contains(2)".to_owned(), true),
+            ("[1.0, 2.5].contains(1)".to_owned(), true),
+            ("[1, 2].contains(1.0)".to_owned(), true),
             ("tasks.map(|t| t.label).contains(\"Plan\")".to_owned(), true),
             (format!("().contains(user(\"{ANA}\"))"), false),
             ("().contains(\"a\")".to_owned(), false),
