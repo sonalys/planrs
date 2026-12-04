@@ -10,7 +10,7 @@ use axum::{
     extract::{Extension, Path, State},
     http::StatusCode,
 };
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, Timelike as _, Utc};
 use serde_json::{Value, json};
 
 use super::automations::{
@@ -166,7 +166,7 @@ impl Workspace {
     async fn next_run(&self) -> DateTime<Utc> {
         let schedules = self.schedules().await;
         assert_eq!(schedules.len(), 1, "{schedules:?}");
-        schedules[0].next_run_at
+        schedules[0].next_run_at.expect("a next run")
     }
 
     async fn tick(&self, now: DateTime<Utc>) -> Ticked {
@@ -211,9 +211,9 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
     let schedules = workspace.schedules().await;
     assert_eq!(schedules.len(), 1, "{schedules:?}");
     assert_eq!(schedules[0].automation, "stamp");
-    assert_eq!(schedules[0].every_minutes, 60);
+    assert_eq!(schedules[0].every_minutes, Some(60));
     assert_eq!(schedules[0].last_run_at, None);
-    let next_run = schedules[0].next_run_at;
+    let next_run = schedules[0].next_run_at.expect("a next run");
     let saved_by_now = Utc::now();
     assert!(next_run > saved_by_now + Duration::minutes(59));
     assert!(next_run <= saved_by_now + Duration::minutes(60));
@@ -257,7 +257,10 @@ async fn a_saved_schedule_runs_when_due_as_its_author() {
             "changed": ["Stamp"]
         }))
     );
-    assert_eq!(schedules[0].next_run_at, next_run + Duration::minutes(60));
+    assert_eq!(
+        schedules[0].next_run_at,
+        Some(next_run + Duration::minutes(60))
+    );
 
     // Run once: nothing more until the next run.
     assert_eq!(workspace.tick(next_run).await, Ticked::default());
@@ -324,8 +327,8 @@ async fn what_runs_follows_the_register() {
     // Bob changes the definition: his from now on, one interval later.
     workspace.save_automation(bob, "stamp", &stamp(30)).await;
     let changed = workspace.schedules().await;
-    assert_eq!(changed[0].every_minutes, 30);
-    let next_run = changed[0].next_run_at;
+    assert_eq!(changed[0].every_minutes, Some(30));
+    let next_run = changed[0].next_run_at.expect("a next run");
     assert_eq!(
         changed[0].last_result.as_ref().unwrap()["result"],
         json!("ran"),
@@ -463,10 +466,10 @@ async fn an_unchanged_definition_keeps_its_author_and_next_run() {
 
     // Due first, it still runs as Ann.
     let mut subscriber = subscribe_updates(&workspace.state, workspace.document);
-    assert_eq!(workspace.tick(anns.next_run_at).await.claimed, 1);
+    assert_eq!(workspace.tick(anns.next_run_at.unwrap()).await.claimed, 1);
     assert_eq!(subscriber.try_recv().unwrap().actor_id, ann);
     let bobs = workspace.schedule("bob").await;
-    workspace.tick(bobs.next_run_at).await;
+    workspace.tick(bobs.next_run_at.unwrap()).await;
     assert_eq!(subscriber.try_recv().unwrap().actor_id, bob);
 }
 
@@ -482,7 +485,7 @@ async fn one_failed_run_leaves_the_others_of_the_tick() {
     workspace.save_automation(ann, "b-ann", &stamp(60)).await;
     workspace.grant(bob, "viewer").await;
 
-    let due = workspace.schedule("b-ann").await.next_run_at;
+    let due = workspace.schedule("b-ann").await.next_run_at.unwrap();
     assert_eq!(
         workspace.tick(due).await,
         Ticked {
@@ -518,7 +521,7 @@ async fn a_panicking_run_leaves_the_others_of_the_tick() {
         .await;
     workspace.documents.panic_when_running("a-broken");
 
-    let due = workspace.schedule("b-fine").await.next_run_at;
+    let due = workspace.schedule("b-fine").await.next_run_at.unwrap();
     assert_eq!(
         workspace.tick(due).await,
         Ticked {
@@ -537,7 +540,7 @@ async fn a_panicking_run_leaves_the_others_of_the_tick() {
             "message": STOPPED_UNEXPECTEDLY
         }))
     );
-    assert_eq!(broken.next_run_at, due + Duration::minutes(60));
+    assert_eq!(broken.next_run_at, Some(due + Duration::minutes(60)));
     let fine = workspace.schedule("b-fine").await;
     assert_eq!(fine.last_result.unwrap()["result"], json!("ran"));
 }
@@ -571,12 +574,18 @@ async fn the_status_of_scheduled_automations_needs_read_access() {
     let next_run = workspace.next_run().await;
     let (status, body) = workspace.status(Some(reader)).await;
     assert_eq!(status, StatusCode::OK);
+    // Learnt when it was saved: the interval counts from it (FR-AUTO-068).
+    let anchor: DateTime<Utc> = serde_json::from_value(body[0]["anchor_at"].clone()).unwrap();
+    // Run times are whole milliseconds.
+    assert!((anchor + Duration::minutes(15) - next_run) < Duration::milliseconds(1));
     assert_eq!(
         body,
         json!([{
             "automation": "stamp",
             "every_minutes": 15,
             "next_run_at": next_run,
+            "schedule_error": null,
+            "anchor_at": body[0]["anchor_at"],
             "last_run_at": null,
             "last_result": null
         }])
@@ -598,4 +607,124 @@ async fn the_status_of_scheduled_automations_needs_read_access() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+}
+
+/// An automation that stamps `Stamp` with the time of each run, on
+/// `schedule` (DR-0064).
+fn stamp_on(schedule: &Value) -> Value {
+    let mut definition = stamp(60);
+    definition["when"] = json!([schedule]);
+    definition
+}
+
+// FR-AUTO-065: a cron pattern runs at its times in its time zone, and the
+// next run is the pattern's next time after the one that ran.
+#[tokio::test]
+async fn a_cron_schedule_runs_at_its_times_in_its_zone() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    workspace
+        .save_automation(
+            ann,
+            "stamp",
+            &stamp_on(
+                &json!({ "kind": "schedule", "cron": "0 9 * * *", "time_zone": "Europe/Berlin" }),
+            ),
+        )
+        .await;
+    let next_run = workspace.next_run().await;
+    // 09:00 in Berlin: 08:00 UTC in winter, 07:00 in summer.
+    assert!(
+        matches!(next_run.hour(), 7 | 8) && next_run.minute() == 0,
+        "{next_run}"
+    );
+    assert!(next_run > Utc::now());
+    assert_eq!(workspace.schedules().await[0].every_minutes, None);
+
+    assert_eq!(workspace.tick(next_run).await.stored, 1);
+    let after = workspace.next_run().await;
+    // The next day at 09:00 (23, 24, or 25 hours later).
+    assert!(after - next_run >= Duration::hours(23) && after - next_run <= Duration::hours(25));
+}
+
+// FR-AUTO-066, FR-AUTO-025: a date and time runs once, then has no next run.
+#[tokio::test]
+async fn a_date_and_time_runs_once() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    let at = (Utc::now() + Duration::days(2))
+        .format("%Y-%m-%dT%H:%M")
+        .to_string();
+    workspace
+        .save_automation(
+            ann,
+            "stamp",
+            &stamp_on(&json!({ "kind": "schedule", "at": at, "time_zone": "UTC" })),
+        )
+        .await;
+    let due = workspace.next_run().await;
+    assert_eq!(due.format("%Y-%m-%dT%H:%M").to_string(), at);
+
+    assert_eq!(workspace.tick(due).await.stored, 1);
+    let schedule = workspace.schedule("stamp").await;
+    assert_eq!(schedule.next_run_at, None);
+    assert_eq!(schedule.last_run_at, Some(due));
+    assert_eq!(
+        workspace.tick(due + Duration::days(400)).await,
+        Ticked::default()
+    );
+}
+
+// FR-AUTO-066: a date and time already past when the server learns it is
+// not run, and its status says why.
+#[tokio::test]
+async fn a_date_and_time_already_past_is_not_run_and_says_why() {
+    let workspace = Workspace::new().await;
+    let ann = workspace.member("ann", Some("editor")).await;
+    workspace
+        .save_automation(
+            ann,
+            "stamp",
+            &stamp_on(&json!({ "kind": "schedule", "at": "2001-01-01T00:00", "time_zone": "UTC" })),
+        )
+        .await;
+    let schedule = workspace.schedule("stamp").await;
+    assert_eq!(schedule.next_run_at, None);
+    assert_eq!(
+        schedule.schedule_error.as_deref(),
+        Some("its time had passed when the server learnt it")
+    );
+    assert_eq!(
+        workspace
+            .state
+            .dependencies
+            .document_repository
+            .reschedule_unreadable_automations(Utc::now())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+// FR-AUTO-069: a schedule in a time zone the core does not know (one an
+// older version saved) has no next run, and says why; the core refuses to
+// save one.
+#[test]
+fn a_schedule_in_a_zone_the_core_does_not_know_has_no_next_run() {
+    let definition = stamp_on(&json!({
+        "kind": "schedule", "cron": "0 9 * * *", "time_zone": "Mars/Olympus"
+    }));
+    let next = crate::ports::repository::next_scheduled_run(&definition, None, None, Utc::now());
+    assert_eq!(next.at, None);
+    assert!(
+        next.error
+            .as_deref()
+            .is_some_and(|error| error.contains("'Mars/Olympus' is not a time zone")),
+        "{next:?}"
+    );
+    assert!(
+        CrdtDocument::new()
+            .set_automation("stamp", &definition)
+            .is_err()
+    );
 }

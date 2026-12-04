@@ -1,9 +1,11 @@
 import init, {
   analyzeAutomation,
   automationFunctions,
+  automationNextRun,
   checkExpression,
   completeExpression,
   runAutomation,
+  scheduleNextRuns,
   updateId,
   WasmAccessControl,
   WasmCrdtDocument,
@@ -48,6 +50,13 @@ export {
   checkExpression,
   completeExpression,
   runAutomation,
+  /**
+   * FR-AUTO-070 (DR-0064): the next times a schedule runs after a time, or
+   * why it cannot, by the function the server runs it by, offline too.
+   */
+  scheduleNextRuns,
+  /** FR-AUTO-025: when the server runs an automation next, by its function. */
+  automationNextRun,
   /**
    * FR-COLLAB-018: the id the server names an update by in its answer,
    * computed from the update's bytes by the same Rust code.

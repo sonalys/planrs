@@ -211,6 +211,16 @@ export function authModel(): string;
 export function automationFunctions(): string;
 
 /**
+ * FR-AUTO-025, FR-AUTO-071 (DR-0064): when the server runs an
+ * automation next after `now`, its intervals counted from `anchor`,
+ * when the server learnt it, after `due`, when it was last due (ms), by
+ * the server's own function: `{ next: ms | null }`, or `{ error }`. The
+ * list shows it once the time the server last said has passed, until
+ * the server says again.
+ */
+export function automationNextRun(automation_json: string, anchor: number | null | undefined, due: number | null | undefined, now: number): string;
+
+/**
  * Checks an expression against the types of the names it may use
  * (`env_json`: name to type) and the type it must give (`expected_json`,
  * `null` for any): `{ type, type_name, understood, diagnostics }`,
@@ -247,6 +257,13 @@ export function localCredentialVerifier(password: string, salt: string): string;
 export function runAutomation(definition_json: string, stored_json: string, fired_json: string, now: number): string;
 
 /**
+ * FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
+ * after `now` (ms), as `{ next: [ms…] }`, or why it cannot as
+ * `{ error }`: the same function the server runs it by, offline too.
+ */
+export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
+
+/**
  * The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
  * that are not an update are named by their hash, as the server does.
  */
@@ -264,10 +281,12 @@ export interface InitOutput {
     readonly analyzeAutomation: (a: number, b: number, c: number) => void;
     readonly authModel: (a: number) => void;
     readonly automationFunctions: (a: number) => void;
+    readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;

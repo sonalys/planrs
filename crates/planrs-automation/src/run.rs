@@ -102,7 +102,7 @@ pub fn fired(
                 }
             })
         }
-        Trigger::Schedule { .. } => None,
+        Trigger::Schedule(_) => None,
     })
 }
 

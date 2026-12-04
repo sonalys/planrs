@@ -2,6 +2,7 @@
   import AutomationEditor from './AutomationEditor.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import {
+    type Automation,
     type AutomationDraft,
     type AutomationReport,
     type AutomationServerStatus,
@@ -9,8 +10,11 @@
     type Completion,
     type DslType,
     type PageVariable,
+    type SchedulePreview,
+    type ScheduleTrigger,
+    formatRunTime,
     locationLabels,
-    scheduleLabel,
+    scheduleDescription,
   } from '@/lib/models/automations'
   import type { PageAutomation } from '@/lib/app/automations.svelte'
 
@@ -34,7 +38,21 @@
       env: Record<string, DslType>,
       expected: DslType | null,
     ) => Completion[]
+    /** FR-AUTO-070: the next runs the server computes for a schedule. */
+    preview?: (trigger: ScheduleTrigger) => SchedulePreview
     serverStatus: Record<string, AutomationServerStatus>
+    /**
+     * FR-AUTO-025: when the server runs an automation next after `now`,
+     * counted from the time it was due, by the server's own function.
+     */
+    nextRunAfter?: (
+      automation: Automation,
+      anchor: string | null,
+      due: string | null,
+      now: number,
+    ) => string | null
+    /** Asks the server again how the automations ran. */
+    onrefresh?: () => void
     analyze: (draft: AutomationDraft) => AutomationReport
     /** Whether the editor holds unsaved changes. */
     ondirty?: (dirty: boolean) => void
@@ -62,7 +80,10 @@
     variables,
     check,
     complete,
+    preview,
     serverStatus,
+    nextRunAfter,
+    onrefresh,
     analyze,
     ondirty,
     onchange,
@@ -79,12 +100,83 @@
 
   function lastRun(status: AutomationServerStatus | undefined): string | null {
     if (!status?.last_run_at) return null
-    const when = new Date(status.last_run_at).toLocaleString()
+    const when = formatRunTime(status.last_run_at, null, now)
     const result = status.last_result as { result?: string; message?: string } | null
     if (result?.result === 'failed') return `Last run ${when} failed: ${result.message ?? ''}`
     if (result?.result === 'skipped') return `Last run ${when}: a condition did not hold`
     return `Last run ${when}`
   }
+
+  /** When an automation's schedules run, in words (FR-AUTO-030, FR-AUTO-070). */
+  function schedulesOf(automation: Automation): string {
+    return (automation.when ?? [])
+      .filter((trigger): trigger is ScheduleTrigger => trigger.kind === 'schedule')
+      .map(scheduleDescription)
+      .join(' or ')
+  }
+
+  /** The time, kept current while the list is shown. */
+  let now = $state(Date.now())
+
+  /**
+   * When the server runs it next, or that it runs no more (FR-AUTO-025):
+   * the server's time until it has passed, then the one after it, as the
+   * server computes it, until the server says again.
+   */
+  function nextRun(entry: PageAutomation, status: AutomationServerStatus | undefined): string | null {
+    if (!status) return null
+    let next = status.next_run_at
+    if (next && Date.parse(next) <= now && nextRunAfter)
+      next = nextRunAfter(entry.automation, status.anchor_at ?? null, next, now)
+    if (!next) return 'No more runs'
+    return `Next run ${formatRunTime(next, null, now)}`
+  }
+
+  // Shown again: the time and what the server says are brought up to date.
+  $effect(() => {
+    const shown = () => {
+      if (document.hidden) return
+      now = Date.now()
+      onrefresh?.()
+    }
+    document.addEventListener('visibilitychange', shown)
+    return () => document.removeEventListener('visibilitychange', shown)
+  })
+
+  // FR-AUTO-025: shortly after the soonest next run, the list shows the one
+  // after it and asks the server what ran. The server runs what is due on
+  // its tick (15 seconds by default), so while a run is not yet recorded the
+  // list asks again every 5 seconds, every 30 once it is 2 minutes late.
+  // Nothing runs while no time is ahead.
+  $effect(() => {
+    if (draft) return
+    const times = automations
+      .map((entry) => serverStatus[entry.id]?.next_run_at)
+      .filter((time): time is string => Boolean(time))
+      .map((time) => Date.parse(time))
+    const ahead = times.filter((time) => time > now)
+    const overdue = times.filter((time) => time <= now)
+    const late = overdue.length > 0 ? now - Math.min(...overdue) : null
+    const wait =
+      late !== null
+        ? late < 120_000
+          ? 5_000
+          : 30_000
+        : ahead.length > 0
+          ? Math.min(...ahead) - Date.now() + 2_000
+          : null
+    if (wait === null) return
+    const timer = setTimeout(
+      () => {
+        now = Date.now()
+        // A hidden tab asks again once it is shown.
+        if (!document.hidden) onrefresh?.()
+      },
+      // At least a second; at most an hour, so a sleeping device catches up.
+      Math.min(Math.max(wait, 1_000), 3_600_000),
+    )
+    return () => clearTimeout(timer)
+  })
 
   let heading = $state<HTMLElement | null>(null)
   // A new place: its heading takes the focus, so the keyboard and a screen
@@ -139,6 +231,7 @@
           {variables}
           {check}
           {complete}
+          {preview}
           {canEdit}
           {analyze}
           {ondirty}
@@ -155,6 +248,7 @@
           {#each automations as entry (entry.id)}
             {@const analysis = entry.report.analysis}
             {@const status = serverStatus[entry.id]}
+            {@const next = nextRun(entry, status)}
             <li class="access-row automation-entry">
               <div class="automation-entry-text">
                 <strong>{entry.automation.name || 'Unnamed automation'}</strong>
@@ -168,7 +262,7 @@
                   {:else if analysis.runs_offline}
                     Runs offline · watches {locationLabels(entry.automation, analysis.watches).join(', ')}
                   {:else}
-                    Needs the server · {scheduleLabel(analysis.every_minutes ?? 1)}{analysis
+                    Needs the server · {schedulesOf(entry.automation) || 'on a schedule'}{analysis
                       .watches.length > 0
                       ? ` · watches ${locationLabels(entry.automation, analysis.watches).join(', ')}`
                       : ''}
@@ -177,6 +271,17 @@
                     · writes {locationLabels(entry.automation, analysis.writes).join(', ')}
                   {/if}
                 </span>
+                {#if status?.schedule_error && status.last_run_at}
+                  <!-- It ran once and has no time left: no fault of it. -->
+                  <span class="muted small">No more runs: {status.schedule_error}</span>
+                {:else if status?.schedule_error}
+                  <!-- FR-AUTO-069: why the server does not run it. -->
+                  <span class="automation-problem">
+                    The server does not run it: {status.schedule_error}
+                  </span>
+                {:else if analysis?.needs_server && entry.automation.enabled !== false && next}
+                  <span class="muted small">{next}</span>
+                {/if}
                 {#if lastRun(status)}
                   <span class="muted small">{lastRun(status)}</span>
                 {/if}

@@ -38,6 +38,9 @@
     keptDraft,
     newAutomation,
     pageAutomations,
+    nextRunAfter,
+    loadServerStatus,
+    previewSchedule,
     removeAutomation,
     reportForDraft,
     saveDraft,
@@ -379,6 +382,9 @@
         variables={pageVariables()}
         check={checkExpressionOf}
         complete={completeExpressionOf}
+        preview={previewSchedule}
+        {nextRunAfter}
+        onrefresh={() => void loadServerStatus()}
         serverStatus={automationsState.serverStatus}
         analyze={reportForDraft}
         onchange={keepUnsaved}

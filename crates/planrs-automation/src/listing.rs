@@ -29,12 +29,23 @@ pub fn listing(automation: &Automation) -> String {
                 out,
                 "// WHEN {handle} loses an item or a key (on the device that changes it, offline too)"
             ),
-            Trigger::Schedule { every_minutes: 1 } => {
-                writeln!(out, "// WHEN every minute (on the server)")
-            }
-            Trigger::Schedule { every_minutes } => {
-                writeln!(out, "// WHEN every {every_minutes} minutes (on the server)")
-            }
+            Trigger::Schedule(schedule) => match schedule.rule() {
+                Ok(crate::schedule::Rule::Every(1)) => {
+                    writeln!(out, "// WHEN every minute (on the server)")
+                }
+                Ok(crate::schedule::Rule::Every(minutes)) => {
+                    writeln!(out, "// WHEN every {minutes} minutes (on the server)")
+                }
+                Ok(crate::schedule::Rule::Cron { pattern, zone }) => {
+                    writeln!(out, "// WHEN cron \"{pattern}\" in {zone} (on the server)")
+                }
+                Ok(crate::schedule::Rule::At { local, zone }) => writeln!(
+                    out,
+                    "// WHEN once at {} in {zone} (on the server)",
+                    local.format(crate::schedule::AT_FORMAT)
+                ),
+                Err(problem) => writeln!(out, "// WHEN a schedule that {problem}"),
+            },
         };
     }
     for (name, handle) in &automation.context {

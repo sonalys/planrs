@@ -472,16 +472,23 @@ pub trait DocumentRepository: Sync + Send {
     /// were deleted (`FR-BLOB-032`).
     async fn purge_pending_blobs(&self, before: DateTime<Utc>) -> RepositoryResult<u64>;
     /// Claims at most `limit` scheduled automations due at `now`, of
-    /// documents not in trash, earliest first, and in the same step moves
-    /// each one's next run to `now` plus its interval: a claim made
-    /// meanwhile, by this server or another, does not return it again, and
-    /// a schedule missed for many intervals is claimed once
-    /// (`FR-AUTO-021`, `FR-AUTO-023`, `FR-AUTO-024`).
+    /// documents not in trash, earliest first, and in the same transaction
+    /// moves each one's next run to its schedule's first time after the
+    /// later of its due time and `now` ([`next_scheduled_run`]): a claim
+    /// made meanwhile, by this server or another, does not return it again,
+    /// and a schedule missed for many times is claimed once (`FR-AUTO-021`,
+    /// `FR-AUTO-023`, `FR-AUTO-024`, DR-0064).
     async fn claim_due_automations(
         &self,
         now: DateTime<Utc>,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>>;
+    /// Reads again, at `now`, the schedules the server could not turn into
+    /// a next run (`schedule_error`), for when this version reads what an
+    /// older one could not (a time zone its tz database did not know); a
+    /// date that had passed stays as it was. Returns how many now run
+    /// (`FR-AUTO-069`, DR-0064).
+    async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64>;
     /// Runs the document's automation `automation_id` because its schedule
     /// came due, as `actor_id`, and appends what it wrote to the log as
     /// [`Self::apply_command`] appends a command: the server's own edit,
@@ -524,8 +531,55 @@ pub struct ScheduledAutomation {
     pub id: String,
     /// Its definition as the register stores it.
     pub definition: Value,
-    /// Its shortest schedule.
-    pub every_minutes: u32,
+    /// Its shortest interval, when one of its schedules is an interval
+    /// (DR-0064).
+    pub every_minutes: Option<u32>,
+}
+
+/// When a scheduled automation runs next, or why the server cannot run it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextRun {
+    /// `None` when no schedule has a time left, or one cannot be read.
+    pub at: Option<DateTime<Utc>>,
+    /// What keeps the server from running it, such as a time zone it does
+    /// not know (`FR-AUTO-069`).
+    pub error: Option<String>,
+}
+
+/// When the automation `definition` runs next (DR-0064, `FR-AUTO-020`,
+/// `FR-AUTO-023`, `FR-AUTO-068`): the earliest of its schedules after the
+/// later of `due`, when it was last due, and `now`, its intervals counted
+/// from `anchor`, when the server learnt it; a time missed while no server
+/// ran is run once. One function decides it for every store.
+#[must_use]
+pub fn next_scheduled_run(
+    definition: &Value,
+    anchor: Option<DateTime<Utc>>,
+    due: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> NextRun {
+    // NFR-AUTO-002: a panic reading it is its schedule's error.
+    let next = planrs_automation::contained(|| {
+        planrs_automation::parse(definition).and_then(|automation| {
+            planrs_automation::schedule::next_run(
+                &automation,
+                anchor.map(|anchor| anchor.timestamp_millis()),
+                due.map(|due| due.timestamp_millis()),
+                now.timestamp_millis(),
+            )
+        })
+    })
+    .and_then(|next| next);
+    match next {
+        Ok(at) => NextRun {
+            at: at.and_then(DateTime::from_timestamp_millis),
+            error: None,
+        },
+        Err(error) => NextRun {
+            at: None,
+            error: Some(error),
+        },
+    }
 }
 
 /// The scheduled automations of `document` (`FR-AUTO-021`), in ascending
@@ -543,13 +597,27 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
         .into_iter()
         .take(MAX_AUTOMATIONS)
         .filter_map(|(id, definition)| {
-            let automation = planrs_automation::parse(&definition).ok()?;
+            // NFR-AUTO-002: one that cannot be read, or stops reading it,
+            // is not scheduled; the others are.
+            let read = planrs_automation::contained(|| {
+                let automation = planrs_automation::parse(&definition).ok()?;
+                let analysis = planrs_automation::analyze(&automation).ok()?;
+                Some((automation, analysis))
+            });
+            let (automation, analysis) = match read {
+                Ok(read) => read?,
+                Err(message) => {
+                    tracing::error!(automation = %id, "{message} while the server read it");
+                    return None;
+                }
+            };
             if !automation.enabled {
                 return None;
             }
-            let every_minutes = planrs_automation::analyze(&automation)
-                .ok()?
-                .every_minutes?;
+            if !analysis.needs_server {
+                return None;
+            }
+            let every_minutes = analysis.every_minutes;
             Some(ScheduledAutomation {
                 id,
                 definition,
@@ -557,6 +625,67 @@ pub fn scheduled_automations(document: &CrdtDocument) -> Vec<ScheduledAutomation
             })
         })
         .collect()
+}
+
+/// When a schedule the server learns at `now` runs first: its intervals
+/// count from `now`. One with no time left already (a date that has passed)
+/// is not run, and says so (`FR-AUTO-066`).
+#[must_use]
+pub fn learnt_schedule(definition: &Value, now: DateTime<Utc>) -> NextRun {
+    let next = next_scheduled_run(definition, Some(now), None, now);
+    if next.at.is_none() && next.error.is_none() {
+        return NextRun {
+            at: None,
+            error: Some(no_time_left(definition)),
+        };
+    }
+    next
+}
+
+/// Why a schedule with no time left does not run: a date that had passed
+/// when every schedule is one, otherwise a pattern that names no time.
+fn no_time_left(definition: &Value) -> String {
+    let only_dates = planrs_automation::parse(definition).is_ok_and(|automation| {
+        automation.when.iter().all(|trigger| match trigger {
+            planrs_automation::Trigger::Schedule(schedule) => schedule.at.is_some(),
+            _ => true,
+        })
+    });
+    if only_dates {
+        "its time had passed when the server learnt it".to_owned()
+    } else {
+        "none of its schedules has a time left".to_owned()
+    }
+}
+
+/// `now` in whole milliseconds, the precision run times are computed in:
+/// an anchor stored with more would not be the one its first run was
+/// counted from.
+#[must_use]
+pub fn whole_milliseconds(now: DateTime<Utc>) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(now.timestamp_millis()).unwrap_or(now)
+}
+
+/// What a schedule read again at `now` comes to: a next run, or why there
+/// is none (`FR-AUTO-069`). `None` while it still cannot be read.
+#[must_use]
+pub fn reread_schedule(
+    definition: &Value,
+    anchor: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> Option<NextRun> {
+    let next = next_scheduled_run(definition, anchor, None, now);
+    match (next.at, next.error) {
+        (Some(at), _) => Some(NextRun {
+            at: Some(at),
+            error: None,
+        }),
+        (None, Some(_)) => None,
+        (None, None) => Some(NextRun {
+            at: None,
+            error: Some(no_time_left(definition)),
+        }),
+    }
 }
 
 /// A scheduled automation a claim found due (`FR-AUTO-020`).
@@ -585,8 +714,17 @@ pub struct ScheduledRun {
 pub struct AutomationSchedule {
     /// The automation's id.
     pub automation: String,
-    pub every_minutes: u32,
-    pub next_run_at: DateTime<Utc>,
+    /// Its shortest interval, when it has one (DR-0064).
+    pub every_minutes: Option<u32>,
+    /// `None` when no schedule has a time left (`FR-AUTO-066`), or the
+    /// server cannot run it.
+    pub next_run_at: Option<DateTime<Utc>>,
+    /// Why the server cannot run it, such as a time zone it does not know
+    /// (`FR-AUTO-069`).
+    pub schedule_error: Option<String>,
+    /// When the server learnt it: its intervals count from it
+    /// (`FR-AUTO-068`); `None` for one learnt before this was kept.
+    pub anchor_at: Option<DateTime<Utc>>,
     /// When the server last ran it; `None` before the first run.
     pub last_run_at: Option<DateTime<Utc>>,
     /// What that run came to, as [`AutomationRun`] reports it.

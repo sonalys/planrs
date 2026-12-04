@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte'
   import ExpressionField from './ExpressionField.svelte'
+  import ScheduleField from './ScheduleField.svelte'
   import ValuePicker from './ValuePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
@@ -13,16 +14,19 @@
     type Completion,
     type DslType,
     type PageVariable,
-    type ScheduleUnit,
+    type ScheduleBlock,
+    type SchedulePreview,
+    type ScheduleTrigger,
     actionExpectedType,
     addVariable,
     changeKinds,
     draftEnv,
     draftPaths,
+    newScheduleBlock,
     partLabel,
     problemsOf,
     renameVariable,
-    scheduleLabel,
+    scheduleDescription,
     variableDescription,
     variableKey,
   } from '@/lib/models/automations'
@@ -41,6 +45,8 @@
       env: Record<string, DslType>,
       expected: DslType | null,
     ) => Completion[]
+    /** FR-AUTO-070: the next runs the server computes for a schedule. */
+    preview?: (trigger: ScheduleTrigger) => SchedulePreview
     /**
      * The draft as it was left with unsaved changes; the editor starts from
      * it, and `draft` stays what the page holds (FR-AUTO-035).
@@ -63,6 +69,7 @@
     analyze,
     check,
     complete,
+    preview,
     restored = null,
     labelledby,
     ondirty,
@@ -115,11 +122,14 @@
 
   const BOOLEAN: DslType = { type: 'boolean' }
   const SCHEDULE = '__schedule'
-  const UNIT_OPTIONS = [
-    { value: 'minutes', label: 'minutes' },
-    { value: 'hours', label: 'hours' },
-    { value: 'days', label: 'days' },
-  ]
+
+  /** When the draft's schedules run, in words (FR-AUTO-070). */
+  const schedules = $derived(
+    edited.when
+      .filter((trigger): trigger is ScheduleBlock => trigger.kind === 'schedule')
+      .map(scheduleDescription)
+      .join(' or '),
+  )
 
   /** The page's variables the draft does not hold yet. */
   const addable = $derived(
@@ -231,8 +241,8 @@
       Runs on the device that makes the change, offline too, right after it.
     {:else if report.analysis?.runs_offline}
       Runs on the device that makes the change, offline too, with it.
-    {:else if report.analysis?.needs_server && report.analysis.every_minutes}
-      Its schedule needs the server: runs {scheduleLabel(report.analysis.every_minutes)}.
+    {:else if report.analysis?.needs_server && schedules}
+      Its schedule needs the server: runs {schedules}.
     {/if}
   </div>
 
@@ -355,7 +365,10 @@
       <div class="automation-group-body">
       {#each edited.when as trigger, index (index)}
         {#if index > 0}<span class="automation-join">or</span>{/if}
-        <div class="automation-row automation-item automation-trigger">
+        <div
+          class="automation-row automation-item automation-trigger"
+          class:automation-scheduled={trigger.kind === 'schedule'}
+        >
           <Select
             ariaLabel={`When ${index + 1}: value`}
             value={trigger.kind === 'schedule' ? SCHEDULE : trigger.target}
@@ -367,10 +380,13 @@
               ),
               { value: SCHEDULE, label: 'On a schedule' },
             ]}
-            onchange={(choice) =>
-              (edited.when[index] =
+            onchange={(choice) => {
+              edited.when[index] =
                 choice === SCHEDULE
-                  ? { kind: 'schedule', every: '1', unit: 'hours' }
+                  ? // FR-AUTO-070: every day at 09:00, in the writer's time zone.
+                    trigger.kind === 'schedule'
+                    ? trigger
+                    : newScheduleBlock()
                   : {
                       // Getting and losing items is a list's and a dictionary's.
                       kind:
@@ -379,7 +395,8 @@
                           ? trigger.kind
                           : 'changed',
                       target: choice,
-                    })}
+                    }
+            }}
           />
           {#if trigger.kind !== 'schedule'}
             {@const kinds = changeKinds(edited, trigger.target)}
@@ -394,27 +411,16 @@
               <span class="muted small">changes</span>
             {/if}
           {:else}
-            <span class="muted small">every</span>
-            <input
-              class="automation-number"
-              type="number"
-              inputmode="numeric"
-              min="1"
-              step="1"
-              aria-label={`When ${index + 1}: how often`}
-              aria-invalid={partProblems('trigger', index).length > 0 ? 'true' : 'false'}
-              aria-describedby={partProblems('trigger', index).length > 0
+            <ScheduleField
+              schedule={trigger}
+              {index}
+              invalid={partProblems('trigger', index).length > 0}
+              describedby={partProblems('trigger', index).length > 0
                 ? problemId('trigger', index)
                 : undefined}
-              bind:value={trigger.every}
+              {preview}
+              onchange={(next) => (edited.when[index] = next)}
             />
-            <Select
-              ariaLabel={`When ${index + 1}: unit`}
-              value={trigger.unit}
-              options={UNIT_OPTIONS}
-              onchange={(unit) => (trigger.unit = unit as ScheduleUnit)}
-            />
-            <span class="muted small">on the server</span>
           {/if}
           {@render remove(`Remove when ${index + 1}`, () => edited.when.splice(index, 1))}
         </div>

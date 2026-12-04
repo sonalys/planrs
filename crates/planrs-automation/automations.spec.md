@@ -149,10 +149,10 @@ uses other documents runs beside the write, is
 ### Running on a schedule
 
 - **FR-AUTO-020** The system shall run an enabled automation that has a
-  schedule every so many minutes (the shortest of its schedules) after it
-  was last run or saved, on the server, with the access of its author,
-  writing its actions to the document as one stored update sent to every
-  subscriber.
+  schedule when the earliest of its schedules is due, on the server,
+  whether or not anyone has the document open, with the access of its
+  author, writing its actions to the document as one stored update sent to
+  every subscriber.
 - **FR-AUTO-021** The system shall learn a document's scheduled automations
   from the stored update that changes them, give an automation whose
   definition changed that update's member as author and a next run a
@@ -168,8 +168,32 @@ uses other documents runs beside the write, is
 - **FR-AUTO-024** The system shall never run one due automation twice for
   one due time, also with several servers.
 - **FR-AUTO-025** The system shall answer a reader of a document with its
-  scheduled automations: how often each runs, when it runs next, and when
-  it last ran with what result.
+  scheduled automations: how often each runs, when it runs next (none for
+  a schedule with no time left), and when it last ran with what result.
+- **FR-AUTO-065** The system shall run an automation whose schedule is a
+  cron pattern (minute, hour, day of the month, month, day of the week;
+  `L` for the last day of the month, `#` for the nth weekday) at each time
+  the pattern names in the schedule's time zone.
+- **FR-AUTO-066** The system shall run an automation whose schedule is one
+  date and time once, at that date and time in the schedule's time zone,
+  and not again; one whose time had passed when the server learnt it
+  shall not run, and its status shall say so.
+- **FR-AUTO-067** When the clocks change in a schedule's time zone, the
+  system shall run a pattern with one time of day once that day: at the
+  first minute after a skipped time, and at the first of two repeated
+  times; a pattern with every minute or every so many minutes or hours of
+  a day shall run at each such time that exists that day; a date and time
+  the clocks skip shall run moved on by the gap (02:30 on a day that jumps
+  from 02:00 to 03:00 runs at 03:30), and one they repeat at the first.
+- **FR-AUTO-068** The system shall run an interval schedule a whole number
+  of intervals after the server learnt it, however late a run started and
+  whatever other schedules the automation has.
+- **FR-AUTO-069** The system shall refuse to save a schedule that is not
+  exactly one of an interval, a cron pattern with a time zone, or a date
+  and time with a time zone, or whose pattern, date, or time zone cannot
+  be read, and name the trigger; a stored schedule the server cannot read
+  shall not be run, its status shall say why, and the server shall read it
+  again when it starts.
 
 ### The automations page and editor
 
@@ -181,7 +205,7 @@ uses other documents runs beside the write, is
 - **FR-AUTO-031** The system shall let a writer build an automation from
   its parts: WHAT it works with (values picked from the page, each with
   the name expressions call it and its type), WHEN (a value or one of its
-  fields, named first, changes, or every so many minutes, hours, or days), IF (expressions that
+  fields, named first, changes, or on a schedule), IF (expressions that
   give yes or no), and THEN (set a value, or add to the list in a value,
   to what an expression gives), and show where it runs and its Rhai
   listing as it is built.
@@ -207,6 +231,17 @@ uses other documents runs beside the write, is
 - **FR-AUTO-036** The system shall show and write the automations of the
   page whose automations page is open only, and leave that page when
   another page is opened.
+- **FR-AUTO-070** The system shall let a writer schedule an automation
+  every so many minutes, hours, or days; every day, on chosen days of the
+  week, or on a day of the month or its last day, at a time; once on a
+  date at a time; or by a cron pattern; in a time zone that starts as the
+  writer's, and show, as the writer builds it and offline too, the next
+  times the server will run it, or why it cannot run.
+- **FR-AUTO-071** While a page's automations are listed, the system shall
+  keep each scheduled one's next run and last run current as time passes,
+  without a reload: once its next run is due, it shall show the one after
+  it, as the server computes it, and its last run once the server has
+  recorded it.
 - **FR-AUTO-060** The system shall show a page's automations as a place of
   their own in the page column, in place of the page, with the page's
   trail and "Automations" in the top bar and one heading: "Automations"
@@ -353,6 +388,12 @@ uses other documents runs beside the write, is
   `PLANRS_AUTOMATION_TICK_SECS` seconds (15 by default; an invalid value
   stops startup), take at most 64 at a time, and keep looking after a tick
   fails.
+- **NFR-AUTO-002** Nothing a member writes into an automation (its
+  definition, an expression, a schedule) shall stop the server or the
+  app's core: every check, analysis, listing, schedule computation, and run
+  of it shall end with a result or a stated error, and a defect that would
+  stop the server shall instead fail that one automation, leaving its
+  document as it was.
 
 ## Out of scope
 
@@ -476,6 +517,46 @@ uses other documents runs beside the write, is
   `tests/postgres_repository.rs` (PostgreSQL only: projection, a claim that
   skips a locked row instead of waiting, two concurrent claims returning one
   row).
+- `FR-AUTO-020`, `FR-AUTO-023`, `FR-AUTO-065`–`FR-AUTO-069` (DR-0064) —
+  `crates/planrs-automation/src/schedule.rs`: a rule is one of
+  three and readable, a date only as the editor writes it, in years 1 to
+  9999; a pattern's times
+  in its zone (weekdays in Berlin, the last day of the month); a date and
+  time once; on 28 March and 31 October 2027 in Berlin a time of day runs
+  once and every 30 minutes runs at each half hour; an interval keeps its
+  anchor beside a pattern and a missed time runs once; a date in a skipped
+  or repeated hour; an unknown zone is said.
+  `a_schedule_the_server_could_not_read_is_a_problem` in the crate.
+  `src/controller/automations_tests.rs`:
+  `a_cron_schedule_runs_at_its_times_in_its_zone`,
+  `a_date_and_time_runs_once`,
+  `a_date_and_time_already_past_is_not_run_and_says_why`,
+  `a_schedule_in_a_zone_the_core_does_not_know_has_no_next_run`;
+  `a_scheduled_run_loads_a_document_no_one_has_open` in
+  `src/adapters/document_cache.rs`;
+  `cron_schedules_are_projected_and_claimed_from_their_pattern` in
+  `tests/postgres_repository.rs` (PostgreSQL).
+- `FR-AUTO-071` — `keeps the next run current as time passes` in
+  `AutomationsPage.test.ts` (the next one shown once the time passes, the
+  server asked again shortly after and every 5 seconds while it has not
+  said). Running app: a schedule every minute shows its next run move on
+  without a reload.
+- `FR-AUTO-070`, `FR-AUTO-031` — `schedules` in
+  `web/src/lib/models/automations.test.ts` (each way of scheduling stored
+  as the core reads it, read back, described, and accepted; another way
+  keeps the time and zone; the next runs from the WASM core, an unknown
+  zone, a past date); `AutomationsPage.test.ts` (days of the week, a time,
+  and a zone saved as a pattern with the next runs shown; why a schedule
+  cannot run; a pattern described in the list).
+- `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
+  rounds of hostile and mutated expressions (checked, completed at any
+  place, run with extreme times and values) and definitions and schedules
+  (read, analysed, listed, compared, scheduled at extreme times) end
+  without a panic; `PLANRS_FUZZ_ITERATIONS` raises the rounds (30,000 in a
+  debug build, with overflow checks, found none after the interval was
+  computed in 128 bits). `a_panic_is_contained_as_an_error` in the crate;
+  the server reads and runs automations through `contained`
+  (`src/ports/repository.rs`, `run_automation` in `src/crdt.rs`).
 - `NFR-AUTO-001` —
   `the_automation_tick_comes_from_the_environment_or_the_default` in
   `src/main.rs`; `a_panicking_run_leaves_the_others_of_the_tick` (recorded

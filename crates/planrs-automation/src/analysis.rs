@@ -19,9 +19,6 @@ pub const MAX_ACTIONS: usize = 16;
 /// The longest name and expression, in bytes.
 pub const MAX_NAME_BYTES: usize = 200;
 pub const MAX_EXPRESSION_BYTES: usize = 2_048;
-/// The shortest and longest schedule, in minutes: once a minute, once a year.
-pub const MIN_SCHEDULE_MINUTES: u32 = 1;
-pub const MAX_SCHEDULE_MINUTES: u32 = 525_600;
 
 /// Properties an automation may not touch: they are not content (FR-DOC-001).
 const STRUCTURAL_PROPERTIES: [&str; 4] = ["content_type", "folder", "parent", "source"];
@@ -42,7 +39,8 @@ pub struct Analysis {
     pub runs_offline: bool,
     /// A trigger only the server runs.
     pub needs_server: bool,
-    /// The shortest schedule, in minutes.
+    /// The shortest interval among its schedules, in minutes; `None` when
+    /// none is an interval (DR-0064).
     pub every_minutes: Option<u32>,
     /// The values a change to which runs it.
     pub watches: BTreeSet<Location>,
@@ -98,7 +96,7 @@ fn holds_nul(automation: &Automation) -> bool {
             Trigger::Changed { handle }
             | Trigger::Added { handle }
             | Trigger::Removed { handle } => nul(handle),
-            Trigger::Schedule { .. } => false,
+            Trigger::Schedule(_) => false,
         })
         || automation.conditions.iter().any(|condition| nul(condition))
         || automation
@@ -120,7 +118,7 @@ fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
         Trigger::Added { handle } | Trigger::Removed { handle } => automation
             .slot_at(handle)
             .map_or_default(|slot| vec![slot.location()]),
-        Trigger::Schedule { .. } => Vec::new(),
+        Trigger::Schedule(_) => Vec::new(),
     }
 }
 
@@ -129,7 +127,7 @@ fn trigger_handle(trigger: &Trigger) -> &str {
         Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle } => {
             handle
         }
-        Trigger::Schedule { .. } => "",
+        Trigger::Schedule(_) => "",
     }
 }
 
@@ -357,21 +355,20 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                     )),
                 }
             }
-            Trigger::Schedule { every_minutes } => {
+            Trigger::Schedule(schedule) => {
                 analysis.needs_server = true;
-                if !(MIN_SCHEDULE_MINUTES..=MAX_SCHEDULE_MINUTES).contains(every_minutes) {
-                    problems.push(Problem::new(
-                        part,
-                        format!(
-                            "runs every {MIN_SCHEDULE_MINUTES} to {MAX_SCHEDULE_MINUTES} minutes"
-                        ),
-                    ));
+                match schedule.rule() {
+                    // FR-AUTO-069: a schedule the server could not read.
+                    Err(problem) => problems.push(Problem::new(part, problem)),
+                    Ok(crate::schedule::Rule::Every(minutes)) => {
+                        analysis.every_minutes = Some(
+                            analysis
+                                .every_minutes
+                                .map_or(minutes, |shortest| shortest.min(minutes)),
+                        );
+                    }
+                    Ok(_) => {}
                 }
-                analysis.every_minutes = Some(
-                    analysis
-                        .every_minutes
-                        .map_or(*every_minutes, |shortest| shortest.min(*every_minutes)),
-                );
             }
         }
     }
@@ -380,7 +377,7 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         // The server runs a schedule on the automation's own document;
         // values of other documents are read and written on the device.
         for (index, trigger) in automation.when.iter().enumerate() {
-            if matches!(trigger, Trigger::Schedule { .. }) {
+            if matches!(trigger, Trigger::Schedule(_)) {
                 problems.push(Problem::new(
                     Part::Trigger(index),
                     "a schedule can use only this page's properties, not table cells or checklist entries",

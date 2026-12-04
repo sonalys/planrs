@@ -28,10 +28,12 @@ use crate::{
         DocumentBatchEntry, DocumentBatchError, DocumentBatchSource, DocumentBatchWriter,
         DocumentCommand, DocumentId, DocumentMention, DocumentRepository, DocumentSummary,
         DocumentUpdate, DueAutomation, Invitation, InvitationId, InvitationRepository,
-        LoadedDocument, OnboardingRepository, PlannedDocument, RepositoryError, RepositoryResult,
-        RoleDeletion, RoleSummary, ScheduledAutomation, ScheduledRun, SessionRepository, SubjectId,
-        UpdateOutcome, User, UserDocumentActivity, UserId, UserProfile, UserRepository,
-        UserSummary, clone_properties, plan_batch_document, tagged_members,
+        LoadedDocument, NextRun, OnboardingRepository, PlannedDocument, RepositoryError,
+        RepositoryResult, RoleDeletion, RoleSummary, ScheduledAutomation, ScheduledRun,
+        SessionRepository, SubjectId, UpdateOutcome, User, UserDocumentActivity, UserId,
+        UserProfile, UserRepository, UserSummary, clone_properties, learnt_schedule,
+        next_scheduled_run, plan_batch_document, reread_schedule, tagged_members,
+        whole_milliseconds,
     },
 };
 
@@ -40,20 +42,29 @@ fn member_uuids(members: &[UserId]) -> Vec<Uuid> {
     members.iter().map(UserId::as_uuid).collect()
 }
 
-/// A scheduled automation as `APPEND_UPDATE` reads it from `$9`.
-fn scheduled_automation_json(automation: &ScheduledAutomation) -> Value {
+/// A scheduled automation as `APPEND_UPDATE` reads it from `$9`, learnt at
+/// `now`: its next run and the anchor its intervals count from (DR-0064).
+fn scheduled_automation_json(automation: &ScheduledAutomation, now: DateTime<Utc>) -> Value {
+    let next = learnt_schedule(&automation.definition, now);
     serde_json::json!({
         "id": automation.id,
         "definition": automation.definition,
         "every_minutes": automation.every_minutes,
+        "next_run_at": next.at,
+        "schedule_error": next.error,
+        "anchor_at": now,
     })
 }
 
 /// The interval of `every_minutes`, as stored, in the `u32` of the port.
-fn every_minutes_from_row(row: &PgRow) -> RepositoryResult<u32> {
-    u32::try_from(column::<i32>(row, "every_minutes")?).map_err(RepositoryError::corrupt(
-        "A stored automation interval is negative",
-    ))
+fn every_minutes_from_row(row: &PgRow) -> RepositoryResult<Option<u32>> {
+    column::<Option<i32>>(row, "every_minutes")?
+        .map(|minutes| {
+            u32::try_from(minutes).map_err(RepositoryError::corrupt(
+                "A stored automation interval is negative",
+            ))
+        })
+        .transpose()
 }
 
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
@@ -345,10 +356,12 @@ macro_rules! projected_properties {
 ///
 /// When the change touched the document's automations, `$9` is every
 /// scheduled automation it holds now, as `[{id, definition,
-/// every_minutes}]` (`FR-AUTO-021`): the ones it no longer schedules are
-/// deleted; one new or whose definition changed is the actor's and runs one
-/// interval after the event; one whose definition is as it was keeps its
-/// author, its next run, and its last result. A null `$9` leaves them.
+/// every_minutes, next_run_at, schedule_error, anchor_at}]` (`FR-AUTO-021`,
+/// DR-0064):
+/// the ones it no longer schedules are deleted; one new or whose definition
+/// changed is the actor's and runs when its schedule says, counted from the
+/// change; one whose definition is as it was keeps its author, its next run,
+/// and its last result. A null `$9` leaves them.
 const APPEND_UPDATE: &str = concat!(
     "WITH live AS ( \
          SELECT id, state_current, author_id IS NULL AS unauthored FROM documents \
@@ -391,14 +404,17 @@ const APPEND_UPDATE: &str = concat!(
      ), \
      scheduled AS ( \
          INSERT INTO document_automations \
-             (document_id, automation_id, author_id, definition, every_minutes, next_run_at) \
+             (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
+              schedule_error, anchor_at) \
          SELECT $1, entry->>'id', $2, entry->'definition', \
                 (entry->>'every_minutes')::integer, \
-                event.created_at + (entry->>'every_minutes')::integer * interval '1 minute' \
+                (entry->>'next_run_at')::timestamptz, entry->>'schedule_error', \
+                (entry->>'anchor_at')::timestamptz \
          FROM event, jsonb_array_elements($9::jsonb) AS entry \
          ON CONFLICT (document_id, automation_id) DO UPDATE SET \
              author_id = EXCLUDED.author_id, definition = EXCLUDED.definition, \
-             every_minutes = EXCLUDED.every_minutes, next_run_at = EXCLUDED.next_run_at \
+             every_minutes = EXCLUDED.every_minutes, next_run_at = EXCLUDED.next_run_at, \
+             schedule_error = EXCLUDED.schedule_error, anchor_at = EXCLUDED.anchor_at \
          WHERE document_automations.definition IS DISTINCT FROM EXCLUDED.definition \
      ), \
      row_update AS ( \
@@ -555,8 +571,12 @@ impl DocumentStore for PgDocumentStore {
             // FR-AUTO-021: what the document schedules, when the change
             // touched its automations; null leaves the stored ones.
             .bind(append.automations.map(|automations| {
+                let now = whole_milliseconds(Utc::now());
                 Json(Value::Array(
-                    automations.iter().map(scheduled_automation_json).collect(),
+                    automations
+                        .iter()
+                        .map(|automation| scheduled_automation_json(automation, now))
+                        .collect(),
                 ))
             }))
             .fetch_optional(&self.pool)
@@ -1930,21 +1950,41 @@ impl DocumentRepository for PostgresRepository {
         }
         // FR-AUTO-021: a copy schedules what its source schedules, each
         // still its author's, as the copy keeps the source's grants; each
-        // runs one interval from now.
-        sqlx::query(
-            "INSERT INTO document_automations \
-                 (document_id, automation_id, author_id, definition, every_minutes, next_run_at) \
-             SELECT $1, automation_id, author_id, definition, every_minutes, \
-                    now() + every_minutes * interval '1 minute' \
-             FROM document_automations WHERE document_id = $2",
+        // runs when its schedule says, counted from now (DR-0064).
+        let scheduled = sqlx::query(
+            "SELECT automation_id, author_id, definition, every_minutes \
+             FROM document_automations WHERE document_id = $1",
         )
-        .bind(id.as_uuid())
         .bind(source.as_uuid())
-        .execute(&mut *transaction)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage(
-            "Failed to record what the cloned document schedules",
+            "Failed to read what the cloned document schedules",
         ))?;
+        let now = whole_milliseconds(Utc::now());
+        for row in &scheduled {
+            let definition = column::<Json<Value>>(row, "definition")?.0;
+            let next = learnt_schedule(&definition, now);
+            sqlx::query(
+                "INSERT INTO document_automations \
+                     (document_id, automation_id, author_id, definition, every_minutes, \
+                      next_run_at, schedule_error, anchor_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+            )
+            .bind(id.as_uuid())
+            .bind(column::<String>(row, "automation_id")?)
+            .bind(column::<Uuid>(row, "author_id")?)
+            .bind(Json(&definition))
+            .bind(column::<Option<i32>>(row, "every_minutes")?)
+            .bind(next.at)
+            .bind(next.error)
+            .bind(now)
+            .execute(&mut *transaction)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to record what the cloned document schedules",
+            ))?;
+        }
 
         transaction
             .commit()
@@ -2717,63 +2757,139 @@ impl DocumentRepository for PostgresRepository {
         self.discard_purged(&purged)
     }
 
-    /// One statement: the rows are locked as they are picked, skipping any
-    /// another claim holds, and moved on before the lock is let go, so a
-    /// row is claimed once until its next run comes due (`FR-AUTO-024`).
+    /// One transaction: the rows are locked as they are picked, skipping
+    /// any another claim holds, and moved on to their next run (computed in
+    /// Rust, DR-0064) in one statement before the lock is let go, so a row is
+    /// claimed once until its next run comes due (`FR-AUTO-024`). A row
+    /// that cannot be read is left out, so it holds up no other.
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
     async fn claim_due_automations(
         &self,
         now: DateTime<Utc>,
         limit: i64,
     ) -> RepositoryResult<Vec<DueAutomation>> {
+        let mut transaction = self
+            .pool
+            .begin()
+            .await
+            .map_err(RepositoryError::storage("Failed to claim due automations"))?;
         let rows = sqlx::query(
-            "WITH due AS ( \
-                 SELECT automation.document_id, automation.automation_id \
-                 FROM document_automations automation \
-                 JOIN documents document ON document.id = automation.document_id \
-                 WHERE automation.next_run_at <= $1 AND document.deleted_at IS NULL \
-                 ORDER BY automation.next_run_at, automation.document_id, \
-                          automation.automation_id \
-                 LIMIT $2 \
-                 FOR UPDATE OF automation SKIP LOCKED \
-             ) \
-             UPDATE document_automations automation \
-             SET next_run_at = $1 + automation.every_minutes * interval '1 minute' \
-             FROM due \
-             WHERE automation.document_id = due.document_id \
-               AND automation.automation_id = due.automation_id \
-             RETURNING automation.document_id, automation.automation_id, automation.author_id, \
-                       COALESCE(btrim(automation.definition->>'name'), '') AS name, \
-                       automation.next_run_at",
+            "SELECT automation.document_id, automation.automation_id, automation.author_id, \
+                    automation.definition, automation.next_run_at, automation.anchor_at, \
+                    COALESCE(btrim(automation.definition->>'name'), '') AS name \
+             FROM document_automations automation \
+             JOIN documents document ON document.id = automation.document_id \
+             WHERE automation.next_run_at <= $1 AND document.deleted_at IS NULL \
+             ORDER BY automation.next_run_at, automation.document_id, automation.automation_id \
+             LIMIT $2 \
+             FOR UPDATE OF automation SKIP LOCKED",
         )
         .bind(now)
         .bind(limit)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *transaction)
         .await
         .map_err(RepositoryError::storage("Failed to claim due automations"))?;
-        let mut due = rows
-            .iter()
-            .map(|row| {
-                Ok((
-                    column::<DateTime<Utc>>(row, "next_run_at")?,
-                    DueAutomation {
-                        document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
-                        automation_id: column(row, "automation_id")?,
-                        author_id: user_id_from_row(row, "author_id")?,
-                        name: column(row, "name")?,
-                    },
-                ))
-            })
-            .collect::<RepositoryResult<Vec<_>>>()?;
-        // `RETURNING` keeps no order.
-        due.sort_by(|left, right| {
-            (left.0, left.1.document_id, &left.1.automation_id).cmp(&(
-                right.0,
-                right.1.document_id,
-                &right.1.automation_id,
+        if rows.is_empty() {
+            return Ok(Vec::new());
+        }
+        let read = |row: &PgRow| -> RepositoryResult<(DueAutomation, NextRun)> {
+            let definition = column::<Json<Value>>(row, "definition")?.0;
+            // FR-AUTO-023, FR-AUTO-068: from the time it was due; a missed
+            // time is run once; intervals keep their anchor.
+            let next = next_scheduled_run(
+                &definition,
+                column(row, "anchor_at")?,
+                Some(column(row, "next_run_at")?),
+                now,
+            );
+            Ok((
+                DueAutomation {
+                    document_id: DocumentId::from(column::<Uuid>(row, "document_id")?),
+                    automation_id: column(row, "automation_id")?,
+                    author_id: user_id_from_row(row, "author_id")?,
+                    name: column(row, "name")?,
+                },
+                next,
             ))
-        });
-        Ok(due.into_iter().map(|(_, due)| due).collect())
+        };
+        let mut due = Vec::with_capacity(rows.len());
+        let (mut documents, mut ids, mut nexts, mut errors) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for row in &rows {
+            match read(row) {
+                Ok((claimed, next)) => {
+                    documents.push(claimed.document_id.as_uuid());
+                    ids.push(claimed.automation_id.clone());
+                    nexts.push(next.at);
+                    errors.push(next.error);
+                    due.push(claimed);
+                }
+                Err(error) => tracing::error!(
+                    error = &error as &dyn std::error::Error,
+                    "Skipped a scheduled automation that could not be read"
+                ),
+            }
+        }
+        sqlx::query(
+            "UPDATE document_automations automation \
+             SET next_run_at = claimed.next_run_at, schedule_error = claimed.schedule_error \
+             FROM unnest($1::uuid[], $2::text[], $3::timestamptz[], $4::text[]) \
+                  AS claimed(document_id, automation_id, next_run_at, schedule_error) \
+             WHERE automation.document_id = claimed.document_id \
+               AND automation.automation_id = claimed.automation_id",
+        )
+        .bind(&documents)
+        .bind(&ids)
+        .bind(&nexts)
+        .bind(&errors)
+        .execute(&mut *transaction)
+        .await
+        .map_err(RepositoryError::storage("Failed to claim due automations"))?;
+        transaction
+            .commit()
+            .await
+            .map_err(RepositoryError::storage("Failed to claim due automations"))?;
+        Ok(due)
+    }
+
+    #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
+    async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64> {
+        let rows = sqlx::query(
+            "SELECT document_id, automation_id, definition, anchor_at \
+             FROM document_automations WHERE schedule_error IS NOT NULL",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(RepositoryError::storage(
+            "Failed to read the automations the server could not schedule",
+        ))?;
+        let mut rescheduled = 0;
+        for row in &rows {
+            let definition = column::<Json<Value>>(row, "definition")?.0;
+            // Still unreadable: as it was.
+            let Some(next) = reread_schedule(&definition, column(row, "anchor_at")?, now) else {
+                continue;
+            };
+            let runs = next.at.is_some();
+            let updated = sqlx::query(
+                "UPDATE document_automations SET next_run_at = $3, schedule_error = $4 \
+                 WHERE document_id = $1 AND automation_id = $2 AND schedule_error IS NOT NULL",
+            )
+            .bind(column::<Uuid>(row, "document_id")?)
+            .bind(column::<String>(row, "automation_id")?)
+            .bind(next.at)
+            .bind(next.error)
+            .execute(&self.pool)
+            .await
+            .map_err(RepositoryError::storage(
+                "Failed to schedule an automation again",
+            ))?
+            .rows_affected();
+            if runs {
+                rescheduled += updated;
+            }
+        }
+        Ok(rescheduled)
     }
 
     #[tracing::instrument(skip_all, fields(db.system.name = "postgresql", otel.kind = "client"))]
@@ -2828,7 +2944,8 @@ impl DocumentRepository for PostgresRepository {
         id: DocumentId,
     ) -> RepositoryResult<Vec<AutomationSchedule>> {
         let rows = sqlx::query(
-            "SELECT automation_id, every_minutes, next_run_at, last_run_at, last_result \
+            "SELECT automation_id, every_minutes, next_run_at, schedule_error, anchor_at, \
+                    last_run_at, last_result \
              FROM document_automations WHERE document_id = $1 ORDER BY automation_id",
         )
         .bind(id.as_uuid())
@@ -2843,6 +2960,8 @@ impl DocumentRepository for PostgresRepository {
                     automation: column(row, "automation_id")?,
                     every_minutes: every_minutes_from_row(row)?,
                     next_run_at: column(row, "next_run_at")?,
+                    schedule_error: column(row, "schedule_error")?,
+                    anchor_at: column(row, "anchor_at")?,
                     last_run_at: column(row, "last_run_at")?,
                     last_result: column::<Option<Json<Value>>>(row, "last_result")?
                         .map(|Json(value)| value),
@@ -2991,13 +3110,16 @@ struct BatchRows {
 
 /// The scheduled automations of a batch's documents, the batch actor's
 /// (`$2`), from one JSON array (`$1`) of `{document_id, id, definition,
-/// every_minutes, next_run_at}`: one statement however large the batch.
+/// every_minutes, next_run_at, schedule_error, anchor_at}`: one statement
+/// however large the batch.
 const INSERT_BATCH_AUTOMATIONS: &str = "INSERT INTO document_automations \
-     (document_id, automation_id, author_id, definition, every_minutes, next_run_at) \
+     (document_id, automation_id, author_id, definition, every_minutes, next_run_at, \
+      schedule_error, anchor_at) \
      SELECT entry.document_id, entry.id, $2, entry.definition, entry.every_minutes, \
-            entry.next_run_at \
+            entry.next_run_at, entry.schedule_error, entry.anchor_at \
      FROM jsonb_to_recordset($1) AS entry(document_id uuid, id text, definition jsonb, \
-                                          every_minutes integer, next_run_at timestamptz)";
+                                          every_minutes integer, next_run_at timestamptz, \
+                                          schedule_error text, anchor_at timestamptz)";
 
 const COPY_DOCUMENTS: &str = "COPY documents \
      (id, snapshot, snapshot_event_id, state_current, properties, created_at, updated_at, \
@@ -3107,16 +3229,18 @@ fn batch_rows(
                 .uuid(member.as_uuid())?
                 .timestamptz(updated_at)?;
         }
-        // FR-AUTO-021: what the new document schedules, each running one
-        // interval after its last write.
+        // FR-AUTO-021: what the new document schedules, each running when
+        // its schedule says, counted from its last write (DR-0064).
         for automation in &plan.automations {
+            let next = learnt_schedule(&automation.definition, updated_at);
             rows.automations.push(serde_json::json!({
                 "document_id": entry.id,
                 "id": automation.id,
                 "definition": automation.definition,
                 "every_minutes": automation.every_minutes,
-                "next_run_at": updated_at
-                    + chrono::Duration::minutes(i64::from(automation.every_minutes)),
+                "next_run_at": next.at,
+                "schedule_error": next.error,
+                "anchor_at": updated_at,
             }));
         }
 

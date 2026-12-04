@@ -1949,7 +1949,9 @@ impl CrdtDocument {
             let Ok((stored, previous)) = self.automation_inputs(touched) else {
                 continue;
             };
-            if let Some(fired) = planrs_automation::fired(&automation, &stored, &previous) {
+            if let Ok(Some(fired)) = planrs_automation::contained(|| {
+                planrs_automation::fired(&automation, &stored, &previous)
+            }) {
                 runs.push(self.run_automation(id, &automation, &fired, &stored, &previous, now));
             }
         }
@@ -1979,7 +1981,7 @@ impl CrdtDocument {
         if !automation
             .when
             .iter()
-            .any(|trigger| matches!(trigger, planrs_automation::Trigger::Schedule { .. }))
+            .any(|trigger| matches!(trigger, planrs_automation::Trigger::Schedule(_)))
         {
             return Err(CrdtError::InvalidAutomation(format!(
                 "automation '{id}' has no schedule"
@@ -2045,8 +2047,14 @@ impl CrdtDocument {
     ) -> AutomationRun {
         let name = automation.name.trim().to_owned();
         let failed = |message: String| AutomationResult::Failed { message };
-        let result = match planrs_automation::run(automation, stored, previous, fired, now) {
-            Err(failure) => failed(failure.to_string()),
+        // NFR-AUTO-002: a panic computing it is a failed run; nothing was
+        // written yet, so the document is as it was.
+        let outcome = planrs_automation::contained(|| {
+            planrs_automation::run(automation, stored, previous, fired, now)
+        })
+        .and_then(|outcome| outcome.map_err(|failure| failure.to_string()));
+        let result = match outcome {
+            Err(message) => failed(message),
             Ok(planrs_automation::Outcome::Skipped { condition }) => {
                 AutomationResult::Skipped { condition }
             }
@@ -3478,6 +3486,76 @@ mod wasm {
     )]
     pub fn update_id(update: &[u8]) -> String {
         super::update_id(update).unwrap_or_else(|_| super::update_hash_id(update))
+    }
+
+    /// FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
+    /// after `now` (ms), as `{ next: [ms…] }`, or why it cannot as
+    /// `{ error }`: the same function the server runs it by, offline too.
+    #[wasm_bindgen(js_name = scheduleNextRuns)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn schedule_next_runs(trigger_json: &str, now: f64, count: u32) -> String {
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "Date.now() is a whole number of ms"
+        )]
+        let now = now as i64;
+        let result = serde_json::from_str::<planrs_automation::Trigger>(trigger_json)
+            .map_err(|error| error.to_string())
+            .and_then(|trigger| match trigger {
+                planrs_automation::Trigger::Schedule(schedule) => {
+                    planrs_automation::schedule::next_runs(
+                        &schedule,
+                        now,
+                        count.clamp(1, 20) as usize,
+                    )
+                }
+                _ => Err("is not a schedule".to_owned()),
+            });
+        match result {
+            Ok(next) => serde_json::json!({ "next": next }),
+            Err(error) => serde_json::json!({ "error": error }),
+        }
+        .to_string()
+    }
+
+    /// FR-AUTO-025, FR-AUTO-071 (DR-0064): when the server runs an
+    /// automation next after `now`, its intervals counted from `anchor`,
+    /// when the server learnt it, after `due`, when it was last due (ms), by
+    /// the server's own function: `{ next: ms | null }`, or `{ error }`. The
+    /// list shows it once the time the server last said has passed, until
+    /// the server says again.
+    #[wasm_bindgen(js_name = automationNextRun)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn automation_next_run(
+        automation_json: &str,
+        anchor: Option<f64>,
+        due: Option<f64>,
+        now: f64,
+    ) -> String {
+        #[allow(clippy::cast_possible_truncation, reason = "times are whole ms")]
+        let ms = |value: f64| value as i64;
+        let result = serde_json::from_str::<serde_json::Value>(automation_json)
+            .map_err(|error| error.to_string())
+            .and_then(|value| planrs_automation::parse(&value))
+            .and_then(|automation| {
+                planrs_automation::schedule::next_run(
+                    &automation,
+                    anchor.map(ms),
+                    due.map(ms),
+                    ms(now),
+                )
+            });
+        match result {
+            Ok(next) => serde_json::json!({ "next": next }),
+            Err(error) => serde_json::json!({ "error": error }),
+        }
+        .to_string()
     }
 
     /// What an automation does and whether it can run, without a document

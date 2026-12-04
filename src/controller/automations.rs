@@ -241,6 +241,25 @@ impl AutomationScheduler {
 pub(super) fn spawn_scheduler(state: Arc<AppState>, tick: Duration) -> AutomationScheduler {
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
+        // FR-AUTO-069: what an older version could not read, this one may.
+        match state
+            .dependencies
+            .document_repository
+            .reschedule_unreadable_automations(Utc::now())
+            .await
+        {
+            Ok(0) => {}
+            Ok(rescheduled) => {
+                tracing::info!(
+                    rescheduled,
+                    "Scheduled automations an older version could not"
+                );
+            }
+            Err(error) => tracing::error!(
+                error = &error as &dyn std::error::Error,
+                "Failed to read again the automations the server could not schedule"
+            ),
+        }
         let mut ticks = tokio::time::interval_at(tokio::time::Instant::now() + tick, tick);
         ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {

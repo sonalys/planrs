@@ -6,6 +6,7 @@ import {
   completeExpression,
   initWasm,
   runAutomation,
+  scheduleNextRuns,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
 import {
@@ -17,6 +18,8 @@ import {
   type DslFunction,
   type DslType,
   type PageVariable,
+  type ScheduleBlock,
+  type ScheduleTrigger,
   actionExpectedType,
   addVariable,
   automationFromDraft,
@@ -38,8 +41,14 @@ import {
   problemsOf,
   renameInExpression,
   renameVariable,
+  formatRunTime,
+  scheduleDescription,
+  scheduleFromTrigger,
+  scheduleInMode,
   scheduleLabel,
   scheduleMinutes,
+  scheduleProblem,
+  scheduleTrigger,
   slotsAt,
   typeLabel,
   usesOtherDocuments,
@@ -173,7 +182,7 @@ describe('automation variables and drafts', () => {
   // FR-AUTO-031: the draft is the stored automation, and back.
   it('stores a draft and reads it back', () => {
     const draft = countTicks()
-    draft.when.push({ kind: 'schedule', every: '2', unit: 'hours' })
+    draft.when.push({ kind: 'schedule', mode: 'interval', every: '2', unit: 'hours' })
     const automation = automationFromDraft(draft)
     expect(automation.context.write_spec).toEqual(task)
     expect(automation.when).toEqual([
@@ -188,8 +197,8 @@ describe('automation variables and drafts', () => {
     })
     const read = draftFromAutomation('a1', automation)
     expect(read).toEqual(draft)
-    expect(scheduleMinutes({ kind: 'schedule', every: '1.5', unit: 'hours' })).toBe(0)
-    expect(scheduleMinutes({ kind: 'schedule', every: '3', unit: 'days' })).toBe(4320)
+    expect(scheduleMinutes({ every: '1.5', unit: 'hours' })).toBe(0)
+    expect(scheduleMinutes({ every: '3', unit: 'days' })).toBe(4320)
   })
 
   // FR-AUTO-056: only a list or a dictionary gets and loses items.
@@ -358,7 +367,7 @@ describe('automations in the core', () => {
   it('names each problem by the part it is about', () => {
     const draft = countTicks()
     draft.name = ''
-    draft.when = [{ kind: 'schedule', every: '5', unit: 'minutes' }]
+    draft.when = [{ kind: 'schedule', mode: 'interval', every: '5', unit: 'minutes' }]
     const report = analyze(draft)
     expect(report.analysis).toBeNull()
     expect(problemsOf(report, 'definition')).toEqual(['needs a name'])
@@ -370,7 +379,7 @@ describe('automations in the core', () => {
       "'write_spec' already names value 1",
     ])
 
-    draft.when = [{ kind: 'schedule', every: '0', unit: 'minutes' }]
+    draft.when = [{ kind: 'schedule', mode: 'interval', every: '0', unit: 'minutes' }]
     expect(problemsOf(analyze(draft), 'trigger', 0)).toEqual(['needs how often, in whole units'])
   })
 
@@ -614,5 +623,118 @@ describe('the expression language', () => {
     ) as { outcome: string; writes: Array<{ property: string; value: unknown }> }
     expect(report.outcome).toBe('ran')
     expect(report.writes[0]).toEqual({ property: 'Ticked', value: { type: 'integer', value: 1 } })
+  })
+})
+
+describe('schedules', () => {
+  const BERLIN = 'Europe/Berlin'
+  const blocks: Array<[ScheduleBlock, ScheduleTrigger, string]> = [
+    [
+      { kind: 'schedule', mode: 'interval', every: '2', unit: 'hours' },
+      { kind: 'schedule', every_minutes: 120 },
+      'every 2 hours',
+    ],
+    [
+      { kind: 'schedule', mode: 'daily', time: '09:00', time_zone: BERLIN },
+      { kind: 'schedule', cron: '0 9 * * *', time_zone: BERLIN },
+      'every day at 09:00 (Europe/Berlin)',
+    ],
+    [
+      { kind: 'schedule', mode: 'weekly', days: [1, 3], time: '09:30', time_zone: BERLIN },
+      { kind: 'schedule', cron: '30 9 * * 1,3', time_zone: BERLIN },
+      'Mon, Wed at 09:30 (Europe/Berlin)',
+    ],
+    [
+      { kind: 'schedule', mode: 'weekly', days: [1, 2, 3, 4, 5], time: '08:00', time_zone: 'UTC' },
+      { kind: 'schedule', cron: '0 8 * * 1-5', time_zone: 'UTC' },
+      'weekdays at 08:00 (UTC)',
+    ],
+    [
+      { kind: 'schedule', mode: 'monthly', day: 'L', time: '18:00', time_zone: 'UTC' },
+      { kind: 'schedule', cron: '0 18 L * *', time_zone: 'UTC' },
+      'on the last day of each month at 18:00 (UTC)',
+    ],
+    [
+      { kind: 'schedule', mode: 'once', date: '2027-01-15', time: '10:00', time_zone: BERLIN },
+      { kind: 'schedule', at: '2027-01-15T10:00', time_zone: BERLIN },
+      'once on 15 Jan 2027 at 10:00 (Europe/Berlin)',
+    ],
+    [
+      { kind: 'schedule', mode: 'cron', cron: '0 */2 * * *', time_zone: 'UTC' },
+      { kind: 'schedule', cron: '0 */2 * * *', time_zone: 'UTC' },
+      'cron 0 */2 * * * (UTC)',
+    ],
+  ]
+
+  // FR-AUTO-070, FR-AUTO-031: each way of scheduling is stored as the core
+  // reads it, read back as the same, and the core accepts it.
+  it('stores each way of scheduling as the core reads it, and reads it back', () => {
+    for (const [block, trigger, words] of blocks) {
+      expect(scheduleTrigger(block)).toEqual(trigger)
+      expect(scheduleFromTrigger(trigger)).toEqual(block)
+      expect(scheduleDescription(trigger)).toBe(words)
+      expect(scheduleProblem(block)).toBeNull()
+      const draft = newAutomationDraft('a1')
+      draft.name = 'Log'
+      draft.variables.push({ name: 'log', handle: { kind: 'property', name: 'Log', type: 'list', item_type: 'string' } })
+      draft.when = [block]
+      draft.actions = [{ kind: 'append', target: 'log', value: '"ran"' }]
+      expect(analyze(draft).problems).toEqual([])
+      expect(automationFromDraft(draft).when).toEqual([trigger])
+    }
+    // A pattern no preset writes stays a pattern.
+    for (const cron of ['0 9 * 1 *', '0 9,17 * * *', '0 9 1 * 1', '00 9 * * *']) {
+      expect(scheduleFromTrigger({ kind: 'schedule', cron, time_zone: 'UTC' })).toEqual({
+        kind: 'schedule',
+        mode: 'cron',
+        cron,
+        time_zone: 'UTC',
+      })
+    }
+    expect(scheduleProblem({ kind: 'schedule', mode: 'weekly', days: [], time: '09:00', time_zone: 'UTC' })).toBe(
+      'needs a day of the week',
+    )
+  })
+
+  // FR-AUTO-070: another way of scheduling keeps the time and the zone, and
+  // a pattern that is a preset becomes that preset.
+  it('keeps the time and the zone from one way of scheduling to another', () => {
+    const daily: ScheduleBlock = { kind: 'schedule', mode: 'daily', time: '07:45', time_zone: BERLIN }
+    expect(scheduleInMode(daily, 'weekly')).toEqual({ ...daily, mode: 'weekly', days: [1] })
+    expect(scheduleInMode(daily, 'cron')).toEqual({
+      kind: 'schedule',
+      mode: 'cron',
+      cron: '45 7 * * *',
+      time_zone: BERLIN,
+    })
+    expect(
+      scheduleInMode({ kind: 'schedule', mode: 'cron', cron: '0 6 * * 1-5', time_zone: 'UTC' }, 'weekly'),
+    ).toEqual({ kind: 'schedule', mode: 'weekly', days: [1, 2, 3, 4, 5], time: '06:00', time_zone: 'UTC' })
+    // 23:30 UTC on 31 December is 00:30 on 1 January in Berlin: tomorrow there.
+    const once = scheduleInMode(daily, 'once', Date.UTC(2026, 11, 31, 23, 30))
+    expect(once).toEqual({ kind: 'schedule', mode: 'once', date: '2027-01-02', time: '07:45', time_zone: BERLIN })
+  })
+
+  // FR-AUTO-070, DR-0064: the next runs come from the core, as the server
+  // computes them, offline too; a zone the core does not know is said.
+  it('previews the next runs with the core', () => {
+    const now = Date.UTC(2026, 11, 4, 7, 0)
+    const runs = JSON.parse(
+      scheduleNextRuns(JSON.stringify({ kind: 'schedule', cron: '0 9 * * 1-5', time_zone: BERLIN }), now, 3),
+    ) as { next: number[] }
+    expect(runs.next.map((ms) => new Date(ms).toISOString())).toEqual([
+      '2026-12-04T08:00:00.000Z',
+      '2026-12-07T08:00:00.000Z',
+      '2026-12-08T08:00:00.000Z',
+    ])
+    expect(formatRunTime('2026-12-07T08:00:00.000Z', BERLIN, now)).toMatch(/09:00/)
+    const unknown = JSON.parse(
+      scheduleNextRuns(JSON.stringify({ kind: 'schedule', cron: '0 9 * * *', time_zone: 'Mars/Olympus' }), now, 3),
+    ) as { error: string }
+    expect(unknown.error).toContain("'Mars/Olympus' is not a time zone")
+    const past = JSON.parse(
+      scheduleNextRuns(JSON.stringify({ kind: 'schedule', at: '2001-01-01T00:00', time_zone: 'UTC' }), now, 3),
+    ) as { next: number[] }
+    expect(past.next).toEqual([])
   })
 })
