@@ -3269,7 +3269,7 @@ mod tests {
             ),
             ("tags.append_all([\"a\"])", texts.clone()),
             ("tags.append_all(tags)", texts.clone()),
-            ("tags.append_all(())", texts.clone()),
+            ("tags.append_all(())", texts),
             ("tags.append(\"a\").append_all(tags).first()", Type::String),
             ("dates.append(\"2026-12-24\").last()", Type::Time),
             ("[1, 2].append(2.5)", wholes.clone()),
@@ -3321,7 +3321,11 @@ mod tests {
                 .starts_with("‘append_all’ takes")
         );
         let hint = ": write each item as text first, .map(|x| text(x)).join(…)";
-        for expression in ["[1, 2].join(\", \")", "tasks.join(\", \")", "dates.join(\"\")"] {
+        for expression in [
+            "[1, 2].join(\", \")",
+            "tasks.join(\", \")",
+            "dates.join(\"\")",
+        ] {
             let message = only(expression, None).message;
             assert!(
                 message.starts_with("‘join’ takes []text, text; got") && message.ends_with(hint),
@@ -3329,7 +3333,10 @@ mod tests {
             );
         }
         let message = only("tags.join(1)", None).message;
-        assert_eq!(message, "‘join’ takes []text, text; got []text, a whole number");
+        assert_eq!(
+            message,
+            "‘join’ takes []text, text; got []text, a whole number"
+        );
     }
 
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,

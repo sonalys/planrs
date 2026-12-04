@@ -1143,7 +1143,10 @@ mod tests {
         // Past the engine's 1,000 items, or 16 KiB of text: its own error.
         // A literal holds at most 999.
         let full = format!("[{}].append(0)", vec!["0"; 999].join(", "));
-        assert_eq!(value(&format!("{full}.append_all([]).count()")), json!(1_000));
+        assert_eq!(
+            value(&format!("{full}.append_all([]).count()")),
+            json!(1_000)
+        );
         for expression in [
             format!("{full}.append(1)"),
             format!("{full}.append_all([1])"),

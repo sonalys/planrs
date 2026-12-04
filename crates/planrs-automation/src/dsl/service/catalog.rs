@@ -1641,10 +1641,9 @@ pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usiz
 /// last takes every argument after it when it takes items (FR-AUTO-139).
 pub(super) fn param_at(function: &Function, index: usize) -> Option<&'static Param> {
     function.params.get(index).or_else(|| {
-        function
-            .params
-            .last()
-            .filter(|last| last.class == Class::Items && index < function.params.len() - 1 + MAX_ITEMS)
+        function.params.last().filter(|last| {
+            last.class == Class::Items && index < function.params.len() - 1 + MAX_ITEMS
+        })
     })
 }
 
@@ -1842,7 +1841,10 @@ mod tests {
         for (count, taken) in [(1, false), (2, true), (9, true), (10, false)] {
             assert_eq!(takes_count(append, count), taken, "{count}");
         }
-        assert_eq!(param_at(append, 8).map(|param| param.class), Some(Class::Items));
+        assert_eq!(
+            param_at(append, 8).map(|param| param.class),
+            Some(Class::Items)
+        );
         assert_eq!(param_at(append, 9), None);
         assert_eq!(param_at(by_id("take"), 2), None);
     }
