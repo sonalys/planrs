@@ -578,6 +578,12 @@ impl<'a> Checker<'a> {
                 return Typed::plain(Type::Any);
             }
             Kind::Name(name) => return self.name(name),
+            Kind::Template(items) => {
+                for item in items {
+                    self.interpolation(item);
+                }
+                Type::String
+            }
             Kind::List(items) => {
                 let types: Vec<Type> = items.iter().map(|item| self.expr(item).ty).collect();
                 Type::List {
@@ -749,6 +755,34 @@ impl<'a> Checker<'a> {
             );
             Typed::plain(Type::Any)
         })
+    }
+
+    /// FR-AUTO-119 (DR-0070): a template writes what each `${…}` gives as
+    /// `text()` writes it: one value (a number, a boolean, a time, a
+    /// duration, text, nothing as no text); a user or a page as its id,
+    /// with a warning; anything that holds more is refused there.
+    fn interpolation(&mut self, item: &Expr) {
+        let typed = self.expr(item);
+        let (severity, message) = match &typed.ty {
+            Type::User => (
+                Severity::Warning,
+                "This writes the user's id, not their name".to_owned(),
+            ),
+            Type::Reference => (
+                Severity::Warning,
+                "This writes the page's id, not its title".to_owned(),
+            ),
+            Type::List { .. } | Type::Dict | Type::Record { .. } | Type::Coordinates => (
+                Severity::Error,
+                format!(
+                    "A template writes one value in each ${{…}}: text, a number, a boolean, \
+                     a time, or a duration; this gives {}",
+                    typed.ty.name()
+                ),
+            ),
+            _ => return,
+        };
+        self.report(item.from, item.to, severity, message);
     }
 
     /// FR-AUTO-107: a user is written by their id, as text in the form of
@@ -1165,7 +1199,7 @@ fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
         | Kind::Str(_)
         | Kind::Bool(_)
         | Kind::Unit => None,
-        Kind::List(items) | Kind::Call { args: items, .. } => {
+        Kind::List(items) | Kind::Call { args: items, .. } | Kind::Template(items) => {
             items.iter().find_map(|item| reads(item, list))
         }
         Kind::Map(entries) => entries.iter().find_map(|(_, value)| reads(value, list)),
@@ -1658,9 +1692,137 @@ mod tests {
         );
     }
 
+    // FR-AUTO-119 (DR-0070): a template is text; each `${…}` is an
+    // expression, checked where it is.
+    #[test]
+    fn templates_are_text_and_their_parts_are_checked() {
+        for expression in [
+            "`at ${progress}% (${score}) by ${status}: ${done}, ${due}, ${now}, ${link}`",
+            "`${time.hour * 2} ${()} ${task.label} ${tasks.count()} ${progress ?? 0}`",
+            "`${if done { \"yes\" } else { \"no\" }}`",
+            "`a``b \\${nope} $ {nope}`",
+            "`${ `${status}!` }`",
+        ] {
+            assert_eq!(clean(expression), Type::String, "{expression}");
+        }
+        // Text where text is needed, and not where a number is.
+        let template = "`${progress}`";
+        assert_eq!(check(template, &env(), Some(&Type::String)).diagnostics, []);
+        assert_eq!(
+            only(template, Some(&Type::Integer)),
+            error(0, 13, "This gives text; a whole number is needed")
+        );
+        assert_eq!(
+            clean("tasks.map(|t| `${t.label}: ${t.checked}`)"),
+            Type::List {
+                item: Some(Box::new(Type::String))
+            }
+        );
+        // In a string literal, `${` is text.
+        assert_eq!(clean("\"a ${nope}\""), Type::String);
+        assert!(checked("\"a ${nope}\" == status").diagnostics.is_empty());
+        // A user or a page is written as its id.
+        for (expression, part, message) in [
+            (
+                "`by ${user}`",
+                "user",
+                "This writes the user's id, not their name",
+            ),
+            (
+                "`see ${page}`",
+                "page",
+                "This writes the page's id, not its title",
+            ),
+        ] {
+            let found = checked(expression);
+            assert_eq!(found.ty, Type::String);
+            let (from, to) = span(expression, part);
+            assert_eq!(
+                found.diagnostics,
+                [diagnostic(from, to, Severity::Warning, message)],
+                "{expression}"
+            );
+        }
+        // What holds more is refused at its `${…}`.
+        for (expression, part, ty) in [
+            ("`😀 ${tags}`", "tags", "[]text"),
+            ("`${task} and ${status}`", "task", "an object"),
+            ("`${#{ a: 1 }}`", "#{ a: 1 }", "an object"),
+            ("`${tasks}`", "tasks", "[]object"),
+        ] {
+            let (from, to) = span(expression, part);
+            assert_eq!(
+                only(expression, None),
+                error(
+                    from,
+                    to,
+                    &format!(
+                        "A template writes one value in each ${{…}}: text, a number, a \
+                         boolean, a time, or a duration; this gives {ty}"
+                    )
+                ),
+                "{expression}"
+            );
+        }
+        // A problem inside is where it is, past emoji and earlier parts.
+        let expression = "`😀 ${status} é ${ nope + 1 }`";
+        let (from, to) = span(expression, "nope");
+        assert_eq!(
+            only(expression, None),
+            error(from, to, "‘nope’ is not a value of this automation")
+        );
+    }
+
+    // FR-AUTO-119: `${x}` writes what `text(x)` gives, for every one value,
+    // nothing as no text.
+    #[test]
+    fn an_interpolation_writes_what_text_writes() {
+        for value in [
+            "progress",
+            "-12",
+            "score",
+            "1.0",
+            "0.1 + 0.2",
+            "1.0 / 3.0",
+            "-0.0",
+            "true",
+            "done",
+            "status",
+            "\"\"",
+            "due",
+            "today",
+            "now",
+            "time.parse(\"2026-12-03T09:30:00.123Z\")",
+            "time.hour * 36",
+            "90 * time.second",
+            "time.duration(\"1h30m\")",
+            "-time.minute",
+            "link",
+            "page",
+            "user",
+            "()",
+        ] {
+            let interpolated = run(&format!("`${{{value}}}`"), &values())
+                .unwrap_or_else(|error| panic!("{value}: {error}"));
+            let text = run(&format!("text({value})"), &values())
+                .unwrap_or_else(|error| panic!("{value}: {error}"));
+            assert_eq!(
+                interpolated.into_string().unwrap(),
+                text.into_string().unwrap(),
+                "{value}"
+            );
+        }
+        assert_eq!(stored("`a${()}b`"), json!("ab"));
+        assert_eq!(stored("`${progress}%`"), json!("40%"));
+    }
+
     #[test]
     fn rhai_beyond_the_reader_is_accepted_untyped() {
-        for expression in ["`at ${progress}`", "\"a\" in status", "progress % 2 == 0"] {
+        for expression in [
+            "`at ${progress % 2}`",
+            "\"a\" in status",
+            "progress % 2 == 0",
+        ] {
             let found = checked(expression);
             assert!(!found.understood, "{expression}");
             assert_eq!(found.ty, Type::Any);
@@ -2526,6 +2688,11 @@ mod tests {
             ("sum(())", "sum(())"),
             ("tags.count()", "tags.count()"),
             ("`at ${progress}`", "`at ${progress}`"),
+            // Inside a template's `${…}` too (DR-0070).
+            (
+                "`😀 ${tasks.sum(|t| now - due).hours()} h`",
+                "`😀 ${tasks.sum(|t| now - due, \"duration\").hours()} h`",
+            ),
         ] {
             assert_eq!(to_run(expression, &env()), run_as, "{expression}");
         }

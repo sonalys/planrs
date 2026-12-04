@@ -1,7 +1,11 @@
-//! The checker's tokenizer: Rhai's literals, names, and the operators the
-//! DSL reads, each with its position in UTF-16 code units. Anything else
-//! (another operator, a character literal, a template string, a comment)
-//! is not read: the expression is then Rhai beyond the checker.
+//! The checker's tokenizer: Rhai's literals, templates, names, and the
+//! operators the DSL reads, each with its position in UTF-16 code units.
+//! Anything else (another operator, a character literal, a comment) is not
+//! read: the expression is then Rhai beyond the checker.
+
+/// How deeply templates may nest, one inside another's `${…}`, before the
+/// checker stops reading them.
+const MAX_TEMPLATE_DEPTH: usize = 32;
 
 /// What a token is.
 #[derive(Debug, Clone, PartialEq)]
@@ -9,10 +13,23 @@ pub(super) enum Tok {
     Name(String),
     Int(i64),
     Float(f64),
-    /// A string literal, its escapes read.
+    /// A string literal, its escapes read; also a template with no `${…}`,
+    /// which Rhai reads as one.
     Str(String),
+    /// A template with `${…}` in it (`` `done at ${progress}%` ``,
+    /// DR-0070): the code of each `${…}`, in order. Its text is text.
+    Template(Vec<Interpolation>),
     /// An operator or a bracket.
     Sym(&'static str),
+}
+
+/// The code of one `${…}` of a template: its tokens, and where it is, from
+/// its `${` to past its `}`, in UTF-16 code units.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Interpolation {
+    pub(super) tokens: Vec<Token>,
+    pub(super) from: usize,
+    pub(super) to: usize,
 }
 
 /// A token and where it is, in UTF-16 code units.
@@ -74,44 +91,126 @@ pub(super) const fn is_name_char(c: char) -> bool {
 /// does not read.
 pub(super) fn tokenize(text: &str) -> Option<Vec<Token>> {
     let chars = Chars::new(text);
-    let mut tokens = Vec::new();
     let mut index = 0;
-    while let Some(c) = chars.get(index) {
-        let start = index;
+    code(&chars, &mut index, false, 0)
+}
+
+/// The tokens of code from `index`: to the end, or, for the code of a
+/// template's `${…}` (`inner`), to the `}` that closes it, past which
+/// `index` is left; `None` when it holds something the checker does not
+/// read, or the `${…}` is not closed.
+fn code(chars: &Chars, index: &mut usize, inner: bool, depth: usize) -> Option<Vec<Token>> {
+    let mut tokens = Vec::new();
+    // The braces opened in this code and not closed yet.
+    let mut braces = 0_usize;
+    loop {
+        let Some(c) = chars.get(*index) else {
+            return (!inner).then_some(tokens);
+        };
+        let start = *index;
         let tok = match c {
             c if c.is_whitespace() => {
-                index += 1;
+                *index += 1;
                 continue;
             }
             '0'..='9' => {
-                let (tok, end) = number(&chars, index)?;
-                index = end;
+                let (tok, end) = number(chars, *index)?;
+                *index = end;
                 tok
             }
             c if c.is_ascii_alphabetic() || c == '_' => {
-                while chars.get(index).is_some_and(is_name_char) {
-                    index += 1;
+                while chars.get(*index).is_some_and(is_name_char) {
+                    *index += 1;
                 }
-                Tok::Name(chars.chars.get(start..index)?.iter().collect())
+                Tok::Name(chars.chars.get(start..*index)?.iter().collect())
             }
             '"' => {
-                let (text, end) = string(&chars, index)?;
-                index = end;
+                let (text, end) = string(chars, *index)?;
+                *index = end;
                 Tok::Str(text)
             }
+            '`' => {
+                let (tok, end) = template(chars, *index, depth)?;
+                *index = end;
+                tok
+            }
             _ => {
-                let (symbol, length) = symbol(&chars, index)?;
-                index += length;
+                let (symbol, length) = symbol(chars, *index)?;
+                *index += length;
+                match symbol {
+                    "{" | "#{" => braces += 1,
+                    "}" if inner && braces == 0 => return Some(tokens),
+                    "}" => braces = braces.saturating_sub(1),
+                    _ => {}
+                }
                 Tok::Sym(symbol)
             }
         };
         tokens.push(Token {
             tok,
             from: chars.offset(start),
-            to: chars.offset(index),
+            to: chars.offset(*index),
         });
     }
-    Some(tokens)
+}
+
+/// The template whose backtick is at `start`, and where it ends, as Rhai
+/// reads one (DR-0070): its text verbatim, with ```` `` ```` a backtick,
+/// `\${` the text `${`, a line break right after the opening backtick left
+/// out, and each `${…}` code up to the `}` that closes it. A template with
+/// no `${…}` is a string; one that is not closed is not read.
+fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
+    if depth >= MAX_TEMPLATE_DEPTH {
+        return None;
+    }
+    let mut index = start + 1;
+    match (chars.get(index), chars.get(index + 1)) {
+        (Some('\r'), Some('\n')) => index += 2,
+        (Some('\n'), _) => index += 1,
+        _ => {}
+    }
+    let mut text = String::new();
+    let mut parts = Vec::new();
+    loop {
+        let c = chars.get(index)?;
+        let next = chars.get(index + 1);
+        match (c, next) {
+            ('`', Some('`')) => {
+                text.push('`');
+                index += 2;
+            }
+            ('`', _) => {
+                index += 1;
+                break;
+            }
+            ('\\', Some('$')) if chars.get(index + 2) == Some('{') => {
+                text.push_str("${");
+                index += 3;
+            }
+            ('$', Some('{')) => {
+                let from = chars.offset(index);
+                index += 2;
+                let tokens = code(chars, &mut index, true, depth + 1)?;
+                parts.push(Interpolation {
+                    tokens,
+                    from,
+                    to: chars.offset(index),
+                });
+            }
+            // Rhai leaves out a carriage return before a line feed.
+            ('\r', Some('\n')) => index += 1,
+            _ => {
+                text.push(c);
+                index += 1;
+            }
+        }
+    }
+    let tok = if parts.is_empty() {
+        Tok::Str(text)
+    } else {
+        Tok::Template(parts)
+    };
+    Some((tok, index))
 }
 
 /// A decimal whole number (`1_000`) or a number with a fraction and an
@@ -284,7 +383,10 @@ mod tests {
         for text in [
             "a?.b",
             "a ? 1",
-            "`x`",
+            "`x",
+            "`${x`",
+            "`${x}",
+            "`${ `${x` }`",
             "'c'",
             "a % 2",
             "a ** 2",
@@ -299,6 +401,108 @@ mod tests {
         ] {
             assert_eq!(toks(text), None, "{text}");
         }
+    }
+
+    fn sym(symbol: &'static str) -> Tok {
+        Tok::Sym(symbol)
+    }
+
+    fn name(text: &str) -> Tok {
+        Tok::Name(text.to_owned())
+    }
+
+    /// The tokens of each `${…}` of a template, without their positions.
+    fn parts(tok: &Tok) -> Vec<Vec<Tok>> {
+        let Tok::Template(parts) = tok else {
+            panic!("{tok:?} is no template");
+        };
+        parts
+            .iter()
+            .map(|part| part.tokens.iter().map(|token| token.tok.clone()).collect())
+            .collect()
+    }
+
+    // FR-AUTO-119 (DR-0070): a template's text is text, its escapes read as
+    // Rhai reads them, and each `${…}` is code to the brace that closes it.
+    #[test]
+    fn reads_templates() {
+        // With no `${…}`, a string.
+        assert_eq!(
+            toks("`a \"b\" \\n`"),
+            Some(vec![Tok::Str("a \"b\" \\n".into())])
+        );
+        assert_eq!(toks("`a``b`"), Some(vec![Tok::Str("a`b".into())]));
+        assert_eq!(toks("`\\${x}`"), Some(vec![Tok::Str("${x}".into())]));
+        assert_eq!(toks("`$ {x} $`"), Some(vec![Tok::Str("$ {x} $".into())]));
+        assert_eq!(toks("`\na\r\nb`"), Some(vec![Tok::Str("a\nb".into())]));
+        assert_eq!(toks("``"), Some(vec![Tok::Str(String::new())]));
+        assert_eq!(toks("`a\\`"), Some(vec![Tok::Str("a\\".into())]));
+        // `${…}` is code.
+        let tokens = toks("`done at ${progress}% by ${ who.name }`").unwrap();
+        assert_eq!(
+            parts(&tokens[0]),
+            vec![
+                vec![name("progress")],
+                vec![name("who"), sym("."), name("name")]
+            ]
+        );
+        // Braces, strings, and templates inside it.
+        let tokens = toks("`${ #{ a: \"}\" }.a + `${ if b { 1 } else { 2 } }` }!` + x").unwrap();
+        assert_eq!(tokens.len(), 3);
+        let inner = parts(&tokens[0]);
+        assert_eq!(inner.len(), 1);
+        assert_eq!(
+            inner[0][..6],
+            [
+                sym("#{"),
+                name("a"),
+                sym(":"),
+                Tok::Str("}".into()),
+                sym("}"),
+                sym(".")
+            ]
+        );
+        assert_eq!(
+            parts(&inner[0][8]),
+            vec![vec![
+                name("if"),
+                name("b"),
+                sym("{"),
+                Tok::Int(1),
+                sym("}"),
+                name("else"),
+                sym("{"),
+                Tok::Int(2),
+                sym("}"),
+            ]]
+        );
+        assert_eq!(tokens[1..], [sym("+"), name("x")]);
+        // An empty `${}` holds no code.
+        assert_eq!(parts(&toks("`${}`").unwrap()[0]), vec![Vec::<Tok>::new()]);
+        // Too deep.
+        let deep = format!("{}x{}", "`${".repeat(40), "}`".repeat(40));
+        assert_eq!(toks(&deep), None);
+        let shallow = format!("{}x{}", "`${".repeat(20), "}`".repeat(20));
+        assert!(toks(&shallow).is_some());
+    }
+
+    // FR-AUTO-119: positions inside a template are the expression's, in
+    // UTF-16 code units, across text, emoji, and earlier `${…}`.
+    #[test]
+    fn template_positions_are_utf16() {
+        let tokens = tokenize("`😀 ${a} é😀 ${ bb }` == c").unwrap();
+        let Tok::Template(parts) = &tokens[0].tok else {
+            panic!("no template");
+        };
+        // `😀` is two units: the first `${` is at 4.
+        assert_eq!((parts[0].from, parts[0].to), (4, 8));
+        assert_eq!((parts[0].tokens[0].from, parts[0].tokens[0].to), (6, 7));
+        // After `} é😀 `: 8 + 1 + 1 + 2 + 1 = 13.
+        assert_eq!((parts[1].from, parts[1].to), (13, 20));
+        assert_eq!((parts[1].tokens[0].from, parts[1].tokens[0].to), (16, 18));
+        assert_eq!((tokens[0].from, tokens[0].to), (0, 21));
+        assert_eq!((tokens[1].from, tokens[1].to), (22, 24));
+        assert_eq!((tokens[2].from, tokens[2].to), (25, 26));
     }
 
     #[test]
