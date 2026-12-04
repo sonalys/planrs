@@ -1,0 +1,21 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a\u0001b￿c"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "label": "L\u0003",
+          "user": "u\u00021"
+        },
+        "element": "mention"
+      }
+    ],
+    "element": "p"
+  }
+]

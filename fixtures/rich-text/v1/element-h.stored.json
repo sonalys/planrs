@@ -1,0 +1,94 @@
+[
+  {
+    "attrs": {
+      "level": 1
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "one"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "align": "center",
+      "level": 2
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "two"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "level": 3
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "three"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "level": 4
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "four"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "level": 5
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "five"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "align": "right",
+      "level": 6
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "six"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  }
+]

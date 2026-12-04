@@ -1,0 +1,62 @@
+[
+  {
+    "attrs": {
+      "id": "s1",
+      "kind": "heading"
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "not a heading"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "section"
+  },
+  {
+    "attrs": {
+      "id": "s2",
+      "kind": "heading"
+    },
+    "children": [
+      {
+        "attrs": {
+          "level": 1
+        },
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "a"
+              }
+            ]
+          }
+        ],
+        "element": "h"
+      },
+      {
+        "attrs": {
+          "level": 1
+        },
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "b"
+              }
+            ]
+          }
+        ],
+        "element": "h"
+      }
+    ],
+    "element": "section"
+  }
+]

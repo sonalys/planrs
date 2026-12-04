@@ -1,0 +1,77 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {},
+              "color": {
+                "value": "#00ff00"
+              },
+              "i": {},
+              "link": {
+                "href": "h",
+                "title": "t"
+              },
+              "s": {},
+              "u": {}
+            },
+            "insert": "all but code"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "a"
+          },
+          {
+            "attributes": {
+              "b": {},
+              "i": {}
+            },
+            "insert": "b"
+          },
+          {
+            "attributes": {
+              "i": {}
+            },
+            "insert": "c"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "b": {},
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "x"
+          },
+          {
+            "attributes": {
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "y"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

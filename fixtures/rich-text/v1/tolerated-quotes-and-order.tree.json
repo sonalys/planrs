@@ -1,0 +1,30 @@
+[
+  {
+    "attrs": {
+      "align": "right"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "x"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "L",
+          "section": "s"
+        },
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  }
+]

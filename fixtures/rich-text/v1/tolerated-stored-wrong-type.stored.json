@@ -1,0 +1,70 @@
+[
+  {
+    "attrs": {
+      "level": 1
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a string"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "level": 2
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a float"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "start": 1
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "x"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "li"
+      }
+    ],
+    "element": "ol"
+  },
+  {
+    "children": [
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "",
+          "property": "p1"
+        },
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  }
+]

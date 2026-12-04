@@ -1,0 +1,48 @@
+[
+  {
+    "children": [
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "Address",
+          "property": "p1"
+        },
+        "element": "ref"
+      },
+      {
+        "text": [
+          {
+            "insert": " "
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "City",
+          "path": "/address/city",
+          "property": "p1"
+        },
+        "element": "ref"
+      },
+      {
+        "text": [
+          {
+            "insert": " "
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "Block",
+          "path": "/k",
+          "property": "p2",
+          "section": "b1"
+        },
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  }
+]

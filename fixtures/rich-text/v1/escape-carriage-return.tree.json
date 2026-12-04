@@ -1,0 +1,14 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a\rb\r\nc"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

@@ -1,0 +1,59 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "inline "
+              },
+              {
+                "attributes": {
+                  "b": {}
+                },
+                "insert": "bold"
+              }
+            ]
+          }
+        ],
+        "element": "aside"
+      },
+      {
+        "text": [
+          {
+            "insert": "z"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "x"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "figure"
+  },
+  {
+    "element": "x-y"
+  }
+]

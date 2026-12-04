@@ -1,0 +1,47 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "left"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "align": "center"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "centred"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "align": "right"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "right"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "element": "p"
+  }
+]

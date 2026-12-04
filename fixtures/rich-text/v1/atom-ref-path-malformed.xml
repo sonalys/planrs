@@ -1,0 +1,1 @@
+<rich-text v="1"><p><ref doc="d1" label="No slash" path="city" property="p1"/><ref doc="d1" label="Bad escape" path="/~2" property="p1"/><ref doc="d1" label="List item" path="/items/~i" property="p1"/></p></rich-text>

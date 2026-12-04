@@ -1,0 +1,24 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "just text"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "insert": "with two lines & <angle> brackets"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

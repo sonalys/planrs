@@ -1,0 +1,1 @@
+<rich-text v="1"><p><ref doc="d1" label="a/b, then ~c" path="/a~1b/~0c" property="p1"/><ref doc="d1" label="The empty key" path="/" property="p1"/></p></rich-text>

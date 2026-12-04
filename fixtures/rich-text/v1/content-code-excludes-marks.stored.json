@@ -1,0 +1,32 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "code": {}
+            },
+            "insert": "x"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "y"
+          },
+          {
+            "attributes": {
+              "code": {}
+            },
+            "insert": "z"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

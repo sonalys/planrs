@@ -1,0 +1,1 @@
+<rich-text v="1"><h level="two">a</h><h level="7">b</h><h level="2.0">c</h><ol start="-1" type="b"><li><p>x</p></li></ol><p align="left">l</p><p><color value="red">no colour</color><link title="t">no link</link></p></rich-text>

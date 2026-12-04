@@ -1,0 +1,1 @@
+<rich-text v="1"><ol start="1"><li><p>decimal</p></li></ol><ol start="0" type="a"><li><p>a</p></li></ol><ol start="3" type="A"><li><p>C</p></li></ol><ol start="1" type="i"><li><p>i</p></li></ol><ol start="9007199254740991" type="I"><li><p>the largest start</p></li></ol></rich-text>

@@ -1,0 +1,14 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "<p>Some <b>HTML</b></p>"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

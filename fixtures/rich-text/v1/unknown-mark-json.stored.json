@@ -1,0 +1,36 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "k": true
+            },
+            "insert": "t"
+          },
+          {
+            "attributes": {
+              "n": [
+                1,
+                {
+                  "a": null
+                }
+              ]
+            },
+            "insert": "n"
+          },
+          {
+            "attributes": {
+              "o": {
+                "n": 2
+              }
+            },
+            "insert": "o"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

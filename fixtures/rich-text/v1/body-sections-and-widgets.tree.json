@@ -1,0 +1,90 @@
+[
+  {
+    "attrs": {
+      "id": "s1",
+      "kind": "text"
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "a"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      },
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "text": [
+                      {
+                        "insert": "b"
+                      }
+                    ]
+                  }
+                ],
+                "element": "p"
+              }
+            ],
+            "element": "li"
+          }
+        ],
+        "element": "ul"
+      }
+    ],
+    "element": "section"
+  },
+  {
+    "attrs": {
+      "id": "w1",
+      "kind": "checklist"
+    },
+    "element": "widget"
+  },
+  {
+    "attrs": {
+      "id": "s2",
+      "kind": "heading"
+    },
+    "children": [
+      {
+        "attrs": {
+          "level": 2
+        },
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "Title"
+              }
+            ]
+          }
+        ],
+        "element": "h"
+      }
+    ],
+    "element": "section"
+  },
+  {
+    "attrs": {
+      "id": "w2",
+      "kind": "table"
+    },
+    "element": "widget"
+  },
+  {
+    "attrs": {
+      "id": "s3",
+      "kind": "text"
+    },
+    "element": "section"
+  }
+]

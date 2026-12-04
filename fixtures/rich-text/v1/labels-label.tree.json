@@ -1,0 +1,44 @@
+[
+  {
+    "attrs": {
+      "id": "e1"
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "Buy "
+                  },
+                  {
+                    "attributes": {
+                      "b": {}
+                    },
+                    "insert": "milk"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "doc"
+      }
+    ],
+    "element": "label"
+  },
+  {
+    "attrs": {
+      "id": "e2"
+    },
+    "children": [
+      {
+        "element": "doc"
+      }
+    ],
+    "element": "label"
+  }
+]

@@ -1,0 +1,288 @@
+{
+  "elements": {
+    "br": {
+      "attributes": {},
+      "block": false,
+      "holds": "nothing"
+    },
+    "doc": {
+      "attributes": {},
+      "block": false,
+      "holds": "blocks"
+    },
+    "h": {
+      "attributes": {
+        "align": {
+          "alwaysStored": false,
+          "default": null,
+          "emptyIsAbsent": true,
+          "oneOf": [
+            "center",
+            "right"
+          ],
+          "required": false,
+          "type": "string"
+        },
+        "level": {
+          "alwaysStored": true,
+          "default": 1,
+          "integer": true,
+          "max": 6,
+          "min": 1,
+          "required": false,
+          "type": "number"
+        }
+      },
+      "block": true,
+      "holds": "inline"
+    },
+    "hr": {
+      "attributes": {},
+      "block": true,
+      "holds": "nothing"
+    },
+    "label": {
+      "attributes": {
+        "id": {
+          "alwaysStored": false,
+          "default": null,
+          "nonEmpty": true,
+          "required": true,
+          "type": "string"
+        }
+      },
+      "block": false,
+      "holds": "doc"
+    },
+    "li": {
+      "attributes": {},
+      "block": true,
+      "holds": "p, then blocks"
+    },
+    "mention": {
+      "attributes": {
+        "label": {
+          "alwaysStored": true,
+          "default": "",
+          "required": false,
+          "type": "string"
+        },
+        "user": {
+          "alwaysStored": false,
+          "default": null,
+          "holds": "a member id",
+          "nonEmpty": true,
+          "required": true,
+          "type": "string"
+        }
+      },
+      "block": false,
+      "holds": "nothing"
+    },
+    "ol": {
+      "attributes": {
+        "start": {
+          "alwaysStored": true,
+          "default": 1,
+          "integer": true,
+          "max": 9007199254740991,
+          "min": 0,
+          "required": false,
+          "type": "number"
+        },
+        "type": {
+          "alwaysStored": false,
+          "default": null,
+          "emptyIsAbsent": true,
+          "oneOf": [
+            "a",
+            "A",
+            "i",
+            "I"
+          ],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "block": true,
+      "holds": "li"
+    },
+    "p": {
+      "attributes": {
+        "align": {
+          "alwaysStored": false,
+          "default": null,
+          "emptyIsAbsent": true,
+          "oneOf": [
+            "center",
+            "right"
+          ],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "block": true,
+      "holds": "inline"
+    },
+    "pre": {
+      "attributes": {
+        "lang": {
+          "alwaysStored": false,
+          "default": null,
+          "emptyIsAbsent": true,
+          "required": false,
+          "type": "string"
+        }
+      },
+      "block": true,
+      "holds": "text"
+    },
+    "quote": {
+      "attributes": {},
+      "block": true,
+      "holds": "blocks"
+    },
+    "ref": {
+      "attributes": {
+        "doc": {
+          "alwaysStored": false,
+          "default": null,
+          "holds": "a page id",
+          "nonEmpty": true,
+          "required": true,
+          "type": "string"
+        },
+        "label": {
+          "alwaysStored": true,
+          "default": "",
+          "required": false,
+          "type": "string"
+        },
+        "path": {
+          "alwaysStored": false,
+          "default": null,
+          "emptyIsAbsent": true,
+          "holds": "a JSON Pointer (RFC 6901) of dictionary keys below the property: each /-led segment is one key, ~1 read as / and ~0 as ~; empty or absent names the whole value; read only beside property; one that is non-empty without a leading /, holds a ~ followed by anything but 0 or 1, or has more than 32 segments names no value, and the reference reads as missing",
+          "maxSegments": 32,
+          "required": false,
+          "type": "string"
+        },
+        "property": {
+          "alwaysStored": false,
+          "default": null,
+          "emptyIsAbsent": true,
+          "holds": "a property id of the page doc names (DR-0068 (l)), never a property's name",
+          "required": false,
+          "type": "string"
+        },
+        "section": {
+          "alwaysStored": false,
+          "default": null,
+          "emptyIsAbsent": true,
+          "holds": "a block id of the page doc names",
+          "required": false,
+          "type": "string"
+        }
+      },
+      "block": false,
+      "holds": "nothing"
+    },
+    "section": {
+      "attributes": {
+        "id": {
+          "alwaysStored": false,
+          "default": null,
+          "nonEmpty": true,
+          "required": true,
+          "type": "string"
+        },
+        "kind": {
+          "alwaysStored": true,
+          "default": "text",
+          "oneOf": [
+            "text",
+            "heading"
+          ],
+          "required": false,
+          "type": "string"
+        }
+      },
+      "block": false,
+      "holds": "blocks"
+    },
+    "ul": {
+      "attributes": {},
+      "block": true,
+      "holds": "li"
+    },
+    "widget": {
+      "attributes": {
+        "id": {
+          "alwaysStored": false,
+          "default": null,
+          "nonEmpty": true,
+          "required": true,
+          "type": "string"
+        },
+        "kind": {
+          "alwaysStored": true,
+          "default": "checklist",
+          "required": false,
+          "type": "string"
+        }
+      },
+      "block": false,
+      "holds": "nothing"
+    }
+  },
+  "excludes": {
+    "code": "every other mark"
+  },
+  "markOrder": [
+    "link",
+    "color",
+    "b",
+    "i",
+    "u",
+    "s",
+    "code"
+  ],
+  "marks": {
+    "b": {
+      "keys": {}
+    },
+    "code": {
+      "keys": {}
+    },
+    "color": {
+      "keys": {
+        "value": {
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "type": "string"
+        }
+      }
+    },
+    "i": {
+      "keys": {}
+    },
+    "link": {
+      "keys": {
+        "href": {
+          "type": "string"
+        },
+        "title": {
+          "emptyIsAbsent": true,
+          "type": "string or null"
+        }
+      }
+    },
+    "s": {
+      "keys": {}
+    },
+    "u": {
+      "keys": {}
+    }
+  },
+  "names": "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) is _HH (two upper-case hex digits), and the empty name is _; an element named like a mark, and an element or attribute name that starts with xml in any case, has its first byte escaped; a mark key the format does not list gets no other escape: it is _- and its escaped bytes, with its value's strings as attributes, when its value is an object of strings, and _-- and its escaped bytes otherwise, with the value's JSON as its one attribute json (U+FFFE and U+FFFF as JSON escapes); only a name's canonical spelling is read, and an end tag repeats its start tag",
+  "version": 1
+}

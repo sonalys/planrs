@@ -1,0 +1,4 @@
+<rich-text v="1"><p>a
+bc</p><p><mention label="x	y
+z
+w" user="u1"/></p></rich-text>
