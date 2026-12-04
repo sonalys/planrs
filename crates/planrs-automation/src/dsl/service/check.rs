@@ -29,9 +29,19 @@ pub(super) struct Typed {
     pub(super) ty: Type,
     pub(super) literal: bool,
     pub(super) time: bool,
-    pub(super) package: bool,
-    /// A lambda written as an argument, typed once the call is known.
-    pub(super) function: bool,
+    pub(super) of: Of,
+}
+
+/// What a typed expression is besides its type.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Of {
+    /// A value.
+    Value,
+    /// The `time` package, whose members are read after it.
+    Package,
+    /// A lambda written as an argument, typed once the call is known
+    /// (DR-0065).
+    Function,
 }
 
 impl Typed {
@@ -40,8 +50,7 @@ impl Typed {
             ty,
             literal: false,
             time: false,
-            package: false,
-            function: false,
+            of: Of::Value,
         }
     }
 
@@ -50,8 +59,7 @@ impl Typed {
             ty: Type::Any,
             literal: false,
             time: false,
-            package: true,
-            function: false,
+            of: Of::Package,
         }
     }
 
@@ -60,8 +68,7 @@ impl Typed {
             ty: Type::Any,
             literal: false,
             time: false,
-            package: false,
-            function: true,
+            of: Of::Function,
         }
     }
 }
@@ -164,8 +171,9 @@ const fn is_text(ty: &Type) -> bool {
 pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Typed) -> bool {
     // A lambda is what a lambda parameter takes, and only that (DR-0065).
     let wants_function = matches!(class, Class::Test | Class::Each | Class::Fold);
-    if arg.function || wants_function {
-        return arg.function && wants_function;
+    let function = arg.of == Of::Function;
+    if function || wants_function {
+        return function && wants_function;
     }
     if matches!(arg.ty, Type::Any | Type::Nothing) {
         return true;
@@ -410,8 +418,7 @@ impl<'a> Checker<'a> {
                     ty: Type::String,
                     literal: true,
                     time: parse_time(text).is_some(),
-                    package: false,
-                    function: false,
+                    of: Of::Value,
                 };
             }
             // FR-AUTO-073: a lambda only as what a list function is given.
@@ -449,7 +456,7 @@ impl<'a> Checker<'a> {
             }
             Kind::Field { receiver, field } => {
                 let receiver = self.expr(receiver);
-                if receiver.package {
+                if receiver.of == Of::Package {
                     self.call(
                         &format!("{TIME}.{}", field.text),
                         Form::Member,
@@ -478,7 +485,7 @@ impl<'a> Checker<'a> {
                     })
                     .collect();
                 match args.split_first() {
-                    Some((receiver, rest)) if *method && receiver.package => self.call(
+                    Some((receiver, rest)) if *method && receiver.of == Of::Package => self.call(
                         &format!("{TIME}.{}", function.text),
                         Form::Member,
                         rest,
@@ -493,22 +500,21 @@ impl<'a> Checker<'a> {
                             (function.from, function.to),
                             (expr.from, expr.to),
                         );
-                        match chosen {
-                            Some(chosen) => self.lambdas(chosen, &function.text, arg_exprs, &args, ty),
-                            None => {
-                                // Lambdas of a call that fits nothing are
-                                // still read, for what is wrong in them.
-                                for arg in arg_exprs {
-                                    if let Kind::Lambda { body, params } = &arg.kind {
-                                        let params: Vec<(Ident, Type)> = params
-                                            .iter()
-                                            .map(|param| (param.clone(), Type::Any))
-                                            .collect();
-                                        self.lambda_body(&params, body, None);
-                                    }
+                        if let Some(chosen) = chosen {
+                            self.lambdas(chosen, &function.text, arg_exprs, &args, ty)
+                        } else {
+                            // Lambdas of a call that fits nothing are still
+                            // read, for what is wrong in them.
+                            for arg in arg_exprs {
+                                if let Kind::Lambda { body, params } = &arg.kind {
+                                    let params: Vec<(Ident, Type)> = params
+                                        .iter()
+                                        .map(|param| (param.clone(), Type::Any))
+                                        .collect();
+                                    self.lambda_body(&params, body, None);
                                 }
-                                ty
                             }
+                            ty
                         }
                     }
                 }
@@ -861,7 +867,12 @@ impl<'a> Checker<'a> {
 
     /// The type a lambda's body gives with `params` in scope, its problems
     /// reported; `wanted` is what it must give.
-    fn lambda_body(&mut self, params: &[(Ident, Type)], body: &Expr, wanted: Option<&Type>) -> Type {
+    fn lambda_body(
+        &mut self,
+        params: &[(Ident, Type)],
+        body: &Expr,
+        wanted: Option<&Type>,
+    ) -> Type {
         let mut env = self.env.clone();
         for (param, ty) in params {
             if param.text == TIME
@@ -873,7 +884,10 @@ impl<'a> Checker<'a> {
                     param.from,
                     param.to,
                     Severity::Error,
-                    format!("‘{}’ is a name this automation has; call the item something else", param.text),
+                    format!(
+                        "‘{}’ is a name this automation has; call the item something else",
+                        param.text
+                    ),
                 );
             }
             env.insert(param.text.clone(), ty.clone());
@@ -888,7 +902,11 @@ impl<'a> Checker<'a> {
                 body.from,
                 body.to,
                 Severity::Error,
-                format!("This gives {}; {} is needed", typed.ty.name(), wanted.name()),
+                format!(
+                    "This gives {}; {} is needed",
+                    typed.ty.name(),
+                    wanted.name()
+                ),
             );
         }
         typed.ty
@@ -926,7 +944,11 @@ fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
             otherwise,
         } => reads(condition, list)
             .or_else(|| reads(then, list))
-            .or_else(|| otherwise.as_ref().and_then(|otherwise| reads(otherwise, list))),
+            .or_else(|| {
+                otherwise
+                    .as_ref()
+                    .and_then(|otherwise| reads(otherwise, list))
+            }),
     }
 }
 
@@ -943,8 +965,7 @@ fn branches(a: &Typed, b: &Typed) -> Option<Typed> {
             ty: x.clone(),
             literal: a.literal && b.literal,
             time: a.time && b.time,
-            package: false,
-            function: false,
+            of: Of::Value,
         },
         (Type::Integer | Type::Float, Type::Integer | Type::Float) => Typed::plain(Type::Float),
         (Type::Time, Type::String) if b.time => Typed::plain(Type::Time),
@@ -976,7 +997,6 @@ fn common(types: &[Type]) -> Option<Type> {
     }
     common
 }
-
 
 fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
@@ -1172,20 +1192,20 @@ mod tests {
         assert_eq!(
             clean("[1, 2]"),
             Type::List {
-                    item: Some(Box::new(Type::Integer)),
-                }
+                item: Some(Box::new(Type::Integer)),
+            }
         );
         assert_eq!(
             clean("[1, 2.5]"),
             Type::List {
-                    item: Some(Box::new(Type::Float)),
-                }
+                item: Some(Box::new(Type::Float)),
+            }
         );
         assert_eq!(
             clean("[today, due]"),
             Type::List {
-                    item: Some(Box::new(Type::Time)),
-                }
+                item: Some(Box::new(Type::Time)),
+            }
         );
         assert_eq!(clean("[1, \"a\"]"), Type::List { item: None });
         assert_eq!(clean("[]"), Type::List { item: None });
@@ -1958,16 +1978,28 @@ mod tests {
             clean("tasks.filter(|t| !t.checked).map(|t| t.label).count()"),
             Type::Integer
         );
-        assert_eq!(clean("tags.filter(|tag| tag.contains(\"a\"))").name(), "a list of text");
+        assert_eq!(
+            clean("tags.filter(|tag| tag.contains(\"a\"))").name(),
+            "a list of text"
+        );
 
         assert_eq!(stored("tasks.filter(|t| !t.checked).count()"), json!(2));
-        assert_eq!(stored("tasks.map(|t| t.label)"), json!(["Ship", "Plan", "Test"]));
-        assert_eq!(stored("tasks.reduce(|n, t| n + t.label.len(), 0)"), json!(12));
+        assert_eq!(
+            stored("tasks.map(|t| t.label)"),
+            json!(["Ship", "Plan", "Test"])
+        );
+        assert_eq!(
+            stored("tasks.reduce(|n, t| n + t.label.len(), 0)"),
+            json!(12)
+        );
         assert_eq!(stored("tasks.any(|t| t.label == \"Plan\")"), json!(true));
         assert_eq!(stored("tasks.all(|t| t.checked)"), json!(false));
         assert_eq!(stored("tasks.count(|t| t.checked)"), json!(1));
         assert_eq!(stored("tasks.find(|t| !t.checked).label"), json!("Plan"));
-        assert_eq!(stored("tasks.filter(|t| t.label != status).count()"), json!(3));
+        assert_eq!(
+            stored("tasks.filter(|t| t.label != status).count()"),
+            json!(3)
+        );
     }
 
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
@@ -2006,6 +2038,10 @@ mod tests {
             only("tasks.filter(|status| status.checked)", None).message,
             "‘status’ is a name this automation has; call the item something else"
         );
-        assert!(only("tasks.filter(|t| t.nope)", None).message.contains("no ‘nope’"));
+        assert!(
+            only("tasks.filter(|t| t.nope)", None)
+                .message
+                .contains("no ‘nope’")
+        );
     }
 }

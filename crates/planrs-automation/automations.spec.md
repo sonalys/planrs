@@ -565,8 +565,25 @@ uses other documents runs beside the write, is
   zone, a past date); `AutomationsPage.test.ts` (days of the week, a time,
   and a zone saved as a pattern with the next runs shown; why a schedule
   cannot run; a pattern described in the list).
+- `FR-AUTO-072` — `list_functions_take_typed_lambdas` in
+  `src/dsl/service/check.rs` (each list function's lambda typed from the
+  list's items, what each call gives, and what it gives when run);
+  `reads_lambdas` in `src/dsl/service/parser.rs`; the list type carries an
+  object item (`tell what an action must give` in
+  `web/src/lib/models/automations.test.ts`).
+- `FR-AUTO-073` — `a_lambda_is_only_what_a_list_function_is_given` in
+  `src/dsl/service/check.rs`: a lambda in a list, an object, or returned by
+  another; a function passed by name; reading the list iterated; a body of
+  the wrong type; the wrong parameters; a parameter hiding a value.
+- `FR-AUTO-074` — `every_expression_ends` in `src/lib.rs` (self-application
+  refused when saved, and, run on the engine anyway, stopped within a
+  second); `no_expression_sleeps_exits_or_calls_by_name` (`is_def_fn`
+  disabled).
+- `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
+  `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
+  two, nested lambdas, none once the lambda is closed).
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
-  rounds of hostile and mutated expressions (checked, completed at any
+  rounds of hostile and mutated expressions, lambdas among them (checked, completed at any
   place, run with extreme times and values) and definitions and schedules
   (read, analysed, listed, compared, scheduled at extreme times) end
   without a panic; `PLANRS_FUZZ_ITERATIONS` raises the rounds (30,000 in a

@@ -365,7 +365,12 @@ mod tests {
         let mut automation = mark_done();
         automation.conditions = vec![looping.to_owned()];
         let problems = analyze(&automation).unwrap_err();
-        assert!(problems.iter().any(|problem| problem.part == Part::Condition(0)), "{problems:?}");
+        assert!(
+            problems
+                .iter()
+                .any(|problem| problem.part == Part::Condition(0)),
+            "{problems:?}"
+        );
 
         let ast = engine::compile(&engine::Bindings::names([]), looping).unwrap();
         let mut values =

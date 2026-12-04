@@ -39,7 +39,15 @@ pub(crate) const TIME: &str = "time";
 /// Keywords and functions no expression may name: they evaluate code, print,
 /// or reach functions by name.
 const DISABLED_SYMBOLS: [&str; 9] = [
-    "eval", "print", "debug", "Fn", "call", "curry", "import", "export", "is_def_fn",
+    "eval",
+    "print",
+    "debug",
+    "Fn",
+    "call",
+    "curry",
+    "import",
+    "export",
+    "is_def_fn",
 ];
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(build_engine);

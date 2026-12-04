@@ -660,13 +660,19 @@ mod tests {
     // DR-0065: a lambda, its parameters, and its body, as far as it goes.
     #[test]
     fn reads_lambdas() {
-        assert_eq!(read("tasks.filter(|t| t.checked)"), "(filter tasks (|t| (. t checked)))");
+        assert_eq!(
+            read("tasks.filter(|t| t.checked)"),
+            "(filter tasks (|t| (. t checked)))"
+        );
         assert_eq!(
             read("tasks.reduce(|total, t| total + 1, 0)"),
             "(reduce tasks (|total t| (+ total 1)) 0)"
         );
         assert_eq!(read("f(|| 1)"), "(f (|| 1))");
-        assert_eq!(read("tasks.map(|t| t > 1 && t < 3)"), "(map tasks (|t| (&& (> t 1) (< t 3))))");
+        assert_eq!(
+            read("tasks.map(|t| t > 1 && t < 3)"),
+            "(map tasks (|t| (&& (> t 1) (< t 3))))"
+        );
     }
 
     #[test]

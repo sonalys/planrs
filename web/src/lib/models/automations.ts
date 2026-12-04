@@ -20,7 +20,7 @@ export type ValueType = PropertyType
  */
 export type DslType =
   | { type: Exclude<ValueType, 'list' | 'date'> | 'time' | 'duration' | 'any' | 'nothing' }
-  | { type: 'list'; item?: ValueType }
+  | { type: 'list'; item?: DslType }
   | { type: 'record'; fields: Record<string, DslType> }
 
 /** One stored value: a property of the page or of another document. */
@@ -179,7 +179,12 @@ export function storedValueType(stored: unknown): ValueType {
 function slotType(slot: Slot): DslType {
   if (!slot.type) return { type: 'any' }
   return slot.type === 'list'
-    ? { type: 'list', ...(slot.item_type ? { item: slot.item_type } : {}) }
+    ? {
+        type: 'list',
+        ...(slot.item_type
+          ? { item: slot.item_type === 'list' ? { type: 'list' } : valueDslType(slot.item_type) }
+          : {}),
+      }
     : valueDslType(slot.type)
 }
 
@@ -208,7 +213,7 @@ export function typeLabel(type: DslType): string {
         .map(([name, field]) => `${name}: ${typeLabel(field)}`)
         .join(', ')} }`
     case 'list':
-      return type.item ? `list of ${VALUE_TYPE_LABELS[type.item]}` : 'list'
+      return type.item ? `list of ${typeLabel(type.item)}` : 'list'
     case 'time':
       return 'date'
     case 'duration':
@@ -719,8 +724,8 @@ export function actionExpectedType(draft: AutomationDraft, action: ActionBlock):
     const loose = ['url', 'color', 'reference', 'user', 'coordinates', 'dict']
     return loose.includes(target.type.type) ? null : target.type
   }
-  if (target.type.type === 'list' && target.type.item && target.type.item !== 'list')
-    return valueDslType(target.type.item)
+  if (target.type.type === 'list' && target.type.item && target.type.item.type !== 'list')
+    return target.type.item
   return null
 }
 

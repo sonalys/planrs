@@ -222,7 +222,7 @@ describe('automation variables and drafts', () => {
     expect(actionExpectedType(draft, draft.actions[0])).toEqual({ type: 'integer' })
     expect(actionExpectedType(draft, { kind: 'set', target: 'log', value: '' })).toEqual({
       type: 'list',
-      item: 'date',
+      item: { type: 'time' },
     })
     // A date is a time (FR-AUTO-058).
     expect(actionExpectedType(draft, { kind: 'append', target: 'log', value: '' })).toEqual({

@@ -5,7 +5,7 @@
 
 use super::catalog::{Form, Function, functions, returns_name, signature};
 use super::check::{
-    TIME, Typed, builtin, fits, fits_param, members as time_members, result, type_of,
+    Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result, type_of,
 };
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
@@ -71,6 +71,9 @@ pub fn complete(
     if let Some(offers) = field_names(&chars.chars, start, expected) {
         return place(offers);
     }
+    // FR-AUTO-075: inside a lambda, its parameters are names too.
+    let scoped = lambda_scope(before, env);
+    let env = &scoped;
     let offers = match dot_before(before, start) {
         Some(dot) => {
             let receiver_start = receiver_start(before, dot);
@@ -260,6 +263,127 @@ fn dot_before(chars: &[char], start: usize) -> Option<usize> {
     (char_at(chars, dot) == Some('.') && !range).then_some(dot)
 }
 
+/// `env` with the parameters of every lambda the end of `before` is inside
+/// (DR-0065): one given to `.filter(`, `.map(`, … whose `|params|` is
+/// written, each typed from the list it is given to, outer ones first.
+fn lambda_scope(before: &[char], env: &Env) -> Env {
+    let mut scope = env.clone();
+    // The brackets still open, strings skipped.
+    let mut open: Vec<usize> = Vec::new();
+    let mut index = 0;
+    while let Some(c) = char_at(before, index) {
+        match c {
+            '"' | '\'' | '`' => {
+                index += 1;
+                while let Some(inner) = char_at(before, index) {
+                    if inner == c {
+                        break;
+                    }
+                    if inner == '\\' && c != '`' {
+                        index += 1;
+                    }
+                    index += 1;
+                }
+            }
+            '(' | '[' | '{' => open.push(index),
+            ')' | ']' | '}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+    for paren in open {
+        if char_at(before, paren) != Some('(') {
+            continue;
+        }
+        // `receiver.name(`, a list function.
+        let mut name_start = paren;
+        while name_start > 0 && char_at(before, name_start - 1).is_some_and(is_name_char) {
+            name_start -= 1;
+        }
+        let name: String = before
+            .get(name_start..paren)
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        if !matches!(
+            name.as_str(),
+            "filter" | "map" | "reduce" | "all" | "any" | "count" | "find"
+        ) {
+            continue;
+        }
+        let Some(dot) = name_start
+            .checked_sub(1)
+            .filter(|dot| char_at(before, *dot) == Some('.'))
+        else {
+            continue;
+        };
+        let receiver: String = before
+            .get(receiver_start(before, dot)..dot)
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        // The argument the end is in: after the last comma at this depth,
+        // past a lambda's `|a, b|`.
+        let mut depth = 0usize;
+        let mut argument = paren + 1;
+        let mut at = paren + 1;
+        let mut starts = true;
+        while let Some(c) = char_at(before, at) {
+            if starts && c == '|' && char_at(before, at + 1) != Some('|') {
+                at += 1;
+                while char_at(before, at).is_some_and(|inner| inner != '|') {
+                    at += 1;
+                }
+                starts = false;
+                at += 1;
+                continue;
+            }
+            match c {
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    argument = at + 1;
+                    starts = true;
+                    at += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            if !c.is_whitespace() {
+                starts = false;
+            }
+            at += 1;
+        }
+        let text: String = before.get(argument..).unwrap_or_default().iter().collect();
+        let Some(header) = text.trim_start().strip_prefix('|') else {
+            continue;
+        };
+        let Some(close) = header.find('|') else {
+            continue;
+        };
+        let params: Vec<&str> = header[..close]
+            .split(',')
+            .map(str::trim)
+            .filter(|param| !param.is_empty())
+            .collect();
+        let item = match type_of(&receiver, &scope).ty {
+            Type::List { item: Some(item) } => *item,
+            _ => Type::Any,
+        };
+        let types = if name == "reduce" && params.len() == 2 {
+            vec![Type::Any, item]
+        } else {
+            vec![item]
+        };
+        for (param, ty) in params.into_iter().zip(types) {
+            scope.insert(param.to_owned(), ty);
+        }
+    }
+    scope
+}
+
 /// For each closing bracket or quote, the index of the one it closes.
 fn openings(chars: &[char]) -> Vec<Option<usize>> {
     let mut opening = vec![None; chars.len()];
@@ -348,7 +472,7 @@ fn receiver_start(chars: &[char], dot: usize) -> usize {
 /// After a `.`: a record's fields, then every function whose first
 /// parameter takes the receiver.
 fn members(receiver: &Typed) -> Vec<Offer> {
-    if receiver.package {
+    if receiver.of == Of::Package {
         return package_members();
     }
     let mut offers = Vec::new();
@@ -567,6 +691,12 @@ mod tests {
                 },
             ),
             ("task".to_owned(), checklist()),
+            (
+                "tasks".to_owned(),
+                Type::List {
+                    item: Some(Box::new(checklist())),
+                },
+            ),
         ])
     }
 
@@ -591,6 +721,25 @@ mod tests {
             .iter()
             .find(|completion| completion.label == label)
             .unwrap_or_else(|| panic!("no {label} in {:?}", labels(completions)))
+    }
+
+    // FR-AUTO-075 (DR-0065): inside a lambda, its parameter is a name, and
+    // after it, its item's fields; nested lambdas see the outer ones.
+    #[test]
+    fn inside_a_lambda_its_parameters_and_their_fields() {
+        let offered = at_end("tasks.filter(|t| t.", None);
+        assert_eq!(labels(&offered)[..2], ["checked", "label"]);
+        let offered = at_end("tasks.filter(|t| ", None);
+        assert_eq!(find(&offered, "t").detail, "an object");
+        let offered = at_end("tasks.reduce(|n, t| n + t.", None);
+        assert_eq!(labels(&offered)[..2], ["checked", "label"]);
+        let offered = at_end("tasks.any(|t| tags.any(|tag| t.label == tag && t.", None);
+        assert_eq!(labels(&offered)[..2], ["checked", "label"]);
+        let offered = at_end("tasks.any(|t| tags.any(|tag| tag.", None);
+        assert!(labels(&offered).contains(&"contains"));
+        // Once the lambda is closed, its parameter is gone.
+        let offered = at_end("tasks.filter(|t| t.checked).count() + ", None);
+        assert!(!labels(&offered).contains(&"t"));
     }
 
     #[test]
@@ -752,10 +901,10 @@ mod tests {
         );
         let all = at_end("", None);
         assert_eq!(
-            labels(&all)[..12],
+            labels(&all)[..13],
             [
-                "due", "progress", "status", "tags", "task", "today", "now", "trigger", "true",
-                "false", "if", "time"
+                "due", "progress", "status", "tags", "task", "tasks", "today", "now", "trigger",
+                "true", "false", "if", "time"
             ]
         );
         assert_eq!(find(&all, "today").detail, "a time");

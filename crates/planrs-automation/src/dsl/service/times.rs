@@ -1485,8 +1485,8 @@ mod tests {
         assert!(map["label"].is_string());
         assert_eq!(from_script(&script).unwrap(), stored);
         let dates = Type::List {
-                    item: Some(Box::new(Type::Time)),
-                };
+            item: Some(Box::new(Type::Time)),
+        };
         let stored = json!(["2026-12-01", "2026-12-24T18:00:00Z"]);
         let script = to_script(&stored, &dates).unwrap();
         assert!(script.clone().cast::<Array>()[1].is::<Time>());
