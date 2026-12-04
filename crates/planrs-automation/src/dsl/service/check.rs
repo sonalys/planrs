@@ -15,7 +15,7 @@ use super::catalog::{
 use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
-use super::scan::MAX_ADDRESS_BYTES;
+use super::scan::{Call, MAX_ADDRESS_BYTES, scan};
 use super::times::parse_time;
 use super::tokens::{Chars, is_name_char};
 use crate::Handle;
@@ -115,7 +115,8 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
         };
     };
     let refused = compiled.err();
-    let mut checker = Checker::new(env, true);
+    let chips = chips(expression);
+    let mut checker = Checker::new(env, &chips, true);
     let typed = checker.expr(&tree);
     let failed = checker
         .diagnostics
@@ -147,7 +148,7 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
 /// it does not read it.
 pub(super) fn type_of(expression: &str, env: &Env) -> Typed {
     parse(expression).map_or(Typed::plain(Type::Any), |tree| {
-        Checker::new(env, false).expr(&tree)
+        Checker::new(env, &chips(expression), false).expr(&tree)
     })
 }
 
@@ -162,7 +163,8 @@ pub fn to_run(expression: &str, env: &Env) -> String {
     let Some(tree) = parse(expression) else {
         return expression.to_owned();
     };
-    let mut checker = Checker::new(env, false);
+    let chips = chips(expression);
+    let mut checker = Checker::new(env, &chips, false);
     let _ = checker.expr(&tree);
     let mut zeros = checker.zeros;
     if zeros.is_empty() {
@@ -186,6 +188,15 @@ pub fn to_run(expression: &str, env: &Env) -> String {
         text.splice(index..index, marker.chars());
     }
     text.into_iter().collect()
+}
+
+/// The UTF-16 spans of the chips of `expression` (DR-0070).
+fn chips(expression: &str) -> Vec<(usize, usize)> {
+    scan(expression)
+        .into_iter()
+        .filter(Call::is_chip)
+        .map(|call| (call.from, call.to))
+        .collect()
 }
 
 /// Whether a value of `actual` fits where `expected` is needed. An object
@@ -446,6 +457,9 @@ fn no_field(name: &str, fields: &BTreeMap<String, Type>) -> String {
 
 struct Checker<'a> {
     env: &'a Env,
+    /// Where the expression's chips are (DR-0070): the `value` and `old`
+    /// calls [`scan`] takes as chips, by their UTF-16 spans.
+    chips: &'a [(usize, usize)],
     /// Whether to ask the engine about a function the catalog lacks; only
     /// what is reported depends on it.
     ask_engine: bool,
@@ -471,9 +485,10 @@ pub(super) const DURATION_ZERO: &str = "duration";
 pub(super) const NUMBER_ZERO: &str = "number";
 
 impl<'a> Checker<'a> {
-    const fn new(env: &'a Env, ask_engine: bool) -> Self {
+    const fn new(env: &'a Env, chips: &'a [(usize, usize)], ask_engine: bool) -> Self {
         Self {
             env,
+            chips,
             ask_engine,
             diagnostics: Vec::new(),
             zeros: Vec::new(),
@@ -505,7 +520,7 @@ impl<'a> Checker<'a> {
 
     /// What `expr` gives, nothing reported.
     fn quietly(&self, expr: &Expr) -> Typed {
-        Checker::new(self.env, false).expr(expr)
+        Checker::new(self.env, self.chips, false).expr(expr)
     }
 
     /// Reports what of `expr`, giving `typed`, does not fit `expected`: in
@@ -799,8 +814,10 @@ impl<'a> Checker<'a> {
     /// FR-AUTO-112, FR-AUTO-113 (DR-0070): a value of the page is written
     /// by its address, one text literal naming a value, which the field
     /// shows as a chip, and has the type the address gives; anything else
-    /// is refused at the argument, and a call after a `.` at the call. The
-    /// label the address holds is read by nothing.
+    /// is refused at the argument, and a call after a `.`, or one that is
+    /// no chip as [`scan`] reads it (`value ("…")`, `` value(`…`) ``,
+    /// `value(("…"))`, `value("…",)`), at the call. The label the address
+    /// holds is read by nothing.
     fn addressed(&mut self, args: &[Expr], method: bool, call: (usize, usize)) -> Type {
         const PICK: &str = "type # and pick a value";
         if method {
@@ -820,6 +837,20 @@ impl<'a> Checker<'a> {
                 format!("A value's address holds at most {MAX_ADDRESS_BYTES} bytes: {PICK}")
             }
             Kind::Str(text) => match serde_json::from_str::<Handle>(text) {
+                // FR-AUTO-114: only as the field writes it, one chip, so
+                // each value an expression reads is one its chips name.
+                Ok(_) if !self.chips.contains(&call) => {
+                    self.report(
+                        call.0,
+                        call.1,
+                        Severity::Error,
+                        format!(
+                            "A value is written exactly as value(\"<address>\"), one text \
+                             with nothing around it: {PICK}"
+                        ),
+                    );
+                    return Type::Any;
+                }
                 Ok(handle) => return handle.ty(),
                 Err(_) => format!("This is no value's address: {PICK}"),
             },
@@ -1177,7 +1208,7 @@ impl<'a> Checker<'a> {
             }
             env.insert(param.text.clone(), ty.clone());
         }
-        let mut inner = Checker::new(&env, self.ask_engine);
+        let mut inner = Checker::new(&env, self.chips, self.ask_engine);
         let typed = inner.expr(body);
         self.diagnostics.append(&mut inner.diagnostics);
         self.zeros.append(&mut inner.zeros);
@@ -1853,6 +1884,30 @@ mod tests {
                 "{expression}"
             );
         }
+        // A sound address in a call the scanner takes for no chip, at the
+        // call: one definition of a chip (FR-AUTO-114).
+        let exactly = format!(
+            "A value is written exactly as value(\"<address>\"), one text with nothing \
+             around it: {pick}"
+        );
+        for expression in [
+            format!("value ({status:?})"),
+            format!("value(`{status}`)"),
+            format!("old(({status:?}))"),
+            format!("value({status:?},)"),
+        ] {
+            let found = only(&expression, None);
+            assert_eq!(
+                found,
+                error(0, expression.encode_utf16().count(), &exactly),
+                "{expression}"
+            );
+        }
+        // Inside a template's `${…}`, the same chip is one.
+        assert_eq!(
+            clean(&format!("`${{{}}}!`", chip("old", &status))),
+            Type::String
+        );
         // After a `.`, at the call.
         let expression = format!("{status:?}.value()");
         assert_eq!(

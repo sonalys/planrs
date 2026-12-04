@@ -323,6 +323,45 @@ mod tests {
         );
     }
 
+    const NOT_YET: &str = "values written in place, value(…) and old(…), cannot be saved yet: \
+                           pick the value under What and use its name";
+
+    // DR-0070: until the automation's values are derived from its chips
+    // (package 2), a chip would run as nothing, so a call of `value` or
+    // `old` is refused wherever it is, and nothing is refused for `old.x`.
+    #[test]
+    fn values_in_place_are_refused_until_they_are_derived() {
+        let status = format!(
+            "{:?}",
+            json!({ "kind": "property", "name": "Status", "type": "string" }).to_string()
+        );
+        for (index, condition) in [
+            format!("value({status}) != \"Done\""),
+            format!("old({status}) == status"),
+            format!("value ({status}) != \"Done\""),
+            format!("value({status}).len() % 2 == 0"),
+            format!("`${{value({status})}}` != \"\""),
+            "value(1) == 1".to_owned(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut automation = mark_done();
+            automation.conditions = vec![condition.clone()];
+            let problems = analyze(&automation).unwrap_err();
+            assert_eq!(
+                (problems[0].part, problems[0].message.as_str()),
+                (Part::Condition(0), NOT_YET),
+                "{index}: {condition}"
+            );
+        }
+        let mut automation = mark_done();
+        automation.conditions = vec![
+            "old.status != status && \"value(\\\"x\\\")\" != status // value(\"y\")".to_owned(),
+        ];
+        assert!(analyze(&automation).is_ok());
+    }
+
     // FR-AUTO-122 (DR-0070): a value written in place counts 16 bytes
     // toward an expression's 2,048, whatever its address; an address holds
     // at most 4,096, refused where it is.
@@ -342,9 +381,16 @@ mod tests {
             automation.conditions = vec![condition];
             analyze(&automation)
         };
-        assert!(with(format!("{chip} != \"Done\"")).is_ok());
+        // Within the limit as counted, refused only as not yet derived
+        // (`values_in_place_are_refused_until_they_are_derived`).
         let room = MAX_EXPRESSION_BYTES - dsl::CHIP_BYTES - " != \"\"".len();
-        assert!(with(format!("{chip} != \"{}\"", "a".repeat(room))).is_ok());
+        for condition in [
+            format!("{chip} != \"Done\""),
+            format!("{chip} != \"{}\"", "a".repeat(room)),
+        ] {
+            let problems = with(condition).unwrap_err();
+            assert_eq!(problems[0].message, NOT_YET);
+        }
         let problems = with(format!("{chip} != \"{}\"", "a".repeat(room + 1))).unwrap_err();
         assert_eq!(
             (problems[0].part, problems[0].message.as_str()),

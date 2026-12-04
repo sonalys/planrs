@@ -1506,6 +1506,20 @@ Until then they stand as written.
   A run's `Write` names a block's field by `block` and stores its bare
   value (`values::field_value`).
 
+- Values in place (DR-0070), until package 2 derives an automation's
+  values from its chips: the checker types `value("<address>")` and
+  `old("<address>")` only where `scan` (`src/dsl/service/scan.rs`) finds
+  a chip, so the checker and the scanner hold one definition of a chip;
+  and the analysis (`check_expression` in `src/analysis.rs`) refuses any
+  call of `value` or `old` in an expression ("cannot be saved yet"),
+  since a chip would run as nothing. Package 2 replaces that refusal with
+  the derivation (`FR-AUTO-114`). The analysis measures an expression as
+  written (at most 65,536 bytes) before it scans it, then refuses a chip
+  whose address passes 4,096 bytes, then counts the rest
+  (`values_in_place_are_refused_until_they_are_derived` and
+  `an_expression_counts_a_chip_as_sixteen_bytes` in the crate's
+  `src/lib.rs`).
+
 ## Open questions
 
 - Should a scheduled automation keep running after its author leaves the

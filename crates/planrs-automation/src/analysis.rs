@@ -252,6 +252,17 @@ fn check_expression(
             ),
         )];
     }
+    // Values written in place run once the automation's values are derived
+    // from them (DR-0070, package 2, which replaces this refusal); until
+    // then a chip would run as nothing, so no automation holds a call of
+    // `value` or `old`.
+    if !calls.is_empty() {
+        return vec![Problem::new(
+            part,
+            "values written in place, value(…) and old(…), cannot be saved yet: \
+             pick the value under What and use its name",
+        )];
+    }
     if let Err(error) = engine::compile(bindings, expression) {
         return vec![Problem::new(part, error)];
     }
