@@ -894,6 +894,42 @@ have ids; from package 6a the properties of a page do too.
   property by its id) reached `main` before this amendment; it stores no
   chip, so nothing on `main` names a property by its name in a chip.
 
+Settled with package 6a-2 (the core, which nothing calls until 6a-3):
+
+- **The namespace** is `UUIDv5(NAMESPACE_URL, "urn:planrs:property-id")`,
+  `3bc97b97-d2d8-5c47-b0c6-48f98cb33459` (`PROPERTY_ID_NAMESPACE` in
+  `src/crdt/property_ids.rs`). Its fixture is three page id and name pairs
+  with their ids, computed with Python's `uuid.uuid5` and frozen in
+  `derived_ids_match_the_frozen_vectors`. A page id is accepted in either
+  case and lower-cased; one that is no hyphenated UUID derives nothing.
+- **The trim** lists its 26 characters (`NAME_SPACE`: the 25 of
+  `White_Space` and U+FEFF) rather than calling either language's trim; a
+  test holds the list to Rust's `char::is_whitespace` plus U+FEFF over
+  every code point. `trimPropertyName` exports it to the browser.
+- **Both ids come from the `uuid` crate** (features `v4`, `v5`, `js`,
+  shared by the server and the WASM build): v5 hashes with `sha1_smol`, and
+  v4 draws from the browser's `crypto.getRandomValues` in WASM and the
+  operating system's source on the server.
+- **An id is read only when it is a lower-case hyphenated UUID**: a names
+  entry under any other key (a system key's among them) names no property,
+  so no system key is ever read as a user property (`FR-PROP-091`).
+- **`created` written** is the creating device's clock in ms when it lies
+  between 0 and 2^53 − 1, and absent otherwise; read, an integer no
+  JavaScript number holds exactly (what a BigInt is once Yrs decodes it)
+  is absent, as NaN, the infinities, negatives, and non-numbers are; -0
+  reads as 0.
+- **A rename keeps the whole entry** (its `created` and any field another
+  writer stored) and sets only `name`; an unchanged entry writes nothing.
+- **The removal that meets a rename and a value edit from one device**
+  follows Yrs's order of the two clients, the larger client id last: the
+  remover last keeps it removed; the editor last brings it back with the
+  editor's name and value (fixed-client tests in
+  `src/crdt/property_ids/tests.rs`).
+- **A create refuses** an empty name, a system key's, and one a property
+  read on the page shows (`FR-PROP-100`), as a rename does for a name
+  another property shows; a write by an id the page does not read is
+  refused.
+
 ## Consequences
 
 - **Positive** — The stored representation no longer depends on an editor:
@@ -1040,6 +1076,11 @@ unread, until a general sweep.
   `plain_to_rich_text`, `mentioned_in_html`, `write_automation_properties`,
   `mod wasm`; `src/update_skim.rs` — root kinds; `src/workspace_core.rs` —
   properties read after every applied update.
+- `src/crdt/property_ids.rs` — properties by id (l): `PROPERTY_NAMES_ROOT`,
+  `SYSTEM_PROPERTY_KEYS`, `PROPERTY_ID_NAMESPACE`, `trim_property_name`,
+  `derived_property_id`, the tolerant names reader, `create_property`,
+  `rename_property`, `set_property_value`, `remove_property_by_id`,
+  `properties_by_id`, `project_by_name`.
 - `web/src/lib/editor/editorSchema.ts`, `virtualSections.ts`,
   `sectionContent.ts`, `schemaFit.ts`, `schemaFingerprint.json`,
   `richText.ts`; `web/src/lib/components/editor/RichTextEditor.svelte`
