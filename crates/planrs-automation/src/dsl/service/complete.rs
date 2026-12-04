@@ -3,7 +3,7 @@
 //! members of the `time` package, and the fields an object literal may
 //! still have.
 
-use super::catalog::{Form, Function, MEMBER, functions, returns_name, signature};
+use super::catalog::{Form, Function, USER, functions, returns_name, signature};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of,
@@ -486,8 +486,8 @@ fn members(receiver: &Typed) -> Vec<Offer> {
             });
         }
     }
-    // FR-AUTO-107: a member is written `member("<id>")`, never as a method.
-    for function in calls().filter(|function| function.id != MEMBER) {
+    // FR-AUTO-107: a user is written `user("<id>")`, never as a method.
+    for function in calls().filter(|function| function.id != USER) {
         let Some(first) = function.params.first() else {
             continue;
         };
@@ -549,7 +549,7 @@ fn package_members() -> Vec<Offer> {
 
 /// Where a name may be written: the automation's values, the names every
 /// expression has, `true`, `false`, `if`, `time`, then every function;
-/// `member(` first where `expected` is a member.
+/// `user(` first where `expected` is a user.
 fn names(env: &Env, expected: Option<&Type>) -> Vec<Offer> {
     let mut offers: Vec<Offer> = env
         .iter()
@@ -623,9 +623,9 @@ fn names(env: &Env, expected: Option<&Type>) -> Vec<Offer> {
             insert: format!("{}(", function.name),
             gives: result(function, &args),
         };
-        // FR-AUTO-107: where a member is expected, `member(` comes first;
-        // the ranking keeps the order of offers it ranks alike.
-        if function.id == MEMBER && expected == Some(&Type::User) {
+        // FR-AUTO-107: where a user is expected, `user(` comes first; the
+        // ranking keeps the order of offers it ranks alike.
+        if function.id == USER && expected == Some(&Type::User) {
             offers.insert(0, offer);
         } else {
             offers.push(offer);
@@ -1065,27 +1065,27 @@ mod tests {
         );
     }
 
-    // FR-AUTO-107: where a member is expected, `member(` comes first; it is
+    // FR-AUTO-107: where a user is expected, `user(` comes first; it is
     // never offered after a `.`. FR-AUTO-108: a list offers `contains`.
     #[test]
-    fn a_member_is_offered_by_its_id_first_where_one_is_expected() {
+    fn a_user_is_offered_by_their_id_first_where_one_is_expected() {
         let offered = at_end("", Some(&Type::User));
-        assert_eq!(offered[0].label, "member");
+        assert_eq!(offered[0].label, "user");
         assert_eq!(offered[0].kind, CompletionKind::Function);
-        assert_eq!(offered[0].insert, "member(");
-        assert_eq!(offered[0].detail, "(text) → a member");
-        let offered = at_end("me", Some(&Type::User));
-        assert_eq!(offered[0].label, "member");
+        assert_eq!(offered[0].insert, "user(");
+        assert_eq!(offered[0].detail, "(text) → a user");
+        let offered = at_end("us", Some(&Type::User));
+        assert_eq!(offered[0].label, "user");
         // Elsewhere it waits its turn among the functions.
         let anywhere = at_end("", None);
         let position = anywhere
             .iter()
-            .position(|completion| completion.label == "member")
+            .position(|completion| completion.label == "user")
             .unwrap();
         assert!(position > 13, "{:?}", labels(&anywhere));
         for receiver in ["status.", "\"a\".", "tags[0].", "task.label."] {
             assert!(
-                !labels(&at_end(receiver, None)).contains(&"member"),
+                !labels(&at_end(receiver, None)).contains(&"user"),
                 "{receiver}"
             );
         }

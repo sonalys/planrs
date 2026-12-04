@@ -9,9 +9,9 @@
 use std::collections::BTreeMap;
 
 use super::catalog::{
-    Class, Form, Function, MEMBER, Returns, aggregated, functions, takes_function, value_index,
+    Class, Form, Function, Returns, USER, aggregated, functions, takes_function, value_index,
 };
-use super::functions::is_member_id;
+use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
 use super::times::parse_time;
@@ -210,7 +210,7 @@ pub(super) fn fits(actual: &Typed, expected: &Type) -> bool {
 }
 
 /// Whether a value of `ty` is held as text: text, a link, a colour, a
-/// page, a member (an expression reads the last three as their text).
+/// page, a user (an expression reads the last three as their text).
 const fn is_text(ty: &Type) -> bool {
     matches!(
         ty,
@@ -388,7 +388,7 @@ const fn fixed(returns: Returns) -> Option<Type> {
         Returns::Float => Some(Type::Float),
         Returns::Time => Some(Type::Time),
         Returns::Duration => Some(Type::Duration),
-        Returns::Member => Some(Type::User),
+        Returns::User => Some(Type::User),
         Returns::Number
         | Returns::Item
         | Returns::Same
@@ -646,8 +646,8 @@ impl<'a> Checker<'a> {
                             (expr.from, expr.to),
                         );
                         if let Some(chosen) = chosen {
-                            if chosen.id == MEMBER {
-                                self.member_id(arg_exprs);
+                            if chosen.id == USER {
+                                self.user_id(arg_exprs);
                             }
                             let ty = self.lambdas(chosen, &function.text, arg_exprs, &args, ty);
                             self.zero(chosen, &ty, expr, *method, args.len());
@@ -751,17 +751,17 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// FR-AUTO-107: a member is written by its id, as text in the form of
+    /// FR-AUTO-107: a user is written by their id, as text in the form of
     /// one, which the field shows as a mention; anything else is refused
     /// at the argument.
-    fn member_id(&mut self, args: &[Expr]) {
+    fn user_id(&mut self, args: &[Expr]) {
         let Some(id) = args.first() else {
             return;
         };
         let message = match &id.kind {
-            Kind::Str(text) if is_member_id(text) => return,
-            Kind::Str(text) => format!("‘{text}’ is no member's id: type @ and pick a member"),
-            _ => "A member is written by its id, as text: type @ and pick a member".to_owned(),
+            Kind::Str(text) if is_user_id(text) => return,
+            Kind::Str(text) => format!("‘{text}’ is no user's id: type @ and pick a user"),
+            _ => "A user is written by their id, as text: type @ and pick a user".to_owned(),
         };
         self.report(id.from, id.to, Severity::Error, message);
     }
@@ -1335,7 +1335,7 @@ mod tests {
             ("due".to_owned(), Type::Time),
             ("link".to_owned(), Type::Url),
             ("page".to_owned(), Type::Reference),
-            ("member".to_owned(), Type::User),
+            ("user".to_owned(), Type::User),
             ("done".to_owned(), Type::Boolean),
             (
                 "tags".to_owned(),
@@ -1369,7 +1369,7 @@ mod tests {
             ("due", json!("2026-12-01")),
             ("link", json!("https://example.com")),
             ("page", json!("p1")),
-            ("member", json!("u1")),
+            ("user", json!("u1")),
             ("done", json!(false)),
             ("tags", json!(["a"])),
             ("dates", json!(["2026-12-01", "2026-12-24"])),
@@ -1776,13 +1776,13 @@ mod tests {
     }
 
     #[test]
-    fn links_pages_and_members_are_text() {
+    fn links_pages_and_users_are_text() {
         for expression in [
             "link.contains(\"example\")",
             "starts_with(link, \"https\")",
             "lower(page).ends_with(\"x\")",
-            "length(member) > 3",
-            "member == \"u1\"",
+            "length(user) > 3",
+            "user == \"u1\"",
             "page + \"!\" == \"\"",
         ] {
             clean(expression);
@@ -1795,73 +1795,70 @@ mod tests {
 
     /// `env` with an `owner` (Ana) and `assignees` (Ana and Ben), and
     /// their values as a run binds them.
-    fn with_members() -> (Env, Vec<(&'static str, Dynamic)>) {
+    fn with_users() -> (Env, Vec<(&'static str, Dynamic)>) {
         let mut env = env();
-        let members = Type::List {
+        let users = Type::List {
             item: Some(Box::new(Type::User)),
         };
         env.insert("owner".to_owned(), Type::User);
-        env.insert("assignees".to_owned(), members.clone());
+        env.insert("assignees".to_owned(), users.clone());
         let mut values = values();
         values.push(("owner", to_script(&json!(ANA), &Type::User).unwrap()));
-        values.push((
-            "assignees",
-            to_script(&json!([ANA, BEN]), &members).unwrap(),
-        ));
+        values.push(("assignees", to_script(&json!([ANA, BEN]), &users).unwrap()));
         (env, values)
     }
 
-    // FR-AUTO-107: `member("<id>")` gives a member, written only by an id
-    // in lower case; anything else is refused at the argument, and a run
-    // given it gives nothing. A value named `member` is still a name.
+    // FR-AUTO-107: `user("<id>")` gives a user, written only by an id in
+    // lower case; anything else is refused at the argument, and a run given
+    // it gives nothing. A value named `user` is still a name.
     #[test]
-    fn members_are_written_by_their_id() {
-        let written = format!("member(\"{ANA}\")");
+    fn users_are_written_by_their_id() {
+        let written = format!("user(\"{ANA}\")");
         assert_eq!(clean(&written), Type::User);
         assert_eq!(stored(&written), json!(ANA));
         assert_eq!(check(&written, &env(), Some(&Type::User)).diagnostics, []);
-        let members = Type::List {
+        let users = Type::List {
             item: Some(Box::new(Type::User)),
         };
         assert_eq!(
-            check(&format!("[{written}]"), &env(), Some(&members)).diagnostics,
+            check(&format!("[{written}]"), &env(), Some(&users)).diagnostics,
             []
         );
-        // The automation's `member` (u1) and the function side by side.
-        let both = format!("member != member(\"{ANA}\")");
+        // The automation's `user` (u1) and the function side by side.
+        let both = format!("user != user(\"{ANA}\")");
         assert_eq!(clean(&both), Type::Boolean);
         assert_eq!(stored(&both), json!(true));
-        assert_eq!(clean("length(member)"), Type::Integer);
+        assert_eq!(clean("length(user)"), Type::Integer);
 
         let upper = ANA.to_uppercase();
         for (expression, part, message) in [
             (
-                "member(\"abc\")".to_owned(),
+                "user(\"abc\")".to_owned(),
                 "\"abc\"",
-                "‘abc’ is no member's id: type @ and pick a member".to_owned(),
+                "‘abc’ is no user's id: type @ and pick a user".to_owned(),
             ),
             (
-                format!("member(\"{upper}\")"),
+                format!("user(\"{upper}\")"),
                 "\"",
-                format!("‘{upper}’ is no member's id: type @ and pick a member"),
+                format!("‘{upper}’ is no user's id: type @ and pick a user"),
             ),
             (
-                "owner == member(status)".to_owned(),
+                "owner == user(status)".to_owned(),
                 "status",
-                "A member is written by its id, as text: type @ and pick a member".to_owned(),
+                "A user is written by their id, as text: type @ and pick a user".to_owned(),
             ),
             (
-                "member(())".to_owned(),
+                "user(())".to_owned(),
                 "()",
-                "A member is written by its id, as text: type @ and pick a member".to_owned(),
+                "A user is written by their id, as text: type @ and pick a user".to_owned(),
             ),
             (
-                format!("member(\"{ANA}\" + \"\")"),
+                format!("user(\"{ANA}\" + \"\")"),
                 "\"",
-                "A member is written by its id, as text: type @ and pick a member".to_owned(),
+                "A user is written by their id, as text: type @ and pick a user".to_owned(),
             ),
         ] {
-            let (env, _) = with_members();
+            let (env, _) = with_users();
             let found = check(&expression, &env, None);
             assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
             let (from, _) = span(&expression, part);
@@ -1873,44 +1870,44 @@ mod tests {
             );
         }
         assert_eq!(
-            only("member(1)", None).message,
-            "‘member’ takes text; got a whole number"
+            only("user(1)", None).message,
+            "‘user’ takes text; got a whole number"
         );
         assert_eq!(
-            only("member()", None).message,
-            "‘member’ takes text; got nothing"
+            only("user()", None).message,
+            "‘user’ takes text; got nothing"
         );
-        // A run never fails on an id: anything that is no member's gives
+        // A run never fails on an id: anything that is no user's gives
         // nothing.
         for expression in [
-            "member(\"abc\")".to_owned(),
-            format!("member(\"{upper}\")"),
-            format!("member(\" {ANA}\")"),
-            "member(())".to_owned(),
-            "member(1)".to_owned(),
-            "member(status)".to_owned(),
+            "user(\"abc\")".to_owned(),
+            format!("user(\"{upper}\")"),
+            format!("user(\" {ANA}\")"),
+            "user(())".to_owned(),
+            "user(1)".to_owned(),
+            "user(status)".to_owned(),
         ] {
             assert_eq!(stored(&expression), Value::Null, "{expression}");
         }
     }
 
-    // FR-AUTO-108: members compare by their id, and `contains` on any list
+    // FR-AUTO-108: users compare by their id, and `contains` on any list
     // is `has`; nothing contains nothing.
     #[test]
-    fn members_compare_by_id_and_lists_contain_them() {
-        let (env, values) = with_members();
+    fn users_compare_by_id_and_lists_contain_them() {
+        let (env, values) = with_users();
         for (expression, expected) in [
-            (format!("owner == member(\"{ANA}\")"), true),
-            (format!("owner != member(\"{BEN}\")"), true),
-            (format!("member(\"{ANA}\") == member(\"{ANA}\")"), true),
+            (format!("owner == user(\"{ANA}\")"), true),
+            (format!("owner != user(\"{BEN}\")"), true),
+            (format!("user(\"{ANA}\") == user(\"{ANA}\")"), true),
             (format!("owner == \"{ANA}\""), true),
-            (format!("assignees.has(member(\"{BEN}\"))"), true),
-            (format!("assignees.contains(member(\"{ANA}\"))"), true),
-            (format!("contains(assignees, member(\"{BEN}\"))"), true),
-            (format!("assignees.contains(member(\"{CAL}\"))"), false),
-            (format!("!assignees.contains(member(\"{CAL}\"))"), true),
+            (format!("assignees.has(user(\"{BEN}\"))"), true),
+            (format!("assignees.contains(user(\"{ANA}\"))"), true),
+            (format!("contains(assignees, user(\"{BEN}\"))"), true),
+            (format!("assignees.contains(user(\"{CAL}\"))"), false),
+            (format!("!assignees.contains(user(\"{CAL}\"))"), true),
             (
-                format!("assignees.contains(owner) && owner == member(\"{ANA}\")"),
+                format!("assignees.contains(owner) && owner == user(\"{ANA}\")"),
                 true,
             ),
             ("tags.contains(\"a\")".to_owned(), true),
@@ -1918,7 +1915,7 @@ mod tests {
             ("dates.contains(today)".to_owned(), false),
             ("[1, 2].contains(2)".to_owned(), true),
             ("tasks.map(|t| t.label).contains(\"Plan\")".to_owned(), true),
-            (format!("().contains(member(\"{ANA}\"))"), false),
+            (format!("().contains(user(\"{ANA}\"))"), false),
             ("().contains(\"a\")".to_owned(), false),
             ("status.contains(\"oi\")".to_owned(), true),
         ] {
@@ -1932,7 +1929,7 @@ mod tests {
         let found = check("assignees.contains(1)", &env, None);
         assert_eq!(
             found.diagnostics[0].message,
-            "‘contains’ takes text, text; or []anything, an item of the list; got []member, a \
+            "‘contains’ takes text, text; or []anything, an item of the list; got []user, a \
              whole number"
         );
         assert_eq!(
@@ -2204,7 +2201,7 @@ mod tests {
             ("time_duration", _) => &["\"1h30m\""],
             ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
             // FR-AUTO-107: only an id written there.
-            (MEMBER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
+            (USER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
             (_, Class::Any) => &["1", "\"a\"", "[1]", "true", "today"],
             (_, Class::Text) => &["\"abc\"", "status"],
             (_, Class::Number) => &["2", "2.5"],
@@ -2351,9 +2348,9 @@ mod tests {
                 let found = check(&expression, &env(), None);
                 let value = run(&expression, &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
-                // FR-AUTO-107: a member is written by its id, which the
+                // FR-AUTO-107: a user is written by their id, which the
                 // checker asks for; a run given nothing gives nothing.
-                if function.id == MEMBER {
+                if function.id == USER {
                     assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
                     assert!(value.is_unit(), "{expression} gave {value:?}");
                     continue;
