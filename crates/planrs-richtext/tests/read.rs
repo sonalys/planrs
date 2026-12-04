@@ -187,7 +187,7 @@ fn pm_json_input_keeps_unknown_content_until_conformed() {
     let nodes = from_pm_json(&json).expect("a doc");
     assert_eq!(
         serialize(&nodes),
-        r#"<rich-text v="1"><paragraph>old name</paragraph><p textAlign="left"><b><mark:bold>x</mark:bold></b><userMention label="Ann" userId="u1"/></p></rich-text>"#
+        r#"<rich-text v="1"><paragraph>old name</paragraph><p textAlign="left"><b><mark:bold>x<userMention label="Ann" userId="u1"/></mark:bold></b></p></rich-text>"#
     );
     assert_eq!(
         serialize(&conform(&nodes)),

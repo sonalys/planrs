@@ -26,6 +26,7 @@
 //! nesting a stored tree may have.
 
 mod canonical;
+mod cost;
 mod diff;
 mod pm;
 mod read;
@@ -35,13 +36,14 @@ mod vocab;
 mod xml;
 
 pub use canonical::{Scope, conform, is_canonical_v1};
+pub use cost::diff_work;
 pub use diff::{ApplyError, Edit, MarkChanges, Path, apply, diff_plain, diff_rich};
 pub use pm::{PmError, from_pm_json, from_pm_json_str, to_pm_json};
 pub use read::{Reference, literal, mentions, plain_text, references};
 pub use stored::{StoredError, from_stored_json, to_stored_json};
 pub use tree::{Attrs, Element, Marks, Node, Text, depth, normalize, width};
 pub use vocab::{MARK_ORDER, names_json};
-pub use xml::{Parsed, TooLarge, parse, parse_work, serialize};
+pub use xml::{MARK_COPY_FACTOR, MARK_COPY_SLACK, Parsed, TooLarge, parse, parse_work, serialize};
 
 /// How large a value written as text may be (`MAX_FIELD_BYTES` in
 /// `src/crdt.rs`): larger input is refused, never stored.

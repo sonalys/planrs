@@ -18,6 +18,7 @@ use serde_json::Value;
 use crate::canonical::{
     conform, conform_inline, conform_item_unit, conform_marks, conform_unit, known_attrs,
 };
+use crate::cost::{charge, marks_size};
 use crate::read::{self, Leaf, LeafKind, block_units, inline_text, text_nodes};
 use crate::tree::{Attrs, Element, Marks, Node, Text, merge_runs, width};
 use crate::vocab::{self, MARK_ORDER};
@@ -137,6 +138,10 @@ pub fn diff_plain(old: &[Node], new: &str) -> Vec<Edit> {
 /// longer than the shorter one.
 fn common_ends<A, B>(old: &[A], new: &[B], same: impl Fn(&A, &B) -> bool) -> (usize, usize) {
     let shorter = old.len().min(new.len());
+    let same = |a: &A, b: &B| {
+        charge(1);
+        same(a, b)
+    };
     let prefix = old.iter().zip(new).take_while(|(a, b)| same(a, b)).count();
     let suffix = old
         .iter()
@@ -215,9 +220,11 @@ fn myers<T: PartialEq>(old: &[T], new: &[T], cap: usize) -> Option<Vec<(usize, u
                 && y >= 0
                 && old.get(usize::try_from(x).ok()?) == new.get(usize::try_from(y).ok()?)
             {
+                charge(1);
                 x += 1;
                 y += 1;
             }
+            charge(1);
             if let Some(cell) = frontier.get_mut(slot(diagonal)) {
                 *cell = x;
             }
@@ -292,13 +299,19 @@ fn diff_blocks(
         };
         // A block that reads as nothing is not aligned, and stays.
         if let Some(node) = read {
-            old_keys.push(spell(std::slice::from_ref(&node)));
+            let key = spell(std::slice::from_ref(&node));
+            charge(key.len());
+            old_keys.push(key);
             visible.push(unit);
         }
     }
     let new_keys: Vec<String> = new
         .iter()
-        .map(|node| spell(std::slice::from_ref(node)))
+        .map(|node| {
+            let key = spell(std::slice::from_ref(node));
+            charge(key.len());
+            key
+        })
         .collect();
     let (pairs, capped) = align(&old_keys, &new_keys, MAX_EDITS);
     let total = width(old);
@@ -563,6 +576,7 @@ fn diff_inline(
             }),
         }
     }
+    charge(units.len() + fresh.len());
     // A character of an element the format does not list reads without
     // marks, so it matches only a character without marks.
     let (prefix, suffix) = common_ends(&units, &fresh, |a, b| {
@@ -675,51 +689,82 @@ fn diff_inline(
 }
 
 /// New units as nodes: runs of characters with equal marks, and elements.
+/// Characters of one source run share its marks, so marks are compared and
+/// copied once per run, not once per character.
 fn runs(units: &[NewUnit<'_>]) -> Vec<Node> {
     let mut nodes: Vec<Node> = Vec::new();
+    let mut source: Option<&Marks> = None;
     for unit in units {
-        match (&unit.content, unit.marks) {
-            (Content::Char(c), Some(marks)) => {
-                if let Some(Node::Text(last)) = nodes.last_mut()
-                    && &last.marks == marks
-                {
-                    last.text.push(*c);
-                    continue;
-                }
-                nodes.push(Node::marked(c.to_string(), marks.clone()));
+        charge(1);
+        let (Content::Char(c), Some(marks)) = (&unit.content, unit.marks) else {
+            nodes.push(unit.node.clone());
+            source = None;
+            continue;
+        };
+        if let Some(Node::Text(last)) = nodes.last_mut() {
+            let same_source = source.is_some_and(|source| std::ptr::eq(source, marks));
+            if same_source || {
+                charge(marks_size(marks));
+                last.marks == *marks
+            } {
+                last.text.push(*c);
+                source = Some(marks);
+                continue;
             }
-            _ => nodes.push(unit.node.clone()),
         }
+        charge(marks_size(marks));
+        nodes.push(Node::marked(c.to_string(), marks.clone()));
+        source = Some(marks);
     }
     nodes
 }
 
 /// The formatting that makes kept characters carry the new marks: one
-/// edit per run of positions with the same change.
+/// edit per run of positions with the same change. The change is worked
+/// out once per span of characters that share their stored and their new
+/// marks.
 fn formats<'o, 'n>(
     pairs: impl Iterator<Item = (&'o OldUnit<'o>, &'n NewUnit<'n>)>,
     path: &[usize],
 ) -> Vec<Edit> {
-    let mut out: Vec<Edit> = Vec::new();
+    let mut spans: Vec<(&Marks, &Marks, usize, usize)> = Vec::new();
     for (old, new) in pairs {
+        charge(1);
         let (Some(stored), Some(wanted), None) = (old.marks, new.marks, old.owner) else {
             continue;
         };
-        let changes = mark_changes(stored, wanted);
-        if changes.is_empty() {
-            continue;
-        }
-        if let Some(Edit::Format { at, len, marks, .. }) = out.last_mut()
+        if let Some((last_stored, last_wanted, at, len)) = spans.last_mut()
+            && std::ptr::eq(*last_stored, stored)
+            && std::ptr::eq(*last_wanted, wanted)
             && *at + *len == old.pos
-            && *marks == changes
         {
             *len += old.size;
             continue;
         }
+        spans.push((stored, wanted, old.pos, old.size));
+    }
+    let mut out: Vec<Edit> = Vec::new();
+    for (stored, wanted, at, len) in spans {
+        let changes = mark_changes(stored, wanted);
+        if changes.is_empty() {
+            continue;
+        }
+        if let Some(Edit::Format {
+            at: last_at,
+            len: last_len,
+            marks,
+            ..
+        }) = out.last_mut()
+            && *last_at + *last_len == at
+            && *marks == changes
+        {
+            *last_len += len;
+            continue;
+        }
         out.push(Edit::Format {
             parent: path.to_vec(),
-            at: old.pos,
-            len: old.size,
+            at,
+            len,
             marks: changes,
         });
     }
@@ -733,6 +778,7 @@ fn formats<'o, 'n>(
 /// its mark), so the changes are checked against what they leave until it
 /// reads as wanted. Nothing changes when it already does.
 fn mark_changes(stored: &Marks, wanted: &Marks) -> MarkChanges {
+    charge(marks_size(stored) + marks_size(wanted));
     let mut changes = MarkChanges::new();
     let mut after = stored.clone();
     for _ in 0..=MARK_ORDER.len() {

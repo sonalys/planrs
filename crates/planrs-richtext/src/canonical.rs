@@ -244,6 +244,7 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
 /// type, complete; `<mark>--<suffix>` as `<mark>` when `<mark>` itself
 /// reads as nothing; only `code` when `code` is among them.
 pub(crate) fn conform_marks(marks: &Marks) -> Marks {
+    crate::cost::charge(1 + crate::cost::marks_size(marks));
     let mut out = Marks::new();
     for (key, value) in marks {
         let Some(mark) = vocab::mark_base(key) else {

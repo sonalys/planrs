@@ -10,7 +10,10 @@
 
 use std::fmt::Write as _;
 
-use planrs_richtext::{Limits, MAX_MARK_NESTING, parse_work};
+use planrs_richtext::{
+    Limits, MARK_COPY_FACTOR, MARK_COPY_SLACK, MAX_MARK_NESTING, Node, Parsed, diff_plain,
+    diff_rich, diff_work, parse, parse_work, plain_text, serialize,
+};
 
 /// The most work the parser may do per byte of any input.
 const WORK_PER_BYTE: usize = 64;
@@ -66,6 +69,14 @@ fn literal_text(n: usize) -> String {
     "plain text ".repeat(n)
 }
 
+fn one_link_over_many_runs(n: usize) -> String {
+    doc(&format!(
+        "<p><link href=\"https://example.com/{}\">{}</link></p>",
+        "x".repeat(20),
+        "a<br/>".repeat(n)
+    ))
+}
+
 fn entities_without_end(n: usize) -> String {
     doc(&format!("<p>{}</p>", "&amp".repeat(n)))
 }
@@ -79,6 +90,7 @@ const SHAPES: &[(&str, Build)] = &[
     ("malformed at the very end", malformed_at_the_end),
     ("literal text", literal_text),
     ("references that never end", entities_without_end),
+    ("one link over many runs", one_link_over_many_runs),
 ];
 
 #[test]
@@ -114,4 +126,156 @@ fn parsing_work_is_linear_in_the_input() {
 fn input_over_the_size_limit_is_not_parsed_at_all() {
     let big = "x".repeat(Limits::BODY.max_bytes + 1);
     assert_eq!(parse_work(&big, Limits::BODY), 0);
+}
+
+fn tree(xml: &str) -> Vec<Node> {
+    match parse(xml, Limits::BODY) {
+        Ok(Parsed::RichText(nodes)) => nodes,
+        other => panic!("not rich text: {other:?}"),
+    }
+}
+
+#[test]
+fn a_mark_copied_onto_runs_past_the_budget_reads_as_literal_text() {
+    // NFR-RELIABILITY-032: a 128 KB link over 20,000 runs would copy 2.5 GB.
+    let href = "x".repeat(128 * 1024);
+    let xml = doc(&format!(
+        "<p><link href=\"{href}\">{}</link></p>",
+        "a<br/>".repeat(20_000)
+    ));
+    assert!(xml.len() <= Limits::BODY.max_bytes);
+    assert!(matches!(parse(&xml, Limits::BODY), Ok(Parsed::Literal)));
+    assert!(parse_work(&xml, Limits::BODY) <= WORK_PER_BYTE * xml.len());
+    // Within the budget, the mark is read onto every run.
+    let fits = doc(&format!(
+        "<p><link href=\"{}\">{}</link></p>",
+        "x".repeat(100),
+        "a<br/>".repeat(1_000)
+    ));
+    assert!(matches!(
+        parse(&fits, Limits::BODY),
+        Ok(Parsed::RichText(_))
+    ));
+}
+
+#[test]
+fn the_canonical_form_is_linear_in_the_input() {
+    // The canonical form spells a mark once over the runs elements part, and
+    // no parsed value carries more marks than the budget, so its spelling
+    // stays within a fixed multiple of the input.
+    let inputs = [
+        one_link_over_many_runs(5_000),
+        doc(&format!(
+            "<p><mark:x k=\"{}\">{}</mark:x></p>",
+            "v".repeat(30),
+            "a<b>b</b>".repeat(3_000)
+        )),
+        doc(&format!(
+            "<p t='{}'>{}</p>",
+            "\"".repeat(10_000),
+            "\"".repeat(10_000)
+        )),
+        doc(&"<p>x</p>".repeat(10_000)),
+    ];
+    for input in inputs {
+        let output = serialize(&tree(&input));
+        assert!(
+            output.len() <= 6 * ((MARK_COPY_FACTOR + 1) * input.len() + MARK_COPY_SLACK),
+            "{} bytes spelled as {}",
+            input.len(),
+            output.len()
+        );
+    }
+    // A mark that elements part is spelled once, not once per run.
+    let input = one_link_over_many_runs(5_000);
+    assert!(serialize(&tree(&input)).len() <= input.len());
+}
+
+/// A value before and after, built from `n` repetitions of a unit.
+type DiffShape = fn(usize) -> (String, String);
+
+/// The diff's work at three sizes, and the bytes read at the largest.
+fn diff_costs(build: impl Fn(usize) -> (String, String)) -> [(usize, usize); 3] {
+    [500, 1_000, 8_000].map(|n| {
+        let (old, new) = build(n);
+        let (old_tree, new_tree) = (tree(&old), tree(&new));
+        let ((), work) = diff_work(|| {
+            let _ = diff_rich(&old_tree, &new_tree);
+            let _ = diff_plain(&old_tree, &plain_text(&new_tree));
+        });
+        (old.len() + new.len(), work)
+    })
+}
+
+#[test]
+fn diffing_work_is_linear_in_what_it_reads() {
+    // NFR-RELIABILITY-039: a diff's cost is bounded by its size; marks are
+    // worked out once per run, not once per character.
+    let shapes: [(&str, DiffShape); 5] = [
+        ("a long link over a long run", |n| {
+            let link = format!("<link href=\"{}\">", "h".repeat(n));
+            (
+                doc(&format!("<p>{link}{}x</link></p>", "t".repeat(n))),
+                doc(&format!("<p>{link}{}y</link></p>", "t".repeat(n))),
+            )
+        }),
+        ("a link removed from many runs", |n| {
+            (
+                one_link_over_many_runs(n),
+                doc(&format!("<p>{}</p>", "a<br/>".repeat(n))),
+            )
+        }),
+        ("one character of a long marked paragraph", |n| {
+            let link = "<link href=\"https://example.com/page\">";
+            (
+                doc(&format!(
+                    "<p>{link}{}x{}</link></p>",
+                    "ab ".repeat(n),
+                    "cd ".repeat(n)
+                )),
+                doc(&format!(
+                    "<p>{link}{}y{}</link></p>",
+                    "ab ".repeat(n),
+                    "cd ".repeat(n)
+                )),
+            )
+        }),
+        ("one block of many", |n| {
+            (
+                doc(&format!(
+                    "{}<p>x</p>{}",
+                    "<p>a</p>".repeat(n),
+                    "<p>b</p>".repeat(n)
+                )),
+                doc(&format!(
+                    "{}<p>y</p>{}",
+                    "<p>a</p>".repeat(n),
+                    "<p>b</p>".repeat(n)
+                )),
+            )
+        }),
+        ("bold over alternate words", |n| {
+            (
+                doc(&format!("<p>{}</p>", "word ".repeat(n))),
+                doc(&format!("<p>{}</p>", "<b>word</b> ".repeat(n))),
+            )
+        }),
+    ];
+    for (name, build) in shapes {
+        let costs = diff_costs(build);
+        let [
+            (small, small_work),
+            (middle, middle_work),
+            (large, large_work),
+        ] = costs;
+        assert!(
+            (large_work - middle_work) * (middle - small) * 10
+                <= (middle_work - small_work) * (large - middle) * 11,
+            "{name}: {costs:?} (bytes, work)"
+        );
+        assert!(
+            large_work <= 8 * WORK_PER_BYTE * large,
+            "{name}: {large_work} for {large} bytes"
+        );
+    }
 }

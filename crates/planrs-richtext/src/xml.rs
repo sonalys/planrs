@@ -151,6 +151,8 @@ enum Frame {
         tag: String,
         key: String,
         previous: Option<Value>,
+        /// The bytes of its start tag: what each run it covers copies.
+        cost: usize,
     },
 }
 
@@ -163,7 +165,21 @@ struct Parser<'a> {
     /// every frame of the stack looked at, every mark copied onto a run,
     /// and every attribute typed.
     work: usize,
+    /// The bytes of mark values the runs read so far carry, all told, and
+    /// how many they may carry: [`MARK_COPY_FACTOR`] times the input plus
+    /// [`MARK_COPY_SLACK`].
+    copied: usize,
+    budget: usize,
 }
+
+/// How many times its own size the mark values a parsed value's runs carry
+/// may be, all told. A mark covering many runs is copied onto each; past
+/// this budget the input reads as literal text, so parsing, the canonical
+/// form, and every reader stay linear in the input (NFR-RELIABILITY-032).
+pub const MARK_COPY_FACTOR: usize = 16;
+
+/// What the mark budget allows beyond [`MARK_COPY_FACTOR`] times the input.
+pub const MARK_COPY_SLACK: usize = 64 * 1024;
 
 impl<'a> Parser<'a> {
     fn new(input: &'a str, max_depth: usize) -> Self {
@@ -172,6 +188,11 @@ impl<'a> Parser<'a> {
             at: 0,
             max_depth,
             work: 0,
+            copied: 0,
+            budget: input
+                .len()
+                .saturating_mul(MARK_COPY_FACTOR)
+                .saturating_add(MARK_COPY_SLACK),
         }
     }
 
@@ -209,6 +230,7 @@ impl<'a> Parser<'a> {
         let mut marks = Marks::new();
         let mut elements = 0usize;
         let mut nested_marks = 0usize;
+        let mut mark_cost = 0usize;
         let mut counted = self.at;
         loop {
             self.work += 1 + self.at.saturating_sub(counted);
@@ -223,10 +245,16 @@ impl<'a> Parser<'a> {
                 self.skip_whitespace();
                 self.expect('>')?;
                 match stack.pop().ok_or(Malformed)? {
-                    Frame::Mark { tag, key, previous } => {
+                    Frame::Mark {
+                        tag,
+                        key,
+                        previous,
+                        cost,
+                    } => {
                         if tag != name {
                             return Err(Malformed);
                         }
+                        mark_cost = mark_cost.saturating_sub(cost);
                         match previous {
                             Some(value) => marks.insert(key, value),
                             None => marks.remove(&key),
@@ -262,6 +290,7 @@ impl<'a> Parser<'a> {
                     }
                 }
             } else if rest.starts_with('<') {
+                let tag_start = self.at;
                 self.at += 1;
                 let tag = self.start_tag()?;
                 if tag.name == MARK_PREFIX {
@@ -277,10 +306,13 @@ impl<'a> Parser<'a> {
                     }
                     let value = mark_value(&key, tag.attrs);
                     let previous = marks.insert(key.clone(), value);
+                    let cost = self.at - tag_start;
+                    mark_cost += cost;
                     stack.push(Frame::Mark {
                         tag: tag.name,
                         key,
                         previous,
+                        cost,
                     });
                 } else {
                     if elements + 1 > self.max_depth {
@@ -323,7 +355,11 @@ impl<'a> Parser<'a> {
                 if elements + 1 > self.max_depth {
                     return Err(Malformed);
                 }
-                self.work += nested_marks + 1 + marks.len();
+                self.copied = self.copied.saturating_add(mark_cost);
+                if self.copied > self.budget {
+                    return Err(Malformed);
+                }
+                self.work += nested_marks + 1 + mark_cost;
                 push_child(
                     &mut stack,
                     Node::Text(Text {
@@ -669,7 +705,12 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                 }
             }
             Node::Element(element) => {
-                close_marks(out, &mut level.marks, 0);
+                // Marks lie on text only, so they stay open across an
+                // element with nothing inside: a mark over many runs that
+                // elements part is spelled once.
+                if has_content(&element.children) || !is_spellable_element(&element.name) {
+                    close_marks(out, &mut level.marks, 0);
+                }
                 let blocks = level.blocks;
                 if !is_spellable_element(&element.name) {
                     stack.push(Level {
