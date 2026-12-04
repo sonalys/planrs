@@ -1,6 +1,7 @@
 //! The list functions that read a list's numbers, times, or durations
-//! (`FR-AUTO-101`, `FR-AUTO-102`): `sum`, `avg`, `min`, and `max`, each over
-//! the list itself or over what a lambda gives for each of its items.
+//! (`FR-AUTO-101`–`FR-AUTO-103`): `sum`, `avg`, `min`, `max`, `median`, and
+//! `percentile`, each over the list itself or over what a lambda gives for
+//! each of its items.
 //!
 //! A list's kind is the kind of its first item that the function reads
 //! (numbers, whole or not, are one kind); items of another kind, and values
@@ -140,6 +141,94 @@ pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "avg", avg);
     register_reader(engine, "min", |values| extreme(values, false));
     register_reader(engine, "max", |values| extreme(values, true));
+    register_reader(engine, "median", |values| quantile(values, 0.5));
+    // FR-AUTO-103: p second, before the lambda.
+    engine.register_fn(
+        "percentile",
+        |list: Array, p: Dynamic| -> Outcome<Dynamic> { percentile(&list, &p) },
+    );
+    engine.register_fn("percentile", |(): (), p: Dynamic| -> Outcome<Dynamic> {
+        percentile(&[], &p)
+    });
+    engine.register_fn(
+        "percentile",
+        |context: NativeCallContext<'_>,
+         list: Array,
+         p: Dynamic,
+         each: FnPtr|
+         -> Outcome<Dynamic> { percentile(&mapped(&context, &each, list)?, &p) },
+    );
+    engine.register_fn(
+        "percentile",
+        |(): (), p: Dynamic, _: FnPtr| -> Outcome<Dynamic> { percentile(&[], &p) },
+    );
+}
+
+/// FR-AUTO-103: the `p`-th percentile, `p` a number from 0 to 100 (beyond
+/// that, the nearest end; nothing counting as 0); nothing for a `p` that
+/// is no finite number.
+fn percentile(values: &[Dynamic], p: &Dynamic) -> Outcome<Dynamic> {
+    let p = if p.is_unit() {
+        0.0
+    } else {
+        match Num::of(p) {
+            Some(p) => p.float(),
+            None => {
+                return Err(
+                    format!("‘percentile’ takes a number, not {}", super::times::kind(p)).into(),
+                );
+            }
+        }
+    };
+    if !p.is_finite() {
+        return Ok(Dynamic::UNIT);
+    }
+    Ok(quantile(values, p.clamp(0.0, 100.0) / 100.0))
+}
+
+/// FR-AUTO-103: the value `fraction` (0 to 1) of the way through the sorted
+/// numbers or durations, between neighbours as a spreadsheet's
+/// PERCENTILE.INC: a number, or a duration to the millisecond toward zero;
+/// the median at one half; nothing for none.
+fn quantile(values: &[Dynamic], fraction: FLOAT) -> Dynamic {
+    let items = gather(values, AMOUNTS);
+    let Some(last) = items.len().checked_sub(1) else {
+        return Dynamic::UNIT;
+    };
+    let rank = fraction * how_many(last);
+    // `rank` lies in 0..=last, so the conversions are exact.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let low = (rank.floor() as usize).min(last);
+    let high = (low + 1).min(last);
+    let step = rank - rank.floor();
+    if let Some(Item::Duration(_)) = items.first() {
+        let mut millis = durations(&items);
+        millis.sort_unstable();
+        let (low, high) = (
+            millis.get(low).copied().unwrap_or_default(),
+            millis.get(high).copied().unwrap_or_default(),
+        );
+        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+        let between = ((i128::from(high) - i128::from(low)) as FLOAT * step).trunc() as i128;
+        let millis = (i128::from(low) + between).clamp(i128::from(low), i128::from(high));
+        return i64::try_from(millis).map_or(Dynamic::UNIT, |millis| {
+            Dynamic::from(Duration::from_millis(millis))
+        });
+    }
+    let mut numbers = numbers(&items);
+    numbers.sort_by(|a, b| a.order(*b));
+    let (Some(low), Some(high)) = (numbers.get(low), numbers.get(high)) else {
+        return Dynamic::UNIT;
+    };
+    let (low, high) = (low.float(), high.float());
+    if step == 0.0 {
+        return finite(low);
+    }
+    let between = low + (high - low) * step;
+    if between.is_finite() {
+        return Dynamic::from_float(between);
+    }
+    finite(low * (1.0 - step) + high * step)
 }
 
 /// FR-AUTO-101: the numbers added up, a whole number when they all are
@@ -349,5 +438,68 @@ mod tests {
         ] {
             assert_eq!(value(expression), expected, "{expression}");
         }
+    }
+
+    // FR-AUTO-103: the median and a percentile of numbers (a number) or of
+    // durations (a duration), directly and by a lambda with p second;
+    // between neighbours as PERCENTILE.INC; p beyond 0–100 at the nearest
+    // end, nothing for a p that is no finite number; items skipped and an
+    // empty list as `FR-AUTO-102`.
+    #[test]
+    fn medians_and_percentiles() {
+        for (expression, expected) in [
+            ("[3, 1, 2].median()", json!(2.0)),
+            ("[4, 1, 3, 2].median()", json!(2.5)),
+            ("[1.5].median()", json!(1.5)),
+            ("[1, \"a\", (), 3].median()", json!(2.0)),
+            (
+                "[time.hour, 3 * time.hour].median().minutes()",
+                json!(120.0),
+            ),
+            (
+                "[4 * time.hour, time.hour, 2 * time.hour].median().hours()",
+                json!(2.0),
+            ),
+            ("[1, 2, 3, 4].median(|x| x * 10)", json!(25.0)),
+            (
+                "[9223372036854775807, 9223372036854775807].median()",
+                json!(9.223_372_036_854_776e18),
+            ),
+            ("[1, 2, 3, 4, 5].percentile(50)", json!(3.0)),
+            ("[5, 4, 3, 2, 1].percentile(25)", json!(2.0)),
+            ("[1, 2, 3, 4].percentile(75)", json!(3.25)),
+            ("[1, 2, 3, 4].percentile(25.0)", json!(1.75)),
+            ("[1, 2, 3].percentile(0)", json!(1.0)),
+            ("[1, 2, 3].percentile(100)", json!(3.0)),
+            ("[1, 2, 3].percentile(150)", json!(3.0)),
+            ("[1, 2, 3].percentile(-5)", json!(1.0)),
+            ("[1, 2, 3].percentile(())", json!(1.0)),
+            ("[7].percentile(90)", json!(7.0)),
+            ("[1, 2, 3, 4].percentile(75, |x| x * 2)", json!(6.5)),
+            (
+                "[time.hour, 3 * time.hour].percentile(25).minutes()",
+                json!(90.0),
+            ),
+            (
+                "[time.millisecond * 0, time.millisecond].percentile(50).milliseconds()",
+                json!(0),
+            ),
+            (
+                "[1, 2].percentile(90, |x| x * time.hour).minutes()",
+                json!(114.0),
+            ),
+            ("[1, 2, 3].percentile(1e308 * 10)", Value::Null),
+            ("[1, 2, 3].percentile(0.0 / 0.0)", Value::Null),
+            ("[].median()", Value::Null),
+            ("median(())", Value::Null),
+            ("[\"a\"].median(|x| x)", Value::Null),
+            ("[].percentile(50)", Value::Null),
+            ("percentile((), 50)", Value::Null),
+            ("percentile((), 50, |x| x)", Value::Null),
+            ("[1e308, 1e308 * 10].median()", Value::Null),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
+        assert!(super::super::testing::fails("[1, 2].percentile(\"a\")"));
     }
 }

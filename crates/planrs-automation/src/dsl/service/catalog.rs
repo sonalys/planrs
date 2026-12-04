@@ -829,6 +829,48 @@ static FUNCTIONS: &[Function] = &[
         &[param("list", Class::List), param("each", Class::AmountEach)],
         Returns::Mean,
     ),
+    // FR-AUTO-103: the middle of a list's numbers or durations, and a
+    // percentile of them, directly or by a lambda; p comes second in both.
+    entry(
+        "median",
+        "median",
+        Form::Call,
+        "median",
+        "The middle of the list's numbers or durations, the mean of the two middle ones for an even count; nothing for none: scores.median().",
+        &[param("list", Class::Amounts)],
+        Returns::Mean,
+    ),
+    entry(
+        "median_by",
+        "median",
+        Form::Call,
+        "median of",
+        "The middle of what the function gives for each item; nothing for none: tasks.median(|t| t.points).",
+        &[param("list", Class::List), param("each", Class::AmountEach)],
+        Returns::Mean,
+    ),
+    entry(
+        "percentile",
+        "percentile",
+        Form::Call,
+        "percentile",
+        "The value p percent of the way from the list's smallest number or duration to its largest (p from 0 to 100), between neighbours as a spreadsheet's PERCENTILE.INC; nothing for none: scores.percentile(90).",
+        &[param("list", Class::Amounts), param("p", Class::Number)],
+        Returns::Mean,
+    ),
+    entry(
+        "percentile_by",
+        "percentile",
+        Form::Call,
+        "percentile of",
+        "The p-th percentile (0 to 100) of what the function gives for each item; nothing for none: tasks.percentile(90, |t| t.points).",
+        &[
+            param("list", Class::List),
+            param("p", Class::Number),
+            param("each", Class::AmountEach),
+        ],
+        Returns::Mean,
+    ),
     entry(
         "length",
         "length",

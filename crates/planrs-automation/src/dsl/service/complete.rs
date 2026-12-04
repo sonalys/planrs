@@ -942,6 +942,30 @@ mod tests {
         );
     }
 
+    // FR-AUTO-103: median and percentile after a list, p first in the
+    // detail; inside a percentile's lambda, its item and fields.
+    #[test]
+    fn medians_and_percentiles_are_offered_with_their_types() {
+        let offered = at_end("[1, 2].", None);
+        assert_eq!(find(&offered, "median").detail, "→ a number");
+        let percentile = find(&offered, "percentile");
+        assert_eq!(percentile.detail, "a number → a number");
+        assert_eq!(percentile.insert, "percentile(");
+        assert_eq!(
+            find(&at_end("tasks.", None), "percentile").detail,
+            "a number, a function |item| … giving a number or a duration → a number or a \
+             duration"
+        );
+        assert_eq!(
+            labels(&at_end("tasks.percentile(90, |t| t.", None))[..2],
+            ["checked", "label"]
+        );
+        assert_eq!(
+            labels(&at_end("tasks.median(|t| t.", None))[..2],
+            ["checked", "label"]
+        );
+    }
+
     #[test]
     fn at_the_top_names_then_functions_matching_the_fragment() {
         let offered = at_end("1 + pro", None);

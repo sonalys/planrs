@@ -216,7 +216,7 @@ and loses, is
 
 - **FR-AUTO-072** The system shall let an expression give a list function
   (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`, and those of
-  `FR-AUTO-101`) a function
+  `FR-AUTO-101` and `FR-AUTO-103`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
   from the list's items (and `reduce`'s initial value), its body (a boolean
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
@@ -250,6 +250,17 @@ and loses, is
   empty list, or one that is not there), `sum` shall give 0 and the others
   nothing; and a result too large for a whole number, a number, or a
   duration to hold shall be nothing rather than a failure of the run.
+- **FR-AUTO-103** The system shall give an expression `median` and
+  `percentile` of a list's numbers or durations, over the list itself
+  (`scores.median()`, `scores.percentile(90)`) or over what a function
+  gives for each item, `p` coming second in both forms
+  (`tasks.percentile(90, |t| t.points)`): a number for numbers, a duration
+  (to the millisecond toward zero) for durations; the median of an even
+  count shall be the mean of its two middle values, and a percentile, `p`
+  from 0 to 100, shall lie between the two values it falls between as a
+  spreadsheet's PERCENTILE.INC does, `p` beyond 0–100 counting as the
+  nearer end and a `p` that is no finite number giving nothing; items are
+  read, skipped, and an empty list gives nothing as `FR-AUTO-102` says.
 
 ### The automations page and editor
 
@@ -896,6 +907,12 @@ and loses, is
   `src/dsl/service/lists.rs` (nothing, text, other kinds, and a float that
   is no number skipped; empty lists and lists that are not there; whole,
   number, and too-large results).
+- `FR-AUTO-103` — `medians_and_percentiles` in `src/dsl/service/lists.rs`
+  (odd and even counts, numbers and durations, interpolation, `p` clamped,
+  not there, and not finite, by a lambda, items skipped, empty lists);
+  `medians_and_percentiles_are_typed` in `src/dsl/service/check.rs`;
+  `medians_and_percentiles_are_offered_with_their_types` in
+  `src/dsl/service/complete.rs`.
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
   `src/lib.rs` (watched and written by its keys, not run when another

@@ -98,8 +98,8 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
                 length,
                 Severity::Error,
                 "A function is written only in an expression this checker reads: \
-                 as what filter, map, reduce, all, any, count, find, sum, avg, min, or max \
-                 is given",
+                 as what filter, map, reduce, all, any, count, find, sum, avg, min, max, \
+                 median, or percentile is given",
             ),
             Ok(_) => diagnostic(0, length, Severity::Warning, NOT_CHECKED),
             Err(message) => rhai_error(expression, message),
@@ -1004,14 +1004,26 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The functions a lambda is given to (DR-0065, FR-AUTO-101).
-pub(super) const LIST_FUNCTIONS: [&str; 11] = [
-    "filter", "map", "reduce", "all", "any", "count", "find", "sum", "avg", "min", "max",
+/// The functions a lambda is given to (DR-0065, FR-AUTO-101, FR-AUTO-103).
+pub(super) const LIST_FUNCTIONS: [&str; 13] = [
+    "filter",
+    "map",
+    "reduce",
+    "all",
+    "any",
+    "count",
+    "find",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "median",
+    "percentile",
 ];
 
 /// Why a lambda written anywhere else is refused (FR-AUTO-073).
 const AS_VALUE: &str = "A function is written only as what filter, map, reduce, all, any, \
-                        count, find, sum, avg, min, or max is given";
+                        count, find, sum, avg, min, max, median, or percentile is given";
 
 /// The name a value is read from: `old` for `old.tags`, `tags` for
 /// `tags.map(…)`; none for a literal.
@@ -2190,6 +2202,43 @@ mod tests {
         );
     }
 
+    // FR-AUTO-103: median and percentile give a number for numbers and a
+    // duration for durations, directly or by a lambda with p second, and
+    // refuse a list, a p, or a body of another kind.
+    #[test]
+    fn medians_and_percentiles_are_typed() {
+        for (expression, ty) in [
+            ("[1, 2].median()", Type::Float),
+            ("[1.5, 2].median()", Type::Float),
+            ("tasks.median(|t| now - due)", Type::Duration),
+            ("[1, 2].percentile(90)", Type::Float),
+            ("[1, 2].percentile(progress * 0.5)", Type::Float),
+            ("tasks.percentile(90, |t| t.label.length())", Type::Float),
+            ("tasks.percentile(50, |t| due - today)", Type::Duration),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(stored("tasks.median(|t| t.label.length())"), json!(4.0));
+        assert_eq!(
+            stored("tasks.percentile(100, |t| if t.checked { 1 } else { 0 })"),
+            json!(1.0)
+        );
+        assert_eq!(
+            only("tags.median()", None).message,
+            "‘median’ takes []number or []duration or []anything, a function |item| … giving \
+             a number or a duration; got []text"
+        );
+        assert_eq!(
+            only("[1, 2].percentile(\"a\")", None).message,
+            "‘percentile’ takes []number or []duration, a number or []anything, a number, a \
+             function |item| … giving a number or a duration; got []whole number, text"
+        );
+        assert_eq!(
+            only("tasks.percentile(90, |t| t.label)", None).message,
+            "This gives text; a number or a duration is needed"
+        );
+    }
+
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
     // one that reads the list it goes through, one whose body gives the
     // wrong type, or one with the wrong parameters is refused, at the
@@ -2234,7 +2283,7 @@ mod tests {
     #[test]
     fn a_lambda_is_only_what_a_list_function_is_given() {
         let as_value = "A function is written only as what filter, map, reduce, all, any, count, \
-                        find, sum, avg, min, or max is given";
+                        find, sum, avg, min, max, median, or percentile is given";
         assert_eq!(only("[|x| x]", None).message, as_value);
         assert_eq!(only("#{ f: |x| x }", None).message, as_value);
         assert_eq!(only("tasks.map(|t| |u| u)", None).message, as_value);
