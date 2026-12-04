@@ -96,6 +96,33 @@ describe('view source previews while offline', () => {
     expect(preview.total).toBe(3)
   })
 
+  // DR-0067: an entry the list names twice is previewed once, at its first
+  // place, as a canvas's objects are.
+  it('previews an entry its list names twice once', async () => {
+    const page = newDocumentId()
+    const list = newDocumentId()
+    const [first, second] = [newDocumentId(), newDocumentId()]
+    const entry = ($ref: DocumentId) => ({ $ref, properties: { label: 'title', done: 'done' } })
+    store(list, (document) =>
+      document.setSection('checklist', JSON.stringify([entry(first), entry(second), entry(first)])),
+    )
+    for (const [id, title] of [
+      [first, 'First'],
+      [second, 'Second'],
+    ] as const) {
+      store(id, (document) => document.setProperty('title', JSON.stringify(title)))
+      access.visibility.set(id, { visible: true, request: false, offline: false })
+    }
+
+    const preview = await loadChecklistPreview(page, list)
+
+    expect(preview.entries.map((item) => [item.id, item.label])).toEqual([
+      [first, 'First'],
+      [second, 'Second'],
+    ])
+    expect(preview.total).toBe(2)
+  })
+
   // FR-ACCESS-014
   it('leaves out a checklist entry the local model denies under its list, not shown as not available offline', async () => {
     const page = newDocumentId()

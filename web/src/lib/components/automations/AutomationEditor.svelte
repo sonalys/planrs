@@ -364,7 +364,7 @@
             )}
             disabled={!canEdit}
             blockOf={pageBlock}
-        {valueLook}
+            {valueLook}
             current={variableKey(variable.handle)}
             onpick={(key) => {
               // Another value under the same name: what names it stays.

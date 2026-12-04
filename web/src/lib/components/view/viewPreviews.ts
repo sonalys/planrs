@@ -49,7 +49,8 @@ import { tableCellKey } from '@/lib/table/tableCells'
  * FR-SECTION-078: the small, read-only previews of a page's blocks shown by
  * a view's source picker. Table rows, canvas objects, and the entries of a
  * checklist that names a list document live in documents of their own, so a
- * preview reads a few of them, at most `*_PREVIEW_*` each, and never writes
+ * preview reads a few of them, at most its limits each (a view's few lines,
+ * or as many as the value picker draws, FR-AUTO-098), and never writes
  * anything. A checklist's entries that are blocks of its page (DR-0060) are
  * read with the page, and only a page an entry points at is read apart.
  */
@@ -316,9 +317,16 @@ export async function loadChecklistPreview(
 ): Promise<ChecklistPreview> {
   const list = await previewDocument(listId, pageId)
   const raw = list?.sections.checklist
-  const annotations = Array.isArray(raw)
-    ? raw.filter(isReferenceAnnotation)
-    : []
+  // An entry the list names twice is one entry, at its first place, as a
+  // canvas's objects are (DR-0067).
+  const seen = new Set<string>()
+  const annotations = (Array.isArray(raw) ? raw.filter(isReferenceAnnotation) : []).filter(
+    (annotation) => {
+      if (seen.has(annotation.$ref)) return false
+      seen.add(annotation.$ref)
+      return true
+    },
+  )
   const shown = annotations.slice(0, limits.entries)
   // An entry is judged under its list, as a linked checklist judges it
   // (`syncBlockChecklistItemSockets`).
