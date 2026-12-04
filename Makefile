@@ -28,7 +28,7 @@ endif
 
 .PHONY: help image image-push up up-build down reset logs ps \
 	spec-check install-test test fmt-check clippy machete web-install web-check web-lint web-deadcode web-test web-build \
-	web-browser-test web-storybook web-cache wire wire-check check verify lsp-check \
+	web-browser-test web-storybook web-cache wire wire-check static check verify lsp-check \
 	preview preview-down preview-session
 
 help: ## Show this help
@@ -121,7 +121,9 @@ wire-check: ## Fail when the generated WebSocket wire codecs are out of date
 	@test -d web/node_modules || (cd web && bun install --frozen-lockfile)
 	bun scripts/wire-codegen.mjs --check
 
-check: spec-check install-test fmt-check clippy machete test wire-check web-check web-lint web-cache web-deadcode web-test ## Run the full CI check set
+static: spec-check fmt-check clippy machete wire-check web-check web-lint web-cache web-deadcode ## Static analysis only (no tests): run and fix before a change goes to review
+
+check: static install-test test web-test ## Run the full CI check set
 
 preview: ## Serve a signed-in demo preview of this checkout until stopped (a background task; then agent-env.sh wait)
 	@bash scripts/agent-env.sh up
