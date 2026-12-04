@@ -894,6 +894,32 @@ describe('the expression language', () => {
     expect(check('[status].sum()', env, null).diagnostics[0].severity).toBe('error')
   })
 
+  // FR-AUTO-139–FR-AUTO-141: append offered with the list's item type,
+  // append_all with its own, join only after a list of text, which a list
+  // of other items is told how to reach, through WASM.
+  it('offers append, append_all, and join with their types', () => {
+    const receiver = '[status].'
+    const offered = complete(receiver, receiver.length, env)
+    expect(offered.find((entry) => entry.label === 'append')).toMatchObject({
+      kind: 'function',
+      detail: 'text, … → []text',
+      insert: 'append(',
+    })
+    expect(offered.find((entry) => entry.label === 'append_all')?.detail).toBe('[]text → []text')
+    expect(offered.find((entry) => entry.label === 'join')?.detail).toBe('text → text')
+    const numbers = '[ticked, 2].'
+    const forNumbers = complete(numbers, numbers.length, env).map((entry) => entry.label)
+    expect(forNumbers).toContain('append')
+    expect(forNumbers).not.toContain('join')
+    expect(check('[status].append("a", "b").join(", ")', env, null)).toMatchObject({
+      type: { type: 'string' },
+      diagnostics: [],
+    })
+    expect(check('[ticked].join(", ")', env, null).diagnostics[0].message).toContain(
+      '.map(|x| text(x))',
+    )
+  })
+
   // FR-AUTO-107, FR-AUTO-108: a user written by their id, refused at the
   // argument otherwise; users compared by id and a list's contains, and the
   // type named a user, through WASM.
