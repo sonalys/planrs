@@ -21,8 +21,10 @@
 //!
 //! The files are written by this crate, never by hand:
 //! `UPDATE_RICHTEXT_FIXTURES=1 scripts/cargo test -p planrs-richtext --test fixtures`
-//! writes every file from the definitions below (and removes any other in
-//! the directory) before the tests read them.
+//! writes every file from the definitions below, with `names.json` and the
+//! hash manifest `MANIFEST.sha256` that `scripts/check-fixtures.sh` checks
+//! (and removes any other file in the directory), before the tests read
+//! them.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -36,6 +38,7 @@ use planrs_richtext::{
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 /// Set to `1` to write the fixtures.
 const UPDATE: &str = "UPDATE_RICHTEXT_FIXTURES";
@@ -65,6 +68,9 @@ impl<T> OrFail<T> for Option<T> {
 }
 
 const NAMES: &str = "names.json";
+
+/// The hash manifest, which `scripts/check-fixtures.sh` checks.
+const MANIFEST: &str = "MANIFEST.sha256";
 
 /// The fixtures directory of version 1.
 fn dir() -> PathBuf {
@@ -610,7 +616,24 @@ fn generated() -> BTreeMap<String, Vec<u8>> {
         );
     }
     files.insert(NAMES.to_owned(), json_text(&names_json()).into_bytes());
+    let manifest = manifest(&files);
+    files.insert(MANIFEST.to_owned(), manifest.into_bytes());
     files
+}
+
+/// The hash manifest of files: `<sha256>  <file>` for each, as `sha256sum`
+/// writes and checks it, the manifest itself left out.
+fn manifest(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut out = String::new();
+    for (name, bytes) in files {
+        if name != MANIFEST {
+            for byte in Sha256::digest(bytes) {
+                let _ = write!(out, "{byte:02x}");
+            }
+            let _ = writeln!(out, "  {name}");
+        }
+    }
+    out
 }
 
 /// Writes every fixture file and removes any other file in the directory.
@@ -876,6 +899,16 @@ fn the_fixtures_are_what_the_crate_writes() {
             "{name} differs from what the crate writes ({UPDATE}=1 writes it)"
         );
     }
+}
+
+#[test]
+fn the_manifest_lists_every_fixture_file_with_its_hash() {
+    // DR-0068 (i): `MANIFEST.sha256` lists every file of the directory but
+    // itself, each with its SHA-256, and nothing else.
+    let disk = on_disk();
+    let listed = String::from_utf8(disk.get(MANIFEST).or_fail(MANIFEST).clone()).or_fail("UTF-8");
+    assert_eq!(listed, manifest(&disk));
+    assert_eq!(listed.lines().count(), disk.len() - 1);
 }
 
 #[test]
