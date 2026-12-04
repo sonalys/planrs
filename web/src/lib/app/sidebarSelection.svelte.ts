@@ -4,6 +4,7 @@ import {
   findFolderById,
   type ResolvedFolder,
 } from '@/lib/models/folders'
+import { automationsShown, closeAutomations } from './automations.svelte'
 import type { DocumentId } from '@/lib/models/ids'
 import { fuzzyScore } from '@/lib/navigation/search'
 import {
@@ -242,6 +243,11 @@ export function navigateBreadcrumb(item: { id: string }): void {
   if (item.id === 'workspace') {
     const folder = workspaceIndexState.pageTree[0] ?? null
     if (folder) openFolder(folder)
+    return
+  }
+  // FR-AUTO-060: from its automations, the page's crumb leads back to it.
+  if (item.id.startsWith('page:') && automationsShown()) {
+    closeAutomations()
     return
   }
   if (!item.id.startsWith('folder:')) return

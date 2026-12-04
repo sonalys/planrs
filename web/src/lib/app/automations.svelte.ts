@@ -1,3 +1,4 @@
+import { tick } from 'svelte'
 import {
   analyzeAutomation,
   checkExpression,
@@ -7,6 +8,7 @@ import {
 import {
   type Automation,
   type AutomationDraft,
+  type AutomationProblem,
   type AutomationReport,
   type AutomationServerStatus,
   type Checked,
@@ -19,27 +21,25 @@ import {
   parseAutomations,
 } from '@/lib/models/automations'
 import { uuidv7 } from '@/lib/models/ids'
+import { guardUnload } from '@/lib/utils/unloadGuard'
+import type { AutomationsRoute } from '@/lib/navigation/router'
 import { accessState, requireLocalWrite } from './access.svelte'
 // FR-AUTO-044: automations that use other documents run beside the writes
 // that trigger them.
 import './automationRunner'
-import { requestConfirm } from './dialogs.svelte'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
 import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
-import { routingState } from './routing.svelte'
+import { pushCurrentRoute, routingState } from './routing.svelte'
 
-/** The automations panel of the open page (DR-0062, FR-AUTO-030–034). */
+/**
+ * The automations page of the open page (DR-0062, FR-AUTO-030–036,
+ * FR-AUTO-060).
+ */
 class AutomationsState {
   open = $state(false)
-  /** The page the panel was opened on; it shows and writes that page only. */
+  /** The page whose automations are shown; only that page is written. */
   pageId = $state<string | null>(null)
-  /**
-   * Whether the editor holds changes that are not saved. Read only when a
-   * close is asked for, so it is not reactive: the editor's effect writes
-   * it, and a reactive write there would run the page's effects again.
-   */
-  dirty = false
   /** The automation being edited; `null` shows the list. */
   draft = $state<AutomationDraft | null>(null)
   /** Whether the draft is a new automation. */
@@ -49,6 +49,57 @@ class AutomationsState {
 }
 
 export const automationsState = new AutomationsState()
+
+/**
+ * FR-AUTO-035: what the member changed in an editor and did not save, by
+ * page and automation, kept while the app is open. Not reactive: the
+ * editor's effect writes it, and it is read when a place is shown.
+ */
+const unsaved = new Map<string, AutomationDraft>()
+
+function unsavedKey(pageId: string | null, draft: AutomationDraft | null, creating: boolean): string {
+  return `${pageId ?? ''}:${creating ? 'new' : (draft?.id ?? '')}`
+}
+
+/** Whether an automation of the shown page has changes that are not saved. */
+export function hasUnsavedChanges(id: string): boolean {
+  return unsaved.has(`${automationsState.pageId ?? ''}:${id}`)
+}
+
+/** The editor tells what it holds: the changed draft, or `null` when none. */
+export function keepUnsaved(edited: AutomationDraft | null): void {
+  const key = unsavedKey(automationsState.pageId, automationsState.draft, automationsState.creating)
+  if (edited) unsaved.set(key, edited)
+  else unsaved.delete(key)
+}
+
+/**
+ * The changes the member left unsaved in the editor shown now, which it
+ * starts from; read when the editor mounts, so they are there again after
+ * any way out and back (FR-AUTO-035).
+ */
+export function keptDraft(): AutomationDraft | null {
+  if (!automationsState.draft) return null
+  return (
+    unsaved.get(
+      unsavedKey(automationsState.pageId, automationsState.draft, automationsState.creating),
+    ) ?? null
+  )
+}
+
+/** Drops what was kept for automations the page no longer holds. */
+function pruneUnsaved(pageId: string | null): void {
+  const prefix = `${pageId ?? ''}:`
+  const held = new Set(pageAutomations().map((entry) => entry.id))
+  for (const key of [...unsaved.keys()]) {
+    if (!key.startsWith(prefix)) continue
+    const id = key.slice(prefix.length)
+    if (id !== 'new' && !held.has(id)) unsaved.delete(key)
+  }
+}
+
+// FR-AUTO-035: closing or reloading the app would lose them.
+guardUnload(() => unsaved.size > 0)
 
 export interface PageAutomation {
   id: string
@@ -126,14 +177,49 @@ export function completeExpressionOf(
   }
 }
 
-/** What the core says of a draft, as the editor shows it (FR-AUTO-032). */
-export function reportForDraft(draft: AutomationDraft): AutomationReport {
-  return draftReport(draft, reportFor(automationFromDraft(draft)))
+/**
+ * FR-AUTO-064: what keeps an automation from sitting beside the page's
+ * others (a trigger on what another writes, an action on what another
+ * watches), as the page's core tells it.
+ */
+function conflictsFor(id: string, automation: Automation): AutomationProblem[] {
+  const crdt = pageDocumentState.crdt
+  if (!crdt) return []
+  try {
+    return JSON.parse(
+      crdt.automationConflicts(id, JSON.stringify(automation)),
+    ) as AutomationProblem[]
+  } catch {
+    return []
+  }
 }
 
-/** Whether the panel belongs to the page that is open. */
+/** What the core says of a draft, as the editor shows it (FR-AUTO-032). */
+export function reportForDraft(draft: AutomationDraft): AutomationReport {
+  const automation = automationFromDraft(draft)
+  const report = reportFor(automation)
+  // Shown as the writer builds it, not only once a save is tried.
+  const conflicts = conflictsFor(draft.id, automation).map((problem) => ({
+    ...problem,
+    live: true,
+  }))
+  return draftReport(
+    draft,
+    conflicts.length === 0 ? report : { ...report, problems: [...report.problems, ...conflicts] },
+  )
+}
+
+/** Whether the automations page belongs to the page that is open. */
 export function automationsShown(): boolean {
   return automationsState.open && automationsState.pageId === routingState.selectedId
+}
+
+/** What the automations page shows, as its route; `null` when it is not shown. */
+export function automationsRoute(): AutomationsRoute | null {
+  if (!automationsShown()) return null
+  const draft = automationsState.draft
+  if (!draft) return { view: 'list' }
+  return automationsState.creating ? { view: 'new' } : { view: 'edit', id: draft.id }
 }
 
 /** Whether the member may change the open page's automations (FR-AUTO-033). */
@@ -141,60 +227,94 @@ export function canEditAutomations(): boolean {
   return accessState.pageCanWrite && !accessState.pageSchemaBlocked
 }
 
-export function openAutomations(): void {
-  automationsState.open = true
-  automationsState.pageId = routingState.selectedId
-  automationsState.draft = null
-  automationsState.dirty = false
-  automationsState.serverStatus = {}
-  void loadServerStatus()
-}
-
-export function closeAutomations(): void {
-  automationsState.open = false
-  automationsState.pageId = null
-  automationsState.draft = null
-  automationsState.dirty = false
-  automationsState.serverStatus = {}
-}
-
 /**
- * Escape, the back gesture, an outside click, or the close button: an
- * editor with unsaved changes asks first (dialog: a dirty form is closed
- * only on purpose).
+ * Shows what a route names of the open page's automations, or hides the
+ * automations page for `null`, without touching the history (FR-NAV-007).
+ * An automation the page does not hold shows the list.
  */
-export function requestCloseAutomations(): void {
-  if (!automationsState.draft || !automationsState.dirty) {
-    closeAutomations()
+export function showAutomations(route: AutomationsRoute | null): void {
+  if (!route) {
+    if (!automationsState.open) return
+    automationsState.open = false
+    automationsState.pageId = null
+    automationsState.draft = null
+    automationsState.creating = false
+    automationsState.serverStatus = {}
     return
   }
-  requestConfirm({
-    title: 'Discard this automation’s changes?',
-    message: 'The changes you made in the editor are not saved.',
-    confirmLabel: 'Discard',
-    action: closeAutomations,
-  })
-}
-
-export function newAutomation(): void {
-  automationsState.draft = newAutomationDraft(uuidv7())
-  automationsState.creating = true
-}
-
-export function editAutomation(id: string): void {
-  const found = pageAutomations().find((entry) => entry.id === id)
-  if (!found) return
-  automationsState.draft = draftFromAutomation(id, found.automation)
+  const pageId = routingState.selectedId
+  if (!automationsState.open || automationsState.pageId !== pageId) {
+    // Another page: nothing of the last one's is shown or kept under it.
+    automationsState.open = true
+    automationsState.pageId = pageId
+    automationsState.draft = null
+    automationsState.creating = false
+    automationsState.serverStatus = {}
+    void loadServerStatus()
+  }
+  pruneUnsaved(pageId)
+  if (route.view === 'new' && canEditAutomations()) {
+    if (automationsState.draft && automationsState.creating) return
+    const kept = unsaved.get(`${pageId ?? ''}:new`) ?? null
+    automationsState.draft = newAutomationDraft(kept?.id ?? uuidv7())
+    automationsState.creating = true
+    return
+  }
+  const found =
+    route.view === 'edit' ? pageAutomations().find((entry) => entry.id === route.id) : null
+  if (!found) {
+    automationsState.draft = null
+    automationsState.creating = false
+    return
+  }
+  if (automationsState.draft?.id === found.id && !automationsState.creating) return
+  automationsState.draft = draftFromAutomation(found.id, found.automation)
   automationsState.creating = false
 }
 
+/** Goes to a place of the automations page, as a step of the history. */
+function go(route: AutomationsRoute | null): void {
+  showAutomations(route)
+  pushCurrentRoute()
+}
+
+export function openAutomations(): void {
+  if (automationsShown()) return
+  go({ view: 'list' })
+}
+
+/**
+ * Back to the page; the focus goes to the button that opens the
+ * automations, so it is not lost with the page it was on.
+ */
+export function closeAutomations(): void {
+  go(null)
+  void tick().then(() =>
+    document.querySelector<HTMLElement>('.topbar button[aria-label="Automations"]')?.focus(),
+  )
+}
+
+export function newAutomation(): void {
+  go({ view: 'new' })
+}
+
+export function editAutomation(id: string): void {
+  go({ view: 'edit', id })
+}
+
+/** Back to the list; what the editor holds is kept (FR-AUTO-035). */
+export function showAutomationList(): void {
+  go({ view: 'list' })
+}
+
+/** Cancel: what the editor held is discarded, and the list is shown. */
 export function closeEditor(): void {
-  automationsState.draft = null
-  automationsState.dirty = false
+  keepUnsaved(null)
+  go({ view: 'list' })
 }
 
 function write(change: (crdt: NonNullable<typeof pageDocumentState.crdt>) => Uint8Array): boolean {
-  // The panel writes only to the page it was opened on.
+  // Only the page whose automations are shown is written.
   if (automationsState.pageId !== routingState.selectedId) return false
   if (!requireLocalWrite()) return false
   const crdt = pageDocumentState.crdt
@@ -221,15 +341,17 @@ export function saveDraft(draft: AutomationDraft): boolean {
   const automation = automationFromDraft(draft)
   const saved = write((crdt) => crdt.setAutomation(draft.id, JSON.stringify(automation)))
   if (saved) {
-    automationsState.draft = null
-    automationsState.dirty = false
+    keepUnsaved(null)
+    go({ view: 'list' })
     void loadServerStatus()
   }
   return saved
 }
 
 export function removeAutomation(id: string): boolean {
-  return write((crdt) => crdt.removeAutomation(id))
+  const removed = write((crdt) => crdt.removeAutomation(id))
+  if (removed) unsaved.delete(`${automationsState.pageId ?? ''}:${id}`)
+  return removed
 }
 
 /** Turns an automation on or off (FR-AUTO-002). */

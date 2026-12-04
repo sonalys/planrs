@@ -9,6 +9,9 @@
  *   #/p/<page-id>                       page selected without a folder key
  *   .../p/<page-id>/s/<section-key>       the focused page section
  *   #/join/<invitation-code>            redeem an invitation link
+ *   .../p/<page-id>/automations           the page's automations
+ *   .../p/<page-id>/automations/new       a new automation of the page
+ *   .../p/<page-id>/automations/<id>      one automation of the page
  *   #/settings/<tab>                    settings page (user|users|offline)
  */
 import { tryDocumentId, tryFolderKey, tryUserId } from '@/lib/models/ids'
@@ -26,6 +29,12 @@ function isSettingsTab(value: string): value is SettingsTab {
   return (SETTINGS_TABS as readonly string[]).includes(value)
 }
 
+/** What the automations page of a page shows (FR-NAV-007). */
+export type AutomationsRoute =
+  | { view: 'list' }
+  | { view: 'new' }
+  | { view: 'edit'; id: string }
+
 export interface AppRoute {
   folderKey: FolderKey | null
   pageId: DocumentId | null
@@ -33,6 +42,7 @@ export interface AppRoute {
   profileId?: UserId | null
   inviteCode?: string | null
   settingsTab?: SettingsTab | null
+  automations?: AutomationsRoute | null
 }
 
 const STORAGE_KEY = 'planrs:route'
@@ -93,7 +103,7 @@ export function parseRoute(hash: string): AppRoute | null {
   if (raw.startsWith('/p/')) {
     const page = parsePageAndFocus(raw.slice(3))
     return page.pageId
-      ? { folderKey: null, pageId: page.pageId, focus: page.focus }
+      ? { folderKey: null, pageId: page.pageId, focus: page.focus, ...page.extra }
       : null
   }
   if (!raw.startsWith('/w/')) return null
@@ -104,7 +114,7 @@ export function parseRoute(hash: string): AppRoute | null {
     const folderKey = decodeFolderKey(rest.slice(0, pageMarker))
     const page = parsePageAndFocus(rest.slice(pageMarker + 3))
     if (!folderKey || !page.pageId) return null
-    return { folderKey, pageId: page.pageId, focus: page.focus }
+    return { folderKey, pageId: page.pageId, focus: page.focus, ...page.extra }
   }
   const folderKey = decodeFolderKey(rest)
   return folderKey
@@ -112,14 +122,33 @@ export function parseRoute(hash: string): AppRoute | null {
     : null
 }
 
+const AUTOMATIONS = '/automations'
+
 function parsePageAndFocus(value: string): {
   pageId: DocumentId | null
   focus: string | null
+  extra?: { automations: AutomationsRoute }
 } {
   const focusMarker = Math.max(
     value.lastIndexOf('/s/'),
     value.lastIndexOf('/f/'),
   )
+  // FR-NAV-007: the page's automations, one of them, or a new one; a focus
+  // key that holds the word is a focus key.
+  const marker = value.lastIndexOf(AUTOMATIONS)
+  if (marker >= 0 && focusMarker < 0) {
+    const rest = value.slice(marker + AUTOMATIONS.length)
+    if (rest === '' || rest.startsWith('/')) {
+      // Split before decoding: an id holding an encoded `/` is one id.
+      const raw = rest.slice(1)
+      if (raw.includes('/')) return { pageId: null, focus: null }
+      const id = safeDecode(raw)
+      const pageId = tryDocumentId(safeDecode(value.slice(0, marker)))
+      const automations: AutomationsRoute =
+        raw === '' ? { view: 'list' } : raw === 'new' ? { view: 'new' } : { view: 'edit', id }
+      return { pageId, focus: null, extra: { automations } }
+    }
+  }
   if (focusMarker >= 0) {
     const pageId = tryDocumentId(safeDecode(value.slice(0, focusMarker)))
     const focus = safeDecode(value.slice(focusMarker + 3))
@@ -149,9 +178,15 @@ export function routeHash(
   folderKey: FolderKey | null,
   pageId: DocumentId | null,
   focus: string | null = null,
+  automations: AutomationsRoute | null = null,
 ): string {
-  const focusSuffix =
-    pageId && focus ? `/s/${encodeURIComponent(focus)}` : ''
+  const focusSuffix = !pageId
+    ? ''
+    : automations
+      ? automationsSuffix(automations)
+      : focus
+        ? `/s/${encodeURIComponent(focus)}`
+        : ''
   if (folderKey && pageId) {
     return `#/w/${encodeFolderKey(folderKey)}/p/${encodeURIComponent(pageId)}${focusSuffix}`
   }
@@ -162,9 +197,19 @@ export function routeHash(
   return '#/'
 }
 
+function automationsSuffix(route: AutomationsRoute): string {
+  if (route.view === 'list') return AUTOMATIONS
+  if (route.view === 'new') return `${AUTOMATIONS}/new`
+  return `${AUTOMATIONS}/${encodeURIComponent(route.id)}`
+}
+
+/**
+ * Keeps the route the app opens at next time. A page's automations are not
+ * a place to start: their page is kept instead, as Settings is not kept.
+ */
 export function cacheRoute(hash: string): void {
   try {
-    localStorage.setItem(STORAGE_KEY, hash)
+    localStorage.setItem(STORAGE_KEY, hash.replace(/\/automations(\/[^/]*)?$/, ''))
   } catch {
     // Private browsing or a full quota should not break navigation.
   }

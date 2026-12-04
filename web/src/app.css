@@ -8495,14 +8495,60 @@ dialog::backdrop {
   white-space: nowrap !important;
 }
 
-.automations-dialog {
-  width: min(760px, calc(100% - 32px));
-  max-height: min(88vh, 900px);
+/* The automations page (FR-AUTO-060): laid out as the settings page is. */
+.automations-page {
+  width: min(820px, 100%);
 }
 
-.automations-title {
+/* The headings take the focus when shown, for where the reader starts; a
+   keyboard's focus there is still drawn. */
+.automations-page :is(h1, h2):focus:not(:focus-visible) {
+  outline: none;
+}
+
+.automations-page .settings-header h1 {
   margin: 0;
-  font-size: 18px;
+  font-size: 26px;
+  line-height: 1.2;
+}
+
+.automations-page-content {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 24px 0 0;
+}
+
+.automations-page-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 0 0;
+}
+
+/* On the page the form scrolls with the page column. */
+.automations-page .automation-editor-actions {
+  bottom: 0;
+  margin-block-end: 0;
+  padding-block: 12px;
+}
+
+/* The list on the page: rows divided by a rule, not boxes. */
+.automations-page .access-list {
+  gap: 0;
+}
+
+.automations-page .automation-entry {
+  padding: 14px 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+}
+
+.automation-entry-unsaved {
+  color: var(--accent);
 }
 
 .automation-entry {
@@ -8530,15 +8576,13 @@ dialog::backdrop {
   gap: 6px;
 }
 
+/* The editor on its page (FR-AUTO-060): sections are not boxes but parts
+   of the page, divided by a rule, all on the page's own background; only
+   what floats (the value picker, the suggestions) lifts off it. */
 .automation-editor {
   display: flex;
   flex-direction: column;
-  gap: 12px;
-}
-
-.automation-editor-title {
-  margin: 0;
-  font-size: 15px;
+  gap: 20px;
 }
 
 .automation-fields {
@@ -8553,8 +8597,23 @@ dialog::backdrop {
 
 .automation-name-row {
   display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.automation-name-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.automation-name-controls {
+  display: flex;
   flex-wrap: wrap;
-  align-items: end;
+  align-items: center;
   gap: 12px;
 }
 
@@ -8572,50 +8631,51 @@ dialog::backdrop {
 }
 
 .automation-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  gap: 12px;
   min-width: 0;
   margin: 0;
-  padding: 10px 12px 12px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  padding: 20px 0 0;
+  border: 0;
+  border-top: 1px solid var(--border);
 }
 
-.automation-group legend {
-  padding: 0 4px;
-  color: var(--muted);
-  font-size: 11px;
+/* Floated, the legend leaves the fieldset's border and is laid out like
+   the fieldset's other children: a grid item, above what it titles. */
+.automation-group > legend {
+  float: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  color: var(--text);
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.automation-group > button {
-  align-self: flex-start;
 }
 
 .automation-legend-hint {
-  margin-inline-start: 6px;
+  color: var(--muted);
+  font-size: 12px;
   font-weight: 400;
-  letter-spacing: 0;
-  text-transform: none;
 }
 
-/* One value, trigger, condition, or action: a card, its parts on a grid
-   so they line up from card to card. */
-.automation-row.automation-card {
+.automation-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+/* One value, trigger, condition, or action: its parts on a grid so they
+   line up from one to the next. */
+.automation-row.automation-item {
   display: grid;
   align-items: center;
   gap: 8px;
-  padding: 8px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--hover);
 }
 
 .automation-row.automation-variable {
-  grid-template-columns: minmax(0, 1fr) auto minmax(6em, 12em) auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(6em, 11em) auto;
   align-items: stretch;
 }
 
@@ -8649,13 +8709,16 @@ dialog::backdrop {
   grid-row: 2;
 }
 
-.automation-card > .icon-button {
+.automation-item > .icon-button {
   margin-block-start: 3px;
 }
 
+/* Between two rows of a section: how they go together, on a rule that
+   runs to the end of the column. */
 .automation-join {
-  margin-block: -4px;
-  padding-inline-start: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   color: var(--muted);
   font-size: 11px;
   font-weight: 600;
@@ -8663,10 +8726,29 @@ dialog::backdrop {
   text-transform: uppercase;
 }
 
-.automation-add {
+.automation-join::after {
+  content: '';
+  flex: 1;
+  border-top: 1px dashed var(--border-strong);
+}
+
+/* Adding is quiet: text with a plus, at the start of the column. */
+button.automation-add {
   display: inline-flex;
   align-items: center;
+  align-self: flex-start;
   gap: 6px;
+  margin-inline-start: -8px;
+  padding: 5px 8px;
+  border-color: transparent;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+button.automation-add:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
 }
 
 .automation-hint {
@@ -8814,10 +8896,10 @@ dialog::backdrop {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 4px 8px;
-  border: 1px solid var(--border);
+  padding: 4px 9px;
+  border: 1px solid var(--border-strong);
   border-radius: 5px;
-  background: var(--page);
+  background: transparent;
   color: var(--text);
   text-align: start;
 }

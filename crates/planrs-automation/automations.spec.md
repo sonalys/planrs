@@ -8,7 +8,7 @@ what can be known of it without running it, how a member's device runs the
 ones its own changes trigger (offline too), how the server runs scheduled
 ones, the variables an automation may use (a page's properties, its
 tables' cells and rows, its checklists' entries), the typed expression
-language of its conditions and values, and the panel and editor where
+language of its conditions and values, and the page and editor where
 members build them. A proof of concept.
 
 Implemented by: `crates/planrs-automation/`, `src/crdt.rs` (the register,
@@ -171,7 +171,7 @@ uses other documents runs beside the write, is
   scheduled automations: how often each runs, when it runs next, and when
   it last ran with what result.
 
-### Panel and editor
+### The automations page and editor
 
 - **FR-AUTO-030** When a signed-in member chooses Automations on a page
   that is not in the trash, the system shall list the page's automations,
@@ -196,11 +196,37 @@ uses other documents runs beside the write, is
   something or failed, the system shall tell the member in a notice,
   whichever document the change was made to; a run that skipped or changed
   nothing says nothing.
-- **FR-AUTO-035** When a writer closes the panel while the editor holds
-  unsaved changes, the system shall ask before discarding them.
+- **FR-AUTO-035** When a writer leaves an editor that holds unsaved
+  changes (another place of the app, back, or another automation), the
+  system shall keep those changes while the app is open, start the editor
+  from them when the writer returns, and mark the automation, or the new
+  automation, as holding them in the list; Cancel, a save, and the
+  automation's removal discard them, and closing or reloading the app asks
+  first, unless the app reloads itself (signing out, another account, a new
+  version).
 - **FR-AUTO-036** The system shall show and write the automations of the
-  page the panel was opened on only, and hide the panel when another page
-  is opened.
+  page whose automations page is open only, and leave that page when
+  another page is opened.
+- **FR-AUTO-060** The system shall show a page's automations as a place of
+  their own in the page column, in place of the page, with the page's
+  trail and "Automations" in the top bar and one heading: "Automations"
+  over the list, with a way back to the page, and the automation's name
+  (or "New automation") over the editor, with a way back to the list that
+  keeps its changes; the focus goes to that heading, or to the editor's
+  first field for a writer, and back to the Automations button on leaving.
+- **FR-AUTO-063** When a writer saves an enabled automation one of whose
+  triggers watches a value the automation writes (the value itself or an
+  object holding it), the system shall refuse it and name the trigger; one
+  stored before keeps running (what it writes runs nothing, FR-AUTO-013)
+  and can be turned off.
+- **FR-AUTO-064** When a writer saves an enabled automation that watches a
+  value another enabled automation of the page writes, or writes a value
+  another enabled automation of the page watches, the system shall refuse
+  it, name the trigger or action, the other automation, and the value, and
+  show it next to that part while the writer builds it; a disabled
+  automation is kept, and turning it on is refused while the other is on,
+  the list showing it still off. Reading a value another automation writes
+  is allowed.
 
 ### Variables of the page
 
@@ -367,12 +393,31 @@ uses other documents runs beside the write, is
   Rhai and read back, analysed by the core, run on the replica in the
   update of the change and reported once, refused with problems, a value's
   problem on its row and a name used twice, an empty number refused.
-- `FR-AUTO-030`–`FR-AUTO-033`, `FR-AUTO-035` —
-  `web/src/lib/components/automations/AutomationsDialog.test.ts` (the
-  summary, invalid parts and their descriptions, and telling whether the
-  editor holds unsaved changes).
+- `FR-AUTO-030`–`FR-AUTO-033`, `FR-AUTO-035`, `FR-AUTO-060` —
+  `web/src/lib/components/automations/AutomationsPage.test.ts` (the
+  summary, invalid parts and their descriptions, the changes the editor
+  holds handed on every change and restored, a fresh editor dropping
+  nothing kept, the list marking them, a refused toggle shown still off,
+  and the one heading taking the focus with a way back); `unloadGuard.ts`
+  released before the reloads of `session.svelte.ts` and `socket.ts`.
+  Running app ("Feature tour"): a draft left for another page, or for
+  Settings, is there after back; the list offers "Continue the new
+  automation" and marks an automation left with changes; a reload with
+  unsaved changes asks first; the editor's heading is the automation's
+  name.
+- `FR-AUTO-063`, `FR-AUTO-064` — the crate's
+  `an_automation_never_watches_what_it_writes` and
+  `no_automation_watches_what_another_writes`,
+  `an_automation_that_would_run_another_is_refused` and
+  `a_stored_automation_that_watches_what_it_writes_still_runs` in
+  `src/crdt.rs`, and `says at once what would make one automation run
+  another` in `AutomationsPage.test.ts`; the
+  fixture of `src/crdt.rs` saves two such automations on two devices, so
+  what they merge still runs no automation from another's write
+  (`FR-AUTO-013`). Running app: a trigger on Title, which another writes,
+  and an action on Status, which another watches, are each named in place.
 - `FR-AUTO-034`, `FR-AUTO-036` — running app: a notice after a change runs
-  an automation; the panel's page guard is `automationsShown` and the guard
+  an automation; the page's guard is `automationsShown` and the guard
   in `write` of `automations.svelte.ts`.
 - `FR-AUTO-040`–`FR-AUTO-045`, `FR-AUTO-050` — the crate's
   `values_of_other_documents_are_read_and_written_where_they_are`,
@@ -400,20 +445,20 @@ uses other documents runs beside the write, is
   engine gives).
 - `FR-AUTO-056` — `a_list_and_a_dictionary_fire_on_what_they_get_and_lose`
   in the crate; `changeKinds` in `automations.test.ts`.
-- `FR-AUTO-057` — changing a value in `AutomationsDialog.test.ts`.
+- `FR-AUTO-057` — changing a value in `AutomationsPage.test.ts`.
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
   in `src/crdt.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.
 - `FR-AUTO-053` — `expressions_read_the_value_before_the_change` in the
   crate, `the_core_hands_on_the_value_before_a_change` in `src/crdt.rs`,
   and the `old` cases of `automations.test.ts`.
-- `FR-AUTO-054` — `AutomationsDialog.test.ts` (a select names a value by
+- `FR-AUTO-054` — `AutomationsPage.test.ts` (a select names a value by
   its path).
 - `FR-AUTO-052` — `renameVariable` and `renameInExpression` in
   `automations.test.ts`; renaming through the editor in
-  `AutomationsDialog.test.ts`.
+  `AutomationsPage.test.ts`.
 - `FR-AUTO-051` — `pickerLevel` in `automations.test.ts` and picking
-  through groups in `AutomationsDialog.test.ts`.
+  through groups in `AutomationsPage.test.ts`.
 - `FR-AUTO-020`–`FR-AUTO-025` — `src/controller/automations_tests.rs`:
   `a_saved_schedule_runs_when_due_as_its_author` (projected from a member's
   update, run once when due with the author as actor, stored and sent to a

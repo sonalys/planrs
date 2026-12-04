@@ -2749,9 +2749,12 @@ mod tests {
         };
         let on_change = json!({
             "name": "Copy",
-            "context": { "a": { "kind": "property", "name": "A" } },
+            "context": {
+                "a": { "kind": "property", "name": "A" },
+                "b": { "kind": "property", "name": "B" }
+            },
             "when": [{ "kind": "changed", "handle": "a" }],
-            "then": [{ "kind": "set", "handle": "a", "value": "1" }]
+            "then": [{ "kind": "set", "handle": "b", "value": "1" }]
         });
         let loaded = cache.load(id).await.unwrap().unwrap();
         let update = save(

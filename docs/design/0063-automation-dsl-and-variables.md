@@ -134,6 +134,30 @@ action's target and kind (set, add to a list).
 - A schedule uses only the page's own properties: the server runs it on one
   document, and reads no block.
 
+- **No automation watches what it or another writes (FR-AUTO-063,
+  FR-AUTO-064).** What one automation writes already runs no other at run
+  time (FR-AUTO-013); a definition that leans on that is refused up front
+  instead of being kept and silently never firing. `conflicts` refuses a
+  trigger on a value the automation writes (an object watched whole
+  counts) and, beside the document's other enabled automations that can
+  run, a trigger on what one writes and an action on what one watches. It
+  is asked when an automation is saved, not when it runs (`analyze`, which
+  every run asks, does not): one stored before the rule keeps running. The core's `set_automation` asks both, so every writer
+  and the server refuse alike; the editor asks `automationConflicts` on
+  every change and shows the problem in place before any save. A disabled automation
+  conflicts with none, so two that meet can both be kept with one off.
+  Reads are free: reading a value another automation writes is no loop.
+  Two devices can still each save one of a pair offline; the merge keeps
+  both, and FR-AUTO-013 keeps them from chaining. The check sees the
+  automations of one document: an automation of another page that watches
+  a value this one writes there is not found (follow-up).
+- **The automations of a page are a page of the app, with routes
+  (FR-AUTO-060, FR-NAV-007)**: `…/p/<page>/automations`, `/new`, and
+  `/<automation>`, each a history entry, like the settings and profile
+  pages. Changes an editor holds are kept by page and automation while the
+  app is open instead of being asked about on every way out; the app asks
+  before it unloads with any kept.
+
 ## Consequences
 
 - **Positive** — People pick what they see: a cell, a row, an entry. An
@@ -218,4 +242,4 @@ action's target and kind (set, add to a list).
   `AutomationEditor.svelte` — the editor on the language service.
 - Tests: the crate's tests (`src/lib.rs`, `src/dsl/`), the automation tests
   of `src/crdt.rs`, `automations.test.ts`, `ExpressionField.test.ts`,
-  `AutomationsDialog.test.ts`.
+  `AutomationsPage.test.ts`.

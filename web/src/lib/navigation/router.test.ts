@@ -6,9 +6,11 @@ import {
 } from '@/lib/models/ids'
 import { canvasFocusKey } from './canvasFocusKey'
 import {
+  cacheRoute,
   invitationLink,
   invitationRouteHash,
   parseRoute,
+  readCachedRoute,
   routeHash,
   SETTINGS_TABS,
   settingsRouteHash,
@@ -99,6 +101,63 @@ describe('page routes', () => {
     expect(routeHash(WORKSPACE_FOLDER_KEY, null, 'section')).toBe(
       '#/w/0190a000-0000-7000-8000-000000000001',
     )
+  })
+})
+
+describe('automations routes', () => {
+  const pageId = documentId('0190a000-0000-7000-8000-00000000a001')
+
+  // FR-NAV-007
+  it('round-trips the page\'s automations, a new one, and one of them', () => {
+    const list = routeHash(WORKSPACE_FOLDER_KEY, pageId, null, { view: 'list' })
+    expect(list).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations`)
+    expect(parseRoute(list)).toEqual({
+      folderKey: WORKSPACE_FOLDER_KEY,
+      pageId,
+      focus: null,
+      automations: { view: 'list' },
+    })
+    expect(parseRoute(`${list}/`)?.automations).toEqual({ view: 'list' })
+
+    const created = routeHash(null, pageId, null, { view: 'new' })
+    expect(created).toBe(`#/p/${pageId}/automations/new`)
+    expect(parseRoute(created)).toEqual({
+      folderKey: null,
+      pageId,
+      focus: null,
+      automations: { view: 'new' },
+    })
+
+    const id = '0190a000-0000-7000-8000-0000000000f1'
+    const one = routeHash(WORKSPACE_FOLDER_KEY, pageId, 'section', { view: 'edit', id })
+    expect(one).toBe(`#/w/${WORKSPACE_FOLDER_KEY}/p/${pageId}/automations/${id}`)
+    expect(parseRoute(one)?.automations).toEqual({ view: 'edit', id })
+    expect(parseRoute(one)?.focus).toBeNull()
+  })
+
+  it('keeps a focus key that holds the word, and an id holding a slash', () => {
+    const focus = routeHash(null, pageId, 'automations')
+    expect(parseRoute(focus)).toEqual({ folderKey: null, pageId, focus: 'automations' })
+    const id = 'a/b'
+    const one = routeHash(null, pageId, null, { view: 'edit', id })
+    expect(one).toBe(`#/p/${pageId}/automations/a%2Fb`)
+    expect(parseRoute(one)?.automations).toEqual({ view: 'edit', id })
+  })
+
+  it('opens next time at the page, not its automations', () => {
+    cacheRoute(routeHash(null, pageId, null, { view: 'new' }))
+    expect(readCachedRoute()).toBe(`#/p/${pageId}`)
+    cacheRoute(routeHash(null, pageId, null, { view: 'list' }))
+    expect(readCachedRoute()).toBe(`#/p/${pageId}`)
+  })
+
+  it('names no automations without a page, and refuses a malformed link', () => {
+    expect(routeHash(WORKSPACE_FOLDER_KEY, null, null, { view: 'list' })).toBe(
+      `#/w/${WORKSPACE_FOLDER_KEY}`,
+    )
+    expect(parseRoute(`#/p/${pageId}/automations/a/b`)).toBeNull()
+    expect(parseRoute('#/p/automations')).toBeNull()
+    expect(parseRoute(`#/p/${pageId}`)?.automations).toBeUndefined()
   })
 })
 

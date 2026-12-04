@@ -267,6 +267,8 @@ describe('automation variables and drafts', () => {
       target: 'task.label',
       value: 'task.label + " (done)"',
     })
+    // The renamed names hold. (Watching the whole entry watches the label
+    // it writes: the page's core refuses that on saving, FR-AUTO-063.)
     expect(analyze(draft).problems).toEqual([])
 
     // A name that cannot be used changes nothing.

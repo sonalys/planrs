@@ -22,6 +22,7 @@ import {
 import { copyTextFallback } from '@/lib/utils/clipboard'
 import { canReadReference, createAccessControl } from './access.svelte'
 import { authState, handleUnauthorized, loadInvitation } from './auth.svelte'
+import { automationsRoute, showAutomations } from './automations.svelte'
 import { cellSetupState } from './cellSetup.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
 import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
@@ -98,6 +99,8 @@ class RoutingState {
     }
     if (pageId) {
       items.push({ id: `page:${pageId}`, label: pageTitle(pageId) })
+      // FR-AUTO-060: the automations page is a place under its page.
+      if (automationsRoute()) items.push({ id: 'automations', label: 'Automations' })
     } else if (items.length === 0) {
       items.push({ id: 'pages', label: 'Pages' })
     }
@@ -195,7 +198,19 @@ export function currentRouteHash(): string {
     folderRouteKey(folder),
     routingState.selectedId,
     routingState.selectedId ? routingState.focusedSectionKey : null,
+    automationsRoute(),
   )
+}
+
+/**
+ * Adds a history entry for the place the app shows now, for a place the
+ * member went to on purpose (the automations page and what it shows).
+ */
+export function pushCurrentRoute(): void {
+  const hash = currentRouteHash()
+  if (hash !== location.hash) window.history.pushState(null, '', hash)
+  routingState.lastAppliedHash = hash
+  cacheRoute(hash)
 }
 
 export function pushRoute(
@@ -205,6 +220,7 @@ export function pushRoute(
 ): void {
   settingsState.settingsOpen = false
   routingState.profileUserId = null
+  showAutomations(null)
   const folder = findFolderById(workspaceIndexState.pageTree, folderId)
   const hash = routeHash(folderRouteKey(folder), pageId, focus)
   if (hash !== location.hash) window.history.pushState(null, '', hash)
@@ -236,6 +252,7 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
     return true
   }
   settingsState.settingsOpen = false
+  if (!route.automations) showAutomations(null)
   if (authState.publicMode && !authState.session) {
     if (route.profileId) {
       leavePublicMode()
@@ -341,6 +358,19 @@ export async function applyRoute(route: AppRoute | null): Promise<boolean> {
       workspaceIndexState.pageFolderMap[route.pageId]
   }
   routingState.focusedSectionKey = route.focus
+  // FR-NAV-007: a member's link to the page's automations opens them; an
+  // automation the page does not hold shows the list.
+  if (
+    route.automations &&
+    authState.session &&
+    !documentsState.selectedDeletedAt &&
+    // Another page may have been opened while this one loaded.
+    routingState.selectedId === route.pageId
+  ) {
+    showAutomations(route.automations)
+    return true
+  }
+  showAutomations(null)
   restoreFocusKey(route.focus)
   return true
 }

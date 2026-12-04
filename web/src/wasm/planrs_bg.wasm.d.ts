@@ -30,6 +30,7 @@ export const wasmcrdtdocument_addBlock: (a: number, b: number, c: number, d: num
 export const wasmcrdtdocument_addBlocks: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_applyAutomationWrites: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
+export const wasmcrdtdocument_automationConflicts: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_automations: (a: number, b: number) => void;
 export const wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_encodeState: (a: number, b: number) => void;

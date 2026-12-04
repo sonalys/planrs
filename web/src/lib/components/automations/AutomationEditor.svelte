@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick, untrack } from 'svelte'
+  import { onMount, tick, untrack } from 'svelte'
   import ExpressionField from './ExpressionField.svelte'
   import ValuePicker from './ValuePicker.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
@@ -29,7 +29,6 @@
 
   interface Props {
     draft: AutomationDraft
-    creating: boolean
     /** The variables of the page it may use (FR-AUTO-040). */
     variables: readonly PageVariable[]
     canEdit: boolean
@@ -42,21 +41,32 @@
       env: Record<string, DslType>,
       expected: DslType | null,
     ) => Completion[]
+    /**
+     * The draft as it was left with unsaved changes; the editor starts from
+     * it, and `draft` stays what the page holds (FR-AUTO-035).
+     */
+    restored?: AutomationDraft | null
+    /** The id of the heading that names the automation. */
+    labelledby?: string
     /** Told whether the editor holds unsaved changes. */
     ondirty?: (dirty: boolean) => void
+    /** Told the changed draft at every change, or `null` when it holds none. */
+    onchange?: (edited: AutomationDraft | null) => void
     onsave: (draft: AutomationDraft) => boolean
     oncancel: () => void
   }
 
   let {
     draft,
-    creating,
     variables,
     canEdit,
     analyze,
     check,
     complete,
+    restored = null,
+    labelledby,
     ondirty,
+    onchange,
     onsave,
     oncancel,
   }: Props = $props()
@@ -64,7 +74,9 @@
 
   // The editor's own copy, taken once (the dialog mounts a new editor for
   // another draft): nothing reaches the page until it is saved.
-  let edited = $state<AutomationDraft>(untrack(() => structuredClone($state.snapshot(draft))))
+  let edited = $state<AutomationDraft>(
+    untrack(() => structuredClone($state.snapshot(restored ?? draft))),
+  )
   const initial = untrack(() => JSON.stringify($state.snapshot(draft)))
   /** Problems are shown once a save was tried (forms: validate on submit). */
   let triedSave = $state(false)
@@ -72,14 +84,30 @@
    * or speak, while the member types (forms). */
   let savedProblems = $state<AutomationProblem[]>([])
   let summary = $state<HTMLElement | null>(null)
+  let nameInput = $state<HTMLInputElement | null>(null)
+
+  // The editor is a new place (FR-AUTO-060): a writer starts in its first
+  // field (a reader at the page's heading). `autofocus` would not move a
+  // focus that is already somewhere on the page.
+  onMount(() => {
+    if (canEdit) nameInput?.focus()
+  })
 
   const report = $derived(analyze(edited))
   const env = $derived(draftEnv(edited))
   const paths = $derived(draftPaths(edited))
 
   let reportedDirty: boolean | null = null
+  let reportedChanges = false
   $effect(() => {
-    const dirty = JSON.stringify($state.snapshot(edited)) !== initial
+    const snapshot = $state.snapshot(edited)
+    const dirty = JSON.stringify(snapshot) !== initial
+    // Not for a reader, who changes nothing. "Nothing kept" is said only
+    // once it had changes: a fresh editor drops nothing kept elsewhere.
+    if (canEdit && (dirty || reportedChanges)) {
+      reportedChanges = dirty
+      untrack(() => onchange?.(dirty ? snapshot : null))
+    }
     if (dirty === reportedDirty) return
     reportedDirty = dirty
     untrack(() => ondirty?.(dirty))
@@ -148,7 +176,13 @@
   }
 
   function partProblems(part: 'context' | 'trigger' | 'condition' | 'action', index: number): string[] {
-    return triedSave ? problemsOf(report, part, index) : []
+    if (triedSave) return problemsOf(report, part, index)
+    // One automation running another is said as it is built (FR-AUTO-064).
+    return problemsOf(
+      { ...report, problems: report.problems.filter((problem) => problem.live) },
+      part,
+      index,
+    )
   }
 
   function problemId(part: string, index: number): string {
@@ -185,16 +219,13 @@
   </button>
 {/snippet}
 
+<!-- FR-AUTO-060: its title is the page's heading, which names it. -->
 <form
   class="automation-editor"
-  aria-labelledby={`${uid}-title`}
+  aria-labelledby={labelledby}
   novalidate
   onsubmit={(event) => void submit(event)}
 >
-  <h2 id={`${uid}-title`} class="automation-editor-title">
-    {creating ? 'New automation' : `Edit “${edited.name.trim() || 'automation'}”`}
-  </h2>
-
   <div class="automation-runs-where muted small">
     {#if report.analysis?.runs_offline && (report.analysis.documents ?? []).length > 0}
       Runs on the device that makes the change, offline too, right after it.
@@ -223,30 +254,38 @@
   <fieldset class="automation-fields" disabled={!canEdit}>
     <legend class="visually-hidden">Automation</legend>
     <div class="automation-name-row">
-      <label class="checklist-page-field automation-name">
-        <span>Name</span>
-        <!-- svelte-ignore a11y_autofocus -->
+      <div class="automation-name-title">
+        <label for={`${uid}-name`}>Name</label>
+        <span class="automation-legend-hint">how the list and its notices call it</span>
+      </div>
+      <div class="automation-name-controls">
         <input
+          id={`${uid}-name`}
+          class="automation-name"
           name="name"
           required
           maxlength="200"
           autocomplete="off"
-          autofocus
+          bind:this={nameInput}
           placeholder="Mark the row done"
           aria-invalid={triedSave && edited.name.trim() === '' ? 'true' : 'false'}
           bind:value={edited.name}
         />
-      </label>
-      <label class="automation-check">
-        <input type="checkbox" class="property-boolean" bind:checked={edited.enabled} />
-        Enabled
-      </label>
+        <label class="automation-check">
+          <input type="checkbox" class="property-boolean" bind:checked={edited.enabled} />
+          Enabled
+        </label>
+      </div>
     </div>
 
     <fieldset class="automation-group">
-      <legend>What <span class="automation-legend-hint">the values it works with</span></legend>
+      <legend>
+        What
+        <span class="automation-legend-hint">the values it works with</span>
+      </legend>
+      <div class="automation-group-body">
       {#each edited.variables as variable, index (index)}
-        <div class="automation-row automation-card automation-variable">
+        <div class="automation-row automation-item automation-variable">
           <!-- FR-AUTO-057: the value itself is the control that changes it. -->
           <ValuePicker
             ariaLabel={`Value ${index + 1}: ${variable.handle.source?.label ?? variable.name}, ${variableDescription(variable.handle)}. Change`}
@@ -299,14 +338,24 @@
         {/if}
         {@render problem('context', index)}
       {/each}
-      <ValuePicker variables={addable} disabled={!canEdit} onpick={addPageVariable} />
+      <ValuePicker
+        variables={addable}
+        disabled={!canEdit}
+        onpick={addPageVariable}
+        triggerClass="secondary small automation-add"
+      />
+      </div>
     </fieldset>
 
     <fieldset class="automation-group">
-      <legend>When <span class="automation-legend-hint">any of these runs it</span></legend>
+      <legend>
+        When
+        <span class="automation-legend-hint">any of these runs it</span>
+      </legend>
+      <div class="automation-group-body">
       {#each edited.when as trigger, index (index)}
         {#if index > 0}<span class="automation-join">or</span>{/if}
-        <div class="automation-row automation-card automation-trigger">
+        <div class="automation-row automation-item automation-trigger">
           <Select
             ariaLabel={`When ${index + 1}: value`}
             value={trigger.kind === 'schedule' ? SCHEDULE : trigger.target}
@@ -379,15 +428,18 @@
         <Icon name="plus" size={12} />
         Add a trigger
       </button>
+      </div>
     </fieldset>
 
     <fieldset class="automation-group">
       <legend>
-        If <span class="automation-legend-hint">all must hold; with none, it always runs</span>
+        If
+        <span class="automation-legend-hint">all must hold; with none, it always runs</span>
       </legend>
+      <div class="automation-group-body">
       {#each edited.conditions as condition, index (index)}
         {#if index > 0}<span class="automation-join">and</span>{/if}
-        <div class="automation-row automation-card automation-condition">
+        <div class="automation-row automation-item automation-condition">
           <ExpressionField
             value={condition}
             {env}
@@ -411,13 +463,18 @@
         <Icon name="plus" size={12} />
         Add a condition
       </button>
+      </div>
     </fieldset>
 
     <fieldset class="automation-group">
-      <legend>Then <span class="automation-legend-hint">in order</span></legend>
+      <legend>
+        Then
+        <span class="automation-legend-hint">in order, one after another</span>
+      </legend>
+      <div class="automation-group-body">
       {#each edited.actions as action, index (index)}
         {#if index > 0}<span class="automation-join">then</span>{/if}
-        <div class="automation-row automation-card automation-action">
+        <div class="automation-row automation-item automation-action">
           <div class="automation-action-target">
             <Select
               ariaLabel={`Then ${index + 1}: value written`}
@@ -467,9 +524,10 @@
             value: '',
           })}
       >
-<Icon name="plus" size={12} />
+        <Icon name="plus" size={12} />
         Add an action
       </button>
+      </div>
     </fieldset>
   </fieldset>
 
@@ -481,11 +539,13 @@
   <div class="automation-editor-actions">
     {#if canEdit}
       <span class="muted small automation-unsaved">
-        Nothing changes on the page until you save.
+        {restored
+          ? 'These are changes you had not saved. Nothing changes on the page until you save.'
+          : 'Nothing changes on the page until you save.'}
       </span>
     {/if}
     <button type="button" class="secondary" onclick={oncancel}>
-      {canEdit ? 'Cancel' : 'Back'}
+      {canEdit ? 'Cancel' : 'Back to the list'}
     </button>
     {#if canEdit}
       <button type="submit">Save automation</button>

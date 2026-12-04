@@ -17,6 +17,8 @@
     /** What the button shows instead of `label`: the value it changes. */
     children?: Snippet
     disabled?: boolean
+    /** The classes of the button that adds a value. */
+    triggerClass?: string
     onpick: (key: string) => void
   }
 
@@ -26,6 +28,7 @@
     ariaLabel,
     children,
     disabled = false,
+    triggerClass = 'secondary small',
     onpick,
   }: Props = $props()
   const uid = $props.id()
@@ -108,7 +111,7 @@
 <div class="value-picker">
   <button
     type="button"
-    class={children ? 'value-picker-field' : 'secondary small'}
+    class={children ? 'value-picker-field' : triggerClass}
     bind:this={trigger}
     aria-expanded={open}
     aria-controls={`${uid}-panel`}
@@ -120,6 +123,7 @@
       {@render children()}
       <Icon name="chevron-down" size={14} />
     {:else}
+      <Icon name="plus" size={12} />
       {label}
     {/if}
   </button>

@@ -17,7 +17,7 @@ mod values;
 
 pub use analysis::{
     Analysis, MAX_ACTIONS, MAX_CONDITIONS, MAX_EXPRESSION_BYTES, MAX_HANDLES, MAX_NAME_BYTES,
-    MAX_SCHEDULE_MINUTES, MAX_TRIGGERS, MIN_SCHEDULE_MINUTES, Problem, analyze,
+    MAX_SCHEDULE_MINUTES, MAX_TRIGGERS, MIN_SCHEDULE_MINUTES, Problem, analyze, conflicts,
 };
 pub use engine::MAX_OPERATIONS;
 pub use listing::listing;
@@ -480,6 +480,80 @@ mod tests {
         }))
     }
 
+    // FR-AUTO-063: an automation that watches a value it writes is refused
+    // on the trigger when it is saved, whether it names the value or the
+    // object holding it; one stored before still runs, and a disabled one
+    // is kept.
+    #[test]
+    fn an_automation_never_watches_what_it_writes() {
+        let mut itself = mark_done();
+        itself.when.push(Trigger::Changed {
+            handle: "status".into(),
+        });
+        let problems = conflicts("a1", &itself, &[]);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].part, Part::Trigger(2));
+        assert!(problems[0].message.contains("it would run itself"));
+        assert!(analyze(&itself).is_ok());
+        itself.enabled = false;
+        assert!(conflicts("a1", &itself, &[]).is_empty());
+
+        let mut entry = entry_done();
+        entry.when = vec![Trigger::Changed {
+            handle: "task".into(),
+        }];
+        assert_eq!(conflicts("a1", &entry, &[])[0].part, Part::Trigger(0));
+        // Reading what it writes is no loop.
+        assert!(conflicts("a1", &mark_done(), &[]).is_empty());
+    }
+
+    // FR-AUTO-064: no automation of a document watches what another enabled
+    // one writes; the trigger or the action that would meet it is named.
+    #[test]
+    fn no_automation_watches_what_another_writes() {
+        let others = vec![("a1".to_owned(), mark_done())];
+        let watcher = automation(json!({
+            "name": "Note the status",
+            "context": {
+                "status": { "kind": "property", "name": "Status" },
+                "note": { "kind": "property", "name": "Note" }
+            },
+            "when": [{ "kind": "changed", "handle": "status" }],
+            "then": [{ "kind": "set", "handle": "note", "value": "status" }]
+        }));
+        let problems = conflicts("a2", &watcher, &others);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].part, Part::Trigger(0));
+        assert!(
+            problems[0]
+                .message
+                .contains("“Mark done when complete” writes")
+        );
+
+        let writer = automation(json!({
+            "name": "Push progress",
+            "context": {
+                "note": { "kind": "property", "name": "Note" },
+                "progress": { "kind": "property", "name": "Progress" }
+            },
+            "when": [{ "kind": "changed", "handle": "note" }],
+            "then": [{ "kind": "set", "handle": "progress", "value": "100" }]
+        }));
+        let problems = conflicts("a2", &writer, &others);
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].part, Part::Action(0));
+        assert!(problems[0].message.contains("watches"));
+
+        // Itself, a disabled one, and a disabled automation meet nothing.
+        assert!(conflicts("a1", &mark_done(), &others).is_empty());
+        let mut off = mark_done();
+        off.enabled = false;
+        assert!(conflicts("a2", &watcher, &[("a1".to_owned(), off)]).is_empty());
+        let mut watcher_off = watcher;
+        watcher_off.enabled = false;
+        assert!(conflicts("a2", &watcher_off, &others).is_empty());
+    }
+
     // FR-AUTO-045: a variable may be an object; expressions navigate its
     // fields, and triggers and actions name a field by its path.
     #[test]
@@ -542,6 +616,11 @@ mod tests {
         whole.when = vec![Trigger::Changed {
             handle: "task".into(),
         }];
+        // Watching the whole entry watches the label it writes, which it may
+        // not be saved with (FR-AUTO-063); it still runs.
+        assert_eq!(conflicts("a1", &whole, &[])[0].part, Part::Trigger(0));
+        whole.then.truncate(1);
+        assert!(conflicts("a1", &whole, &[]).is_empty());
         assert_eq!(
             analyze(&whole).unwrap().watches,
             [there("e1", "done"), there("e1", "title")].into()

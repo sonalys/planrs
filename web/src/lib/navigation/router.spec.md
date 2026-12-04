@@ -1,6 +1,6 @@
 # Router Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-04)
 
 Registry: [`docs/specs/README.md`](../../../../docs/specs/README.md).
 
@@ -32,6 +32,14 @@ in the app shell is `App.svelte` and `.app-shell`, `.topbar`, and `.main` in
 - **FR-NAV-001** When the app opens a page, the system shall encode the folder
   key, the page id, and the focused place in the hash route, and shall parse
   that route back into the same folder, page, and focused place.
+
+- **FR-NAV-007** When a signed-in member opens a page's automations, one of
+  them, or a new one, the system shall name it in the page's route
+  (`…/p/<page>/automations`, `…/automations/<automation>`,
+  `…/automations/new`), add a history entry for each, show what such a route
+  names when it is opened, reloaded, or reached with back and forward, and
+  show the page's automations for an automation the page does not hold;
+  the app opened later starts at the page, not its automations.
 
 ## Focus and the URL
 
@@ -69,6 +77,9 @@ Canonical shapes:
 #/w/<folder-key>/p/<page-id>        page in a folder
 #/p/<page-id>                       page without a folder key
 .../p/<page-id>/s/<focus-key>       focused page area
+.../p/<page-id>/automations          the page's automations (FR-NAV-007)
+.../p/<page-id>/automations/new      a new automation
+.../p/<page-id>/automations/<id>     one automation
 ```
 
 The top bar is a sibling of the page's scroller (`.main`) in the same grid
@@ -95,6 +106,13 @@ it still lists (`FR-CANVAS-193`, `FR-CANVAS-194`).
 
 - `FR-NAV-001` — `router.test.ts` round-trips folder, page, and focus through
   `routeHash` and `parseRoute`.
+- `FR-NAV-007` — `router.test.ts` round-trips the list, a new automation,
+  and one automation through `routeHash` and `parseRoute`, drops a focus key
+  beside them, keeps a focus key that holds the word and an id holding a
+  slash, caches the page instead, and refuses a malformed link. Running app ("Feature tour"):
+  the list, the new automation, and an automation's own link each show what
+  they name after a reload; back and forward walk page, list, and editor; an
+  unknown automation's link shows the list.
 - `FR-NAV-002` — `focusNavigation.browser.test.ts` asserts a checklist entry
   target maps to its page section, while a section or table-cell key stays
   unchanged.
