@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
+  clipboardEntryBlocks,
   insertChecklistEntriesAfter,
   parseChecklistClipboard,
   removeChecklistEntries,
   replayChecklistMove,
   serializeChecklistClipboard,
 } from './checklistClipboard'
+
+const POINTED = '0190a000-0000-7000-8000-000000000d01'
 
 /*
  * Requirements: a pasted checklist selection recreates one entry after the
@@ -107,6 +110,63 @@ describe('checklist clipboard entries', () => {
     expect(parseChecklistClipboard(raw)?.map((e) => e.done)).toEqual([
       true,
       false,
+    ])
+  })
+
+  // FR-CHECK-050
+  it('keeps the page a copied entry pointed at, and drops a malformed one', () => {
+    const page = { $ref: POINTED, label: 'title', done: 'done' }
+    const raw = serializeChecklistClipboard([
+      { html: 'Plan', text: 'Plan', page },
+      {
+        html: 'Bad',
+        text: 'Bad',
+        page: { $ref: '', label: 'title', done: 'done' },
+      },
+    ])
+
+    expect(parseChecklistClipboard(raw)?.map((e) => e.page)).toEqual([
+      page,
+      undefined,
+    ])
+  })
+})
+
+describe('clipboardEntryBlocks', () => {
+  // FR-CHECK-043, FR-CHECK-040, FR-CHECK-050
+  it('makes new entry blocks holding the copied values, or pointing at the same page', () => {
+    let next = 0
+    const blocks = clipboardEntryBlocks(
+      [
+        { html: '<p>One <em>a</em></p>', text: 'One a', done: true },
+        { html: '', text: 'Two', indent: 2 },
+        { html: '<p> </p>', text: ' ' },
+        {
+          html: 'Plan',
+          text: 'Plan',
+          done: true,
+          indent: 1,
+          page: { $ref: POINTED, label: 'title', done: 'shipped' },
+        },
+        // Only a document id names a page; the label is pasted instead.
+        { html: 'Odd', text: 'Odd', page: { $ref: 'x', label: 'a', done: 'b' } },
+      ],
+      () => {
+        next += 1
+        return `n${next}`
+      },
+    )
+
+    expect(blocks).toEqual([
+      { id: 'n1', type: 'entry', checked: true, label: '<p>One <em>a</em></p>' },
+      { id: 'n2', type: 'entry', checked: false, label: 'Two', indent: 2 },
+      {
+        id: 'n3',
+        type: 'entry',
+        page: { $ref: POINTED, label: 'title', done: 'shipped' },
+        indent: 1,
+      },
+      { id: 'n4', type: 'entry', checked: false, label: 'Odd' },
     ])
   })
 })

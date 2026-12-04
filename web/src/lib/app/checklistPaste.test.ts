@@ -26,6 +26,7 @@ import { routingState } from './routing.svelte'
 
 const PAGE = documentId('0190a000-0000-7000-8000-000000000c01')
 const LEGACY_ENTRY = documentId('0190a000-0000-7000-8000-000000000c02')
+const POINTED = documentId('0190a000-0000-7000-8000-000000000c03')
 
 function spyBatches(): DocumentBatchOperation[][] {
   const batches: DocumentBatchOperation[][] = []
@@ -201,6 +202,37 @@ describe('pasting entries into a checklist of entry blocks', () => {
     expect(readBlocksInside(document, checklist).map((entry) => entry.id)).toEqual(
       ids,
     )
+    expect(batches).toEqual([])
+  })
+
+  // FR-CHECK-050, FR-CHECK-043
+  it('points a pasted entry copied while it pointed at a page at that same page', () => {
+    const checklist = newSectionId()
+    const { document } = openChecklistPage(checklist, ['<p>One</p>'])
+    const batches = spyBatches()
+    const receiving = blockChecklistItems(checklist)[0]
+    if (!receiving) throw new Error('no row')
+
+    pasteChecklistEntries(
+      receiving,
+      [
+        {
+          html: 'Plan',
+          text: 'Plan',
+          page: { $ref: POINTED, label: 'title', done: 'done' },
+        },
+      ],
+      checklist,
+    )
+
+    const [, pasted] = readBlocksInside(document, checklist)
+    expect(pasted).toMatchObject({
+      type: 'entry',
+      page: { $ref: POINTED, label: 'title', done: 'done' },
+    })
+    expect(pasted?.id).not.toBe(POINTED)
+    // The page is what the page depends on for its properties, not a copy.
+    expect(JSON.parse(document.references())).toEqual({ [POINTED]: 'properties' })
     expect(batches).toEqual([])
   })
 })

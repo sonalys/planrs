@@ -110,11 +110,22 @@ function planPastedChecklistEntries(
     ...(parentId ? { parent: parentId } : {}),
   }
   for (const entry of entries) {
+    const indent = entry.indent ?? 0
+    const indentFields = indent > 0 ? { indent } : {}
+    // FR-CHECK-050: an entry that pointed at a page points at the same page;
+    // the page is not a part of the checklist and is not cloned.
+    const page = entry.page ? tryDocumentId(entry.page.$ref) : null
+    if (entry.page && page) {
+      annotations.push({
+        $ref: page,
+        properties: { label: entry.page.label, done: entry.page.done },
+        ...indentFields,
+      })
+      continue
+    }
     const rich = entry.html.trim() !== '' ? entry.html : entry.text
     const plain = richTextToPlainText(rich)
     if (plain.trim() === '') continue
-    const indent = entry.indent ?? 0
-    const indentFields = indent > 0 ? { indent } : {}
     const id = newDocumentId()
     titles.push([id, plain])
     const source = entry.reference ? tryDocumentId(entry.reference.$ref) : null
@@ -181,7 +192,8 @@ async function createPastedChecklistEntries(
   parentId?: string,
 ): Promise<ReferenceAnnotation[]> {
   let plan = planPastedChecklistEntries(entries, parentId)
-  if (plan.operations.length === 0) return []
+  // Entries that point at pages need no document.
+  if (plan.operations.length === 0) return plan.annotations
   let created: DocumentSummary[]
   try {
     created = await workspace.applyDocumentBatch(plan.operations)

@@ -307,7 +307,8 @@ remain references.
   each label's text, indentation, and checked state; pasting them shall create
   new entries, independent of the entries they came from: an entry taken whole
   is a full copy of that entry's data, and a partly selected entry holds
-  exactly the selected text.
+  exactly the selected text. An entry taken whole while it points at a page
+  is pasted as `FR-CHECK-071` says.
 - **FR-CHECK-041** A checklist created by pasting into the page text shall be
   presented and edited as a checklist of that page, not as a view of another
   page.
@@ -369,6 +370,9 @@ remain references.
   entry added to it shall be a block of the page inside that block, written
   with the page, with no document of its own; an entry that points at a page
   is the only entry with a document, that page.
+- **FR-CHECK-071** When a user copies or cuts a whole entry that points at a
+  page and pastes it into a checklist or into page text, the pasted entry
+  shall point at that same page, and the system shall not copy the page.
 
 ## Out of scope
 
@@ -752,3 +756,12 @@ remain references.
   places and fields in one transaction of the editor's copy, as the core
   reads them, and takes them back with the editor's undo (`addPageBlocks` in
   `pageBlocks.ts`).
+- `FR-CHECK-071` — `checklistClipboard.test.ts` round-trips the page a
+  copied entry pointed at (`page` of `ChecklistClipboardEntry`, filled by
+  `clipboardEntries` in `ChecklistBlock.svelte` for a whole entry block that
+  points at a page) and makes an entry block pointing at it
+  (`clipboardEntryBlocks`); `checklistPaste.test.ts` pastes such an entry
+  into a checklist of entry blocks and finds a new entry pointing at the same
+  page, registered for its properties, with no document batch. A checklist
+  stored in a list document names the page itself
+  (`planPastedChecklistEntries` in `checklistPaste.ts`).

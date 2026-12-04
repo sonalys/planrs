@@ -1,3 +1,4 @@
+import { tryDocumentId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
 import { richTextToPlainText } from './richText'
 
@@ -41,6 +42,30 @@ export interface ChecklistClipboardEntry {
     label: string
     done: string
   }
+  /**
+   * DR-0060, FR-CHECK-050: the copied entry, taken whole, pointed at this
+   * page, whose properties `label` and `done` gave its label and checked
+   * state. A paste points at the same page; the page is not copied.
+   */
+  page?: {
+    $ref: string
+    label: string
+    done: string
+  }
+}
+
+/** A `reference` or `page` of an untrusted entry, or undefined. */
+function parseEntryTarget(
+  value: unknown,
+): { $ref: string; label: string; done: string } | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const target = value as Record<string, unknown>
+  return typeof target.$ref === 'string' &&
+    target.$ref !== '' &&
+    typeof target.label === 'string' &&
+    typeof target.done === 'string'
+    ? { $ref: target.$ref, label: target.label, done: target.done }
+    : undefined
 }
 
 /**
@@ -74,7 +99,9 @@ export function insertChecklistEntriesAfter<
  * an id of `newId`: the copied label (rich text, or the plain text when the
  * copy has no markup) and checked state, and the copied indent as it was.
  * An entry with no text is left out. Nothing of the entry it came from is
- * named, so the pasted entry is independent of it (FR-CHECK-040).
+ * named, so the pasted entry is independent of it (FR-CHECK-040), except
+ * that an entry copied whole while it pointed at a page points at the same
+ * page (FR-CHECK-050).
  */
 export function clipboardEntryBlocks(
   entries: readonly ChecklistClipboardEntry[],
@@ -83,14 +110,26 @@ export function clipboardEntryBlocks(
   const blocks: CoreBlock[] = []
   for (const entry of entries) {
     const label = entry.html.trim() !== '' ? entry.html : entry.text
-    if (richTextToPlainText(label).trim() === '') continue
+    // The clipboard is not trusted: only a document id names a page.
+    const page = entry.page && tryDocumentId(entry.page.$ref)
+    if (richTextToPlainText(label).trim() === '' && !page) continue
     const indent = entry.indent ?? 0
+    const indented = indent > 0 ? { indent } : {}
+    if (entry.page && page) {
+      blocks.push({
+        id: newId(),
+        type: 'entry',
+        page: { ...entry.page, $ref: page },
+        ...indented,
+      })
+      continue
+    }
     blocks.push({
       id: newId(),
       type: 'entry',
       checked: entry.done === true,
       label,
-      ...(indent > 0 ? { indent } : {}),
+      ...indented,
     })
   }
   return blocks
@@ -141,25 +180,15 @@ export function parseChecklistClipboard(
         entry.indent >= 0
           ? entry.indent
           : undefined
-      const reference = entry.reference
-      const parsedReference =
-        reference &&
-        typeof reference.$ref === 'string' &&
-        reference.$ref !== '' &&
-        typeof reference.label === 'string' &&
-        typeof reference.done === 'string'
-          ? {
-              $ref: reference.$ref,
-              label: reference.label,
-              done: reference.done,
-            }
-          : undefined
+      const parsedReference = parseEntryTarget(entry.reference)
+      const parsedPage = parseEntryTarget(entry.page)
       entries.push({
         html,
         text,
         ...(indent !== undefined ? { indent } : {}),
         ...(typeof entry.done === 'boolean' ? { done: entry.done } : {}),
         ...(parsedReference ? { reference: parsedReference } : {}),
+        ...(parsedPage ? { page: parsedPage } : {}),
       })
     }
     return entries.length > 0 ? entries : null
