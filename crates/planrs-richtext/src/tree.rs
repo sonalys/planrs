@@ -18,6 +18,10 @@ pub type Marks = BTreeMap<String, Value>;
 /// One node of a rich-text value: an element, or a run of text with its
 /// marks. A value is a sequence of nodes.
 ///
+/// `Deserialize` reads trusted JSON only (the frozen fixtures' trees): it
+/// bounds no depth or size. Input from a member goes through [`crate::parse`],
+/// [`crate::from_pm_json`], or [`crate::from_stored_json`], which do.
+///
 /// Positions count a run's UTF-8 bytes, the offset unit of the core's Yrs
 /// documents (`OffsetKind::Bytes`), and an element as one. A run never
 /// splits inside a character.

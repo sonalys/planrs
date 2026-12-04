@@ -12,10 +12,11 @@
 
 use serde_json::{Map, Value};
 
+use crate::Limits;
 use crate::canonical::conform;
+use crate::tree::depth;
 use crate::tree::{Attrs, Element, Marks, Node, Text};
 use crate::vocab::{self, MARK_ORDER};
-use crate::{MAX_FIELD_BYTES, MAX_TYPE_DEPTH};
 
 /// Why `ProseMirror` JSON is not read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,7 +25,7 @@ pub enum PmError {
     Malformed,
     /// Nested deeper than a stored tree may.
     TooDeep,
-    /// Larger than [`MAX_FIELD_BYTES`].
+    /// Larger than the limit's bytes.
     TooLarge,
 }
 
@@ -86,36 +87,45 @@ fn node_json(node: &Node) -> Value {
 }
 
 /// Reads `ProseMirror` JSON text as a value; see [`from_pm_json`].
-pub fn from_pm_json_str(json: &str) -> Result<Vec<Node>, PmError> {
-    if json.len() > MAX_FIELD_BYTES {
+pub fn from_pm_json_str(json: &str, limits: Limits) -> Result<Vec<Node>, PmError> {
+    if json.len() > limits.max_bytes {
         return Err(PmError::TooLarge);
     }
     let value: Value = serde_json::from_str(json).map_err(|_| PmError::Malformed)?;
-    from_pm_json(&value)
+    from_pm_json(&value, limits)
 }
 
 /// Reads a `ProseMirror` `doc` as a value, as written: a node's `type` is
 /// its element's name, its `attrs` its attributes (a `null` one left out),
 /// a text node's `marks` its marks (a mark's `attrs` its value, `{}`
-/// without). A mark on a node that is not text is not read.
-pub fn from_pm_json(doc: &Value) -> Result<Vec<Node>, PmError> {
+/// without). A mark on a node that is not text is not read. A doc nested
+/// deeper than `limits.max_depth`, as written or as it reads
+/// ([`crate::conform`]), is refused.
+pub fn from_pm_json(doc: &Value, limits: Limits) -> Result<Vec<Node>, PmError> {
     let object = doc.as_object().ok_or(PmError::Malformed)?;
     if object.get("type").and_then(Value::as_str) != Some("doc") {
         return Err(PmError::Malformed);
     }
-    content(object, 0)
+    let nodes = content(object, 0, limits.max_depth)?;
+    if depth(&conform(&nodes)) > limits.max_depth {
+        return Err(PmError::TooDeep);
+    }
+    Ok(nodes)
 }
 
-fn content(object: &Map<String, Value>, depth: usize) -> Result<Vec<Node>, PmError> {
+fn content(object: &Map<String, Value>, depth: usize, most: usize) -> Result<Vec<Node>, PmError> {
     match object.get("content") {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items.iter().map(|item| node(item, depth + 1)).collect(),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| node(item, depth + 1, most))
+            .collect(),
         Some(_) => Err(PmError::Malformed),
     }
 }
 
-fn node(value: &Value, depth: usize) -> Result<Node, PmError> {
-    if depth > MAX_TYPE_DEPTH {
+fn node(value: &Value, depth: usize, most: usize) -> Result<Node, PmError> {
+    if depth > most {
         return Err(PmError::TooDeep);
     }
     let object = value.as_object().ok_or(PmError::Malformed)?;
@@ -164,6 +174,6 @@ fn node(value: &Value, depth: usize) -> Result<Node, PmError> {
     Ok(Node::Element(Element {
         name: kind.to_owned(),
         attrs,
-        children: content(object, depth)?,
+        children: content(object, depth, most)?,
     }))
 }

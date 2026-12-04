@@ -7,6 +7,7 @@ use crate::WALK_DEPTH;
 use crate::read::{self, Unit, block_units, inline_text, text_nodes, text_of};
 use crate::tree::{Attrs, Element, Marks, Node, merge_runs};
 use crate::vocab::{self, Holds};
+use crate::xml::{is_forbidden, without_forbidden};
 
 /// Where a stored tree lies, for [`is_canonical_v1`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,21 +41,19 @@ pub(crate) fn conform_blocks(nodes: &[Node], depth: usize) -> Vec<Node> {
         return out;
     }
     for unit in block_units(nodes) {
-        if let Some(node) = conform_unit(&unit, depth) {
-            out.push(node);
-        }
+        out.extend(conform_unit(&unit, depth));
     }
     out
 }
 
-/// One block of a sequence of blocks, as the format holds it, or nothing
-/// when it reads as nothing.
-pub(crate) fn conform_unit(unit: &Unit<'_>, depth: usize) -> Option<Node> {
+/// One block of a sequence of blocks as the format holds it: one block, the
+/// blocks of a `li` outside a list, or nothing when it reads as nothing.
+pub(crate) fn conform_unit(unit: &Unit<'_>, depth: usize) -> Vec<Node> {
     let Some(element) = unit.element() else {
         if unit.is_blank() {
-            return None;
+            return Vec::new();
         }
-        return Some(paragraph(conform_inline(unit.nodes, depth)));
+        return vec![paragraph(conform_inline(unit.nodes, depth))];
     };
     let children = &element.children;
     let node = match element.name.as_str() {
@@ -82,18 +81,19 @@ pub(crate) fn conform_unit(unit: &Unit<'_>, depth: usize) -> Option<Node> {
             known_attrs(element),
             conform_items(children, depth + 1),
         ),
-        "li" => Node::element("ul", Attrs::new(), vec![conform_item(element, depth + 1)]),
+        // Outside a list, a list item reads as its blocks.
+        "li" => return conform_blocks(children, depth + 1),
         "quote" => Node::element("quote", Attrs::new(), conform_blocks(children, depth + 1)),
         "hr" => Node::element("hr", Attrs::new(), Vec::new()),
         _ => {
             let text = text_of(children, depth + 1);
             if text.is_empty() {
-                return None;
+                return Vec::new();
             }
             paragraph(text_nodes(&text, &Marks::new(), false))
         }
     };
-    Some(node)
+    vec![node]
 }
 
 fn paragraph(children: Vec<Node>) -> Node {
@@ -120,13 +120,15 @@ pub(crate) fn conform_item_unit(unit: &Unit<'_>, depth: usize) -> Option<Node> {
     {
         return Some(conform_item(element, depth));
     }
-    let block = conform_unit(unit, depth)?;
-    if block.name() == Some("p") {
-        return Some(Node::element("li", Attrs::new(), vec![block]));
+    let blocks = conform_unit(unit, depth);
+    if let [block] = blocks.as_slice()
+        && block.name() == Some("p")
+    {
+        return Some(Node::element("li", Attrs::new(), blocks));
     }
     // Any other block cannot stand in a list: there it reads as its text,
     // or as nothing when it holds none.
-    let leaves = read::leaves(std::slice::from_ref(&block));
+    let leaves = read::leaves(&blocks);
     if leaves.is_empty() {
         return None;
     }
@@ -188,11 +190,16 @@ pub(crate) fn known_attrs(element: &Element) -> Attrs {
     };
     for attr in spec.attrs {
         match element.attrs.get(attr.name) {
-            Some(value) if vocab::fits(attr.kind, value) => {
-                let value = match vocab::as_integer(value) {
-                    Some(integer) if matches!(attr.kind, vocab::Kind::Integer { .. }) => {
+            Some(value)
+                if vocab::fits(attr.kind, value)
+                    && !vocab::is_absent(attr, value)
+                    && value.as_str().is_none_or(read::readable) =>
+            {
+                let value = match (vocab::as_integer(value), value.as_str()) {
+                    (Some(integer), _) if matches!(attr.kind, vocab::Kind::Integer { .. }) => {
                         Value::from(integer)
                     }
+                    (_, Some(text)) => Value::from(without_forbidden(text)),
                     _ => value.clone(),
                 };
                 attrs.insert(attr.name.to_owned(), value);
@@ -216,8 +223,9 @@ pub(crate) fn conform_inline(nodes: &[Node], depth: usize) -> Vec<Node> {
     for node in nodes {
         match node {
             Node::Text(text) => {
-                if !text.text.is_empty() {
-                    out.push(Node::marked(text.text.clone(), conform_marks(&text.marks)));
+                let clean = without_forbidden(&text.text);
+                if !clean.is_empty() {
+                    out.push(Node::marked(clean, conform_marks(&text.marks)));
                 }
             }
             Node::Element(element) => match element.name.as_str() {
@@ -312,7 +320,7 @@ fn attrs_ok(element: &Element) -> bool {
             .attrs
             .iter()
             .all(|attr| match element.attrs.get(attr.name) {
-                Some(value) => vocab::fits(attr.kind, value),
+                Some(value) => vocab::is_canonical_value(attr, value),
                 None => !attr.required && attr.default.is_none(),
             })
 }
@@ -337,9 +345,9 @@ fn block_ok(element: &Element, depth: usize) -> bool {
     let children = &element.children;
     match spec.holds {
         Holds::Inline => children.iter().all(inline_ok),
-        Holds::Text => children
-            .iter()
-            .all(|node| matches!(node, Node::Text(text) if text.marks.is_empty())),
+        Holds::Text => children.iter().all(
+            |node| matches!(node, Node::Text(text) if text.marks.is_empty() && clean(&text.text)),
+        ),
         Holds::Blocks => blocks_ok(children, depth),
         Holds::Items => children.iter().all(|node| match node {
             Node::Element(item) if item.name == "li" => {
@@ -356,11 +364,16 @@ fn block_ok(element: &Element, depth: usize) -> bool {
 
 fn inline_ok(node: &Node) -> bool {
     match node {
-        Node::Text(text) => marks_ok(&text.marks),
+        Node::Text(text) => marks_ok(&text.marks) && clean(&text.text),
         Node::Element(element) => {
             vocab::is_inline(&element.name) && attrs_ok(element) && element.children.is_empty()
         }
     }
+}
+
+/// A text without a character XML forbids.
+fn clean(text: &str) -> bool {
+    !text.chars().any(is_forbidden)
 }
 
 fn marks_ok(marks: &Marks) -> bool {

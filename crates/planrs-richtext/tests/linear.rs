@@ -47,8 +47,8 @@ fn runs_under_many_marks(n: usize) -> String {
     let mut open = String::new();
     let mut close = String::new();
     for mark in 0..MAX_MARK_NESTING {
-        let _ = write!(open, "<mark:m{mark} k=\"v\">");
-        let _ = write!(close, "</mark:m{}>", MAX_MARK_NESTING - 1 - mark);
+        let _ = write!(open, "<_-m{mark} k=\"v\">");
+        let _ = write!(close, "</_-m{}>", MAX_MARK_NESTING - 1 - mark);
     }
     doc(&format!("<p>{open}{}{close}</p>", "x<br/>".repeat(n)))
 }
@@ -144,7 +144,7 @@ fn a_mark_copied_onto_runs_past_the_budget_reads_as_literal_text() {
         "a<br/>".repeat(20_000)
     ));
     assert!(xml.len() <= Limits::BODY.max_bytes);
-    assert!(matches!(parse(&xml, Limits::BODY), Ok(Parsed::Literal)));
+    assert!(matches!(parse(&xml, Limits::BODY), Ok(Parsed::Literal(_))));
     assert!(parse_work(&xml, Limits::BODY) <= WORK_PER_BYTE * xml.len());
     // Within the budget, the mark is read onto every run.
     let fits = doc(&format!(
@@ -166,7 +166,7 @@ fn the_canonical_form_is_linear_in_the_input() {
     let inputs = [
         one_link_over_many_runs(5_000),
         doc(&format!(
-            "<p><mark:x k=\"{}\">{}</mark:x></p>",
+            "<p><_-x k=\"{}\">{}</_-x></p>",
             "v".repeat(30),
             "a<b>b</b>".repeat(3_000)
         )),

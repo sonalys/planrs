@@ -3,7 +3,8 @@
 
 use planrs_richtext::{
     Attrs, Limits, MAX_FIELD_BYTES, MAX_MARK_NESTING, Node, Parsed, Scope, TooLarge, conform,
-    depth, from_stored_json, is_canonical_v1, names_json, parse, serialize, to_stored_json,
+    depth, from_stored_json, is_canonical_v1, names_json, parse, plain_text, serialize,
+    to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -23,7 +24,7 @@ fn tree_json(inner: &str) -> Value {
 }
 
 fn literal(xml: &str) -> bool {
-    parse(xml, Limits::BODY) == Ok(Parsed::Literal)
+    matches!(parse(xml, Limits::BODY), Ok(Parsed::Literal(_)))
 }
 
 /// Canonical XML parses and serializes back to itself.
@@ -202,7 +203,7 @@ fn whitespace_between_blocks_is_formatting_and_text_keeps_its_own() {
 fn unknown_content_is_kept_by_parse_and_serialize() {
     // FR-COLLAB-050: an unknown element, attribute, and mark, a suffixed
     // mark key, and a known attribute of the wrong type stay as stored.
-    let inner = r#"<p future="1">a<mark:sup>2</mark:sup><b--x1y2>c</b--x1y2><widget-x id="w"><p>in</p></widget-x></p><h level="two">t</h><aside><p>x</p></aside>"#;
+    let inner = r#"<p future="1">a<_-sup>2</_-sup><b--x1y2>c</b--x1y2><widget-x id="w"><p>in</p></widget-x></p><h level="two">t</h><aside><p>x</p></aside>"#;
     let nodes = tree(&doc(inner));
     assert_eq!(
         json!(nodes),
@@ -219,7 +220,15 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
             { "element": "aside", "children": [{ "element": "p", "children": [{ "text": "x" }] }] },
         ])
     );
-    assert_eq!(tree(&serialize(&nodes)), nodes);
+    // A known attribute of the wrong type reads as its default and is not
+    // spelled; everything the format does not list is (FR-COLLAB-064).
+    assert_eq!(
+        serialize(&nodes),
+        doc(
+            r#"<p future="1">a<_-sup>2</_-sup><b--x1y2>c</b--x1y2><widget-x id="w"><p>in</p></widget-x></p><h level="1">t</h><aside><p>x</p></aside>"#
+        )
+    );
+    assert_eq!(conform(&tree(&serialize(&nodes))), conform(&nodes));
     // A suffixed key of a known mark, as the binding writes it, is spelled
     // as a mark the format does not list.
     let suffixed = vec![Node::element(
@@ -228,7 +237,7 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
         vec![Node::marked("x", [("b--abc".to_owned(), json!({}))].into())],
     )];
     let xml = serialize(&suffixed);
-    assert_eq!(xml, doc("<p><mark:b--abc>x</mark:b--abc></p>"));
+    assert_eq!(xml, doc("<p><_-b--abc>x</_-b--abc></p>"));
     assert_eq!(tree(&xml), suffixed);
 }
 
@@ -273,8 +282,15 @@ fn malformed_documents_read_whole_as_literal_text() {
         "<b><i>x</b></i>",
         "<p>x</p></rich-text><p>",
         "<1p>x</1p>",
-        "<p><mark:>x</mark:></p>",
-        "<p><mark:/></p>",
+        "<p><mark:x>x</mark:x></p>",
+        "<p><_2b>x</_2b></p>",
+        "<p><_ZZ>x</_ZZ></p>",
+        "<p><_FF>x</_FF></p>",
+        "<p><a.b>x</a.b></p>",
+        "<p><é>x</é></p>",
+        "<p>\u{1}</p>",
+        "<p>&#1;</p>",
+        "<p>&#xFFFE;</p>",
         "</p>",
     ] {
         let xml = doc(inner);
@@ -321,10 +337,10 @@ fn a_document_deeper_than_its_place_allows_is_literal_text() {
         parse(&nested(label - 2), Limits::LABEL),
         Ok(Parsed::RichText(_))
     ));
-    assert_eq!(
+    assert!(matches!(
         parse(&nested(label - 1), Limits::LABEL),
-        Ok(Parsed::Literal)
-    );
+        Ok(Parsed::Literal(_))
+    ));
     // Thirty thousand levels are read without recursion, as literal text.
     let deep = "<quote>".repeat(30_000);
     assert!(literal(&doc(&deep)));
@@ -334,12 +350,12 @@ fn a_document_deeper_than_its_place_allows_is_literal_text() {
 fn marks_nest_only_so_deep_around_one_text() {
     let nested = |levels: usize| {
         let open = (0..levels)
-            .map(|n| format!("<mark:m{n}>"))
+            .map(|n| format!("<_-m{n}>"))
             .collect::<Vec<_>>()
             .concat();
         let close = (0..levels)
             .rev()
-            .map(|n| format!("</mark:m{n}>"))
+            .map(|n| format!("</_-m{n}>"))
             .collect::<Vec<_>>()
             .concat();
         doc(&format!("<p>{open}x{close}</p>"))
@@ -354,16 +370,19 @@ fn input_over_the_size_limit_is_refused() {
     let big = "x".repeat(MAX_FIELD_BYTES + 1);
     assert_eq!(parse(&big, Limits::BODY), Err(TooLarge));
     let at_limit = "x".repeat(MAX_FIELD_BYTES);
-    assert_eq!(parse(&at_limit, Limits::BODY), Ok(Parsed::Literal));
+    assert_eq!(
+        parse(&at_limit, Limits::BODY),
+        Ok(Parsed::Literal(at_limit.clone()))
+    );
 }
 
 #[test]
 fn conform_reads_input_as_the_format_holds_it() {
     // FR-COLLAB-052, FR-COLLAB-063, FR-COLLAB-064
     let input = tree(&doc(concat!(
-        r#"<p future="1" align="left">a<mark:sup>2</mark:sup><aside>in<br/>side</aside></p>"#,
+        r#"<p future="1" align="left">a<_-sup>2</_-sup><aside>in<br/>side</aside></p>"#,
         r#"<h level="two">t</h><h level="9">u</h><ol start="-1" type="x"><p>loose</p></ol>"#,
-        r#"<p><link>no href</link><color value="red">no colour</color><mark:b--q>bold</mark:b--q><b--q>el</b--q><code><b>c</b></code></p>"#,
+        r#"<p><link>no href</link><color value="red">no colour</color><_-b--q>bold</_-b--q><b--q>el</b--q><code><b>c</b></code></p>"#,
         r#"<pre><b>x</b><br/>y</pre><li><p>alone</p></li>stray<mention label="Ann"/>"#,
         r#"<aside><p>a</p><p>b</p></aside><empty/>"#,
     )));
@@ -374,7 +393,7 @@ fn conform_reads_input_as_the_format_holds_it() {
             "<p>a2in<br/>side</p>",
             r#"<h level="1">t</h><h level="1">u</h><ol start="1"><li><p>loose</p></li></ol>"#,
             "<p>no hrefno colour<b>bold</b>el<code>c</code></p>",
-            "<pre>x\ny</pre><ul><li><p>alone</p></li></ul><p>stray@Ann</p>",
+            "<pre>x\ny</pre><p>alone</p><p>stray@Ann</p>",
             "<p>a<br/>b</p>",
         ))
     );
@@ -410,7 +429,7 @@ fn the_validator_accepts_only_the_format() {
         "<pre><b>x</b></pre>",
         "<pre><br/></pre>",
         "<p><code><b>x</b></code></p>",
-        "<p><mark:sup>x</mark:sup></p>",
+        "<p><_-sup>x</_-sup></p>",
         "<p><b--x>x</b--x></p>",
         "<p><b x=\"1\">x</b></p>",
         "<p><color value=\"red\">x</color></p>",
@@ -551,4 +570,224 @@ fn emoji_and_combining_characters_are_kept_in_text_attributes_and_marks() {
     // A run takes its UTF-8 bytes as positions.
     assert_eq!(Node::text("e\u{301}😀").width(), 7);
     assert_eq!(planrs_richtext::width(&nodes), 1);
+}
+
+#[test]
+fn names_outside_plain_ascii_are_escaped_and_never_dropped() {
+    // FR-COLLAB-050: whatever another client named it, it is spelled and
+    // reads back; a name never collides with a mark or with another name.
+    let stored = vec![Node::element(
+        "p",
+        Attrs::new(),
+        vec![
+            Node::marked(
+                "x",
+                [("b--aB3+/x=Q".to_owned(), json!({ "k+": "v" }))].into(),
+            ),
+            Node::element("b", [("data:x".to_owned(), json!("1"))].into(), vec![]),
+            Node::element("my_name", Attrs::new(), vec![Node::text("y")]),
+            Node::element("日本", [(String::new(), json!("e"))].into(), vec![]),
+            Node::element("", Attrs::new(), vec![]),
+            Node::element("9lives", Attrs::new(), vec![]),
+            Node::element("userMention", Attrs::new(), vec![]),
+            Node::marked("z", [(String::new(), json!({}))].into()),
+        ],
+    )];
+    let xml = serialize(&stored);
+    assert_eq!(
+        xml,
+        doc(concat!(
+            r#"<p><_-b--aB3_2B_2Fx_3DQ k_2B="v">x<_62 data_3Ax="1"/></_-b--aB3_2B_2Fx_3DQ>"#,
+            "<my_5Fname>y</my_5Fname><_E6_97_A5_E6_9C_AC _=\"e\"/><_/><_39lives/><userMention/>",
+            "<_->z</_-></p>",
+        ))
+    );
+    assert_eq!(tree(&xml), stored);
+    assert!(
+        !xml.contains(':'),
+        "no namespace prefix a standard parser would refuse"
+    );
+}
+
+#[test]
+fn the_canonical_form_is_xml_a_standard_parser_reads() {
+    // Characters XML would normalize are references; characters it
+    // forbids are never spelled.
+    let stored = vec![Node::element(
+        "p",
+        Attrs::new(),
+        vec![
+            Node::text("a\rb\tc\nd\u{1}e\u{FFFF}"),
+            Node::element(
+                "aside",
+                [("t".to_owned(), json!("1\t2\n3\r4\u{2}"))].into(),
+                vec![],
+            ),
+        ],
+    )];
+    let xml = serialize(&stored);
+    assert_eq!(
+        xml,
+        doc("<p>a&#xD;b\tc\nde<aside t=\"1&#x9;2&#xA;3&#xD;4\"/></p>")
+    );
+    assert_eq!(
+        json!(tree(&xml)),
+        json!([{ "element": "p", "children": [
+            { "text": "a\rb\tc\nde" },
+            { "element": "aside", "attrs": { "t": "1\t2\n3\r4" } },
+        ] }])
+    );
+    // Input holding a forbidden character, raw or as a reference, is
+    // literal text without it.
+    for input in [
+        doc("<p>a\u{1}b</p>"),
+        doc("<p>a&#1;b</p>"),
+        doc("<p>&#xFFFE;</p>"),
+    ] {
+        assert_eq!(
+            parse(&input, Limits::BODY),
+            Ok(Parsed::Literal(input.replace('\u{1}', "")))
+        );
+    }
+    assert_eq!(plain_text(&stored), "a\rb\tc\nde");
+}
+
+#[test]
+fn an_empty_optional_string_is_absent_and_integers_are_whole() {
+    let stored = vec![
+        Node::element(
+            "pre",
+            [("lang".to_owned(), json!(""))].into(),
+            vec![Node::text("x")],
+        ),
+        Node::element(
+            "p",
+            Attrs::new(),
+            vec![
+                Node::marked(
+                    "l",
+                    [("link".to_owned(), json!({ "href": "h", "title": "" }))].into(),
+                ),
+                Node::element(
+                    "ref",
+                    [
+                        ("doc".to_owned(), json!("d")),
+                        ("section".to_owned(), json!("")),
+                        ("label".to_owned(), json!("")),
+                    ]
+                    .into(),
+                    vec![],
+                ),
+            ],
+        ),
+        Node::element(
+            "h",
+            [("level".to_owned(), json!(2.0))].into(),
+            vec![Node::text("t")],
+        ),
+    ];
+    let xml = serialize(&stored);
+    assert_eq!(
+        xml,
+        doc(
+            r#"<pre>x</pre><p><link href="h">l<ref doc="d" label=""/></link></p><h level="2">t</h>"#
+        )
+    );
+    assert!(!is_canonical_v1(&stored, Scope::Value));
+    let conformed = conform(&stored);
+    assert!(is_canonical_v1(&conformed, Scope::Value));
+    assert_eq!(serialize(&conformed), xml);
+    assert_eq!(
+        planrs_richtext::references(&stored),
+        vec![planrs_richtext::Reference {
+            doc: "d".into(),
+            section: None,
+            property: None
+        }]
+    );
+    let names = names_json();
+    assert_eq!(
+        names["elements"]["mention"]["attributes"]["user"]["nonEmpty"],
+        true
+    );
+    assert_eq!(
+        names["elements"]["pre"]["attributes"]["lang"]["emptyIsAbsent"],
+        true
+    );
+    assert_eq!(
+        names["marks"]["color"]["keys"]["value"]["pattern"],
+        "^#[0-9a-fA-F]{6}$"
+    );
+}
+
+#[test]
+fn a_value_of_the_wrong_type_is_spelled_as_it_reads_and_kept() {
+    // FR-COLLAB-064: a level of "2" reads as 1 and is spelled so; a user of
+    // 5 is no mention; handing back what was read writes nothing.
+    let stored = vec![
+        Node::element(
+            "h",
+            [("level".to_owned(), json!("2"))].into(),
+            vec![Node::text("t")],
+        ),
+        Node::element(
+            "p",
+            Attrs::new(),
+            vec![
+                Node::element(
+                    "mention",
+                    [
+                        ("user".to_owned(), json!(5)),
+                        ("label".to_owned(), json!("A")),
+                    ]
+                    .into(),
+                    vec![],
+                ),
+                Node::marked(
+                    "c",
+                    [("color".to_owned(), json!({ "value": "red" }))].into(),
+                ),
+            ],
+        ),
+    ];
+    let xml = serialize(&stored);
+    assert_eq!(
+        xml,
+        doc(r#"<h level="1">t</h><p><mention label="A"/>c</p>"#)
+    );
+    assert_eq!(planrs_richtext::mentions(&tree(&xml)), Vec::<String>::new());
+    assert_eq!(planrs_richtext::diff_rich(&stored, &tree(&xml)), vec![]);
+}
+
+#[test]
+fn a_value_too_deep_as_it_reads_is_literal_text() {
+    // Text loose in a list reads as a list item's paragraph, two levels
+    // deeper: the place the value is written must hold that too.
+    let max = Limits::BODY.max_depth;
+    let loose = |levels: usize| {
+        doc(&format!(
+            "{}<ul>x</ul>{}",
+            "<quote>".repeat(levels),
+            "</quote>".repeat(levels)
+        ))
+    };
+    // `levels` quotes, the ul, and the text: levels + 2 as written, levels
+    // + 4 as it reads.
+    assert!(matches!(
+        parse(&loose(max - 4), Limits::BODY),
+        Ok(Parsed::RichText(_))
+    ));
+    assert!(literal(&loose(max - 3)));
+    // A list item in a list item reads as its blocks: no deeper, and every
+    // block kept.
+    let chain = |levels: usize| {
+        doc(&format!(
+            "<ul>{}<p>x</p>{}</ul>",
+            "<li>".repeat(levels),
+            "</li>".repeat(levels)
+        ))
+    };
+    let nodes = tree(&chain(max - 3));
+    assert_eq!(plain_text(&conform(&nodes)), "x");
+    assert!(depth(&conform(&nodes)) <= max);
 }

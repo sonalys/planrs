@@ -22,7 +22,7 @@ use crate::cost::{charge, marks_size};
 use crate::read::{self, Leaf, LeafKind, block_units, inline_text, text_nodes};
 use crate::tree::{Attrs, Element, Marks, Node, Text, merge_runs, width};
 use crate::vocab::{self, MARK_ORDER};
-use crate::xml::spell;
+use crate::xml::{is_forbidden, spell};
 use crate::{MAX_EDITS, WALK_DEPTH};
 
 /// The positions of an element, from the value's top down.
@@ -293,13 +293,13 @@ fn diff_blocks(
     let mut old_keys = Vec::new();
     for unit in block_units(old) {
         let read = if items {
-            conform_item_unit(&unit, depth)
+            conform_item_unit(&unit, depth).into_iter().collect()
         } else {
             conform_unit(&unit, depth)
         };
         // A block that reads as nothing is not aligned, and stays.
-        if let Some(node) = read {
-            let key = spell(std::slice::from_ref(&node));
+        if !read.is_empty() {
+            let key = spell(&read);
             charge(key.len());
             old_keys.push(key);
             visible.push(unit);
@@ -322,7 +322,7 @@ fn diff_blocks(
         .chain(std::iter::once(&(visible.len(), new.len())))
     {
         if old_match > old_at || new_match > new_at {
-            gaps.push((old_at, old_match, new_at, new_match));
+            gaps.push((old_at, old_match.max(old_at), new_at, new_match.max(new_at)));
         }
         old_at = old_match + 1;
         new_at = new_match + 1;
@@ -331,7 +331,9 @@ fn diff_blocks(
         let paired = if capped {
             0
         } else {
-            (old_to - old_from).min(new_to - new_from)
+            old_to
+                .saturating_sub(old_from)
+                .min(new_to.saturating_sub(new_from))
         };
         let extra = old_from + paired;
         let insert_at = visible.get(extra).map_or(total, |unit| unit.pos);
@@ -362,6 +364,18 @@ fn diff_blocks(
 }
 
 fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits: &mut Vec<Edit>) {
+    // An element the format does not list that holds only runs reads as a
+    // paragraph of their text: a paragraph of plain text in its place is
+    // written inside it, so it is never replaced (FR-COLLAB-050).
+    if let (Some(old), Node::Element(new_element)) = (unit.element(), new)
+        && let Some(text) = only_runs(old)
+        && let Some(wanted) = plain_paragraph(new_element)
+        && !wanted.is_empty()
+        && !wanted.contains('\n')
+    {
+        edit_runs(&text, &wanted, &child_path(parent, unit.pos), edits);
+        return;
+    }
     let same = match (unit.element(), new) {
         (Some(old), Node::Element(new)) if old.name == new.name && depth < WALK_DEPTH => {
             Some((old, new))
@@ -439,6 +453,58 @@ fn pair(unit: &read::Unit<'_>, new: &Node, parent: &[usize], depth: usize, edits
     }
 }
 
+/// The text of an element the format does not list that holds only runs.
+fn only_runs(element: &Element) -> Option<String> {
+    let unknown = vocab::spec(&element.name).is_none() && !vocab::is_inline(&element.name);
+    if !unknown || !read::only_clean_runs(&element.children) {
+        return None;
+    }
+    let mut text = String::new();
+    inline_text(&element.children, 1, &mut text);
+    Some(text)
+}
+
+/// The text of a paragraph that holds only text without marks and no
+/// attributes.
+fn plain_paragraph(element: &Element) -> Option<String> {
+    if element.name != "p" || !element.attrs.is_empty() {
+        return None;
+    }
+    let mut text = String::new();
+    for node in &element.children {
+        match node {
+            Node::Text(run) if run.marks.is_empty() => text.push_str(&run.text),
+            _ => return None,
+        }
+    }
+    Some(text)
+}
+
+/// Edits runs, whose text is `old`, so that it reads `new`: the common
+/// start and end kept, the rest removed and inserted without marks.
+fn edit_runs(old: &str, new: &str, path: &[usize], edits: &mut Vec<Edit>) {
+    let old_chars: Vec<char> = old.chars().collect();
+    let new_chars: Vec<char> = new.chars().collect();
+    let (prefix, suffix) = common_ends(&old_chars, &new_chars, |a, b| a == b);
+    let at = byte_at(old, prefix);
+    let until = byte_at(old, old_chars.len() - suffix);
+    if until > at {
+        edits.push(Edit::Delete {
+            parent: path.to_vec(),
+            at,
+            len: until - at,
+        });
+    }
+    let inserted = chars_between(&new_chars, prefix, new_chars.len() - suffix);
+    if !inserted.is_empty() {
+        edits.push(Edit::Insert {
+            parent: path.to_vec(),
+            at,
+            nodes: vec![Node::text(inserted)],
+        });
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Content {
     Char(char),
@@ -489,13 +555,17 @@ fn diff_inline(
         match node {
             Node::Text(text) => {
                 for c in text.text.chars() {
-                    units.push(OldUnit {
-                        pos,
-                        size: c.len_utf8(),
-                        content: Content::Char(c),
-                        marks: Some(&text.marks),
-                        owner: None,
-                    });
+                    // A character readers leave out is no unit: it stays
+                    // unless the change around it removes it.
+                    if !is_forbidden(c) {
+                        units.push(OldUnit {
+                            pos,
+                            size: c.len_utf8(),
+                            content: Content::Char(c),
+                            marks: Some(&text.marks),
+                            owner: None,
+                        });
+                    }
                     pos += c.len_utf8();
                 }
             }
@@ -545,10 +615,7 @@ fn diff_inline(
                             first,
                             end: units.len(),
                             editable: !vocab::is_inline(&element.name)
-                                && element
-                                    .children
-                                    .iter()
-                                    .all(|child| matches!(child, Node::Text(_))),
+                                && read::only_clean_runs(&element.children),
                         });
                     }
                 }
@@ -862,26 +929,25 @@ fn plain_units(element: &Element) -> Vec<PlainUnit> {
         match node {
             Node::Text(text) => {
                 for c in text.text.chars() {
-                    units.push(PlainUnit {
-                        pos,
-                        size: c.len_utf8(),
-                        from,
-                        len: 1,
-                        kind: PlainKind::Char { child },
-                    });
+                    if !is_forbidden(c) {
+                        units.push(PlainUnit {
+                            pos,
+                            size: c.len_utf8(),
+                            from,
+                            len: 1,
+                            kind: PlainKind::Char { child },
+                        });
+                        from += 1;
+                    }
                     pos += c.len_utf8();
-                    from += 1;
                 }
             }
             Node::Element(inner) => {
                 let mut text = String::new();
                 inline_text(std::slice::from_ref(node), 1, &mut text);
                 let len = text.chars().count();
-                let only_runs = !vocab::is_inline(&inner.name)
-                    && inner
-                        .children
-                        .iter()
-                        .all(|node| matches!(node, Node::Text(_)));
+                let only_runs =
+                    !vocab::is_inline(&inner.name) && read::only_clean_runs(&inner.children);
                 units.push(PlainUnit {
                     pos,
                     size: 1,
@@ -936,12 +1002,25 @@ fn marks_in_runs(children: &[Node], at: usize) -> Marks {
 
 fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit> {
     let chars: Vec<char> = leaf.text.chars().collect();
-    let LeafKind::Editable { element, pre } = leaf.kind else {
-        let text = format!(
-            "{}{middle}{}",
-            chars_between(&chars, 0, from),
-            chars_between(&chars, to, chars.len())
+    let text = format!(
+        "{}{middle}{}",
+        chars_between(&chars, 0, from),
+        chars_between(&chars, to, chars.len())
+    );
+    // An element the format does not list is edited inside, unless the
+    // change breaks a line or leaves it without text (it would read as no
+    // line at all): then a paragraph takes its place.
+    if matches!(leaf.kind, LeafKind::Runs) && !middle.contains('\n') && !text.is_empty() {
+        let mut edits = Vec::new();
+        edit_runs(
+            &leaf.text,
+            &text,
+            &child_path(&leaf.parent, leaf.start),
+            &mut edits,
         );
+        return edits;
+    }
+    let LeafKind::Editable { element, pre } = leaf.kind else {
         return replace_opaque(leaf, &text, Vec::new());
     };
     let path = child_path(&leaf.parent, leaf.start);
@@ -1105,7 +1184,9 @@ fn join_leaves(
                 slice(&element.children, keep, width(&element.children)),
             )
         }
-        LeafKind::Opaque { .. } => (chars_between(&last_chars, to, last_chars.len()), Vec::new()),
+        LeafKind::Opaque { .. } | LeafKind::Runs => {
+            (chars_between(&last_chars, to, last_chars.len()), Vec::new())
+        }
     };
     let mut edits = removal(old, first, last);
     match first.kind {
@@ -1154,7 +1235,7 @@ fn join_leaves(
                 });
             }
         }
-        LeafKind::Opaque { .. } => {
+        LeafKind::Opaque { .. } | LeafKind::Runs => {
             let text = format!("{}{middle}{tail}", chars_between(&first_chars, 0, from));
             edits.extend(replace_opaque(first, &text, rest));
         }

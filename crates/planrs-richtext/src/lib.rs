@@ -63,9 +63,10 @@ pub const MAX_EDITS: usize = 1_000;
 /// [`Limits::max_depth`]; this bound keeps parsing linear in the input.
 pub const MAX_MARK_NESTING: usize = 64;
 
-/// How deep the core walks a tree. A stored tree never nests deeper than
-/// [`MAX_TYPE_DEPTH`]; anything below this reads as empty.
-pub(crate) const WALK_DEPTH: usize = MAX_TYPE_DEPTH + 1;
+/// How deep the core walks a tree. A stored or parsed tree never nests
+/// deeper than [`MAX_TYPE_DEPTH`], and what it reads as at most two levels
+/// deeper; anything below this reads as empty.
+pub(crate) const WALK_DEPTH: usize = MAX_TYPE_DEPTH + 8;
 
 /// What a parsed value may be: its size, and how deep it may nest where it
 /// is written.

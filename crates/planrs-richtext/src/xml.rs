@@ -1,37 +1,58 @@
 //! The XML text form (DR-0068 (b)): `<rich-text v="1">…</rich-text>`, a
-//! 1:1 spelling of the stored tree.
+//! spelling of the stored tree that any XML 1.0 parser reads.
 //!
 //! - Elements are the stored elements and attributes the stored attributes,
 //!   typed by the vocabulary (`level="2"` is the integer 2); an always
-//!   stored attribute left out is supplied with its default.
+//!   stored attribute left out is supplied with its default. An attribute
+//!   the format lists is spelled as it reads: one of the wrong type as its
+//!   default, or not at all when optional, as is an optional `""`.
 //! - Marks are elements around text, nested outermost first in the order of
-//!   [`crate::MARK_ORDER`]; a mark key the format does not list is spelled
-//!   `<mark:KEY …>`, so it is never taken for an element.
-//! - The canonical form spells every attribute the tree stores in name
-//!   order, merges adjacent runs with equal marks, closes an element with no
-//!   children as `<x/>`, and escapes `&`, `<`, `>`, and `"`.
-//! - Whitespace between blocks (text of only spaces, tabs, and line breaks
-//!   in an element that holds no text) is formatting and is not read; a
-//!   stored run of only whitespace there is spelled as character
-//!   references, which are read.
+//!   [`crate::MARK_ORDER`], and spelled as they read (a known mark of the
+//!   wrong type is not spelled); a mark stays open across an element with
+//!   nothing inside.
+//! - Names are ASCII. A name is spelled as it is when it holds only ASCII
+//!   letters, digits, and `-`, and starts with a letter; any other byte is
+//!   `_` and two upper-case hex digits (`_2B` for `+`), a leading digit or
+//!   `-` included, and the empty name is `_`. An element named like a mark
+//!   has its first byte escaped (`_62` is an element `b`). A mark key the
+//!   format does not list is `_-` and its escaped bytes
+//!   (`_-b--aB3_2B_2Fx_3DQ`), which no element name spells.
+//! - Text escapes `&`, `<`, `>`, `"`, and a carriage return; an attribute
+//!   value also a tab and a line break. Characters XML 1.0 forbids are
+//!   never spelled.
+//! - Whitespace between blocks is formatting and is not read; a stored run
+//!   of only whitespace there is spelled as character references.
 //!
 //! The parser is total and all-or-nothing: anything that is not such a
-//! document, and any malformed or too deep document, reads whole as literal
-//! text. It walks the input once with a stack of its own.
+//! document, a malformed one, one holding a character XML 1.0 forbids, one
+//! deeper than its place allows as written or as it reads, or one whose
+//! runs would carry more mark bytes than its budget, reads whole as
+//! literal text, the forbidden characters removed. It walks the input once
+//! with a stack of its own.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use serde_json::{Map, Value};
 
-use crate::tree::{Attrs, Element, Marks, Node, Text};
+use crate::canonical::{conform, known_attrs};
+use crate::tree::{Attrs, Element, Marks, Node, Text, depth};
 use crate::vocab;
 use crate::{Limits, MAX_MARK_NESTING};
 
 const ROOT: &str = "rich-text";
 
-/// How a mark key the format does not list is spelled: `<mark:KEY>`.
-const MARK_PREFIX: &str = "mark:";
+/// How the spelling of a mark key the format does not list starts.
+const MARK_PREFIX: &str = "_-";
+
+/// How many times its own size the mark values a parsed value's runs carry
+/// may be, all told. A mark covering many runs is copied onto each; past
+/// this budget the input reads as literal text, so parsing, the canonical
+/// form, and every reader stay linear in the input (NFR-RELIABILITY-032).
+pub const MARK_COPY_FACTOR: usize = 16;
+
+/// What the mark budget allows beyond [`MARK_COPY_FACTOR`] times the input.
+pub const MARK_COPY_SLACK: usize = 64 * 1024;
 
 /// What a string reads as.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,8 +60,9 @@ pub enum Parsed {
     /// A `<rich-text v="1">` document, and the value it spells.
     RichText(Vec<Node>),
     /// Anything else: the string is literal text, its characters as they
-    /// are, markup included.
-    Literal,
+    /// are, markup included, but for the characters XML 1.0 forbids, which
+    /// are removed.
+    Literal(String),
 }
 
 /// The input is larger than the limit: a writer refuses it, and nothing is
@@ -49,15 +71,18 @@ pub enum Parsed {
 pub struct TooLarge;
 
 /// Reads a string as rich text when it is a well-formed
-/// `<rich-text v="1">` document that fits `limits.max_depth`, and as
-/// literal text otherwise. Time is linear in the input; nothing recurses.
+/// `<rich-text v="1">` document that fits `limits.max_depth`, as written
+/// and as it reads, and as literal text otherwise. Time is linear in the
+/// input; nothing recurses.
 pub fn parse(input: &str, limits: Limits) -> Result<Parsed, TooLarge> {
     if input.len() > limits.max_bytes {
         return Err(TooLarge);
     }
-    Ok(Parser::new(input, limits.max_depth)
-        .run()
-        .map_or(Parsed::Literal, Parsed::RichText))
+    let mut parser = Parser::new(input, limits.max_depth);
+    Ok(match parser.run() {
+        Ok(nodes) if depth(&conform(&nodes)) <= limits.max_depth => Parsed::RichText(nodes),
+        _ => Parsed::Literal(without_forbidden(input)),
+    })
 }
 
 /// How much work the parser does on an input, counted as the parser
@@ -98,22 +123,106 @@ pub(crate) fn is_xml_whitespace(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-fn is_name_start(c: char) -> bool {
-    c.is_alphabetic() || c == '_'
+/// A character XML 1.0 does not allow in a document: a control character
+/// other than a tab, a line break, or a carriage return, and U+FFFE and
+/// U+FFFF. planrs never stores one, and readers leave them out.
+pub(crate) fn is_forbidden(c: char) -> bool {
+    matches!(c, '\u{0}'..='\u{8}' | '\u{B}' | '\u{C}' | '\u{E}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}')
 }
 
-fn is_name_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | ':')
+/// A text without the characters XML 1.0 forbids.
+pub(crate) fn without_forbidden(text: &str) -> String {
+    if text.chars().any(is_forbidden) {
+        text.chars().filter(|c| !is_forbidden(*c)).collect()
+    } else {
+        text.to_owned()
+    }
 }
 
-fn is_name(text: &str) -> bool {
-    let mut chars = text.chars();
-    chars.next().is_some_and(is_name_start) && chars.all(is_name_char)
+fn is_name_start(byte: u8) -> bool {
+    byte.is_ascii_alphabetic() || byte == b'_'
 }
 
-/// An element the XML can spell under its own name.
-fn is_spellable_element(name: &str) -> bool {
-    is_name(name) && !vocab::is_mark(name) && !name.starts_with(MARK_PREFIX)
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-'
+}
+
+/// A byte a name spells as it is.
+fn is_plain(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'-'
+}
+
+/// Appends a name's bytes, each byte that is not plain (and a first one
+/// that is no letter, when `first` is set) as `_HH`.
+fn escape_name(out: &mut String, name: &str, first: bool) {
+    for (index, byte) in name.bytes().enumerate() {
+        let leading = first && index == 0;
+        if is_plain(byte) && (!leading || byte.is_ascii_alphabetic()) {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "_{byte:02X}");
+        }
+    }
+}
+
+/// How an element's or an attribute's name is spelled.
+fn spell_name(name: &str, element: bool) -> String {
+    if name.is_empty() {
+        return "_".to_owned();
+    }
+    let mut out = String::with_capacity(name.len());
+    if element && vocab::is_mark(name) {
+        // A mark's name spells the mark; the element's first byte is escaped.
+        let (first, rest) = name.split_at(1);
+        let _ = write!(
+            out,
+            "_{:02X}",
+            first.as_bytes().first().copied().unwrap_or(0)
+        );
+        escape_name(&mut out, rest, false);
+    } else {
+        escape_name(&mut out, name, true);
+    }
+    out
+}
+
+/// How a mark's tag is spelled: a mark of the format by its key, any other
+/// key as `_-` and its escaped bytes.
+fn spell_mark_tag(key: &str) -> String {
+    if vocab::is_mark(key) {
+        return key.to_owned();
+    }
+    let mut out = String::from(MARK_PREFIX);
+    escape_name(&mut out, key, false);
+    out
+}
+
+/// A spelled name's bytes, `_HH` read as the byte; `_` alone is the empty
+/// name. Malformed when an escape is not two upper-case hex digits or the
+/// bytes are not UTF-8.
+fn unescape(spelled: &str) -> Result<String, Malformed> {
+    if spelled == "_" {
+        return Ok(String::new());
+    }
+    let mut bytes = Vec::with_capacity(spelled.len());
+    let mut rest = spelled.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        if byte == b'_' {
+            let hex = after.get(..2).ok_or(Malformed)?;
+            let digit = |b: u8| match b {
+                b'0'..=b'9' => Ok(b - b'0'),
+                b'A'..=b'F' => Ok(b - b'A' + 10),
+                _ => Err(Malformed),
+            };
+            let (high, low) = (digit(hex[0])?, digit(hex[1])?);
+            bytes.push(high * 16 + low);
+            rest = after.get(2..).unwrap_or(&[]);
+        } else {
+            bytes.push(byte);
+            rest = after;
+        }
+    }
+    String::from_utf8(bytes).map_err(|_| Malformed)
 }
 
 /// Whether an element holds blocks rather than text, for the whitespace
@@ -122,10 +231,11 @@ fn holds_blocks(name: &str) -> bool {
     vocab::spec(name).is_some_and(|spec| !matches!(spec.name, "p" | "h" | "pre"))
 }
 
+/// Whether nodes spell anything: an element, or a character XML allows.
 fn has_content(nodes: &[Node]) -> bool {
     nodes.iter().any(|node| match node {
         Node::Element(_) => true,
-        Node::Text(text) => !text.text.is_empty(),
+        Node::Text(text) => text.text.chars().any(|c| !is_forbidden(c)),
     })
 }
 
@@ -162,24 +272,14 @@ struct Parser<'a> {
     max_depth: usize,
     /// A count of the parser's work, for the test that it is linear in the
     /// input (NFR-RELIABILITY-032): every token, every byte passed over,
-    /// every frame of the stack looked at, every mark copied onto a run,
-    /// and every attribute typed.
+    /// every frame of the stack looked at, every byte of marks copied onto
+    /// a run, and every attribute typed.
     work: usize,
     /// The bytes of mark values the runs read so far carry, all told, and
-    /// how many they may carry: [`MARK_COPY_FACTOR`] times the input plus
-    /// [`MARK_COPY_SLACK`].
+    /// how many they may carry.
     copied: usize,
     budget: usize,
 }
-
-/// How many times its own size the mark values a parsed value's runs carry
-/// may be, all told. A mark covering many runs is copied onto each; past
-/// this budget the input reads as literal text, so parsing, the canonical
-/// form, and every reader stay linear in the input (NFR-RELIABILITY-032).
-pub const MARK_COPY_FACTOR: usize = 16;
-
-/// What the mark budget allows beyond [`MARK_COPY_FACTOR`] times the input.
-pub const MARK_COPY_SLACK: usize = 64 * 1024;
 
 impl<'a> Parser<'a> {
     fn new(input: &'a str, max_depth: usize) -> Self {
@@ -201,7 +301,8 @@ impl<'a> Parser<'a> {
     }
 
     fn run(&mut self) -> Result<Vec<Node>, Malformed> {
-        if !self.rest().starts_with('<') {
+        self.work += self.input.len();
+        if !self.rest().starts_with('<') || self.input.chars().any(is_forbidden) {
             return Err(Malformed);
         }
         self.at += 1;
@@ -267,15 +368,15 @@ impl<'a> Parser<'a> {
                         children,
                         ..
                     } => {
-                        if open != name {
-                            return Err(Malformed);
-                        }
                         if stack.is_empty() {
-                            return if self.rest().is_empty() {
+                            return if open == name && self.rest().is_empty() {
                                 Ok(children)
                             } else {
                                 Err(Malformed)
                             };
+                        }
+                        if spell_name(&open, true) != name {
+                            return Err(Malformed);
                         }
                         elements = elements.saturating_sub(1);
                         self.work += nested_marks + 1;
@@ -293,10 +394,19 @@ impl<'a> Parser<'a> {
                 let tag_start = self.at;
                 self.at += 1;
                 let tag = self.start_tag()?;
-                if tag.name == MARK_PREFIX {
-                    return Err(Malformed);
-                }
-                if let Some(key) = mark_key(&tag.name) {
+                let mark = if vocab::is_mark(&tag.name) {
+                    Some(tag.name.clone())
+                } else if let Some(body) = tag.name.strip_prefix(MARK_PREFIX) {
+                    Some(if body.is_empty() {
+                        String::new()
+                    } else {
+                        unescape(body)?
+                    })
+                } else {
+                    None
+                };
+                self.work += tag.attrs.len() + 1;
+                if let Some(key) = mark {
                     if tag.empty {
                         continue;
                     }
@@ -304,7 +414,7 @@ impl<'a> Parser<'a> {
                     if nested_marks > MAX_MARK_NESTING {
                         return Err(Malformed);
                     }
-                    let value = mark_value(&key, tag.attrs);
+                    let value = mark_value(&key, tag.attrs)?;
                     let previous = marks.insert(key.clone(), value);
                     let cost = self.at - tag_start;
                     mark_cost += cost;
@@ -318,14 +428,14 @@ impl<'a> Parser<'a> {
                     if elements + 1 > self.max_depth {
                         return Err(Malformed);
                     }
-                    self.work += tag.attrs.len() + 1;
-                    let attrs = typed_attrs(&tag.name, tag.attrs);
+                    let name = unescape(&tag.name)?;
+                    let attrs = typed_attrs(&name, tag.attrs)?;
                     if tag.empty {
                         self.work += nested_marks + 1;
                         push_child(
                             &mut stack,
                             Node::Element(Element {
-                                name: tag.name,
+                                name,
                                 attrs,
                                 children: Vec::new(),
                             }),
@@ -333,8 +443,8 @@ impl<'a> Parser<'a> {
                     } else {
                         elements += 1;
                         stack.push(Frame::Element {
-                            holds_blocks: holds_blocks(&tag.name),
-                            name: tag.name,
+                            holds_blocks: holds_blocks(&name),
+                            name,
                             attrs,
                             children: Vec::new(),
                         });
@@ -387,16 +497,17 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// An ASCII name as written: a letter or `_`, then letters, digits,
+    /// `_`, and `-`.
     fn name(&mut self) -> Result<String, Malformed> {
         let rest = self.rest();
-        let mut chars = rest.char_indices();
-        match chars.next() {
-            Some((_, first)) if is_name_start(first) => {}
-            _ => return Err(Malformed),
+        if !rest.bytes().next().is_some_and(is_name_start) {
+            return Err(Malformed);
         }
-        let end = chars
-            .find(|(_, c)| !is_name_char(*c))
-            .map_or(rest.len(), |(index, _)| index);
+        let end = rest
+            .bytes()
+            .position(|byte| !is_name_byte(byte))
+            .unwrap_or(rest.len());
         self.at += end;
         Ok(rest.get(..end).unwrap_or("").to_owned())
     }
@@ -405,7 +516,6 @@ impl<'a> Parser<'a> {
     fn start_tag(&mut self) -> Result<StartTag, Malformed> {
         let name = self.name()?;
         let mut attrs = Vec::new();
-        let mut seen = BTreeSet::new();
         loop {
             let spaced = self.skip_whitespace();
             let rest = self.rest();
@@ -444,9 +554,6 @@ impl<'a> Parser<'a> {
             }
             let value = decode(raw)?;
             self.at += 1 + length + 1;
-            if !seen.insert(attr.clone()) {
-                return Err(Malformed);
-            }
             attrs.push((attr, value));
         }
     }
@@ -473,34 +580,38 @@ fn push_child(stack: &mut [Frame], node: Node) -> Result<(), Malformed> {
     Err(Malformed)
 }
 
-/// The mark a tag spells, if it spells one.
-fn mark_key(tag: &str) -> Option<String> {
-    if vocab::is_mark(tag) {
-        return Some(tag.to_owned());
+/// Attributes as named: each name unescaped, each once.
+fn named(attrs: Vec<(String, String)>) -> Result<Vec<(String, String)>, Malformed> {
+    let mut seen = BTreeSet::new();
+    let mut named = Vec::with_capacity(attrs.len());
+    for (spelled, value) in attrs {
+        let name = unescape(&spelled)?;
+        if !seen.insert(name.clone()) {
+            return Err(Malformed);
+        }
+        named.push((name, value));
     }
-    tag.strip_prefix(MARK_PREFIX)
-        .filter(|key| !key.is_empty())
-        .map(str::to_owned)
+    Ok(named)
 }
 
 /// A mark's value from its tag's attributes: an object of strings, every
 /// key the format lists for the mark present (`null` when left out).
-fn mark_value(key: &str, attrs: Vec<(String, String)>) -> Value {
-    let mut object: Map<String, Value> = attrs
+fn mark_value(key: &str, attrs: Vec<(String, String)>) -> Result<Value, Malformed> {
+    let mut object: Map<String, Value> = named(attrs)?
         .into_iter()
         .map(|(name, value)| (name, Value::from(value)))
         .collect();
     for listed in vocab::mark_keys(key) {
         object.entry(*listed).or_insert(Value::Null);
     }
-    Value::Object(object)
+    Ok(Value::Object(object))
 }
 
 /// An element's attributes, typed by the vocabulary, with the default of
 /// every always-stored attribute the tag leaves out.
-fn typed_attrs(name: &str, attrs: Vec<(String, String)>) -> Attrs {
+fn typed_attrs(name: &str, attrs: Vec<(String, String)>) -> Result<Attrs, Malformed> {
     let mut typed = Attrs::new();
-    for (attr, value) in attrs {
+    for (attr, value) in named(attrs)? {
         let value = match parse_integer(&value) {
             Some(integer) if vocab::is_number(name, &attr) => Value::from(integer),
             _ => Value::from(value),
@@ -516,7 +627,7 @@ fn typed_attrs(name: &str, attrs: Vec<(String, String)>) -> Attrs {
             }
         }
     }
-    typed
+    Ok(typed)
 }
 
 /// An integer written as `-?[0-9]+`.
@@ -529,7 +640,8 @@ fn parse_integer(text: &str) -> Option<i64> {
 }
 
 /// Text with its character references replaced: the five named ones and
-/// numeric ones (`&#10;`, `&#xA;`). Any other `&` is malformed.
+/// numeric ones (`&#10;`, `&#xA;`) of a character XML allows. Any other
+/// `&` is malformed.
 fn decode(raw: &str) -> Result<String, Malformed> {
     if !raw.contains('&') {
         return Ok(raw.to_owned());
@@ -562,7 +674,9 @@ fn decode(raw: &str) -> Result<String, Malformed> {
                     }
                     Some(_) | None => return Err(Malformed),
                 };
-                char::from_u32(code).ok_or(Malformed)?
+                char::from_u32(code)
+                    .filter(|c| !is_forbidden(*c))
+                    .ok_or(Malformed)?
             }
         };
         out.push(c);
@@ -572,20 +686,28 @@ fn decode(raw: &str) -> Result<String, Malformed> {
     Ok(out)
 }
 
-fn escape_into(out: &mut String, text: &str) {
+/// Appends text escaped for XML: `&`, `<`, `>`, `"`, and a carriage
+/// return (which XML would read as a line break) always; a tab and a line
+/// break too in an attribute value (which XML would read as spaces). A
+/// character XML forbids is left out.
+fn escape_into(out: &mut String, text: &str, attribute: bool) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
+            '\r' => out.push_str("&#xD;"),
+            '\t' if attribute => out.push_str("&#x9;"),
+            '\n' if attribute => out.push_str("&#xA;"),
+            _ if is_forbidden(c) => {}
             _ => out.push(c),
         }
     }
 }
 
-/// An attribute's value as text: a string as it is, an integer in
-/// decimal, anything else as its JSON.
+/// A value as attribute text: a string as it is, an integer in decimal,
+/// anything else as its JSON.
 fn spell_value(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -595,26 +717,50 @@ fn spell_value(value: &Value) -> String {
     }
 }
 
-fn write_attr(out: &mut String, name: &str, value: &Value) {
+fn write_attr(out: &mut String, spelled_name: &str, text: &str) {
     out.push(' ');
-    out.push_str(name);
+    out.push_str(spelled_name);
     out.push_str("=\"");
-    escape_into(out, &spell_value(value));
+    escape_into(out, text, true);
     out.push('"');
 }
 
-/// A mark as the XML spells it: its start tag and its tag's name, ranked in
-/// the canonical order (the format's marks first, then the others by key).
+/// An element's attributes as spelled, in the order of their names: the
+/// ones the format lists as they read (one of the wrong type as its
+/// default, or left out when optional), any other as stored.
+fn write_attrs(out: &mut String, element: &Element) {
+    let mut spelled: BTreeMap<&str, (String, String)> = BTreeMap::new();
+    let known = known_attrs(element);
+    let listed = |name: &str| {
+        vocab::spec(&element.name)
+            .is_some_and(|spec| spec.attrs.iter().any(|attr| attr.name == name))
+    };
+    for (name, value) in &known {
+        spelled.insert(name, (name.clone(), spell_value(value)));
+    }
+    for (name, value) in &element.attrs {
+        if !listed(name) {
+            spelled.insert(name, (spell_name(name, false), spell_value(value)));
+        }
+    }
+    for (name, text) in spelled.values() {
+        write_attr(out, name, text);
+    }
+}
+
+/// The marks of a run as the XML spells them: start tag and tag name,
+/// ranked in the canonical order (the format's marks first, as they read,
+/// then the others by key, as stored).
 fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
     let mut spelled: Vec<(usize, String, String)> = Vec::new();
     for (key, value) in marks {
-        let (rank, tag) = if let Some(rank) = vocab::MARK_ORDER.iter().position(|mark| mark == key)
-        {
-            (rank, key.clone())
-        } else if !key.is_empty() && key.chars().all(is_name_char) {
-            (vocab::MARK_ORDER.len(), format!("{MARK_PREFIX}{key}"))
-        } else {
-            continue;
+        let tag = spell_mark_tag(key);
+        let (rank, value) = match vocab::MARK_ORDER.iter().position(|mark| mark == key) {
+            Some(rank) => match vocab::read_mark(key, value) {
+                Some(read) => (rank, read),
+                None => continue,
+            },
+            None => (vocab::MARK_ORDER.len(), value.clone()),
         };
         let mut start = format!("<{tag}");
         if let Some(object) = value.as_object() {
@@ -623,9 +769,8 @@ fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
             for name in keys {
                 if let Some(value) = object.get(name)
                     && !value.is_null()
-                    && is_name(name)
                 {
-                    write_attr(&mut start, name, value);
+                    write_attr(&mut start, &spell_name(name, false), &spell_value(value));
                 }
             }
         }
@@ -644,7 +789,7 @@ struct Level<'a> {
     next: usize,
     /// The marks open at this level: start tag and name, outermost first.
     marks: Vec<(String, String)>,
-    close: Option<&'a str>,
+    close: Option<String>,
     blocks: bool,
 }
 
@@ -670,7 +815,7 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
     while let Some(level) = stack.last_mut() {
         let Some(node) = level.nodes.get(level.next) else {
             close_marks(out, &mut level.marks, 0);
-            if let Some(name) = level.close {
+            if let Some(name) = &level.close {
                 out.push_str("</");
                 out.push_str(name);
                 out.push('>');
@@ -681,7 +826,8 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
         level.next += 1;
         match node {
             Node::Text(text) => {
-                if text.text.is_empty() {
+                let clean = without_forbidden(&text.text);
+                if clean.is_empty() {
                     continue;
                 }
                 let wanted = spelled_marks(&text.marks);
@@ -696,47 +842,34 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                     out.push_str(&mark.0);
                     level.marks.push(mark);
                 }
-                if level.blocks && text.text.chars().all(is_xml_whitespace) {
-                    for c in text.text.chars() {
+                if level.blocks && clean.chars().all(is_xml_whitespace) {
+                    for c in clean.chars() {
                         let _ = write!(out, "&#x{:X};", u32::from(c));
                     }
                 } else {
-                    escape_into(out, &text.text);
+                    escape_into(out, &clean, false);
                 }
             }
             Node::Element(element) => {
                 // Marks lie on text only, so they stay open across an
                 // element with nothing inside: a mark over many runs that
                 // elements part is spelled once.
-                if has_content(&element.children) || !is_spellable_element(&element.name) {
+                let content = has_content(&element.children);
+                if content {
                     close_marks(out, &mut level.marks, 0);
                 }
-                let blocks = level.blocks;
-                if !is_spellable_element(&element.name) {
-                    stack.push(Level {
-                        nodes: &element.children,
-                        next: 0,
-                        marks: Vec::new(),
-                        close: None,
-                        blocks,
-                    });
-                    continue;
-                }
+                let name = spell_name(&element.name, true);
                 out.push('<');
-                out.push_str(&element.name);
-                for (name, value) in &element.attrs {
-                    if is_name(name) {
-                        write_attr(out, name, value);
-                    }
-                }
-                if has_content(&element.children) {
+                out.push_str(&name);
+                write_attrs(out, element);
+                if content {
                     out.push('>');
                     stack.push(Level {
                         nodes: &element.children,
                         next: 0,
                         marks: Vec::new(),
-                        close: Some(&element.name),
                         blocks: holds_blocks(&element.name),
+                        close: Some(name),
                     });
                 } else {
                     out.push_str("/>");

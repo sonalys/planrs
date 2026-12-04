@@ -4,7 +4,8 @@
 //! (unknown names, wrong types, suffixed keys included), and check that
 //! nothing panics and that:
 //!
-//! - parse(serialize(t)) is t, its runs merged;
+//! - serialize(parse(serialize(t))) is serialize(t), it reads as t does,
+//!   and parse(serialize(c)) is c for what conform gives;
 //! - conform(t) is canonical, conform is idempotent, and t and conform(t)
 //!   read as the same plain text, mentions, and references;
 //! - `ProseMirror` JSON and the stored shape read back;
@@ -17,9 +18,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_richtext::{
-    Attrs, Limits, Marks, Node, Parsed, Scope, apply, conform, diff_plain, diff_rich, from_pm_json,
-    from_stored_json, is_canonical_v1, mentions, normalize, parse, plain_text, references,
-    serialize, to_pm_json, to_stored_json,
+    Attrs, Limits, Marks, Node, Parsed, Scope, apply, conform, depth, diff_plain, diff_rich,
+    from_pm_json, from_stored_json, is_canonical_v1, mentions, normalize, parse, plain_text,
+    references, serialize, to_pm_json, to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -64,8 +65,8 @@ fn attrs(pairs: &[(&str, Value)]) -> Attrs {
 }
 
 const WORDS: &[&str] = &[
-    "a", "bc", " ", "  ", "\n", "x y", "é", "日本", "😀", "&", "<", ">", "\"", "'", "@", "\t",
-    "&amp;", "]]>", "\r\n", "Ann",
+    "\u{1}", "\u{FFFF}", "a", "bc", " ", "  ", "\n", "x y", "é", "日本", "😀", "&", "<", ">", "\"",
+    "'", "@", "\t", "&amp;", "]]>", "\r\n", "Ann",
 ];
 
 fn text(rng: &mut Rng) -> String {
@@ -261,7 +262,36 @@ fn reads_consistently(nodes: &[Node]) {
     }
     assert_eq!(mentions(&conformed), mentions(nodes), "mentions");
     assert_eq!(references(&conformed), references(nodes), "references");
-    assert_eq!(from_pm_json(&to_pm_json(nodes)), Ok(conformed), "pm json");
+    assert_eq!(
+        from_pm_json(&to_pm_json(nodes), Limits::BODY).map_err(|_| ()),
+        if depth(&conformed) <= Limits::BODY.max_depth {
+            Ok(conformed.clone())
+        } else {
+            Err(())
+        },
+        "pm json"
+    );
+    // The spelling is a fixed point, reads as the tree does, and is exact
+    // for what a writer stores.
+    let xml = serialize(nodes);
+    let Some(parsed) = rich(&xml) else {
+        panic!("the spelling of a tree that fits parses: {xml}");
+    };
+    assert_eq!(serialize(&parsed), xml, "spelling of the spelling");
+    assert_eq!(
+        conform(&parsed),
+        conformed,
+        "the spelling reads as the tree"
+    );
+    assert_eq!(
+        rich(&serialize(&conformed)),
+        Some(conformed.clone()),
+        "canonical round trip"
+    );
+    assert!(
+        depth(&conform(&parsed)) <= Limits::BODY.max_depth,
+        "depth as it reads"
+    );
     let Ok(stored) = from_stored_json(&to_stored_json(nodes)) else {
         panic!("the stored shape reads back");
     };
@@ -278,7 +308,6 @@ fn random_bytes_never_stop_the_parser() {
         for input in [raw.clone(), format!("<rich-text v=\"1\">{raw}</rich-text>")] {
             check("parse", &input, || {
                 if let Some(nodes) = rich(&input) {
-                    assert_eq!(rich(&serialize(&nodes)), Some(merged(&nodes)));
                     reads_consistently(&nodes);
                 }
             });
@@ -304,7 +333,7 @@ const TOKENS: &[&str] = &[
     "</p>",
     "<b>",
     "</b>",
-    "<mark:",
+    "<_-",
     "<rich-text v=\"1\">",
     "</rich-text>",
     "<br/>",
@@ -346,7 +375,6 @@ fn mutated_documents_parse_whole_or_read_as_literal_text() {
         }
         check("mutated parse", &xml, || {
             if let Some(nodes) = rich(&xml) {
-                assert_eq!(rich(&serialize(&nodes)), Some(merged(&nodes)));
                 reads_consistently(&nodes);
             }
         });
@@ -359,12 +387,6 @@ fn random_trees_round_trip_and_read_consistently() {
     for _ in 0..rounds(2_000) {
         let nodes = value(&mut rng);
         check("round trip", &nodes, || {
-            let xml = serialize(&nodes);
-            assert_eq!(
-                rich(&xml),
-                Some(merged(&nodes)),
-                "parse(serialize(t)) for {xml}"
-            );
             reads_consistently(&nodes);
         });
     }

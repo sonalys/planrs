@@ -210,7 +210,7 @@ fn containers_are_diffed_inside() {
 fn unknown_content_is_matched_by_its_text_and_kept() {
     // FR-COLLAB-050: a writer that hands back what it read leaves it.
     let stored =
-        r#"<p future="1">a<mark:sup>2</mark:sup><aside>bc</aside>d</p><figure><p>x</p></figure>"#;
+        r#"<p future="1">a<_-sup>2</_-sup><aside>bc</aside>d</p><figure><p>x</p></figure>"#;
     let old = tree(stored);
     assert_eq!(diff_rich(&old, &old), vec![]);
     assert_eq!(diff_rich(&old, &conform(&old)), vec![]);
@@ -220,9 +220,7 @@ fn unknown_content_is_matched_by_its_text_and_kept() {
     assert_eq!(edits, vec![insert(&[0, 2], 1, vec![Node::text("X")])]);
     assert_eq!(
         result,
-        doc(
-            r#"<p future="1">a<mark:sup>2</mark:sup><aside>bXc</aside>d</p><figure><p>x</p></figure>"#
-        )
+        doc(r#"<p future="1">a<_-sup>2</_-sup><aside>bXc</aside>d</p><figure><p>x</p></figure>"#)
     );
     let (edits, _) = plain(stored, "a2bYcd\nx");
     assert_eq!(edits, vec![insert(&[0, 2], 1, vec![Node::text("Y")])]);
@@ -230,7 +228,7 @@ fn unknown_content_is_matched_by_its_text_and_kept() {
     let (_, result) = rich(stored, "<p>a2bZ</p><p>x</p>");
     assert_eq!(
         result,
-        doc(r#"<p future="1">a<mark:sup>2</mark:sup>bZ</p><figure><p>x</p></figure>"#)
+        doc(r#"<p future="1">a<_-sup>2</_-sup>bZ</p><figure><p>x</p></figure>"#)
     );
 }
 
@@ -432,4 +430,31 @@ fn a_position_inside_a_character_is_refused() {
     );
     assert_eq!(apply(&mut nodes, &[delete(&[0], 0, 4)]), Ok(()));
     assert_eq!(serialize(&nodes), doc("<p/>"));
+}
+
+#[test]
+fn a_block_the_format_does_not_list_is_edited_inside() {
+    // FR-COLLAB-050: unknown content is never deleted by a diff; an edit
+    // wholly inside one that holds only runs is made inside it.
+    let stored = r#"<p>a</p><aside future="1">hello</aside><p>b</p>"#;
+    let (edits, result) = rich(stored, "<p>a</p><p>hello world</p><p>b</p>");
+    assert_eq!(edits, vec![insert(&[1], 5, vec![Node::text(" world")])]);
+    assert_eq!(
+        result,
+        doc(r#"<p>a</p><aside future="1">hello world</aside><p>b</p>"#)
+    );
+    let (edits, result) = plain(stored, "a\nhelp\nb");
+    assert_eq!(
+        edits,
+        vec![delete(&[1], 3, 2), insert(&[1], 3, vec![Node::text("p")])]
+    );
+    assert_eq!(
+        serialize(&result),
+        doc(r#"<p>a</p><aside future="1">help</aside><p>b</p>"#)
+    );
+    // A change that breaks its line, or empties it, puts a paragraph there.
+    let (_, result) = plain(stored, "a\nhel\nlo\nb");
+    assert_eq!(serialize(&result), doc("<p>a</p><p>hel<br/>lo</p><p>b</p>"));
+    let (_, result) = plain(stored, "a\n\nb");
+    assert_eq!(serialize(&result), doc("<p>a</p><p/><p>b</p>"));
 }

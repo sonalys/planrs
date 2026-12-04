@@ -8,11 +8,14 @@
 //!   mention or reference; an unknown attribute or mark is ignored.
 //! - Text between blocks (outside any `p`) reads as a paragraph of its own.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use crate::WALK_DEPTH;
 use crate::tree::{Element, Node};
 use crate::vocab;
+use crate::xml::{is_forbidden, without_forbidden};
 
 /// A reference held by a `ref`: the page, and the block or property in it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -125,6 +128,25 @@ pub(crate) fn text_of(children: &[Node], depth: usize) -> String {
     }
 }
 
+/// Appends text without the characters XML 1.0 forbids, which readers
+/// leave out.
+fn push_clean(out: &mut String, text: &str) {
+    out.extend(text.chars().filter(|c| !is_forbidden(*c)));
+}
+
+/// Nodes that are only runs, without a character readers leave out: their
+/// text and their positions agree byte for byte.
+pub(crate) fn only_clean_runs(nodes: &[Node]) -> bool {
+    nodes
+        .iter()
+        .all(|node| matches!(node, Node::Text(text) if !text.text.chars().any(is_forbidden)))
+}
+
+/// Whether a stored string holds a character readers keep.
+pub(crate) fn readable(text: &str) -> bool {
+    text.chars().any(|c| !is_forbidden(c))
+}
+
 /// The text of inline nodes.
 pub(crate) fn inline_text(nodes: &[Node], depth: usize, out: &mut String) {
     if depth > WALK_DEPTH {
@@ -132,14 +154,14 @@ pub(crate) fn inline_text(nodes: &[Node], depth: usize, out: &mut String) {
     }
     for node in nodes {
         match node {
-            Node::Text(text) => out.push_str(&text.text),
+            Node::Text(text) => push_clean(out, &text.text),
             Node::Element(element) => match element.name.as_str() {
                 "br" => out.push('\n'),
                 "mention" => {
                     out.push('@');
-                    out.push_str(label(element));
+                    push_clean(out, label(element));
                 }
-                "ref" => out.push_str(label(element)),
+                "ref" => push_clean(out, label(element)),
                 _ => out.push_str(&text_of(&element.children, depth + 1)),
             },
         }
@@ -164,6 +186,9 @@ pub(crate) enum LeafKind<'a> {
     /// list: replaced whole when its text changes. `list` when it lies in
     /// a `ul` or an `ol`.
     Opaque { list: bool },
+    /// An element the format does not list that holds only runs: its text
+    /// is edited inside it, where a change keeps to one line.
+    Runs,
 }
 
 /// The blocks of a value that hold text, in order.
@@ -227,13 +252,18 @@ fn collect_leaves<'a>(
             "hr" => {}
             _ => {
                 let text = text_of(&element.children, depth + 1);
+                let runs = !element.children.is_empty() && only_clean_runs(&element.children);
                 if !text.is_empty() {
                     out.push(Leaf {
                         parent: parent.clone(),
                         start: unit.pos,
                         width: 1,
                         text,
-                        kind: LeafKind::Opaque { list },
+                        kind: if runs && !list {
+                            LeafKind::Runs
+                        } else {
+                            LeafKind::Opaque { list }
+                        },
                     });
                 }
             }
@@ -310,11 +340,20 @@ fn atoms<'a>(nodes: &'a [Node], depth: usize, found: &mut impl FnMut(&'a Element
 }
 
 /// A `mention`'s member id, when it holds one.
-pub(crate) fn mentioned(element: &Element) -> Option<&str> {
+pub(crate) fn mentioned(element: &Element) -> Option<String> {
     (element.name == "mention")
         .then(|| attr_str(element, "user"))
         .flatten()
-        .filter(|user| !user.is_empty())
+        .filter(|user| readable(user))
+        .map(without_forbidden)
+}
+
+/// An optional string attribute's value: none when absent, not a string,
+/// or empty once the characters readers leave out are gone.
+fn optional(element: &Element, name: &str) -> Option<String> {
+    attr_str(element, name)
+        .filter(|text| readable(text))
+        .map(without_forbidden)
 }
 
 /// A `ref`'s reference, when it holds a page id.
@@ -322,11 +361,10 @@ pub(crate) fn referenced(element: &Element) -> Option<Reference> {
     if element.name != "ref" {
         return None;
     }
-    let doc = attr_str(element, "doc").filter(|doc| !doc.is_empty())?;
     Some(Reference {
-        doc: doc.to_owned(),
-        section: attr_str(element, "section").map(str::to_owned),
-        property: attr_str(element, "property").map(str::to_owned),
+        doc: optional(element, "doc")?,
+        section: optional(element, "section"),
+        property: optional(element, "property"),
     })
 }
 
@@ -334,11 +372,12 @@ pub(crate) fn referenced(element: &Element) -> Option<Reference> {
 /// never its label, once each, in order.
 pub fn mentions(nodes: &[Node]) -> Vec<String> {
     let mut users: Vec<String> = Vec::new();
+    let mut seen = BTreeSet::new();
     atoms(nodes, 0, &mut |element| {
         if let Some(user) = mentioned(element)
-            && !users.iter().any(|known| known == user)
+            && seen.insert(user.clone())
         {
-            users.push(user.to_owned());
+            users.push(user);
         }
     });
     users
@@ -348,9 +387,10 @@ pub fn mentions(nodes: &[Node]) -> Vec<String> {
 /// and property, once each, in order.
 pub fn references(nodes: &[Node]) -> Vec<Reference> {
     let mut found: Vec<Reference> = Vec::new();
+    let mut seen = BTreeSet::new();
     atoms(nodes, 0, &mut |element| {
         if let Some(reference) = referenced(element)
-            && !found.contains(&reference)
+            && seen.insert(reference.clone())
         {
             found.push(reference);
         }

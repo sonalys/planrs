@@ -81,11 +81,14 @@ pub fn from_stored_json(value: &Value) -> Result<Vec<Node>, StoredError> {
     children(value, 0)
 }
 
+/// The nodes of a list at `depth` (the top list at 0): each is a shared
+/// type one level deeper, a Yjs text as much as an element, and none may
+/// lie deeper than `MAX_TYPE_DEPTH`.
 fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
-    if depth > MAX_TYPE_DEPTH {
+    let items = value.as_array().ok_or(StoredError::Malformed)?;
+    if !items.is_empty() && depth >= MAX_TYPE_DEPTH {
         return Err(StoredError::TooDeep);
     }
-    let items = value.as_array().ok_or(StoredError::Malformed)?;
     let mut out = Vec::new();
     for item in items {
         let object = item.as_object().ok_or(StoredError::Malformed)?;

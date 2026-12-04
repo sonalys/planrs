@@ -283,6 +283,22 @@ pub(crate) fn as_integer(value: &Value) -> Option<i64> {
     None
 }
 
+/// An optional attribute holding `""`: the same as no value.
+pub(crate) fn is_absent(attr: &Attr, value: &Value) -> bool {
+    !attr.required && attr.default.is_none() && value.as_str() == Some("")
+}
+
+/// Whether a stored value is the canonical form of an attribute's type: an
+/// integer stored as one (not as `2.0`), a string without a character XML
+/// forbids, and no optional `""`.
+pub(crate) fn is_canonical_value(attr: &Attr, value: &Value) -> bool {
+    let integer = !matches!(attr.kind, Kind::Integer { .. }) || value.is_i64() || value.is_u64();
+    let clean = value
+        .as_str()
+        .is_none_or(|text| !text.chars().any(crate::xml::is_forbidden));
+    fits(attr.kind, value) && integer && clean && !is_absent(attr, value)
+}
+
 /// Whether a stored value fits an attribute's type.
 pub(crate) fn fits(kind: Kind, value: &Value) -> bool {
     match kind {
@@ -318,10 +334,12 @@ pub(crate) fn read_mark(mark: &str, value: &Value) -> Option<Value> {
     let object = value.as_object()?;
     match mark {
         "link" => {
-            let href = object.get("href")?.as_str()?;
+            let href = crate::xml::without_forbidden(object.get("href")?.as_str()?);
             let title = object
                 .get("title")
                 .and_then(Value::as_str)
+                .map(crate::xml::without_forbidden)
+                .filter(|title| !title.is_empty())
                 .map_or(Value::Null, Value::from);
             Some(json!({ "href": href, "title": title }))
         }
@@ -357,14 +375,22 @@ pub fn names_json() -> Value {
                 Kind::Integer { min, max } => {
                     entry.insert("min".into(), Value::from(min));
                     entry.insert("max".into(), Value::from(max));
+                    entry.insert("integer".into(), Value::from(true));
                     "number"
                 }
                 Kind::OneOf(options) => {
                     entry.insert("oneOf".into(), Value::from(options.to_vec()));
                     "string"
                 }
-                Kind::Text | Kind::Id => "string",
+                Kind::Id => {
+                    entry.insert("nonEmpty".into(), Value::from(true));
+                    "string"
+                }
+                Kind::Text => "string",
             };
+            if !attr.required && attr.default.is_none() {
+                entry.insert("emptyIsAbsent".into(), Value::from(true));
+            }
             entry.insert("type".into(), Value::from(ty));
             entry.insert("required".into(), Value::from(attr.required));
             entry.insert("alwaysStored".into(), Value::from(attr.default.is_some()));
@@ -393,12 +419,12 @@ pub fn names_json() -> Value {
         let keys: Map<String, Value> = mark_keys(mark)
             .iter()
             .map(|key| {
-                let ty = if *key == "title" {
-                    "string or null"
-                } else {
-                    "string"
+                let ty = match (mark, *key) {
+                    (_, "title") => json!({ "type": "string or null", "emptyIsAbsent": true }),
+                    ("color", _) => json!({ "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }),
+                    _ => json!({ "type": "string" }),
                 };
-                ((*key).to_owned(), Value::from(ty))
+                ((*key).to_owned(), ty)
             })
             .collect();
         marks.insert(mark.into(), json!({ "keys": keys }));
@@ -409,5 +435,6 @@ pub fn names_json() -> Value {
         "marks": marks,
         "markOrder": MARK_ORDER,
         "excludes": { "code": "every other mark" },
+        "names": "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) is _HH, the empty name is _, an element named like a mark has its first byte escaped, and a mark key the format does not list is _- and its escaped bytes",
     })
 }

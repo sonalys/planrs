@@ -56,7 +56,7 @@ fn unknown_content_reads_as_its_text() {
     // or mark is ignored.
     assert_eq!(
         plain_text(&tree(
-            r#"<p future="1">a<aside>b<br/>c</aside><mark:sup>2</mark:sup></p><figure><p>x</p><p>y</p></figure><figure/>"#
+            r#"<p future="1">a<aside>b<br/>c</aside><_-sup>2</_-sup></p><figure><p>x</p><p>y</p></figure><figure/>"#
         )),
         "ab\nc2\nx\ny"
     );
@@ -154,7 +154,7 @@ fn pm_json_uses_the_format_names_and_declares_every_attribute() {
         ] })
     );
     // Both ways: the JSON reads back as the tree.
-    assert_eq!(from_pm_json(&to_pm_json(&nodes)), Ok(nodes));
+    assert_eq!(from_pm_json(&to_pm_json(&nodes), Limits::BODY), Ok(nodes));
     assert_eq!(to_pm_json(&[]), json!({ "type": "doc" }));
 }
 
@@ -162,7 +162,7 @@ fn pm_json_uses_the_format_names_and_declares_every_attribute() {
 fn pm_json_of_unknown_content_is_what_it_reads_as() {
     // FR-COLLAB-063, FR-COLLAB-064: the editor gets JSON its schema reads.
     let nodes = tree(
-        r#"<p future="1">a<aside>b</aside><mark:sup>2</mark:sup></p><h level="two">t</h><figure><p>x</p></figure>"#,
+        r#"<p future="1">a<aside>b</aside><_-sup>2</_-sup></p><h level="two">t</h><figure><p>x</p></figure>"#,
     );
     assert_eq!(
         to_pm_json(&nodes),
@@ -184,10 +184,10 @@ fn pm_json_input_keeps_unknown_content_until_conformed() {
             { "type": "userMention", "attrs": { "userId": "u1", "label": "Ann" } },
         ] },
     ] });
-    let nodes = from_pm_json(&json).expect("a doc");
+    let nodes = from_pm_json(&json, Limits::BODY).expect("a doc");
     assert_eq!(
         serialize(&nodes),
-        r#"<rich-text v="1"><paragraph>old name</paragraph><p textAlign="left"><b><mark:bold>x<userMention label="Ann" userId="u1"/></mark:bold></b></p></rich-text>"#
+        r#"<rich-text v="1"><paragraph>old name</paragraph><p textAlign="left"><b><_-bold>x<userMention label="Ann" userId="u1"/></_-bold></b></p></rich-text>"#
     );
     assert_eq!(
         serialize(&conform(&nodes)),
@@ -197,33 +197,42 @@ fn pm_json_input_keeps_unknown_content_until_conformed() {
 
 #[test]
 fn malformed_pm_json_is_refused() {
-    assert_eq!(from_pm_json(&json!([])), Err(PmError::Malformed));
     assert_eq!(
-        from_pm_json(&json!({ "type": "p" })),
+        from_pm_json(&json!([]), Limits::BODY),
         Err(PmError::Malformed)
     );
     assert_eq!(
-        from_pm_json(&json!({ "type": "doc", "content": {} })),
+        from_pm_json(&json!({ "type": "p" }), Limits::BODY),
         Err(PmError::Malformed)
     );
     assert_eq!(
-        from_pm_json(&json!({ "type": "doc", "content": [{ "text": "no type" }] })),
+        from_pm_json(&json!({ "type": "doc", "content": {} }), Limits::BODY),
         Err(PmError::Malformed)
     );
     assert_eq!(
-        from_pm_json(&json!({ "type": "doc", "content": [{ "type": "text" }] })),
+        from_pm_json(
+            &json!({ "type": "doc", "content": [{ "text": "no type" }] }),
+            Limits::BODY
+        ),
         Err(PmError::Malformed)
     );
-    assert_eq!(from_pm_json_str("{"), Err(PmError::Malformed));
+    assert_eq!(
+        from_pm_json(
+            &json!({ "type": "doc", "content": [{ "type": "text" }] }),
+            Limits::BODY
+        ),
+        Err(PmError::Malformed)
+    );
+    assert_eq!(from_pm_json_str("{", Limits::BODY), Err(PmError::Malformed));
     let big = format!("\"{}\"", "x".repeat(planrs_richtext::MAX_FIELD_BYTES));
-    assert_eq!(from_pm_json_str(&big), Err(PmError::TooLarge));
+    assert_eq!(from_pm_json_str(&big, Limits::BODY), Err(PmError::TooLarge));
     // Deeper than a stored tree may nest.
     let mut deep = json!({ "type": "p" });
     for _ in 0..120 {
         deep = json!({ "type": "quote", "content": [deep] });
     }
     assert_eq!(
-        from_pm_json(&json!({ "type": "doc", "content": [deep] })),
+        from_pm_json(&json!({ "type": "doc", "content": [deep] }), Limits::BODY),
         Err(PmError::TooDeep)
     );
 }
