@@ -17,7 +17,6 @@ planrs-auth = { path = "crates/planrs-auth" }
 planrs-automation = { path = "crates/planrs-automation" }
 planrs-link-preview = { path = "crates/planrs-link-preview" }
 planrs-local-graphql = { path = "crates/planrs-local-graphql" }
-planrs-richtext = { path = "crates/planrs-richtext" }
 
 async-trait = "0.1.92"
 chrono = "0.4.45"
