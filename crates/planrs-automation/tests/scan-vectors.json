@@ -578,6 +578,232 @@
       "calls": []
     },
     {
+      "name": "a line comment's marker inside a string",
+      "text": "\"//\" + value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 7,
+          "to": 17,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a block comment's marker inside a string",
+      "text": "\"/*\" + value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 7,
+          "to": 17,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "comment markers inside a template's text",
+      "text": "`a // b /* c` + value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 16,
+          "to": 26,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a quote inside a block comment",
+      "text": "/* \" */ value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 8,
+          "to": 18,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a backtick inside a line comment",
+      "text": "// a ` b\nvalue(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 9,
+          "to": 19,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "an apostrophe inside a line comment",
+      "text": "// don't\nvalue(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 9,
+          "to": 19,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a backslash before an escaped interpolation",
+      "text": "`\\\\${value(\"a\")}` + value(\"b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 20,
+          "to": 30,
+          "address": "b"
+        }
+      ]
+    },
+    {
+      "name": "a brace inside a comment inside a template's code",
+      "text": "`${ /* } */ value(\"a\") }`",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 12,
+          "to": 22,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a template holding a brace inside a template's code",
+      "text": "`${ `}` + value(\"a\") }`",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 10,
+          "to": 20,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "an escaped backslash ends a string",
+      "text": "\"\\\\\" + value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 7,
+          "to": 17,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "an interpolation's marker inside a string",
+      "text": "\"${\" + value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 7,
+          "to": 17,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a space before the address",
+      "text": "value( \"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "a space after the address",
+      "text": "value(\"a\" )",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "an empty address",
+      "text": "value(\"\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 9,
+          "address": ""
+        }
+      ]
+    },
+    {
+      "name": "a bracket inside the address",
+      "text": "value(\"a)\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 11,
+          "address": "a)"
+        }
+      ]
+    },
+    {
+      "name": "a short hexadecimal escape",
+      "text": "value(\"\\x4\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "an unterminated raw string",
+      "text": "#\"value(\"a\") + value(\"b\")",
+      "calls": []
+    },
+    {
+      "name": "a run of hashes before a chip",
+      "text": "## value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 3,
+          "to": 13,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a next-line character before the bracket",
+      "text": "value(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 7,
+          "address": null
+        }
+      ]
+    },
+    {
+      "name": "a byte order mark before the bracket",
+      "text": "value﻿(\"a\")",
+      "calls": []
+    },
+    {
       "name": "nothing",
       "text": "",
       "calls": []
