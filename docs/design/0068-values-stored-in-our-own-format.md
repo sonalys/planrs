@@ -1186,21 +1186,24 @@ is subject to this spike goes when package 5 accepts it.
   (`pageUndoTimeline`) records a step for each editor whose manager grew
   (`trackHistory`), so one manager in several editors is counted more than
   once.
-- **A checklist removes entries through the core.** Removing an entry from
-  its checklist is the core's write (`writeEntryChecklist`,
-  `writePageBlocksOutcome`), whose update reaches the editor's replica under
-  `REMOTE_ORIGIN` (`sendPageUpdate`): no manager takes it, and its step is
-  the page history's (`removeChecklistItem`, `pushPageHistoryBatched`).
-  There the core removes the entry's `label` in the same update as the entry
-  (beside its fields, `remove_block_trees`), and the step's undo re-adds the
+- **Package 5's obligation, not the spike's evidence: a checklist removes
+  entries through the core.** Removing an entry from its checklist is the
+  core's write (`writeEntryChecklist`, `writePageBlocksOutcome`), whose
+  update reaches the editor's replica under `REMOTE_ORIGIN`
+  (`sendPageUpdate`), as another replica's does, so no manager takes it (the
+  spike's remote test shows that much); its step is the page history's
+  (`removeChecklistItem`, `pushPageHistoryBatched`). Package 5 makes the
+  core remove the entry's `label` in the same update as the entry (beside
+  its fields, `remove_block_trees`), and makes that step's undo re-add the
   entry with its label's rich text, remembered at the removal as
   `knownEntryBlocks` remembers the entry, in one update of the core (the add
-  of `FR-CHECK-085`). The label comes back as a new element with its id and
-  content as before, as it does from the manager. A cross-section deletion
-  that removes a checklist block in the page editor's transaction
-  (`applyCrossSectionDeletion`, `removePageBlockTrees`) removes its entries'
-  labels in that transaction, mirroring the core, and the page manager's
-  undo brings them back.
+  of `FR-CHECK-085`), so the label comes back as a new element with its id
+  and content as before, as it does from the manager. Package 5 also makes a
+  cross-section deletion that removes a checklist block in the page
+  editor's transaction (`applyCrossSectionDeletion`, `removePageBlockTrees`)
+  remove its entries' labels in that transaction, mirroring the core, so the
+  page manager's undo brings them back. Package 5's tests are the evidence
+  for both.
 - **Other tabs stay out.** Another replica's update, applied under
   `REMOTE_ORIGIN`, that removes, adds, or types into a label is no step of
   this tab, and this tab's undo of its own removal keeps another replica's

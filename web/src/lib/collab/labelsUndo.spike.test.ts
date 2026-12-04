@@ -30,7 +30,7 @@ import { richTextRoot } from './pageBody'
  *
  * The four groups answer the spike's four questions: the scope, binding an
  * element, two undo managers over one label, and another replica's changes
- * (with the core's writes, which reach the editor's replica as remote ones).
+ * (the core's writes reach the editor's replica as remote ones too).
  */
 
 const LABELS_ROOT = richTextRoot('labels')
@@ -496,6 +496,8 @@ describe('DR-0068 spike: the labels root in the page history', () => {
 
   describe('another replica\'s changes stay out of this tab\'s history', () => {
     it('records none of another replica\'s changes to the labels root', () => {
+      // The core's writes reach the editor's replica the same way, under
+      // REMOTE_ORIGIN (`sendPageUpdate`), so no manager takes them either.
       const doc = checklistPage()
       const page = pageHistory(doc, pageEditor(doc))
       const peer = new Y.Doc()
@@ -533,44 +535,6 @@ describe('DR-0068 spike: the labels root in the page history', () => {
         '<label id="e2"><doc><p>Bread rolls</p></doc></label>',
         '<label id="e3"><doc><p>Eggs</p></doc></label>',
       ])
-      expect(page.undoStack).toHaveLength(0)
-    })
-
-    it('records none of an entry and label removal the core writes, which reaches the editor\'s replica under the remote origin', () => {
-      // A checklist removes an entry through the core
-      // (`writePageBlocksOutcome`); `sendPageUpdate` applies its update to the
-      // editor's replica under REMOTE_ORIGIN. Its undo is a page history
-      // step of its own, which must write the label back itself.
-      const doc = checklistPage()
-      const page = pageHistory(doc, pageEditor(doc))
-      const core = new Y.Doc()
-      Y.applyUpdate(core, Y.encodeStateAsUpdate(doc))
-      const removedAs = findLabel(core, 'e1')?.toString() as string
-      const removal = (() => {
-        const before = Y.encodeStateVector(core)
-        removeEntryWithLabel(core, 'e1')
-        return Y.encodeStateAsUpdate(core, before)
-      })()
-      Y.applyUpdate(doc, removal, REMOTE_ORIGIN)
-      expect(findLabel(doc, 'e1')).toBeUndefined()
-      expect(page.undoStack).toHaveLength(0)
-
-      // The page history's undo re-adds the entry with its label, as remembered.
-      const restore = (() => {
-        const before = Y.encodeStateVector(core)
-        core.transact(() => {
-          addPageBlocks(pageBlockRoots(core), [
-            { block: { id: 'e1', type: 'entry', checked: true }, parent: 'b2', before: 'e2' },
-          ])
-          core
-            .getXmlFragment(LABELS_ROOT)
-            .insert(0, [labelElement('e1', [{ insert: 'Buy ' }, { insert: 'milk', attributes: { b: {} } }])])
-        })
-        return Y.encodeStateAsUpdate(core, before)
-      })()
-      Y.applyUpdate(doc, restore, REMOTE_ORIGIN)
-      expect(entryShown(doc, 'e1')).toBe(true)
-      expect(findLabel(doc, 'e1')?.toString()).toBe(removedAs)
       expect(page.undoStack).toHaveLength(0)
     })
   })
