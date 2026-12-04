@@ -44,6 +44,9 @@ page a list of its blocks, both read and written inside the page's own
 update, and why a list fires on what it reads and on the entries it gets
 and loses, is
 [DR-0066](../../docs/design/0066-automations-read-the-pages-own-blocks.md).
+Why an expression names a member by its id, `member("<id>")`, shown in the
+expression field as the mention a page shows, is
+[DR-0069](../../docs/design/0069-members-in-expressions.md).
 
 ## Actors
 
@@ -685,6 +688,37 @@ and loses, is
   `[]whole number`, `[][]text`, `[]{ checked: boolean, label: text }`),
   and `[]anything` when its item's type is not known; every other type
   keeps its words (`a whole number`, `text`, `an object`).
+- **FR-AUTO-107** The system shall give an expression `member("<id>")`,
+  a member of the workspace written by its id, as a member: of the type a
+  member variable has, fitting wherever one fits. The checker shall refuse
+  an id not written there as text in the form of a member's id (a UUID in
+  lower case), and say so at the argument, with how to write a member: by
+  picking one; a run given anything else (text that is no such id,
+  nothing) shall give nothing rather than fail. A value of the automation
+  named `member` stays a name (DR-0069).
+- **FR-AUTO-108** The system shall compare members by their id (`==`,
+  `!=`, a list's `has`), and give every list `contains`, meaning `has`
+  (`assignees.contains(member("<id>"))`, `!tags.contains("x")`); a value
+  that is not there contains nothing (DR-0069).
+
+### Members in the expression field (proposed, DR-0069)
+
+These two requirements are not authoritative until the expression field
+is built on them. Until then `FR-AUTO-049` stays as it is: the field is
+text, and a member is written as `member("<id>")` by hand (`FR-AUTO-107`).
+
+- **FR-AUTO-109** (proposed, DR-0069) When a writer types `@` in an
+  expression, outside text and a comment, the system shall list the
+  workspace's members, the writer first, narrowed by what is typed after
+  the `@`; picking one shall show the member as a mention, as a page
+  shows one, and write `member("<id>")` in the expression.
+- **FR-AUTO-110** (proposed, DR-0069) The system shall show each
+  `member("<id>")` of an expression, to a writer and a reader, as a
+  mention with the member's current name, or `@unknown member` for an id
+  no member has: a member's rename changes the mention and never the
+  expression, copying and pasting a mention carries its id, and the
+  problems marked (`FR-AUTO-049`) and the suggestions offered land on the
+  same text across a mention as without one.
 
 ## Non-functional requirements
 
@@ -782,6 +816,21 @@ and loses, is
 - `FR-AUTO-049` — `ExpressionField.test.ts` (the list, the arrow keys,
   Enter, Escape kept from the dialog, no list on an empty place, problems
   marked and said after a pause or on leaving, nothing for a sound one).
+- `FR-AUTO-109`, `FR-AUTO-110` (proposed, DR-0069) — tests to come with
+  the field: `web/src/lib/models/expressionDocument.test.ts` (an
+  expression read into mentions and back unchanged; `member(` inside text,
+  a comment, or after a `.` kept as text; places before, inside, and after
+  a mention), `ExpressionField.test.ts` (the behaviours of `FR-AUTO-049`
+  kept; a mention from a stored expression, a rename changing the mention
+  and not the expression, `@unknown member`, a problem marked on a
+  mention), and `ExpressionField.browser.test.ts` in Chromium (`@`, a
+  filter, the arrows, and Enter giving a mention and `member("<id>")`;
+  Backspace removing a mention whole and the arrows stepping over it; a
+  suggestion and a problem after a mention on the right text; Escape
+  closing the list only; a new line at the end; a pasted
+  `member("<id>")` becoming a mention; undo). Running app: a condition
+  `assignees.contains(@member)` written by picking, saved, and shown with
+  the member's new name after a rename.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration
