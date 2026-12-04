@@ -69,7 +69,24 @@ pub(super) enum Class {
     /// A lambda written there, `|item| …`, giving a number, a time, or a
     /// duration for an item (FR-AUTO-101).
     OrderedEach,
+    /// One to [`MAX_ITEMS`] items of the list the first parameter takes,
+    /// each an argument; only last (FR-AUTO-139).
+    Items,
+    /// A list of the items of the list the first parameter takes
+    /// (FR-AUTO-140).
+    Like,
+    /// A list of text, or one whose items' type is not known
+    /// (FR-AUTO-141).
+    Texts,
 }
+
+/// The most items one call gives a parameter of [`Class::Items`]
+/// (FR-AUTO-139, FR-AUTO-144). Rhai finds a call of `append` with `n`
+/// items only after looking up every choice of which arguments to match
+/// as any type before it, 2^n − 1 lookups, work it does not count; a few
+/// items keep that search short, and the call is charged for it
+/// (`lists::appended`, FR-AUTO-074).
+pub(super) const MAX_ITEMS: usize = 4;
 
 impl Class {
     /// Whether the parameter takes a lambda written there (DR-0065).
@@ -103,6 +120,9 @@ impl Class {
             Self::Ordered => "[]number, []time, or []duration",
             Self::AmountEach => "a function |item| … giving a number or a duration",
             Self::OrderedEach => "a function |item| … giving a number, a time, or a duration",
+            Self::Items => "one to four items of the list",
+            Self::Like => "a list of the same items",
+            Self::Texts => "[]text",
         }
     }
 }
@@ -131,6 +151,10 @@ pub(super) enum Returns {
     Merged,
     /// The list in the first argument, as it is (`filter`).
     List,
+    /// The list in the first argument with the items after it added: its
+    /// items' type with each added one's, as the branches of an `if` give
+    /// one (FR-AUTO-139, FR-AUTO-140).
+    Appended,
     /// A list of what the lambda gives (`map`).
     Mapped,
     /// What the lambda gives, as the initial value (`reduce`).
@@ -970,6 +994,34 @@ static FUNCTIONS: &[Function] = &[
         &[param("list", Class::List), param("count", Class::Integer)],
         Returns::List,
     ),
+    // FR-AUTO-139–FR-AUTO-141: new lists and text from a list's items.
+    entry(
+        "append",
+        "append",
+        Form::Call,
+        "with items added",
+        "A new list of the items, then the one to four given, the list itself unchanged: tags.append(\"blocked\").",
+        &[param("list", Class::List), param("item", Class::Items)],
+        Returns::Appended,
+    ),
+    entry(
+        "append_all",
+        "append_all",
+        Form::Call,
+        "with a list added",
+        "A new list of the items, then every item of the other list: tags.append_all(more).",
+        &[param("list", Class::List), param("other", Class::Like)],
+        Returns::Appended,
+    ),
+    entry(
+        "join_items",
+        "join",
+        Form::Call,
+        "joined",
+        "The texts in one, the separator between each two: tags.join(\", \").",
+        &[param("list", Class::Texts), param("separator", Class::Text)],
+        Returns::Text,
+    ),
     entry(
         "length",
         "length",
@@ -1582,11 +1634,35 @@ pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usiz
         .skip(skip)
         .map(|(index, param)| match (param.class, receiver) {
             (Class::Item, Some(Type::List { item: Some(item) })) => item.name(),
+            (Class::Items, Some(Type::List { item: Some(item) })) => format!("{}, …", item.name()),
             (Class::Same, Some(first)) if index == 1 && *first != Type::Any => first.name(),
+            (Class::Like, Some(list @ Type::List { .. })) => list.name(),
             (class, _) => class.name().to_owned(),
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The parameter of `function` that takes its argument at `index`: the
+/// last takes every argument after it when it takes items (FR-AUTO-139).
+pub(super) fn param_at(function: &Function, index: usize) -> Option<&'static Param> {
+    function.params.get(index).or_else(|| {
+        function.params.last().filter(|last| {
+            last.class == Class::Items && index < function.params.len() - 1 + MAX_ITEMS
+        })
+    })
+}
+
+/// Whether `function` takes `count` arguments: as many as its
+/// parameters, or, when the last takes items, one to [`MAX_ITEMS`] of
+/// them (FR-AUTO-139).
+pub(super) fn takes_count(function: &Function, count: usize) -> bool {
+    match function.params.last() {
+        Some(last) if last.class == Class::Items => {
+            (function.params.len()..function.params.len() + MAX_ITEMS).contains(&count)
+        }
+        _ => count == function.params.len(),
+    }
 }
 
 /// Where the value of a function that gives [`Returns::Same`] is: the
@@ -1615,9 +1691,11 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()
         }
-        (Returns::List | Returns::Old, Some(first)) if *first != Type::Any => first.name(),
+        (Returns::List | Returns::Appended | Returns::Old, Some(first)) if *first != Type::Any => {
+            first.name()
+        }
         (Returns::Same | Returns::Old, _) => "the value's type".to_owned(),
-        (Returns::List, _) => "the list".to_owned(),
+        (Returns::List | Returns::Appended, _) => "the list".to_owned(),
         (Returns::Mapped, _) => "[]anything".to_owned(),
         (Returns::Total, _) => "the initial value's type".to_owned(),
         (Returns::Merged, _) => Type::Record {
@@ -1758,6 +1836,25 @@ mod tests {
         for gone in ["add_days", "days_between"] {
             assert!(functions().iter().all(|function| function.id != gone));
         }
+    }
+
+    // FR-AUTO-144: `append` takes the list and one to four items, and says
+    // so where it is named.
+    #[test]
+    fn append_takes_one_to_four_items() {
+        let append = by_id("append");
+        assert_eq!(MAX_ITEMS, 4);
+        assert_eq!(Class::Items.name(), "one to four items of the list");
+        assert!(append.about.contains("one to four"));
+        for (count, taken) in [(1, false), (2, true), (5, true), (6, false)] {
+            assert_eq!(takes_count(append, count), taken, "{count}");
+        }
+        assert_eq!(
+            param_at(append, 4).map(|param| param.class),
+            Some(Class::Items)
+        );
+        assert_eq!(param_at(append, 5), None);
+        assert_eq!(param_at(by_id("take"), 2), None);
     }
 
     #[test]

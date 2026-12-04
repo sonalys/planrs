@@ -12,14 +12,22 @@
 //! `sort_by`, `reverse`, `unique`, `take`, and `skip`, each giving a new
 //! list of its items. Rhai's own `sort`, `sort_by`, and `reverse` change a
 //! list in place; these, registered on the engine itself, shadow them.
+//!
+//! And those that make a new list or text of a list's items
+//! (`FR-AUTO-139`–`FR-AUTO-141`): `append`, `append_all`, and `join`.
+//! Rhai's own `append` adds a list's items in place; this one shadows it.
 
+use std::any::TypeId;
 use std::cmp::Ordering;
 use std::collections::HashSet;
 
 use rhai::{
     Array, Dynamic, Engine, EvalAltResult, FLOAT, FnPtr, INT, ImmutableString, NativeCallContext,
+    Position,
 };
 
+use super::catalog::MAX_ITEMS;
+use super::functions::text;
 use super::numbers::Num;
 use super::times::{Duration, Time};
 
@@ -187,6 +195,7 @@ pub(super) fn register(engine: &mut Engine) {
     register_reader(engine, "max", |values| extreme(values, true));
     register_reader(engine, "median", |values| quantile(values, 50.0));
     register_shaping(engine);
+    register_combining(engine);
     // FR-AUTO-103: p second, before the lambda.
     engine.register_fn(
         "percentile",
@@ -270,6 +279,117 @@ fn register_shaping(engine: &mut Engine) {
         how_far("skip", &count)?;
         Ok(Array::new())
     });
+}
+
+/// Adds the functions that make a new list or text of a list's items to
+/// `engine` (FR-AUTO-139–FR-AUTO-141).
+fn register_combining(engine: &mut Engine) {
+    // FR-AUTO-139: one to four items after a list or nothing, each of any
+    // type. Rhai's own `append(list, other)` adds the other's items in
+    // place; one registered on the engine itself for those exact types
+    // comes first, so a list given is one item here too.
+    for count in 1..=MAX_ITEMS {
+        for receiver in [TypeId::of::<Array>(), TypeId::of::<()>()] {
+            let mut types = vec![receiver];
+            types.extend(std::iter::repeat_n(TypeId::of::<Dynamic>(), count));
+            engine.register_raw_fn("append", types, appended);
+        }
+    }
+    engine.register_raw_fn(
+        "append",
+        [TypeId::of::<Array>(), TypeId::of::<Array>()],
+        appended,
+    );
+    // FR-AUTO-140.
+    engine.register_fn(
+        "append_all",
+        |mut list: Array, other: Array| -> Outcome<Array> {
+            crate::engine::charge(list.len().saturating_add(other.len()))?;
+            list.extend(other);
+            Ok(list)
+        },
+    );
+    engine.register_fn("append_all", |list: Array, (): ()| -> Outcome<Array> {
+        charged(&list)?;
+        Ok(list)
+    });
+    engine.register_fn("append_all", |(): (), other: Array| -> Outcome<Array> {
+        charged(&other)?;
+        Ok(other)
+    });
+    engine.register_fn("append_all", |(): (), (): ()| Array::new());
+    for receiver in [TypeId::of::<Array>(), TypeId::of::<()>()] {
+        engine.register_raw_fn(
+            "append_all",
+            [receiver, TypeId::of::<Dynamic>()],
+            |_, args: &mut [&mut Dynamic]| -> Outcome<Array> {
+                let other = args
+                    .get(1)
+                    .map_or_else(String::new, |other| super::times::kind(other));
+                Err(format!("‘append_all’ takes a list, not {other}").into())
+            },
+        );
+    }
+    // FR-AUTO-141.
+    engine.register_fn(
+        "join",
+        |list: Array, separator: Dynamic| -> Outcome<ImmutableString> {
+            charged(&list)?;
+            joined(&list, &separator)
+        },
+    );
+    engine.register_fn("join", |(): (), _: Dynamic| ImmutableString::new());
+}
+
+/// FR-AUTO-139: a new list of the items of the first argument, a list or
+/// nothing, then the others that are there, in order. The first may be the variable
+/// itself, which is read, never changed.
+fn appended(_: NativeCallContext<'_>, args: &mut [&mut Dynamic]) -> Outcome<Array> {
+    let Some((list, items)) = args.split_first_mut() else {
+        return Ok(Array::new());
+    };
+    let list = list.as_array_ref().ok();
+    let length = list.as_ref().map_or(0, |list| list.len());
+    // FR-AUTO-074: the items copied, and Rhai's lookups before it found
+    // this function, one for each choice of arguments matched as any type
+    // (`MAX_ITEMS`).
+    let lookups = 1_usize << items.len().min(MAX_ITEMS);
+    crate::engine::charge(length.saturating_add(items.len()).saturating_add(lookups))?;
+    let mut appended = Array::with_capacity(length.saturating_add(items.len()));
+    if let Some(list) = list {
+        appended.extend(list.iter().cloned());
+    }
+    // FR-AUTO-147: an item that is not there adds nothing, as the Add to
+    // list action stores none and `append_all(())` adds none.
+    appended.extend(
+        items
+            .iter_mut()
+            .map(|item| std::mem::take(&mut **item))
+            .filter(|item| !item.is_unit()),
+    );
+    Ok(appended)
+}
+
+/// FR-AUTO-141: the items written as `text` writes them, `separator`
+/// between each two; past the longest text an expression may build, the
+/// engine's own error, before building more.
+fn joined(list: &[Dynamic], separator: &Dynamic) -> Outcome<ImmutableString> {
+    let separator = text(separator);
+    let mut joined = String::new();
+    for (index, item) in list.iter().enumerate() {
+        if index > 0 {
+            joined.push_str(&separator);
+        }
+        joined.push_str(&text(item));
+        if joined.len() > crate::engine::MAX_STRING_BYTES {
+            return Err(EvalAltResult::ErrorDataTooLarge(
+                "Length of string".to_owned(),
+                Position::NONE,
+            )
+            .into());
+        }
+    }
+    Ok(joined.into())
 }
 
 /// How many items `take` or `skip` counts: a negative count, and nothing,
@@ -950,6 +1070,157 @@ mod tests {
         }
     }
 
+    // FR-AUTO-139–FR-AUTO-141: append adds one to four items and
+    // append_all a list's items, each to a new list, the lists read left as
+    // they were; join gives one text; a list that is not there reads as an
+    // empty one and a separator that is not there as empty text; past the
+    // engine's sizes, its own error.
+    #[test]
+    fn lists_are_appended_and_joined() {
+        for (expression, expected) in [
+            ("[1, 2].append(3)", json!([1, 2, 3])),
+            ("[\"a\"].append(\"b\", \"c\")", json!(["a", "b", "c"])),
+            ("[].append(1, 2, 3, 4)", json!([1, 2, 3, 4])),
+            // A list given is one item, never its items.
+            ("[[1]].append([2])", json!([[1], [2]])),
+            ("[1].append([2], [3])", json!([1, [2], [3]])),
+            // FR-AUTO-147: an item that is not there adds nothing.
+            ("[1].append(())", json!([1])),
+            ("[1].append((), 2, ())", json!([1, 2])),
+            ("().append(())", json!([])),
+            ("().append(\"a\")", json!(["a"])),
+            ("append((), [1], 2)", json!([[1], 2])),
+            ("[1, 2].append_all([3, 4])", json!([1, 2, 3, 4])),
+            ("[1].append_all([2.5])", json!([1, 2.5])),
+            ("[1].append_all([])", json!([1])),
+            ("[1].append_all(())", json!([1])),
+            ("().append_all([1])", json!([1])),
+            ("append_all((), ())", json!([])),
+            ("[\"a\", \"b\", \"c\"].join(\", \")", json!("a, b, c")),
+            ("[\"a\"].join(\"-\")", json!("a")),
+            ("[].join(\", \")", json!("")),
+            ("().join(\", \")", json!("")),
+            ("[\"a\", \"b\"].join(())", json!("ab")),
+            ("[\"a\", \"é\", \"😀\"].join(\"·\")", json!("a·é·😀")),
+            // Items, and a separator, whose type is not known until a run
+            // are written as `text` writes them.
+            (
+                "[1, (), true, 2.5, 'c', today].join(\"|\")",
+                json!("1||true|2.5|c|2026-12-03"),
+            ),
+            ("[\"a\", \"b\"].join(1)", json!("a1b")),
+            ("[1, 2].map(|x| text(x)).join(\"+\")", json!("1+2")),
+        ] {
+            assert_eq!(value(expression), expected, "{expression}");
+        }
+        // A bound list (a constant, as a run binds every value) gets the
+        // new list, not Rhai's in-place `append`, and is left as it was;
+        // the engine's own two-list `append` wins over the array
+        // package's, so a list given is one item.
+        let tags = Dynamic::from_array(vec!["a".into(), "b".into()]);
+        let given = run(
+            "[tags.append(\"x\"), append(tags, \"y\", \"z\"), tags.append([\"w\"]), \
+             tags.append_all([\"v\"]), tags.append_all(tags), tags.join(\",\"), tags]",
+            &[("tags", tags)],
+        )
+        .unwrap();
+        assert_eq!(
+            from_script(&given).unwrap(),
+            json!([
+                ["a", "b", "x"],
+                ["a", "b", "y", "z"],
+                ["a", "b", ["w"]],
+                ["a", "b", "v"],
+                ["a", "b", "a", "b"],
+                "a,b",
+                ["a", "b"]
+            ])
+        );
+        // A list read from a row is copied, never changed: the row keeps it.
+        let row = Dynamic::from_map(rhai::Map::from([(
+            "tags".into(),
+            Dynamic::from_array(vec!["a".into()]),
+        )]));
+        let given = run(
+            "[row.tags.append(\"x\"), row.tags.append_all([\"y\"]), row]",
+            &[("row", row)],
+        )
+        .unwrap();
+        assert_eq!(
+            from_script(&given).unwrap(),
+            json!([["a", "x"], ["a", "y"], { "tags": ["a"] }])
+        );
+        // Appended to inside a lambda that goes through it, which the
+        // checker refuses (FR-AUTO-073): run anyway, it fails at once with
+        // a data race, as any lambda reading its list does, never a panic
+        // or a wait.
+        let tags = Dynamic::from_array(vec!["a".into(), "b".into()]);
+        let started = Instant::now();
+        let failed = run(
+            "[tags.map(|t| tags.append(t).count()), tags]",
+            &[("tags", tags)],
+        )
+        .unwrap_err();
+        assert!(failed.contains("Data race"), "{failed}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        for expression in [
+            "[1].append()",
+            "append()",
+            "[].append(1, 2, 3, 4, 5)",
+            "[1].append_all(2)",
+            "().append_all(\"a\")",
+            "[\"a\"].join()",
+        ] {
+            assert!(fails(expression), "{expression}");
+        }
+        let failed = run("[1].append_all(2)", &[]).unwrap_err();
+        assert!(
+            failed.contains("‘append_all’ takes a list, not a whole number"),
+            "{failed}"
+        );
+        // Past the engine's 1,000 items, or 16 KiB of text: its own error.
+        // A literal holds at most 999.
+        let full = format!("[{}].append(0)", vec!["0"; 999].join(", "));
+        assert_eq!(
+            value(&format!("{full}.append_all([]).count()")),
+            json!(1_000)
+        );
+        for expression in [
+            format!("{full}.append(1)"),
+            format!("{full}.append_all([1])"),
+            format!("[1].append_all({full})"),
+        ] {
+            let failed = run(&expression, &[]).unwrap_err();
+            assert!(failed.contains("Size of array"), "{failed}");
+        }
+        let half = "x".repeat(9_000);
+        let failed = run(&format!("[\"{half}\", \"{half}\"].join(\"\")"), &[]).unwrap_err();
+        assert!(failed.contains("Length of string"), "{failed}");
+        assert_eq!(
+            value(&format!("[\"{half}\"].join(\"-\").len()")),
+            json!(9_000)
+        );
+    }
+
+    // FR-AUTO-074, FR-AUTO-144: append is charged the list's length, its
+    // items, and Rhai's 2^n lookups before it finds the call of n items;
+    // append_all and join their lists' lengths.
+    #[test]
+    fn appending_is_charged_its_items_and_lookups() {
+        use crate::engine::{MAX_OPERATIONS, operations_left};
+        for (expression, charged) in [
+            ("[].append(1)", 1 + 2),
+            ("[].append(1, 2, 3, 4)", 4 + 16),
+            ("[1, 2, 3].append(4, 5)", 3 + 2 + 4),
+            ("().append((), ())", 2 + 4),
+            ("[1, 2].append_all([3])", 3),
+            ("[\"a\", \"b\"].join(\",\")", 2),
+        ] {
+            assert!(run(expression, &[]).is_ok(), "{expression}");
+            assert_eq!(MAX_OPERATIONS - operations_left(), charged, "{expression}");
+        }
+    }
+
     // FR-AUTO-106: ascending and stable by the kind of the first item that
     // has an order: numbers whole and not together, text by code point,
     // times, durations, false before true; items of another kind, nothing,
@@ -996,7 +1267,8 @@ mod tests {
         }
     }
 
-    // NFR-AUTO-002, FR-AUTO-101–FR-AUTO-106: every list and number
+    // NFR-AUTO-002, FR-AUTO-101–FR-AUTO-106, FR-AUTO-139–FR-AUTO-141:
+    // every list and number
     // function, given extreme, mixed, missing, and wrong arguments (lambdas
     // among them) in a seeded random order, ends soon with a value or an
     // error, never a panic; nothing a member writes allocates by a number.
@@ -1015,6 +1287,9 @@ mod tests {
             "unique",
             "take",
             "skip",
+            "append",
+            "append_all",
+            "join",
             "floor",
             "ceil",
             "abs",

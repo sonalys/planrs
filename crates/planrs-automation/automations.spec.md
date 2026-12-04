@@ -236,8 +236,9 @@ expression field as the mention a page shows, is
 - **FR-AUTO-074** Every expression shall end: one that would take more
   than the engine's operations, depth, or sizes shall fail with why rather
   than run on; a list function the engine runs natively (`FR-AUTO-101`–
-  `FR-AUTO-106`) shall count one operation for each item of the list it
-  goes through, a stored list longer than the engine's own cap included.
+  `FR-AUTO-106`, `FR-AUTO-139`–`FR-AUTO-141`) shall count one operation for
+  each item of the lists it goes through, a stored list longer than the
+  engine's own cap included.
 - **FR-AUTO-075** The system shall offer, while a writer writes the body of
   a function given to a list function, its parameters and their fields.
 - **FR-AUTO-101** The system shall give an expression `sum`, `avg`, `min`,
@@ -308,6 +309,43 @@ expression field as the mention a page shows, is
   and in the browser; times earliest first; durations shortest first;
   false before true; items of another kind, values that are not there, and
   a number that is no number shall follow, in their original order.
+- **FR-AUTO-139** The system shall give an expression `append(item, …)` of
+  a list: a new list of that list's items followed by the items it is
+  given, in the order written, changing no list it reads, so a write
+  stores what it gives (`row.#Tags = row.#Tags.append("blocked")`); a list
+  that is not there giving a list of the items.
+- **FR-AUTO-140** The system shall give an expression `append_all(other)`
+  of a list: a new list of that list's items followed by every item of
+  `other`, in order, changing neither list; a list that is not there, on
+  either side, reading as an empty one.
+- **FR-AUTO-141** The system shall give an expression `join(separator)` of
+  a list of text: one text of its items in order, the separator between
+  each two; an empty list, or one that is not there, giving empty text,
+  and a separator that is not there reading as empty text.
+- **FR-AUTO-142** The checker shall type what `append` and `append_all`
+  give as a list whose item type is the list's with each added item's, as
+  the two branches of an `if` give one (the same type staying, a whole
+  number and a number giving a number, two values held as text giving
+  text, an item that is not there or not known changing nothing, and a
+  list whose items are not known yet taking the added ones'), a list whose
+  type is not known giving one not known; and shall refuse an item, or
+  another list's items, that gives no such type.
+- **FR-AUTO-143** When an expression adds text to a list of times with
+  `append` or `append_all`, even text that reads as a time, the checker
+  shall refuse it and say to read the time from the text with
+  `time.parse`.
+- **FR-AUTO-144** The checker shall refuse an `append` given no item, or
+  more than four, and say how many it takes.
+- **FR-AUTO-145** When an expression joins a list whose items are not text,
+  the checker shall refuse it and say to write each as text first
+  (`.map(|x| text(x)).join(", ")`).
+- **FR-AUTO-146** When `join` runs on a list whose items' type was not
+  known when it was checked, the system shall write each item as `text`
+  writes it.
+- **FR-AUTO-147** When `append` is given an item that is not there, the
+  system shall add nothing for it, as the action that adds to a list
+  stores nothing and `append_all` of a list that is not there adds
+  nothing.
 
 ### The automations page and editor
 
@@ -1311,6 +1349,50 @@ then they stand as written.
   `src/dsl/service/lists.rs` (numbers exactly, text by code point beyond
   UTF-16's order, booleans, times, durations, mixed kinds, keys of mixed
   kinds, a number that is no number).
+- `FR-AUTO-139` — `lists_are_appended_and_joined` in
+  `src/dsl/service/lists.rs` (one and several items, a list given as one
+  item, a list that is not there, a bound list and a row's list unchanged,
+  the engine's own `append` reached for a list given, appending past the
+  engine's array size failing, appending inside a lambda to the list it
+  goes through failing at once, which `appending_and_joining_are_typed`
+  shows refused as `FR-AUTO-073` says); `append_takes_one_to_four_items` in
+  `src/dsl/service/catalog.rs`; `appending_and_joining_are_offered_after_a_list`
+  in `src/dsl/service/complete.rs`; through WASM, "offers append,
+  append_all, and join with their types" in
+  `web/src/lib/models/automations.test.ts`.
+- `FR-AUTO-140` — the same tests: `append_all` of lists, of lists that are
+  not there, a bound list unchanged, past the engine's array size failing.
+- `FR-AUTO-141` — the same tests: `join` of text, of empty lists and lists
+  that are not there, nothing as the separator, a joined text past the
+  engine's string size failing.
+- `FR-AUTO-142` — `appending_and_joining_are_typed` in
+  `src/dsl/service/check.rs` (the list's type kept, a whole number and a
+  number giving numbers both ways, values held as text giving text, a list
+  whose items are not known yet taking the added ones', a list not known
+  giving one not known, an item or a list of another type refused, and
+  what is given refused where a list of whole numbers or of users is
+  written); the catalog's samples in `every_entry_gives_what_the_catalog_says`.
+- `FR-AUTO-143` — `appending_and_joining_are_typed` (text, text that reads
+  as a time, and a list of text added to times refused with the hint;
+  times added to times kept).
+- `FR-AUTO-144` — `appending_and_joining_are_typed` (no item and too many
+  refused); `append_takes_one_to_four_items`;
+  `appending_is_charged_its_items_and_lookups` in
+  `src/dsl/service/lists.rs` (each call charged its items and Rhai's 2^n
+  lookups, exactly).
+- `FR-AUTO-145` — `appending_and_joining_are_typed` (`join` of numbers,
+  objects, and times refused with the hint; of text given another
+  separator refused without it).
+- `FR-AUTO-146` — `lists_are_appended_and_joined` (items of several kinds,
+  and a separator, written as `text` writes them).
+- `FR-AUTO-147` — `lists_are_appended_and_joined` (nothing among the items,
+  alone, and after nothing, adding nothing).
+- `FR-AUTO-074` — `native_list_work_is_charged_by_the_lists_length` in
+  `src/lib.rs` (`append`, `append_all`, and `join` over 1,000-item lists in
+  a lambda stopped with too many operations; appending to a list at the
+  cap or a 5,000-item stored list fails with the engine's size error; four
+  items appended in each of 1,000 calls run within the limit, within a
+  second).
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
   `src/lib.rs` (watched and written by its keys, not run when another
@@ -1482,7 +1564,8 @@ then they stand as written.
   checklists of the page with entries that point at pages, members before
   and after a change (reordered, one added, one taken out), and a
   definition that writes only blocks' fields (10,000 rounds found none,
-  2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
+  2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`,
+  `FR-AUTO-139`–`FR-AUTO-141`)
   and `user` with ids well and badly written (`FR-AUTO-107`,
   `FR-AUTO-108`), and `value` and `old` chips well and badly written,
   templates, raw strings, and comments (DR-0070), are among the tokens
@@ -1545,6 +1628,16 @@ then they stand as written.
   (`FR-AUTO-102`); at run time an empty list does not say what it would
   hold. No `sum` the checker accepts is given text, so the marker cannot be
   written.
+- Rhai's array package has an `append(list, other)` that adds the other's
+  items to the list in place. The engine registers its own `append`
+  (`src/dsl/service/lists.rs`) for a list or nothing followed by one to
+  four values of any type, and for exactly two lists, which Rhai finds
+  before the package's, so a script never reaches the in-place one by that
+  name (`FR-AUTO-139`; `lists_are_appended_and_joined`). Rhai finds a call
+  with `n` items after looking up the 2^n − 1 choices of arguments matched
+  as any type before it, work it does not count, so `n` is at most four
+  (`MAX_ITEMS`, `FR-AUTO-144`) and each call is charged 2^n operations
+  besides its items (`FR-AUTO-074`).
 - The page's own blocks (DR-0066): a slot's `block` names a block of the
   automation's document and its `name` the field; a list's `in_page` says
   its members are the blocks inside its block. A `Location` names a

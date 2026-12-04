@@ -9,8 +9,8 @@
 use std::collections::BTreeMap;
 
 use super::catalog::{
-    Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, takes_function,
-    value_index,
+    Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, param_at, takes_count,
+    takes_function, value_index,
 };
 use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
@@ -259,6 +259,18 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
             Type::List { item: Some(item) } => alike(&Typed::plain((**item).clone()), arg),
             _ => true,
         },
+        // FR-AUTO-139, FR-AUTO-140: what the list can hold with it, as the
+        // call is typed (`appended`).
+        Class::Items => match &first.ty {
+            Type::List { item: Some(item) } => appended_item(item, arg).is_some(),
+            _ => true,
+        },
+        Class::Like => match (&first.ty, &arg.ty) {
+            (Type::List { item: Some(item) }, Type::List { item: Some(added) }) => {
+                appended_item(item, &Typed::plain((**added).clone())).is_some()
+            }
+            (_, ty) => matches!(ty, Type::List { .. }),
+        },
         Class::Same => alike(previous, arg),
         Class::Scalar => {
             is_text(&arg.ty)
@@ -278,7 +290,90 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
                 Type::Integer | Type::Float | Type::Time | Type::Duration
             )
         }),
+        // FR-AUTO-141: what `join` reads.
+        Class::Texts => list_of(&arg.ty, is_text),
         Class::Test | Class::Each | Class::Fold | Class::AmountEach | Class::OrderedEach => false,
+    }
+}
+
+/// The type of the items of a list of `item` once `added` is added to it
+/// (FR-AUTO-139, FR-AUTO-140): as the branches of an `if` give one (a
+/// whole number and a number are numbers, two values held as text are
+/// text), the list's own for an item not known or not there, the added
+/// one's for a list whose items are not known yet; `None` when they do not
+/// fit, text next to a time included, even text that reads as one.
+fn appended_item(item: &Type, added: &Typed) -> Option<Type> {
+    match (item, &added.ty) {
+        (_, Type::Any | Type::Nothing) | (Type::Any, _) => Some(item.clone()),
+        (Type::Nothing, ty) => Some(ty.clone()),
+        (Type::Time, Type::String) | (Type::String, Type::Time) => None,
+        _ => branches(&Typed::plain(item.clone()), added).map(|typed| typed.ty),
+    }
+}
+
+/// FR-AUTO-139, FR-AUTO-140: the list `append` (each argument after the
+/// first an item) or `append_all` (a list of items) gives: of the list's
+/// items' type with each added one's ([`appended_item`]); a list whose
+/// type is not known gives one not known.
+fn appended(function: &Function, args: &[Typed]) -> Type {
+    let Some((first, added)) = args.split_first() else {
+        return Type::Any;
+    };
+    let mut item = match &first.ty {
+        Type::List { item: Some(item) } => (**item).clone(),
+        Type::List { item: None } | Type::Nothing => Type::Nothing,
+        _ => return Type::Any,
+    };
+    let lists = param_at(function, 1).is_some_and(|param| param.class == Class::Like);
+    for arg in added {
+        let added = match (&arg.ty, lists) {
+            (Type::List { item: Some(each) }, true) => Typed::plain((**each).clone()),
+            (_, true) => continue,
+            (_, false) => arg.clone(),
+        };
+        match appended_item(&item, &added) {
+            Some(next) => item = next,
+            // Refused (`fits_param`).
+            None => return Type::List { item: None },
+        }
+    }
+    Type::List {
+        item: (!matches!(item, Type::Any | Type::Nothing)).then(|| Box::new(item)),
+    }
+}
+
+/// What a refused call of `name` with `args` is told to write instead, if
+/// anything: a list that is not of text is joined once each item is text
+/// (FR-AUTO-141); a time is added to a list of times as a time, not as
+/// text (FR-AUTO-139, FR-AUTO-140).
+fn hint(name: &str, args: &[Typed]) -> &'static str {
+    let text = |arg: &Typed| match &arg.ty {
+        Type::List { item: Some(item) } => **item == Type::String,
+        ty => *ty == Type::String,
+    };
+    match args.split_first() {
+        Some((
+            Typed {
+                ty: list @ Type::List { .. },
+                ..
+            },
+            _,
+        )) if name == "join" && !list_of(list, is_text) => {
+            ": write each item as text first, .map(|x| text(x)).join(…)"
+        }
+        Some((
+            Typed {
+                ty: Type::List { item: Some(item) },
+                ..
+            },
+            added,
+        )) if matches!(name, "append" | "append_all")
+            && **item == Type::Time
+            && added.iter().any(text) =>
+        {
+            ": add a time as a time, read from text with time.parse(…)"
+        }
+        _ => "",
     }
 }
 
@@ -376,6 +471,7 @@ pub(super) fn result(function: &Function, args: &[Typed]) -> Type {
             (Some(Type::Dict), _) | (_, Some(Type::Dict)) => Type::Dict,
             _ => Type::Any,
         },
+        Returns::Appended => appended(function, args),
         // A list function's list, as it is; one that is not there gives an
         // empty one.
         Returns::List => match args.first().map(|arg| &arg.ty) {
@@ -411,6 +507,7 @@ const fn fixed(returns: Returns) -> Option<Type> {
         | Returns::Same
         | Returns::Merged
         | Returns::List
+        | Returns::Appended
         | Returns::Mapped
         | Returns::Total
         | Returns::Sum
@@ -1005,24 +1102,20 @@ impl<'a> Checker<'a> {
         // two text literals are not read as times there.
         let texts = form == Form::Infix && args.iter().all(|arg| arg.literal);
         let fits_args = |function: &Function| {
-            function.params.len() == args.len()
+            takes_count(function, args.len())
                 && !(texts
                     && function
                         .params
                         .iter()
                         .all(|param| param.class == Class::Time))
-                && function
-                    .params
-                    .iter()
-                    .zip(args)
-                    .enumerate()
-                    .all(|(index, (param, arg))| {
-                        let previous = index
-                            .checked_sub(1)
-                            .and_then(|index| args.get(index))
-                            .unwrap_or(&anything);
-                        fits_param(param.class, arg, first, previous)
-                    })
+                && args.iter().enumerate().all(|(index, arg)| {
+                    let previous = index
+                        .checked_sub(1)
+                        .and_then(|index| args.get(index))
+                        .unwrap_or(&anything);
+                    param_at(function, index)
+                        .is_some_and(|param| fits_param(param.class, arg, first, previous))
+                })
         };
         let mut fitting = candidates
             .iter()
@@ -1075,7 +1168,11 @@ impl<'a> Checker<'a> {
             span.1,
             Severity::Error,
             // "; or " between overloads, as a signature may hold "or".
-            format!("‘{name}’ takes {}; got {got}", takes.join("; or ")),
+            format!(
+                "‘{name}’ takes {}; got {got}{}",
+                takes.join("; or "),
+                hint(name, args)
+            ),
         );
         // What every candidate gives, when they agree whatever the
         // arguments.
@@ -2667,8 +2764,9 @@ mod tests {
             (_, Class::List) => &["[1, 2]", "[\"a\", \"b\"]", "[1.5]", "[today]"],
             (_, Class::Object) => &["#{ a: 1 }", "#{ a: \"x\", b: true }"],
             (_, Class::Scalar) => &["1", "2.5", "\"a\"", "true", "today", "time.hour"],
-            (_, Class::Item) => match args.first().map(String::as_str) {
-                Some("[1, 2]") => &["2"],
+            (_, Class::Item | Class::Items) => match args.first().map(String::as_str) {
+                // FR-AUTO-142: a number added to whole numbers too.
+                Some("[1, 2]") => &["2", "2.5"],
                 Some("[1.5]") => &["1.5"],
                 Some("[today]") => &["now"],
                 _ => &["\"b\""],
@@ -2689,6 +2787,14 @@ mod tests {
             ],
             (_, Class::AmountEach) => &["|x| 2", "|x| 0.5", "|x| time.hour"],
             (_, Class::OrderedEach) => &["|x| 2", "|x| 0.5", "|x| today", "|x| time.hour"],
+            // FR-AUTO-140: a list of the first's items.
+            // FR-AUTO-142: numbers added to whole numbers too.
+            (_, Class::Like) if args.first().is_some_and(|first| first == "[1, 2]") => {
+                &["[1, 2]", "[1.5]"]
+            }
+            (_, Class::Like) => return args.first().cloned().into_iter().collect(),
+            // FR-AUTO-141: lists of text.
+            (_, Class::Texts) => &["[\"a\", \"b\"]", "tags", "[link, page, user]"],
         };
         literals
             .iter()
@@ -3224,6 +3330,144 @@ mod tests {
                 .iter()
                 .any(|diagnostic| diagnostic.message.starts_with("A function is written only")),
             "{found:?}"
+        );
+    }
+
+    // FR-AUTO-139–FR-AUTO-141: append and append_all give a list of the
+    // list's item type with each added one's, as an `if`'s branches give
+    // one (whole numbers and numbers are numbers, values held as text are
+    // text), and refuse what does not fit, text added to times included;
+    // join of a list of text gives text, and of a list of other items is
+    // refused with how to write them as text first.
+    #[test]
+    fn appending_and_joining_are_typed() {
+        let list = |item: Type| Type::List {
+            item: Some(Box::new(item)),
+        };
+        let texts = list(Type::String);
+        let numbers = list(Type::Float);
+        for (expression, ty) in [
+            ("tags.append(\"blocked\")", texts.clone()),
+            ("tags.append(status, link, page, user)", texts.clone()),
+            ("tags.append(\"a\", \"b\", \"c\", \"d\")", texts.clone()),
+            ("tags.append_all([\"a\"])", texts.clone()),
+            ("tags.append_all(tags)", texts.clone()),
+            ("tags.append_all(())", texts.clone()),
+            ("tags.append_all([])", texts.clone()),
+            ("tags.append(\"a\").append_all(tags).first()", Type::String),
+            ("dates.append(today, due).last()", Type::Time),
+            ("[1, 2].append(3)", list(Type::Integer)),
+            ("[1, 2].append(2.5)", numbers.clone()),
+            ("[1, 2].append_all([2.5])", numbers.clone()),
+            ("[2.5].append(1)", numbers.clone()),
+            ("[2.5].append_all([progress])", numbers),
+            ("[user].append(user)", list(Type::User)),
+            ("[user].append(\"x\")", texts.clone()),
+            ("[link].append_all([page])", texts.clone()),
+            ("tasks.append(task)", list(checklist())),
+            ("append((), \"a\")", texts.clone()),
+            ("[].append(\"a\", ())", texts.clone()),
+            ("[].append_all(tags)", texts.clone()),
+            ("().append_all(tags)", texts),
+            ("[].append(())", Type::List { item: None }),
+            ("tags.join(\", \")", Type::String),
+            ("tags.join(())", Type::String),
+            ("join((), \", \")", Type::String),
+            ("[link, page, user].join(\"\")", Type::String),
+            ("tasks.map(|t| t.label).join(\", \")", Type::String),
+            ("[1, 2].map(|x| text(x)).join(\"+\")", Type::String),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(
+            stored("tags.append(\"b\", status).append_all(tasks.map(|t| t.label)).join(\", \")"),
+            json!("a, b, Doing, Ship, Plan, Test")
+        );
+        assert_eq!(
+            only("tags.append(1)", None).message,
+            "‘append’ takes []anything, one to four items of the list; got []text, a whole number"
+        );
+        assert!(
+            only("tags.append(\"a\", \"b\", \"c\", \"d\", \"e\")", None)
+                .message
+                .starts_with("‘append’ takes []anything, one to four items of the list; got")
+        );
+        assert!(
+            only("tags.append()", None)
+                .message
+                .starts_with("‘append’ takes")
+        );
+        assert_eq!(
+            only("tags.append_all([1])", None).message,
+            "‘append_all’ takes []anything, a list of the same items; got []text, []whole number"
+        );
+        assert!(
+            only("tags.append_all(\"a\")", None)
+                .message
+                .starts_with("‘append_all’ takes")
+        );
+        let hint = ": write each item as text first, .map(|x| text(x)).join(…)";
+        for expression in [
+            "[1, 2].join(\", \")",
+            "tasks.join(\", \")",
+            "dates.join(\"\")",
+        ] {
+            let message = only(expression, None).message;
+            assert!(
+                message.starts_with("‘join’ takes []text, text; got") && message.ends_with(hint),
+                "{expression}: {message}"
+            );
+        }
+        let message = only("tags.join(1)", None).message;
+        assert_eq!(
+            message,
+            "‘join’ takes []text, text; got []text, a whole number"
+        );
+        // A list whose type is not known gives one not known.
+        let mut unknown = env();
+        unknown.insert("data".to_owned(), Type::Dict);
+        let found = check("data.items.append(1)", &unknown, None);
+        assert_eq!(found.diagnostics, []);
+        assert_eq!(found.ty, Type::Any);
+        // What is given is written only where it fits: numbers not to
+        // whole numbers, text not to users.
+        for (expression, expected) in [
+            ("[progress].append(2.5)", list(Type::Integer)),
+            ("[progress].append_all([score])", list(Type::Integer)),
+            ("[user].append(\"x\")", list(Type::User)),
+        ] {
+            assert_eq!(
+                only(expression, Some(&expected)).severity,
+                Severity::Error,
+                "{expression}"
+            );
+        }
+        assert_eq!(
+            check("[user].append(user)", &env(), Some(&list(Type::User))).diagnostics,
+            []
+        );
+        // Text is never added to times, even text that reads as one.
+        let hint = ": add a time as a time, read from text with time.parse(…)";
+        for expression in [
+            "dates.append(\"soon\")",
+            "dates.append(\"2026-12-24\")",
+            "dates.append(today, status)",
+            "dates.append_all([\"2026-12-24\"])",
+            "dates.append_all(tags)",
+        ] {
+            let message = only(expression, None).message;
+            assert!(message.ends_with(hint), "{expression}: {message}");
+        }
+        assert_eq!(
+            only("dates.append(1)", None).message,
+            "‘append’ takes []anything, one to four items of the list; got []time, a whole number"
+        );
+        assert!(!only("tags.append(today)", None).message.ends_with(hint));
+        // FR-AUTO-073: a lambda that appends to the list it goes through
+        // reads it, and is refused.
+        assert_eq!(
+            only("tags.map(|t| tags.append(t).count())", None).message,
+            "The function given to ‘map’ cannot read ‘tags’, which it goes through"
         );
     }
 
