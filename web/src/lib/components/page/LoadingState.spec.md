@@ -1,15 +1,19 @@
 # Loading State Specification
 
-Status: implemented (2026-11-29)
+Status: implemented (2026-12-04)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
 Scope: the visual placeholders shown while page block content and reference
-picker data are still loading. Data fetching, caching, retries, and offline
-behavior are out of scope.
+picker data are still loading, and the startup screen while the app itself
+downloads. Data fetching, caching, retries, and offline behavior are out of
+scope.
 
 Implemented by: `ChecklistBlock.svelte`, `ReferencePicker.svelte`, and the
-shared `.skeleton` rules in `web/src/app.css`.
+shared `.skeleton` rules in `web/src/app.css`; for the startup screen,
+`web/src/lib/api/wasmDownload.ts` (counting what arrives), `initWasm` in
+`web/src/lib/api/wasm.ts` (fetching the module), `StartupSplash.svelte`, and
+`.splash-progress` in `web/src/app.css`.
 
 ## Actors
 
@@ -20,6 +24,10 @@ shared `.skeleton` rules in `web/src/app.css`.
 
 - **Skeleton placeholder** — a grey surface with a moving highlight that
   occupies the space the pending content will use.
+- **App download** — fetching the app's WASM core, the largest file the app
+  needs before it can open a workspace.
+- **Startup screen** — what the app shows from opening until it knows which
+  screen comes first (setup, sign-in, an invitation, or the workspace).
 
 ## Functional requirements
 
@@ -35,6 +43,24 @@ shared `.skeleton` rules in `web/src/app.css`.
   sections and properties, the picker shall show skeleton rows in the results
   area, and shall replace them with the resolved rows once loading finishes.
 
+### Startup
+
+- **FR-LOADING-003** While the app download is under way, the startup screen
+  shall show a progress bar, labelled as the download, filled in proportion
+  to how much of the app has arrived.
+- **FR-LOADING-004** While the app download is under way, the startup screen
+  shall show the size downloaded so far and the total size, in bytes with a
+  unit (for example "3.1 MB of 9.4 MB"), and keep both current as the
+  download advances.
+- **FR-LOADING-005** While the total size of the app download is not known
+  (the server does not state it, or states the size of a compressed
+  transfer), the startup screen shall show the size downloaded so far alone
+  and a progress bar that reports no proportion.
+- **FR-LOADING-006** When the app download ends, whether the app arrived or
+  the download failed, the startup screen shall replace the progress bar and
+  sizes with its workspace loading message; a failure is reported as before
+  (`FR-NOTICE`).
+
 ## Acceptance criteria
 
 - `FR-LOADING-001` — `ChecklistBlock.test.ts` renders an unloaded entry and
@@ -43,3 +69,12 @@ shared `.skeleton` rules in `web/src/app.css`.
 - `FR-LOADING-002` — `ReferencePicker.test.ts` renders the picker in its
   loading state and asserts the skeleton rows are present, then renders the
   resolved rows and asserts the skeletons are gone.
+- `FR-LOADING-003`–`FR-LOADING-006` — `wasmDownload.test.ts` reads a tracked
+  response and asserts the sizes reported chunk by chunk, the unchanged
+  bytes, status, and headers, no total for a compressed transfer or a
+  missing or outgrown length, and a failed response passed through;
+  `StartupSplash.test.ts` asserts the labelled bar's value and maximum, the
+  "downloaded of total" text, the indeterminate bar with the downloaded size
+  alone, and the loading message once the download ends.
+- Running-app check: with the network throttled, reloading the app shows the
+  bar filling and the sizes counting up, then the workspace.

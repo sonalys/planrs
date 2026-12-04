@@ -8,6 +8,7 @@ import init, {
   verifyLocalCredential,
 } from '@/wasm/planrs.js'
 import type { Snapshot } from '@/lib/models/types'
+import { finishWasmDownload, trackWasmDownload } from './wasmDownload'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -15,9 +16,14 @@ let loaded = false
 /** Loads the wasm-bindgen module once; safe to call from every consumer. */
 export function initWasm(): Promise<void> {
   if (!ready) {
-    ready = init().then(() => {
-      loaded = true
-    })
+    // FR-LOADING-003: the module is fetched here, not by the loader, so the
+    // startup screen can say how much of it has arrived.
+    const url = new URL('../../wasm/planrs_bg.wasm', import.meta.url)
+    ready = init({ module_or_path: fetch(url).then(trackWasmDownload) })
+      .then(() => {
+        loaded = true
+      })
+      .finally(finishWasmDownload)
   }
   return ready
 }
