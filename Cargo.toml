@@ -99,6 +99,12 @@ yrs = "0.28.2"
 # bytes by it too.
 sha2.workspace = true
 chrono = { workspace = true, features = ["serde"] }
+# Property ids (DR-0068 (l)): a create derives a UUIDv5 from the page and the
+# name, or builds a UUIDv4 from bytes `getrandom` draws, failing rather than
+# panicking, in the browser as on the server. `js` gives the workspace's
+# `v7` a source of randomness in WASM.
+uuid = { workspace = true, features = ["v5", "js"] }
+getrandom.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 async-trait.workspace = true
@@ -121,7 +127,6 @@ opentelemetry_sdk = { version = "0.33.1", default-features = false, features = [
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["trace", "logs", "grpc-tonic"] }
 opentelemetry-appender-tracing = "0.33.1"
 tracing-opentelemetry = "0.34.0"
-uuid.workspace = true
 base64 = "0.23.1"
 tower-http = { version = "0.7", features = ["fs"] }
 # Single sign-on (DR-0038): discovery, PKCE, and ID token verification. Its
@@ -141,6 +146,8 @@ reqwest = { version = "0.12.28", default-features = false, features = ["rustls-t
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
+# The browser's `crypto.getRandomValues` for property ids (DR-0068 (l)).
+getrandom = { workspace = true, features = ["js"] }
 
 [dev-dependencies]
 tower = { version = "0.5.3", features = ["util"] }

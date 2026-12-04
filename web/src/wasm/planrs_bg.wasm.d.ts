@@ -1,6 +1,7 @@
 /* tslint:disable */
 /* eslint-disable */
 export const memory: WebAssembly.Memory;
+export const __wbg_createdproperty_free: (a: number, b: number) => void;
 export const __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
 export const __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
 export const __wbg_workspacecore_free: (a: number, b: number) => void;
@@ -10,9 +11,13 @@ export const automationFunctions: (a: number) => void;
 export const automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
 export const checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
 export const completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+export const createdproperty_id: (a: number, b: number) => void;
+export const createdproperty_update: (a: number, b: number) => void;
+export const derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
 export const localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
 export const runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
 export const scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
+export const trimPropertyName: (a: number, b: number, c: number) => void;
 export const updateId: (a: number, b: number, c: number) => void;
 export const verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
 export const wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
@@ -36,6 +41,7 @@ export const wasmcrdtdocument_automationConflicts: (a: number, b: number, c: num
 export const wasmcrdtdocument_automations: (a: number, b: number) => void;
 export const wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
+export const wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
 export const wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_encodeState: (a: number, b: number) => void;
 export const wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
@@ -51,6 +57,8 @@ export const wasmcrdtdocument_moveInList: (a: number, b: number, c: number, d: n
 export const wasmcrdtdocument_new: () => number;
 export const wasmcrdtdocument_patchBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+export const wasmcrdtdocument_projectPropertiesByName: (a: number, b: number) => void;
+export const wasmcrdtdocument_propertiesById: (a: number, b: number) => void;
 export const wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
 export const wasmcrdtdocument_references: (a: number, b: number) => void;
 export const wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number, d: number) => void;
@@ -60,6 +68,8 @@ export const wasmcrdtdocument_removeBlocks: (a: number, b: number, c: number, d:
 export const wasmcrdtdocument_removeFromList: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number) => void;
 export const wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
+export const wasmcrdtdocument_removePropertyById: (a: number, b: number, c: number, d: number) => void;
+export const wasmcrdtdocument_renameProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
@@ -68,6 +78,7 @@ export const wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: n
 export const wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
 export const wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number, d: number) => void;
 export const wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const wasmcrdtdocument_setPropertyValue: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setReference: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const wasmcrdtdocument_snapshot: (a: number, b: number) => void;

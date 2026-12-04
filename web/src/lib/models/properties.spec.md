@@ -696,6 +696,35 @@ by its id and show its name, and the Context says so.
   the system key keeps it (`FR-PROP-099`); `pageProperties.svelte.test.ts`:
   the panel renames and edits by id and refuses an empty, a reserved, and a
   shown name on create and rename (`FR-PROP-100`).
+  Package 6a-2 landed the core these rest on, which nothing calls until
+  the flip (6a-3), so the requirements stay proposed:
+  `src/crdt/property_ids.rs` (`create_property`, `rename_property`,
+  `set_property_value`, `remove_property_by_id`, `properties_by_id`,
+  `project_by_name`, `trim_property_name`, `derived_property_id`;
+  `SYSTEM_PROPERTY_KEYS`), exported through `mod wasm` in `src/crdt.rs`
+  without a TypeScript wrapper. Its tests, in
+  `src/crdt/property_ids/tests.rs`:
+  `a_rename_writes_only_its_names_entry_and_keeps_created` (`FR-PROP-088`),
+  `concurrent_creates_of_one_name_merge_in_client_order` (`FR-PROP-089`),
+  `a_create_under_a_renamed_propertys_first_name_makes_another_property`
+  (`FR-PROP-090`), `only_a_property_both_roots_hold_under_its_id_is_read`
+  (a system key and a property stored by name before not read as user
+  properties; `FR-PROP-091`, `FR-PROP-095`, `FR-PROP-097`),
+  `the_projection_maps_a_name_to_its_oldest_property` and
+  `the_listing_is_oldest_first` (`FR-PROP-094`),
+  `a_create_after_a_removal_makes_a_new_property` (`FR-PROP-098`),
+  `a_create_meeting_a_concurrent_removal_follows_client_order` (a create
+  by a device that had not seen the removal: `FR-PROP-089`, `FR-PROP-098`),
+  `a_property_named_like_a_system_key_is_left_out_of_the_projection`
+  (`FR-PROP-099`), and
+  `a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name`
+  (`FR-PROP-100`); in `tests/crdt_conflicts.rs`, across two devices:
+  `a_rename_and_a_concurrent_value_edit_both_stay` (`FR-PROP-088`),
+  `two_devices_creating_one_name_at_once_hold_one_property`
+  (`FR-PROP-089`), `a_rename_onto_a_name_another_device_creates_keeps_both_properties`
+  (`FR-PROP-094`), and
+  `a_value_written_for_a_removed_property_never_lands_in_its_successor`
+  (`FR-PROP-098`).
 
 ## Open questions
 

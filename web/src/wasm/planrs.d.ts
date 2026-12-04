@@ -1,6 +1,18 @@
 /* tslint:disable */
 /* eslint-disable */
 
+/**
+ * A property created through `createProperty`: its id, and the update
+ * that writes it.
+ */
+export class CreatedProperty {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    readonly id: string;
+    readonly update: Uint8Array;
+}
+
 export class WasmAccessControl {
     free(): void;
     [Symbol.dispose](): void;
@@ -62,6 +74,11 @@ export class WasmCrdtDocument {
      * each read whole, as a JSON array (FR-COLLAB-035).
      */
     blocksInside(parent: string): string;
+    /**
+     * Creates the property `name` on the page `page_id` (DR-0068 (l)):
+     * its id and the update that writes it.
+     */
+    createProperty(page_id: string, name: string, value_json: string, now: number): CreatedProperty;
     defineShape(name: string, sections_json: string): Uint8Array;
     /**
      * Encodes the complete merged CRDT state. The offline cache stores this
@@ -122,6 +139,16 @@ export class WasmCrdtDocument {
      */
     placeInList(name: string, ids_json: string, before?: string | null): Uint8Array;
     /**
+     * The page's properties by name, as a JSON object: the system keys
+     * and, for each name, the oldest property carrying it (DR-0068 (l)).
+     */
+    projectPropertiesByName(): string;
+    /**
+     * The page's properties by id, as a JSON array of `{ id, name,
+     * created?, value }`, oldest first (DR-0068 (l)).
+     */
+    propertiesById(): string;
+    /**
      * Brings the register of the members this document tags in line
      * with the members it mentions (FR-COLLAB-032); the update is empty
      * when the register already was.
@@ -154,7 +181,16 @@ export class WasmCrdtDocument {
      */
     removeFromList(name: string, id: string): Uint8Array;
     removePageBlock(index: number): Uint8Array;
+    /**
+     * Removes the property `id`, leaving a tombstone (DR-0068 (l)).
+     */
+    removePropertyById(id: string): Uint8Array;
     removeProperty(name: string): Uint8Array;
+    /**
+     * Renames the property `id`, writing only its names entry
+     * (DR-0068 (l)).
+     */
+    renameProperty(id: string, name: string): Uint8Array;
     /**
      * Writes an automation under its id; one that cannot run is
      * refused (FR-AUTO-007).
@@ -183,6 +219,10 @@ export class WasmCrdtDocument {
     setMention(id: string, tagged: boolean): Uint8Array;
     setPageBlock(index: number, value_json: string): Uint8Array;
     setPageBlocks(blocks_json: string): Uint8Array;
+    /**
+     * Writes the value of the property `id` (DR-0068 (l)).
+     */
+    setPropertyValue(id: string, value_json: string): Uint8Array;
     setProperty(name: string, value_json: string): Uint8Array;
     /**
      * Registers a document this one depends on, with `all` or
@@ -269,6 +309,12 @@ export function checkExpression(expression: string, env_json: string, expected_j
 export function completeExpression(expression: string, cursor: number, env_json: string, expected_json: string): string;
 
 /**
+ * The id a create of `name` on the page `page_id` derives (DR-0068
+ * (l)): see [`super::derived_property_id`].
+ */
+export function derivedPropertyId(page_id: string, name: string): string;
+
+/**
  * Device-local credential verifier for cached offline sign-in. This is
  * not the server password hash; the API still verifies the real bcrypt
  * hash when a session is created or refreshed.
@@ -306,6 +352,12 @@ export function runAutomation(definition_json: string, stored_json: string, memb
 export function scheduleNextRuns(trigger_json: string, now: number, count: number): string;
 
 /**
+ * A property name trimmed as the core trims it (DR-0068 (l)): see
+ * [`super::trim_property_name`].
+ */
+export function trimPropertyName(name: string): string;
+
+/**
  * The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
  * that are not an update are named by their hash, as the server does.
  */
@@ -317,6 +369,7 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
+    readonly __wbg_createdproperty_free: (a: number, b: number) => void;
     readonly __wbg_wasmaccesscontrol_free: (a: number, b: number) => void;
     readonly __wbg_wasmcrdtdocument_free: (a: number, b: number) => void;
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
@@ -326,9 +379,13 @@ export interface InitOutput {
     readonly automationNextRun: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly createdproperty_id: (a: number, b: number) => void;
+    readonly createdproperty_update: (a: number, b: number) => void;
+    readonly derivedPropertyId: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly trimPropertyName: (a: number, b: number, c: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
@@ -352,6 +409,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_automations: (a: number, b: number) => void;
     readonly wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_createProperty: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
@@ -367,6 +425,8 @@ export interface InitOutput {
     readonly wasmcrdtdocument_new: () => number;
     readonly wasmcrdtdocument_patchBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_placeInList: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
+    readonly wasmcrdtdocument_projectPropertiesByName: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_propertiesById: (a: number, b: number) => void;
     readonly wasmcrdtdocument_reconcileMentions: (a: number, b: number) => void;
     readonly wasmcrdtdocument_references: (a: number, b: number) => void;
     readonly wasmcrdtdocument_removeAutomation: (a: number, b: number, c: number, d: number) => void;
@@ -376,6 +436,8 @@ export interface InitOutput {
     readonly wasmcrdtdocument_removeFromList: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_removePageBlock: (a: number, b: number, c: number) => void;
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_removePropertyById: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_renameProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
@@ -384,6 +446,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setProperty: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_setPropertyValue: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setReference: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;
