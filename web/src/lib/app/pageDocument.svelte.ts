@@ -695,14 +695,20 @@ function createCollaboration(
     ) => {
       if (token !== connectToken || pageDocumentState.collabDoc !== doc) return
       if (origin === REMOTE_ORIGIN) return
+      let written: Uint8Array | undefined
       try {
         // The editor's document holds this update already; the copy beside
         // it has to hold the same, so nothing is checked or kept to undo.
-        pageDocumentState.crdt?.mergeTrustedUpdate(update)
+        // It is this device's own change, its undo and redo too: the
+        // automations it fires run, and what they wrote follows it
+        // (FR-AUTO-087).
+        written = pageDocumentState.crdt?.mergeLocalUpdate(update)
       } catch (error) {
         noticesState.editorError = errorText(error)
       }
       queueCollabUpdate(update, pageSocket, token)
+      if (written && !addsNothing(written)) sendPageUpdate(written)
+      else reportPageAutomations()
       scheduleMentionReconcile(token)
       // The block list changed along with the text (an action recorded in the
       // editor's history, or its undo or redo): show it, and send it at once.
@@ -983,10 +989,16 @@ export function sendPageUpdate(update: Uint8Array): void {
     Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
   // FR-COLLAB-032: a property or a block may name a member.
   if (!addsNothing(update)) scheduleMentionReconcile(connectToken)
-  // FR-AUTO-015: the update carries what the automations the change ran
-  // wrote; say what they did.
+  reportPageAutomations()
+}
+
+/**
+ * FR-AUTO-015: says what the automations a change of the page ran did (the
+ * update carries what they wrote); FR-AUTO-044, FR-AUTO-087: hands on what
+ * the change did, for the automations the device runs beside it.
+ */
+function reportPageAutomations(): void {
   announceAutomationRuns(pageDocumentState.crdt?.takeAutomationRuns())
-  // FR-AUTO-044: what it changed, for automations that use other documents.
   const pageId = routingState.selectedId
   const changes = pageDocumentState.crdt?.takeLocalChanges()
   if (pageId && changes) reportLocalChanges(pageId, changes)
