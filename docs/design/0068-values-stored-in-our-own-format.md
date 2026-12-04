@@ -652,6 +652,28 @@ them, unread; a root costs memory, not correctness.
   a name means takes a new version directory (`v2/`), a
   `<rich-text v="2">` text form, and a record of its own.
 
+Settled with package 2 (the fixtures):
+
+- **Two kinds of input.** What XML cannot spell (adjacent and empty texts,
+  a stored value of the wrong type, an incomplete mark object, a character
+  XML forbids) is an input in the stored shape, `<name>.input.json`, in
+  place of `<name>.xml`. Its `.tree.json` is what it reads as, the tree its
+  spelling parses to (the wrong type as its default, the mark complete, the
+  texts merged, the forbidden characters left out); the raw stored tree is
+  only in the input. An input that is not rich text reads as the value a
+  writer stores for literal text.
+- **The name says how a fixture is checked.** A first word `body` or
+  `labels` is a page's body or labels root, any other a value; the word
+  `unknown` or `misfit` (content the format does not list, a content rule
+  broken) marks a tree `is_canonical_v1` refuses, every other is canonical;
+  a first word `literal` is not rich text.
+- **Written by the crate, never by hand.**
+  `UPDATE_RICHTEXT_FIXTURES=1 scripts/cargo test -p planrs-richtext --test fixtures`
+  writes every file, `names.json`, and `MANIFEST.sha256` (in `sha256sum`'s
+  format) from the definitions in `crates/planrs-richtext/tests/fixtures.rs`;
+  without it the tests read the files. The files are byte-exact data
+  (`-text -whitespace` in `.gitattributes`).
+
 ### (j) Wire versions
 
 Each package that changes the stored layout (a root added or renamed, a
