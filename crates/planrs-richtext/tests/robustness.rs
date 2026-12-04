@@ -953,6 +953,32 @@ fn values_near_the_mark_budget_spell_back_or_are_refused() {
 /// A value's JSON as a `json` attribute's text: U+FFFE and U+FFFF as JSON
 /// escapes, which XML forbids raw, and the markup characters as XML
 /// references.
+/// A JSON value as JavaScript holds it: every number the nearest `f64`, a
+/// whole one of magnitude at most 2^53 − 1 as an integer.
+fn as_javascript(value: &Value) -> Value {
+    match value {
+        Value::Number(number) => {
+            let float = number.as_f64().unwrap_or(0.0);
+            if float.fract() == 0.0 && float.abs() <= 9_007_199_254_740_991.0 {
+                // Whole and in range: the conversion is exact.
+                #[allow(clippy::cast_possible_truncation)]
+                let whole = float as i64;
+                json!(whole)
+            } else {
+                json!(float)
+            }
+        }
+        Value::Array(items) => Value::Array(items.iter().map(as_javascript).collect()),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(key, value)| (key.clone(), as_javascript(value)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
 fn json_attr(value: &Value) -> String {
     serde_json::to_string(value)
         .unwrap_or_default()
@@ -1000,7 +1026,7 @@ fn mark_values_spelled_as_json_read_back_as_written() {
                     };
                     assert_eq!(
                         text.runs.last().and_then(|run| run.marks.get(key)),
-                        Some(&value)
+                        Some(&as_javascript(&value))
                     );
                     spells_back(&nodes);
                     reads_consistently(&nodes);

@@ -284,8 +284,11 @@ fn unescape(spelled: &str) -> Result<String, Malformed> {
 
 /// Whether an element holds blocks rather than text, for the whitespace
 /// between them.
+/// Every element the format lists but those whose `holds` is inline or
+/// text; an element it does not list keeps its whitespace as text.
 fn holds_blocks(name: &str) -> bool {
-    vocab::spec(name).is_some_and(|spec| !matches!(spec.name, "p" | "h" | "pre"))
+    vocab::spec(name)
+        .is_some_and(|spec| !matches!(spec.holds, vocab::Holds::Inline | vocab::Holds::Text))
 }
 
 /// Whether nodes spell anything: an element, or a character XML allows.
@@ -584,7 +587,9 @@ impl<'a> Parser<'a> {
         let value = if json {
             match tag.attrs.as_slice() {
                 [(name, text)] if name == JSON_ATTR => {
-                    serde_json::from_str::<Value>(text).map_err(|_| Malformed)?
+                    let mut value = serde_json::from_str::<Value>(text).map_err(|_| Malformed)?;
+                    js_numbers(&mut value);
+                    value
                 }
                 _ => return Err(Malformed),
             }
@@ -953,8 +958,84 @@ fn write_json(out: &mut String, value: &Value) {
             }
             out.push(']');
         }
+        Value::Number(number) => match js_number(number) {
+            Value::Number(held) if held.is_f64() => {
+                out.push_str(&ecmascript_number(held.as_f64().unwrap_or(0.0)));
+            }
+            held => out.push_str(&held.to_string()),
+        },
         scalar => out.push_str(&serde_json::to_string(scalar).unwrap_or_default()),
     }
+}
+
+/// The largest integer a JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// A number as JavaScript holds it, since Yjs stores a mark's value as
+/// JavaScript values: the `f64` nearest it, and a whole one of magnitude at
+/// most [`MAX_SAFE_INTEGER`] as that integer (so `2.0` is 2, and `-0` is 0).
+fn js_number(number: &serde_json::Number) -> Value {
+    let Some(float) = number.as_f64() else {
+        return Value::Number(number.clone());
+    };
+    if float.fract() == 0.0 && float.abs() <= MAX_SAFE_INTEGER {
+        // Whole and in range: the conversion is exact.
+        #[allow(clippy::cast_possible_truncation)]
+        return Value::from(float as i64);
+    }
+    serde_json::Number::from_f64(float).map_or(Value::Null, Value::Number)
+}
+
+/// Reads every number of a `json` attribute's value as JavaScript holds it
+/// ([`js_number`]), so what is read spells back as itself. The value's
+/// nesting is bounded by the JSON reader's.
+fn js_numbers(value: &mut Value) {
+    match value {
+        Value::Number(number) => *value = js_number(number),
+        Value::Array(items) => items.iter_mut().for_each(js_numbers),
+        Value::Object(object) => object.values_mut().for_each(js_numbers),
+        _ => {}
+    }
+}
+
+/// A number that is not a safe integer, as ECMAScript's `Number::toString`
+/// (and so `JSON.stringify`) spells it: its shortest round-trip digits,
+/// plainly from 1e-6 to below 1e21 (`0.000001`, `123456789012345680000`)
+/// and in exponent form otherwise (`1e+300`, `1.5e-7`).
+fn ecmascript_number(float: f64) -> String {
+    if float == 0.0 || !float.is_finite() {
+        return "0".to_owned();
+    }
+    let sign = if float < 0.0 { "-" } else { "" };
+    // Rust spells a float's shortest round-trip digits, as ECMAScript picks
+    // them: `d.ddd` and the exponent of the first digit.
+    let scientific = format!("{:e}", float.abs());
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let k = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+    // The value is 0.digits × 10^n.
+    let n = exponent.parse::<i64>().unwrap_or(0) + 1;
+    let at = |count: i64| usize::try_from(count).unwrap_or(0);
+    let body = if k <= n && n <= 21 {
+        format!("{digits}{}", "0".repeat(at(n - k)))
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &digits[..at(n)], &digits[at(n)..])
+    } else if -6 < n && n <= 0 {
+        format!("0.{}{digits}", "0".repeat(at(-n)))
+    } else {
+        let power = n - 1;
+        let power = if power >= 0 {
+            format!("+{power}")
+        } else {
+            power.to_string()
+        };
+        if k == 1 {
+            format!("{digits}e{power}")
+        } else {
+            format!("{}.{}e{power}", &digits[..1], &digits[1..])
+        }
+    };
+    format!("{sign}{body}")
 }
 
 /// A mark's object as attributes, by key; a `null` is no attribute.

@@ -551,6 +551,25 @@ fn definitions() -> Vec<Fixture> {
             r#"<p><_--o json="{&quot;b&quot;:1,&quot;a&quot;:{&quot;d&quot;:[2,{&quot;z&quot;:0,&quot;y&quot;:1}],&quot;c&quot;:3},&quot;B&quot;:null}">o</_--o></p>"#,
         )
         .not_canonical(),
+        // A `json` attribute's numbers are JavaScript numbers: a whole one
+        // up to 2^53 - 1 an integer, any other as JSON.stringify spells it.
+        value(
+            "unknown-mark-json-numbers",
+            r#"<p><_--n json="[2.0,-0.0,1.5,-2.5e-3,1E2,1e300,1e-7,0.000001,1.5e-7,123456789012345680000,1e21,9007199254740991,9007199254740993,0.1]">n</_--n></p>"#,
+        )
+        .not_canonical(),
+        // Keys in the order of their UTF-8 bytes, which is not their UTF-16
+        // order: U+FF61 (EF BD A1; FF61) before U+1F600 (F0 9F 98 80; D83D).
+        value(
+            "unknown-order-utf8-not-utf16",
+            concat!(
+                r#"<p _F0_9F_98_80="2" _EF_BD_A1="1">"#,
+                r#"<_-_F0_9F_98_80><_-_EF_BD_A1>marks</_-_EF_BD_A1></_-_F0_9F_98_80> "#,
+                r#"<_-m _F0_9F_98_80="x" _EF_BD_A1="y">a mark's attributes</_-m> "#,
+                "<_--k json=\"{&quot;\u{1F600}&quot;:1,&quot;\u{FF61}&quot;:2}\">json keys</_--k></p>",
+            ),
+        )
+        .not_canonical(),
         // A `b--XXXXXXXX` key, what the binding writes for overlapping marks.
         value(
             "unknown-mark-suffixed",
@@ -850,6 +869,17 @@ fn definitions() -> Vec<Fixture> {
         value(
             "whitespace-in-list",
             "<ol start=\"1\">\n  <li>\n    <p>a</p>\n  </li>\n</ol>",
+        ),
+        // Whitespace-only text by what holds it: not read where the holder's
+        // `holds` is neither inline nor text (a list, an item, a quote, an
+        // element that holds nothing), read as text in a `p`, an `h`, and a
+        // `pre`.
+        value(
+            "whitespace-by-holder",
+            concat!(
+                "<ul> <li> <p> a </p> </li>\t</ul><quote>\n<p>b</p>\r\n</quote><hr> </hr>",
+                r#"<p><br> </br><mention label="M" user="u1"> </mention> </p><h level="1"> </h><pre> </pre>"#,
+            ),
         ),
         // Inputs that are not rich text.
         raw(

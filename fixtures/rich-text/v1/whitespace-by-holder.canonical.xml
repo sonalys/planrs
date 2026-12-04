@@ -1,0 +1,1 @@
+<rich-text v="1"><ul><li><p> a </p></li></ul><quote><p>b</p></quote><hr/><p><br/><mention label="M" user="u1"/> </p><h level="1"> </h><pre> </pre></rich-text>

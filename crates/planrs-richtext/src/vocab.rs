@@ -561,19 +561,19 @@ pub fn names_json() -> Value {
             "attributes": "by the bytes (UTF-8) of each attribute's stored name, not of its spelling",
             "marks": "nested outermost first: the marks of markOrder in that order, then the marks the format does not list by the bytes (UTF-8) of their stored key",
             "runs": "adjacent runs with equal marks are one run; marks are spelled around text only, an element holding none: an open mark closes at the next text whose marks lack it, before an empty br unless the next text that spells anything (past further empty brs) carries it, before every other element, an atom included, and at the end of its parent; so a br lies inside a mark exactly when the texts on both sides carry it",
-            "json": "a json attribute's JSON is compact, the keys of each object in the order of their bytes (UTF-8)",
+            "json": "a json attribute's JSON is compact, the keys of each object in the order of their bytes (UTF-8), not of their UTF-16 code units; its numbers are JavaScript numbers, as Yjs stores them: each reads as the nearest double, a whole one of magnitude at most 2^53 - 1 is held and spelled as that integer (2.0 is 2, -0 is 0), and any other is spelled as JSON.stringify spells it (1.5, 1e+300, 1e-7, 0.000001)",
         },
         "names": NAMES,
         "escapes": {
             "text": "& < > \" as &amp; &lt; &gt; &quot;, a carriage return as &#xD;",
             "attribute": "as text, and a tab as &#x9; and a line break as &#xA;",
-            "whitespace": "text of only spaces, tabs, and line breaks where blocks are held is formatting, not read; a stored run of only whitespace there is spelled as references (&#x20;)",
+            "whitespace": "text of only spaces, tabs, line breaks, and carriage returns is formatting and is not read at the top of a value or a root and in every element the format lists whose holds is neither inline nor text; in an element whose holds is inline or text, and in an element the format does not list, it is text; a stored run of only such characters where it would not be read is spelled as character references (&#x20; &#x9; &#xA; &#xD;)",
             "read": "the five named references, and decimal and hex numeric ones with any number of leading zeros; a carriage return (with the line break after it) in text reads as a line break, and a tab, line break, or carriage return in an attribute value as a space",
         },
         "integers": "spelled in decimal; -?[0-9]+ reads as the integer, its leading zeros trimmed first, however many (02 is 2), with at most 19 digits after them; anything else (+2, a space, 2.0, 20 digits after the zeros) is no integer, and it or an integer out of the attribute's range reads as the attribute's default",
         "forbidden": {
             "characters": "U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+FFFE, U+FFFF",
-            "rule": "never stored by planrs's writers, never spelled (in a json attribute as JSON escapes), left out by readers; input holding one, raw or as a reference, is malformed and reads as literal text without it",
+            "rule": "never stored by planrs's writers, never spelled (in a json attribute as JSON escapes), left out by readers; input holding one raw, or a character reference to one (&#x1;), is malformed and reads as literal text, a raw one left out of that text and a reference kept as the characters it is written with",
         },
         "depth": {
             "counting": "an element at the top of a value is at depth 1 and the text inside it at depth 2; mark elements are no level",
@@ -584,5 +584,6 @@ pub fn names_json() -> Value {
             "rule": "a value deeper than its place allows, as written or as it reads, reads as literal text",
         },
         "maxFieldBytes": crate::MAX_FIELD_BYTES,
+        "size": "maxFieldBytes bounds, in UTF-8 bytes, both the input and the canonical form of a well-formed document: input longer than it is refused, and so is a document whose canonical form is longer or whose marks, each text read between two tags charged the marks over it, come to more than 16 times it (the mark budget); refused input stores nothing, as markup or as text",
     })
 }

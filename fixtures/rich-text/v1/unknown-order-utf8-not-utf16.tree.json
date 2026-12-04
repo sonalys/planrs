@@ -1,0 +1,46 @@
+[
+  {
+    "attrs": {
+      "｡": "1",
+      "😀": "2"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "｡": {},
+              "😀": {}
+            },
+            "insert": "marks"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "m": {
+                "｡": "y",
+                "😀": "x"
+              }
+            },
+            "insert": "a mark's attributes"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "k": {
+                "｡": 2,
+                "😀": 1
+              }
+            },
+            "insert": "json keys"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]
