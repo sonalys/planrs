@@ -845,9 +845,10 @@ have ids; from package 6a the properties of a page do too.
   its key.
 - **Package 6a** carries this, before package 6 or with it (no release
   between them, (e)), and before the value-chips record's package 3, the
-  first that stores chips, so no chip ever stores a property's name. Merge
-  order: this amendment reaches `main` first, and the value-chips branch
-  (DR-0070, `planrs-value-chips`) rebases onto it.
+  first that stores chips, so no chip ever stores a property's name. Value
+  chips' package 1 (DR-0070's language: identifier chips that name a
+  property by its id) reached `main` before this amendment; it stores no
+  chip, so nothing on `main` names a property by its name in a chip.
 
 ## Consequences
 
