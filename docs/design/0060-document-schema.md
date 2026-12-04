@@ -6,7 +6,8 @@ supersede the shape and sections of DR-0001 and DR-0002, the server
 commands of DR-0056, and the `sections` subscription mode of DR-0052;
 builds on DR-0058; its invariant that the server writes to no document is
 amended by DR-0062 (the server writes one to run a scheduled automation,
-as its author)
+as its author); what a block's field may hold and how a block is read
+whole in stage 2 are amended by DR-0067
 
 ## Context
 
@@ -324,4 +325,11 @@ Each stage is merged by itself and leaves the product working.
   linked-checklist state are gone (`linkedChecklist.svelte.ts` removed); a
   new checklist block always holds entry blocks (`newChecklistBlock` in
   `checklistPaste.ts`), and only checklist blocks and views read entries.
+  A bare `{ type: 'checklist' }` block whose entries sat in the page's
+  `sections.checklist` shows empty: stored data may be pruned in the proof
+  of concept, and there is no migration or read fallback.
+- Stage 2 (amended by DR-0067): a field of a block may hold any plain value
+  within the document's limits; a known field of another type reads as its
+  zero value, each name of a block read whole has one source, and a write
+  that changes a block's type removes its old type's declared fields.
 - Later stages: to be filled in as each lands.

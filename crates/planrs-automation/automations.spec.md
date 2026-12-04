@@ -449,11 +449,13 @@ and loses, is
 #### The page's own blocks (DR-0066)
 
 - **FR-AUTO-084** When an action writes a field of a block of the page (an
-  entry's tick, label, or indent), the system shall keep the field's
-  kind, the one the editor saw it as or else the one it holds: a value of
-  another kind, `()`, and a write to a block the page no longer shows fail
-  the run, which writes nothing and says why; an addition to such a field
-  is refused when the automation is saved.
+  entry's tick, label, or indent), the system shall keep the kind the
+  block's type declares for the field, or else the one the editor saw it
+  as: a value of another kind, `()`, and a write to a block the page no
+  longer shows fail the run, which writes nothing and says why; an
+  addition to such a field is refused when the automation is saved. The
+  document itself accepts any kind in a field (`FR-COLLAB-038`, DR-0067):
+  this check belongs to the automation alone.
 - **FR-AUTO-085** The system shall fire a "changed" trigger on a value of
   the page's blocks when what it reads is different after the change: a
   checklist of the page whole when a field of an entry it holds changes,
@@ -476,7 +478,9 @@ and loses, is
   moved to another checklist, or reordered) only on the device whose own
   change made it: a write of the app, or a change of the page's editor,
   its undo and redo included; an update received from another device or
-  from the server runs nothing (`FR-AUTO-012`).
+  from the server runs nothing (`FR-AUTO-012`). Undoing a change an
+  automation wrote is the member's own change, and runs what watches it
+  (DR-0067).
 - **FR-AUTO-088** When a scheduled automation runs and a checklist of the
   page it uses holds an entry that points at a page, the system shall fail
   the run, writing nothing, and say why: the server runs a schedule on the
@@ -495,6 +499,16 @@ and loses, is
   other than an entry inside such a checklist (a view, a block of another
   type, or one the page no longer shows), the run shall fail, writing
   nothing, and say why (DR-0066).
+- **FR-AUTO-091** When a run reads a field a block's type declares (a
+  field of a block, or the value of a list's member) and the field holds a
+  value of another type, the system shall read it as not there
+  (`FR-AUTO-046`: false for a tick, nothing otherwise), so one malformed
+  member never fails a run over its list; a block inside a checklist that
+  is no entry shall be no member of the list (DR-0067).
+- **FR-AUTO-092** The system shall tell the members a list gained and lost
+  in a time bounded by the list's size, and when a list holds more than
+  1,000 members, a trigger on it shall fail with the run's reason without
+  comparing its members (DR-0067).
 
 ### The expression language
 
@@ -805,8 +819,11 @@ and loses, is
 - `FR-AUTO-084` — `a_write_to_a_blocks_field_keeps_its_kind` in
   `src/lib.rs` (`()`, another kind, the editor's kind before the stored
   one, nothing of the run written; an addition refused, also in each item)
-  and `a_blocks_field_keeps_its_kind` in `src/values.rs`. Pending the core
-  package: a write to a block the page no longer shows fails the run.
+  and `a_blocks_field_keeps_its_kind` in `src/values.rs`; in `src/crdt.rs`,
+  `a_write_to_an_entry_the_page_no_longer_shows_fails_the_run` and
+  `an_automation_write_keeps_the_declared_kind_of_a_field` (a tick holding
+  text is written as true or false, never as text; the document accepts
+  the text from a peer).
 - `FR-AUTO-085`, `FR-AUTO-053` — `a_checklist_of_the_page_fires_on_what_it_reads`
   (a tick, a label, an indent, an entry added, removed, and reordered,
   each against the list whole, its ticks, and one entry) and
@@ -849,6 +866,26 @@ and loses, is
   names it by its place` (For each writing an entry of the page in the
   page and a pointing one in its page, the notice naming
   `Tasks › Entry 1 › checked` and only what changed).
+- `FR-AUTO-087` (DR-0067) — `undoing_an_automations_write_fires_what_watches_it`
+  in `src/crdt.rs` (an automation's write undone by the device runs what
+  watches the field it restores);
+  `the_cores_own_write_echoed_runs_nothing` (the core's own update merged
+  back as local changes nothing, runs nothing, and keeps what was
+  recorded); `a_refused_update_rebuilds_with_the_devices_pending_changes`
+  (a refused update rebuilds the copy and a local add and remove still
+  fire); `a_page_only_run_leaves_nothing_to_the_device`.
+- `FR-AUTO-091` (DR-0067) — `a_field_of_another_kind_reads_as_not_there` in
+  `src/lib.rs` (a block's field and a member's value of another type read
+  as false for a tick and nothing otherwise, the run over the list going
+  on); `a_malformed_entry_does_not_fail_a_run_over_its_list` in
+  `src/crdt.rs` (a tick holding text in one entry, read inside the write
+  and on a schedule); arbitrary JSON in members' fields in
+  `tests/robustness.rs`; on the device, the non-entry block inside a
+  checklist is no member in `web/src/lib/app/automationRunner.test.ts`.
+- `FR-AUTO-092` (DR-0067) — `a_list_above_the_cap_fails_without_comparing_members`
+  in `src/lib.rs` (`fired_in` with more than 1,000 members now or before
+  fails with the run's reason) and in `src/crdt.rs` (through
+  `run_automations_for`, with an added and a removed trigger).
 - `FR-AUTO-090` (DR-0066) — in `src/crdt.rs`:
   `a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule`
   (the checklist turned back into a view of the same id fails the run with
