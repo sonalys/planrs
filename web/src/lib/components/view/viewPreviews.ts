@@ -38,6 +38,7 @@ import { propertyEntry, propertyValueAtPath } from '@/lib/models/properties'
 import { OFFLINE_REFERENCE } from '@/lib/models/references'
 import {
   type CanvasSectionConfig,
+  type CoreBlock,
   isReferenceAnnotation,
   type PageSectionEntry,
   type TableSectionConfig,
@@ -46,9 +47,11 @@ import { tableCellKey } from '@/lib/table/tableCells'
 
 /**
  * FR-SECTION-078: the small, read-only previews of a page's blocks shown by
- * a view's source picker. Checklist entries, table rows, and canvas objects
- * live in documents of their own, so a preview reads a few of them, at most
- * `*_PREVIEW_*` each, and never writes anything.
+ * a view's source picker. Table rows, canvas objects, and the entries of a
+ * checklist that names a list document live in documents of their own, so a
+ * preview reads a few of them, at most `*_PREVIEW_*` each, and never writes
+ * anything. A checklist's entries that are blocks of its page (DR-0060) are
+ * read with the page, and only a page an entry points at is read apart.
  */
 
 const TEXT_PREVIEW_LINES = 3
@@ -186,7 +189,8 @@ function previewValueText(value: unknown): string {
 }
 
 interface ChecklistPreviewEntry {
-  id: DocumentId
+  /** The entry's document, or its block for an entry of the page (DR-0060). */
+  id: string
   label: string
   done: boolean
 }
@@ -197,7 +201,93 @@ export interface ChecklistPreview {
   total: number
 }
 
-/** The first entries of a checklist block's list, label and checked state. */
+/**
+ * The page an entry block points at (DR-0060): its label and tick are that
+ * page's properties named by `label` and `done`, not the entry's fields.
+ */
+interface EntryPage {
+  id: DocumentId
+  label: string
+  done: string
+}
+
+function entryPage(entry: CoreBlock): EntryPage | null {
+  const page = entry.page
+  if (!page || typeof page !== 'object' || Array.isArray(page)) return null
+  const { $ref, label, done } = page as Record<string, unknown>
+  const id = typeof $ref === 'string' ? tryDocumentId($ref) : null
+  if (!id) return null
+  return {
+    id,
+    label: typeof label === 'string' ? label : '',
+    done: typeof done === 'string' ? done : '',
+  }
+}
+
+/**
+ * FR-SECTION-117: the first entries of a checklist whose entries are blocks
+ * of its page (DR-0060), as that page holds them (`viewSourceBlocksInside`):
+ * each entry's label and tick, or, for one that points at a page, that
+ * page's, read as an entry of a list document reads it.
+ */
+export async function loadEntryChecklistPreview(
+  blocks: readonly CoreBlock[],
+): Promise<ChecklistPreview> {
+  const all = blocks.filter((block) => block.type === 'entry')
+  const shown = all.slice(0, CHECKLIST_PREVIEW_ENTRIES)
+  const pages = shown.map(entryPage)
+  // A page an entry points at keeps its own access (DR-0060), so it is
+  // judged by its own metadata, as a table cell's page is.
+  const values = await Promise.all(
+    pages.map((page) => (page ? previewDocument(page.id) : null)),
+  )
+  const entries = shown.flatMap((entry, index): ChecklistPreviewEntry[] => {
+    const page = pages[index]
+    if (!page) {
+      const label = typeof entry.label === 'string' ? entry.label : ''
+      return [
+        {
+          id: entry.id,
+          label: richTextToPlainText(label).trim(),
+          done: entry.checked === true,
+        },
+      ]
+    }
+    const read = values[index]
+    if (!read) {
+      // FR-ACCESS-012: a page unknown offline, or one readable that the
+      // device holds no copy of while offline, is not available offline.
+      // FR-ACCESS-014: one the viewer cannot read, or any unread one while
+      // online, is left out of the preview.
+      const access = previewAccess(page.id)
+      const offline =
+        access === 'offline' ||
+        (access === 'readable' && !connectionState.networkOnline)
+      return offline
+        ? [{ id: entry.id, label: OFFLINE_REFERENCE, done: false }]
+        : []
+    }
+    const record = { properties: read.properties }
+    const label = checklistLabelValue(
+      checklistEntryValue(record, page.label),
+      [],
+    ).label
+    return [
+      {
+        id: entry.id,
+        label: richTextToPlainText(label).trim(),
+        done: checklistDoneState(checklistEntryValue(record, page.done)),
+      },
+    ]
+  })
+  return { entries, total: all.length }
+}
+
+/**
+ * The first entries of a checklist block that names a list document of its
+ * own (a list made before DR-0060, or a canvas's checklist), label and
+ * checked state.
+ */
 export async function loadChecklistPreview(
   pageId: DocumentId,
   listId: DocumentId,

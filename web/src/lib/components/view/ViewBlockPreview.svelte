@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { viewSourceSectionContent } from '@/lib/app/viewSources.svelte'
+  import { untrack } from 'svelte'
+  import {
+    viewSourceBlocksInside,
+    viewSourceSectionContent,
+  } from '@/lib/app/viewSources.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import type { IconName } from '@/lib/components/common/icons'
   import { richTextToPlainText } from '@/lib/editor/richText'
@@ -17,6 +21,7 @@
     type ChecklistPreview,
     loadCanvasPreview,
     loadChecklistPreview,
+    loadEntryChecklistPreview,
     loadTablePreview,
     type TablePreview,
     textPreviewLines,
@@ -47,15 +52,25 @@
 
   let status = $state<'idle' | 'loading' | 'ready' | 'error'>('idle')
   let loaded = $state.raw<Loaded | null>(null)
+  /** The page and block the preview shows; not reactive. */
+  let shownKey = ''
 
   function startLoad(
     page: DocumentId,
     current: PageSectionEntry,
   ): Promise<Loaded> | null {
     if (current.type === 'checklist' && current.checklist?.$ref) {
+      // A checklist that names a list document of its own.
       return loadChecklistPreview(page, current.checklist.$ref).then(
         (value) => ({ kind: 'checklist', value }),
       )
+    }
+    if (current.type === 'checklist') {
+      // FR-SECTION-117: its entries are blocks of its page (DR-0060), read
+      // live with the page; a change to them reads the preview again.
+      return loadEntryChecklistPreview(
+        viewSourceBlocksInside(page, current.id),
+      ).then((value) => ({ kind: 'checklist', value }))
     }
     if (current.type === 'table' && current.table) {
       return loadTablePreview(current.table).then((value) => ({
@@ -74,7 +89,9 @@
 
   $effect(() => {
     const load = startLoad(pageId, block)
+    const key = `${pageId}|${block.id}`
     if (!load) {
+      shownKey = ''
       loaded = null
       status = 'idle'
       return
@@ -82,15 +99,22 @@
     // A load that finishes after the block, the page, or the picker has
     // gone is ignored.
     let stale = false
-    status = 'loading'
+    // A new read of the block already shown (it changed on its page) keeps
+    // what is shown until the read is back, so a tick there does not flash
+    // the preview.
+    if (key !== shownKey || untrack(() => status) !== 'ready') {
+      status = 'loading'
+    }
     load.then(
       (value) => {
         if (stale) return
+        shownKey = key
         loaded = value
         status = 'ready'
       },
       () => {
         if (stale) return
+        shownKey = ''
         loaded = null
         status = 'error'
       },
