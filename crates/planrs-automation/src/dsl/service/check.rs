@@ -86,17 +86,28 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
     }
     // `time` is always in scope, as `now` and `today` are.
     let names = env.keys().map(String::as_str).chain([TIME]);
-    let refused = engine::compile(&Bindings::names(names), expression).err();
+    let compiled = engine::compile(&Bindings::names(names), expression);
     let Some(tree) = parse(expression) else {
+        // FR-AUTO-073: a lambda the checker cannot follow is refused: it
+        // could read what its list function goes through.
+        let diagnostic = match &compiled {
+            Ok(ast) if ast.has_functions() => diagnostic(
+                0,
+                length,
+                Severity::Error,
+                "A function is written only in an expression this checker reads: \
+                 as what filter, map, reduce, all, any, count, or find is given",
+            ),
+            Ok(_) => diagnostic(0, length, Severity::Warning, NOT_CHECKED),
+            Err(message) => rhai_error(expression, message),
+        };
         return Checked {
             ty: Type::Any,
             understood: false,
-            diagnostics: vec![refused.map_or_else(
-                || diagnostic(0, length, Severity::Warning, NOT_CHECKED),
-                |message| rhai_error(expression, &message),
-            )],
+            diagnostics: vec![diagnostic],
         };
     };
+    let refused = compiled.err();
     let mut checker = Checker::new(env, true);
     let typed = checker.expr(&tree);
     let failed = checker
@@ -423,13 +434,7 @@ impl<'a> Checker<'a> {
             }
             // FR-AUTO-073: a lambda only as what a list function is given.
             Kind::Lambda { .. } => {
-                self.report(
-                    expr.from,
-                    expr.to,
-                    Severity::Error,
-                    "A function is written only as what filter, map, reduce, all, any, count, or find is given"
-                        .to_owned(),
-                );
+                self.report(expr.from, expr.to, Severity::Error, AS_VALUE.to_owned());
                 return Typed::plain(Type::Any);
             }
             Kind::Name(name) => return self.name(name),
@@ -504,8 +509,19 @@ impl<'a> Checker<'a> {
                             self.lambdas(chosen, &function.text, arg_exprs, &args, ty)
                         } else {
                             // Lambdas of a call that fits nothing are still
-                            // read, for what is wrong in them.
+                            // read, for what is wrong in them; one given to
+                            // a function that is no list function is
+                            // refused (FR-AUTO-073).
+                            let list_function = LIST_FUNCTIONS.contains(&function.text.as_str());
                             for arg in arg_exprs {
+                                if !list_function && matches!(arg.kind, Kind::Lambda { .. }) {
+                                    self.report(
+                                        arg.from,
+                                        arg.to,
+                                        Severity::Error,
+                                        AS_VALUE.to_owned(),
+                                    );
+                                }
                                 if let Kind::Lambda { body, params } = &arg.kind {
                                     let params: Vec<(Ident, Type)> = params
                                         .iter()
@@ -790,12 +806,9 @@ impl<'a> Checker<'a> {
             Some(Type::List { item: Some(item) }) => (**item).clone(),
             _ => Type::Any,
         };
-        // The list, when it is one of the automation's values by its name:
-        // a lambda that reads it is refused.
-        let iterated = exprs.first().and_then(|first| match &first.kind {
-            Kind::Name(list) => Some(list.text.clone()),
-            _ => None,
-        });
+        // What the list is read from: a lambda that reads it is refused, as
+        // Rhai holds it while the call runs (`old.tags` holds `old`).
+        let iterated = exprs.first().and_then(root);
         let mut body_type = None;
         for ((param, expr), arg) in function.params.iter().zip(exprs).zip(args) {
             let Kind::Lambda { params, body } = &expr.kind else {
@@ -836,7 +849,7 @@ impl<'a> Checker<'a> {
                     read.1,
                     Severity::Error,
                     format!(
-                        "The function given to ‘{name}’ cannot read ‘{list}’, the list it goes through"
+                        "The function given to ‘{name}’ cannot read ‘{list}’, which it goes through"
                     ),
                 );
             }
@@ -910,6 +923,24 @@ impl<'a> Checker<'a> {
             );
         }
         typed.ty
+    }
+}
+
+/// The functions a lambda is given to (DR-0065).
+const LIST_FUNCTIONS: [&str; 7] = ["filter", "map", "reduce", "all", "any", "count", "find"];
+
+/// Why a lambda written anywhere else is refused (FR-AUTO-073).
+const AS_VALUE: &str =
+    "A function is written only as what filter, map, reduce, all, any, count, or find is given";
+
+/// The name a value is read from: `old` for `old.tags`, `tags` for
+/// `tags.map(…)`; none for a literal.
+fn root(expr: &Expr) -> Option<String> {
+    match &expr.kind {
+        Kind::Name(name) => Some(name.text.clone()),
+        Kind::Field { receiver, .. } => root(receiver),
+        Kind::Call { args, .. } => args.first().and_then(root),
+        _ => None,
     }
 }
 
@@ -2023,7 +2054,7 @@ mod tests {
             error(
                 span("tasks.filter(|t| tasks.count() > 1)", "tasks.count").0,
                 span("tasks.filter(|t| tasks.count() > 1)", "tasks.count").0 + 5,
-                "The function given to ‘filter’ cannot read ‘tasks’, the list it goes through"
+                "The function given to ‘filter’ cannot read ‘tasks’, which it goes through"
             )
         );
         assert_eq!(
@@ -2043,5 +2074,39 @@ mod tests {
                 .message
                 .contains("no ‘nope’")
         );
+
+        // What the list is read from, through fields and earlier calls.
+        for expression in [
+            "tasks.map(|t| t.label).filter(|l| tasks.count() > 1)",
+            "task.label.split(\",\").filter(|l| l != task.label)",
+        ] {
+            let found = check(expression, &env(), None);
+            assert!(
+                found
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == Severity::Error
+                        && diagnostic.message.ends_with("which it goes through")),
+                "{expression}: {found:?}"
+            );
+        }
+        // A lambda given to a function that is no list function, or in an
+        // expression the checker cannot follow, is refused.
+        for expression in [
+            "tags.index_of(|t| t == status)",
+            "tags.some(|t| t == \"a\")",
+            "tags.filter(|t| tags[0] != t).count()",
+            "[|g| [g].filter(g).count() > 0].filter(|g| [g].filter(g).count() > 0).count() > 0 || 1 % 2 == 1",
+        ] {
+            let found = check(expression, &env(), None);
+            assert!(
+                found
+                    .diagnostics
+                    .iter()
+                    .any(|diagnostic| diagnostic.severity == Severity::Error
+                        && diagnostic.message.starts_with("A function is written only")),
+                "{expression}: {found:?}"
+            );
+        }
     }
 }

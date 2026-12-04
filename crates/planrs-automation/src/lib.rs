@@ -380,6 +380,78 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
+    // NFR-AUTO-002, DR-0065: a lambda that reads the value its list
+    // function goes through fails at once, as an error: Rhai is built
+    // without `sync`, which would wait for the value with
+    // `std::thread::sleep`, a panic in WASM.
+    #[test]
+    fn a_lambda_reading_what_it_goes_through_fails_at_once() {
+        let names = ["tags", "status", "row"];
+        let typed = |name: &str| match name {
+            "tags" => (json!(["a", "b"]), dsl::Type::List { item: None }),
+            "status" => (json!("a"), dsl::Type::String),
+            _ => (json!({ "tags": ["a"], "owner": "a" }), dsl::Type::Dict),
+        };
+        for expression in [
+            "tags.filter(|t| tags.len() > 1)",
+            "old.tags.filter(|t| t != old.status)",
+            "row.tags.any(|t| t == row.owner)",
+            "tags.map(|t| t).filter(|t| tags.len() > 1)",
+            "tags.filter(|t| tags[0] != t)",
+        ] {
+            let ast = engine::compile(&engine::Bindings::names(names), expression).unwrap();
+            let mut values = engine::Bindings::values(
+                names.map(|name| {
+                    let (value, ty) = typed(name);
+                    (name.to_owned(), value, ty)
+                }),
+                0,
+                &Value::Null,
+                (
+                    json!({ "tags": ["a", "b"], "status": "a" }),
+                    dsl::Type::Dict,
+                ),
+            )
+            .unwrap();
+            // Refused when saved, too.
+            let mut automation = automation(json!({
+                "name": "Race",
+                "context": {
+                    "tags": { "kind": "property", "name": "Tags", "type": "list", "item_type": "string" },
+                    "status": { "kind": "property", "name": "Status", "type": "string" },
+                    "row": {
+                        "kind": "object",
+                        "fields": {
+                            "tags": { "name": "Tags", "document": "r1", "type": "list", "item_type": "string" },
+                            "owner": { "name": "Owner", "document": "r1", "type": "string" }
+                        }
+                    }
+                },
+                "when": [{ "kind": "changed", "handle": "status" }],
+                "then": [{ "kind": "set", "handle": "status", "value": "\"x\"" }]
+            }));
+            automation.conditions = vec![format!("({expression}) != ()")];
+            let problems = analyze(&automation).unwrap_err();
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.message.contains("which it goes through")
+                        || problem.message.starts_with("A function is written only")),
+                "{expression}: {problems:?}"
+            );
+            let started = std::time::Instant::now();
+            let result = engine::evaluate(&mut values, &ast);
+            assert!(
+                started.elapsed() < std::time::Duration::from_millis(40),
+                "{expression} waited"
+            );
+            assert!(
+                result.is_err_and(|error| error.contains("Data race")),
+                "{expression}"
+            );
+        }
+    }
+
     // NFR-AUTO-002: a panic in what the server calls is an error it goes
     // on from.
     #[test]

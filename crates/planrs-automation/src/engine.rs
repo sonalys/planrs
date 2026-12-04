@@ -6,8 +6,6 @@
 //! the size of what it builds, so an expression always ends, the same way in
 //! the browser and on the server.
 
-use std::sync::LazyLock;
-
 use rhai::{AST, Dynamic, Engine, Scope};
 use serde_json::Value;
 
@@ -50,7 +48,11 @@ const DISABLED_SYMBOLS: [&str; 9] = [
     "is_def_fn",
 ];
 
-static ENGINE: LazyLock<Engine> = LazyLock::new(build_engine);
+thread_local! {
+    /// One engine a thread: Rhai is built without `sync` (DR-0065), so a
+    /// shared value in use is an error at once, never a wait.
+    static ENGINE: Engine = build_engine();
+}
 
 /// The engine expressions run on. Built raw, with only the packages an
 /// expression needs: arithmetic, logic, strings, maths, arrays, maps, bit
@@ -176,7 +178,7 @@ impl Bindings {
 /// feature.
 pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, String> {
     ENGINE
-        .compile_expression_with_scope(&bindings.scope, expression)
+        .with(|engine| engine.compile_expression_with_scope(&bindings.scope, expression))
         .map_err(|error| error.to_string())
 }
 
@@ -185,7 +187,7 @@ pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, Stri
 /// (`0.0 / 0.0`), fail: neither can be stored.
 pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, String> {
     let value: Dynamic = ENGINE
-        .eval_ast_with_scope(&mut bindings.scope, ast)
+        .with(|engine| engine.eval_ast_with_scope(&mut bindings.scope, ast))
         .map_err(|error| error.to_string())?;
     crate::dsl::from_script(&value)
 }

@@ -203,9 +203,11 @@ uses other documents runs beside the write, is
   from the list's items (and `reduce`'s initial value), its body (yes or no
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
 - **FR-AUTO-073** The system shall refuse to save an expression that writes
-  a function anywhere other than as what a list function is given, or that
-  reads, inside the function, the list the function iterates, and say why
-  at the function.
+  a function anywhere other than as what a list function is given, that
+  reads, inside the function, what the list function goes through or the
+  value that list is read from (`old` for `old.tags`), or that holds a
+  function where the checker cannot follow it, and say why at the
+  function.
 - **FR-AUTO-074** Every expression shall end: one that would take more
   than the engine's operations, depth, or sizes shall fail with why rather
   than run on.
@@ -619,8 +621,14 @@ uses other documents runs beside the write, is
   `web/src/lib/models/automations.test.ts`).
 - `FR-AUTO-073` — `a_lambda_is_only_what_a_list_function_is_given` in
   `src/dsl/service/check.rs`: a lambda in a list, an object, or returned by
-  another; a function passed by name; reading the list iterated; a body of
-  the wrong type; the wrong parameters; a parameter hiding a value.
+  another; a function passed by name; reading the list iterated, or what it
+  is read from through fields and earlier calls; one given to a function
+  that is no list function; one in an expression the checker cannot
+  follow; a body of the wrong type; the wrong parameters; a parameter
+  hiding a value. `a_lambda_reading_what_it_goes_through_fails_at_once` in
+  `src/lib.rs`: each such shape refused when saved, and, run anyway, a
+  data-race error at once (Rhai without `sync`, which would wait with
+  `std::thread::sleep`, a panic in WASM).
 - `FR-AUTO-074` — `every_expression_ends` in `src/lib.rs` (self-application
   refused when saved, and, run on the engine anyway, stopped within a
   second); `no_expression_sleeps_exits_or_calls_by_name` (`is_def_fn`
