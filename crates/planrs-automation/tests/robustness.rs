@@ -6,7 +6,7 @@
 //! WASM core. `PLANRS_FUZZ_ITERATIONS` raises the rounds; a failure prints
 //! the input, so it reproduces with the same seed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use planrs_automation::{
@@ -1020,4 +1020,174 @@ fn no_definition_stops_what_reads_it() {
         }
     }
     report(&findings);
+}
+
+/// Chips and calls of `old`, each by its line, its column (in characters,
+/// from 1), and its name (`old(` for a call).
+type Places = BTreeSet<(usize, usize, String)>;
+
+/// Where Rhai's own syntax tree holds a chip or a call of `old` (DR-0070),
+/// each as its line, its column (in characters, from 1), and what it is:
+/// a value chip's or a column chip's name, or `old(`; and the parameters
+/// of the functions written in it. None when Rhai does not compile it.
+fn rhai_chips(text: &str) -> Option<(Places, BTreeSet<String>)> {
+    let mut engine = rhai::Engine::new_raw();
+    engine.set_optimization_level(rhai::OptimizationLevel::None);
+    let ast = engine.compile_expression(text).ok()?;
+    let mut found = BTreeSet::new();
+    ast.walk(&mut |path: &[rhai::ASTNode<'_>]| {
+        let entry = match path.last() {
+            Some(rhai::ASTNode::Expr(rhai::Expr::Variable(variable, _, position)))
+                if dsl::value_chip(&variable.1).is_some() =>
+            {
+                Some((*position, variable.1.to_string()))
+            }
+            Some(rhai::ASTNode::Expr(rhai::Expr::Property(property, position)))
+                if dsl::column_chip(&property.2).is_some() =>
+            {
+                Some((*position, property.2.to_string()))
+            }
+            Some(rhai::ASTNode::Expr(rhai::Expr::FnCall(call, position))) if call.name == "old" => {
+                Some((*position, "old(".to_owned()))
+            }
+            _ => None,
+        };
+        if let Some((position, name)) = entry
+            && let (Some(line), Some(column)) = (position.line(), position.position())
+        {
+            found.insert((line, column, name));
+        }
+        true
+    });
+    let params = ast
+        .iter_functions()
+        .flat_map(|function| function.params)
+        .map(str::to_owned)
+        .collect();
+    Some((found, params))
+}
+
+/// Rhai that compiles, built of terms holding chips in code, in text, and
+/// in comments, and calls of `old` (DR-0070).
+fn chip_expression(rng: &mut Rng) -> String {
+    const CHIPS: &[&str] = &[
+        "v_0190a000_0000_7000_8000_00000000d0c1_prop_0190a000_0000_7000_8000_00000000a001",
+        "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1",
+        "v_0190a000_0000_7000_8000_00000000d0c1_blk_0190a000_0000_7000_8000_0000000b10c1_f_checked",
+    ];
+    const COLUMN: &str = "v_col_0190a000_0000_7000_8000_00000000c011";
+    const TERMS: &[&str] = &[
+        "@",
+        "old(@)",
+        "old( @ )",
+        "\"a @ b\"",
+        "`a ${@} b`",
+        "`${ `${@}` } ${ \"}\" }`",
+        "`\\${@} ${@}`",
+        "`a``@`` ${ @ }`",
+        "/* @ */ @",
+        "/* /* @ */ */ 1",
+        "#\"@\"#",
+        "##\"\"# @\"##",
+        "'c'",
+        "@.len()",
+        "[@, 1].len()",
+        "#{ a: @ }.a",
+        "@.map(|r| r.%)",
+        "@.filter(|t| t.checked && t.% > @).len()",
+        "if @ { @ } else { \"@\" }",
+        "x.%",
+    ];
+    let mut text = String::new();
+    for index in 0..=rng.below(5) {
+        if index > 0 {
+            text.push_str(rng.pick(&[" + ", " == ", " &&\n", " || ", " // @\n+ "]));
+        }
+        text.push_str(rng.pick(TERMS));
+    }
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '@' => out.push_str(rng.pick(CHIPS)),
+            '%' => out.push_str(COLUMN),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The same of what the scanner finds in `text`.
+fn scanned_chips(text: &str) -> Places {
+    dsl::scan(text)
+        .into_iter()
+        .map(|found| {
+            let before = &text[..found.bytes.start];
+            let line = before.matches('\n').count() + 1;
+            let column = before
+                .rsplit('\n')
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .count()
+                + 1;
+            let name = match found.what {
+                dsl::What::Old { .. } => "old(".to_owned(),
+                _ => text[found.bytes].to_owned(),
+            };
+            (line, column, name)
+        })
+        .collect()
+}
+
+// DR-0070: for every expression Rhai compiles (the scanner's shared cases
+// and the fuzzed ones), the chips and calls of `old` the scanner finds are
+// those Rhai's own syntax tree holds, where it holds them; a chip the tree
+// holds nowhere is a function's parameter, which the checker refuses.
+#[test]
+fn the_scanner_reads_chips_as_rhai_does() {
+    let vectors: Value = serde_json::from_str(include_str!("scan-vectors.json")).unwrap();
+    let mut texts: Vec<String> = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|case| case["text"].as_str().unwrap().to_owned())
+        .collect();
+    let mut rng = Rng(0x5eed_1234_abcd_0070);
+    texts.extend((0..rounds(3_000)).map(|_| random_expression(&mut rng)));
+    texts.extend((0..rounds(3_000)).map(|_| chip_expression(&mut rng)));
+    let mut compared = 0;
+    for text in texts {
+        // Rhai counts a lone carriage return as a line of its own; the
+        // positions are compared on text without one.
+        if text.contains('\r') {
+            continue;
+        }
+        let Some((rhai, params)) = rhai_chips(&text) else {
+            continue;
+        };
+        // Each line's chips by name, counted: Rhai's columns are a character
+        // short after a template's `\${`, which it reads past uncounted.
+        let by_line = |found: &Places| {
+            let mut counted: BTreeMap<(usize, String), usize> = BTreeMap::new();
+            for (line, _, name) in found {
+                *counted.entry((*line, name.clone())).or_default() += 1;
+            }
+            counted
+        };
+        let (rhai, scanned) = (by_line(&rhai), by_line(&scanned_chips(&text)));
+        for (place, count) in &rhai {
+            assert!(
+                scanned.get(place).is_some_and(|found| found >= count),
+                "{text:?}: Rhai holds {rhai:?}, the scanner found {scanned:?}"
+            );
+        }
+        for (place, count) in &scanned {
+            assert!(
+                rhai.get(place) == Some(count) || params.contains(&place.1),
+                "{text:?}: the scanner found {place:?}, which Rhai holds as {rhai:?}"
+            );
+        }
+        compared += 1;
+    }
+    assert!(compared > rounds(3_000) / 2, "{compared}");
 }
