@@ -79,6 +79,10 @@
   let destroyed = false
   /** The editor did not load: said, with a way to try again. */
   let loadFailed = $state(false)
+  /** Loads that failed in a row: once a retry fails too, the page is reloaded. */
+  let failures = $state(0)
+  /** A load the Retry button started, which hands the editor the focus. */
+  let retrying = $state(false)
   let loading = false
   /** A suggestion is being written: the change it makes opens nothing itself. */
   let accepting = false
@@ -95,6 +99,13 @@
     hasFindings ? `${uid}-type ${uid}-findings` : `${uid}-type`,
   )
   const segments = $derived(expressionSegments(value))
+  /** What is said of a failed load, for a writer's field only. */
+  const loadTrouble = $derived((loadFailed || retrying) && !disabled)
+  /**
+   * A retry that failed too: a browser may keep the failed module (and a
+   * deploy may have removed it), so only a reload loads it.
+   */
+  const reloadNeeded = $derived(failures >= 2)
 
   function mentionLabel(id: string): string {
     const username = users.find((user) => user.id === id)?.username
@@ -112,9 +123,14 @@
   function load(element: HTMLElement): void {
     if (loading) return
     loading = true
-    loadExpressionEditor()
-      .then(({ createExpressionEditor }) => {
+    loadExpressionEditor().then(
+      ({ createExpressionEditor }) => {
+        loading = false
+        const focus = retrying
+        retrying = false
         if (destroyed || field || disabled) return
+        loadFailed = false
+        failures = 0
         field = createExpressionEditor({
           element,
           value: untrack(() => value),
@@ -124,20 +140,39 @@
           onKeyDown: handleKeydown,
           onBlur: handleBlur,
         })
-      })
-      .catch(() => {
-        if (!destroyed) loadFailed = true
-      })
-      .finally(() => {
+        // The Retry button the writer pressed is gone: the editor takes
+        // the focus it had.
+        if (focus) void tick().then(() => field?.focus())
+      },
+      () => {
         loading = false
-      })
+        retrying = false
+        if (destroyed || disabled) return
+        failures += 1
+        loadFailed = true
+      },
+    )
   }
 
-  function retry(): void {
+  /** Tries the load again; `pressed` when the writer asked with the button. */
+  function retry(pressed: boolean): void {
+    if (retrying || disabled) return
+    retrying = pressed
     loadFailed = false
   }
+
+  function pressRetry(): void {
+    if (reloadNeeded) window.location.reload()
+    else retry(true)
+  }
+
   $effect(() => {
-    if (disabled && field) {
+    if (!disabled) return
+    // A reader's field loads nothing, so it has nothing to say of a load.
+    loadFailed = false
+    retrying = false
+    failures = 0
+    if (field) {
       field.destroy()
       field = null
       open = false
@@ -253,11 +288,14 @@
       const range = picking ?? { from: field.caret(), to: field.caret() }
       // A `user(` written just before the `@` is the call the mention
       // writes: it is not written twice.
-      const before = field.value().slice(0, range.from)
-      const from = /(?:^|[^A-Za-z0-9_.])user\($/.test(before) ? range.from - 'user('.length : range.from
+      const text = field.value()
+      const swallow = /(?:^|[^A-Za-z0-9_.])user\($/.test(text.slice(0, range.from))
+      const from = swallow ? range.from - 'user('.length : range.from
+      // …and the `)` that closes it: `user(@)` becomes `user("<id>")`.
+      const to = swallow && text[range.to] === ')' ? range.to + 1 : range.to
       picking = null
       open = false
-      write(from, range.to, userCall(suggestion.user.id))
+      write(from, to, userCall(suggestion.user.id))
       field.focus()
       return
     }
@@ -321,7 +359,7 @@
 
 <svelte:window
   ononline={() => {
-    if (loadFailed) retry()
+    if (loadFailed) retry(false)
   }}
 />
 
@@ -340,6 +378,7 @@
         aria-disabled={disabled ? 'true' : undefined}
         aria-invalid={invalid ? 'true' : 'false'}
         aria-describedby={describedBy}
+        aria-placeholder={placeholder || undefined}
         data-placeholder={placeholder || undefined}
       >{#each segments as segment, index (index)}{#if segment.kind === 'text'}{segment.text}{:else}<span
               class="user-mention"
@@ -347,10 +386,12 @@
             >{/if}{/each}</div>
     {/if}
     <div class="expression-editor" bind:this={host} hidden={!field}></div>
+    <!-- Always there, so finding no user is said when it happens. -->
+    <span class="visually-hidden" role="status">{open && field && suggestions.length === 0 ? 'No users found' : ''}</span>
     {#if open && field}
       <div class="expression-popup">
         {#if suggestions.length === 0}
-          <p class="muted small expression-info" role="status">No users found</p>
+          <p class="muted small expression-info">No users found</p>
         {:else}
           <ul
             class="expression-suggestions"
@@ -401,14 +442,23 @@
     {/if}
   </div>
 
-  <p class="muted small expression-type" id={`${uid}-type`}>{#if value.trim() === '' && !disabled && !loadFailed}Ctrl+Space lists what you can write; @ picks a user.{/if}</p>
+  <p class="muted small expression-type" id={`${uid}-type`}>{#if value.trim() === '' && !disabled && !loadTrouble}Ctrl+Space lists what you can write; @ picks a user.{/if}</p>
 
   <!-- The status is always there, so a failed load is said when it
        happens (a live region shown, not changed, is not read reliably). -->
   <div class="expression-load">
-    <p class="muted small" role="status">{#if loadFailed}The editor didn't load.{/if}</p>
-    {#if loadFailed}
-      <button type="button" class="secondary small" onclick={retry}>Retry</button>
+    <p class="muted small" role="status">{#if loadTrouble}{reloadNeeded
+          ? "The editor didn't load. Reload the page to edit."
+          : "The editor didn't load."}{/if}</p>
+    {#if loadTrouble}
+      <!-- Mounted while its retry runs, so the focus stays on it; the
+           editor takes it once loaded. -->
+      <button
+        type="button"
+        class="secondary small"
+        aria-disabled={retrying ? 'true' : undefined}
+        onclick={pressRetry}
+      >{reloadNeeded ? 'Reload' : 'Retry'}</button>
     {/if}
   </div>
 

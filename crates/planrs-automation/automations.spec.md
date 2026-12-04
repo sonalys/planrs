@@ -715,7 +715,7 @@ the text (`FR-AUTO-107`).
   narrowed by the names that hold what is typed after the `@`; picking one
   shall show the user as a mention, as a page shows one, and write
   `user("<id>")` in the expression, in place of a `user(` written just
-  before the `@`.
+  before the `@` and of a `)` just after what is typed.
 - **FR-AUTO-110** The system shall show each
   `user("<id>")` of an expression, to a writer and a reader, as a mention
   with the user's current name, or `@unknown user` for an id no user has:
@@ -725,7 +725,8 @@ the text (`FR-AUTO-107`).
 - **FR-AUTO-111** When a writer's expression field cannot load its
   editor, the system shall say so below the field, which keeps showing
   the expression, with a way to try again, and try again when the device
-  is back online.
+  is back online; when trying again fails too, it shall say to reload the
+  page and offer to reload it.
 
 ## Non-functional requirements
 
@@ -858,7 +859,8 @@ the text (`FR-AUTO-107`).
   `FR-AUTO-049` kept; `@` listing the users, the writer first, narrowed by
   name and not by id, nothing said while one is picked, and Enter writing
   `user("<id>")`; the suggestion `user(` and a typed `user(@` picking a
-  user; the arrows left to the caret when no user is found; a mention
+  user; `user(@)` written as `user("<id>")`, and `myuser(@` and
+  `x.user(@` keeping their call; the arrows left to the caret when no user is found; a mention
   from a stored expression, in the static line too, a rename changing the
   mention and not the expression, `@unknown user` to a reader and a
   writer, a problem marked on a mention and after it; a value the owner
@@ -872,11 +874,15 @@ the text (`FR-AUTO-107`).
   right text; Escape closing the list only; a new line at the end; a
   pasted `user("<id>")` becoming a mention and a copied one its id; a
   pasted HTML mention one only with a user's id; pasted and dropped line
-  breaks kept; undo and redo). Running app: a condition
+  breaks kept; a mention dragged inside the field moved once; undo and
+  redo, and undo of a pick written over `user(`). Running app: a condition
   `assignees.contains(@user)` written by picking, saved, and shown with
   the user's new name after a rename.
-- `FR-AUTO-111` (DR-0069) — "says when the editor does not load, and
-  loads it on Retry or online" in `ExpressionField.test.ts`.
+- `FR-AUTO-111` (DR-0069) — `ExpressionField.test.ts`: the expression
+  kept shown and Retry loading the editor, which takes the focus; a retry
+  that fails too offering Reload on the same, still focused, button; a
+  load again when back online; nothing said for a disabled field, which
+  loads its editor once enabled.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

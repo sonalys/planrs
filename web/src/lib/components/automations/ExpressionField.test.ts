@@ -277,7 +277,9 @@ describe('ExpressionField', () => {
     const view = await loaded(setup('', { users: [ada, bob], currentUser: bob }))
     // The start of Ada's id: ids are not searched.
     await type(view, `owner == @${ADA.slice(0, 4)}`)
-    expect(screen.getByText('No users found')).toHaveAttribute('role', 'status')
+    // Said by the field's one status, which stays in the page.
+    expect(view.container.querySelector('.expression-input > [role="status"]')).toHaveTextContent('No users found')
+    expect(view.container.querySelector('.expression-popup')).toHaveTextContent('No users found')
     expect(await fireEvent.keyDown(view.field, { key: 'ArrowDown' })).toBe(true)
     expect(await fireEvent.keyDown(view.field, { key: 'ArrowUp' })).toBe(true)
   })
@@ -307,21 +309,69 @@ describe('ExpressionField', () => {
     expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveAttribute('aria-disabled', 'true')
   })
 
-  // FR-AUTO-111: a load that fails is said, and tried again on Retry or online.
-  it('says when the editor does not load, and loads it on Retry or online', async () => {
+  // FR-AUTO-109: only a `user(` of its own is the call the mention
+  // writes, with the `)` that closes it.
+  it('writes a picked user over a user( just before the @, and its )', async () => {
+    const pick = async (text: string, caret = text.length) => {
+      await type(view, text)
+      view.field.editor.commands.setTextSelection(1 + caret)
+      await fireEvent.keyDown(view.field, { key: ' ', ctrlKey: true })
+      expect(screen.getByRole('listbox', { name: 'Users' })).toBeInTheDocument()
+      await fireEvent.keyDown(view.field, { key: 'Enter' })
+    }
+    const view = await loaded(setup('', { users: [ada, bob], currentUser: bob }))
+    await pick('owner == user(@)', 'owner == user(@'.length)
+    expect(view.onchange).toHaveBeenLastCalledWith(`owner == ${userCall(BOB)}`)
+    await pick('myuser(@')
+    expect(view.onchange).toHaveBeenLastCalledWith(`myuser(${userCall(BOB)}`)
+    await pick('x.user(@')
+    expect(view.onchange).toHaveBeenLastCalledWith(`x.user(${userCall(BOB)}`)
+  })
+
+  // FR-AUTO-111: a load that fails is said below the expression, which
+  // stays shown, and Retry loads the editor, which takes the focus.
+  it('says when the editor does not load, keeps the expression, and loads it on Retry', async () => {
     vi.mocked(loadExpressionEditor).mockRejectedValueOnce(new Error('offline'))
-    const view = setup()
+    const view = setup(`owner == ${userCall(ADA)}`, { users: [ada] })
     await vi.advanceTimersByTimeAsync(0)
-    expect(screen.getByRole('status')).toHaveTextContent("The editor didn't load.")
-    expect(view.container.querySelector('.expression-type')?.textContent?.trim()).toBe('')
+    expect(view.container.querySelector('.expression-load [role="status"]')).toHaveTextContent("The editor didn't load.")
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveTextContent('owner == @ada_l')
     expect(view.container.querySelector('.ProseMirror')).toBeNull()
-    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    const retry = screen.getByRole('button', { name: 'Retry' })
+    retry.focus()
+    await fireEvent.click(retry)
     const field = await loadedExpressionField('If 1')
-    expect(field.editor).toBeDefined()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(document.activeElement).toBe(field)
+    expect(field).toHaveTextContent('owner == @ada_l')
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
     expect(view.container.querySelector('.expression-load [role="status"]')?.textContent).toBe('')
-    view.unmount()
+  })
 
+  // FR-AUTO-111: a browser may keep a module that failed to load, so a
+  // retry that fails too is answered with a reload; no hint meanwhile.
+  it('offers to reload the page when a retry fails too', async () => {
+    vi.mocked(loadExpressionEditor)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockRejectedValueOnce(new Error('still offline'))
+    const view = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.container.querySelector('.expression-type')?.textContent?.trim()).toBe('')
+    const button = screen.getByRole('button', { name: 'Retry' })
+    button.focus()
+    await fireEvent.click(button)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(view.container.querySelector('.expression-load [role="status"]')).toHaveTextContent(
+      "The editor didn't load. Reload the page to edit.",
+    )
+    // The same button, now Reload, keeps the focus.
+    expect(button).toHaveAccessibleName('Reload')
+    expect(document.activeElement).toBe(button)
+    expect(view.container.querySelector('.ProseMirror')).toBeNull()
+  })
+
+  // FR-AUTO-111
+  it('loads it again when the device is back online', async () => {
     vi.mocked(loadExpressionEditor).mockRejectedValueOnce(new Error('offline'))
     setup()
     await vi.advanceTimersByTimeAsync(0)
@@ -329,5 +379,33 @@ describe('ExpressionField', () => {
     window.dispatchEvent(new Event('online'))
     await loadedExpressionField('If 1')
     expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  // FR-AUTO-111, FR-AUTO-033: a reader's field loads nothing and says
+  // nothing of a load; enabled again, it loads its editor.
+  it('says nothing of a failed load once the field is disabled', async () => {
+    let fail: (reason: Error) => void = () => {}
+    vi.mocked(loadExpressionEditor).mockImplementationOnce(
+      () => new Promise((_, reject) => (fail = reject)),
+    )
+    const view = setup('status')
+    await view.rerender({ disabled: true })
+    fail(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.queryByRole('button', { name: /Retry|Reload/ })).toBeNull()
+    expect(view.container.querySelector('.expression-load [role="status"]')?.textContent).toBe('')
+    await view.rerender({ disabled: false })
+    expect((await loadedExpressionField('If 1')).editor).toBeDefined()
+
+    view.unmount()
+    vi.mocked(loadExpressionEditor).mockRejectedValueOnce(new Error('offline'))
+    const failed = setup('status')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    await failed.rerender({ disabled: true })
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(failed.container.querySelector('.expression-load [role="status"]')?.textContent).toBe('')
+    await failed.rerender({ disabled: false })
+    expect((await loadedExpressionField('If 1')).editor).toBeDefined()
   })
 })

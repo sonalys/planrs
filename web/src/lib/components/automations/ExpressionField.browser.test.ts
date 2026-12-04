@@ -253,6 +253,52 @@ describe('ExpressionField in a browser', () => {
     expect(field.querySelector('.user-mention')).toHaveTextContent('@bob')
   })
 
+  // FR-AUTO-110: a mention dragged inside the field moves, whole and once.
+  it('moves a dragged mention without copying it', async () => {
+    const { field, onchange } = await setup(`(${userCall(ADA)}) == y `)
+    const { editor } = field
+    editor.commands.setTextSelection({ from: 2, to: 3 })
+    const mention = field.querySelector('.user-mention') as HTMLElement
+    const from = mention.getBoundingClientRect()
+    const data = new DataTransfer()
+    const at = (box: DOMRect | { left: number; top: number; height: number; width: number }) => ({
+      clientX: box.left + box.width / 2,
+      clientY: box.top + box.height / 2,
+    })
+    mention.dispatchEvent(new DragEvent('dragstart', { dataTransfer: data, bubbles: true, cancelable: true, ...at(from) }))
+    const end = editor.view.coordsAtPos(editor.state.doc.content.size - 1)
+    field.dispatchEvent(
+      new DragEvent('drop', {
+        dataTransfer: data,
+        bubbles: true,
+        cancelable: true,
+        clientX: end.right + 2,
+        clientY: (end.top + end.bottom) / 2,
+      }),
+    )
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith(`() == y ${userCall(ADA)}`)
+    expect(field.querySelectorAll('.user-mention')).toHaveLength(1)
+    // What was dropped ends where the field does.
+    expect(editor.state.selection.to).toBe(editor.state.doc.content.size - 1)
+  })
+
+  // FR-AUTO-109: undo takes back a pick that wrote over `user(`, apart
+  // from what was typed some time before it.
+  it('undoes a pick that wrote over user(', async () => {
+    const { field, onchange } = await setup()
+    await userEvent.click(field)
+    await userEvent.keyboard('user(@')
+    await screen.findByRole('listbox', { name: 'Users' })
+    // Past the history's grouping of edits close in time.
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    await userEvent.keyboard('{Enter}')
+    expect(onchange).toHaveBeenLastCalledWith(userCall(BOB))
+    await userEvent.keyboard('{Control>}z{/Control}')
+    expect(onchange).toHaveBeenLastCalledWith('user(@')
+    expect(field.querySelector('.user-mention')).toBeNull()
+  })
+
   it('undoes and redoes a picked user', async () => {
     const { field, onchange } = await setup()
     await userEvent.click(field)

@@ -104,11 +104,13 @@ The behavior is specified in
   field is a static line of text and mentions (`aria-disabled="true"`
   for a reader), with no editor. A load that fails is said below the
   field with Retry, and tried again when the device is back online
-  (`FR-AUTO-111`).
+  (`FR-AUTO-111`). A browser may keep a module that failed to load, and a
+  deploy may remove the chunk, so a retry that fails too offers to reload
+  the page instead.
 - **`user(` leads to the picker.** The completer offers `user(`, but its
   argument is an id nobody knows: accepting it writes `@` and lists the
   users, and picking one after a `user(` written by hand replaces that
-  `user(`. The list searches names only: an id's hex digits would match
+  `user(`, and a `)` right after it. The list searches names only: an id's hex digits would match
   nearly anyone.
 
 ## Consequences
