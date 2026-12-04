@@ -7,7 +7,10 @@ automation that uses other documents runs. DR-0070 (proposed) would
 supersede its named variables: an automation's context, the names its
 expressions use, and renaming them; values are written in place as chips,
 Rhai names of their ids, and an automation's values are derived from what
-names them.
+names them. DR-0071 (proposed) would amend its conditions and `old`: any
+value counts where a boolean is needed, `trigger` is gone, and the change
+is read through `old`, `added`, `removed`, and `edited` only in a rule
+whose events are all on that value.
 
 ## Context
 

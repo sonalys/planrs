@@ -48,7 +48,12 @@ and loses, is
 [DR-0066](../../docs/design/0066-automations-read-the-pages-own-blocks.md).
 Why an expression names a user by their id, `user("<id>")`, shown in the
 expression field as the mention a page shows, is
-[DR-0069](../../docs/design/0069-users-in-expressions.md).
+[DR-0069](../../docs/design/0069-users-in-expressions.md). Why an
+automation would be rules, each starting with an `on` header of events on
+the page's own values or of schedules, or one formula of assignments, with
+the change's values in scope only under a header on that value, is
+[DR-0071](../../docs/design/0071-automation-rules-and-scopes.md)
+(proposed).
 
 ## Actors
 
@@ -140,9 +145,13 @@ expression field as the mention a page shows, is
   reading the document as the ones before it left it: when every condition
   holds its actions write, and otherwise nothing is written. Writing the
   value a property or a field already holds shall run nothing.
+  *On acceptance of `FR-AUTO-171` (DR-0071), a change runs each rule of an
+  automation whose header it makes true, once, in the rules' order.*
 - **FR-AUTO-011** When a condition is not `true` or `false`, an expression
   fails or gives a number that is not finite, or a write fails, the system
   shall fail that run and write nothing of it.
+  *Its clause on a condition that is not `true` or `false` is withdrawn on
+  acceptance of `FR-AUTO-189` (DR-0071): a condition reads any value.*
 - **FR-AUTO-012** When a device receives an update from another device or
   from the server, the system shall run no automation for it on the
   receiving device.
@@ -154,6 +163,7 @@ expression field as the mention a page shows, is
 - **FR-AUTO-015** The system shall report every run to the device that
   made the change: the automation, and that it ran with the properties it
   changed, skipped at a condition, or failed with why.
+  *On acceptance of `FR-AUTO-173` (DR-0071), the report names the rule.*
 - **FR-AUTO-016** When two devices each change a document offline and run
   its automations, the system shall bring both to the same document once
   each holds the other's updates, running nothing again on the merge.
@@ -162,6 +172,8 @@ expression field as the mention a page shows, is
   (milliseconds since the Unix epoch), `today` (the UTC date,
   `YYYY-MM-DD`), and `trigger` (`#{ kind: "changed", handle }` or
   `#{ kind: "schedule" }`), as they were when the run started.
+  *Its `trigger` is withdrawn on acceptance of `FR-AUTO-162` (DR-0071): the
+  change is read through `old`, `added`, `removed`, and `edited`.*
 - **FR-AUTO-018** When an action sets a property, the system shall keep the
   property's type when the value fits it and otherwise store the value's
   own type, and remove the property for `()`, except the page's title,
@@ -177,6 +189,8 @@ expression field as the mention a page shows, is
   whether or not anyone has the document open, with the access of its
   author, writing its actions to the document as one stored update sent to
   every subscriber.
+  *On acceptance of `FR-AUTO-171` (DR-0071), the server runs the rules whose
+  schedules are due.*
 - **FR-AUTO-021** The system shall learn a document's scheduled automations
   from the stored update that changes them, give an automation whose
   definition changed that update's member as author and a next run a
@@ -189,11 +203,15 @@ expression field as the mention a page shows, is
 - **FR-AUTO-023** When the server was down past one or more due times, the
   system shall run each missed automation once when it is back, not once
   per missed time.
+  *Changed on acceptance of `FR-AUTO-179` (DR-0071): the run holds each
+  rule whose schedule was missed.*
 - **FR-AUTO-024** The system shall never run one due automation twice for
   one due time, also with several servers.
 - **FR-AUTO-025** The system shall answer a reader of a document with its
   scheduled automations: how often each runs, when it runs next (none for
   a schedule with no time left), and when it last ran with what result.
+  *Changed on acceptance of `FR-AUTO-181` (DR-0071): a next run for each
+  distinct schedule.*
 - **FR-AUTO-065** The system shall run an automation whose schedule is a
   cron pattern (minute, hour, day of the month, month, day of the week;
   `L` for the last day of the month, `#` for the nth weekday) at each time
@@ -212,6 +230,8 @@ expression field as the mention a page shows, is
 - **FR-AUTO-068** The system shall run an interval schedule a whole number
   of intervals after the server learnt it, however late a run started and
   whatever other schedules the automation has.
+  *Replaced on acceptance of `FR-AUTO-177` (DR-0071): `every` runs on the
+  clock of its time zone.*
 - **FR-AUTO-069** The system shall refuse to save a schedule that is not
   exactly one of an interval, a cron pattern with a time zone, or a date
   and time with a time zone, or whose pattern, date, or time zone cannot
@@ -227,6 +247,8 @@ expression field as the mention a page shows, is
   written there (`|item| …`, `|total, item| …`), and type its parameters
   from the list's items (and `reduce`'s initial value), its body (a boolean
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
+  *Its body, a boolean for `filter`, `all`, `any`, `count`, and `find`, is
+  any value on acceptance of `FR-AUTO-189` (DR-0071).*
 - **FR-AUTO-073** The system shall refuse to save an expression that writes
   a function anywhere other than as what a list function is given, that
   reads, inside the function, what the list function goes through or the
@@ -406,6 +428,8 @@ expression field as the mention a page shows, is
   object holding it), the system shall refuse it and name the trigger; one
   stored before keeps running (what it writes runs nothing, FR-AUTO-013)
   and can be turned off.
+  *Changed on acceptance of `FR-AUTO-175` (DR-0071): said of a header's
+  events and what the automation's rules write.*
 - **FR-AUTO-064** When a writer saves an enabled automation that watches a
   value another enabled automation of the page writes, or writes a value
   another enabled automation of the page watches, the system shall refuse
@@ -414,6 +438,8 @@ expression field as the mention a page shows, is
   automation is kept, and turning it on is refused while the other is on,
   the list showing it still off. Reading a value another automation writes
   is allowed.
+  *On acceptance of DR-0071, said of headers' events and a formula's
+  watched values.*
 
 ### Variables of the page
 
@@ -446,6 +472,8 @@ expression field as the mention a page shows, is
   included (DR-0066).
   *Its clause on a list of other documents is withdrawn on acceptance of
   `FR-CHECK-089` (DR-0068).*
+  *On acceptance of DR-0071, said of a rule with a schedule and of a
+  formula the server runs (`FR-AUTO-184`, `FR-AUTO-185`).*
 - **FR-AUTO-043** The system shall keep with an automation what the editor
   picked each variable as (its label, its block, its fields' labels), and
   nothing that checks or runs the automation shall depend on it.
@@ -464,6 +492,9 @@ expression field as the mention a page shows, is
   *Its clauses on a list of other documents and on a checklist one of
   whose entries points at a page are withdrawn on acceptance of
   `FR-CHECK-089` (DR-0068).*
+  *Changed on acceptance of `FR-AUTO-155` and `FR-AUTO-158` (DR-0071): only
+  a change of a value of the automation's own page starts a run; values of
+  other documents are read and written beside it.*
 - **FR-AUTO-045** The system shall let expressions read an object
   variable's values by field (`task.checked`), let a trigger name the
   object (a change to any field) or one field, and let an action name one
@@ -488,6 +519,9 @@ expression field as the mention a page shows, is
   value it changed (nothing when there was none), and the value itself for
   one it left alone and for a run on a schedule; the variable by its own
   name is the new value.
+  *Changed on acceptance of `FR-AUTO-162` and `FR-AUTO-163` (DR-0071): `old`
+  is read only in a rule whose events are all on its value, and gives
+  nothing for a value left alone or a run on a schedule.*
 - **FR-AUTO-054** The system shall name a value in the editor's fields by
   its path alone, call a row and an entry by their place ("Row 3", "Entry
   2") and never by what they hold, and show what one holds only as a look
@@ -509,6 +543,9 @@ expression field as the mention a page shows, is
   (`trigger.added`, `trigger.removed`, with `trigger.kind` and
   `trigger.handle`); and refuse such a trigger on a value that is neither
   and is no checklist of the page (`FR-AUTO-086`).
+  *Replaced on acceptance of `FR-AUTO-160` and `FR-AUTO-164` (DR-0071):
+  `#X.added` and `#X.removed` in a header, `added(#X)` and `removed(#X)` in
+  its rule.*
 - **FR-AUTO-057** The system shall let a writer pick another value of the
   page for a variable the automation already has, keeping its name and
   what names it.
@@ -640,6 +677,8 @@ expression field as the mention a page shows, is
   has or had; one entry when any of its fields changes or it is removed.
   A field the variable does not hold (an entry's indent, for a list or an
   entry of tick and label) fires nothing.
+  *On acceptance of `FR-AUTO-159` and `FR-AUTO-161` (DR-0071), said of a
+  header's events, a table's included.*
 - **FR-AUTO-086** The system shall fire an "added" or "removed" trigger on
   a checklist of the page when a change leaves it holding an entry it did
   not hold, or without one it held, and give expressions each such entry
@@ -648,6 +687,9 @@ expression field as the mention a page shows, is
   checklist is removed from the one and added to the other; entries
   reordered within one are neither. Such a trigger on a list of other
   documents shall be refused.
+  *On acceptance of `FR-AUTO-160` and `FR-AUTO-164` (DR-0071), said of a
+  header's `.added` and `.removed` and of `added(#X)` and `removed(#X)`;
+  `trigger.added` and `trigger.removed` are gone.*
 - **FR-AUTO-087** The system shall run an automation for a change of the
   page's blocks (a field changed; an entry added, removed with its fields,
   moved to another checklist, or reordered) only on the device whose own
@@ -704,6 +746,8 @@ expression field as the mention a page shows, is
   different types (`abs` of a dictionary's value), shall give a type not
   known; Rhai the checker does not read shall run unchecked, with a
   warning.
+  *Its clause on a condition that does not give a boolean is withdrawn on
+  acceptance of `FR-AUTO-189` (DR-0071).*
 - **FR-AUTO-048** The system shall tell what can be written at a place in
   an expression: the names, the fields of an object after a `.`, and the
   functions that take the type before a `.`, each with its types, those
@@ -736,6 +780,8 @@ expression field as the mention a page shows, is
   (`a ?? b`), and an object built in an expression (`#{ name: value }`,
   merged with `+`), which fits where an object is needed when every field
   it names is one of that object's, of that field's type.
+  *Its condition, a boolean, is any value on acceptance of `FR-AUTO-189`
+  (DR-0071).*
 - **FR-AUTO-100** Wherever the system names a type to a writer (a problem
   the checker finds, a completion's detail, a run's failure, the picker's
   type of a node, a variable's description), it shall name a list's type
@@ -833,6 +879,8 @@ then they stand as written.
   changed, nothing when there was none, and the value itself for one it
   left alone and for a run on a schedule), of the chip's type, refusing
   anything else in its brackets there; the completer shall offer `old(`.
+  *Changed by `FR-AUTO-162`, `FR-AUTO-163`, and `FR-AUTO-170` (DR-0071):
+  `old(#X)` only in a rule whose events are all on X, offered only there.*
 - **FR-AUTO-114** (proposed, DR-0070) The system shall take an
   automation's values from what names them, each value once however often
   it is named: the chips of its expressions (none in text or a comment),
@@ -871,6 +919,8 @@ then they stand as written.
   blocks, its checklists and tables included: triggers come only from the
   automation's own page, as a later record on triggers holds), and a
   trigger on a list the choice of any field or one field.
+  *Its trigger clause is withdrawn by `FR-AUTO-193` (DR-0071): a rule's
+  events are picked in its card.*
 - **FR-AUTO-120** (proposed, DR-0070) When an action sets a text or a
   link value, or adds to a list of text, the system shall let the writer
   type its value as text, without quotes, `#` inserting a chip of a value,
@@ -895,6 +945,274 @@ then they stand as written.
   system shall rewrite the chips of the copy's automations that name the
   page or its blocks to name the copy and its copied blocks, and leave a
   chip naming another page as it is.
+
+### Rules and their headers (proposed, DR-0071)
+
+These requirements are proposed; each is accepted with the package of
+DR-0071 that delivers it, once the user has decided the record's open
+questions; one that waits on an open question says which. An automation
+is a list of **rules**; a rule's **header** (`on …`) is its **events**,
+separated by commas, each a change of a value of the page or a schedule;
+an automation whose rules all have a header runs them as **handlers**, and
+one rule with no header, of assignments only, is a **formula**. `#X` is a
+value written in place as a chip (DR-0070).
+
+When they are accepted, `FR-AUTO-056` (added and removed triggers,
+`trigger.added`, `trigger.removed`) is replaced by `FR-AUTO-160` and
+`FR-AUTO-164`, and `FR-AUTO-068` (an interval counted from when the server
+learnt it) by `FR-AUTO-177`; the trigger clause of `FR-AUTO-118` is
+withdrawn (a rule's events are picked in its card, `FR-AUTO-193`); and
+these change:
+
+- `FR-AUTO-053` and `FR-AUTO-113`: `old` is read only in its value's scope
+  (`FR-AUTO-162`, `FR-AUTO-163`), and no longer gives a value the change
+  left alone, or a run on a schedule, the value itself;
+- `FR-AUTO-011`, `FR-AUTO-047`, `FR-AUTO-059`, `FR-AUTO-072`: a condition,
+  `if`'s condition, and a test function's body read any value
+  (`FR-AUTO-189`), so none fails or is refused for not being a boolean;
+- `FR-AUTO-010`, `FR-AUTO-015`: a change runs each matching rule once, in
+  the rules' order, and a run's report names the rule;
+- `FR-AUTO-017`: `trigger` is gone; the change is read through `old`,
+  `added`, `removed`, and `edited`;
+- `FR-AUTO-044`: only a change of a value of the automation's own page
+  starts a run; other documents are read and written beside the write;
+- `FR-AUTO-045`, `FR-AUTO-082`, `FR-AUTO-085`, `FR-AUTO-086`,
+  `FR-AUTO-092`: what they say of triggers they say of a header's events,
+  a field's event on a table's rows added and removed included;
+- `FR-AUTO-063`, `FR-AUTO-064`, `FR-AUTO-079`: the loop rules are over
+  headers' events and a formula's watched values (`FR-AUTO-175`);
+- `FR-AUTO-020`, `FR-AUTO-021`, `FR-AUTO-023`, `FR-AUTO-025`: the server
+  runs the rules whose schedules are due, an automation may hold several
+  schedules, a catch-up runs each missed schedule's rules, and the status
+  is told per schedule (`FR-AUTO-171`, `FR-AUTO-179`, `FR-AUTO-181`);
+- `FR-AUTO-042`: said of a rule with a schedule and of a formula the server
+  runs;
+- `FR-AUTO-065`–`FR-AUTO-067`, `FR-AUTO-069`, `FR-AUTO-070`: a schedule is
+  a header's event, in its own time zone or UTC (`FR-AUTO-176`);
+- `FR-AUTO-004`, `FR-AUTO-005`, `FR-AUTO-007`, `FR-AUTO-008`: what is known
+  of an automation, where it runs (offline for its value events, on the
+  server for its schedules, both in one automation), what is refused, and
+  the listing, `on … { … }` a rule;
+- `FR-AUTO-030`, `FR-AUTO-031`: the list says when each automation runs in
+  words, and the editor builds rules or a formula (`FR-AUTO-192`–
+  `FR-AUTO-196`);
+- `FR-AUTO-083`, `FR-AUTO-114`: a For each goes through the change's parts
+  too, and an automation's values are derived from its headers as well.
+
+Until then they stand as written.
+
+- **FR-AUTO-150** (proposed, DR-0071) The system shall keep an automation
+  as a list of rules, each an optional header, conditions, and actions, and
+  run it as handlers when every rule has a header, or as a formula when it
+  is one rule with none.
+- **FR-AUTO-151** (proposed, DR-0071) When an automation is written with
+  no rule, with rules with a header beside rules without one, or with more
+  than one rule without a header, the system shall refuse it as one that
+  cannot run (`FR-AUTO-007`) and name the rule.
+- **FR-AUTO-152** (proposed, DR-0071) When an automation is written with
+  more than 16 rules, a header of more than 8 events or of more than 2,048
+  bytes as written, or more than 8 distinct schedules over its headers, the
+  system shall refuse it as one that cannot run and name the part.
+- **FR-AUTO-153** (proposed, DR-0071) The system shall read a header as
+  events separated by commas, each `#X.changed`, `#X.<field>.changed` (a
+  checklist's `checked` or `label`, or a table's column chip),
+  `#X.added`, `#X.removed`, `schedule("<pattern>"[, "<zone>"])`,
+  `every(<interval>[, "<zone>"])`, or `at("<date> <time>"[, "<zone>"])`,
+  each argument a literal, and refuse anything else at the event, with the
+  forms an event takes.
+- **FR-AUTO-154** (proposed, DR-0071) When a header names one event twice,
+  the system shall count it once and warn at the second.
+- **FR-AUTO-155** (proposed, DR-0071) When a header names a value of
+  another page, a chip pasted from another page included, the system shall
+  refuse it at the event and say that the value may be read inside the
+  rule, never watched.
+- **FR-AUTO-156** (proposed, DR-0071) When a header names `.added` or
+  `.removed` of a value that gains and loses nothing (a single value, a
+  field, a table), or a field of a value that is no checklist or table, or
+  one its entries lack, the system shall refuse it at the event and say
+  which events that value has.
+  *Pending open question 1 of DR-0071 (a table's `.added` and `.removed`).*
+- **FR-AUTO-157** (proposed, DR-0071) When `schedule`, `every`, or `at` is
+  written anywhere but a header, the system shall refuse it there.
+- **FR-AUTO-158** (proposed, DR-0071) When a member's device changes a
+  value of the page, the system shall run the rules whose header holds an
+  event the change makes true, and no other: a value read inside a rule,
+  and not named in its header, starts nothing.
+- **FR-AUTO-159** (proposed, DR-0071) The system shall make `#X.changed`
+  true for any change of what X reads: a property's new value, and, for a
+  checklist of the page or a table, a field of an entry or a row, an entry
+  or a row added or removed, or their order.
+- **FR-AUTO-160** (proposed, DR-0071) The system shall make `#X.added` and
+  `#X.removed` true when a change leaves X holding an entry, an item, or a
+  key it did not hold, or without one it held (an item counted as often as
+  it is there; an entry moved to another checklist removed from the one and
+  added to the other; a reorder neither).
+  *Pending open question 1 of DR-0071.*
+- **FR-AUTO-161** (proposed, DR-0071) The system shall make
+  `#X.<field>.changed` true when that field of any entry or row of X reads
+  otherwise after a change, an entry or a row added or removed with a value
+  in that field counting as one whose field changed.
+  *Pending open question 1 of DR-0071.*
+- **FR-AUTO-162** (proposed, DR-0071) The system shall accept `old(#X)`,
+  `added(#X)`, `removed(#X)`, and `edited(#X)` in a rule only when every
+  event of its header is an event on X, and refuse each anywhere else (in a
+  rule whose header names another value or a schedule, in a formula, and
+  as a member, `#X.added`, after a checklist or a table) at the call, saying
+  which header would allow it.
+  *Pending open question 8 of DR-0071 (functions beside methods).*
+- **FR-AUTO-163** (proposed, DR-0071) The system shall give `old(#X)` the
+  value X held before the change that started the rule, of X's type:
+  nothing when it held none, and a checklist's entries or a table's rows as
+  they were.
+- **FR-AUTO-164** (proposed, DR-0071) The system shall give `added(#X)` and
+  `removed(#X)` a value of X's kind holding only what the change added to X
+  or removed from it (entries, items as often as they were added or
+  removed, or keys with their values), a removed one as it was, and an
+  empty one when there is none.
+  *Pending open question 1 of DR-0071.*
+- **FR-AUTO-165** (proposed, DR-0071) The system shall give `edited(#X)`,
+  for a checklist or a table, the entries or rows X held before and after
+  the change whose fields read otherwise, in their order, and no entry or
+  row the change added, removed, or only moved.
+  *Pending open question 2 of DR-0071.*
+- **FR-AUTO-166** (proposed, DR-0071) When `added` or `removed` is given a
+  single value or a table, or `edited` anything but a checklist or a table,
+  the system shall refuse it at the call.
+  *Pending open question 1 of DR-0071.*
+- **FR-AUTO-167** (proposed, DR-0071) The system shall give
+  `old(item.field)`, for an item of `#X` in a rule whose events are all on
+  X or an item of `edited(#X)` (or of what a list function that keeps its
+  items gives of either), the field as it was before the change, and
+  nothing for an entry or a row the change added.
+  *Pending open question 2 of DR-0071.*
+- **FR-AUTO-168** (proposed, DR-0071) When `old(item.field)` reads an item
+  of `added(#X)`, of `removed(#X)`, or of any other list, the system shall
+  refuse it at the call.
+- **FR-AUTO-169** (proposed, DR-0071) When a For each goes through
+  `removed(#X)` and writes a field of its item, the system shall refuse
+  that write.
+- **FR-AUTO-170** (proposed, DR-0071) The system shall offer `old(`,
+  `added(`, `removed(`, and `edited(` only in a rule where they are in
+  scope, and each only for a value that has that part.
+
+### Runs of several rules (proposed, DR-0071)
+
+- **FR-AUTO-171** (proposed, DR-0071) When one change, or one minute on the
+  server, makes events of several rules of an automation true, the system
+  shall run the automation once, each such rule once however many of its
+  events are true, in the order of its rules.
+- **FR-AUTO-172** (proposed, DR-0071) The system shall give every rule of a
+  run the values as they were when the run started, and make their writes
+  in order, each on what the earlier ones wrote.
+  *Pending open question 3 of DR-0071 (two rules setting one value).*
+- **FR-AUTO-173** (proposed, DR-0071) When any rule of a run fails, the
+  system shall write nothing of the run, and report the rule that failed
+  and why.
+- **FR-AUTO-174** (proposed, DR-0071) When a run fails, the system shall
+  say why at the place of the written text it comes from (the rule, the
+  part, and the range in it), naming each value by its current name, never
+  by a name the run gives it.
+- **FR-AUTO-175** (proposed, DR-0071) When a writer saves an enabled
+  automation one of whose header events overlaps a value one of its own
+  rules writes (`FR-AUTO-079`), the system shall refuse it, name the event
+  and the write, and suggest the narrower event that would not overlap
+  where there is one.
+
+### Schedules in headers (proposed, DR-0071)
+
+- **FR-AUTO-176** (proposed, DR-0071) The system shall read each schedule
+  of a header in the time zone it names, and in UTC when it names none.
+- **FR-AUTO-177** (proposed, DR-0071) The system shall run
+  `every(<interval>)` on the clock of its zone: an interval shorter than a
+  day at the minutes of each day whose count since midnight is a multiple
+  of it, a whole number of weeks at midnight on the Mondays whose count of
+  weeks since 1970-01-05 is a multiple of it, and another whole number of
+  days at midnight on the days whose count since 1970-01-01 is a multiple
+  of it.
+  *Pending open question 5 of DR-0071.*
+- **FR-AUTO-178** (proposed, DR-0071) When `every` is written with an
+  interval shorter than a day that does not divide a day, or longer than a
+  day and no whole number of days, the system shall refuse it at the event
+  and offer a cron pattern instead.
+  *Pending open question 5 of DR-0071.*
+- **FR-AUTO-179** (proposed, DR-0071) When the server was down past due
+  times of an automation's schedules, the system shall run it once when it
+  is back, with each rule whose schedule it missed.
+- **FR-AUTO-180** (proposed, DR-0071) When a header's `at` names a date and
+  time already past, the system shall warn at the event that it will not
+  run.
+- **FR-AUTO-181** (proposed, DR-0071) The system shall answer a reader of a
+  document with each distinct schedule of its automations: when it runs
+  next (none for one with no time left, a past `at` saying so), beside the
+  automation's last run and its result.
+
+### Formulas (proposed, DR-0071)
+
+- **FR-AUTO-182** (proposed, DR-0071) The system shall hold a formula as
+  assignments only, each setting a value to what an expression gives, and
+  refuse in a formula a condition, an addition to a list, or a For each,
+  saying how to write it.
+  *Pending open question 4 of DR-0071 (what a formula owns).*
+- **FR-AUTO-183** (proposed, DR-0071) When a member's device changes a
+  value of the page that a formula reads and does not write, the system
+  shall run it, at the grain of what it reads (`#Tasks.count(|t|
+  t.checked)` on a tick or an entry added or removed, not on a label); a
+  value of another page it reads starts nothing.
+  *Pending open question 4 of DR-0071.*
+- **FR-AUTO-184** (proposed, DR-0071) When a formula reads `today`, the
+  system shall also run it on the server at midnight UTC.
+- **FR-AUTO-185** (proposed, DR-0071) When a formula compares `now` with a
+  value (`now > #Due`, `#Due - now < time.day`, `time.since(#Start) > …`,
+  `time.till(#Due) < …`), the system shall run it on the server once at the
+  minute that comparison turns true (the minute after, for `<` and `>`),
+  computed again whenever a value it reads changes, and never twice for one
+  instant.
+- **FR-AUTO-186** (proposed, DR-0071) When a formula reads `now` other
+  than in such a comparison, or a rule compares a time with `now` or
+  `today` under a header with no schedule, the system shall warn there that
+  it is computed only when the values that start it change.
+- **FR-AUTO-187** (proposed, DR-0071) When a formula's assignment adds to
+  the list it writes (`#Log = #Log.append(…)`), the system shall warn there
+  that it adds again at every run.
+- **FR-AUTO-188** (proposed, DR-0071) When a formula watches no value and
+  reads no time, the system shall warn that it never runs.
+
+### Any value as a condition (proposed, DR-0071)
+
+- **FR-AUTO-189** (proposed, DR-0071) Where a boolean is needed (a
+  condition, the condition of `if`, an operand of `&&`, `||`, or `!`, and
+  the body of the function `filter`, `all`, `any`, `count`, or `find` is
+  given), the system shall read any value as true unless it is its zero
+  value: false, 0, 0.0, empty text, an empty list, an empty dictionary or
+  object, a duration of no time, or nothing.
+- **FR-AUTO-190** (proposed, DR-0071) The system shall give an expression
+  `truthy(x)`, the boolean `x` counts as where a boolean is needed, typed,
+  offered, and run as every function of the catalog is.
+- **FR-AUTO-191** (proposed, DR-0071) When a condition is Rhai the checker
+  does not read, the system shall read the value it gives as `FR-AUTO-189`
+  says, rather than fail the run when it is no boolean.
+
+### Rules and formulas in the editor (proposed, DR-0071)
+
+- **FR-AUTO-192** (proposed, DR-0071) When a writer creates an automation,
+  the system shall let them choose rules or a formula.
+- **FR-AUTO-193** (proposed, DR-0071) The system shall show each rule of an
+  automation of rules as a group named "On" holding its events, each a
+  button showing its value and event that opens the picker's tree on that
+  value with the event to pick (changed, added, removed; any field or one
+  field), a way to add an event (a value of the page or a schedule), and
+  then its conditions and actions.
+- **FR-AUTO-194** (proposed, DR-0071) The system shall let a writer move a
+  rule up and down by buttons that, at the first and the last rule, say
+  why they do nothing, keeping the focus on the button pressed and saying
+  the new order once.
+- **FR-AUTO-195** (proposed, DR-0071) The system shall show a formula as
+  its assignments, each a value picked as its target and an expression,
+  with, read-only, when it runs in words: the values it watches, its
+  midnight check, and its wake-ups.
+- **FR-AUTO-196** (proposed, DR-0071) When a writer turns a formula into
+  rules, the system shall put its assignments in one rule with an empty
+  header, which is refused on saving until it has an event.
 
 ## Non-functional requirements
 
@@ -1128,6 +1446,55 @@ then they stand as written.
   `AutomationsPage.test.ts`, and `tests/postgres_repository.rs`, and a
   duplicated page's automations naming the copy (package 6: `FR-AUTO-115`,
   `FR-AUTO-129`).
+- `FR-AUTO-150`–`FR-AUTO-196` (proposed, DR-0071) — tests to come with the
+  record's packages. The table test: `the_worked_examples_come_to_what_the_design_says`
+  in the crate's `src/lib.rs`, the proof of concept's worked examples (1–9,
+  8b, 10a, 10b, and 11–15) and refusals (each automation, its changes and
+  firings, the rules each run ran, skipped, or failed, what it wrote, and
+  the problems and warnings told), carried over from branch
+  `planrs-poc-scopes` (T2). Truthiness (L1: `FR-AUTO-189`–`FR-AUTO-191`):
+  `every_value_is_true_but_its_zero` in `src/dsl/service/check.rs` (each
+  zero value and each other kind, typed, rewritten with `truthy`, and run;
+  a boolean operand left as written), `truthy` in
+  `every_entry_gives_what_the_catalog_says` and
+  `every_entry_takes_a_value_that_is_not_there`, and
+  `a_condition_the_checker_cannot_read_is_read_by_its_value` in
+  `src/lib.rs`. Headers and scope (T1: `FR-AUTO-153`–`FR-AUTO-157`,
+  `FR-AUTO-162`–`FR-AUTO-170`): `headers_read_their_events` in
+  `src/dsl/service/header.rs` (every form with chips, zones, and durations;
+  an event twice; another page's value; an event a value lacks; a schedule
+  outside a header; nine events; an empty header; places in UTF-16 units),
+  `the_scope_rule_is_told_at_the_call` and `the_changes_parts_are_typed` in
+  `src/dsl/service/check.rs`, `the_changes_parts_are_offered_in_scope` in
+  `src/dsl/service/complete.rs`, and `reads_are_known_to_the_field` in
+  `src/dsl/service/reads.rs`. Rules and runs (T2: `FR-AUTO-150`–
+  `FR-AUTO-152`, `FR-AUTO-158`–`FR-AUTO-161`, `FR-AUTO-171`–
+  `FR-AUTO-175`, `FR-AUTO-182`, `FR-AUTO-183`, `FR-AUTO-186`–
+  `FR-AUTO-188`): `rules_are_data` and
+  `a_run_reads_one_snapshot_and_writes_all_or_nothing` and
+  `a_run_error_lands_on_the_written_text` in `src/lib.rs`;
+  `a_change_runs_each_matching_rule_once` and
+  `only_the_pages_own_values_start_a_run` in `src/crdt.rs`; through WASM,
+  `automations.test.ts` and `automationRunner.test.ts`. Schedules (T3:
+  `FR-AUTO-176`–`FR-AUTO-181`): `intervals_are_aligned_to_the_clock` and
+  `rules_due_tells_which_schedules_are_due` in `src/schedule.rs` (on the
+  hour, at midnight, a step restarting at midnight, weeks on Mondays, a
+  zone's midnight in winter and summer, the days the clocks change);
+  `schedules_due_in_one_minute_make_one_run`,
+  `missed_schedules_run_each_of_their_rules_once`, and
+  `the_status_tells_each_schedule` in `src/controller/automations_tests.rs`;
+  `several_schedules_are_projected_once` in `tests/postgres_repository.rs`.
+  Time in formulas (T3b: `FR-AUTO-184`, `FR-AUTO-185`):
+  `a_formula_reading_today_runs_at_midnight_utc` and
+  `a_wake_up_fires_once_at_its_minute` (the minute after for a strict
+  comparison, computed again when a value changes, not again for the same
+  instant) in `src/controller/automations_tests.rs`. The editor (T4:
+  `FR-AUTO-192`–`FR-AUTO-196`): `AutomationsPage.test.ts` (the mode chosen
+  at creation, a rule's group and its events, moving rules with the focus
+  kept and the order said once, a formula's "Runs when", a formula turned
+  into rules) and `ValueTreePicker.browser.test.ts` in Chromium (an event
+  picked with its kind and field); running app ("Feature tour"): a rule on
+  a checklist's ticks and a formula of progress built, saved, and run.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration
