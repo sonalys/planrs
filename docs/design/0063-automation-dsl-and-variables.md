@@ -5,8 +5,9 @@ changes its handle (a variable may name another document's property, or be
 an object), its editor (expressions, not comparison blocks), and where an
 automation that uses other documents runs. DR-0070 (proposed) would
 supersede its named variables: an automation's context, the names its
-expressions use, and renaming them; values are written in place by their
-address, and an automation's values are derived from what names them.
+expressions use, and renaming them; values are written in place as chips,
+Rhai names of their ids, and an automation's values are derived from what
+names them.
 
 ## Context
 
