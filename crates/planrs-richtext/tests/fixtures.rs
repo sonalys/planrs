@@ -430,7 +430,11 @@ fn definitions() -> Vec<Fixture> {
             concat!(
                 r#"<p><b>a<br/>c</b> <b>d</b><br/>e <i>f</i><br/><u>g</u> "#,
                 r#"<s>h</s><br/><mention label="M" user="u1"/> "#,
-                r#"<code>x<br/><br/>y</code> <link href="h"><i>p<br/></i>q<br/></link>r<b>z</b><br/></p>"#,
+                r#"<code>x<br/><br/>y</code> "#,
+                // The next text shares an inner mark only: the br keeps
+                // open the outermost-first prefix both open, here none.
+                r#"<b>j</b><br/><link href="h"><b>k</b></link> <b><i>l</i></b><br/><i>m</i> "#,
+                r#"<link href="h"><i>p<br/></i>q<br/></link>r<b>z</b><br/></p>"#,
             ),
         ),
         // Content rules, kept.

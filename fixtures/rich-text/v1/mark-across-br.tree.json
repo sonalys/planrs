@@ -113,6 +113,55 @@
           },
           {
             "attributes": {
+              "b": {}
+            },
+            "insert": "j"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {},
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "k"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "b": {},
+              "i": {}
+            },
+            "insert": "l"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "i": {}
+            },
+            "insert": "m"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
               "i": {},
               "link": {
                 "href": "h",
