@@ -5,7 +5,7 @@
 //! A chip is a call written exactly `value("<address>")` or
 //! `old("<address>")`: the name, not after a `.`, then `(`, one string
 //! literal on one line whose escapes the checker's tokenizer reads
-//! (`\\ \" \' \n \r \t \xHH`), and `)`. Any other call of either name
+//! (`\\ \" \n \r \t \xHH`), and `)`. Any other call of either name
 //! (`value ("…")`, `value(x)`, `x.value("…")`) is a call that is no chip.
 //!
 //! Code is told from text as Rhai tells it: string and character literals
@@ -307,8 +307,10 @@ fn trivia(chars: &Chars, mut index: usize) -> (usize, bool) {
     loop {
         match (chars.get(index), chars.get(index + 1)) {
             (Some(c), _) if c.is_whitespace() => index += 1,
+            // To the end of the line: a line feed or a carriage return, as
+            // Rhai reads one.
             (Some('/'), Some('/')) => {
-                while chars.get(index).is_some_and(|c| c != '\n') {
+                while chars.get(index).is_some_and(|c| c != '\n' && c != '\r') {
                     index += 1;
                 }
                 if chars.get(index).is_none() {
@@ -342,13 +344,20 @@ fn trivia(chars: &Chars, mut index: usize) -> (usize, bool) {
 
 /// Past the string or character literal whose `quote` is at `index`: its
 /// closing quote, an unescaped line break (which is code), or the end; and
-/// whether it ended before the end of the text.
+/// whether it ended before the end of the text. A backslash escapes the
+/// next character, and a line break after it (`\r\n` too) goes on to the
+/// next line.
 fn literal(chars: &Chars, mut index: usize, quote: char) -> (usize, bool) {
     index += 1;
     loop {
         match chars.get(index) {
             None => return (index, false),
             Some('\n') => return (index, true),
+            Some('\\')
+                if chars.get(index + 1) == Some('\r') && chars.get(index + 2) == Some('\n') =>
+            {
+                index += 3;
+            }
             Some('\\') => index += 2,
             Some(c) if c == quote => return (index + 1, true),
             Some(_) => index += 1,

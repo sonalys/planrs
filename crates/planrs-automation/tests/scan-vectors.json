@@ -397,13 +397,25 @@
     },
     {
       "name": "escapes the checker reads",
-      "text": "value(\"\\x41\\t\\\"\\\\\\n\\r\\'\")",
+      "text": "value(\"\\x41\\t\\\"\\\\\\n\\r\")",
       "calls": [
         {
           "kind": "value",
           "from": 0,
-          "to": 25,
-          "address": "A\t\"\\\n\r'"
+          "to": 23,
+          "address": "A\t\"\\\n\r"
+        }
+      ]
+    },
+    {
+      "name": "an escaped single quote is no escape of a string",
+      "text": "value(\"a\\'b\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 0,
+          "to": 6,
+          "address": null
         }
       ]
     },
@@ -530,6 +542,40 @@
           "address": null
         }
       ]
+    },
+    {
+      "name": "a carriage return ends a line comment",
+      "text": "// note\rvalue(\"a\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 8,
+          "to": 18,
+          "address": "a"
+        }
+      ]
+    },
+    {
+      "name": "a line continuation with a carriage return",
+      "text": "\"a\\\r\nb\" + value(\"x\")",
+      "calls": [
+        {
+          "kind": "value",
+          "from": 10,
+          "to": 20,
+          "address": "x"
+        }
+      ]
+    },
+    {
+      "name": "a call inside a line continued with a carriage return",
+      "text": "\"a\\\r\nvalue(\"x\")\"",
+      "calls": []
+    },
+    {
+      "name": "a call inside a line continued",
+      "text": "\"a\\\nvalue(\"x\")\"",
+      "calls": []
     },
     {
       "name": "nothing",

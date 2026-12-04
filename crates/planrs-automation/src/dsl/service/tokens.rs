@@ -164,9 +164,10 @@ fn template(chars: &Chars, start: usize, depth: usize) -> Option<(Tok, usize)> {
         return None;
     }
     let mut index = start + 1;
+    // A line break right after it, `\r\n` or either alone, as Rhai does.
     match (chars.get(index), chars.get(index + 1)) {
         (Some('\r'), Some('\n')) => index += 2,
-        (Some('\n'), _) => index += 1,
+        (Some('\n' | '\r'), _) => index += 1,
         _ => {}
     }
     let mut text = String::new();
@@ -259,8 +260,8 @@ fn number(chars: &Chars, start: usize) -> Option<(Tok, usize)> {
     Some((tok, index))
 }
 
-/// A double-quoted string literal with the escapes `\\ \" \' \n \r \t
-/// \xHH`.
+/// A double-quoted string literal with the escapes `\\ \" \n \r \t
+/// \xHH` (Rhai refuses `\'` in one).
 pub(super) fn string(chars: &Chars, start: usize) -> Option<(String, usize)> {
     let mut index = start + 1;
     let mut text = String::new();
@@ -275,7 +276,6 @@ pub(super) fn string(chars: &Chars, start: usize) -> Option<(String, usize)> {
                 text.push(match escape {
                     '\\' => '\\',
                     '"' => '"',
-                    '\'' => '\'',
                     'n' => '\n',
                     'r' => '\r',
                     't' => '\t',
@@ -397,6 +397,8 @@ mod tests {
             "1..2",
             "// c",
             "\"\\u0041\"",
+            // Rhai refuses `\'` in a string.
+            "\"a\\'b\"",
             "\"open",
         ] {
             assert_eq!(toks(text), None, "{text}");
@@ -435,6 +437,8 @@ mod tests {
         assert_eq!(toks("`\\${x}`"), Some(vec![Tok::Str("${x}".into())]));
         assert_eq!(toks("`$ {x} $`"), Some(vec![Tok::Str("$ {x} $".into())]));
         assert_eq!(toks("`\na\r\nb`"), Some(vec![Tok::Str("a\nb".into())]));
+        assert_eq!(toks("`\r\nab`"), Some(vec![Tok::Str("ab".into())]));
+        assert_eq!(toks("`\rab\rc`"), Some(vec![Tok::Str("ab\rc".into())]));
         assert_eq!(toks("``"), Some(vec![Tok::Str(String::new())]));
         assert_eq!(toks("`a\\`"), Some(vec![Tok::Str("a\\".into())]));
         // `${…}` is code.

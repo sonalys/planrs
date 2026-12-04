@@ -56,7 +56,8 @@ The behavior is specified in
    handle as JSON (DR-0063's `Handle`: `kind`, where it is, its type, and
    `source`, what the editor picked it as, `source.label` the name it had
    then), written as a string literal using only the escapes the checker's
-   tokenizer reads (`\\ \" \' \n \r \t \xHH`; no `\u`). The checker types
+   tokenizer reads (`\\ \" \n \r \t \xHH`; no `\'`, which Rhai refuses in a
+   string, and no `\u`). The checker types
    it with the handle's type and accepts it only with one literal address,
    refusing anything else at the argument, as `user("<id>")` is
    (DR-0069). The label is the last-known name: a rename redraws the chip
