@@ -62,7 +62,7 @@ function listIds(document: WasmCrdtDocument, name: string): unknown[] {
  * blocks inside it, at every depth (FR-COLLAB-035, FR-COLLAB-036), so
  * siblings keep their display order.
  */
-export function shownBlocksOf(snapshot: Snapshot): unknown[] {
+function shownBlocksOf(snapshot: Snapshot): unknown[] {
   const inside = snapshot.inside ?? {}
   const shown: unknown[] = []
   const seen = new Set<string>()
