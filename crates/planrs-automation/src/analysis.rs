@@ -427,7 +427,7 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                         part,
                         format!("'{property}' is not content an automation may touch"),
                     ));
-                } else if slot.path.iter().any(|key| key.trim().is_empty()) {
+                } else if slot.path.iter().any(String::is_empty) {
                     problems.push(Problem::new(
                         part,
                         format!("{called} names an entry with no key"),

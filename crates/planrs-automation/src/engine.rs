@@ -71,10 +71,16 @@ const OVER_LIMIT: &str = "the expression takes too many operations";
 /// Runs `body` as one run: every expression it evaluates draws on one
 /// budget of [`MAX_RUN_OPERATIONS`] (DR-0065).
 pub(crate) fn run_budget<T>(body: impl FnOnce() -> T) -> T {
-    let before = BUDGET.replace(MAX_RUN_OPERATIONS);
-    let result = body();
-    BUDGET.set(before);
-    result
+    /// Puts the budget back however the run ends, a caught panic too, so
+    /// what the thread evaluates next is not left without one.
+    struct Restore(u64);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BUDGET.set(self.0);
+        }
+    }
+    let _restore = Restore(BUDGET.replace(MAX_RUN_OPERATIONS));
+    body()
 }
 
 /// The engine expressions run on. Built raw, with only the packages an
@@ -237,6 +243,8 @@ pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, Stri
 fn stopped(error: &rhai::EvalAltResult) -> Option<String> {
     match error {
         rhai::EvalAltResult::ErrorTerminated(why, ..) => Some(why.to_string()),
+        // Rhai's own count of an expression's operations, outside lambdas.
+        rhai::EvalAltResult::ErrorTooManyOperations(..) => Some(OVER_LIMIT.to_owned()),
         rhai::EvalAltResult::ErrorInFunctionCall(_, _, inner, ..) => stopped(inner),
         _ => None,
     }

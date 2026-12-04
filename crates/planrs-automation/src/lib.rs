@@ -441,6 +441,8 @@ mod tests {
             );
             let started = std::time::Instant::now();
             let result = engine::evaluate(&mut values, &ast);
+            // Without `sync`, a shared value is an `Rc`, not an `Arc`.
+            let _: std::rc::Rc<()> = rhai::Shared::new(());
             assert!(
                 started.elapsed() < std::time::Duration::from_millis(40),
                 "{expression} waited"

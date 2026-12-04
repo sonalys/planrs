@@ -48,23 +48,25 @@ const READS_AT_ONCE = 8
 
 /**
  * The members of an automation's lists as the page holds them now
- * (DR-0065), or why it cannot run: a list whose block the page no longer
- * holds, or one with too many items (it would read none of them).
+ * (DR-0065), and why it cannot run, if it cannot: a list whose block the
+ * page no longer holds (none of its members), or one with too many items
+ * (it would read none of them).
  */
-function membersOf(
-  automation: Automation,
-): Record<string, Array<Record<string, Slot>>> | { problem: string } {
+function membersOf(automation: Automation): {
+  members: Record<string, Array<Record<string, Slot>>>
+  problem?: string
+} {
   const members: Record<string, Array<Record<string, Slot>>> = {}
+  let problem: string | undefined
   for (const [name, handle] of Object.entries(automation.context ?? {})) {
     if (handle.kind !== 'list') continue
     const label = handle.source?.label ?? name
     const list = listMembers(handle)
-    if (!list) return { problem: `its list ${label} is no longer on this page` }
-    if (list.length > MAX_MEMBERS)
-      return { problem: `its list ${label} holds more than ${MAX_MEMBERS} items` }
-    members[name] = list
+    members[name] = list ?? []
+    if (!list) problem ??= `its list ${label} is no longer on this page`
+    else if (list.length > MAX_MEMBERS) problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
   }
-  return members
+  return { members, problem }
 }
 
 /** The list variable a For each's list starts from, as the core reads it. */
@@ -101,9 +103,9 @@ function watching(
   const fired: Array<{ id: string; automation: Automation; handle: string }> = []
   for (const [id, automation] of parseAutomations(crdt.automations())) {
     if (automation.enabled === false || !usesOtherDocuments(automation)) continue
-    const found = membersOf(automation)
-    // A list that is gone watches nothing.
-    const members = 'problem' in found ? {} : found
+    // A list that is gone watches nothing; one with too many items fires,
+    // and its run says why.
+    const { members } = membersOf(automation)
     for (const trigger of automation.when ?? []) {
       if (trigger.kind === 'schedule') continue
       const watched = slotsWatched(automation, members, trigger.handle).some(
@@ -241,12 +243,11 @@ async function run(
 ): Promise<void> {
   const name = automation.name || 'An automation'
   // DR-0065: a list's members are the block's as it is when it runs.
-  const found = membersOf(automation)
-  if ('problem' in found) {
-    showError(`Automation “${name}” failed: ${found.problem}`)
+  const { members, problem } = membersOf(automation)
+  if (problem) {
+    showError(`Automation “${name}” failed: ${problem}`)
     return
   }
-  const members = found
   if (!mayRun(automation, members)) return
   try {
     const slots = [

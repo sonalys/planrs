@@ -364,7 +364,7 @@ uses other documents runs beside the write, is
   a checklist entry, and read, watch, and write each where it is: a write
   replaces the value there and keeps the dictionary's other entries, and,
   where a value on the way is no dictionary, fails and writes nothing of
-  the run.
+  the run; removing a value that is not there writes nothing.
 - **FR-AUTO-077** When a change to a property leaves the value at a watched
   place inside it as it was, the system shall not run an automation for
   that trigger.
@@ -385,7 +385,9 @@ uses other documents runs beside the write, is
   variable: a list of objects, one an entry (`checked` and, when every
   entry's label is a property, `label`) or a row (a field a column), whose
   members are the block's as they are when the automation runs, each with
-  the fields the list was saved with; and shall refuse an action that
+  the fields the list was saved with (a field's column, or, once its
+  column is gone, the member's own property of that name); and shall
+  refuse an action that
   writes a list or one of its fields whole, a schedule with a list, and
   members that are not the list's or more than 1,000, writing nothing of
   the run. A list whose block the page no longer holds shall fail the run,

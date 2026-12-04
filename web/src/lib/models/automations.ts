@@ -49,6 +49,8 @@ interface ValueSource {
   block?: string
   /** A field's label, by the field's name: a column's name. */
   fields?: Record<string, string>
+  /** A table list's field's column, by the field's name (DR-0065). */
+  columns?: Record<string, string>
 }
 
 /**

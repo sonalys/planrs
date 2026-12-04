@@ -249,14 +249,17 @@ function tableRows(table: TableSectionConfig): {
   rows: TableRow[]
   template: Record<string, Slot>
   labels: Record<string, string>
+  columns: Record<string, string>
 } {
   const names = new Map<string, string>()
+  const columns: Record<string, string> = {}
   const labels: Record<string, string> = {}
   const template: Record<string, Slot> = {}
   for (const column of table.columns) {
     const field = identifierFor(column.name, [...names.values()])
     names.set(column.id, field)
     labels[field] = column.name
+    columns[field] = column.id
   }
   const rows: TableRow[] = []
   for (const [rowIndex, row] of table.rows.entries()) {
@@ -282,7 +285,7 @@ function tableRows(table: TableSectionConfig): {
     }
     if (cells.length > 0) rows.push({ rowIndex, ref: row.$ref, fields, cells })
   }
-  return { rows, template, labels }
+  return { rows, template, labels, columns }
 }
 
 /**
@@ -335,6 +338,7 @@ function samePlace(slot: Slot, other: Slot): boolean {
 export function listMembers(list: {
   block: string
   fields: Record<string, Slot>
+  source?: { columns?: Record<string, string> }
 }): Array<Record<string, Slot>> | null {
   const section = pageSectionsState.pageSections.find((entry) => entry.id === list.block)
   const fields = Object.entries(list.fields)
@@ -347,12 +351,17 @@ export function listMembers(list: {
           const cell = tableCellConfig(table, row.$ref, column)
           if (!cell || !isDocumentId(cell.$ref)) return []
           const [first = '', ...keys] = cell.path.split('.').filter((key) => key !== '')
-          return [slot(cell.$ref, first === '' ? 'title' : first, 'string', undefined, keys)]
+          return [{ column: column.id, slot: slot(cell.$ref, first === '' ? 'title' : first, 'string', undefined, keys) }]
         })
         return Object.fromEntries(
           fields.map(([field, saved]) => {
-            const cell = cells.find((candidate) => samePlace(candidate, saved))
-            return [field, { ...saved, document: cell?.document ?? row.$ref }]
+            // The field's own column first: two columns may show the same
+            // property of different documents (a linked title).
+            const column = list.source?.columns?.[field]
+            const cell =
+              cells.find((candidate) => candidate.column === column && samePlace(candidate.slot, saved)) ??
+              cells.find((candidate) => samePlace(candidate.slot, saved))
+            return [field, { ...saved, document: cell?.slot.document ?? row.$ref }]
           }),
         )
       })
@@ -381,7 +390,7 @@ function blockVariables(): Placed[] {
     const blockLabel = labels.get(section.id) ?? ''
     if (section.type === 'table' && section.table) {
       const tablePath = [`Table: ${blockLabel}`]
-      const { rows, template, labels: fieldLabels } = tableRows(section.table)
+      const { rows, template, labels: fieldLabels, columns } = tableRows(section.table)
       // The table whole: a list of its rows (DR-0065), or opened for them.
       if (rows.length > 0 || Object.keys(template).length > 0)
         handles.push({
@@ -391,7 +400,7 @@ function blockVariables(): Placed[] {
             kind: 'list',
             block: section.id,
             fields: template,
-            source: { kind: 'table', label: blockLabel, block: section.id, fields: fieldLabels },
+            source: { kind: 'table', label: blockLabel, block: section.id, fields: fieldLabels, columns },
           },
         })
       for (const { rowIndex, ref, fields, cells } of rows) {

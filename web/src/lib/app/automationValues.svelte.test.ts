@@ -126,4 +126,38 @@ describe('the page values an automation may use', () => {
       source: { kind: 'cell', label: 'Table 1 › Row 1 › Contact › city' },
     })
   })
+
+  // FR-AUTO-081: two columns may show the same property of different
+  // documents (a row's title, and a linked page's); each field keeps its
+  // own column's.
+  it('keeps each field of a list with its own column', () => {
+    const [row, linked] = [newDocumentId(), newDocumentId()]
+    const [title, link] = [newColumnId(), newColumnId()]
+    pagePropertiesState.pageProperties = {}
+    tableDataState.tableDocValues = { [row]: { title: 'Row' }, [linked]: { title: 'Linked' } }
+    pageSectionsState.pageSections = [
+      {
+        id: newSectionId(),
+        type: 'table',
+        table: {
+          columns: [
+            { id: title, name: 'Name', type: 'string' },
+            { id: link, name: 'Linked', type: 'string' },
+          ],
+          rows: [{ $ref: row }],
+          cells: {
+            [`${row}|${title}`]: { $ref: row, path: 'title' },
+            [`${row}|${link}`]: { $ref: linked, path: 'title' },
+          },
+        },
+      },
+    ] as typeof pageSectionsState.pageSections
+    const list = pickerLevel(pageVariables(), []).find((entry) => entry.name === 'Table: Table 1')
+    const handle = list?.variable?.handle
+    if (handle?.kind !== 'list') throw new Error('the table is no list')
+    expect(listMembers(handle)?.[0]).toMatchObject({
+      name: { name: 'title', document: row },
+      linked: { name: 'title', document: linked },
+    })
+  })
 })
