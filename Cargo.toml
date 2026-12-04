@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql"]
+members = [".", "crates/authz", "crates/planrs-api", "crates/planrs-auth", "crates/planrs-automation", "crates/planrs-link-preview", "crates/planrs-local-graphql", "crates/planrs-richtext"]
 resolver = "3"
 
 [workspace.package]

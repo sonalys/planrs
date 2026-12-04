@@ -1,0 +1,440 @@
+//! The vocabulary of the format, version 1 (DR-0068 (a)): every element,
+//! its attributes with their types and defaults, and every mark.
+
+use serde_json::{Map, Value, json};
+
+/// The marks, in the order they nest in the XML text form, outermost first.
+pub const MARK_ORDER: [&str; 7] = ["link", "color", "b", "i", "u", "s", "code"];
+
+/// The largest integer a number attribute may hold: the largest integer a
+/// JavaScript number holds exactly.
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+
+/// What an attribute holds.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kind {
+    /// An integer in a range, stored as a number.
+    Integer { min: i64, max: i64 },
+    /// Any string.
+    Text,
+    /// A string that is not empty: an id.
+    Id,
+    /// One of a few strings.
+    OneOf(&'static [&'static str]),
+}
+
+/// An attribute's default, when it has one; such an attribute is always
+/// stored.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Fallback {
+    Integer(i64),
+    Text(&'static str),
+}
+
+impl Fallback {
+    pub(crate) fn value(self) -> Value {
+        match self {
+            Self::Integer(number) => Value::from(number),
+            Self::Text(text) => Value::from(text),
+        }
+    }
+}
+
+/// One attribute of an element.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Attr {
+    pub(crate) name: &'static str,
+    pub(crate) kind: Kind,
+    /// Must be stored, and has no default.
+    pub(crate) required: bool,
+    pub(crate) default: Option<Fallback>,
+}
+
+/// What an element holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holds {
+    /// Text with marks, `br`, `mention`, and `ref`.
+    Inline,
+    /// Text without marks.
+    Text,
+    /// Blocks.
+    Blocks,
+    /// `li`.
+    Items,
+    /// A `p`, then blocks.
+    Item,
+    /// Nothing.
+    Nothing,
+    /// Exactly one `doc`.
+    Doc,
+}
+
+/// One element of the vocabulary.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Spec {
+    pub(crate) name: &'static str,
+    pub(crate) attrs: &'static [Attr],
+    pub(crate) holds: Holds,
+    /// A block of a rich-text value; the others are inline nodes or the
+    /// document's containers.
+    pub(crate) block: bool,
+}
+
+const fn optional(name: &'static str, kind: Kind) -> Attr {
+    Attr {
+        name,
+        kind,
+        required: false,
+        default: None,
+    }
+}
+
+const fn required(name: &'static str, kind: Kind) -> Attr {
+    Attr {
+        name,
+        kind,
+        required: true,
+        default: None,
+    }
+}
+
+const fn stored(name: &'static str, kind: Kind, default: Fallback) -> Attr {
+    Attr {
+        name,
+        kind,
+        required: false,
+        default: Some(default),
+    }
+}
+
+const ALIGN: Attr = optional("align", Kind::OneOf(&["center", "right"]));
+
+/// Every element of the format.
+pub(crate) const ELEMENTS: &[Spec] = &[
+    Spec {
+        name: "p",
+        attrs: &[ALIGN],
+        holds: Holds::Inline,
+        block: true,
+    },
+    Spec {
+        name: "h",
+        attrs: &[
+            ALIGN,
+            stored(
+                "level",
+                Kind::Integer { min: 1, max: 6 },
+                Fallback::Integer(1),
+            ),
+        ],
+        holds: Holds::Inline,
+        block: true,
+    },
+    Spec {
+        name: "ul",
+        attrs: &[],
+        holds: Holds::Items,
+        block: true,
+    },
+    Spec {
+        name: "ol",
+        attrs: &[
+            stored(
+                "start",
+                Kind::Integer {
+                    min: 0,
+                    max: MAX_SAFE_INTEGER,
+                },
+                Fallback::Integer(1),
+            ),
+            optional("type", Kind::OneOf(&["a", "A", "i", "I"])),
+        ],
+        holds: Holds::Items,
+        block: true,
+    },
+    Spec {
+        name: "li",
+        attrs: &[],
+        holds: Holds::Item,
+        block: true,
+    },
+    Spec {
+        name: "quote",
+        attrs: &[],
+        holds: Holds::Blocks,
+        block: true,
+    },
+    Spec {
+        name: "pre",
+        attrs: &[optional("lang", Kind::Text)],
+        holds: Holds::Text,
+        block: true,
+    },
+    Spec {
+        name: "hr",
+        attrs: &[],
+        holds: Holds::Nothing,
+        block: true,
+    },
+    Spec {
+        name: "br",
+        attrs: &[],
+        holds: Holds::Nothing,
+        block: false,
+    },
+    Spec {
+        name: "mention",
+        attrs: &[
+            required("user", Kind::Id),
+            stored("label", Kind::Text, Fallback::Text("")),
+        ],
+        holds: Holds::Nothing,
+        block: false,
+    },
+    Spec {
+        name: "ref",
+        attrs: &[
+            required("doc", Kind::Id),
+            optional("section", Kind::Text),
+            optional("property", Kind::Text),
+            stored("label", Kind::Text, Fallback::Text("")),
+        ],
+        holds: Holds::Nothing,
+        block: false,
+    },
+    Spec {
+        name: "section",
+        attrs: &[
+            required("id", Kind::Id),
+            stored(
+                "kind",
+                Kind::OneOf(&["text", "heading"]),
+                Fallback::Text("text"),
+            ),
+        ],
+        holds: Holds::Blocks,
+        block: false,
+    },
+    Spec {
+        name: "widget",
+        attrs: &[
+            required("id", Kind::Id),
+            stored("kind", Kind::Text, Fallback::Text("checklist")),
+        ],
+        holds: Holds::Nothing,
+        block: false,
+    },
+    Spec {
+        name: "label",
+        attrs: &[required("id", Kind::Id)],
+        holds: Holds::Doc,
+        block: false,
+    },
+    Spec {
+        name: "doc",
+        attrs: &[],
+        holds: Holds::Blocks,
+        block: false,
+    },
+];
+
+/// The element of the vocabulary with this name.
+pub(crate) fn spec(name: &str) -> Option<&'static Spec> {
+    ELEMENTS.iter().find(|spec| spec.name == name)
+}
+
+/// A block of a rich-text value: `p`, `h`, `ul`, `ol`, `li`, `quote`,
+/// `pre`, `hr`.
+pub(crate) fn is_block(name: &str) -> bool {
+    spec(name).is_some_and(|spec| spec.block)
+}
+
+/// An inline element: `br`, `mention`, `ref`.
+pub(crate) fn is_inline(name: &str) -> bool {
+    matches!(name, "br" | "mention" | "ref")
+}
+
+/// A mark of the vocabulary.
+pub(crate) fn is_mark(key: &str) -> bool {
+    MARK_ORDER.contains(&key)
+}
+
+/// The mark a stored key reads as: the key itself when the format lists
+/// it, and `<mark>` for `<mark>--<suffix>` (what the editor binding writes
+/// for overlapping marks).
+pub(crate) fn mark_base(key: &str) -> Option<&'static str> {
+    let base = key.split_once("--").map_or(key, |(base, _)| base);
+    MARK_ORDER.iter().copied().find(|mark| *mark == base)
+}
+
+/// An integer, from a number that holds one.
+pub(crate) fn as_integer(value: &Value) -> Option<i64> {
+    let number = value.as_number()?;
+    if let Some(integer) = number.as_i64() {
+        return Some(integer);
+    }
+    let float = number.as_f64()?;
+    let bound = 9.007_199_254_740_991e15;
+    if float.fract() == 0.0 && float.abs() <= bound {
+        // In range and whole: the conversion is exact.
+        #[allow(clippy::cast_possible_truncation)]
+        return Some(float as i64);
+    }
+    None
+}
+
+/// An optional attribute holding `""`: the same as no value.
+pub(crate) fn is_absent(attr: &Attr, value: &Value) -> bool {
+    !attr.required && attr.default.is_none() && value.as_str() == Some("")
+}
+
+/// Whether a stored value is the canonical form of an attribute's type: an
+/// integer stored as one (not as `2.0`), a string without a character XML
+/// forbids, and no optional `""`.
+pub(crate) fn is_canonical_value(attr: &Attr, value: &Value) -> bool {
+    let integer = !matches!(attr.kind, Kind::Integer { .. }) || value.is_i64() || value.is_u64();
+    let clean = value
+        .as_str()
+        .is_none_or(|text| !text.chars().any(crate::xml::is_forbidden));
+    fits(attr.kind, value) && integer && clean && !is_absent(attr, value)
+}
+
+/// Whether a stored value fits an attribute's type.
+pub(crate) fn fits(kind: Kind, value: &Value) -> bool {
+    match kind {
+        Kind::Integer { min, max } => {
+            as_integer(value).is_some_and(|integer| (min..=max).contains(&integer))
+        }
+        Kind::Text => value.is_string(),
+        Kind::Id => value.as_str().is_some_and(|text| !text.is_empty()),
+        Kind::OneOf(options) => value.as_str().is_some_and(|text| options.contains(&text)),
+    }
+}
+
+/// Whether an attribute is stored as a number.
+pub(crate) fn is_number(name: &str, attr: &str) -> bool {
+    spec(name).is_some_and(|spec| {
+        spec.attrs
+            .iter()
+            .any(|spec| spec.name == attr && matches!(spec.kind, Kind::Integer { .. }))
+    })
+}
+
+/// Whether a string is a colour `#rrggbb`.
+pub(crate) fn is_color(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+/// What a stored mark value reads as, for a mark of the vocabulary: its
+/// complete value, or nothing when the value has the wrong type (a `link`
+/// without a string `href`, a `color` that is not `#rrggbb`, a value that
+/// is not an object).
+pub(crate) fn read_mark(mark: &str, value: &Value) -> Option<Value> {
+    let object = value.as_object()?;
+    match mark {
+        "link" => {
+            let href = crate::xml::without_forbidden(object.get("href")?.as_str()?);
+            let title = object
+                .get("title")
+                .and_then(Value::as_str)
+                .map(crate::xml::without_forbidden)
+                .filter(|title| !title.is_empty())
+                .map_or(Value::Null, Value::from);
+            Some(json!({ "href": href, "title": title }))
+        }
+        "color" => {
+            let color = object.get("value")?.as_str()?;
+            is_color(color).then(|| json!({ "value": color }))
+        }
+        _ if is_mark(mark) => Some(Value::Object(Map::new())),
+        _ => None,
+    }
+}
+
+/// The keys a mark's stored value lists, each always present (`null` when
+/// it holds no value).
+pub(crate) fn mark_keys(mark: &str) -> &'static [&'static str] {
+    match mark {
+        "link" => &["href", "title"],
+        "color" => &["value"],
+        _ => &[],
+    }
+}
+
+/// The vocabulary as `names.json` freezes it (DR-0068 (i)): every element
+/// with each attribute's Yjs type, default, and whether it is always
+/// stored, and every mark with the keys of its value.
+pub fn names_json() -> Value {
+    let mut elements = Map::new();
+    for spec in ELEMENTS {
+        let mut attributes = Map::new();
+        for attr in spec.attrs {
+            let mut entry = Map::new();
+            let ty = match attr.kind {
+                Kind::Integer { min, max } => {
+                    entry.insert("min".into(), Value::from(min));
+                    entry.insert("max".into(), Value::from(max));
+                    entry.insert("integer".into(), Value::from(true));
+                    "number"
+                }
+                Kind::OneOf(options) => {
+                    entry.insert("oneOf".into(), Value::from(options.to_vec()));
+                    "string"
+                }
+                Kind::Id => {
+                    entry.insert("nonEmpty".into(), Value::from(true));
+                    "string"
+                }
+                Kind::Text => "string",
+            };
+            if !attr.required && attr.default.is_none() {
+                entry.insert("emptyIsAbsent".into(), Value::from(true));
+            }
+            entry.insert("type".into(), Value::from(ty));
+            entry.insert("required".into(), Value::from(attr.required));
+            entry.insert("alwaysStored".into(), Value::from(attr.default.is_some()));
+            entry.insert(
+                "default".into(),
+                attr.default.map_or(Value::Null, Fallback::value),
+            );
+            attributes.insert(attr.name.into(), Value::Object(entry));
+        }
+        let holds = match spec.holds {
+            Holds::Inline => "inline",
+            Holds::Text => "text",
+            Holds::Blocks => "blocks",
+            Holds::Items => "li",
+            Holds::Item => "p, then blocks",
+            Holds::Nothing => "nothing",
+            Holds::Doc => "doc",
+        };
+        elements.insert(
+            spec.name.into(),
+            json!({ "attributes": attributes, "holds": holds, "block": spec.block }),
+        );
+    }
+    let mut marks = Map::new();
+    for mark in MARK_ORDER {
+        let keys: Map<String, Value> = mark_keys(mark)
+            .iter()
+            .map(|key| {
+                let ty = match (mark, *key) {
+                    (_, "title") => json!({ "type": "string or null", "emptyIsAbsent": true }),
+                    ("color", _) => json!({ "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" }),
+                    _ => json!({ "type": "string" }),
+                };
+                ((*key).to_owned(), ty)
+            })
+            .collect();
+        marks.insert(mark.into(), json!({ "keys": keys }));
+    }
+    json!({
+        "version": 1,
+        "elements": elements,
+        "marks": marks,
+        "markOrder": MARK_ORDER,
+        "excludes": { "code": "every other mark" },
+        "names": "ASCII; in the XML, a byte other than a letter, a digit, or - (and a leading digit or -) is _HH, the empty name is _, an element named like a mark has its first byte escaped, and a mark key the format does not list is _- and its escaped bytes",
+    })
+}
