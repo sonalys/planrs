@@ -316,10 +316,11 @@ remain references.
   on the moved entry, and to undo and redo that reorder.
 - **FR-CHECK-043** Pasting checklist entries into a checklist whose entries
   are documents (a list document's) shall copy all whole entries with one
-  request to the server, whatever their number. (Pasting into a checklist of
-  entry blocks, and pasting a new checklist, still makes documents for the
-  pasted entries; writing them as blocks of the page is the next change of
-  DR-0060 stage 2 and is specified with it.)
+  request to the server, whatever their number. Pasting checklist entries
+  into a checklist of entry blocks shall add each pasted entry as a new
+  entry block of the page after the receiving entry, with its copied label,
+  checked state, and indentation, all in one write of the page, and shall
+  make no document.
 - **FR-CHECK-045** Unlinking a checklist view shall copy the list and all of
   its entries with one all-or-nothing request, and the copy shall then be a
   checklist of the page.
@@ -672,6 +673,12 @@ remain references.
 - `FR-CHECK-043` — `workspaceSocket.test.ts` asserts one request carrying one
   aliased clone per source; the live app pastes four whole entries with one
   `CreateDocument` (the list) and one `CloneDocuments` mutation.
+  `checklistPaste.test.ts` ("pasting entries into a checklist of entry
+  blocks") pastes into a checklist of entry blocks and finds new entry
+  blocks after the receiving entry, with their labels, checked states, and
+  indents, sent as one update of the page with no document batch, and one
+  undo taking away only them (`pasteEntryBlocks` in `checklistPaste.ts`,
+  `clipboardEntryBlocks` in `checklistClipboard.ts`).
 - `FR-CHECK-045` — verified in the running app on the "All features" page:
   unlinking the checklist view from its source picker sends one
   `ApplyDocumentBatch`, the block reads as an editable checklist with no source

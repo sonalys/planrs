@@ -5,6 +5,7 @@ import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
 import type { PageBlockPlace } from '@/lib/collab/pageBlocks'
 import {
   type ChecklistClipboardEntry,
+  clipboardEntryBlocks,
   insertChecklistEntriesAfter,
   removeChecklistEntries,
 } from '@/lib/editor/checklistClipboard'
@@ -15,6 +16,7 @@ import {
   type ChecklistItemState,
 } from '@/lib/models/checklist'
 import { normalizeChecklistIndents } from '@/lib/models/checklistIndent'
+import { checklistEntryAnnotation } from '@/lib/models/checklistView'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import {
   type DocumentId,
@@ -42,6 +44,7 @@ import {
   loadBlockChecklist,
   notePendingChecklistList,
   primeBlockChecklist,
+  rememberEntryBlock,
   updateBlockChecklistArray,
 } from './blockChecklists.svelte'
 import { checklistItemsState } from './checklistItems.svelte'
@@ -486,6 +489,10 @@ function pasteChecklist(
   const blockState = blockSectionId
     ? blockChecklistForSection(blockSectionId)
     : null
+  if (blockState?.entries && blockSectionId) {
+    pasteEntryBlocks(blockSectionId, entries, target.afterItem)
+    return
+  }
   const sameChecklist = () =>
     routingState.selectedId === pageId &&
     linkedChecklistState.checklistSourceId === sourceId &&
@@ -565,6 +572,50 @@ function pasteChecklist(
       noticesState.editorError = errorText(error)
     },
   )
+}
+
+/**
+ * DR-0060, FR-CHECK-043: paste copied entries into the checklist of entry
+ * blocks block `sectionId` shows, after entry `afterItem` and the entries
+ * indented under it: each a new entry block (`clipboardEntryBlocks`), all
+ * written in one update of the page and no document made. The paste is one
+ * step of the page's history: undo removes the pasted entries and nothing
+ * else, redo puts them back as they were (FR-CHECK-011, FR-CHECK-069).
+ */
+function pasteEntryBlocks(
+  sectionId: string,
+  entries: ChecklistClipboardEntry[],
+  afterItem: DocumentId,
+): void {
+  const blocks = clipboardEntryBlocks(entries, newSectionId)
+  if (blocks.length === 0) return
+  for (const block of blocks) rememberEntryBlock(block)
+  const pasted = blocks.map(checklistEntryAnnotation)
+  const ids: ReadonlySet<string> = new Set(blocks.map((block) => block.id))
+  const place = (current: ReferenceAnnotation[]) =>
+    normalizeChecklistIndents(
+      insertChecklistEntriesAfter(current, afterItem, pasted),
+    )
+  const pageId = routingState.selectedId
+  // A newer edit than a command or a paste waiting for its own undo.
+  sectionCommandsState.pendingSectionCommandUndo = null
+  checklistPasteState.pendingChecklistPasteUndo = null
+  // The page is written at once; what returns only says whether it took it.
+  void updateBlockChecklistArray(sectionId, place).then((written) => {
+    if (!written) return
+    pushPageHistory({
+      undo: async () => {
+        if (routingState.selectedId !== pageId) return
+        await updateBlockChecklistArray(sectionId, (current) =>
+          removeChecklistEntries(current, ids),
+        )
+      },
+      redo: async () => {
+        if (routingState.selectedId !== pageId) return
+        await updateBlockChecklistArray(sectionId, place)
+      },
+    })
+  })
 }
 
 // A paste is a newer edit than a checklist paste or a cut before it.

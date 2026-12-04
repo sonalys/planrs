@@ -1,10 +1,15 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { initWasm } from '@/lib/api/wasm'
+import type { DocumentSocket } from '@/lib/api/socket'
+import { initWasm, readBlocksInside, WasmCrdtDocument } from '@/lib/api/wasm'
 import type { DocumentBatchOperation } from '@/lib/api/workspaceSocket'
+import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { documentId, newSectionId } from '@/lib/models/ids'
-import { newChecklistBlock } from './checklistPaste'
+import { accessState } from './access.svelte'
+import { blockChecklistItems } from './blockChecklists.svelte'
+import { newChecklistBlock, pasteChecklistEntries } from './checklistPaste'
 import { workspace } from './connection.svelte'
-import { pageDocumentState } from './pageDocument.svelte'
+import { pageDocumentState, refreshSnapshot } from './pageDocument.svelte'
+import { stepPageHistory } from './pageHistory'
 import { routingState } from './routing.svelte'
 
 /*
@@ -13,6 +18,10 @@ import { routingState } from './routing.svelte'
  * it, in the page, so the block alone is the new checklist. On a page made
  * before FR-CHECK-054 whose own checklist section still holds entries, it
  * names an empty list of its own, a part of the page, as before.
+ *
+ * FR-CHECK-043, FR-CHECK-011: entries pasted into a checklist of entry
+ * blocks are new entry blocks of the page, written with it, and one undo
+ * takes them away.
  */
 
 const PAGE = documentId('0190a000-0000-7000-8000-000000000c01')
@@ -29,9 +38,45 @@ function spyBatches(): DocumentBatchOperation[][] {
   return batches
 }
 
+/**
+ * Open a page holding one checklist block with the entries `labels` (ids
+ * `e1`, `e2`, ...), as the device that holds it does. Returns the page's
+ * copy and the updates it sends.
+ */
+function openChecklistPage(
+  checklist: string,
+  labels: string[],
+): { document: WasmCrdtDocument; sent: Uint8Array[] } {
+  const document = new WasmCrdtDocument()
+  document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+  document.insertPageBlock(
+    0,
+    JSON.stringify({ id: checklist, type: 'checklist' }),
+  )
+  document.addBlocks(
+    JSON.stringify(
+      labels.map((label, at) => ({
+        block: { id: `e${at + 1}`, type: 'entry', checked: false, label },
+        parent: checklist,
+      })),
+    ),
+  )
+  const sent: Uint8Array[] = []
+  routingState.selectedId = PAGE
+  pageDocumentState.crdt = document
+  pageDocumentState.socket = {
+    sendUpdate: (update: Uint8Array) => sent.push(update),
+  } as unknown as DocumentSocket
+  accessState.pageCanWrite = true
+  refreshSnapshot()
+  return { document, sent }
+}
+
 afterEach(() => {
   vi.restoreAllMocks()
   routingState.selectedId = null
+  pageDocumentState.crdt = null
+  pageDocumentState.socket = null
   pageDocumentState.snapshot = {
     shape: null,
     sections: {},
@@ -91,5 +136,71 @@ describe('newChecklistBlock', () => {
       expect(operations[0]?.id).toBe(list)
       expect(operations[0]?.properties).toMatchObject({ parent: PAGE })
     }
+  })
+})
+
+describe('pasting entries into a checklist of entry blocks', () => {
+  beforeAll(() => initWasm())
+
+  // FR-CHECK-043, FR-CHECK-040, FR-CHECK-011, FR-CHECK-069
+  it('adds new entry blocks after the receiving entry in one page update, and undo takes only them away', async () => {
+    const checklist = newSectionId()
+    const { document, sent } = openChecklistPage(checklist, [
+      '<p>One</p>',
+      '<p>Two</p>',
+    ])
+    const batches = spyBatches()
+    const receiving = blockChecklistItems(checklist).find(
+      (item) => item.targetId === 'e1',
+    )
+    if (!receiving) throw new Error('no row for e1')
+    const shown = () =>
+      readBlocksInside(document, checklist).map((entry) => [
+        entry.label,
+        entry.checked,
+        entry.indent ?? 0,
+      ])
+
+    pasteChecklistEntries(
+      receiving,
+      [
+        { html: '<p>Copied <strong>a</strong></p>', text: 'Copied a', done: true },
+        { html: '', text: 'Child', indent: 1 },
+        // An entry with no text is left out.
+        { html: '<p> </p>', text: ' ' },
+      ],
+      checklist,
+    )
+
+    // Written at once, with the page, and no document made for them.
+    expect(shown()).toEqual([
+      ['<p>One</p>', false, 0],
+      ['<p>Copied <strong>a</strong></p>', true, 0],
+      ['Child', false, 1],
+      ['<p>Two</p>', false, 0],
+    ])
+    expect(sent).toHaveLength(1)
+    const ids = readBlocksInside(document, checklist).map((entry) => entry.id)
+    expect(new Set(ids).size).toBe(4)
+    expect(blockChecklistItems(checklist).map((item) => item.label)).toEqual([
+      '<p>One</p>',
+      '<p>Copied <strong>a</strong></p>',
+      'Child',
+      '<p>Two</p>',
+    ])
+
+    // One step of the page's history takes away the pasted entries alone.
+    // The step is recorded once the write's answer is in.
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await stepPageHistory('undo')
+    expect(shown()).toEqual([
+      ['<p>One</p>', false, 0],
+      ['<p>Two</p>', false, 0],
+    ])
+    await stepPageHistory('redo')
+    expect(readBlocksInside(document, checklist).map((entry) => entry.id)).toEqual(
+      ids,
+    )
+    expect(batches).toEqual([])
   })
 })

@@ -1,3 +1,6 @@
+import type { CoreBlock } from '@/lib/models/types'
+import { richTextToPlainText } from './richText'
+
 /**
  * Clipboard flavour for copied checklist labels. It keeps the entry boundary
  * of a selection so a paste can recreate one checklist item per copied entry,
@@ -63,6 +66,34 @@ export function insertChecklistEntriesAfter<
     while (at < current.length && (current[at]?.indent ?? 0) > base) at += 1
   }
   return [...current.slice(0, at), ...entries, ...current.slice(at)]
+}
+
+/**
+ * DR-0060, FR-CHECK-043: the entry blocks copied entries become in a
+ * checklist whose entries are blocks of the page, in their order, each with
+ * an id of `newId`: the copied label (rich text, or the plain text when the
+ * copy has no markup) and checked state, and the copied indent as it was.
+ * An entry with no text is left out. Nothing of the entry it came from is
+ * named, so the pasted entry is independent of it (FR-CHECK-040).
+ */
+export function clipboardEntryBlocks(
+  entries: readonly ChecklistClipboardEntry[],
+  newId: () => string,
+): CoreBlock[] {
+  const blocks: CoreBlock[] = []
+  for (const entry of entries) {
+    const label = entry.html.trim() !== '' ? entry.html : entry.text
+    if (richTextToPlainText(label).trim() === '') continue
+    const indent = entry.indent ?? 0
+    blocks.push({
+      id: newId(),
+      type: 'entry',
+      checked: entry.done === true,
+      label,
+      ...(indent > 0 ? { indent } : {}),
+    })
+  }
+  return blocks
 }
 
 /** Remove the entries a paste created, leaving every other entry untouched. */
