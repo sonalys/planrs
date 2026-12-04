@@ -71,9 +71,20 @@ fn stored_children(nodes: &[Node], depth: usize) -> Vec<Value> {
 }
 
 /// Reads the stored shape back as a tree. An insert that is not a string
-/// (an embed) is not read.
+/// (an embed) is not read. Every number of an attribute or a mark's value
+/// reads as JavaScript holds it ([`crate::javascript_numbers`]: `2.0` is 2,
+/// 9007199254740993 the double 9007199254740992), as from XML, so that
+/// tree → canonical form → tree is the identity; the bridge from Yrs
+/// (package 3) must read its values the same way.
 pub fn from_stored_json(value: &Value) -> Result<Vec<Node>, StoredError> {
     children(value, 0)
+}
+
+/// A value with its numbers as JavaScript holds them.
+fn as_javascript(value: &Value) -> Value {
+    let mut value = value.clone();
+    crate::javascript_numbers(&mut value);
+    value
 }
 
 /// The nodes of a list at `depth` (the top list at 0): each is a shared
@@ -93,7 +104,7 @@ fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
                 None => Attrs::new(),
                 Some(Value::Object(attrs)) => attrs
                     .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .map(|(key, value)| (key.clone(), as_javascript(value)))
                     .collect(),
                 Some(_) => return Err(StoredError::Malformed),
             };
@@ -121,7 +132,7 @@ fn children(value: &Value, depth: usize) -> Result<Vec<Node>, StoredError> {
                     None => Marks::new(),
                     Some(Value::Object(attributes)) => attributes
                         .iter()
-                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .map(|(key, value)| (key.clone(), as_javascript(value)))
                         .collect(),
                     Some(_) => return Err(StoredError::Malformed),
                 };

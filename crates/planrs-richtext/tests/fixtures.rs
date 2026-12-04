@@ -684,6 +684,16 @@ fn definitions() -> Vec<Fixture> {
                 { "insert": "l", "attributes": { "link--Zz9": { "href": "h", "title": null } } },
             ] }] }]),
         ).not_canonical(),
+        // Numbers read from the stored shape as JavaScript holds them: a
+        // whole double as an integer, an integer past 2^53 - 1 as the
+        // nearest double, so the tree spells back as itself.
+        stored(
+            "unknown-stored-whole-floats",
+            json!([{ "element": "p", "children": [{ "text": [
+                { "insert": "n", "attributes": { "x-n": [2.0, 3_000_000_000.0, 1.5, 9_007_199_254_740_993_u64] } },
+            ] }] }]),
+        )
+        .not_canonical(),
         // Not rich text: literal text, as a writer stores it.
         raw(
             "literal-plain-text",

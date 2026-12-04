@@ -990,6 +990,34 @@ fn a_well_formed_value_past_a_limit_is_refused() {
 }
 
 #[test]
+fn a_stored_whole_float_reads_as_an_integer_and_spells_back() {
+    // DR-0068 (b): numbers read from the stored shape as JavaScript holds
+    // them, so tree → canonical form → tree is the identity.
+    let stored = json!([{ "element": "p", "attrs": { "x-attr": 2.0 }, "children": [{ "text": [
+        { "insert": "n", "attributes": { "x-n": [2.0, 3_000_000_000.0, 1.5, 9_007_199_254_740_993_u64] } },
+    ] }] }]);
+    let nodes = from_stored_json(&stored).expect("a stored tree");
+    let Some(Node::Element(p)) = nodes.first() else {
+        panic!("a paragraph");
+    };
+    assert_eq!(p.attrs["x-attr"], json!(2));
+    let Some(Node::Text(text)) = p.children.first() else {
+        panic!("a text");
+    };
+    assert_eq!(
+        text.runs[0].marks["x-n"],
+        json!([2, 3_000_000_000_u64, 1.5, 9_007_199_254_740_992.0])
+    );
+    assert_eq!(
+        tree(&serialize(&nodes))
+            .first()
+            .and_then(Node::as_element)
+            .map(|p| &p.children),
+        Some(&p.children)
+    );
+}
+
+#[test]
 fn numbers_are_spelled_as_javascript_spells_them() {
     // DR-0068 (b): each literal is what `String(n)` gives in JavaScript
     // (checked with bun), so a JavaScript implementation spells the same.
