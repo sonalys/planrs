@@ -289,4 +289,12 @@ Each stage is merged by itself and leaves the product working.
   (`readIndexTree`, `pageOrderPlacement`),
   `web/src/lib/collab/indexDocument.ts`,
   `web/src/lib/app/workspaceIndex.svelte.ts` (`writeIndex`).
+- Stage 2 (core): `src/crdt.rs` (`FIELDS_ROOT`, `set_block_fields`,
+  `block`, `blocks_inside`, `remove_block_trees`, `shown_blocks`, the
+  snapshot's `inside`, the fields' limits in the structural check);
+  `src/update_skim.rs`; `web/src/lib/collab/pageBlocks.ts`
+  (`removePageBlockTrees`, `shownBlockParents`, the four roots of
+  `pageBlockTypes`); `web/src/lib/collab/indexDocument.ts`
+  (`shownBlocksOf`, `indexTreeOfSnapshot`); `web/src/lib/api/wasm.ts`
+  (`readBlock`, `readBlocksInside`, `setBlockFields`).
 - Later stages: to be filled in as each lands.
