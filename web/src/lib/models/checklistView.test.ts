@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { checklistViewItems } from './checklistView'
+import {
+  checklistEntryAnnotation,
+  checklistEntryItems,
+  checklistEntryPages,
+  checklistViewItems,
+} from './checklistView'
 import { documentId } from './ids'
 import type { DocumentId } from './ids'
 import { REDACTED_REFERENCE } from './references'
@@ -129,5 +134,71 @@ describe('checklistViewItems', () => {
       done: false,
       loaded: true,
     })
+  })
+})
+
+describe('checklistEntryItems', () => {
+  const none = new Map<DocumentId, Record<string, unknown>>()
+  const nobody = new Set<DocumentId>()
+
+  // FR-CHECK-073
+  it('shows an entry field of another type as its zero value', () => {
+    const [row] = checklistEntryItems(
+      'list',
+      [
+        {
+          id: 'e1',
+          type: 'entry',
+          checked: 'yes',
+          label: { html: '<b>x</b>' },
+          indent: 2.5,
+          page: { $ref: '   ' },
+        },
+      ],
+      none,
+      nobody,
+      [],
+    )
+    expect(row).toMatchObject({
+      targetId: 'e1',
+      label: '',
+      done: false,
+      indent: 0,
+      entryBlock: { page: null },
+    })
+    expect(row?.foreign).toBeUndefined()
+  })
+
+  // FR-CHECK-074
+  it('keeps a block that is no entry as a placeholder row in its place', () => {
+    const entries = [
+      { id: 'e1', type: 'entry', label: 'one', indent: 1 },
+      { id: 'v1', type: 'view', indent: 2, checked: true, label: 'not mine' },
+      { id: 'x1' },
+      { id: 'e2', type: 'entry', label: 'two', page: { $ref: 'p' } },
+    ]
+    const rows = checklistEntryItems('list', entries, none, nobody, [])
+    expect(rows.map((row) => row.targetId)).toEqual(['e1', 'v1', 'x1', 'e2'])
+    expect(rows[1]).toMatchObject({
+      foreign: { type: 'view' },
+      indent: 0,
+      label: '',
+      done: false,
+      mapping: { label: '', done: '' },
+      loaded: true,
+    })
+    expect(rows[2]?.foreign).toEqual({ type: '' })
+    expect(rows[0]?.foreign).toBeUndefined()
+    // Moving and removing name every row, the placeholder included.
+    expect(entries.map(checklistEntryAnnotation)).toEqual([
+      { $ref: 'e1', properties: { label: 'label', done: 'checked' }, indent: 1 },
+      { $ref: 'v1' },
+      { $ref: 'x1' },
+      { $ref: 'e2', properties: { label: 'title', done: 'done' } },
+    ])
+    // A block that is no entry points at no page.
+    expect(
+      checklistEntryPages([...entries, { id: 'v2', type: 'view', page: { $ref: 'q' } }]),
+    ).toEqual([{ $ref: 'p', properties: { label: 'title', done: 'done' } }])
   })
 })
