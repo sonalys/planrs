@@ -56,7 +56,6 @@ import { noticesState } from './notices.svelte'
 import {
   type PageBlocksWrite,
   pageDocumentState,
-  writePageBlocks,
   writePageBlocksOutcome,
 } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
