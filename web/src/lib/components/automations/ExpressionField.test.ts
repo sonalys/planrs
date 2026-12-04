@@ -6,6 +6,13 @@ import { userId } from '@/lib/models/ids'
 import type { MentionUser } from '@/lib/models/users'
 import { loadedExpressionField, writeExpression } from '@/test/expressionField'
 import ExpressionField from './ExpressionField.svelte'
+import { loadExpressionEditor } from './expressionEditorLoader'
+
+// Loads the real editor; a test makes one load fail.
+vi.mock('./expressionEditorLoader', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./expressionEditorLoader')>()
+  return { loadExpressionEditor: vi.fn(original.loadExpressionEditor) }
+})
 
 /*
  * Requirements (DR-0063, FR-AUTO-049): while a writer types an expression,
@@ -18,7 +25,8 @@ import ExpressionField from './ExpressionField.svelte'
  * `user("<id>")` (FR-AUTO-109); a stored `user("<id>")` shows as a mention
  * with the user's current name, or `@unknown user`, and a rename changes the
  * mention and not the expression; a problem on a mention marks the mention
- * (FR-AUTO-110). Caret, keys, paste, and undo in Chromium:
+ * (FR-AUTO-110). An editor that does not load is said, with Retry.
+ * Caret, keys, paste, drop, and undo in Chromium:
  * `ExpressionField.browser.test.ts`.
  */
 
@@ -237,5 +245,89 @@ describe('ExpressionField', () => {
     expect(view.onchange).toHaveBeenLastCalledWith(`owner == ${userCall(ADA)}`)
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(view.field).toHaveTextContent('owner == @ada_l')
+  })
+
+  // FR-AUTO-109: `user(` takes an id nobody knows; its suggestion picks
+  // the user instead, and a `user(` typed before `@` is not written twice.
+  it('picks a user for the suggestion user( and after a typed user(', async () => {
+    const view = await loaded(setup('', { users: [ada, bob], currentUser: bob }))
+    view.complete.mockImplementation((expression: string) =>
+      expression.endsWith(' us')
+        ? [{ label: 'user', kind: 'function', detail: '(text) → a user', info: 'A user by their id.', insert: 'user(', from: expression.length - 2, to: expression.length }]
+        : [],
+    )
+    await type(view, 'owner == us')
+    await fireEvent.keyDown(view.field, { key: 'Enter' })
+    expect(view.onchange).toHaveBeenLastCalledWith('owner == @')
+    expect(screen.getByRole('listbox', { name: 'Users' })).toBeInTheDocument()
+    await fireEvent.keyDown(view.field, { key: 'Enter' })
+    expect(view.onchange).toHaveBeenLastCalledWith(`owner == ${userCall(BOB)}`)
+
+    await type(view, 'owner == user(@')
+    expect(screen.getByRole('listbox', { name: 'Users' })).toBeInTheDocument()
+    await fireEvent.keyDown(view.field, { key: 'ArrowDown' })
+    await fireEvent.keyDown(view.field, { key: 'Enter' })
+    expect(view.onchange).toHaveBeenLastCalledWith(`owner == ${userCall(ADA)}`)
+    expect(view.field.querySelectorAll('.user-mention')).toHaveLength(1)
+  })
+
+  // FR-AUTO-109: names are searched, not ids; with nothing found, the
+  // arrows are the caret's.
+  it('finds users by name only, and leaves the arrows to the caret when none is found', async () => {
+    const view = await loaded(setup('', { users: [ada, bob], currentUser: bob }))
+    // The start of Ada's id: ids are not searched.
+    await type(view, `owner == @${ADA.slice(0, 4)}`)
+    expect(screen.getByText('No users found')).toHaveAttribute('role', 'status')
+    expect(await fireEvent.keyDown(view.field, { key: 'ArrowDown' })).toBe(true)
+    expect(await fireEvent.keyDown(view.field, { key: 'ArrowUp' })).toBe(true)
+  })
+
+  // FR-AUTO-049: the owner's value (a renamed variable, a removed row) is
+  // shown, and is no change of the writer's.
+  it('shows a value the owner hands it without telling it back', async () => {
+    const view = await loaded(setup('status == "a"'))
+    await view.rerender({ value: `owner == ${userCall(ADA)}`, users: [ada] })
+    expect(view.field).toHaveTextContent('owner == @ada_l')
+    await view.rerender({ value: '' })
+    expect(view.field.textContent).toBe('')
+    expect(view.onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-AUTO-033: a reader's field has no editor; one the writer may
+  // change again gets it back.
+  it('loads the editor when the field is enabled and drops it when disabled', async () => {
+    const view = setup('status', { disabled: true })
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveAttribute('aria-disabled', 'true')
+    await view.rerender({ disabled: false })
+    const field = await loadedExpressionField('If 1')
+    expect(field).toHaveTextContent('status')
+    expect(field).not.toHaveAttribute('aria-disabled')
+    await view.rerender({ disabled: true })
+    expect(view.container.querySelector('.ProseMirror')).toBeNull()
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveAttribute('aria-disabled', 'true')
+  })
+
+  // FR-AUTO-111: a load that fails is said, and tried again on Retry or online.
+  it('says when the editor does not load, and loads it on Retry or online', async () => {
+    vi.mocked(loadExpressionEditor).mockRejectedValueOnce(new Error('offline'))
+    const view = setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByRole('status')).toHaveTextContent("The editor didn't load.")
+    expect(view.container.querySelector('.expression-type')?.textContent?.trim()).toBe('')
+    expect(view.container.querySelector('.ProseMirror')).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    const field = await loadedExpressionField('If 1')
+    expect(field.editor).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+    expect(view.container.querySelector('.expression-load [role="status"]')?.textContent).toBe('')
+    view.unmount()
+
+    vi.mocked(loadExpressionEditor).mockRejectedValueOnce(new Error('offline'))
+    setup()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+    window.dispatchEvent(new Event('online'))
+    await loadedExpressionField('If 1')
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
   })
 })

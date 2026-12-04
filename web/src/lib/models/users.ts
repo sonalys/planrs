@@ -148,17 +148,17 @@ export interface MentionUser extends MemberProfile {
  * The users a mention picker lists for what is typed after `@`, at most 8:
  * those whose username, shown name, or id holds it (FR-PROFILE-060), and the
  * signed-in user first for `me`. `writerFirst` puts the signed-in user first
- * whenever they match (FR-AUTO-109).
+ * whenever they match, and `ids: false` searches names only (FR-AUTO-109).
  */
 export function userMentionOptions<User extends MentionUser>(
   users: readonly User[],
   query: string,
   currentUser: User | null,
-  { writerFirst = false }: { writerFirst?: boolean } = {},
+  { writerFirst = false, ids = true }: { writerFirst?: boolean; ids?: boolean } = {},
 ): User[] {
   const text = query.trim().toLowerCase()
   const matches = (user: User): boolean =>
-    memberMatchesQuery(user, text) || user.id.toLowerCase().includes(text)
+    memberMatchesQuery(user, text) || (ids && user.id.toLowerCase().includes(text))
   const found = users.filter(matches)
   if (currentUser && (text === 'me' || (writerFirst && matches(currentUser)))) {
     return [

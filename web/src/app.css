@@ -9468,12 +9468,36 @@ button.automation-add:hover:not(:disabled) {
   margin: 0;
 }
 
+/* The field's own aria-placeholder says it to a screen reader; the drawn
+   text gets an empty alternative, so it is not read twice. */
 .expression-text.is-empty::before {
   content: attr(data-placeholder);
   float: inline-start;
   height: 0;
   color: var(--muted);
   pointer-events: none;
+}
+
+@supports (content: "" / "") {
+  .expression-text.is-empty::before {
+    content: attr(data-placeholder) / "";
+  }
+}
+
+/* A failed load said beside a Retry button; while nothing is said, the
+   status takes no room (it stays in the page to be read when it changes). */
+.expression-load {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.expression-load:not(:has(button)) {
+  position: absolute;
+}
+
+.expression-load > p {
+  margin: 0;
 }
 
 .expression-static[aria-disabled="true"] {

@@ -3,6 +3,7 @@ import {
   docToText,
   expressionDocument,
   expressionSegments,
+  isUserIdText,
   mentionQueryAt,
   nodeSegments,
   offsetMap,
@@ -139,6 +140,16 @@ describe('offset map', () => {
     expect(textToDoc(map, 7, 'after')).toBe(6)
     expect(textToDoc(map, 7)).toBe(5)
     expect(textToDoc(map, after - 2)).toBe(6)
+  })
+
+  it('measures a mention by the call it writes, whatever its id', () => {
+    expect(offsetMap([{ kind: 'user', id: 'abc' }, { kind: 'text', text: 'x' }])).toEqual([
+      { docFrom: 0, docTo: 1, textFrom: 0, textTo: 'user("abc")'.length, user: true },
+      { docFrom: 1, docTo: 2, textFrom: 11, textTo: 12, user: false },
+    ])
+    expect(isUserIdText(ADA)).toBe(true)
+    expect(isUserIdText(ADA.toUpperCase())).toBe(false)
+    expect(isUserIdText('abc')).toBe(false)
   })
 
   it('maps an empty expression and places past its end', () => {

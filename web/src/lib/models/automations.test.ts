@@ -26,7 +26,6 @@ import {
   automationFromDraft,
   changeKinds,
   describeRun,
-  diagnosticSegments,
   draftEnv,
   draftFromAutomation,
   draftPaths,
@@ -353,26 +352,6 @@ describe('automation variables and drafts', () => {
     expect(scheduleLabel(15)).toBe('every 15 minutes')
     expect(scheduleLabel(120)).toBe('every 2 hours')
     expect(scheduleLabel(1440)).toBe('every day')
-  })
-
-  // FR-AUTO-049: what a browser without custom highlights underlines.
-  it('cuts an expression where its problems are', () => {
-    expect(
-      diagnosticSegments('status > 3', [
-        { from: 0, to: 6, severity: 'warning', message: '' },
-        { from: 0, to: 10, severity: 'error', message: '' },
-      ]),
-    ).toEqual([
-      { text: 'status', severity: 'error' },
-      { text: ' > 3', severity: 'error' },
-    ])
-    expect(diagnosticSegments('a + b', [{ from: 4, to: 5, severity: 'warning', message: '' }])).toEqual(
-      [
-        { text: 'a + ', severity: null },
-        { text: 'b', severity: 'warning' },
-      ],
-    )
-    expect(diagnosticSegments('', [])).toEqual([])
   })
 })
 

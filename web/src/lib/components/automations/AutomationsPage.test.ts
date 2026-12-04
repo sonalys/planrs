@@ -274,6 +274,21 @@ describe('AutomationsPage', () => {
     expect(saved.if).toEqual(['task.checked'])
   })
 
+  // FR-AUTO-031, DR-0069: the fields are kept by row; removing a row hands
+  // the next row's expression to the field above, which shows it and
+  // tells nothing back.
+  it('shows the next condition in the field of a removed one', async () => {
+    const draft = draftFromAutomation('a1', { ...markDone, if: ['write_spec.checked', 'status == "Done"'] })
+    const { onsave } = setup({ draft })
+    await loadedExpressionField('If 1')
+    await loadedExpressionField('If 2')
+    await fireEvent.click(screen.getByRole('button', { name: 'Remove if 1' }))
+    expect(expressionFieldText('If 1')).toBe('status == "Done"')
+    expect(screen.queryByRole('textbox', { name: 'If 2' })).toBeNull()
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    expect(automationFromDraft(onsave.mock.calls[0][0]).if).toEqual(['status == "Done"'])
+  })
+
   // FR-AUTO-057: another value of the page under the same name;
   // FR-AUTO-096: the picker opens on the value the name stands for.
   it('changes which value a name stands for', async () => {

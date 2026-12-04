@@ -210,6 +210,11 @@ describe('userMentionOptions', () => {
     expect(userMentionOptions([ada, grace], '', grace, { writerFirst: true })).toEqual([grace, ada])
     expect(userMentionOptions([ada, grace], 'ada', grace, { writerFirst: true })).toEqual([ada])
   })
+
+  it('searches names only when asked', () => {
+    expect(userMentionOptions([ada, grace], '000000000002', null, { ids: false })).toEqual([])
+    expect(userMentionOptions([ada, grace], 'gra', null, { ids: false })).toEqual([grace])
+  })
 })
 
 // FR-PROFILE-060, FR-PROFILE-062

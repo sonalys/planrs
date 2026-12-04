@@ -20,6 +20,7 @@ import {
   type OffsetPiece,
   expressionDocument,
   expressionSegments,
+  isUserIdText,
   nodeSegments,
   offsetMap,
   segmentsText,
@@ -94,6 +95,11 @@ function textFragment(schema: Schema, text: string): Fragment {
   )
 }
 
+/** Text from a clipboard or a drop, its line breaks as the field writes them. */
+function droppedText(text: string): string {
+  return text.replace(/\r\n?/g, '\n')
+}
+
 /** Decorations for `diagnostics` (text offsets) on `doc`: inline over text, on the node of a mention. */
 function diagnosticDecorations(doc: ProseMirrorNode, diagnostics: readonly Diagnostic[]): DecorationSet {
   const map = documentMap(doc)
@@ -146,6 +152,17 @@ export function createExpressionEditor(options: ExpressionEditorOptions): Expres
   const ExpressionUserMention = UserMentionNode.extend({
     renderText({ node }) {
       return userCall(String(node.attrs.userId ?? ''))
+    },
+    // A mention pasted or dropped as HTML whose id is no user's id (a
+    // UUID in lower case) is read as its text, never as a mention.
+    parseHTML() {
+      return [
+        {
+          tag: '[data-user-id]',
+          getAttrs: (element: HTMLElement) =>
+            isUserIdText(element.getAttribute('data-user-id') ?? '') ? null : false,
+        },
+      ]
     },
     addNodeView() {
       return ({ node }) => {
@@ -258,10 +275,27 @@ export function createExpressionEditor(options: ExpressionEditorOptions): Expres
       // FR-AUTO-110: pasted text is read like a stored expression, so a
       // pasted `user("<id>")` becomes a mention.
       handlePaste: (view, event) => {
-        const text = event.clipboardData?.getData('text/plain') ?? ''
+        const text = droppedText(event.clipboardData?.getData('text/plain') ?? '')
         if (text === '') return false
         const slice = new Slice(textFragment(view.state.schema, text), 0, 0)
         view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView())
+        return true
+      },
+      // Text dropped from elsewhere is read as pasted text is, its line
+      // breaks kept; a mention moved inside the field stays one.
+      handleDrop: (view, event, _slice, moved) => {
+        if (moved) return false
+        const text = droppedText(event.dataTransfer?.getData('text/plain') ?? '')
+        if (text === '') return false
+        const at = view.posAtCoords({ left: event.clientX, top: event.clientY })
+        if (!at) return false
+        // Inside the one paragraph.
+        const pos = Math.min(Math.max(at.pos, 1), view.state.doc.content.size - 1)
+        const fragment = textFragment(view.state.schema, text)
+        const tr = view.state.tr.insert(pos, fragment)
+        tr.setSelection(TextSelection.create(tr.doc, pos + fragment.size))
+        view.dispatch(tr.scrollIntoView())
+        view.focus()
         return true
       },
     },

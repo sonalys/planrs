@@ -10,6 +10,7 @@
     userMentionOptions,
   } from '@/lib/models/users'
   import type { ExpressionEditor } from './expressionEditor'
+  import { loadExpressionEditor } from './expressionEditorLoader'
 
   /*
    * An expression of an automation (FR-AUTO-049, DR-0069): a small editor
@@ -76,6 +77,9 @@
   let settled = $state(untrack(() => value.trim() !== ''))
   let settle: ReturnType<typeof setTimeout> | null = null
   let destroyed = false
+  /** The editor did not load: said, with a way to try again. */
+  let loadFailed = $state(false)
+  let loading = false
   /** A suggestion is being written: the change it makes opens nothing itself. */
   let accepting = false
 
@@ -97,23 +101,41 @@
     return username ? `@${username}` : '@unknown user'
   }
 
-  // The editor is loaded once a writer's field mounts; a reader's never.
+  // The editor is loaded once a writer's field mounts; a reader's never. A
+  // load that fails (offline before it was cached, an app updated under
+  // it) is said, and tried again on Retry or when the device is online.
   $effect(() => {
-    if (disabled || !host || field) return
-    const element = host
-    void import('./expressionEditor').then(({ createExpressionEditor }) => {
-      if (destroyed || field || disabled) return
-      field = createExpressionEditor({
-        element,
-        value: untrack(() => value),
-        users: untrack(() => users),
-        onChange: handleChange,
-        onSelect: () => refresh(),
-        onKeyDown: handleKeydown,
-        onBlur: handleBlur,
-      })
-    })
+    if (disabled || !host || field || loadFailed) return
+    load(host)
   })
+
+  function load(element: HTMLElement): void {
+    if (loading) return
+    loading = true
+    loadExpressionEditor()
+      .then(({ createExpressionEditor }) => {
+        if (destroyed || field || disabled) return
+        field = createExpressionEditor({
+          element,
+          value: untrack(() => value),
+          users: untrack(() => users),
+          onChange: handleChange,
+          onSelect: () => refresh(),
+          onKeyDown: handleKeydown,
+          onBlur: handleBlur,
+        })
+      })
+      .catch(() => {
+        if (!destroyed) loadFailed = true
+      })
+      .finally(() => {
+        loading = false
+      })
+  }
+
+  function retry(): void {
+    loadFailed = false
+  }
   $effect(() => {
     if (disabled && field) {
       field.destroy()
@@ -188,7 +210,11 @@
     const mention = mentionQueryAt(text, cursor)
     if (mention && show !== false) {
       picking = { from: mention.from, to: cursor }
-      suggestions = userMentionOptions(users, mention.query, currentUser, { writerFirst: true }).map(
+      suggestions = userMentionOptions(users, mention.query, currentUser, {
+        writerFirst: true,
+        // A writer types a name; an id's hex digits would match nearly anyone.
+        ids: false,
+      }).map(
         (user) => ({ kind: 'user', user }),
       )
       open = true
@@ -211,27 +237,39 @@
     if (!accepting) void tick().then(() => refresh('auto'))
   }
 
-  async function accept(suggestion: Suggestion | undefined): Promise<void> {
-    if (!field || !suggestion) return
+  /** Writes a suggestion's text, which opens nothing by itself. */
+  function write(from: number, to: number, insert: string): void {
     accepting = true
     try {
-      if (suggestion.kind === 'user') {
-        const range = picking ?? { from: field.caret(), to: field.caret() }
-        picking = null
-        open = false
-        field.replace(range.from, range.to, userCall(suggestion.user.id))
-        field.focus()
-        return
-      }
-      const { item } = suggestion
-      field.replace(item.from, item.to, item.insert)
+      field?.replace(from, to, insert)
     } finally {
       accepting = false
     }
+  }
+
+  async function accept(suggestion: Suggestion | undefined): Promise<void> {
+    if (!field || !suggestion) return
+    if (suggestion.kind === 'user') {
+      const range = picking ?? { from: field.caret(), to: field.caret() }
+      // A `user(` written just before the `@` is the call the mention
+      // writes: it is not written twice.
+      const before = field.value().slice(0, range.from)
+      const from = /(?:^|[^A-Za-z0-9_.])user\($/.test(before) ? range.from - 'user('.length : range.from
+      picking = null
+      open = false
+      write(from, range.to, userCall(suggestion.user.id))
+      field.focus()
+      return
+    }
+    const { item } = suggestion
+    // FR-AUTO-109: `user(` wants an id nobody knows by heart; the users
+    // are picked instead.
+    const picksUser = item.insert === 'user('
+    write(item.from, item.to, picksUser ? '@' : item.insert)
     field.focus()
     await tick()
     // What fits after it: the arguments of a function just written.
-    refresh(suggestion.item.insert.endsWith('(') || suggestion.item.insert.endsWith('.'))
+    refresh(picksUser || item.insert.endsWith('(') || item.insert.endsWith('.'))
   }
 
   function handleKeydown(event: KeyboardEvent): boolean {
@@ -245,8 +283,9 @@
     }
     if (!open) return false
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      // With nothing listed ("No users found"), the arrows move the caret.
+      if (suggestions.length === 0) return false
       event.preventDefault()
-      if (suggestions.length === 0) return true
       const step = event.key === 'ArrowDown' ? 1 : -1
       active = (active + step + suggestions.length) % suggestions.length
       document.getElementById(`${uid}-option-${active}`)?.scrollIntoView?.({ block: 'nearest' })
@@ -280,6 +319,12 @@
   }
 </script>
 
+<svelte:window
+  ononline={() => {
+    if (loadFailed) retry()
+  }}
+/>
+
 <div class="expression-field" class:invalid>
   <div class="expression-input">
     {#if !field}
@@ -305,7 +350,7 @@
     {#if open && field}
       <div class="expression-popup">
         {#if suggestions.length === 0}
-          <p class="muted small expression-info">No users found</p>
+          <p class="muted small expression-info" role="status">No users found</p>
         {:else}
           <ul
             class="expression-suggestions"
@@ -356,7 +401,16 @@
     {/if}
   </div>
 
-  <p class="muted small expression-type" id={`${uid}-type`}>{#if value.trim() === '' && !disabled}Ctrl+Space lists what you can write; @ picks a user.{/if}</p>
+  <p class="muted small expression-type" id={`${uid}-type`}>{#if value.trim() === '' && !disabled && !loadFailed}Ctrl+Space lists what you can write; @ picks a user.{/if}</p>
+
+  <!-- The status is always there, so a failed load is said when it
+       happens (a live region shown, not changed, is not read reliably). -->
+  <div class="expression-load">
+    <p class="muted small" role="status">{#if loadFailed}The editor didn't load.{/if}</p>
+    {#if loadFailed}
+      <button type="button" class="secondary small" onclick={retry}>Retry</button>
+    {/if}
+  </div>
 
   <!-- Always there, so what the checker finds after a pause is said
        (accessible-error-announcement: one polite region a field); named by

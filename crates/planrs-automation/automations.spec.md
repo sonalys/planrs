@@ -710,16 +710,22 @@ The expression field is an editor of the expression's text in which each
 the text (`FR-AUTO-107`).
 
 - **FR-AUTO-109** When a writer types `@` in an
-  expression, outside text and a comment, the system shall list the
-  workspace's users, the writer first, narrowed by what is typed after
-  the `@`; picking one shall show the user as a mention, as a page shows
-  one, and write `user("<id>")` in the expression.
+  expression, outside text and a comment, or picks the suggestion
+  `user(`, the system shall list the workspace's users, the writer first,
+  narrowed by the names that hold what is typed after the `@`; picking one
+  shall show the user as a mention, as a page shows one, and write
+  `user("<id>")` in the expression, in place of a `user(` written just
+  before the `@`.
 - **FR-AUTO-110** The system shall show each
   `user("<id>")` of an expression, to a writer and a reader, as a mention
   with the user's current name, or `@unknown user` for an id no user has:
   a user's rename changes the mention and never the expression, copying and pasting a mention carries its id, and the
   problems marked (`FR-AUTO-049`) and the suggestions offered land on the
   same text across a mention as without one.
+- **FR-AUTO-111** When a writer's expression field cannot load its
+  editor, the system shall say so below the field, which keeps showing
+  the expression, with a way to try again, and try again when the device
+  is back online.
 
 ## Non-functional requirements
 
@@ -830,7 +836,8 @@ the text (`FR-AUTO-107`).
   expected, never after a `.`).
 - `FR-AUTO-108` — `users_compare_by_id_and_lists_contain_them` in
   `src/dsl/service/check.rs` (`==`, `!=`, `has`, and `contains` on users,
-  on text, times, numbers, and a mapped list, `!`, nothing containing
+  on text, times (one of the list and one parsed), numbers (a whole
+  number and the same as a decimal, both ways), and a mapped list, `!`, nothing containing
   nothing, typed and run; a list given an item of another type refused);
   `a_call_nothing_fits_is_an_error_on_the_call` (both forms of `contains`
   named); `after_a_chain_its_type` and
@@ -845,23 +852,31 @@ the text (`FR-AUTO-107`).
   `web/src/lib/models/expressionDocument.test.ts` (an expression read
   into mentions and back unchanged; `user(` inside text, a comment, after
   a name character, or after a `.` kept as text; places before, inside,
-  and after a mention; the `@` being typed); `users.test.ts`
-  (`userMentionOptions`: the writer first); `ExpressionField.test.ts`
-  (the behaviours of `FR-AUTO-049` kept; `@` listing the users, the writer
-  first, narrowed, nothing said while one is picked, and Enter writing
-  `user("<id>")`; a mention from a stored expression, in the static line
-  too, a rename changing the mention and not the expression,
-  `@unknown user` to a reader and a writer, a problem marked on a mention
-  and after it); `AutomationsPage.test.ts` (expressions written through
-  the field's editor, a reader's static line); and
-  `ExpressionField.browser.test.ts` in Chromium (`@`, a filter, the
-  arrows, and Enter giving a mention and `user("<id>")`; Backspace
-  removing a mention whole and the arrows stepping over it; a suggestion
-  and a problem after a mention on the right text; Escape closing the
-  list only; a new line at the end; a pasted `user("<id>")` becoming a
-  mention and a copied one its id; undo and redo). Running app: a
-  condition `assignees.contains(@user)` written by picking, saved, and
-  shown with the user's new name after a rename.
+  and after a mention, measured by the call it writes; the `@` being
+  typed); `users.test.ts` (`userMentionOptions`: the writer first, names
+  only when asked); `ExpressionField.test.ts` (the behaviours of
+  `FR-AUTO-049` kept; `@` listing the users, the writer first, narrowed by
+  name and not by id, nothing said while one is picked, and Enter writing
+  `user("<id>")`; the suggestion `user(` and a typed `user(@` picking a
+  user; the arrows left to the caret when no user is found; a mention
+  from a stored expression, in the static line too, a rename changing the
+  mention and not the expression, `@unknown user` to a reader and a
+  writer, a problem marked on a mention and after it; a value the owner
+  hands it shown and not told back; the editor dropped when disabled and
+  loaded when enabled); `AutomationsPage.test.ts` (expressions written
+  through the field's editor, a reader's static line, a removed condition's
+  field showing the next one); and `ExpressionField.browser.test.ts` in
+  Chromium (`@`, a filter, the arrows, and Enter giving a mention and
+  `user("<id>")`; Backspace removing a mention whole and the arrows
+  stepping over it; a suggestion and a problem after a mention on the
+  right text; Escape closing the list only; a new line at the end; a
+  pasted `user("<id>")` becoming a mention and a copied one its id; a
+  pasted HTML mention one only with a user's id; pasted and dropped line
+  breaks kept; undo and redo). Running app: a condition
+  `assignees.contains(@user)` written by picking, saved, and shown with
+  the user's new name after a rename.
+- `FR-AUTO-111` (DR-0069) — "says when the editor does not load, and
+  loads it on Retry or online" in `ExpressionField.test.ts`.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

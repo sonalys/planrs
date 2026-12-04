@@ -16,7 +16,8 @@ import ExpressionField from './ExpressionField.svelte'
  * the arrows never stop inside it; a suggestion and a problem after a
  * mention land on the right text; Escape closes the list and nothing else;
  * Enter at the end shows a new line; a pasted `user("<id>")` becomes a
- * mention and a copied mention is its id; undo and redo.
+ * mention and a copied mention is its id; HTML whose id is no user's id
+ * stays text; pasted and dropped line breaks are kept; undo and redo.
  */
 
 const ADA = userId('0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b')
@@ -86,10 +87,10 @@ describe('ExpressionField in a browser', () => {
     expect(within(list).getAllByRole('option')).toHaveLength(2)
     // The writer first.
     expect(within(list).getAllByRole('option')[0]).toHaveAccessibleName('@bob you')
-    // Narrowed by name (ids are searched too, so not a lone letter).
-    await userEvent.keyboard('ad')
+    // Narrowed by name: `a` is in Ada's, not in Bob's.
+    await userEvent.keyboard('a')
     await waitFor(() => expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(1))
-    await userEvent.keyboard('{Backspace}{Backspace}')
+    await userEvent.keyboard('{Backspace}')
     await waitFor(() => expect(within(screen.getByRole('listbox')).getAllByRole('option')).toHaveLength(2))
     await userEvent.keyboard('{ArrowDown}')
     expect(within(screen.getByRole('listbox')).getAllByRole('option')[1]).toHaveAttribute('aria-selected', 'true')
@@ -200,6 +201,56 @@ describe('ExpressionField in a browser', () => {
     const copied = new DataTransfer()
     field.dispatchEvent(new ClipboardEvent('copy', { clipboardData: copied, bubbles: true, cancelable: true }))
     expect(copied.getData('text/plain')).toBe(`x == ${userCall(BOB)}`)
+  })
+
+  // FR-AUTO-110: HTML with no plain text is read by the schema, which
+  // takes a mention only with a user's id.
+  it('reads a pasted HTML mention as one only with a user\'s id', async () => {
+    const { field, onchange } = await setup()
+    await userEvent.click(field)
+    const paste = (html: string) => {
+      const data = new DataTransfer()
+      data.setData('text/html', html)
+      field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    }
+    paste('<span data-user-id="not-an-id">@someone</span>')
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith('@someone')
+    expect(field.querySelector('.user-mention')).toBeNull()
+    await userEvent.keyboard('{Control>}a{/Control}{Backspace}')
+    paste(`<span data-user-id="${ADA}">@ada_l</span>`)
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith(userCall(ADA))
+    expect(field.querySelector('.user-mention')).toHaveTextContent('@ada_l')
+  })
+
+  // FR-AUTO-110: text from elsewhere, pasted or dropped, keeps its line
+  // breaks as the field writes them and its users as mentions.
+  it('keeps the line breaks of pasted and dropped text', async () => {
+    const { field, onchange } = await setup()
+    await userEvent.click(field)
+    const pasted = new DataTransfer()
+    pasted.setData('text/plain', 'a\r\nb\rc')
+    field.dispatchEvent(new ClipboardEvent('paste', { clipboardData: pasted, bubbles: true, cancelable: true }))
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith('a\nb\nc')
+
+    await userEvent.keyboard('{Control>}a{/Control}{Backspace}')
+    const dropped = new DataTransfer()
+    dropped.setData('text/plain', `x == ${userCall(BOB)}\r\ny`)
+    const box = field.getBoundingClientRect()
+    field.dispatchEvent(
+      new DragEvent('drop', {
+        dataTransfer: dropped,
+        clientX: box.left + 12,
+        clientY: box.top + box.height / 2,
+        bubbles: true,
+        cancelable: true,
+      }),
+    )
+    await tick()
+    expect(onchange).toHaveBeenLastCalledWith(`x == ${userCall(BOB)}\ny`)
+    expect(field.querySelector('.user-mention')).toHaveTextContent('@bob')
   })
 
   it('undoes and redoes a picked user', async () => {

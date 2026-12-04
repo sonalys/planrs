@@ -1,7 +1,7 @@
 # DR-0069: An expression names a user by their id, `user("<id>")`, shown as the page's mention; the expression field becomes a Tiptap editor
 
 Status: accepted (2026-12-04), for the language (`FR-AUTO-107`,
-`FR-AUTO-108`) and the field (`FR-AUTO-109`, `FR-AUTO-110`). Amends
+`FR-AUTO-108`) and the field (`FR-AUTO-109`–`FR-AUTO-111`). Amends
 DR-0063, which chose no editor framework for the expression field.
 
 ## Context
@@ -31,7 +31,7 @@ its text: its value is the text, character by character.
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-100`, `FR-AUTO-107`–`FR-AUTO-110`).
+(`FR-AUTO-100`, `FR-AUTO-107`–`FR-AUTO-111`).
 
 ## Decision
 
@@ -102,7 +102,14 @@ The behavior is specified in
 - **Loaded lazily.** All of the field's Tiptap imports sit in one module
   imported when a field first mounts; until then, and for a reader, the
   field is a static line of text and mentions (`aria-disabled="true"`
-  for a reader), with no editor.
+  for a reader), with no editor. A load that fails is said below the
+  field with Retry, and tried again when the device is back online
+  (`FR-AUTO-111`).
+- **`user(` leads to the picker.** The completer offers `user(`, but its
+  argument is an id nobody knows: accepting it writes `@` and lists the
+  users, and picking one after a `user(` written by hand replaces that
+  `user(`. The list searches names only: an id's hex digits would match
+  nearly anyone.
 
 ## Consequences
 
@@ -163,7 +170,7 @@ The behavior is specified in
   field, its popup, the static line), `web/src/lib/models/expressionDocument.ts`
   (text ↔ document, the offset map, the `@` being typed),
   `web/src/lib/components/automations/expressionEditor.ts` (every Tiptap
-  import of the field, loaded when it mounts),
+  import of the field) and `expressionEditorLoader.ts` (its lazy load),
   `web/src/lib/editor/userMentionNode.ts`, and `userMentionOptions` in
   `web/src/lib/models/users.ts` (shared with the page's mention picker).
 - Tests: the crate's `src/dsl/service/` tests named in the spec's
