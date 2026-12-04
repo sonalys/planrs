@@ -392,7 +392,7 @@ describe('view source picker', () => {
     fake.pageCanWrite = true
 
     // A view object on a canvas has no page block to hold the entries.
-    const object = newDocumentId()
+    const object = newSectionId()
     fake.objects = [{ id: object, type: 'view', view: viewOf(SOURCE, entries) }]
     fake.sections = []
     expect(viewSourceCanUnlink({ ...editor, sectionId: object })).toBe(false)
