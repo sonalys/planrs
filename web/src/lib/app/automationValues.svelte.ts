@@ -152,6 +152,15 @@ function dictEntries(stored: unknown): Record<string, unknown> | null {
   return entry.value === stored && isPlainObject(stored) ? stored : null
 }
 
+/**
+ * A value as the picker draws it (FR-AUTO-099): as stored, an untyped
+ * dictionary typed as one, as the values inside it are.
+ */
+function drawnAs(stored: unknown): { value: unknown } {
+  const entries = dictEntries(stored)
+  return { value: entries && propertyEntry(stored).type !== 'dict' ? { type: 'dict', value: entries } : stored }
+}
+
 /** The type of a stored value; an untyped object is a dictionary. */
 function valueType(stored: unknown): ValueType {
   return dictEntries(stored) ? 'dict' : storedValueType(stored)
@@ -250,7 +259,7 @@ function propertyVariables(): Placed[] {
       path,
       name,
       value: look(stored),
-      drawn: { value: stored },
+      drawn: drawnAs(stored),
       handle: {
         kind: 'property',
         ...slot(null, name, valueType(stored), stored),
@@ -581,7 +590,7 @@ function blockVariables(): Placed[] {
             hints,
             name: column.name,
             value: look(stored),
-            drawn: { value: stored },
+            drawn: drawnAs(stored),
             place,
             handle: {
               kind: 'property',

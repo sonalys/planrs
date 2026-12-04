@@ -83,6 +83,21 @@ describe('the page values an automation may use', () => {
     expect(variables.find((variable) => variable.label === 'Title')?.place).toBeUndefined()
   })
 
+  // FR-AUTO-099: a dictionary stored untyped is drawn as a dictionary, as
+  // the values inside it are, never as text.
+  it('draws an untyped dictionary as a dictionary', () => {
+    pageSectionsState.pageSections = []
+    pagePropertiesState.pageProperties = { Info: { city: 'Porto', zip: '4000' } }
+    const variables = pageVariables()
+    const info = variables.find((variable) => variable.label === 'Info')
+    expect(info?.handle).toMatchObject({ type: 'dict' })
+    expect(info?.drawn).toEqual({ value: { type: 'dict', value: { city: 'Porto', zip: '4000' } } })
+    expect(variables.find((variable) => variable.label === 'Info › city')?.drawn).toEqual({
+      value: { type: 'dict', value: { city: 'Porto', zip: '4000' } },
+      key: 'city',
+    })
+  })
+
   it('offers a row whole above its cells, and what lies inside a cell', () => {
     const row = newDocumentId()
     const [title, info] = [newColumnId(), newColumnId()]
