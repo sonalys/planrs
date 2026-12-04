@@ -14,6 +14,7 @@ import {
   automationFromDraft,
   draftFromAutomation,
   draftReport,
+  formatRunTime,
   newAutomationDraft,
   variableDescription,
   variableKey,
@@ -335,6 +336,115 @@ describe('AutomationsPage', () => {
     setup({ draft: draftFromAutomation('a1', markDone), analyze: live })
     expect(screen.getByText(/which “Other” writes/)).toBeInTheDocument()
     expect(screen.queryByText('not yet said')).toBeNull()
+  })
+
+  // FR-AUTO-070, FR-AUTO-065: a schedule built from days of the week, a
+  // time, and a time zone is stored as a pattern, and the editor shows when
+  // it runs next, as the core computes it.
+  it('schedules by days of the week in a time zone and shows when it runs', async () => {
+    const preview = vi.fn((_trigger: unknown) => ({
+      next: ['2026-12-07T08:00:00.000Z', '2026-12-09T08:00:00.000Z'],
+    }))
+    const { onsave } = setup({ draft: draftFromAutomation('a2', hourly), preview })
+    await fireEvent.change(screen.getByRole('combobox', { name: 'When 1: repeats' }), {
+      target: { value: 'weekly' },
+    })
+    await fireEvent.click(screen.getByRole('button', { name: 'When 1: Wed' }))
+    expect(screen.getByRole('button', { name: 'When 1: Wed' })).toHaveAttribute('aria-pressed', 'true')
+    await fireEvent.input(screen.getByLabelText('When 1: at, time'), { target: { value: '09:00' } })
+    await fireEvent.change(screen.getByRole('combobox', { name: 'When 1: time zone' }), {
+      target: { value: 'Europe/Berlin' },
+    })
+    // Shown from the start, then again once the changed schedule rests.
+    await vi.waitFor(() =>
+      expect(preview).toHaveBeenLastCalledWith({
+        kind: 'schedule',
+        cron: '0 9 * * 1,3',
+        time_zone: 'Europe/Berlin',
+      }),
+    )
+    const runs = screen.getByRole('list', { name: /Next runs/ })
+    expect(within(runs).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(runs).getAllByRole('listitem')[0]).toHaveTextContent('09:00')
+    expect(screen.getByText(/Mon, Wed at 09:00 \(Europe\/Berlin\)/)).toBeInTheDocument()
+
+    await fireEvent.click(screen.getByRole('button', { name: 'Save automation' }))
+    expect(onsave).toHaveBeenCalledOnce()
+    expect(automationFromDraft(onsave.mock.calls[0][0]).when).toEqual([
+      { kind: 'schedule', cron: '0 9 * * 1,3', time_zone: 'Europe/Berlin' },
+    ])
+  })
+
+  // FR-AUTO-069, FR-AUTO-070: why a schedule cannot run is said as it is
+  // built, and a list shows a pattern's schedule in words.
+  it('says why a schedule cannot run, and shows a schedule in words', async () => {
+    const preview = vi.fn((_trigger: unknown) => ({ error: "'Mars/Olympus' is not a time zone" }))
+    const draft = draftFromAutomation('a2', {
+      ...hourly,
+      when: [{ kind: 'schedule', cron: '0 */2 * * *', time_zone: 'UTC' }],
+    })
+    const editor = setup({ draft, preview })
+    await vi.waitFor(() =>
+      expect(screen.getByText(/It cannot run: 'Mars\/Olympus' is not a time zone/)).toBeInTheDocument(),
+    )
+    editor.unmount()
+
+    const weekdays: Automation = {
+      ...hourly,
+      when: [{ kind: 'schedule', cron: '0 8 * * 1-5', time_zone: 'UTC' }],
+    }
+    setup({ automations: [{ id: 'a2', automation: weekdays, report: reportOf(weekdays) }] })
+    expect(screen.getByRole('listitem')).toHaveTextContent('Needs the server · weekdays at 08:00 (UTC)')
+  })
+
+  // FR-AUTO-025: the next run shown follows the time: once the server's has
+  // passed, the one after it, as the server computes it, and the server is
+  // asked again what ran.
+  it('keeps the next run current as time passes', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.setSystemTime(new Date('2026-12-04T09:59:00Z'))
+      const nextRunAfter = vi.fn((_automation: unknown, _anchor: string | null, due: string | null, _now: number) =>
+        due === '2026-12-04T10:00:00Z' ? '2026-12-04T11:00:00.000Z' : null,
+      )
+      const onrefresh = vi.fn()
+      setup({
+        automations: [{ id: 'a2', automation: { ...hourly, enabled: true }, report: reportOf(hourly) }],
+        serverStatus: {
+          a2: {
+            automation: 'a2',
+            every_minutes: 60,
+            next_run_at: '2026-12-04T10:00:00Z',
+            anchor_at: '2026-12-04T09:00:00Z',
+            last_run_at: null,
+            last_result: null,
+          },
+        },
+        nextRunAfter,
+        onrefresh,
+      })
+      const item = screen.getByRole('listitem')
+      const shown = (iso: string) =>
+        formatRunTime(iso, null, new Date('2026-12-04T10:00:00Z').getTime())
+      expect(item).toHaveTextContent(`Next run ${shown('2026-12-04T10:00:00Z')}`)
+      expect(onrefresh).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(62_000)
+      expect(onrefresh).toHaveBeenCalledOnce()
+      // The server has not said yet: it is asked again soon, not in half a
+      // minute.
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(onrefresh).toHaveBeenCalledTimes(2)
+      expect(nextRunAfter).toHaveBeenCalledWith(
+        expect.anything(),
+        '2026-12-04T09:00:00Z',
+        '2026-12-04T10:00:00Z',
+        expect.any(Number),
+      )
+      expect(item).toHaveTextContent(`Next run ${shown('2026-12-04T11:00:00.000Z')}`)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   // FR-AUTO-060: a page with a heading that takes the focus and a way back.

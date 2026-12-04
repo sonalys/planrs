@@ -268,9 +268,10 @@ pub enum Trigger {
     Added { handle: String },
     /// The same for an item or a key that is gone.
     Removed { handle: String },
-    /// Every so many minutes. Only the server runs it, so it needs no member
-    /// to be online, and it never runs offline.
-    Schedule { every_minutes: u32 },
+    /// A schedule (DR-0064): every so many minutes, a cron pattern, or a
+    /// date and time. Only the server runs it, so it needs no member to be
+    /// online, and it never runs offline.
+    Schedule(crate::schedule::Schedule),
 }
 
 impl Trigger {

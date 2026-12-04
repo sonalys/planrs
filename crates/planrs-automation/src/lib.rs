@@ -13,16 +13,28 @@ mod engine;
 mod listing;
 mod model;
 mod run;
+pub mod schedule;
 mod values;
 
 pub use analysis::{
     Analysis, MAX_ACTIONS, MAX_CONDITIONS, MAX_EXPRESSION_BYTES, MAX_HANDLES, MAX_NAME_BYTES,
-    MAX_SCHEDULE_MINUTES, MAX_TRIGGERS, MIN_SCHEDULE_MINUTES, Problem, analyze, conflicts,
+    MAX_TRIGGERS, Problem, analyze, conflicts,
 };
 pub use engine::MAX_OPERATIONS;
 pub use listing::listing;
 pub use model::{Action, Automation, Handle, Location, Part, Slot, Trigger, ValueType, split_path};
 pub use run::{Failure, Fired, Outcome, Write, fired, run};
+pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
+
+/// NFR-AUTO-002: runs automation code that reads what a member wrote, and
+/// turns a panic in it (a defect the robustness tests did not find) into an
+/// error, so what calls it goes on. The server calls every automation entry
+/// point through it; in the browser's WASM, where a panic aborts, the
+/// robustness tests (`tests/robustness.rs`) are the guard.
+pub fn contained<T>(body: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
+        .map_err(|_| "the automation stopped unexpectedly".to_owned())
+}
 
 /// Reads an automation from its stored value. A value this version does not
 /// understand (a trigger or action a newer client added) is an error, so it
@@ -343,17 +355,65 @@ mod tests {
         );
     }
 
+    // NFR-AUTO-002: a panic in what the server calls is an error it goes
+    // on from.
+    #[test]
+    fn a_panic_is_contained_as_an_error() {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let caught: Result<(), String> = contained(|| panic!("a defect"));
+        std::panic::set_hook(previous);
+        assert_eq!(
+            caught,
+            Err("the automation stopped unexpectedly".to_owned())
+        );
+        assert_eq!(contained(|| 2 + 2), Ok(4));
+    }
+
     // FR-AUTO-002: an unknown field anywhere is not understood either.
     #[test]
     fn an_unknown_field_is_not_understood() {
         for value in [
             json!({ "name": "x", "later": true }),
             json!({ "name": "x", "context": { "a": { "kind": "property", "name": "A", "block": "b" } } }),
-            json!({ "name": "x", "when": [{ "kind": "schedule", "every_minutes": 1, "at": "09:00" }] }),
+            json!({ "name": "x", "when": [{ "kind": "schedule", "every_minutes": 1, "on": "09:00" }] }),
             json!({ "name": "x", "then": [{ "kind": "set", "handle": "a", "value": "1", "to": "d" }] }),
         ] {
             assert!(parse(&value).is_err(), "{value}");
         }
+    }
+
+    // FR-AUTO-069: a schedule that is two rules, or one the server could not
+    // read, is a problem of its trigger.
+    #[test]
+    fn a_schedule_the_server_could_not_read_is_a_problem() {
+        for when in [
+            json!({ "kind": "schedule", "every_minutes": 1, "at": "2027-01-15T10:00" }),
+            json!({ "kind": "schedule", "cron": "0 9 * *", "time_zone": "UTC" }),
+            json!({ "kind": "schedule", "cron": "0 9 * * *" }),
+            json!({ "kind": "schedule", "at": "tomorrow", "time_zone": "UTC" }),
+        ] {
+            let automation = parse(&json!({
+                "name": "x",
+                "context": { "log": { "kind": "property", "name": "Log" } },
+                "when": [when],
+                "then": [{ "kind": "append", "handle": "log", "value": "today" }]
+            }))
+            .unwrap();
+            let problems = analyze(&automation).unwrap_err();
+            assert_eq!(problems[0].part, Part::Trigger(0), "{problems:?}");
+        }
+        let weekdays = parse(&json!({
+            "name": "x",
+            "context": { "log": { "kind": "property", "name": "Log" } },
+            "when": [{ "kind": "schedule", "cron": "0 9 * * 1-5", "time_zone": "Europe/Berlin" }],
+            "then": [{ "kind": "append", "handle": "log", "value": "today" }]
+        }))
+        .unwrap();
+        let analysis = analyze(&weekdays).unwrap();
+        assert!(analysis.needs_server && !analysis.runs_offline);
+        assert_eq!(analysis.every_minutes, None);
+        assert!(listing(&weekdays).contains("// WHEN cron \"0 9 * * 1-5\" in Europe/Berlin"));
     }
 
     // FR-AUTO-007: a NUL character, which the server's store cannot hold,
@@ -892,7 +952,7 @@ mod tests {
     #[test]
     fn a_schedule_uses_only_its_own_documents_values() {
         let mut automation = row_done();
-        automation.when.push(Trigger::Schedule { every_minutes: 5 });
+        automation.when.push(Trigger::Schedule(Schedule::every(5)));
         let problems = analyze(&automation).unwrap_err();
         assert_eq!(
             problems

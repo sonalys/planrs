@@ -29,6 +29,13 @@ rhai = { version = "1.27.0", default-features = false, features = [
 serde.workspace = true
 serde_json.workspace = true
 chrono = { workspace = true, default-features = false, features = ["alloc"] }
+# Schedules (DR-0064): cron patterns, read and searched in a time zone. The
+# core turns a schedule into instants on the server, which runs it, and in
+# the browser, which shows a writer when it will run, offline too. Only the
+# tz database bundled with `jiff` is read, never the system's, so both give
+# the same instants (about 100 KB of the WASM, compressed).
+croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
+jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [lints]
 workspace = true

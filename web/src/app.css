@@ -8691,7 +8691,132 @@ dialog::backdrop {
 
 .automation-trigger > .icon-button {
   grid-column: -2;
+  grid-row: 1;
   justify-self: end;
+}
+
+/* A schedule (FR-AUTO-070): its controls on a line of their own below
+   what fires it, as an action's value is below what it writes, wrapping as
+   they need, and its next runs below them; removing it stays on the first
+   line. */
+.automation-row.automation-trigger.automation-scheduled {
+  grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 0;
+}
+
+.automation-row.automation-trigger.automation-scheduled > .icon-button {
+  grid-row: 1;
+}
+
+.automation-schedule {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  gap: 8px 16px;
+  min-width: 0;
+  margin-block-start: 10px;
+  padding-inline-start: 14px;
+  /* Tied to the trigger it details. */
+  border-inline-start: 2px solid var(--border);
+}
+
+/* A name on its control's first line, however tall the control. */
+.automation-schedule-label {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 37px;
+}
+
+.automation-schedule-value {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  min-width: 0;
+  min-block-size: 37px;
+}
+
+.automation-schedule-stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+/* Every control as tall as a select, so the rows keep one rhythm. */
+.automation-schedule :is(input, button) {
+  box-sizing: border-box;
+  block-size: 37px;
+}
+
+.automation-schedule .automation-time,
+.automation-schedule .automation-date {
+  min-inline-size: 0;
+}
+
+.automation-cron {
+  inline-size: 100%;
+  font-size: 14px;
+}
+
+/* The days of the week: toggles in a row, pressed drawn with the border
+   and a tint, which keep each its size. */
+.automation-weekdays {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+button.automation-day {
+  min-inline-size: 2.75rem;
+  padding: 0 8px;
+  color: var(--muted);
+}
+
+button.automation-day[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+  /* Not by colour alone: heavier, with a bar under the name. */
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+button.automation-day[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+/* Forced colours drop the tint, so a pressed day is outlined. */
+@media (forced-colors: active) {
+  button.automation-day[aria-pressed="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+button.automation-weekdays-preset {
+  padding: 0 8px;
+  border-color: transparent;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+/* The next runs, as the core computes them. */
+.automation-schedule-runs p {
+  margin: 0;
+}
+
+.automation-schedule-times {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.automation-schedule-times time {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .automation-row.automation-condition {

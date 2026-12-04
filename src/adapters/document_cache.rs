@@ -1155,7 +1155,7 @@ mod tests {
         mentions: Vec<UserId>,
         /// The scheduled automations `(id, every_minutes)`, as the last
         /// append that carried them said.
-        automations: Vec<(String, u32)>,
+        automations: Vec<(String, Option<u32>)>,
     }
 
     #[derive(Default)]
@@ -2770,7 +2770,10 @@ mod tests {
         let projections = || cache.store().tables().automation_projections;
         let scheduled = || cache.store().tables().rows[&id].automations.clone();
         assert_eq!(projections(), 1);
-        assert_eq!(scheduled(), [("a".to_string(), 5), ("b".to_string(), 60)]);
+        assert_eq!(
+            scheduled(),
+            [("a".to_string(), Some(5)), ("b".to_string(), Some(60))]
+        );
 
         // A property change leaves them alone.
         set(&cache, id, "status", json!("draft")).await;
@@ -2822,7 +2825,56 @@ mod tests {
         let update = save(loaded.document(), &[("b", schedule(60, false))]);
         cache.append_update(id, author, &update).await.unwrap();
         assert_eq!(projections(), 2);
-        assert_eq!(scheduled(), [("a".to_string(), 5)]);
+        assert_eq!(scheduled(), [("a".to_string(), Some(5))]);
+    }
+
+    // FR-AUTO-020: a schedule runs on a document no one has open: the cache
+    // loads it from the store, the core runs the automation, and the run is
+    // stored as an update.
+    #[tokio::test]
+    async fn a_scheduled_run_loads_a_document_no_one_has_open() {
+        let first = cache(4);
+        let id = create(&first);
+        let base = first.load(id).await.unwrap().unwrap();
+        let mut document = CrdtDocument::restore(&base.document().encode_state(), &[]).unwrap();
+        let before = base.document().state_vector();
+        document
+            .set_automation(
+                "stamp",
+                &json!({
+                    "name": "Stamp",
+                    "context": { "stamp": { "kind": "property", "name": "Stamp" } },
+                    "when": [{ "kind": "schedule", "cron": "0 9 * * *", "time_zone": "UTC" }],
+                    "then": [{ "kind": "set", "handle": "stamp", "value": "\"ran\"" }]
+                }),
+            )
+            .unwrap();
+        let author = UserId::new();
+        first
+            .append_update(id, author, &document.encode_state_since(&before))
+            .await
+            .unwrap();
+        drop(base);
+        first.flush().await;
+        // A server that has loaded nothing.
+        let restarted = DocumentCache::new(
+            FakeStore {
+                tables: Mutex::new(std::mem::take(&mut *first.store().tables())),
+                ..FakeStore::default()
+            },
+            4,
+        );
+        assert_eq!(restarted.len(), 0);
+        let outcome = restarted
+            .run_automation(id, author, "stamp", Utc::now().timestamp_millis())
+            .await
+            .unwrap();
+        assert!(outcome.is_some());
+        assert_eq!(restarted.len(), 1);
+        assert_eq!(
+            property(&restarted, id, "Stamp").await,
+            Some(json!({ "type": "string", "value": "ran" }))
+        );
     }
 
     // FR-AUTO-001, FR-AUTO-021: a register that holds more automations than

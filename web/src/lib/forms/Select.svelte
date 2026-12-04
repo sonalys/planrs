@@ -11,6 +11,8 @@
     value: string
     options: SelectOption[]
     ariaLabel: string
+    /** For a `<label for>` that shows the control's name. */
+    id?: string
     disabled?: boolean
     variant?: 'default' | 'inline'
     onchange: (value: string) => void
@@ -20,6 +22,7 @@
     value,
     options,
     ariaLabel,
+    id,
     disabled = false,
     variant = 'default',
     onchange,
@@ -28,6 +31,7 @@
 
 <div class="select-control" class:disabled class:inline={variant === 'inline'}>
   <select
+    {id}
     {value}
     {disabled}
     aria-label={ariaLabel}

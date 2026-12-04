@@ -484,6 +484,77 @@ fn stamp(every_minutes: u32) -> Value {
     })
 }
 
+// FR-AUTO-065, DR-0064: a cron schedule is projected with its next time
+// computed in Rust, and a claim moves it to the pattern's next time after
+// now, once however many were missed.
+#[tokio::test]
+async fn cron_schedules_are_projected_and_claimed_from_their_pattern() {
+    with_database(|database| async move {
+        let ann = UserId::new();
+        let id = database.seed(ann, json!({ "content_type": "page" })).await;
+        let repository = &database.repository;
+        let mut daily = stamp(60);
+        daily["when"] = json!([{ "kind": "schedule", "cron": "15 6 * * *", "time_zone": "UTC" }]);
+        let state = database.state(id).await;
+        let mut document = CrdtDocument::restore(&state, &[]).unwrap();
+        let before = document.state_vector();
+        document.set_automation("daily", &daily).unwrap();
+        repository
+            .append_update(id, ann, &document.encode_state_since(&before))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let listed = repository.list_document_automations(id).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        let due = listed[0].next_run_at.expect("the pattern's next time");
+        assert_eq!(due.format("%H:%M").to_string(), "06:15");
+        assert!(due > Utc::now() && due <= Utc::now() + chrono::Duration::days(1));
+        assert_eq!(
+            (listed[0].every_minutes, &listed[0].schedule_error),
+            (None, &None)
+        );
+
+        // Claimed three days late: run once, next at 06:15 after now.
+        let late = due + chrono::Duration::days(3) + chrono::Duration::hours(1);
+        let claimed = repository.claim_due_automations(late, 64).await.unwrap();
+        assert_eq!(claimed.len(), 1);
+        assert_eq!(claimed[0].automation_id, "daily");
+        let after = repository.list_document_automations(id).await.unwrap();
+        assert_eq!(after[0].next_run_at, Some(due + chrono::Duration::days(4)));
+        assert!(
+            repository
+                .claim_due_automations(late, 64)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        // FR-AUTO-069: a row an older version could not schedule is read
+        // again and runs.
+        sqlx::query(
+            "UPDATE document_automations SET next_run_at = NULL, schedule_error = 'unknown zone' \
+             WHERE document_id = $1",
+        )
+        .bind(id.as_uuid())
+        .execute(&database.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            repository
+                .reschedule_unreadable_automations(late)
+                .await
+                .unwrap(),
+            1
+        );
+        let again = repository.list_document_automations(id).await.unwrap();
+        assert_eq!(again[0].schedule_error, None);
+        assert_eq!(again[0].next_run_at, Some(due + chrono::Duration::days(4)));
+        assert!(again[0].anchor_at.is_some());
+    })
+    .await;
+}
+
 /// The update a client sends after saving the automation `id` on a copy of
 /// `state`, or removing it for `None`.
 fn automation_of(state: &[u8], id: &str, definition: Option<&Value>) -> Vec<u8> {
@@ -666,7 +737,7 @@ async fn scheduled_automations_are_projected_and_claimed_once() {
         let listed = restarted.list_document_automations(id).await.unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].automation, "stamp");
-        assert_eq!(listed[0].every_minutes, 30);
+        assert_eq!(listed[0].every_minutes, Some(30));
         assert_eq!(listed[0].last_run_at, Some(back));
         assert_eq!(listed[0].last_result, Some(result));
         assert_eq!(

@@ -23,8 +23,9 @@ use crate::{
         InvitationRepository, LoadedDocument, OnboardingRepository, PlannedDocument,
         RepositoryError, RepositoryResult, RoleDeletion, RoleSummary, ScheduledRun,
         SessionRepository, SubjectId, UpdateOutcome, User, UserDocumentActivity, UserId,
-        UserProfile, UserRepository, UserSummary, claim_clients, clone_properties,
-        plan_batch_document, scheduled_automations, tagged_members,
+        UserProfile, UserRepository, UserSummary, claim_clients, clone_properties, learnt_schedule,
+        next_scheduled_run, plan_batch_document, reread_schedule, scheduled_automations,
+        tagged_members,
     },
 };
 
@@ -923,35 +924,40 @@ struct MemoryDocument {
 struct MemoryAutomation {
     author_id: UserId,
     definition: Value,
-    every_minutes: u32,
-    next_run_at: DateTime<Utc>,
+    every_minutes: Option<u32>,
+    next_run_at: Option<DateTime<Utc>>,
+    schedule_error: Option<String>,
+    anchor_at: Option<DateTime<Utc>>,
     last_run_at: Option<DateTime<Utc>>,
     last_result: Option<Value>,
 }
 
 impl MemoryAutomation {
-    /// A scheduled automation `author_id` saved at `now`: it runs first one
-    /// interval later.
-    fn new(author_id: UserId, definition: Value, every_minutes: u32, now: DateTime<Utc>) -> Self {
+    /// A scheduled automation `author_id` saved at `now`: it runs first when
+    /// its schedule says, counted from `now` (DR-0064).
+    fn new(
+        author_id: UserId,
+        definition: Value,
+        every_minutes: Option<u32>,
+        now: DateTime<Utc>,
+    ) -> Self {
+        let next = learnt_schedule(&definition, now);
         Self {
             author_id,
             definition,
             every_minutes,
-            next_run_at: now + every(every_minutes),
+            next_run_at: next.at,
+            schedule_error: next.error,
+            anchor_at: Some(now),
             last_run_at: None,
             last_result: None,
         }
     }
 }
 
-/// `minutes` as a time span.
-fn every(minutes: u32) -> chrono::Duration {
-    chrono::Duration::minutes(i64::from(minutes))
-}
-
 /// The scheduled automations `document` holds once `actor_id`'s change is
 /// stored at `now` (`FR-AUTO-021`): one whose definition is new or changed
-/// is the actor's and runs one interval after `now`; one left as it was
+/// is the actor's and runs when its schedule says after `now`; one left as it was
 /// keeps its author and its next run. Either keeps its last result.
 fn automations_since(
     document: &CrdtDocument,
@@ -1889,9 +1895,9 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 document
                     .automations
                     .iter()
-                    .filter(|(_, automation)| automation.next_run_at <= now)
-                    .map(|(automation_id, automation)| {
-                        (automation.next_run_at, *id, automation_id.clone())
+                    .filter_map(|(automation_id, automation)| {
+                        let due = automation.next_run_at.filter(|due| *due <= now)?;
+                        Some((due, *id, automation_id.clone()))
                     })
             })
             .collect();
@@ -1900,12 +1906,20 @@ impl DocumentRepository for InMemoryDocumentRepository {
         // Claimed under the lock: moved on before anyone else can claim it.
         Ok(due
             .into_iter()
-            .filter_map(|(_, document_id, automation_id)| {
+            .filter_map(|(due_at, document_id, automation_id)| {
                 let automation = documents
                     .get_mut(&document_id)?
                     .automations
                     .get_mut(&automation_id)?;
-                automation.next_run_at = now + every(automation.every_minutes);
+                // FR-AUTO-023, FR-AUTO-068: from the time it was due.
+                let next = next_scheduled_run(
+                    &automation.definition,
+                    automation.anchor_at,
+                    Some(due_at),
+                    now,
+                );
+                automation.next_run_at = next.at;
+                automation.schedule_error = next.error;
                 Some(DueAutomation {
                     document_id,
                     name: automation
@@ -1920,6 +1934,26 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 })
             })
             .collect())
+    }
+
+    async fn reschedule_unreadable_automations(&self, now: DateTime<Utc>) -> RepositoryResult<u64> {
+        let mut documents = self.documents.lock().await;
+        let mut rescheduled = 0;
+        for automation in documents
+            .values_mut()
+            .flat_map(|document| document.automations.values_mut())
+            .filter(|automation| automation.schedule_error.is_some())
+        {
+            // Still unreadable: as it was.
+            if let Some(next) = reread_schedule(&automation.definition, automation.anchor_at, now) {
+                if next.at.is_some() {
+                    rescheduled += 1;
+                }
+                automation.next_run_at = next.at;
+                automation.schedule_error = next.error;
+            }
+        }
+        Ok(rescheduled)
     }
 
     async fn run_scheduled_automation(
@@ -2002,6 +2036,8 @@ impl DocumentRepository for InMemoryDocumentRepository {
                 automation: automation_id.clone(),
                 every_minutes: automation.every_minutes,
                 next_run_at: automation.next_run_at,
+                schedule_error: automation.schedule_error.clone(),
+                anchor_at: automation.anchor_at,
                 last_run_at: automation.last_run_at,
                 last_result: automation.last_result.clone(),
             })

@@ -1701,6 +1701,41 @@ export function automationFunctions() {
 }
 
 /**
+ * FR-AUTO-025, FR-AUTO-071 (DR-0064): when the server runs an
+ * automation next after `now`, its intervals counted from `anchor`,
+ * when the server learnt it, after `due`, when it was last due (ms), by
+ * the server's own function: `{ next: ms | null }`, or `{ error }`. The
+ * list shows it once the time the server last said has passed, until
+ * the server says again.
+ * @param {string} automation_json
+ * @param {number | null | undefined} anchor
+ * @param {number | null | undefined} due
+ * @param {number} now
+ * @returns {string}
+ */
+export function automationNextRun(automation_json, anchor, due, now) {
+    let deferred5_0;
+    let deferred5_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const val2 = +(isLikeNone(anchor) ? 0 : anchor);
+        const val3 = +(isLikeNone(due) ? 0 : due);
+        const val4 = +now;
+        const ptr0 = passStringToWasm0(automation_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.automationNextRun(retptr, ptr0, len0, !isLikeNone(anchor), val2, !isLikeNone(due), val3, val4);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred5_0 = r0;
+        deferred5_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export5(deferred5_0, deferred5_1, 1);
+    }
+}
+
+/**
  * Checks an expression against the types of the names it may use
  * (`env_json`: name to type) and the type it must give (`expected_json`,
  * `null` for any): `{ type, type_name, understood, diagnostics }`,
@@ -1889,6 +1924,36 @@ export function runAutomation(definition_json, stored_json, fired_json, now) {
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
         wasm.__wbindgen_export5(deferred6_0, deferred6_1, 1);
+    }
+}
+
+/**
+ * FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
+ * after `now` (ms), as `{ next: [ms…] }`, or why it cannot as
+ * `{ error }`: the same function the server runs it by, offline too.
+ * @param {string} trigger_json
+ * @param {number} now
+ * @param {number} count
+ * @returns {string}
+ */
+export function scheduleNextRuns(trigger_json, now, count) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        const val2 = +now;
+        const val3 = +count;
+        const ptr0 = passStringToWasm0(trigger_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.scheduleNextRuns(retptr, ptr0, len0, val2, val3);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        deferred4_0 = r0;
+        deferred4_1 = r1;
+        return getStringFromWasm0(r0, r1);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+        wasm.__wbindgen_export5(deferred4_0, deferred4_1, 1);
     }
 }
 

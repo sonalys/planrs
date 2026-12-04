@@ -3,7 +3,9 @@ import {
   analyzeAutomation,
   checkExpression,
   completeExpression,
+  automationNextRun,
   errorText,
+  scheduleNextRuns,
 } from '@/lib/api/wasm'
 import {
   type Automation,
@@ -14,6 +16,8 @@ import {
   type Checked,
   type Completion,
   type DslType,
+  type SchedulePreview,
+  type ScheduleTrigger,
   automationFromDraft,
   draftFromAutomation,
   draftReport,
@@ -361,6 +365,51 @@ export function setAutomationEnabled(id: string, enabled: boolean): boolean {
   return write((crdt) =>
     crdt.setAutomation(id, JSON.stringify({ ...found.automation, enabled })),
   )
+}
+
+/**
+ * FR-AUTO-070 (DR-0064): the next times a schedule runs, or why it cannot
+ * (a pattern or date it cannot read, a time zone it does not know), as the
+ * core computes them: the same function the server runs it by, so the
+ * times shown are the times it runs, offline too.
+ */
+export function previewSchedule(trigger: ScheduleTrigger): SchedulePreview {
+  try {
+    const result = JSON.parse(scheduleNextRuns(JSON.stringify(trigger), Date.now(), 5)) as {
+      next?: number[]
+      error?: string
+    }
+    if (typeof result.error === 'string') return { error: result.error }
+    return { next: (result.next ?? []).map((ms) => new Date(ms).toISOString()) }
+  } catch (error) {
+    return { error: errorText(error) }
+  }
+}
+
+/**
+ * FR-AUTO-025, FR-AUTO-071 (DR-0064): when the server runs `automation`
+ * next after `now`, after `due`, the time the server last said it would,
+ * its intervals counted from `anchor`, when the server learnt it, by the
+ * server's own function; `null` when no time is left.
+ */
+export function nextRunAfter(
+  automation: Automation,
+  anchor: string | null,
+  due: string | null,
+  now: number,
+): string | null {
+  const ms = (time: string | null): number | undefined => {
+    const parsed = time ? Date.parse(time) : Number.NaN
+    return Number.isNaN(parsed) ? undefined : parsed
+  }
+  try {
+    const result = JSON.parse(
+      automationNextRun(JSON.stringify(automation), ms(anchor), ms(due), now),
+    ) as { next?: number | null }
+    return typeof result.next === 'number' ? new Date(result.next).toISOString() : null
+  } catch {
+    return null
+  }
 }
 
 /**
