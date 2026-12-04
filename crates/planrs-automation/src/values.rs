@@ -44,7 +44,16 @@ pub(crate) fn script_value(stored: Option<&Value>) -> Value {
     match stored {
         None => Value::Null,
         Some(stored) => typed(stored).map_or_else(
-            || stored.clone(),
+            // An untyped object is a dictionary: its entries as values.
+            || match stored {
+                Value::Object(entries) => Value::Object(
+                    entries
+                        .iter()
+                        .map(|(key, entry)| (key.clone(), script_value(Some(entry))))
+                        .collect(),
+                ),
+                other => other.clone(),
+            },
             |(kind, record)| {
                 let value = record.get("value").cloned().unwrap_or(Value::Null);
                 // A link, a page, and a member read as text: the address
@@ -107,6 +116,10 @@ pub(crate) fn with_value_at(
     let Some((key, rest)) = path.split_first() else {
         return Ok(entry);
     };
+    // Removing what is not there changes nothing: no dictionary is made.
+    if entry.is_none() && value_at(current, path).is_none() {
+        return Ok(current.cloned());
+    }
     let mut held = match current {
         None => Map::new(),
         Some(current) => entries(current)
@@ -544,6 +557,17 @@ mod tests {
         assert_eq!(script_value(Some(&made)), json!({ "a": { "b": 1 } }));
         // Through a value that is no dictionary, nothing is written.
         assert!(with_value_at(Some(&meta), &keys(&["stage", "x"]), Some(json!(1))).is_err());
+        // Removing what is not there writes nothing (no dictionaries made).
+        assert_eq!(with_value_at(None, &keys(&["a", "b"]), None).unwrap(), None);
+        assert_eq!(
+            with_value_at(Some(&meta), &keys(&["nope", "x"]), None).unwrap(),
+            Some(meta.clone())
+        );
+        // An untyped dictionary reads its typed entries as values too.
+        assert_eq!(
+            script_value(Some(&json!({ "a": { "type": "string", "value": "x" } }))),
+            json!({ "a": "x" })
+        );
         // A key called title is no page's title.
         assert_eq!(
             stored_value(None, Some(&json!("Old")), json!(3)).unwrap(),

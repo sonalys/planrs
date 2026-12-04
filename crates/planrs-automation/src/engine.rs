@@ -8,11 +8,15 @@
 
 use rhai::{AST, Dynamic, Engine, Scope};
 use serde_json::Value;
+use std::cell::Cell;
 
 use crate::dsl::Type;
 
 /// How many operations one expression may take.
-pub const MAX_OPERATIONS: u64 = 10_000;
+pub const MAX_OPERATIONS: u64 = 100_000;
+/// The most operations one run takes over all its expressions (DR-0065): a
+/// For each evaluates its writes for every item, up to 1,000 of them.
+pub const MAX_RUN_OPERATIONS: u64 = 1_000_000;
 /// How deeply one expression may nest.
 pub(crate) const MAX_EXPRESSION_DEPTH: usize = 32;
 /// The longest string an expression may build, in bytes.
@@ -52,6 +56,25 @@ thread_local! {
     /// One engine a thread: Rhai is built without `sync` (DR-0065), so a
     /// shared value in use is an error at once, never a wait.
     static ENGINE: Engine = build_engine();
+    /// The operations the run on this thread may still take; none counted
+    /// outside a run.
+    static BUDGET: Cell<u64> = const { Cell::new(u64::MAX) };
+    /// The operations the expression being evaluated may still take.
+    static LEFT: Cell<u64> = const { Cell::new(MAX_OPERATIONS) };
+}
+
+/// What stops an expression once the run's budget is spent.
+const OVER_BUDGET: &str = "the run takes too many operations";
+/// What stops an expression past its own operations.
+const OVER_LIMIT: &str = "the expression takes too many operations";
+
+/// Runs `body` as one run: every expression it evaluates draws on one
+/// budget of [`MAX_RUN_OPERATIONS`] (DR-0065).
+pub(crate) fn run_budget<T>(body: impl FnOnce() -> T) -> T {
+    let before = BUDGET.replace(MAX_RUN_OPERATIONS);
+    let result = body();
+    BUDGET.set(before);
+    result
 }
 
 /// The engine expressions run on. Built raw, with only the packages an
@@ -89,6 +112,22 @@ fn build_engine() -> Engine {
     engine.set_strict_variables(true);
     engine.set_fail_on_invalid_map_property(false);
     engine.set_max_operations(MAX_OPERATIONS);
+    // Every operation counts against the expression's limit and the run's
+    // budget (`run_budget`), those of a lambda's calls too: Rhai counts a
+    // call of a function value from zero, so its own limit does not see
+    // them, but it reports each operation here (DR-0065).
+    engine.on_progress(|_| {
+        let (left, budget) = (LEFT.get(), BUDGET.get());
+        if left == 0 {
+            return Some(Dynamic::from(OVER_LIMIT));
+        }
+        if budget == 0 {
+            return Some(Dynamic::from(OVER_BUDGET));
+        }
+        LEFT.set(left - 1);
+        BUDGET.set(budget - 1);
+        None
+    });
     engine.set_max_expr_depths(MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_DEPTH);
     engine.set_max_call_levels(MAX_CALL_LEVELS);
     engine.set_max_string_size(MAX_STRING_BYTES);
@@ -186,10 +225,21 @@ pub(crate) fn compile(bindings: &Bindings, expression: &str) -> Result<AST, Stri
 /// its date or RFC 3339 text. A duration, and a float that is no number
 /// (`0.0 / 0.0`), fail: neither can be stored.
 pub(crate) fn evaluate(bindings: &mut Bindings, ast: &AST) -> Result<Value, String> {
-    let value: Dynamic = ENGINE
-        .with(|engine| engine.eval_ast_with_scope(&mut bindings.scope, ast))
-        .map_err(|error| error.to_string())?;
+    LEFT.set(MAX_OPERATIONS);
+    let value = ENGINE
+        .with(|engine| engine.eval_ast_with_scope::<Dynamic>(&mut bindings.scope, ast))
+        .map_err(|error| stopped(&error).unwrap_or_else(|| error.to_string()))?;
     crate::dsl::from_script(&value)
+}
+
+/// Why the operations' count stopped an evaluation, at any depth of the
+/// calls it was in (a lambda's call is in its list function's).
+fn stopped(error: &rhai::EvalAltResult) -> Option<String> {
+    match error {
+        rhai::EvalAltResult::ErrorTerminated(why, ..) => Some(why.to_string()),
+        rhai::EvalAltResult::ErrorInFunctionCall(_, _, inner, ..) => stopped(inner),
+        _ => None,
+    }
 }
 
 /// Whether `name` is a name an expression can use: not a keyword or a word

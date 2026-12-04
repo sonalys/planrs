@@ -642,7 +642,6 @@ fn check_for_each(
         return problems;
     };
     problems.extend(check_expression(bindings, env, part, list, None));
-    let item = item.trim();
     if !is_identifier(item) {
         problems.push(Problem::new(
             part,

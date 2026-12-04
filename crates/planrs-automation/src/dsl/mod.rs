@@ -85,6 +85,7 @@ impl Type {
             Self::String => "text".into(),
             Self::Boolean => "yes or no".into(),
             Self::Record { .. } => "objects".into(),
+            Self::Dict => "dictionaries".into(),
             Self::List { .. } => "lists".into(),
             other => {
                 let name = other.name();

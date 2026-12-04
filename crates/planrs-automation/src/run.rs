@@ -255,6 +255,18 @@ pub fn run_with(
 ) -> Result<Outcome, Failure> {
     analyze(automation).map_err(|problems| Failure { problems })?;
     check_members(automation, members)?;
+    engine::run_budget(|| run_checked(automation, stored, previous, members, fired, now))
+}
+
+/// [`run_with`] once the automation and its members are known to be sound.
+fn run_checked(
+    automation: &Automation,
+    stored: &BTreeMap<Location, Value>,
+    previous: &BTreeMap<Location, Option<Value>>,
+    members: &Members,
+    fired: &Fired,
+    now: i64,
+) -> Result<Outcome, Failure> {
     // A property reads as its bare value; an object as a map of its fields,
     // so `task.checked` navigates it.
     // A yes-or-no value that is not there is no: `&&`, `||`, and `!` then
@@ -436,6 +448,7 @@ pub fn run_with(
     // what the first left.
     let mut working: BTreeMap<Location, Option<Value>> = BTreeMap::new();
     let mut order: Vec<Location> = Vec::new();
+    let mut ordered: std::collections::BTreeSet<Location> = std::collections::BTreeSet::new();
     for Planned {
         part,
         slot,
@@ -463,7 +476,7 @@ pub fn run_with(
         }
         .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
         .map_err(|error| Failure::one(part, format!("'{}' {error}", location.label())))?;
-        if !order.contains(&whole) {
+        if ordered.insert(whole.clone()) {
             order.push(whole.clone());
         }
         working.insert(whole, next);

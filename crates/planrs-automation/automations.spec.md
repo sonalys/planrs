@@ -83,10 +83,12 @@ uses other documents runs beside the write, is
   not know is not run at all.
 - **FR-AUTO-003** The system shall accept conditions and written values
   only as Rhai expressions, with no statements, assignments, loops,
-  functions of the script's own, modules, clock, sleeping, exiting, `eval`,
-  or printing, and
-  shall stop any evaluation past 10,000 operations, 32 levels of nesting,
-  16 KiB strings, 1,000-item arrays, or 256-key maps, so every run ends.
+  functions of the script's own but lambdas given to list functions
+  (`FR-AUTO-073`), modules, clock, sleeping, exiting, `eval`, or printing,
+  and shall stop any evaluation past 100,000 operations (its lambdas'
+  included), 32 levels of nesting, 16 KiB strings, 1,000-item arrays, or
+  256-key maps, and any run past 1,000,000 operations over all its
+  expressions, so every run ends, and soon.
 
 ### What is known without running it
 
@@ -632,7 +634,10 @@ uses other documents runs beside the write, is
 - `FR-AUTO-074` — `every_expression_ends` in `src/lib.rs` (self-application
   refused when saved, and, run on the engine anyway, stopped within a
   second); `no_expression_sleeps_exits_or_calls_by_name` (`is_def_fn`
-  disabled).
+  disabled); `a_run_takes_at_most_its_budget_of_operations` (`FR-AUTO-003`: a For
+  each over 1,000 items stops at the run's 1,000,000 operations, one
+  expression with lambdas over two lists at its own 100,000, and either
+  writes nothing).
 - `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
   `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).

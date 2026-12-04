@@ -20,7 +20,7 @@ pub use analysis::{
     Analysis, MAX_ACTIONS, MAX_CONDITIONS, MAX_EXPRESSION_BYTES, MAX_HANDLES, MAX_NAME_BYTES,
     MAX_TRIGGERS, Problem, analyze, conflicts,
 };
-pub use engine::MAX_OPERATIONS;
+pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::listing;
 pub use model::{
     Action, Automation, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger, ValueType,
@@ -1046,6 +1046,102 @@ mod tests {
         }
     }
 
+    // DR-0065, NFR-AUTO-002: one run's expressions share a budget, so a
+    // For each over many items cannot take long whatever its writes do;
+    // an over-budget run writes nothing.
+    #[test]
+    fn a_run_takes_at_most_its_budget_of_operations() {
+        let mut automation = close_open_tasks();
+        automation.context.insert(
+            "tags".into(),
+            serde_json::from_value(
+                json!({ "kind": "property", "name": "Tags", "type": "list", "item_type": "string" }),
+            )
+            .unwrap(),
+        );
+        automation.then = vec![
+            serde_json::from_value(json!({
+                "kind": "for_each",
+                "list": "tasks",
+                "item": "task",
+                "then": [{
+                    "kind": "set",
+                    "handle": "task.checked",
+                    "value": "tags.reduce(|n, t| n + t.len(), 0) > 0"
+                }]
+            }))
+            .unwrap(),
+        ];
+        assert!(analyze(&automation).is_ok());
+        let tags: Vec<String> = (0..400).map(|n| format!("tag {n}")).collect();
+        let stored = BTreeMap::from([
+            (
+                here("Tags"),
+                json!({ "type": "list", "item_type": "string", "value": tags }),
+            ),
+            (here("Reset"), json!({ "type": "boolean", "value": true })),
+        ]);
+        let documents: Vec<String> = (0..MAX_MEMBERS).map(|n| format!("e{n}")).collect();
+        let documents: Vec<&str> = documents.iter().map(String::as_str).collect();
+        let started = std::time::Instant::now();
+        let failed = run_with(
+            &automation,
+            &stored,
+            &BTreeMap::new(),
+            &task_members(&documents),
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert!(
+            failed
+                .to_string()
+                .contains("the run takes too many operations"),
+            "{failed}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        // One expression stops at its own limit, its lambdas' operations
+        // counted: 400 × 400 calls.
+        let mut nested = automation.clone();
+        nested.conditions = vec!["tags.all(|x| log.all(|y| y != x))".into()];
+        let stored = {
+            let mut stored = stored;
+            stored.insert(
+                here("Log"),
+                json!({ "type": "list", "item_type": "string", "value": (0..400).map(|n| format!("log {n}")).collect::<Vec<_>>() }),
+            );
+            stored
+        };
+        let failed = run_with(
+            &nested,
+            &stored,
+            &BTreeMap::new(),
+            &Members::new(),
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap_err();
+        assert_eq!(failed.problems[0].part, Part::Condition(0));
+        assert!(
+            failed
+                .to_string()
+                .contains("the expression takes too many operations"),
+            "{failed}"
+        );
+        // A few items run within it.
+        assert!(matches!(
+            run_with(
+                &automation,
+                &stored,
+                &BTreeMap::new(),
+                &task_members(&["e1", "e2"]),
+                &Fired::Schedule,
+                0
+            ),
+            Ok(Outcome::Ran { .. })
+        ));
+    }
+
     // FR-AUTO-064, FR-AUTO-083: a For each writing what another watches is
     // named by the write, in each item.
     #[test]
@@ -1231,6 +1327,17 @@ mod tests {
             with(&|each| each["list"] = json!("log"))
                 .unwrap()
                 .contains("no list")
+        );
+        // The method form only, as the editor reads it.
+        assert!(
+            with(&|each| each["list"] = json!("filter(tasks, |t| !t.checked)"))
+                .unwrap()
+                .contains("no list")
+        );
+        assert!(
+            with(&|each| each["item"] = json!(" task "))
+                .unwrap()
+                .contains("no name for the item")
         );
         assert!(
             with(&|each| each["item"] = json!("reset"))

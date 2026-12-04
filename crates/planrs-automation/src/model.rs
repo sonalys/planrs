@@ -96,7 +96,8 @@ impl Slot {
                 .filter(|document| !document.is_empty())
                 .map(str::to_owned),
             property: self.name.trim().to_owned(),
-            path: self.path.iter().map(|key| key.trim().to_owned()).collect(),
+            // A key is the dictionary's as written, spaces too.
+            path: self.path.clone(),
         }
     }
 

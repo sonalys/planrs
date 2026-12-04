@@ -205,19 +205,22 @@ impl Expr {
 /// The expression `text` holds, or `None` when the checker does not read
 /// it.
 /// The list a For each goes through (DR-0065): the name `expression` is,
-/// or the name what `filter` keeps starts from, each filter given a lambda
-/// written there; none for anything else (a `map` gives values, not the
-/// list's items).
+/// or the name what `filter` keeps starts from (`tasks.filter(|t| …)`, the
+/// method form only), each filter given a lambda written there; none for
+/// anything else (a `map` gives values, not the list's items).
 #[must_use]
 pub fn filtered_list(expression: &str) -> Option<String> {
     let mut expr = parse(expression)?;
     loop {
         match expr.kind {
             Kind::Name(name) => return Some(name.text),
-            Kind::Call { function, args, .. }
-                if function.text == "filter"
-                    && args.len() == 2
-                    && matches!(args[1].kind, Kind::Lambda { .. }) =>
+            Kind::Call {
+                function,
+                args,
+                method: true,
+            } if function.text == "filter"
+                && args.len() == 2
+                && matches!(args[1].kind, Kind::Lambda { .. }) =>
             {
                 expr = args.into_iter().next()?;
             }
