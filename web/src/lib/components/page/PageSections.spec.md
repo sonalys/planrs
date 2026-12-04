@@ -620,6 +620,30 @@ lands in a neighbouring block (`FR-SECTION-110`). A reader sees no Remove.
 A block whose drawing failed is tried again when the page is drawn again.
 A checklist's rows follow the same rules (`FR-CHECK-074`, `FR-CHECK-075`).
 
+### Text blocks stored once (proposed, DR-0068)
+
+These requirements are proposed. When they are accepted, `FR-SECTION-120`
+no longer lists `value` and `level` among the names a text or heading
+block's record owns, `FR-SECTION-121` reads rich text through the core's
+parser instead of an inert HTML document (a field or a value holding HTML is
+literal text), and `FR-SECTION-077` and `FR-SECTION-117` read a viewed
+block's text and labels as `FR-SECTION-124` says.
+
+- **FR-SECTION-122** (proposed, DR-0068) A text or heading block's content
+  shall come from the page body alone, and a heading's level from its
+  heading element alone; the block's record shall hold no copy of either,
+  and adding a text or heading block shall write its place in the body in
+  the same update.
+- **FR-SECTION-123** (proposed, DR-0068) When a page's body was stored
+  before the current format (under its old root and names), the system
+  shall open the page, show its text and heading blocks empty, accept
+  edits to them, and neither block the page nor ask the member to reload
+  because of that body.
+- **FR-SECTION-124** (proposed, DR-0068) Every reader of a text or heading
+  block's content outside the editor (a view and its preview, the contents
+  panel, a reference's label, the plain text an automation reads) shall read
+  it from the page body's stored tree through the core, never from HTML.
+
 ### Withdrawn requirements
 
 - `FR-SECTION-001` (section drag preview from an arrangement grip) and
@@ -1314,3 +1338,14 @@ A checklist's rows follow the same rules (`FR-CHECK-074`, `FR-CHECK-075`).
   runs handlers stored in an entry label") draws a label holding the same
   markup in a real browser and finds no handler run and none of the markup
   in the row.
+- `FR-SECTION-122`–`FR-SECTION-124` (proposed, DR-0068) — tests to come
+  with the record's packages 4 and 8: `pageBlocks.test.ts` and
+  `src/crdt.rs` (a text block added through the core writes its `section`
+  in the same update, and no record holds `value` or `level`; a heading's
+  level read from its `h`); `PageSections.resilience.browser.test.ts` (a
+  page whose body lies under `text:page-body` with old names opens, shows
+  its blocks empty, takes typing, and shows no reload notice);
+  `sectionContent.test.ts`, `viewPreviews.test.ts`, `PageToc.test.ts`, and
+  `references.svelte.test.ts` (a view, its preview, the contents panel, and
+  a reference's label read the stored tree through the core, with no HTML
+  parsed).

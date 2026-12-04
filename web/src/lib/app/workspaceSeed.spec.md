@@ -111,6 +111,18 @@ access relations it installs.
   canvas; every seeded view shall name a block that exists on its source page
   and is not itself a view.
 
+### Stored layout (proposed, DR-0068)
+
+This requirement is proposed. When it is accepted, `FR-SEED-017` stores
+each entry's label in the page's labels root instead of a field.
+
+- **FR-SEED-019** (proposed, DR-0068) The demo shall be written in the
+  stored layout of DR-0068: each text and heading block's content in the
+  page body as the rich-text format, with no copy in the block's record,
+  each checklist entry's label in the page's labels root, each list and
+  dictionary property's items in the shared value roots, and no HTML stored
+  anywhere.
+
 ### Empty state
 
 - **FR-SEED-009** When a signed-in, online, non-guest session finds the
@@ -210,6 +222,12 @@ access relations it installs.
 - `FR-SEED-016` — the guards at the top of `seedDemoWorkspace` and in its
   `listPages`; no automated test (`workspaceSeed.svelte.ts` has none of its
   own).
+- `FR-SEED-019` (proposed, DR-0068) — tests to come with the record's
+  packages 4, 5, 7, and 8: `demoWorkspace.test.ts` decodes the planned batch
+  and finds every text and heading block's content in `text:body` as the
+  format's elements, no record `value` or `level`, every label in
+  `text:labels`, the `Tags` list's items in `map:values` and
+  `list:value-order`, and no string holding HTML markup.
 - `web/src/lib/components/page/seedPages.test.ts` parses every seeded page name,
   including the gallery and both read-only fixtures.
 - Running app: after setup the administrator sees the empty state with the

@@ -63,7 +63,7 @@ The behavior is proposed in [`product.spec.md`](../specs/product.spec.md)
 [`PageSections.spec.md`](../../web/src/lib/components/page/PageSections.spec.md)
 (`FR-SECTION-122`–`124`),
 [`RichTextEditor.spec.md`](../../web/src/lib/components/editor/RichTextEditor.spec.md)
-(`FR-EDITOR-049`–`054`),
+(`FR-EDITOR-052`–`057`),
 [`websocket.spec.md`](../../src/controller/websocket.spec.md) (`FR-WS-017`),
 and [`workspaceSeed.spec.md`](../../web/src/lib/app/workspaceSeed.spec.md)
 (`FR-SEED-019`). The automation-write requirement is added to
@@ -88,7 +88,7 @@ text, not part of a rich-text value.
 | Root or element | Where | Attributes (type, default) | Holds |
 | --- | --- | --- | --- |
 | `text:body` | a page's body root (renamed from `text:page-body`, see (h)) | — | `section` and `widget`, in page order |
-| `section` | a text or heading block of the page | `id` text, required (the block's id); `kind` `text` or `heading`, default `text`; `level` integer 1–3, read only when `kind` is `heading`, default 2 | blocks |
+| `section` | a text or heading block of the page | `id` text, required (the block's id); `kind` `text` or `heading`, default `text` (the block's `type` in `map:blocks` wins where they differ, DR-0067); no `level` | blocks; a `heading` section holds one `h` |
 | `widget` | an opaque block (checklist, table, view, canvas, image, link, …) | `id` text, required; `kind` text, default `checklist` (the block's `type` in `map:blocks` wins where they differ, DR-0067) | nothing |
 | `text:labels` | the page's labels root | — | `label` |
 | `label` | one checklist entry's label | `id` text, required (the entry block's id) | exactly one `doc` |
@@ -134,8 +134,11 @@ Rules that make this a format and not a description of Tiptap:
   is both an element and a mark.
 - **Element names and mark keys are disjoint**, and the vocabulary is the
   file `names.json` frozen with the fixtures (i).
-- A heading section's level is also its `h`'s `level`; readers take the
-  section's. Package 8 picks one source when it drops the record's `level`.
+- **A heading's level has one source: its `h` element's `level`.** A
+  section holds no level and a block record holds none (today both the
+  `flowSection` and the record copy one). Every reader that needs a
+  heading's level (the contents panel, a view, plain text, automations)
+  reads the `h`; the editor's heading commands write only the `h`.
 
 ### (b) The core owns the format
 
@@ -260,12 +263,18 @@ which raises the wire version (j).
 
 ### (h) Content stored before this record
 
-Nothing is converted. What reads as what:
+Nothing is converted: old content is reset, as the user chose. The
+containers and the body root are renamed with the vocabulary
+(`flowSection` → `section`, `sectionWidget` → `widget`, `text:page-body` →
+`text:body`), and that rename is how the reset works: a body stored before
+lies in a root no reader binds, so its blocks show as empty, and the editor
+never meets its old names, so FR-EDITOR-048 never blocks the page or asks
+for a reload because of them. What reads as what:
 
 | Stored before | Reads as |
 | --- | --- |
-| A page body in `text:page-body` (editor names: `flowSection`, `paragraph`, …) | not read: the body root is now `text:body`, so every text and heading block reads as empty until written. The page opens, takes edits, and is never blocked: no reader binds the old root, so FR-EDITOR-048 never sees its names |
-| A text or heading block's HTML copy in its record (`value`, `level`) | until package 8, the fill of an empty body on first open (`FR-EDITOR-042`) as today; from package 8, not read |
+| A page body in `text:page-body` (editor names: `flowSection`, `paragraph`, …) | not read: every text and heading block reads as empty until written; the page opens and takes edits |
+| A text or heading block's HTML copy in its record (`value`, `level`) | from package 4 to package 8, the existing fill of an empty `text:body` on first open (`FR-EDITOR-042`) still reads it, so such a page shows that copy's text again in the meantime; from package 8, not read, and the block reads as empty |
 | An entry's label root `text:checklist:<id>` | not read |
 | An entry's HTML label in `map:fields` (`<id>\|label`) | literal text, the markup shown as characters, until the label's first edit, which writes its `label` element and removes the field in one update |
 | A text property holding HTML | literal text, until rewritten |
@@ -339,8 +348,14 @@ DR-0060 stage 3 (table rows and cells) builds on:
   races. Concurrent edits to different items of a list or dictionary, and
   to different words of a label, both stay. Updates shrink to the change,
   and roots stop growing with entries and values.
-- **Negative** — Every stored body and label is left behind: old pages read
-  as empty and the demo is reseeded. Renaming the editor's schema touches
+- **Negative** — Every stored body and label is left behind: because the
+  body root and its containers are renamed (`text:page-body` → `text:body`,
+  `flowSection` → `section`, `sectionWidget` → `widget`), a page stored
+  before shows its text and heading blocks empty (after package 8; until
+  then the fill brings back its HTML copy) instead of the reload notice of
+  FR-EDITOR-048, its old root stays in memory unread, and the demo is
+  reseeded. Moving a heading's level to its `h` changes the editor's
+  heading commands and every reader of a level. Renaming the editor's schema touches
   about ninety references in nine files and the library strings that name
   nodes, and a missed library default fails silently (a list keymap that
   looks for `listItem`, an undo filter protecting `paragraph`); the rename
@@ -406,11 +421,11 @@ Each lands by itself, reviewed and gated, and leaves the product working.
 | 1 | Crate `planrs-richtext`: the tree, the total, bounded parser (`MAX_FIELD_BYTES`, `MAX_TYPE_DEPTH`, literal text unless `<rich-text v="1">`), the canonical serializer, plain text, mentions, references, ProseMirror JSON both ways, and the diff of rich and plain text; unknown content per (g); unit tests and seeded never-panic and round-trip tests (the xorshift generator of `crates/planrs-automation/tests/robustness.rs`) | no |
 | 2 | The fixtures, `names.json`, the hash manifest, and `scripts/check-fixtures.sh` called from `scripts/check-specs.sh` | no |
 | 3 | WASM exports (`mod wasm` in `src/crdt.rs`, `web/src/lib/api/wasm.ts`) and web parity: every fixture through WASM, and the JSON it gives passes the editor's schema | no |
-| 4 | The schema rename: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link's stored attributes cut to `href` and `title`; the body root `text:page-body` → `text:body`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed; conformance tests over the fixtures, and tests of list keys, undo protection, colour, and alignment; demo reseeded | yes |
+| 4 | The schema rename: the editor's nodes, marks, and attributes renamed to the format (c), library strings overridden, the link's stored attributes cut to `href` and `title`; the body root `text:page-body` → `text:body` and the containers `flowSection` → `section`, `sectionWidget` → `widget`; the section loses `level`, heading commands write only the `h`, and readers of a heading's level (`sectionContent.ts`, `pageHeadings.ts`, `viewPreviews.ts`, the core) read the `h`; the readers by editor name in Rust and TypeScript (`src/crdt.rs`, `sectionContent.ts`, `schemaFit.ts`) changed; conformance tests over the fixtures, and tests of list keys, undo protection, colour, and alignment; demo reseeded | yes |
 | 5 | Dictionaries and lists in `map:values` and `list:value-order`; `set_property` diffs; `get_properties` composes (a compound header loses `value`); `take_properties_changed` fires on the new roots; the property editor writes through the diff; demo (`demoWorkspace.ts`) | yes |
 | 6 | Automation writes carry a path and an append flag and are diffed by the core (`crates/planrs-automation/src/run.rs`, `values.rs`, `write_automation_properties` in `src/crdt.rs`, `automationRunner.ts`), with their `FR-AUTO` requirement and the change to `FR-AUTO-040` | no |
 | 7 | Labels in `text:labels` after the spike below: the label editor binds the `doc`, no save on blur, the row keyed by its element, the old field read as literal text; `whole_block` gives the plain `label`; mentions from the tree; Rust HTML scrapers deleted | yes |
-| 8 | Bodies with one source: no record `value` or `level`, the core writes the `section` when a text block is added, the fill and `map:collab` removed. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes |
+| 8 | Bodies with one source: no record `value` or `level` (a heading's level already lives on its `h` since package 4), the core writes the `section` when a text block is added, the fill and `map:collab` removed. The riskiest package (the structure reconciliation of DR-0019 and DR-0026); lands last of the layout changes | yes |
 | 9 | Sweep: `normalizeRichText` and the HTML branches removed; references from the core; final reseed | no |
 
 **Open spike, before package 7.** Does `text:labels` join the page's undo

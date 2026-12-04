@@ -208,6 +208,38 @@ section and ends inside a later one.
   heading section at the pointer column, and shall not move it into an opaque
   widget or a farther section.
 
+### The editor as an adapter of the stored format (proposed, DR-0068)
+
+These requirements are proposed. When they are accepted, `FR-EDITOR-042`
+and `FR-EDITOR-019` are retired (nothing fills a body from stored blocks;
+the core writes a new block's place in the body), `FR-EDITOR-016` binds the
+page editor to `text:body`, `FR-EDITOR-046` keeps alignment as the format's
+`align`, and `FR-EDITOR-048` stays for content the format lacks; the
+definition of an empty text section reads the stored tree, not serialized
+HTML.
+
+- **FR-EDITOR-052** (proposed, DR-0068) The editor shall write rich text
+  exactly in the stored format: loading each frozen fixture into the editor
+  shall store that fixture's stored tree, and binding the editor to a
+  stored tree shall write nothing and show the fixture's content.
+- **FR-EDITOR-053** (proposed, DR-0068) When a writer presses Enter, Tab,
+  Shift+Tab, or Backspace at the start of a list item, the system shall
+  split, indent, outdent, or lift the item as it did before the editor's
+  nodes took the format's names.
+- **FR-EDITOR-054** (proposed, DR-0068) When a writer undoes a change that
+  added a paragraph, and that paragraph holds text when the undo runs, the
+  system shall keep the paragraph and its text.
+- **FR-EDITOR-055** (proposed, DR-0068) A link shall be stored with its
+  address and title only; how it opens and what it tells the site it opens
+  shall be supplied when it is drawn, never stored.
+- **FR-EDITOR-056** (proposed, DR-0068) When a writer colours text, aligns a
+  paragraph or heading, or sets a heading's level, the system shall store
+  it as the format's `color` mark, `align` attribute, or the heading
+  element's `level`, and show it to every reader and after a refresh.
+- **FR-EDITOR-057** (proposed, DR-0068) The editor shall never fill a
+  page's body from the page's stored blocks, nor write a claim to do so;
+  opening a page whose body is empty shows it empty.
+
 ## Non-functional requirements
 
 None beyond the page write gate already owned by `FR-ACCESS`.
@@ -378,6 +410,17 @@ None beyond the page write gate already owned by `FR-ACCESS`.
   text, the trimmed sections, the caret, and that `Ctrl+Z` restores both; the
   running app repeats it, also across a covered heading and backwards, in
   Chromium and Firefox.
+- `FR-EDITOR-052`–`FR-EDITOR-057` (proposed, DR-0068) — tests to come with
+  the record's packages 4 and 8: a conformance test over every fixture in
+  `fixtures/rich-text/v1/` (fixture → editor → stored tree equals
+  `.stored.json`; `.stored.json` bound to the editor writes nothing and
+  reads back the same JSON) (`FR-EDITOR-052`, `FR-EDITOR-055`);
+  `RichTextEditor.browser.test.ts` (Enter, Tab, Shift+Tab, and Backspace in
+  `li`; undo keeping a paragraph a peer typed into; colour, alignment, and
+  heading level stored under the format's names and shown after a reload)
+  (`FR-EDITOR-053`, `FR-EDITOR-054`, `FR-EDITOR-056`);
+  `PageSections.flow.browser.test.ts` (an empty body opens empty and no
+  claim is written) (`FR-EDITOR-057`).
 
 ## Open questions
 
