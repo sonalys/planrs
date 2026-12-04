@@ -219,7 +219,7 @@ const VALUE_TYPE_LABELS: Record<ValueType, string> = {
   string: 'text',
   url: 'link',
   reference: 'page',
-  user: 'member',
+  user: 'user',
   integer: 'whole number',
   float: 'number',
   boolean: 'boolean',

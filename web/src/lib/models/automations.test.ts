@@ -198,6 +198,7 @@ describe('automation variables and drafts', () => {
   it("names a list's type as [] and its item's", () => {
     expect(typeLabel({ type: 'list' })).toBe('[]anything')
     expect(typeLabel({ type: 'list', item: { type: 'integer' } })).toBe('[]whole number')
+    expect(typeLabel({ type: 'list', item: { type: 'user' } })).toBe('[]user')
     expect(typeLabel({ type: 'list', item: { type: 'list', item: { type: 'string' } } })).toBe('[][]text')
     expect(
       typeLabel({
@@ -894,16 +895,16 @@ describe('the expression language', () => {
     expect(check('[status].sum()', env, null).diagnostics[0].severity).toBe('error')
   })
 
-  // FR-AUTO-107, FR-AUTO-108: a member written by its id, refused at the
-  // argument otherwise; members compared by id and a list's contains,
-  // through WASM.
-  it('names a member by its id and finds it in a list', () => {
+  // FR-AUTO-107, FR-AUTO-108: a user written by their id, refused at the
+  // argument otherwise; users compared by id and a list's contains, and the
+  // type named a user, through WASM.
+  it('names a user by their id and finds them in a list', () => {
     const ana = '0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b'
     const functions = JSON.parse(automationFunctions()) as DslFunction[]
-    expect(functions.find((entry) => entry.id === 'member')).toMatchObject({
-      name: 'member',
+    expect(functions.find((entry) => entry.id === 'user')).toMatchObject({
+      name: 'user',
       form: 'call',
-      returns: 'member',
+      returns: 'user',
       params: [{ name: 'id', type: 'text' }],
     })
     expect(functions.find((entry) => entry.id === 'contains_item')).toMatchObject({
@@ -916,10 +917,10 @@ describe('the expression language', () => {
       owner: { type: 'user' },
       assignees: { type: 'list', item: { type: 'user' } },
     }
-    const written = `member("${ana}")`
+    const written = `user("${ana}")`
     expect(check(written, people, { type: 'user' })).toMatchObject({
       type: { type: 'user' },
-      type_name: 'a member',
+      type_name: 'a user',
       diagnostics: [],
     })
     for (const condition of [
@@ -932,15 +933,15 @@ describe('the expression language', () => {
     ]) {
       expect(check(condition, people, { type: 'boolean' }).diagnostics, condition).toEqual([])
     }
-    const malformed = 'owner == member("Ana")'
+    const malformed = 'owner == user("Ana")'
     const [problem] = check(malformed, people, null).diagnostics
-    expect(problem.message).toBe('‘Ana’ is no member\'s id: type @ and pick a member')
+    expect(problem.message).toBe('‘Ana’ is no user\'s id: type @ and pick a user')
     expect(malformed.slice(problem.from, problem.to)).toBe('"Ana"')
     const offered = JSON.parse(
       completeExpression('', 0, JSON.stringify(people), JSON.stringify({ type: 'user' })),
     ) as Completion[]
-    expect(offered[0]).toMatchObject({ label: 'member', insert: 'member(' })
-    expect(complete('status.', 7, people).map((entry) => entry.label)).not.toContain('member')
+    expect(offered[0]).toMatchObject({ label: 'user', insert: 'user(' })
+    expect(complete('status.', 7, people).map((entry) => entry.label)).not.toContain('user')
   })
 
   // FR-AUTO-053: `old.<name>` is typed and completed like the value, and
