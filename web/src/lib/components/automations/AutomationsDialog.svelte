@@ -6,6 +6,11 @@
     type AutomationDraft,
     type AutomationReport,
     type AutomationServerStatus,
+    type Checked,
+    type Completion,
+    type DslType,
+    type PageVariable,
+    locationLabels,
     scheduleLabel,
   } from '@/lib/models/automations'
   import type { PageAutomation } from '@/lib/app/automations.svelte'
@@ -16,7 +21,16 @@
     draft: AutomationDraft | null
     creating: boolean
     canEdit: boolean
-    propertyNames: readonly string[]
+    /** The variables of the page an automation may use (FR-AUTO-040). */
+    variables: readonly PageVariable[]
+    /** The DSL's checker and completer (FR-AUTO-047, FR-AUTO-048). */
+    check: (expression: string, env: Record<string, DslType>, expected: DslType | null) => Checked
+    complete: (
+      expression: string,
+      cursor: number,
+      env: Record<string, DslType>,
+      expected: DslType | null,
+    ) => Completion[]
     serverStatus: Record<string, AutomationServerStatus>
     analyze: (draft: AutomationDraft) => AutomationReport
     /** Whether the editor holds unsaved changes. */
@@ -36,7 +50,9 @@
     draft,
     creating,
     canEdit,
-    propertyNames,
+    variables,
+    check,
+    complete,
     serverStatus,
     analyze,
     ondirty,
@@ -84,7 +100,9 @@
         <AutomationEditor
           {draft}
           {creating}
-          {propertyNames}
+          {variables}
+          {check}
+          {complete}
           {canEdit}
           {analyze}
           {ondirty}
@@ -107,15 +125,15 @@
                   {#if !analysis}
                     This version cannot run it.
                   {:else if analysis.runs_offline}
-                    Runs offline · watches {analysis.watches.join(', ')}
+                    Runs offline · watches {locationLabels(entry.automation, analysis.watches).join(', ')}
                   {:else}
                     Needs the server · {scheduleLabel(analysis.every_minutes ?? 1)}{analysis
                       .watches.length > 0
-                      ? ` · watches ${analysis.watches.join(', ')}`
+                      ? ` · watches ${locationLabels(entry.automation, analysis.watches).join(', ')}`
                       : ''}
                   {/if}
                   {#if analysis && analysis.writes.length > 0}
-                    · writes {analysis.writes.join(', ')}
+                    · writes {locationLabels(entry.automation, analysis.writes).join(', ')}
                   {/if}
                 </span>
                 {#if lastRun(status)}

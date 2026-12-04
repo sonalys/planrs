@@ -34,7 +34,7 @@ fn stamp(every_minutes: u32) -> Value {
         "name": "Stamp",
         "context": { "stamp": { "kind": "property", "name": "Stamp" } },
         "when": [{ "kind": "schedule", "every_minutes": every_minutes }],
-        "then": [{ "kind": "set", "handle": "stamp", "value": "now" }]
+        "then": [{ "kind": "set", "handle": "stamp", "value": "now.unix_milli()" }]
     })
 }
 

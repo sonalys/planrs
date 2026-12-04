@@ -43,20 +43,10 @@ self.addEventListener('activate', (event) => {
   )
 })
 
-/**
- * Store a copy without holding the response back: `cache.put` settles only
- * once the whole body is stored, and the page reads a large download (the
- * WASM core, FR-LOADING-003) as it arrives.
- */
-function storeCopy(event, cache, request, response) {
-  if (!response.ok) return
-  event.waitUntil(cache.put(request, response.clone()).catch(() => {}))
-}
-
-async function networkFirst(event, cache, request, fallbackUrl) {
+async function networkFirst(cache, request, fallbackUrl) {
   try {
     const response = await fetch(request)
-    storeCopy(event, cache, request, response)
+    if (response.ok) await cache.put(request, response.clone())
     return response
   } catch (error) {
     const cached = await cache.match(request)
@@ -69,11 +59,11 @@ async function networkFirst(event, cache, request, fallbackUrl) {
   }
 }
 
-async function cacheFirst(event, cache, request) {
+async function cacheFirst(cache, request) {
   const cached = await cache.match(request)
   if (cached) return cached
   const response = await fetch(request)
-  storeCopy(event, cache, request, response)
+  if (response.ok) await cache.put(request, response.clone())
   return response
 }
 
@@ -91,15 +81,15 @@ self.addEventListener('fetch', (event) => {
     (async () => {
       const cache = await caches.open(CACHE_NAME)
       if (request.mode === 'navigate') {
-        return networkFirst(event, cache, request, '/index.html')
+        return networkFirst(cache, request, '/index.html')
       }
       // Vite fingerprints production assets, so they can be immutable.
       if (url.pathname.startsWith('/assets/')) {
-        return cacheFirst(event, cache, request)
+        return cacheFirst(cache, request)
       }
       // Dev modules, wasm, icons and the HTML shell stay network-first so a
       // running Vite server never serves stale code after an edit.
-      return networkFirst(event, cache, request)
+      return networkFirst(cache, request)
     })(),
   )
 })

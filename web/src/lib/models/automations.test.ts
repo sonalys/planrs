@@ -1,132 +1,306 @@
 import { beforeAll, describe, expect, it } from 'vitest'
-import { analyzeAutomation, initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import {
+  analyzeAutomation,
+  automationFunctions,
+  checkExpression,
+  completeExpression,
+  initWasm,
+  runAutomation,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
 import {
   type AutomationDraft,
+  type AutomationHandle,
   type AutomationReport,
+  type Checked,
+  type Completion,
+  type DslFunction,
+  type DslType,
+  type PageVariable,
+  actionExpectedType,
+  addVariable,
   automationFromDraft,
-  conditionBlock,
-  conditionExpression,
+  changeKinds,
   describeRun,
+  diagnosticSegments,
+  draftEnv,
   draftFromAutomation,
+  draftPaths,
   draftReport,
   handleNameFor,
+  handleType,
+  identifierFor,
+  locationLabels,
+  newAutomationDraft,
   parseAutomationRuns,
   parseAutomations,
+  pickerLevel,
   problemsOf,
-  rhaiString,
+  renameInExpression,
+  renameVariable,
   scheduleLabel,
-  valueBlock,
-  valueExpression,
+  scheduleMinutes,
+  slotsAt,
+  typeLabel,
+  usesOtherDocuments,
+  variableDescription,
+  variableKey,
 } from './automations'
 
 /*
- * Requirements (DR-0062): the visual editor builds an automation as data
- * whose conditions and values are Rhai expressions (FR-AUTO-031), reads a
- * stored automation back as the blocks that wrote it, and hands it to the
- * core, which analyses it (FR-AUTO-004–FR-AUTO-008) and runs it on the
- * device's own writes in the same update (FR-AUTO-010, FR-AUTO-014,
- * FR-AUTO-015).
+ * Requirements (DR-0062, DR-0063): an automation's variables are typed
+ * values of the page, objects included (FR-AUTO-040, FR-AUTO-045); its
+ * conditions and written values are expressions the core's language
+ * service types, checks, and completes (FR-AUTO-046–FR-AUTO-048,
+ * FR-AUTO-050); the core runs inside a write the automations that use only
+ * the page's properties (FR-AUTO-010, FR-AUTO-014) and the device runs
+ * beside it the ones that use other documents (FR-AUTO-041, FR-AUTO-044).
  */
 
 beforeAll(async () => {
   await initWasm()
 })
 
-function markDone(): AutomationDraft {
+const status: AutomationHandle = {
+  kind: 'property',
+  name: 'Status',
+  type: 'string',
+  source: { kind: 'property', label: 'Status' },
+}
+const count: AutomationHandle = {
+  kind: 'property',
+  name: 'Ticked',
+  type: 'integer',
+  source: { kind: 'property', label: 'Ticked' },
+}
+const log: AutomationHandle = {
+  kind: 'property',
+  name: 'Log',
+  type: 'list',
+  item_type: 'date',
+  source: { kind: 'property', label: 'Log' },
+}
+/** A checklist entry: its tick and its label, in the entry's document. */
+const task: AutomationHandle = {
+  kind: 'object',
+  fields: {
+    checked: { name: 'done', document: 'e1', type: 'boolean' },
+    label: { name: 'title', document: 'e1', type: 'string' },
+  },
+  source: {
+    kind: 'entry',
+    label: 'Launch › Write spec',
+    block: 'b1',
+    fields: { checked: 'ticked', label: 'label' },
+  },
+}
+
+function variable(handle: AutomationHandle): PageVariable {
   return {
-    id: 'a1',
-    name: 'Mark done',
-    enabled: true,
-    context: [
-      { name: 'progress', property: 'Progress' },
-      { name: 'status', property: 'Status' },
-      { name: 'log', property: 'Log' },
-    ],
-    when: [{ kind: 'changed', handle: 'progress' }],
-    conditions: [
-      {
-        mode: 'compare',
-        handle: 'progress',
-        operator: '>=',
-        value: { mode: 'number', text: '100' },
-      },
-      {
-        mode: 'compare',
-        handle: 'status',
-        operator: '!=',
-        value: { mode: 'text', text: 'Done "now"\n' },
-      },
-    ],
-    actions: [
-      { kind: 'set', handle: 'status', value: { mode: 'text', text: 'Done' } },
-      { kind: 'append', handle: 'log', value: { mode: 'today' } },
-    ],
+    key: variableKey(handle),
+    label: handle.source?.label ?? '',
+    description: variableDescription(handle),
+    path: handle.kind === 'object' ? ['Checklist: Launch'] : ['Properties'],
+    name: handle.source?.label.split(' › ').at(-1) ?? '',
+    handle,
   }
 }
 
-function analyze(draft: AutomationDraft): AutomationReport {
-  return JSON.parse(
-    analyzeAutomation(JSON.stringify(automationFromDraft(draft))),
-  ) as AutomationReport
+/** When the entry is ticked, count it and stamp the status. */
+function countTicks(): AutomationDraft {
+  const draft = newAutomationDraft('a1')
+  draft.name = 'Count ticks'
+  for (const handle of [task, count, status]) addVariable(draft, variable(handle))
+  draft.when = [{ kind: 'changed', target: 'write_spec.checked' }]
+  draft.conditions = ['write_spec.checked && status != "Done"']
+  draft.actions = [
+    { kind: 'set', target: 'ticked', value: 'ticked + 1' },
+    { kind: 'set', target: 'write_spec.label', value: 'write_spec.label + " (done)"' },
+  ]
+  return draft
 }
 
-describe('automation blocks', () => {
-  // FR-AUTO-031: blocks write Rhai, and a stored automation reads back as
-  // the blocks that wrote it.
-  it('writes Rhai for each block and reads it back', () => {
-    const draft = markDone()
+function analyze(draft: AutomationDraft): AutomationReport {
+  return draftReport(
+    draft,
+    JSON.parse(analyzeAutomation(JSON.stringify(automationFromDraft(draft)))) as AutomationReport,
+  )
+}
+
+function check(expression: string, env: Record<string, DslType>, expected: DslType | null): Checked {
+  return JSON.parse(
+    checkExpression(expression, JSON.stringify(env), JSON.stringify(expected)),
+  ) as Checked
+}
+
+function complete(expression: string, cursor: number, env: Record<string, DslType>): Completion[] {
+  return JSON.parse(
+    completeExpression(expression, cursor, JSON.stringify(env), 'null'),
+  ) as Completion[]
+}
+
+describe('automation variables and drafts', () => {
+  // FR-AUTO-040, FR-AUTO-045: a variable is one value or an object, each
+  // value with its type, named by a path.
+  it('names variables, their types, and their paths', () => {
+    const draft = countTicks()
+    expect(draft.variables.map((entry) => entry.name)).toEqual(['write_spec', 'ticked', 'status'])
+    const types = {
+      write_spec: {
+        type: 'record',
+        fields: { checked: { type: 'boolean' }, label: { type: 'string' } },
+      },
+      ticked: { type: 'integer' },
+      status: { type: 'string' },
+    }
+    // FR-AUTO-053: `old` holds each of them as it was before the change.
+    expect(draftEnv(draft)).toEqual({ ...types, old: { type: 'record', fields: types } })
+    expect(draftPaths(draft).map((entry) => [entry.path, entry.label, entry.single])).toEqual([
+      ['write_spec', 'Launch › Write spec', false],
+      ['write_spec.checked', 'Launch › Write spec › ticked', true],
+      ['write_spec.label', 'Launch › Write spec › label', true],
+      ['ticked', 'Ticked', true],
+      ['status', 'Status', true],
+    ])
+    expect(typeLabel(handleType(task))).toBe('{ checked: yes or no, label: text }')
+    expect(variableDescription(task)).toBe('Checklist entry · { checked: yes or no, label: text }')
+    expect(typeLabel(handleType(log))).toBe('list of date')
+    // Adding the same value again uses the name it has.
+    expect(addVariable(draft, variable(task))).toBe('write_spec')
+    expect(draft.variables).toHaveLength(3)
+  })
+
+  // FR-AUTO-031: the draft is the stored automation, and back.
+  it('stores a draft and reads it back', () => {
+    const draft = countTicks()
+    draft.when.push({ kind: 'schedule', every: '2', unit: 'hours' })
     const automation = automationFromDraft(draft)
-    expect(automation.if).toEqual([
-      'progress >= 100',
-      'status != "Done \\"now\\"\\n"',
+    expect(automation.context.write_spec).toEqual(task)
+    expect(automation.when).toEqual([
+      { kind: 'changed', handle: 'write_spec.checked' },
+      { kind: 'schedule', every_minutes: 120 },
     ])
-    expect(automation.then).toEqual([
-      { kind: 'set', handle: 'status', value: '"Done"' },
-      { kind: 'append', handle: 'log', value: 'today' },
+    expect(automation.if).toEqual(['write_spec.checked && status != "Done"'])
+    expect(automation.then[1]).toEqual({
+      kind: 'set',
+      handle: 'write_spec.label',
+      value: 'write_spec.label + " (done)"',
+    })
+    const read = draftFromAutomation('a1', automation)
+    expect(read).toEqual(draft)
+    expect(scheduleMinutes({ kind: 'schedule', every: '1.5', unit: 'hours' })).toBe(0)
+    expect(scheduleMinutes({ kind: 'schedule', every: '3', unit: 'days' })).toBe(4320)
+  })
+
+  // FR-AUTO-056: only a list or a dictionary gets and loses items.
+  it('offers the ways a change can fire by the value\'s type', () => {
+    const draft = countTicks()
+    addVariable(draft, variable(log))
+    expect(changeKinds(draft, 'status')).toEqual([{ value: 'changed', label: 'changes' }])
+    expect(changeKinds(draft, 'log').map((kind) => kind.label)).toEqual([
+      'changes',
+      'gets an item',
+      'loses an item',
     ])
-    expect(draftFromAutomation('a1', automation)).toEqual(draft)
+    draft.when = [{ kind: 'added', target: 'log' }]
+    expect(automationFromDraft(draft).when).toEqual([{ kind: 'added', handle: 'log' }])
+    expect(draftFromAutomation('a1', automationFromDraft(draft)).when).toEqual(draft.when)
   })
 
-  it('keeps an expression it cannot read as a block', () => {
-    expect(conditionBlock('progress > 3 && status == "x"', ['progress'])).toEqual({
-      mode: 'expression',
-      expression: 'progress > 3 && status == "x"',
+  it('tells what an action must give by what it writes', () => {
+    const draft = countTicks()
+    addVariable(draft, variable(log))
+    expect(actionExpectedType(draft, draft.actions[0])).toEqual({ type: 'integer' })
+    expect(actionExpectedType(draft, { kind: 'set', target: 'log', value: '' })).toEqual({
+      type: 'list',
+      item: 'date',
     })
-    expect(conditionBlock('other == 1', ['progress']).mode).toBe('expression')
-    expect(valueBlock('progress + 1')).toEqual({
-      mode: 'expression',
-      expression: 'progress + 1',
+    // A date is a time (FR-AUTO-058).
+    expect(actionExpectedType(draft, { kind: 'append', target: 'log', value: '' })).toEqual({
+      type: 'time',
     })
-    expect(valueBlock('()')).toEqual({ mode: 'nothing' })
-    expect(valueBlock('false')).toEqual({ mode: 'boolean', value: false })
-    // A number that is none is written as typed, for the core to refuse.
-    expect(valueExpression({ mode: 'number', text: 'twelve' })).toBe('twelve')
-    expect(valueExpression({ mode: 'number', text: ' ' })).toBe('')
-    expect(
-      conditionExpression({
-        mode: 'compare',
-        handle: 'done',
-        operator: '==',
-        value: { mode: 'boolean', value: true },
-      }),
-    ).toBe('done == true')
+    // An object whole is not one value.
+    expect(actionExpectedType(draft, { kind: 'set', target: 'write_spec', value: '' })).toBeNull()
   })
 
-  it('escapes text as a Rhai string', () => {
-    expect(rhaiString('a\\b"c\td\u0001')).toBe('"a\\\\b\\"c\\td\\x01"')
-    expect(valueBlock(rhaiString('a\\b"c\td\u0001'))).toEqual({
-      mode: 'text',
-      text: 'a\\b"c\td\u0001',
+  // FR-AUTO-051: values are picked from the top down, or searched.
+  it('goes down the page\'s values a level at a time', () => {
+    const cell: PageVariable = {
+      ...variable(status),
+      key: 'cell',
+      label: 'Tasks › Write spec › Status',
+      path: ['Table: Tasks', 'Write spec'],
+      name: 'Status',
+    }
+    const all = [variable(status), variable(count), variable(task), cell]
+    expect(pickerLevel(all, [])).toEqual({
+      groups: [
+        { name: 'Properties', count: 2 },
+        { name: 'Checklist: Launch', count: 1 },
+        { name: 'Table: Tasks', count: 1 },
+      ],
+      variables: [],
     })
+    expect(pickerLevel(all, ['Table: Tasks']).groups).toEqual([{ name: 'Write spec', count: 1 }])
+    expect(pickerLevel(all, ['Table: Tasks', 'Write spec']).variables).toEqual([cell])
+    expect(pickerLevel(all, [], 'write spec').variables.map((entry) => entry.key)).toEqual([
+      variableKey(task),
+      'cell',
+    ])
+    expect(pickerLevel(all, ['Properties'], 'write spec').variables).toEqual([])
   })
 
-  it('names a value after its property', () => {
-    expect(handleNameFor('Due date', [])).toBe('due_date')
+  // FR-AUTO-052: renaming a value renames it wherever the automation
+  // names it, and nowhere else.
+  it('renames a value in triggers, conditions, and actions', () => {
+    const draft = countTicks()
+    draft.when.push({ kind: 'changed', target: 'write_spec' })
+    expect(renameVariable(draft, 0, 'task')).toBeNull()
+    expect(draft.variables[0].name).toBe('task')
+    expect(draft.when).toEqual([
+      { kind: 'changed', target: 'task.checked' },
+      { kind: 'changed', target: 'task' },
+    ])
+    expect(draft.conditions).toEqual(['task.checked && status != "Done"'])
+    expect(draft.actions[1]).toEqual({
+      kind: 'set',
+      target: 'task.label',
+      value: 'task.label + " (done)"',
+    })
+    expect(analyze(draft).problems).toEqual([])
+
+    // A name that cannot be used changes nothing.
+    expect(renameVariable(draft, 0, 'status')).toMatch(/already names/)
+    expect(renameVariable(draft, 0, '2nd')).toMatch(/is no name/)
+    expect(renameVariable(draft, 0, 'today')).toMatch(/keeps for itself/)
+    expect(draft.variables[0].name).toBe('task')
+    expect(draft.conditions).toEqual(['task.checked && status != "Done"'])
+  })
+
+  it('renames the name only, not text, fields, or functions', () => {
+    const rename = (expression: string) => renameInExpression(expression, 'count', 'total')
+    expect(rename('count + 1')).toBe('total + 1')
+    expect(rename('"count" + count')).toBe('"count" + total')
+    expect(rename('"a \\"count\\" b" != count')).toBe('"a \\"count\\" b" != total')
+    expect(rename('row.count + count')).toBe('row.count + total')
+    expect(rename('count(log) > count')).toBe('count(log) > total')
+    expect(rename('log.count() > count')).toBe('log.count() > total')
+    expect(rename('recount + count_2 + count')).toBe('recount + count_2 + total')
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a Rhai template string, as text.
+    const template = '`count: ${count + 1} of ${row.count}`'
+    expect(rename(template)).toBe(template.replace('${count', '${total'))
+    expect(rename('count // count')).toBe('total // count')
+    expect(rename('count /* count */ > 0..count')).toBe('total /* count */ > 0..total')
+    expect(rename('1count')).toBe('1count')
+  })
+
+  it('makes names expressions can use', () => {
+    expect(handleNameFor('Tasks › Write spec', [])).toBe('write_spec')
     expect(handleNameFor('Due date', ['due_date'])).toBe('due_date_2')
-    expect(handleNameFor('2nd try', [])).toBe('_2nd_try')
-    expect(handleNameFor('Ünïcode!', [])).toBe('unicode')
-    expect(handleNameFor('today', [])).toBe('today_value')
-    expect(handleNameFor('***', [])).toBe('value')
+    expect(identifierFor('2nd try')).toBe('_2nd_try')
+    expect(identifierFor('Ünïcode!')).toBe('unicode')
+    expect(identifierFor('today')).toBe('today_value')
+    expect(identifierFor('***')).toBe('value')
   })
 
   it('says how often a schedule runs', () => {
@@ -135,117 +309,308 @@ describe('automation blocks', () => {
     expect(scheduleLabel(120)).toBe('every 2 hours')
     expect(scheduleLabel(1440)).toBe('every day')
   })
+
+  // FR-AUTO-049: what a browser without custom highlights underlines.
+  it('cuts an expression where its problems are', () => {
+    expect(
+      diagnosticSegments('status > 3', [
+        { from: 0, to: 6, severity: 'warning', message: '' },
+        { from: 0, to: 10, severity: 'error', message: '' },
+      ]),
+    ).toEqual([
+      { text: 'status', severity: 'error' },
+      { text: ' > 3', severity: 'error' },
+    ])
+    expect(diagnosticSegments('a + b', [{ from: 4, to: 5, severity: 'warning', message: '' }])).toEqual(
+      [
+        { text: 'a + ', severity: null },
+        { text: 'b', severity: 'warning' },
+      ],
+    )
+    expect(diagnosticSegments('', [])).toEqual([])
+  })
 })
 
 describe('automations in the core', () => {
-  // FR-AUTO-004, FR-AUTO-005, FR-AUTO-008
-  it('analyses what the blocks build', () => {
-    const report = analyze(markDone())
+  // FR-AUTO-004, FR-AUTO-005, FR-AUTO-008, FR-AUTO-041
+  it('analyses an automation that uses another document', () => {
+    const draft = countTicks()
+    const automation = automationFromDraft(draft)
+    const report = analyze(draft)
     expect(report.problems).toEqual([])
-    expect(report.analysis).toMatchObject({
-      runs_offline: true,
-      needs_server: false,
-      watches: ['Progress'],
-      writes: ['Log', 'Status'],
-    })
-    expect(report.listing).toContain('if (progress >= 100) && (status != ')
+    expect(report.analysis).toMatchObject({ runs_offline: true, needs_server: false, documents: ['e1'] })
+    expect(locationLabels(automation, report.analysis?.watches ?? [])).toEqual([
+      'Launch › Write spec › ticked',
+    ])
+    expect(locationLabels(automation, report.analysis?.writes ?? []).sort()).toEqual([
+      'Launch › Write spec › label',
+      'Ticked',
+    ])
+    expect(usesOtherDocuments(automation)).toBe(true)
+    expect(slotsAt(automation.context, 'write_spec').map((slot) => slot.name)).toEqual(['done', 'title'])
+    expect(report.listing).toContain('let write_spec = value("Launch › Write spec");')
   })
 
-  // FR-AUTO-007, FR-AUTO-032: every problem is named with its part.
+  // FR-AUTO-007, FR-AUTO-032, FR-AUTO-042: every problem is named with
+  // its part; a variable's by its row, whatever order they were added in.
   it('names each problem by the part it is about', () => {
-    const draft = markDone()
+    const draft = countTicks()
     draft.name = ''
-    draft.when = [{ kind: 'schedule', minutes: '0' }]
-    draft.conditions = [{ mode: 'expression', expression: 'loop { }' }]
+    draft.when = [{ kind: 'schedule', every: '5', unit: 'minutes' }]
     const report = analyze(draft)
     expect(report.analysis).toBeNull()
     expect(problemsOf(report, 'definition')).toEqual(['needs a name'])
-    expect(problemsOf(report, 'trigger', 0)).toHaveLength(1)
-    expect(problemsOf(report, 'condition', 0)).toHaveLength(1)
-    expect(problemsOf(report, 'condition', 1)).toEqual([])
+    // A schedule cannot use the entry's document.
+    expect(problemsOf(report, 'trigger', 0)[0]).toMatch(/schedule can use only this page/)
+
+    draft.variables[2].name = 'write_spec'
+    expect(problemsOf(analyze(draft), 'context', 2)).toEqual([
+      "'write_spec' already names value 1",
+    ])
+
+    draft.when = [{ kind: 'schedule', every: '0', unit: 'minutes' }]
+    expect(problemsOf(analyze(draft), 'trigger', 0)).toEqual(['needs how often, in whole units'])
   })
 
-  // FR-AUTO-032: a problem of a value shows on its row, whatever order the
-  // rows were added in, and a name two rows share is a problem.
-  it('names the row of a value with a problem, and a name used twice', () => {
-    const draft = markDone()
-    draft.context = [
-      { name: 'zeta', property: 'Z' },
-      { name: 'alpha', property: 'folder' },
-      { name: 'zeta', property: 'Y' },
-    ]
-    draft.when = [{ kind: 'changed', handle: 'alpha' }]
-    draft.conditions = []
-    draft.actions = [{ kind: 'set', handle: 'zeta', value: { mode: 'number', text: '1' } }]
-    const report = draftReport(draft, analyze(draft))
-    expect(report.analysis).toBeNull()
-    expect(problemsOf(report, 'context', 1)[0]).toMatch(/folder/)
-    expect(problemsOf(report, 'context', 0)).toEqual([])
-    expect(problemsOf(report, 'context', 2)).toEqual(["'zeta' already names value 1"])
-  })
-
-  it('refuses an empty number instead of clearing the value', () => {
-    const draft = markDone()
-    draft.actions = [{ kind: 'set', handle: 'status', value: { mode: 'number', text: '' } }]
-    expect(problemsOf(analyze(draft), 'action', 0)).toEqual(['is empty'])
-  })
-
-  it('reports an automation this version does not understand', () => {
-    const report = JSON.parse(
-      analyzeAutomation(JSON.stringify({ name: 'x', when: [{ kind: 'webhook' }] })),
-    ) as AutomationReport
-    expect(report.listing).toBeNull()
-    expect(report.problems[0].part).toBe('definition')
-  })
-
-  // FR-AUTO-010, FR-AUTO-014, FR-AUTO-015: a property the replica writes
-  // runs the automation that watches it in the same update, and the run is
-  // reported once.
-  it('runs on the replica in the update of the change', () => {
+  // FR-AUTO-010, FR-AUTO-014, FR-AUTO-015: an automation that uses only
+  // the page's properties runs inside the write, in its update.
+  it('runs a page-only automation in the update of the change', () => {
+    const draft = newAutomationDraft('a1')
+    draft.name = 'Mark done'
+    addVariable(draft, variable(status))
+    addVariable(draft, variable(count))
+    draft.when = [{ kind: 'changed', target: 'ticked' }]
+    draft.conditions = ['ticked >= 3']
+    draft.actions = [{ kind: 'set', target: 'status', value: '"Done"' }]
     const page = new WasmCrdtDocument()
-    page.setAutomation('a1', JSON.stringify(automationFromDraft(markDone())))
+    page.setAutomation('a1', JSON.stringify(automationFromDraft(draft)))
     expect(parseAutomations(page.automations()).map(([id]) => id)).toEqual(['a1'])
     page.takeAutomationRuns()
 
-    const update = page.setProperty('Progress', JSON.stringify({ type: 'integer', value: 100 }))
+    const update = page.setProperty('Ticked', JSON.stringify({ type: 'integer', value: 3 }))
     const runs = parseAutomationRuns(page.takeAutomationRuns())
-    expect(runs).toEqual([
-      { automation: 'a1', name: 'Mark done', result: 'ran', changed: ['Status', 'Log'] },
-    ])
-    expect(describeRun(runs[0])).toBe('Automation “Mark done” changed Status, Log')
-    expect(parseAutomationRuns(page.takeAutomationRuns())).toEqual([])
+    expect(runs).toEqual([{ automation: 'a1', name: 'Mark done', result: 'ran', changed: ['Status'] }])
+    expect(describeRun(runs[0])).toBe('Automation “Mark done” changed Status')
+    expect(JSON.parse(page.takeLocalChanges())).toEqual({ Ticked: null })
 
-    // Another device that receives the update holds the change and what
-    // the automation wrote, and runs nothing itself.
     const other = new WasmCrdtDocument()
     other.applyUpdate(update)
     const properties = (JSON.parse(other.snapshot()) as { properties: Record<string, unknown> })
       .properties
     expect(properties.Status).toEqual({ type: 'string', value: 'Done' })
-    expect(properties.Log).toMatchObject({ type: 'list' })
     expect(parseAutomationRuns(other.takeAutomationRuns())).toEqual([])
+    expect(JSON.parse(other.takeLocalChanges())).toEqual({})
   })
 
-  // FR-AUTO-007: the replica refuses an automation that cannot run.
-  it('refuses to store an automation with problems', () => {
+  // FR-AUTO-041, FR-AUTO-044, FR-AUTO-013: an automation that uses another
+  // document is not run inside the write: the device runs it beside it,
+  // each document written through its own copy, and nothing chains.
+  it('runs an automation across documents beside the write', () => {
+    const automation = automationFromDraft(countTicks())
     const page = new WasmCrdtDocument()
-    const draft = markDone()
-    draft.conditions = [{ mode: 'expression', expression: 'while true {}' }]
-    expect(() =>
-      page.setAutomation('a1', JSON.stringify(automationFromDraft(draft))),
-    ).toThrow(/invalid automation/)
-    expect(parseAutomations(page.automations())).toEqual([])
+    page.setAutomation('a1', JSON.stringify(automation))
+    page.setProperty('Status', JSON.stringify({ type: 'string', value: 'Doing' }))
+    page.takeLocalChanges()
+    const entry = new WasmCrdtDocument()
+    entry.setProperty('title', JSON.stringify('Write spec'))
+    entry.takeLocalChanges()
+
+    // The member ticks the entry: its document says what changed, and the
+    // page's core ran nothing by itself.
+    entry.setProperty('done', JSON.stringify({ type: 'boolean', value: true }))
+    expect(JSON.parse(entry.takeLocalChanges())).toEqual({ done: null })
+    expect(parseAutomationRuns(entry.takeAutomationRuns())).toEqual([])
+
+    const properties = (document: WasmCrdtDocument) =>
+      (JSON.parse(document.snapshot()) as { properties: Record<string, unknown> }).properties
+    const stored = [
+      // What the tick replaced: nothing was there before.
+      { document: 'e1', property: 'done', value: properties(entry).done ?? null, changed: true, old: null },
+      { document: 'e1', property: 'title', value: properties(entry).title ?? null },
+      { property: 'Ticked', value: properties(page).Ticked ?? null },
+      { property: 'Status', value: properties(page).Status ?? null },
+    ]
+    const report = JSON.parse(
+      runAutomation(
+        JSON.stringify(automation),
+        JSON.stringify(stored),
+        JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
+        Date.UTC(2026, 11, 4),
+      ),
+    ) as { outcome: string; writes: Array<{ document?: string; property: string; value: unknown }> }
+    expect(report).toEqual({
+      outcome: 'ran',
+      writes: [
+        { property: 'Ticked', value: { type: 'integer', value: 1 } },
+        { document: 'e1', property: 'title', value: 'Write spec (done)' },
+      ],
+    })
+
+    page.applyAutomationWrites(JSON.stringify(report.writes.filter((write) => !write.document)))
+    entry.applyAutomationWrites(
+      JSON.stringify(
+        report.writes
+          .filter((write) => write.document === 'e1')
+          .map(({ property, value }) => ({ property, value })),
+      ),
+    )
+    expect(properties(page).Ticked).toEqual({ type: 'integer', value: 1 })
+    expect(properties(entry).title).toBe('Write spec (done)')
+    // What the automation wrote is no change of the device's: nothing more runs.
+    expect(JSON.parse(page.takeLocalChanges())).toEqual({})
+    expect(JSON.parse(entry.takeLocalChanges())).toEqual({})
+    // A copy is written its own document's values only.
+    expect(() => page.applyAutomationWrites(JSON.stringify(report.writes))).toThrow()
   })
 
   it('says nothing of a run that skipped or changed nothing', () => {
-    expect(
-      describeRun({ automation: 'a', name: 'A', result: 'skipped', condition: 0 }),
-    ).toBeNull()
+    expect(describeRun({ automation: 'a', name: 'A', result: 'skipped', condition: 0 })).toBeNull()
     expect(describeRun({ automation: 'a', name: 'A', result: 'ran', changed: [] })).toBeNull()
-    expect(
-      describeRun({ automation: 'a', name: 'A', result: 'failed', message: 'boom' }),
-    ).toBe('Automation “A” failed: boom')
+    expect(describeRun({ automation: 'a', name: 'A', result: 'failed', message: 'boom' })).toBe(
+      'Automation “A” failed: boom',
+    )
     expect(parseAutomationRuns('not json')).toEqual([])
     expect(parseAutomations('[1]')).toEqual([])
+  })
+})
+
+describe('the expression language', () => {
+  const env = draftEnv(countTicks())
+
+  // FR-AUTO-046: one catalog, each entry with the types it takes and gives.
+  it('lists its functions with their types', () => {
+    const functions = JSON.parse(automationFunctions()) as DslFunction[]
+    const contains = functions.find((entry) => entry.id === 'contains')
+    expect(contains).toMatchObject({
+      name: 'contains',
+      form: 'call',
+      returns: 'boolean',
+      params: [{ type: 'text' }, { type: 'text' }],
+    })
+    expect(functions.find((entry) => entry.name === '&&')).toMatchObject({ form: 'infix' })
+    expect(new Set(functions.map((entry) => entry.id)).size).toBe(functions.length)
+  })
+
+  // FR-AUTO-047: the type an expression gives, with and, or, and not, and
+  // an object's fields.
+  it('types an expression', () => {
+    const condition = check(
+      '(write_spec.checked || !status.contains("x")) && ticked + 1 >= 3',
+      env,
+      { type: 'boolean' },
+    )
+    expect(condition.diagnostics).toEqual([])
+    expect(condition.understood).toBe(true)
+    expect(condition.type).toEqual({ type: 'boolean' })
+    expect(condition.type_name).toBe('yes or no')
+    expect(check('write_spec.label.length()', env, null).type).toEqual({ type: 'integer' })
+    expect(check('write_spec', env, null).type).toEqual(env.write_spec)
+  })
+
+  // FR-AUTO-047: each problem with where it is.
+  it('says what is wrong and where', () => {
+    const missing = check('write_spec.done', env, null)
+    expect(missing.diagnostics).toHaveLength(1)
+    expect(missing.diagnostics[0]).toMatchObject({ severity: 'error' })
+    expect('write_spec.done'.slice(missing.diagnostics[0].from, missing.diagnostics[0].to)).toContain(
+      'done',
+    )
+    expect(check('nope == 1', env, null).diagnostics[0]).toMatchObject({
+      severity: 'error',
+      from: 0,
+      to: 4,
+    })
+    expect(check('status.count()', env, null).diagnostics[0].severity).toBe('error')
+    // A condition that gives no yes or no; a number written to text.
+    expect(check('ticked + 1', env, { type: 'boolean' }).diagnostics[0].severity).toBe('error')
+    expect(check('ticked + 1', env, { type: 'string' }).diagnostics[0].severity).toBe('error')
+    expect(check('ticked + 1', env, { type: 'integer' }).diagnostics).toEqual([])
+    expect(check('ticked +', env, null).diagnostics[0].severity).toBe('error')
+  })
+
+  // FR-AUTO-048: names; after a `.`, an object's fields and the functions
+  // that take the type before it.
+  it('offers what can be written at a place', () => {
+    const top = complete('', 0, env).map((entry) => entry.label)
+    expect(top).toEqual(expect.arrayContaining(['write_spec', 'ticked', 'status', 'today']))
+
+    const fields = complete('write_spec.', 11, env)
+    expect(fields.slice(0, 2).map((entry) => [entry.label, entry.kind])).toEqual([
+      ['checked', 'field'],
+      ['label', 'field'],
+    ])
+
+    const text = complete('status.', 7, env).map((entry) => entry.label)
+    expect(text).toEqual(expect.arrayContaining(['contains', 'lower', 'length', 'is_empty']))
+    expect(text).not.toContain('count')
+
+    const narrowed = complete('status.con', 10, env)
+    expect(narrowed[0]).toMatchObject({ label: 'contains', kind: 'function', from: 7, to: 10 })
+    expect(narrowed[0].insert).toBe('contains(')
+    expect(complete('"in a str', 9, env)).toEqual([])
+  })
+
+  // FR-AUTO-053: `old.<name>` is typed and completed like the value, and
+  // a run reads what the change replaced.
+  it('reads the value before the change as old', () => {
+    expect(check('old.status != status && !old.write_spec.checked', env, { type: 'boolean' }).diagnostics).toEqual([])
+    expect(check('old.ticked.contains("x")', env, null).diagnostics[0].severity).toBe('error')
+    expect(complete('old.', 4, env).map((entry) => entry.label)).toEqual(
+      expect.arrayContaining(['status', 'ticked', 'write_spec']),
+    )
+    const draft = newAutomationDraft('a1')
+    draft.name = 'Note the step'
+    addVariable(draft, variable(status))
+    addVariable(draft, variable(count))
+    draft.when = [{ kind: 'changed', target: 'status' }]
+    draft.conditions = ['old.status == "Draft"']
+    draft.actions = [{ kind: 'set', target: 'ticked', value: 'old.status.length() + status.length()' }]
+    const page = new WasmCrdtDocument()
+    page.setProperty('Status', JSON.stringify({ type: 'string', value: 'Draft' }))
+    page.setAutomation('a1', JSON.stringify(automationFromDraft(draft)))
+    page.takeLocalChanges()
+    page.setProperty('Status', JSON.stringify({ type: 'string', value: 'Ready' }))
+    expect(JSON.parse(page.takeLocalChanges())).toEqual({
+      Status: { type: 'string', value: 'Draft' },
+    })
+    const properties = (JSON.parse(page.snapshot()) as { properties: Record<string, unknown> })
+      .properties
+    expect(properties.Ticked).toEqual({ type: 'integer', value: 10 })
+  })
+
+  // FR-AUTO-050, FR-AUTO-046: a type error keeps an automation from being
+  // written; a value that is not there fails no run.
+  it('refuses a type error and runs with a missing value', () => {
+    const draft = countTicks()
+    draft.conditions = ['status + 1']
+    expect(problemsOf(analyze(draft), 'condition', 0).length).toBeGreaterThan(0)
+    draft.conditions = ['write_spec.checked']
+    draft.actions = [{ kind: 'set', target: 'ticked', value: '"three"' }]
+    expect(problemsOf(analyze(draft), 'action', 0).length).toBeGreaterThan(0)
+
+    const page = new WasmCrdtDocument()
+    expect(() =>
+      page.setAutomation('a1', JSON.stringify(automationFromDraft(draft))),
+    ).toThrow(/invalid automation/)
+
+    // Ticked is not there yet: nothing counts as zero, and the run goes on.
+    const report = JSON.parse(
+      runAutomation(
+        JSON.stringify(automationFromDraft(countTicks())),
+        JSON.stringify([
+          {
+            document: 'e1',
+            property: 'done',
+            value: { type: 'boolean', value: true },
+            changed: true,
+            old: null,
+          },
+        ]),
+        JSON.stringify({ kind: 'changed', handle: 'write_spec.checked' }),
+        0,
+      ),
+    ) as { outcome: string; writes: Array<{ property: string; value: unknown }> }
+    expect(report.outcome).toBe('ran')
+    expect(report.writes[0]).toEqual({ property: 'Ticked', value: { type: 'integer', value: 1 } })
   })
 })

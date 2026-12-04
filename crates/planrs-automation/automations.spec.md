@@ -1,20 +1,23 @@
 # Document automations Specification
 
-Status: accepted (2026-12-03)
+Status: accepted (2026-12-04)
 
 Scope: automations a document holds: WHEN a trigger fires, IF every
 condition holds, THEN write. What an automation is and how it is stored,
 what can be known of it without running it, how a member's device runs the
 ones its own changes trigger (offline too), how the server runs scheduled
-ones, and the panel and visual editor where members build them. A proof of
-concept: a handle names a property of the automation's own document.
+ones, the variables an automation may use (a page's properties, its
+tables' cells and rows, its checklists' entries), the typed expression
+language of its conditions and values, and the panel and editor where
+members build them. A proof of concept.
 
 Implemented by: `crates/planrs-automation/`, `src/crdt.rs` (the register,
 the device's runs, the scheduled run), the server's projection, scheduler,
 and status endpoint (`src/controller/automations.rs`,
 `migrations/202612030003_document_automations.sql`), and
 `web/src/lib/models/automations.ts`, `web/src/lib/app/automations.svelte.ts`,
-`web/src/lib/app/automationRuns.ts`,
+`web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
+`web/src/lib/app/automationRunner.ts`, `web/src/lib/api/automationReports.ts`,
 `web/src/lib/components/automations/`. Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-ACCESS`,
 `FR-COLLAB`, `FR-SYNC`), [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
@@ -27,7 +30,11 @@ sensors: when a value changes, check something, then change another value;
 or on a schedule, add an entry. Why automations are data with Rhai
 expressions, run by the device that makes a change, and scheduled on the
 server as their author, is
-[DR-0062](../../docs/design/0062-document-automations.md).
+[DR-0062](../../docs/design/0062-document-automations.md). Why a variable
+may be a cell, a row, or an entry, why expressions are a typed language
+with one checker and completer in the core, and why an automation that
+uses other documents runs beside the write, is
+[DR-0063](../../docs/design/0063-automation-dsl-and-variables.md).
 
 ## Actors
 
@@ -43,13 +50,20 @@ server as their author, is
 
 - **Automation** — a name, whether it is enabled, a context, WHEN triggers,
   IF conditions, and THEN actions, stored under an id.
-- **Context** (handle) — the values an automation reads and writes, each a
-  name its expressions use for a property of the document.
-- **Trigger** — `changed` (a change a device makes to a handle's value) or
-  `schedule` (every so many minutes, on the server).
-- **Condition** — a Rhai expression that must be `true`.
-- **Action** — `set` a handle to an expression's value, or `append` an
-  expression's value to the list a handle holds.
+- **Variable** (context, handle) — what an automation reads and writes by
+  a name its expressions use: one value, or an object with named values (a
+  checklist entry's `checked` and `label`, a table row's cells).
+- **Value** (slot) — a property of the page, or of another document (a
+  table row's, a checklist entry's), with its type.
+- **Path** — how a trigger or an action names a value: a variable
+  (`status`), or a field of an object (`task.checked`).
+- **Trigger** — `changed` (a change a device makes to the value a path
+  names) or `schedule` (every so many minutes, on the server).
+- **Expression** — Rhai, read as the automation language: literals, names,
+  fields, functions and operators, each with the types it takes and gives.
+- **Condition** — an expression that must be yes (`true`).
+- **Action** — `set` the value a path names to an expression's value, or
+  `append` an expression's value to the list it holds.
 - **Run** — evaluating an automation once: it ran (with the properties it
   changed), skipped at a condition that did not hold, or failed (with why).
 - **Author** — the member whose stored update last changed an automation.
@@ -165,11 +179,11 @@ server as their author, is
   often, what it watches and writes, whether it is enabled, and its last
   server run when there is one.
 - **FR-AUTO-031** The system shall let a writer build an automation from
-  blocks: the values it uses (a property and the name expressions call it),
-  WHEN (a value changes, or every so many minutes), IF (a value compared
-  with text, a number, yes or no, or today's date, or any Rhai expression),
-  and THEN (set a value, or add to the list in a value, to such a value,
-  nothing, or a Rhai expression), and show where it runs and its Rhai
+  its parts: WHAT it works with (values picked from the page, each with
+  the name expressions call it and its type), WHEN (a value or one of its
+  fields, named first, changes, or every so many minutes, hours, or days), IF (expressions that
+  give yes or no), and THEN (set a value, or add to the list in a value,
+  to what an expression gives), and show where it runs and its Rhai
   listing as it is built.
 - **FR-AUTO-032** When a writer saves an automation that cannot run (a
   name two values share included), the system shall keep it unsaved, name
@@ -188,6 +202,125 @@ server as their author, is
   page the panel was opened on only, and hide the panel when another page
   is opened.
 
+### Variables of the page
+
+- **FR-AUTO-040** The system shall offer as variables of an automation the
+  open page's properties, every cell and every row of its tables (a row an
+  object with a field a column), and every entry of its checklists (an
+  object with `checked` and, when its label is plain text, `label`), each
+  with its type.
+- **FR-AUTO-041** The system shall read and write a value where it is
+  stored: a property of the page in the page, a cell in its row's document,
+  an entry's tick and label in the entry's document, each document written
+  by an update of its own.
+- **FR-AUTO-042** When an automation with a schedule uses a value of
+  another document, the system shall refuse it: a schedule uses the page's
+  own properties.
+- **FR-AUTO-043** The system shall keep with an automation what the editor
+  picked each variable as (its label, its block, its fields' labels), and
+  nothing that checks or runs the automation shall depend on it.
+- **FR-AUTO-044** When a member's device changes a value that an automation
+  of the open page watches, and the automation uses a value of another
+  document, the system shall run it on that device right after the change,
+  once a change, one run after another, offline too, reading and writing
+  each document through a copy of its own, and only when the member may
+  read and write what it reads and writes; an automation that uses only the page's properties runs inside
+  the change (`FR-AUTO-010`, `FR-AUTO-014`).
+- **FR-AUTO-045** The system shall let expressions read an object
+  variable's values by field (`task.checked`), let a trigger name the
+  object (a change to any field) or one field, and let an action name one
+  value by its path, refusing an action that names an object whole or a
+  field it lacks.
+
+- **FR-AUTO-051** The system shall let a writer pick a variable from the
+  top down: the page's properties or one of its tables and checklists
+  first, then what lies in it (a table's rows, a row whole or one of its
+  cells, a checklist's entries), with a way back up and a search of
+  everything below where the writer is.
+
+- **FR-AUTO-052** When a writer renames a variable in the editor, the
+  system shall rename it in the automation's triggers, conditions, and
+  actions too, leaving text, comments, fields, and functions of the same
+  name as they are; a name that is no identifier, is reserved, or names
+  another variable shall change nothing, and the writer shall be told why.
+
+- **FR-AUTO-053** The system shall give every expression `old`, an object
+  with each variable as it was before the change that runs the automation
+  (`old.status`, `old.task.checked`): the value the change replaced for a
+  value it changed (nothing when there was none), and the value itself for
+  one it left alone and for a run on a schedule; the variable by its own
+  name is the new value.
+- **FR-AUTO-054** The system shall name a value in the editor's fields by
+  its path alone, call a row and an entry by their place ("Row 3", "Entry
+  2") and never by what they hold, and show what one holds only as a look
+  of at most 40 characters while it is picked.
+
+- **FR-AUTO-055** The system shall make a run's result depend only on the
+  automation, the values it read, and the moment the change that fired it
+  was made (`now`, `today`, and everything of `time` are that moment, the
+  same throughout the run; nothing is random), and shall store what it
+  wrote as part of the document: reading or replaying a document's stored
+  updates, at any time and in any order, shall run no automation and give
+  the same document.
+
+- **FR-AUTO-056** The system shall let a trigger fire, besides on any
+  change to a value, when a change a device makes leaves a list with an
+  item it did not hold or without one it held (counting an item as often
+  as it is there), or a dictionary with a key it did not have or without
+  one it had; give expressions what was added and removed
+  (`trigger.added`, `trigger.removed`, with `trigger.kind` and
+  `trigger.handle`); and refuse such a trigger on a value that is neither.
+- **FR-AUTO-057** The system shall let a writer pick another value of the
+  page for a variable the automation already has, keeping its name and
+  what names it.
+
+### The expression language
+
+- **FR-AUTO-046** The system shall hold one catalog of the language's
+  functions and operators, each with the types it takes and the type it
+  gives, used by the browser and the server alike, and every function in
+  it shall give an answer for a value that is not there instead of failing
+  the run: a comparison with nothing is no, nothing counts as zero in
+  arithmetic and as empty text.
+- **FR-AUTO-047** The system shall tell, for an expression and the types of
+  the names it may use, the type it gives and each problem with where it
+  is: a name or a field that is not there, a function given types it does
+  not take, a condition that does not give yes or no, a written value that
+  does not fit the type of what it is written to; Rhai the checker does not
+  read shall run unchecked, with a warning.
+- **FR-AUTO-048** The system shall tell what can be written at a place in
+  an expression: the names, the fields of an object after a `.`, and the
+  functions that take the type before a `.`, each with its types, those
+  that give the type needed there first.
+- **FR-AUTO-049** While a writer types a word of an expression or a `.`,
+  or asks with Ctrl+Space, the system shall list
+  what can be written (moved through with the arrow keys, written with
+  Enter or Tab, closed with Escape without closing the panel), and, once
+  the writer pauses or leaves the field, mark each problem where it is,
+  and say it below the field; a sound expression is told nothing.
+- **FR-AUTO-050** When an automation whose expression has a problem of
+  `FR-AUTO-047` is written, the system shall refuse it as one that cannot
+  run (`FR-AUTO-007`).
+- **FR-AUTO-058** The system shall treat a date as a time and give the
+  language times and durations as Go's `time` package does: `now` and
+  `today` are times; `time` holds the durations (`time.hour`,
+  `time.minute`, `time.second`, `time.day`, `time.week`) and makes times
+  and durations (`time.now()`, `time.since(t)`, `time.till(t)`,
+  `time.date(…)`, `time.parse(text)`, `time.duration("1h30m")`); a time
+  has `add`, `sub`, `before`, `after`, `equal`, its parts (`year`, `month`,
+  `day`, `weekday`, `hour`, `minute`), `add_date`, `truncate`, and `format`
+  with Go's reference layout; a duration has `hours`, `minutes`,
+  `seconds`, and arithmetic; all in UTC. A time written to a date shall
+  keep its day and written to text be its date or RFC 3339 form; a
+  duration shall not be stored, and writing one shall be refused with what
+  to write instead.
+- **FR-AUTO-059** The system shall type a value chosen by a condition
+  (`if c { a } else { b }`, `choose(c, a, b)`: the condition yes or no,
+  the result the type the branches share), a value with a fallback
+  (`a ?? b`), and an object built in an expression (`#{ name: value }`,
+  merged with `+`), which fits where an object is needed when every field
+  it names is one of that object's, of that field's type.
+
 ## Non-functional requirements
 
 - **NFR-AUTO-001** The server shall look for due automations every
@@ -197,12 +330,13 @@ server as their author, is
 
 ## Out of scope
 
-- Table cells and checklist entries as handles, and adding rows and
-  entries: they follow DR-0060 stages 2–3, which make them fields and
-  blocks of the page.
-- Handles in other documents, online-only actions (web requests,
+- Adding rows to a table and entries to a checklist, a variable for "the
+  row that changed", and whole tables and checklists as lists (DR-0063
+  follow-up; DR-0060 stages 2–3 make rows and entries blocks of the page).
+- Running an automation that uses other documents on a device that does
+  not have its page open, online-only actions (web requests,
   notifications), cron expressions and time zones, and a run history beyond
-  the last server run (DR-0062 follow-up).
+  the last server run.
 
 ## Acceptance criteria
 
@@ -240,6 +374,46 @@ server as their author, is
 - `FR-AUTO-034`, `FR-AUTO-036` — running app: a notice after a change runs
   an automation; the panel's page guard is `automationsShown` and the guard
   in `write` of `automations.svelte.ts`.
+- `FR-AUTO-040`–`FR-AUTO-045`, `FR-AUTO-050` — the crate's
+  `values_of_other_documents_are_read_and_written_where_they_are`,
+  `a_schedule_uses_only_its_own_documents_values`,
+  `the_editors_source_is_kept_and_read_by_nothing_else`, and
+  `an_object_variable_is_read_by_field_and_written_by_path`;
+  `automations.test.ts` (variables, types, and paths; a draft stored and
+  read back; a page-only automation run inside the write and one across
+  documents run beside it through `runAutomation`, `takeLocalChanges`, and
+  `applyAutomationWrites`, with nothing chaining; a type error refused).
+- `FR-AUTO-046`–`FR-AUTO-048` — the tests of
+  `crates/planrs-automation/src/dsl/` (the catalog's shape, every rule for
+  a value that is not there with Rhai's own behaviour unchanged, types of
+  literals, names, fields, and calls, each problem with its span in UTF-16
+  units, Rhai beyond the checker, completion after a `.` and at the top)
+  and "the expression language" in `automations.test.ts`, through WASM.
+- `FR-AUTO-049` — `ExpressionField.test.ts` (the list, the arrow keys,
+  Enter, Escape kept from the dialog, no list on an empty place, problems
+  marked and said after a pause or on leaving, nothing for a sound one).
+- `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
+  in the crate (through the real engine and the writes) and the tests of
+  `crates/planrs-automation/src/dsl/service/` (every time and duration
+  method and layout token, `??`, `if`, `choose`, object literals and
+  partial fits, and each catalog entry's declared types against what the
+  engine gives).
+- `FR-AUTO-056` — `a_list_and_a_dictionary_fire_on_what_they_get_and_lose`
+  in the crate; `changeKinds` in `automations.test.ts`.
+- `FR-AUTO-057` — changing a value in `AutomationsDialog.test.ts`.
+- `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
+  in `src/crdt.rs` (the stored updates read back a year later, in another
+  order, and twice), with `an_update_from_elsewhere_runs_no_automation`.
+- `FR-AUTO-053` — `expressions_read_the_value_before_the_change` in the
+  crate, `the_core_hands_on_the_value_before_a_change` in `src/crdt.rs`,
+  and the `old` cases of `automations.test.ts`.
+- `FR-AUTO-054` — `AutomationsDialog.test.ts` (a select names a value by
+  its path).
+- `FR-AUTO-052` — `renameVariable` and `renameInExpression` in
+  `automations.test.ts`; renaming through the editor in
+  `AutomationsDialog.test.ts`.
+- `FR-AUTO-051` — `pickerLevel` in `automations.test.ts` and picking
+  through groups in `AutomationsDialog.test.ts`.
 - `FR-AUTO-020`–`FR-AUTO-025` — `src/controller/automations_tests.rs`:
   `a_saved_schedule_runs_when_due_as_its_author` (projected from a member's
   update, run once when due with the author as actor, stored and sent to a

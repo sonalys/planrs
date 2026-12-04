@@ -8,6 +8,7 @@
 //! schedules. See `automations.spec.md` (`FR-AUTO`).
 
 mod analysis;
+pub mod dsl;
 mod engine;
 mod listing;
 mod model;
@@ -20,8 +21,8 @@ pub use analysis::{
 };
 pub use engine::MAX_OPERATIONS;
 pub use listing::listing;
-pub use model::{Action, Automation, Handle, Part, Trigger};
-pub use run::{Failure, Fired, Outcome, Write, run};
+pub use model::{Action, Automation, Handle, Location, Part, Slot, Trigger, ValueType, split_path};
+pub use run::{Failure, Fired, Outcome, Write, fired, run};
 
 /// Reads an automation from its stored value. A value this version does not
 /// understand (a trigger or action a newer client added) is an error, so it
@@ -65,16 +66,21 @@ mod tests {
         }))
     }
 
-    fn stored(progress: i64, status: &str) -> BTreeMap<String, Value> {
+    /// A property of the automation's own document.
+    fn here(property: &str) -> Location {
+        Location {
+            document: None,
+            property: property.to_owned(),
+        }
+    }
+
+    fn stored(progress: i64, status: &str) -> BTreeMap<Location, Value> {
         BTreeMap::from([
             (
-                "Progress".to_owned(),
+                here("Progress"),
                 json!({ "type": "integer", "value": progress }),
             ),
-            (
-                "Status".to_owned(),
-                json!({ "type": "string", "value": status }),
-            ),
+            (here("Status"), json!({ "type": "string", "value": status })),
         ])
     }
 
@@ -87,11 +93,9 @@ mod tests {
         assert!(!analysis.runs_offline);
         assert!(analysis.needs_server);
         assert_eq!(analysis.every_minutes, Some(60));
-        assert_eq!(analysis.watches, ["Progress".to_owned()].into());
-        assert_eq!(
-            analysis.writes,
-            ["Log".to_owned(), "Status".to_owned()].into()
-        );
+        assert_eq!(analysis.watches, [here("Progress")].into());
+        assert_eq!(analysis.writes, [here("Log"), here("Status")].into());
+        assert!(analysis.documents.is_empty());
 
         let mut offline = mark_done();
         offline.when.truncate(1);
@@ -106,6 +110,7 @@ mod tests {
         let outcome = run(
             &mark_done(),
             &stored(100, "Doing"),
+            &BTreeMap::new(),
             &Fired::Changed {
                 handle: "progress".into(),
             },
@@ -117,10 +122,12 @@ mod tests {
             Outcome::Ran {
                 writes: vec![
                     Write {
+                        document: None,
                         property: "Status".into(),
                         value: Some(json!({ "type": "string", "value": "Done" })),
                     },
                     Write {
+                        document: None,
                         property: "Log".into(),
                         value: Some(json!({
                             "type": "list",
@@ -139,6 +146,7 @@ mod tests {
         let outcome = run(
             &mark_done(),
             &stored(40, "Doing"),
+            &BTreeMap::new(),
             &Fired::Schedule,
             NOON_2026_12_03,
         )
@@ -158,6 +166,7 @@ mod tests {
         let Outcome::Ran { writes } = run(
             &automation,
             &BTreeMap::new(),
+            &BTreeMap::new(),
             &Fired::Schedule,
             NOON_2026_12_03,
         )
@@ -166,7 +175,7 @@ mod tests {
         };
         assert_eq!(
             writes[0].value,
-            Some(json!({ "type": "string", "value": "schedule 2026-12-03 1796299200000" }))
+            Some(json!({ "type": "string", "value": "schedule 2026-12-03 2026-12-03T12:00:00Z" }))
         );
     }
 
@@ -208,6 +217,7 @@ mod tests {
         let failure = run(
             &automation,
             &stored(100, "Doing"),
+            &BTreeMap::new(),
             &Fired::Schedule,
             NOON_2026_12_03,
         )
@@ -219,6 +229,7 @@ mod tests {
             run(
                 &automation,
                 &stored(100, "Doing"),
+                &BTreeMap::new(),
                 &Fired::Schedule,
                 NOON_2026_12_03
             )
@@ -245,6 +256,7 @@ mod tests {
             let failed = run(
                 &automation,
                 &stored(100, "Doing"),
+                &BTreeMap::new(),
                 &Fired::Schedule,
                 NOON_2026_12_03,
             );
@@ -267,6 +279,7 @@ mod tests {
             let failure = run(
                 &automation,
                 &stored(100, "Doing"),
+                &BTreeMap::new(),
                 &Fired::Schedule,
                 NOON_2026_12_03,
             )
@@ -290,6 +303,7 @@ mod tests {
         let _ = run(
             &automation,
             &stored(100, "Doing"),
+            &BTreeMap::new(),
             &Fired::Schedule,
             NOON_2026_12_03,
         );
@@ -334,7 +348,7 @@ mod tests {
     fn an_unknown_field_is_not_understood() {
         for value in [
             json!({ "name": "x", "later": true }),
-            json!({ "name": "x", "context": { "a": { "kind": "property", "name": "A", "document": "d" } } }),
+            json!({ "name": "x", "context": { "a": { "kind": "property", "name": "A", "block": "b" } } }),
             json!({ "name": "x", "when": [{ "kind": "schedule", "every_minutes": 1, "at": "09:00" }] }),
             json!({ "name": "x", "then": [{ "kind": "set", "handle": "a", "value": "1", "to": "d" }] }),
         ] {
@@ -352,6 +366,477 @@ mod tests {
         let mut automation = mark_done();
         automation.conditions = vec!["status != \"a\0b\"".into()];
         assert!(analyze(&automation).is_err());
+    }
+
+    /// Mark a table row done when its Status cell says so: the cell and the
+    /// tick are properties of the row's document, the count one of the page.
+    fn row_done() -> Automation {
+        automation(json!({
+            "name": "Row done",
+            "context": {
+                "status": {
+                    "kind": "property", "document": "row-1", "name": "Status",
+                    "source": { "kind": "cell", "table": "t1", "row": "row-1", "column": "c1", "type": "string" }
+                },
+                "done": { "kind": "property", "document": "row-1", "name": "Done" },
+                "count": { "kind": "property", "name": "Done rows" }
+            },
+            "when": [{ "kind": "changed", "handle": "status" }],
+            "if": ["status == \"Done\""],
+            "then": [
+                { "kind": "set", "handle": "done", "value": "true" },
+                { "kind": "set", "handle": "count", "value": "(count ?? 0) + 1" }
+            ]
+        }))
+    }
+
+    fn there(document: &str, property: &str) -> Location {
+        Location {
+            document: Some(document.to_owned()),
+            property: property.to_owned(),
+        }
+    }
+
+    // FR-AUTO-040, FR-AUTO-041: a value may be a property of another
+    // document; it is read and written where it is.
+    #[test]
+    fn values_of_other_documents_are_read_and_written_where_they_are() {
+        let automation = row_done();
+        let analysis = analyze(&automation).unwrap();
+        assert_eq!(analysis.documents, ["row-1".to_owned()].into());
+        assert_eq!(analysis.watches, [there("row-1", "Status")].into());
+        assert_eq!(
+            analysis.writes,
+            [there("row-1", "Done"), here("Done rows")].into()
+        );
+        let stored = BTreeMap::from([(
+            there("row-1", "Status"),
+            json!({ "type": "string", "value": "Done" }),
+        )]);
+        let outcome = run(
+            &automation,
+            &stored,
+            &BTreeMap::new(),
+            &Fired::Changed {
+                handle: "status".into(),
+            },
+            NOON_2026_12_03,
+        )
+        .unwrap();
+        assert_eq!(
+            outcome,
+            Outcome::Ran {
+                writes: vec![
+                    Write {
+                        document: Some("row-1".into()),
+                        property: "Done".into(),
+                        value: Some(json!({ "type": "boolean", "value": true })),
+                    },
+                    Write {
+                        document: None,
+                        property: "Done rows".into(),
+                        value: Some(json!({ "type": "integer", "value": 1 })),
+                    },
+                ]
+            }
+        );
+        // The same property of the page itself is another value.
+        let stored = BTreeMap::from([(here("Status"), json!("Done"))]);
+        assert_eq!(
+            run(
+                &automation,
+                &stored,
+                &BTreeMap::new(),
+                &Fired::Schedule,
+                NOON_2026_12_03
+            )
+            .unwrap(),
+            Outcome::Skipped { condition: 0 }
+        );
+    }
+
+    /// A checklist entry as one variable with two fields, both properties
+    /// of the entry's document, and a counter on the page.
+    fn entry_done() -> Automation {
+        automation(json!({
+            "name": "Count ticks",
+            "context": {
+                "task": {
+                    "kind": "object",
+                    "fields": {
+                        "checked": { "name": "done", "document": "e1", "type": "boolean" },
+                        "label": { "name": "title", "document": "e1", "type": "string" }
+                    },
+                    "source": { "kind": "entry", "label": "Launch › Write spec" }
+                },
+                "count": { "kind": "property", "name": "Ticked", "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": "task.checked" }],
+            "if": ["task.checked && task.label != \"\""],
+            "then": [
+                { "kind": "set", "handle": "count", "value": "(count ?? 0) + 1" },
+                { "kind": "set", "handle": "task.label", "value": "task.label + \" (done)\"" }
+            ]
+        }))
+    }
+
+    // FR-AUTO-045: a variable may be an object; expressions navigate its
+    // fields, and triggers and actions name a field by its path.
+    #[test]
+    fn an_object_variable_is_read_by_field_and_written_by_path() {
+        let automation = entry_done();
+        let analysis = analyze(&automation).unwrap();
+        assert_eq!(analysis.watches, [there("e1", "done")].into());
+        assert_eq!(
+            analysis.writes,
+            [there("e1", "title"), here("Ticked")].into()
+        );
+        assert_eq!(
+            automation.env()["task"],
+            dsl::Type::Record {
+                fields: [
+                    ("checked".to_owned(), dsl::Type::Boolean),
+                    ("label".to_owned(), dsl::Type::String),
+                ]
+                .into()
+            }
+        );
+        let stored = BTreeMap::from([
+            (
+                there("e1", "done"),
+                json!({ "type": "boolean", "value": true }),
+            ),
+            (there("e1", "title"), json!("Write spec")),
+        ]);
+        let fired = Fired::Changed {
+            handle: "task.checked".into(),
+        };
+        assert_eq!(
+            run(
+                &automation,
+                &stored,
+                &BTreeMap::new(),
+                &fired,
+                NOON_2026_12_03
+            )
+            .unwrap(),
+            Outcome::Ran {
+                writes: vec![
+                    Write {
+                        document: None,
+                        property: "Ticked".into(),
+                        value: Some(json!({ "type": "integer", "value": 1 })),
+                    },
+                    Write {
+                        document: Some("e1".into()),
+                        property: "title".into(),
+                        value: Some(json!("Write spec (done)")),
+                    },
+                ]
+            }
+        );
+
+        // Naming the object whole watches every field of it; an action
+        // needs one value.
+        let mut whole = automation;
+        whole.when = vec![Trigger::Changed {
+            handle: "task".into(),
+        }];
+        assert_eq!(
+            analyze(&whole).unwrap().watches,
+            [there("e1", "done"), there("e1", "title")].into()
+        );
+        whole.then = vec![Action::Set {
+            handle: "task".into(),
+            value: "1".into(),
+        }];
+        assert_eq!(analyze(&whole).unwrap_err()[0].part, Part::Action(0));
+        whole.then = vec![Action::Set {
+            handle: "task.missing".into(),
+            value: "1".into(),
+        }];
+        assert_eq!(analyze(&whole).unwrap_err()[0].part, Part::Action(0));
+    }
+
+    // FR-AUTO-053: `old.<name>` is the value before the change that runs
+    // the automation; for a value the change left alone, the value itself.
+    #[test]
+    fn expressions_read_the_value_before_the_change() {
+        let automation = automation(json!({
+            "name": "Note the step",
+            "context": {
+                "status": { "kind": "property", "name": "Status", "type": "string" },
+                "note": { "kind": "property", "name": "Note", "type": "string" },
+                "task": { "kind": "object", "fields": {
+                    "checked": { "name": "done", "document": "e1", "type": "boolean" }
+                } }
+            },
+            "when": [{ "kind": "changed", "handle": "status" }],
+            "if": ["old.status != status && old.status == \"Draft\" && old.task.checked == task.checked"],
+            "then": [{ "kind": "set", "handle": "note", "value": "old.status + \" → \" + status + old.note" }]
+        }));
+        assert!(analyze(&automation).is_ok());
+        let stored = BTreeMap::from([(here("Status"), json!("Ready"))]);
+        let fired = Fired::Changed {
+            handle: "status".into(),
+        };
+        let previous = BTreeMap::from([(here("Status"), Some(json!("Draft")))]);
+        assert_eq!(
+            run(&automation, &stored, &previous, &fired, NOON_2026_12_03).unwrap(),
+            Outcome::Ran {
+                writes: vec![Write {
+                    document: None,
+                    property: "Note".into(),
+                    value: Some(json!({ "type": "string", "value": "Draft → Ready" })),
+                }]
+            }
+        );
+        // A value that was not there before is nothing; with no change
+        // known, old is the value itself.
+        let created = BTreeMap::from([(here("Status"), None)]);
+        assert_eq!(
+            run(&automation, &stored, &created, &fired, NOON_2026_12_03).unwrap(),
+            Outcome::Skipped { condition: 0 }
+        );
+        assert_eq!(
+            run(
+                &automation,
+                &stored,
+                &BTreeMap::new(),
+                &fired,
+                NOON_2026_12_03
+            )
+            .unwrap(),
+            Outcome::Skipped { condition: 0 }
+        );
+        // `old` is the language's word, and its fields are typed.
+        let mut wrong = automation;
+        wrong.conditions = vec!["old.status > 3".into()];
+        assert_eq!(analyze(&wrong).unwrap_err()[0].part, Part::Condition(0));
+        wrong.conditions = vec!["old.missing == 1".into()];
+        assert!(analyze(&wrong).is_err());
+    }
+
+    // FR-AUTO-046: a yes-or-no value that is not there is no, so and, or,
+    // and not never fail on it.
+    #[test]
+    fn a_missing_yes_or_no_is_no() {
+        let mut automation = entry_done();
+        automation.conditions =
+            vec!["!task.checked && (task.checked || true) && !old.task.checked".into()];
+        automation.then.truncate(1);
+        let outcome = run(
+            &automation,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &Fired::Schedule,
+            NOON_2026_12_03,
+        )
+        .unwrap();
+        assert!(matches!(outcome, Outcome::Ran { .. }));
+    }
+
+    // FR-AUTO-056: a list that gets or loses an item, and a dictionary a
+    // key, fire their own triggers, which say what was added and removed.
+    #[test]
+    fn a_list_and_a_dictionary_fire_on_what_they_get_and_lose() {
+        let automation = automation(json!({
+            "name": "Welcome",
+            "context": {
+                "people": { "kind": "property", "name": "People", "type": "list", "item_type": "string" },
+                "meta": { "kind": "property", "name": "Meta", "type": "dict" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [
+                { "kind": "added", "handle": "people" },
+                { "kind": "removed", "handle": "meta" }
+            ],
+            "then": [{ "kind": "set", "handle": "note", "value": "trigger.kind + \": \" + trigger.added.len() + \"/\" + trigger.removed.len()" }]
+        }));
+        assert!(analyze(&automation).is_ok());
+        let list = |items: Value| json!({ "type": "list", "item_type": "string", "value": items });
+        let stored = BTreeMap::from([
+            (here("People"), list(json!(["ann", "bob", "bob"]))),
+            (
+                here("Meta"),
+                json!({ "type": "dict", "value": { "stage": "beta" } }),
+            ),
+        ]);
+        // Bob was there once: one more bob, and ann, were added.
+        let people = BTreeMap::from([(here("People"), Some(list(json!(["bob"]))))]);
+        assert_eq!(
+            fired(&automation, &stored, &people),
+            Some(Fired::Added {
+                handle: "people".into(),
+                items: vec![json!("ann"), json!("bob")],
+            })
+        );
+        // Reordered, or only shortened: nothing was added.
+        for before in [
+            json!(["bob", "ann", "bob"]),
+            json!(["ann", "bob", "bob", "cid"]),
+        ] {
+            let previous = BTreeMap::from([(here("People"), Some(list(before)))]);
+            assert_eq!(fired(&automation, &stored, &previous), None);
+        }
+        // A list that was not there got all its items.
+        let created = BTreeMap::from([(here("People"), None)]);
+        assert!(matches!(
+            fired(&automation, &stored, &created),
+            Some(Fired::Added { items, .. }) if items.len() == 3
+        ));
+        // A key that is gone; a changed value under a kept key is neither.
+        let meta = |value: Value| {
+            BTreeMap::from([(
+                here("Meta"),
+                Some(json!({ "type": "dict", "value": value })),
+            )])
+        };
+        let key_gone = fired(
+            &automation,
+            &stored,
+            &meta(json!({ "stage": "alpha", "owner": "ann" })),
+        );
+        assert_eq!(
+            key_gone,
+            Some(Fired::Removed {
+                handle: "meta".into(),
+                items: vec![json!("owner")],
+            })
+        );
+        assert_eq!(
+            fired(&automation, &stored, &meta(json!({ "stage": "alpha" }))),
+            None
+        );
+        // A change to another value fires none of them.
+        let other = BTreeMap::from([(here("Note"), None)]);
+        assert_eq!(fired(&automation, &stored, &other), None);
+
+        let ran = run(
+            &automation,
+            &stored,
+            &people,
+            &key_gone.unwrap(),
+            NOON_2026_12_03,
+        )
+        .unwrap();
+        assert!(matches!(ran, Outcome::Ran { writes } if writes[0].value
+            == Some(json!({ "type": "string", "value": "removed: 0/1" }))));
+
+        // Only a list or a dictionary gets and loses items.
+        let mut wrong = automation;
+        wrong.when = vec![Trigger::Added {
+            handle: "note".into(),
+        }];
+        assert_eq!(analyze(&wrong).unwrap_err()[0].part, Part::Trigger(0));
+    }
+
+    // FR-AUTO-058: a date is a time, with Go's methods; a duration comes
+    // from `time`; a time written to a date keeps its day, and a duration
+    // is not stored. `now`, `today`, and `time.now()` are the one moment.
+    #[test]
+    fn dates_are_times_with_durations_between_them() {
+        let automation = automation(json!({
+            "name": "Follow up",
+            "context": {
+                "due": { "kind": "property", "name": "Due", "type": "date" },
+                "next": { "kind": "property", "name": "Next", "type": "date" },
+                "note": { "kind": "property", "name": "Note", "type": "string" },
+                "late": { "kind": "property", "name": "Late", "type": "float" }
+            },
+            "when": [{ "kind": "changed", "handle": "due" }],
+            "if": [
+                "due.before(today) && due < \"2026-12-31\" && time.since(due) > 36 * time.hour",
+                "time.now().equal(now) && today.add(12 * time.hour).equal(now)"
+            ],
+            "then": [
+                { "kind": "set", "handle": "next", "value": "due.add(time.week).add(90 * time.minute)" },
+                { "kind": "set", "handle": "note", "value": "due.format(\"Mon Jan 2, 2006\") + \" / \" + now" },
+                { "kind": "set", "handle": "late", "value": "now.sub(due).hours()" }
+            ]
+        }));
+        assert_eq!(analyze(&automation), analyze(&automation));
+        assert!(analyze(&automation).is_ok(), "{:?}", analyze(&automation));
+        let stored = BTreeMap::from([
+            (
+                here("Due"),
+                json!({ "type": "date", "value": "2026-12-01" }),
+            ),
+            (
+                here("Next"),
+                json!({ "type": "date", "value": "2026-01-01" }),
+            ),
+        ]);
+        let fired = Fired::Changed {
+            handle: "due".into(),
+        };
+        let Outcome::Ran { writes } = run(
+            &automation,
+            &stored,
+            &BTreeMap::new(),
+            &fired,
+            NOON_2026_12_03,
+        )
+        .unwrap() else {
+            panic!("ran");
+        };
+        assert_eq!(
+            writes
+                .iter()
+                .map(|write| write.value.clone())
+                .collect::<Vec<_>>(),
+            [
+                Some(json!({ "type": "date", "value": "2026-12-08" })),
+                Some(
+                    json!({ "type": "string", "value": "Tue Dec 1, 2026 / 2026-12-03T12:00:00Z" })
+                ),
+                Some(json!({ "type": "float", "value": 60.0 })),
+            ]
+        );
+        // A duration is not stored, and is refused when written.
+        let mut wrong = automation;
+        wrong.then = vec![Action::Set {
+            handle: "late".into(),
+            value: "now.sub(due)".into(),
+        }];
+        assert_eq!(analyze(&wrong).unwrap_err()[0].part, Part::Action(0));
+        // A time is no number.
+        wrong.then = vec![Action::Set {
+            handle: "late".into(),
+            value: "today + 3".into(),
+        }];
+        assert!(analyze(&wrong).is_err());
+    }
+
+    // FR-AUTO-042: the server runs schedules on the automation's own
+    // document only.
+    #[test]
+    fn a_schedule_uses_only_its_own_documents_values() {
+        let mut automation = row_done();
+        automation.when.push(Trigger::Schedule { every_minutes: 5 });
+        let problems = analyze(&automation).unwrap_err();
+        assert_eq!(
+            problems
+                .iter()
+                .map(|problem| problem.part)
+                .collect::<Vec<_>>(),
+            [Part::Trigger(1)]
+        );
+    }
+
+    // FR-AUTO-043: what the editor picked a value as is kept with the
+    // automation and changes nothing of what it does.
+    #[test]
+    fn the_editors_source_is_kept_and_read_by_nothing_else() {
+        let automation = row_done();
+        let stored = serde_json::to_value(&automation).unwrap();
+        assert_eq!(stored["context"]["status"]["source"]["kind"], json!("cell"));
+        assert_eq!(parse(&stored).unwrap(), automation);
+        let mut without = automation.clone();
+        if let Some(Handle::Property { source, .. }) = without.context.get_mut("status") {
+            *source = None;
+        }
+        assert_eq!(analyze(&without).unwrap(), analyze(&automation).unwrap());
     }
 
     // FR-AUTO-007: a word Rhai keeps for itself is no name for a value.
@@ -390,6 +875,7 @@ mod tests {
         let failure = run(
             &automation,
             &stored(100, "Doing"),
+            &BTreeMap::new(),
             &Fired::Schedule,
             NOON_2026_12_03,
         )

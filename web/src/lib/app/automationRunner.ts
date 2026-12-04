@@ -1,0 +1,228 @@
+import { onLocalChanges } from '@/lib/api/automationReports'
+import { withDocumentSocket } from '@/lib/api/documentSockets'
+import { addsNothing } from '@/lib/api/socket'
+import { errorText, parseSnapshot, runAutomation } from '@/lib/api/wasm'
+import {
+  type Automation,
+  handleSlots,
+  locationLabels,
+  parseAutomations,
+  slotsAt,
+  usesOtherDocuments,
+} from '@/lib/models/automations'
+import type { DocumentId } from '@/lib/models/ids'
+import { accessState, canReadReference, canWriteLocally } from './access.svelte'
+import { showError, showNotice } from './notices.svelte'
+import { pageDocumentState, refreshSnapshot, sendPageUpdate } from './pageDocument.svelte'
+import { routingState } from './routing.svelte'
+import { tableDataState } from './tableData.svelte'
+
+/**
+ * DR-0063, FR-AUTO-044: the device runs, beside a write it made, the open
+ * page's automations that use values of other documents (its tables'
+ * cells, its checklists' entries) and watch a value that write changed. The
+ * core runs the ones that use only the page's own properties inside the
+ * write itself. Each document is read from, and written through, a copy of
+ * its own; what the automation writes runs nothing more (FR-AUTO-013).
+ */
+
+interface Write {
+  document?: string
+  property: string
+  value: unknown
+}
+
+type Report =
+  | { outcome: 'ran'; writes: Write[] }
+  | { outcome: 'skipped'; condition: number }
+  | { outcome: 'idle' }
+  | { outcome: 'failed'; problems: Array<{ message: string }> }
+
+/**
+ * The open page's automations that use other documents and watch one of
+ * `properties` of `document`, each with the handle that fired it.
+ */
+function watching(
+  pageId: string,
+  document: string,
+  properties: readonly string[],
+): Array<{ id: string; automation: Automation; handle: string }> {
+  const crdt = pageDocumentState.crdt
+  if (!crdt) return []
+  const fired: Array<{ id: string; automation: Automation; handle: string }> = []
+  for (const [id, automation] of parseAutomations(crdt.automations())) {
+    if (automation.enabled === false || !usesOtherDocuments(automation)) continue
+    for (const trigger of automation.when ?? []) {
+      if (trigger.kind === 'schedule') continue
+      const watched = slotsAt(automation.context ?? {}, trigger.handle).some(
+        (slot) => (slot.document ?? pageId) === document && properties.includes(slot.name),
+      )
+      if (!watched) continue
+      fired.push({ id, automation, handle: trigger.handle })
+      break
+    }
+  }
+  return fired
+}
+
+async function readProperties(
+  pageId: string,
+  document: string,
+): Promise<Record<string, unknown>> {
+  const crdt = pageDocumentState.crdt
+  if (document === pageId && crdt && routingState.selectedId === pageId) {
+    return parseSnapshot(crdt).properties
+  }
+  let properties: Record<string, unknown> = {}
+  await withDocumentSocket(document as DocumentId, (copy) => {
+    properties = parseSnapshot(copy).properties
+  })
+  return properties
+}
+
+/** Writes a document's part of a run; answers whether anything changed. */
+async function writeDocument(pageId: string, document: string, writes: Write[]): Promise<boolean> {
+  const json = JSON.stringify(writes.map(({ property, value }) => ({ property, value })))
+  const crdt = pageDocumentState.crdt
+  if (document === pageId) {
+    if (!crdt || routingState.selectedId !== pageId) return false
+    const update = crdt.applyAutomationWrites(json)
+    if (addsNothing(update)) return false
+    sendPageUpdate(update)
+    refreshSnapshot()
+    return true
+  }
+  let changed = false
+  await withDocumentSocket(document as DocumentId, (copy, socket) => {
+    const update = copy.applyAutomationWrites(json)
+    if (addsNothing(update)) return
+    socket.sendUpdate(update)
+    changed = true
+  })
+  if (!changed) return false
+  // A table shows its cells from what it last read: show the new ones now.
+  const shown = tableDataState.tableDocValues[document as DocumentId]
+  if (shown) {
+    const next = { ...shown }
+    for (const { property, value } of writes) {
+      if (value === null) delete next[property]
+      else next[property] = value
+    }
+    tableDataState.tableDocValues = {
+      ...tableDataState.tableDocValues,
+      [document]: next,
+    }
+  }
+  return true
+}
+
+/**
+ * Whether the member may run it: reads every document it reads and writes
+ * every document it writes, the page through its open, writable copy. One
+ * that the member may not run is left alone, without a word.
+ */
+function mayRun(automation: Automation): boolean {
+  const context = automation.context ?? {}
+  const pageWritable =
+    accessState.pageCanWrite && !accessState.pageSchemaBlocked && !!pageDocumentState.socket
+  for (const handle of Object.values(context)) {
+    for (const { slot } of handleSlots(handle)) {
+      if (slot.document && !canReadReference(slot.document as DocumentId)) return false
+    }
+  }
+  for (const action of automation.then ?? []) {
+    for (const slot of slotsAt(context, action.handle)) {
+      if (!slot.document ? !pageWritable : !canWriteLocally(slot.document as DocumentId)) return false
+    }
+  }
+  return true
+}
+
+async function run(
+  pageId: string,
+  automation: Automation,
+  handle: string,
+  changed: { document: string; before: Record<string, unknown> },
+): Promise<void> {
+  const name = automation.name || 'An automation'
+  if (!mayRun(automation)) return
+  try {
+    const slots = Object.values(automation.context ?? {}).flatMap((entry) =>
+      handleSlots(entry).map(({ slot }) => slot),
+    )
+    const read = new Map<string, Record<string, unknown>>()
+    for (const document of new Set(slots.map((slot) => slot.document ?? pageId)))
+      read.set(document, await readProperties(pageId, document))
+    const stored = slots.map((slot) => ({
+      ...(slot.document ? { document: slot.document } : {}),
+      property: slot.name,
+      value: read.get(slot.document ?? pageId)?.[slot.name] ?? null,
+      // FR-AUTO-053: what the change that fired it replaced.
+      ...((slot.document ?? pageId) === changed.document && Object.hasOwn(changed.before, slot.name)
+        ? { changed: true, old: changed.before[slot.name] ?? null }
+        : {}),
+    }))
+    const report = JSON.parse(
+      runAutomation(
+        JSON.stringify(automation),
+        JSON.stringify(stored),
+        JSON.stringify({ kind: 'changed', handle }),
+        Date.now(),
+      ),
+    ) as Report
+    // Idle: the change touched a watched value and fired no trigger (a
+    // list that only lost an item, watched for getting one).
+    if (report.outcome === 'skipped' || report.outcome === 'idle') return
+    if (report.outcome === 'failed') {
+      showError(
+        `Automation “${name}” failed: ${report.problems.map((problem) => problem.message).join('; ')}`,
+      )
+      return
+    }
+    const byDocument = new Map<string, Write[]>()
+    for (const write of report.writes) {
+      const document = write.document ?? pageId
+      byDocument.set(document, [...(byDocument.get(document) ?? []), write])
+    }
+    // FR-AUTO-034: only what changed is told.
+    const written: Write[] = []
+    for (const [document, writes] of byDocument) {
+      if (await writeDocument(pageId, document, writes)) written.push(...writes)
+    }
+    if (written.length > 0) {
+      showNotice(`Automation “${name}” changed ${locationLabels(automation, written).join(', ')}`)
+    }
+  } catch (error) {
+    showError(`Automation “${name}” failed: ${errorText(error)}`)
+  }
+}
+
+/**
+ * Runs, after the write that made them, the automations a device's own
+ * changes to `document` trigger; `before` holds each changed property's
+ * value before the change. Not awaited by the writer:
+ * a document the automation reads may be the one that writer still holds.
+ */
+export function runAutomationsWatching(document: string, before: Record<string, unknown>): void {
+  const pageId = routingState.selectedId
+  if (!pageId) return
+  const fired = watching(pageId, document, Object.keys(before))
+  if (fired.length === 0) return
+  // One after another, in order of id, each reading what the ones before
+  // it wrote (FR-AUTO-010), and after every run a change before this one
+  // started: two changes in a row never read the same values.
+  queue = queue.then(async () => {
+    for (const { automation, handle } of fired)
+      await run(pageId, automation, handle, { document, before })
+  })
+}
+
+/** The runs still to make, one after another; a run never rejects. */
+let queue: Promise<void> = Promise.resolve()
+
+/** Resolves once every run asked for so far was made. */
+export function automationRunsSettled(): Promise<void> {
+  return queue
+}
+
+onLocalChanges(runAutomationsWatching)

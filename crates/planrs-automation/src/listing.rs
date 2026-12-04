@@ -21,6 +21,14 @@ pub fn listing(automation: &Automation) -> String {
                 out,
                 "// WHEN {handle} changes (on the device that changes it, offline too)"
             ),
+            Trigger::Added { handle } => writeln!(
+                out,
+                "// WHEN {handle} gets an item or a key (on the device that changes it, offline too)"
+            ),
+            Trigger::Removed { handle } => writeln!(
+                out,
+                "// WHEN {handle} loses an item or a key (on the device that changes it, offline too)"
+            ),
             Trigger::Schedule { every_minutes: 1 } => {
                 writeln!(out, "// WHEN every minute (on the server)")
             }
@@ -30,7 +38,29 @@ pub fn listing(automation: &Automation) -> String {
         };
     }
     for (name, handle) in &automation.context {
-        let _ = writeln!(out, "let {name} = property({:?});", handle.property());
+        let place = |slot: &crate::model::Slot| {
+            let location = slot.location();
+            match location.document {
+                Some(document) => format!("property({document:?}, {:?})", location.property),
+                None => format!("property({:?})", location.property),
+            }
+        };
+        let _ = match (handle.label(), handle) {
+            (Some(label), _) => writeln!(out, "let {name} = value({label:?});"),
+            (None, crate::Handle::Object { fields, .. }) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|(field, slot)| format!("{field}: {}", place(slot)))
+                    .collect();
+                writeln!(out, "let {name} = #{{ {} }};", fields.join(", "))
+            }
+            (None, crate::Handle::Property { .. }) => {
+                let value = handle
+                    .slot(None)
+                    .map_or_else(String::new, |slot| place(&slot));
+                writeln!(out, "let {name} = {value};")
+            }
+        };
     }
     let conditions: Vec<String> = automation
         .conditions

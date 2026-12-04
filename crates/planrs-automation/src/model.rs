@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::dsl::{Env, Type};
+
 /// One automation: WHEN any trigger fires, IF every condition holds, THEN
 /// every action runs, in order.
 /// Unknown fields are refused here and in every part, so an automation a
@@ -38,21 +40,219 @@ const fn enabled() -> bool {
     true
 }
 
-/// A value of the document an automation reads, and may watch or write.
+/// The type of a stored value: a property type (FR-PROP).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ValueType {
+    String,
+    Url,
+    Reference,
+    User,
+    Integer,
+    Float,
+    Boolean,
+    Date,
+    List,
+    Dict,
+    Coordinates,
+    Color,
+}
+
+/// One stored value: a property of a document, and its type when the
+/// editor knew it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Slot {
+    /// The property's name.
+    pub name: String,
+    /// Another document (a table row, a checklist entry; DR-0063); none
+    /// for the automation's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    /// The type of the value, as the editor saw it. What is stored may have
+    /// changed since: it tells the checker what to expect, not the run.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub value_type: Option<ValueType>,
+    /// The type of a list's items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_type: Option<ValueType>,
+}
+
+impl Slot {
+    /// Where the value is.
+    #[must_use]
+    pub fn location(&self) -> Location {
+        Location {
+            document: self
+                .document
+                .as_deref()
+                .map(str::trim)
+                .filter(|document| !document.is_empty())
+                .map(str::to_owned),
+            property: self.name.trim().to_owned(),
+        }
+    }
+
+    /// The type an expression reads it as.
+    #[must_use]
+    pub fn ty(&self) -> Type {
+        self.value_type
+            .map_or(Type::Any, |value_type| Type::of(value_type, self.item_type))
+    }
+}
+
+/// A variable of an automation: what its expressions read by a name, and
+/// its triggers and actions name by a path (`status`, `task.checked`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Handle {
-    /// A property of the automation's own document, by name.
-    Property { name: String },
+    /// One value: a property of the page, a cell of a table. Its fields
+    /// are a [`Slot`]'s.
+    Property {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        document: Option<String>,
+        #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+        value_type: Option<ValueType>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item_type: Option<ValueType>,
+        /// What the editor picked it as, for the editor alone: nothing that
+        /// checks or runs an automation reads it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<serde_json::Value>,
+    },
+    /// An object with named values: a checklist entry (`checked`, `label`),
+    /// a table row (a field a column). Expressions read `name.field`.
+    Object {
+        fields: BTreeMap<String, Slot>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<serde_json::Value>,
+    },
+}
+
+/// Where a value is: a property of the automation's own document
+/// (`document` none) or of another.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Location {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
+    pub property: String,
 }
 
 impl Handle {
-    /// The property the handle names.
+    /// Every value the handle holds: one for a property, one a field for
+    /// an object (with the field's name).
     #[must_use]
-    pub fn property(&self) -> &str {
+    pub fn slots(&self) -> Vec<(Option<&str>, Slot)> {
         match self {
-            Self::Property { name } => name,
+            Self::Property {
+                name,
+                document,
+                value_type,
+                item_type,
+                ..
+            } => vec![(
+                None,
+                Slot {
+                    name: name.clone(),
+                    document: document.clone(),
+                    value_type: *value_type,
+                    item_type: *item_type,
+                },
+            )],
+            Self::Object { fields, .. } => fields
+                .iter()
+                .map(|(name, slot)| (Some(name.as_str()), slot.clone()))
+                .collect(),
         }
+    }
+
+    /// The value `field` names: the property itself for none, an object's
+    /// field for one.
+    #[must_use]
+    pub fn slot(&self, field: Option<&str>) -> Option<Slot> {
+        self.slots()
+            .into_iter()
+            .find_map(|(name, slot)| (name == field).then_some(slot))
+    }
+
+    /// The type an expression reads the variable as.
+    #[must_use]
+    pub fn ty(&self) -> Type {
+        match self {
+            Self::Property { .. } => self.slot(None).map_or(Type::Any, |slot| slot.ty()),
+            Self::Object { fields, .. } => Type::Record {
+                fields: fields
+                    .iter()
+                    .map(|(name, slot)| (name.clone(), slot.ty()))
+                    .collect(),
+            },
+        }
+    }
+
+    /// What the editor called it, when it said.
+    #[must_use]
+    pub fn label(&self) -> Option<&str> {
+        let (Self::Property { source, .. } | Self::Object { source, .. }) = self;
+        source.as_ref()?.get("label")?.as_str()
+    }
+}
+
+/// Splits a path (`status`, `task.checked`) into the variable's name and
+/// the field of it.
+#[must_use]
+pub fn split_path(path: &str) -> (&str, Option<&str>) {
+    match path.split_once('.') {
+        Some((name, field)) => (name.trim(), Some(field.trim())),
+        None => (path.trim(), None),
+    }
+}
+
+impl Automation {
+    /// The values a path names: one for a property or a field, every field
+    /// for an object named whole. None when the context has no such path.
+    #[must_use]
+    pub fn slots_at(&self, path: &str) -> Option<Vec<Slot>> {
+        let (name, field) = split_path(path);
+        let handle = self.context.get(name)?;
+        match (handle, field) {
+            (Handle::Object { fields, .. }, None) => Some(fields.values().cloned().collect()),
+            _ => handle.slot(field).map(|slot| vec![slot]),
+        }
+    }
+
+    /// The one value a path names; none for an object named whole.
+    #[must_use]
+    pub fn slot_at(&self, path: &str) -> Option<Slot> {
+        let (name, field) = split_path(path);
+        self.context.get(name)?.slot(field)
+    }
+
+    /// The names its expressions may use, with their types.
+    #[must_use]
+    pub fn env(&self) -> Env {
+        let mut env: Env = self
+            .context
+            .iter()
+            .map(|(name, handle)| (name.clone(), handle.ty()))
+            .collect();
+        // `old.<name>`: each variable as it was before the change that
+        // runs the automation (FR-AUTO-053).
+        let old = Type::Record {
+            fields: env.clone(),
+        };
+        env.insert("old".to_owned(), old);
+        env
+    }
+
+    /// Whether it uses a value of another document: it then runs beside
+    /// the write that triggers it, on the device, not inside it (DR-0063).
+    #[must_use]
+    pub fn uses_other_documents(&self) -> bool {
+        self.context
+            .values()
+            .flat_map(Handle::slots)
+            .any(|(_, slot)| slot.location().document.is_some())
     }
 }
 
@@ -63,6 +263,11 @@ pub enum Trigger {
     /// A change a member's device makes to the value a handle names. Runs on
     /// the device that made the change, offline too.
     Changed { handle: String },
+    /// A change a device makes that leaves the list a path names with an
+    /// item it did not hold, or the dictionary with a key it did not have.
+    Added { handle: String },
+    /// The same for an item or a key that is gone.
+    Removed { handle: String },
     /// Every so many minutes. Only the server runs it, so it needs no member
     /// to be online, and it never runs offline.
     Schedule { every_minutes: u32 },
@@ -73,7 +278,7 @@ impl Trigger {
     /// server.
     #[must_use]
     pub const fn runs_on_device(&self) -> bool {
-        matches!(self, Self::Changed { .. })
+        !matches!(self, Self::Schedule { .. })
     }
 }
 

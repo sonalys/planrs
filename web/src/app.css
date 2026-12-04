@@ -7493,22 +7493,6 @@ div.table-column-button:hover {
   border-radius: 10px;
 }
 
-/* FR-LOADING-003: how much of the app has arrived, as the platform draws it. */
-progress.splash-progress {
-  inline-size: min(240px, 80%);
-  accent-color: var(--accent);
-}
-
-/* FR-LOADING-004: the line keeps its height before the first bytes arrive,
-   and digits of one width keep it from shifting as they change. */
-.splash-progress-size {
-  min-block-size: 1lh;
-  margin: 0;
-  color: var(--muted);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-
 .empty-icon {
   font-size: 44px;
 }
@@ -8567,10 +8551,24 @@ dialog::backdrop {
   border: 0;
 }
 
-.automation-field {
+.automation-name-row {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+
+.automation-name {
+  flex: 1 1 260px;
+}
+
+.automation-check {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
 }
 
 .automation-group {
@@ -8597,12 +8595,85 @@ dialog::backdrop {
   align-self: flex-start;
 }
 
+.automation-legend-hint {
+  margin-inline-start: 6px;
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+/* One value, trigger, condition, or action: a card, its parts on a grid
+   so they line up from card to card. */
+.automation-row.automation-card {
+  display: grid;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--hover);
+}
+
+.automation-row.automation-variable {
+  grid-template-columns: minmax(0, 1fr) auto minmax(6em, 12em) auto;
+  align-items: stretch;
+}
+
+.automation-variable > .automation-as,
+.automation-variable > .icon-button {
+  align-self: center;
+}
+
+.automation-row.automation-trigger {
+  grid-template-columns: repeat(4, auto) minmax(0, 1fr) auto;
+  justify-items: start;
+}
+
+.automation-trigger > .icon-button {
+  grid-column: -2;
+  justify-self: end;
+}
+
+.automation-row.automation-condition {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+}
+
+/* What an action writes on the first line, the value below it. */
+.automation-row.automation-action {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.automation-action .expression-field {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+
+.automation-card > .icon-button {
+  margin-block-start: 3px;
+}
+
+.automation-join {
+  margin-block: -4px;
+  padding-inline-start: 10px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.automation-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .automation-hint {
   margin: 0;
 }
 
-.automation-row,
-.automation-value {
+.automation-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -8610,36 +8681,59 @@ dialog::backdrop {
   min-width: 0;
 }
 
-.automation-editor :is(input:not([type='checkbox']), select) {
+/* A row that holds an expression: its field takes the room and its
+   findings open below it, so the row starts at the top. */
+.automation-expression-row {
+  align-items: flex-start;
+}
+
+.automation-row .select-control {
+  width: auto;
+  max-width: 100%;
+}
+
+.automation-picker {
+  flex: 1 1 220px;
   min-width: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  background: var(--page);
-  color: var(--text);
-  font: inherit;
-  font-size: max(1rem, 13px);
 }
 
-.automation-editor :is(input, select):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.automation-variable-name {
+  min-width: 0;
+  height: 100%;
+  font-size: 13px;
 }
 
-.automation-editor :is(input, select):user-invalid {
-  border-color: var(--bad);
+.automation-variable-what {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  min-width: 0;
 }
 
-.automation-editor input.automation-code {
+.automation-variable-label,
+.automation-variable-what .muted,
+.value-picker-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.automation-action-target {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.automation-code,
+.expression-text,
+.expression-backdrop {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-.automation-wide {
-  flex: 1 1 280px;
-}
-
-.automation-minutes {
-  width: 7em;
+.automation-number {
+  width: 6em;
 }
 
 .automation-problem {
@@ -8659,6 +8753,10 @@ dialog::backdrop {
 .automation-summary ul {
   margin: 4px 0 0;
   padding-inline-start: 18px;
+}
+
+.automation-runs-where {
+  margin-block-start: -8px;
 }
 
 .automation-runs-where:empty {
@@ -8682,16 +8780,315 @@ dialog::backdrop {
   overflow-wrap: anywhere;
 }
 
+/* Always in reach: the form scrolls under it. */
 .automation-editor-actions {
+  position: sticky;
+  z-index: 2;
+  bottom: -12px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+  margin-block-end: -12px;
+  padding-block: 10px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--page);
 }
 
 .automation-unsaved {
   flex: 1 1 200px;
+}
+
+/* The value picker (FR-AUTO-051): a panel in the flow of the form. */
+
+.value-picker {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+/* A value shown as the control that changes it. */
+.value-picker-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--page);
+  color: var(--text);
+  text-align: start;
+}
+
+.value-picker-field .automation-variable-what {
+  flex: 1 1 auto;
+}
+
+.automation-variable .value-picker {
+  align-items: stretch;
+  min-width: 0;
+}
+
+.automation-variable .value-picker-field {
+  width: 100%;
+}
+
+.value-picker-panel {
+  order: 1;
+  flex: 1 1 100%;
+}
+
+/* A floating panel: over the form, attached to what opened it. */
+.value-picker-panel {
+  position: fixed;
+  z-index: 60;
+  inset: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  color: var(--text);
+  box-shadow: var(--shadow), 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.value-picker-trail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.value-picker-step {
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font-size: 12px;
+}
+
+.value-picker-step:disabled {
+  color: var(--text);
+  font-weight: 600;
+  opacity: 1;
+}
+
+.value-picker-list {
+  display: flex;
+  flex-direction: column;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.value-picker-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--text);
+  font-size: 13px;
+  text-align: start;
+}
+
+.value-picker-item:hover,
+.value-picker-item:focus-visible {
+  background: var(--hover);
+}
+
+.value-picker-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.value-picker-empty {
+  padding: 6px 8px;
+}
+
+/* The expression field (FR-AUTO-047–FR-AUTO-049): a text field over a
+   layer of the same text, where what the checker marks is underlined. */
+
+.expression-field {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.expression-input {
+  display: grid;
+  min-width: 0;
+}
+
+.expression-input > :is(pre, textarea) {
+  grid-area: 1 / 1;
+}
+
+.expression-text,
+.expression-backdrop {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  margin: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.expression-backdrop {
+  overflow: hidden;
+  border-color: transparent;
+  background: var(--page);
+  color: transparent;
+  pointer-events: none;
+}
+
+.expression-text {
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  resize: none;
+}
+
+.expression-field.invalid .expression-text {
+  border-color: var(--bad);
+}
+
+/* Not colour alone: a wavy line under what is wrong, and its message
+   below the field (highlight-text-ranges). */
+::highlight(automation-error) {
+  text-decoration: underline wavy var(--bad);
+}
+
+::highlight(automation-warning) {
+  text-decoration: underline dotted var(--muted);
+}
+
+.expression-mark {
+  background: none;
+  color: transparent;
+}
+
+.expression-mark.error {
+  text-decoration: underline wavy var(--bad);
+}
+
+.expression-mark.warning {
+  text-decoration: underline dotted var(--muted);
+}
+
+/* Floats under the field it completes, over what follows. */
+.expression-input {
+  position: relative;
+}
+
+.expression-popup {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--page);
+  box-shadow: var(--shadow);
+}
+
+.expression-suggestions {
+  display: flex;
+  flex-direction: column;
+  max-height: 190px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.expression-popup .expression-info {
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+}
+
+.expression-suggestion {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.expression-suggestion.active {
+  background: var(--hover);
+}
+
+.expression-suggestion-label {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.expression-suggestion-kind {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.expression-suggestion-detail {
+  margin-inline-start: auto;
+  text-align: end;
+}
+
+.expression-info,
+.expression-type {
+  margin: 0;
+}
+
+.expression-type:empty {
+  display: none;
+}
+
+.expression-findings {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.expression-findings:empty {
+  display: none;
+}
+
+.expression-warning {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .confirm-dialog {

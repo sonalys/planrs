@@ -18,6 +18,8 @@
     automationsShown,
     automationsState,
     canEditAutomations,
+    checkExpressionOf,
+    completeExpressionOf,
     closeEditor,
     editAutomation,
     newAutomation,
@@ -28,7 +30,7 @@
     saveDraft,
     setAutomationEnabled,
   } from '@/lib/app/automations.svelte'
-  import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
+  import { pageVariables } from '@/lib/app/automationValues.svelte'
   import { pageTitle } from '@/lib/app/documents.svelte'
   import {
     closeConfirm,
@@ -189,7 +191,9 @@
     draft={automationsState.draft}
     creating={automationsState.creating}
     canEdit={canEditAutomations()}
-    propertyNames={pagePropertiesState.userPageProperties.map(([name]) => name)}
+    variables={pageVariables()}
+    check={checkExpressionOf}
+    complete={completeExpressionOf}
     serverStatus={automationsState.serverStatus}
     analyze={reportForDraft}
     ondirty={(dirty) => (automationsState.dirty = dirty)}

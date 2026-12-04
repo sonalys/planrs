@@ -2,7 +2,9 @@
 
 Status: accepted (2026-12-03); proof of concept. Amends DR-0060's
 invariant that the server writes to no document: it writes one when a
-scheduled automation runs, and for nothing else.
+scheduled automation runs, and for nothing else. Its handle (a property of
+the automation's own document), its editor (comparison blocks), and where
+an automation that uses other documents runs are changed by DR-0063.
 
 ## Context
 

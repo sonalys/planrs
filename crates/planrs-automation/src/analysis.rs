@@ -7,8 +7,9 @@ use std::collections::BTreeSet;
 
 use serde::Serialize;
 
+use crate::dsl::Type;
 use crate::engine::{self, Bindings};
-use crate::model::{Action, Automation, Part, Trigger};
+use crate::model::{Action, Automation, Location, Part, Trigger};
 
 /// The most handles, triggers, conditions, and actions one automation holds.
 pub const MAX_HANDLES: usize = 32;
@@ -27,10 +28,11 @@ const STRUCTURAL_PROPERTIES: [&str; 4] = ["content_type", "folder", "parent", "s
 
 /// Words a handle may not be named: Rhai's keywords and the names every
 /// expression already has.
-const RESERVED_NAMES: [&str; 33] = [
-    "true", "false", "let", "const", "if", "else", "switch", "do", "while", "loop", "until", "for",
-    "in", "continue", "break", "return", "throw", "try", "catch", "fn", "private", "import",
-    "export", "as", "global", "this", "Fn", "call", "curry", "eval", "now", "today", "trigger",
+const RESERVED_NAMES: [&str; 35] = [
+    "time", "old", "true", "false", "let", "const", "if", "else", "switch", "do", "while", "loop",
+    "until", "for", "in", "continue", "break", "return", "throw", "try", "catch", "fn", "private",
+    "import", "export", "as", "global", "this", "Fn", "call", "curry", "eval", "now", "today",
+    "trigger",
 ];
 
 /// What an automation does, as far as can be told without running it.
@@ -42,12 +44,16 @@ pub struct Analysis {
     pub needs_server: bool,
     /// The shortest schedule, in minutes.
     pub every_minutes: Option<u32>,
-    /// The properties a change to which runs it.
-    pub watches: BTreeSet<String>,
-    /// The properties its expressions may read.
-    pub reads: BTreeSet<String>,
-    /// The properties it writes.
-    pub writes: BTreeSet<String>,
+    /// The values a change to which runs it.
+    pub watches: BTreeSet<Location>,
+    /// The values its expressions may read.
+    pub reads: BTreeSet<Location>,
+    /// The values it writes.
+    pub writes: BTreeSet<Location>,
+    /// The other documents whose values it uses. An automation that uses
+    /// none runs inside the write that triggers it; one that does runs
+    /// beside it, on the same device (DR-0063).
+    pub documents: BTreeSet<String>,
 }
 
 /// One reason an automation cannot run.
@@ -80,12 +86,18 @@ fn is_identifier(name: &str) -> bool {
 fn holds_nul(automation: &Automation) -> bool {
     let nul = |text: &str| text.contains('\0');
     nul(&automation.name)
-        || automation
-            .context
-            .iter()
-            .any(|(name, handle)| nul(name) || nul(handle.property()))
+        || automation.context.iter().any(|(name, handle)| {
+            nul(name)
+                || handle.slots().iter().any(|(field, slot)| {
+                    field.is_some_and(nul)
+                        || nul(&slot.name)
+                        || slot.document.as_deref().is_some_and(nul)
+                })
+        })
         || automation.when.iter().any(|trigger| match trigger {
-            Trigger::Changed { handle } => nul(handle),
+            Trigger::Changed { handle }
+            | Trigger::Added { handle }
+            | Trigger::Removed { handle } => nul(handle),
             Trigger::Schedule { .. } => false,
         })
         || automation.conditions.iter().any(|condition| nul(condition))
@@ -148,24 +160,48 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         } else if RESERVED_NAMES.contains(&name.as_str()) || !engine::usable_name(name) {
             problems.push(Problem::new(part, format!("'{name}' is a reserved word")));
         }
-        let property = handle.property().trim();
-        if property.is_empty() {
-            problems.push(Problem::new(part, format!("'{name}' names no property")));
-        } else if STRUCTURAL_PROPERTIES.contains(&property) {
-            problems.push(Problem::new(
-                part,
-                format!("'{property}' is not content an automation may touch"),
-            ));
-        } else {
-            analysis.reads.insert(property.to_owned());
+        let slots = handle.slots();
+        if slots.is_empty() {
+            problems.push(Problem::new(part, format!("'{name}' holds no value")));
+        }
+        for (field, slot) in slots {
+            let called =
+                field.map_or_else(|| format!("'{name}'"), |field| format!("'{name}.{field}'"));
+            if field.is_some_and(|field| !is_identifier(field)) {
+                problems.push(Problem::new(
+                    part,
+                    format!("{called} is no name: letters, digits, and _, not first a digit"),
+                ));
+            }
+            let location = slot.location();
+            if slot
+                .document
+                .as_deref()
+                .is_some_and(|document| document.trim().is_empty())
+            {
+                problems.push(Problem::new(
+                    part,
+                    format!("{called} names a document with no id"),
+                ));
+            }
+            if location.property.is_empty() {
+                problems.push(Problem::new(part, format!("{called} names no property")));
+            } else if STRUCTURAL_PROPERTIES.contains(&location.property.as_str()) {
+                problems.push(Problem::new(
+                    part,
+                    format!(
+                        "'{}' is not content an automation may touch",
+                        location.property
+                    ),
+                ));
+            } else {
+                if let Some(document) = &location.document {
+                    analysis.documents.insert(document.clone());
+                }
+                analysis.reads.insert(location);
+            }
         }
     }
-    let property_of = |handle: &str| {
-        automation
-            .context
-            .get(handle)
-            .map(|handle| handle.property().trim().to_owned())
-    };
 
     let mut on_device = 0;
     for (index, trigger) in automation.when.iter().enumerate() {
@@ -173,13 +209,36 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         match trigger {
             Trigger::Changed { handle } => {
                 on_device += 1;
-                match property_of(handle) {
-                    Some(property) => {
-                        analysis.watches.insert(property);
-                    }
+                match automation.slots_at(handle) {
+                    Some(slots) => analysis
+                        .watches
+                        .extend(slots.iter().map(crate::model::Slot::location)),
                     None => problems.push(Problem::new(
                         part,
                         format!("watches '{handle}', which the context does not name"),
+                    )),
+                }
+            }
+            Trigger::Added { handle } | Trigger::Removed { handle } => {
+                on_device += 1;
+                // One list or dictionary: what was added or removed is
+                // told from what it held before (FR-AUTO-056).
+                match automation.slot_at(handle) {
+                    Some(slot) => {
+                        if !matches!(slot.ty(), Type::List { .. } | Type::Dict | Type::Any) {
+                            problems.push(Problem::new(
+                                part,
+                                format!(
+                                    "'{handle}' is {}: only a list or a dictionary gets and loses items",
+                                    slot.ty().name()
+                                ),
+                            ));
+                        }
+                        analysis.watches.insert(slot.location());
+                    }
+                    None => problems.push(Problem::new(
+                        part,
+                        format!("watches '{handle}', which the context does not name as one value"),
                     )),
                 }
             }
@@ -202,43 +261,99 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         }
     }
     analysis.runs_offline = !automation.when.is_empty() && on_device == automation.when.len();
+    if !analysis.documents.is_empty() {
+        // The server runs a schedule on the automation's own document;
+        // values of other documents are read and written on the device.
+        for (index, trigger) in automation.when.iter().enumerate() {
+            if matches!(trigger, Trigger::Schedule { .. }) {
+                problems.push(Problem::new(
+                    Part::Trigger(index),
+                    "a schedule can use only this page's properties, not table cells or checklist entries",
+                ));
+            }
+        }
+    }
 
     let bindings = Bindings::names(automation.context.keys().map(String::as_str));
-    let mut check_expression = |part: Part, expression: &str| {
+    let env = automation.env();
+    // An expression must be Rhai the engine compiles, and, as far as the
+    // DSL's checker reads it, give the type its place needs (DR-0063).
+    let check_expression = |part: Part, expression: &str, expected: Option<&Type>| {
         if expression.trim().is_empty() {
-            problems.push(Problem::new(part, "is empty"));
-        } else if expression.len() > MAX_EXPRESSION_BYTES {
-            problems.push(Problem::new(
+            return vec![Problem::new(part, "is empty")];
+        }
+        if expression.len() > MAX_EXPRESSION_BYTES {
+            return vec![Problem::new(
                 part,
                 format!("an expression holds at most {MAX_EXPRESSION_BYTES} bytes"),
-            ));
-        } else if let Err(error) = engine::compile(&bindings, expression) {
-            problems.push(Problem::new(part, error));
+            )];
         }
+        if let Err(error) = engine::compile(&bindings, expression) {
+            return vec![Problem::new(part, error)];
+        }
+        crate::dsl::check(expression, &env, expected)
+            .diagnostics
+            .into_iter()
+            .filter(|diagnostic| diagnostic.severity == crate::dsl::Severity::Error)
+            .map(|diagnostic| Problem::new(part, diagnostic.message))
+            .collect()
     };
     for (index, condition) in automation.conditions.iter().enumerate() {
-        check_expression(Part::Condition(index), condition);
+        problems.extend(check_expression(
+            Part::Condition(index),
+            condition,
+            Some(&Type::Boolean),
+        ));
     }
     for (index, action) in automation.then.iter().enumerate() {
-        check_expression(Part::Action(index), action.value());
-    }
-    for (index, action) in automation.then.iter().enumerate() {
-        match property_of(action.handle()) {
-            Some(property) => {
-                analysis.writes.insert(property);
-            }
-            None => problems.push(Problem::new(
-                Part::Action(index),
+        let part = Part::Action(index);
+        let Some(slot) = automation.slot_at(action.handle()) else {
+            problems.extend(check_expression(part, action.value(), None));
+            problems.push(Problem::new(
+                part,
                 format!(
-                    "{} '{}', which the context does not name",
+                    "{} '{}', which the context does not name as one value",
                     match action {
                         Action::Set { .. } => "sets",
                         Action::Append { .. } => "adds to",
                     },
                     action.handle()
                 ),
-            )),
-        }
+            ));
+            continue;
+        };
+        // What the value must be: the target's type for a set, the type of
+        // its items for an addition to a list.
+        let expected = match (action, slot.ty()) {
+            // A link, a colour, a page, a member, a place, and a dictionary
+            // are written as text or as an object: the write decides
+            // whether the value fits (FR-AUTO-018), not the checker.
+            (Action::Set { .. } | Action::Append { .. }, Type::Any)
+            | (
+                Action::Set { .. },
+                Type::Url
+                | Type::Color
+                | Type::Reference
+                | Type::User
+                | Type::Coordinates
+                | Type::Dict,
+            ) => None,
+            (Action::Set { .. }, ty) => Some(ty),
+            (Action::Append { .. }, Type::List { item }) => item.map(|item| Type::of(item, None)),
+            (Action::Append { .. }, ty) => {
+                problems.push(Problem::new(
+                    part,
+                    format!(
+                        "adds to '{}', which holds {} and not a list",
+                        action.handle(),
+                        ty.name()
+                    ),
+                ));
+                None
+            }
+        };
+        problems.extend(check_expression(part, action.value(), expected.as_ref()));
+        analysis.writes.insert(slot.location());
     }
 
     if problems.is_empty() {

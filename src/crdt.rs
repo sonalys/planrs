@@ -589,7 +589,7 @@ pub struct CrdtDocument {
     /// ran for them (FR-AUTO-010). Only [`Self::set_property`] and
     /// [`Self::remove_property`] add to it: an update merged from elsewhere
     /// runs nothing here, since the device that made it already ran them.
-    touched_properties: BTreeSet<String>,
+    touched_properties: BTreeMap<String, Option<Value>>,
     /// Set whenever a structural root (shape, sections, properties, page
     /// layout) changes. Rich-text fragments are separate roots, so ordinary
     /// typing does not set it. Used to skip full snapshot validation on the
@@ -797,7 +797,7 @@ impl CrdtDocument {
             automations,
             #[cfg(not(target_arch = "wasm32"))]
             automations_changed,
-            touched_properties: BTreeSet::new(),
+            touched_properties: BTreeMap::new(),
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
@@ -1022,13 +1022,26 @@ impl CrdtDocument {
         check_js_integers(&value, &format!("property '{name}'"))?;
         // An unchanged value makes no update (NFR-RELIABILITY-021), and
         // runs no automation (FR-AUTO-010).
+        let before = self.stored_property(name);
         if self
             .properties
             .try_update(&mut self.doc.transact_mut(), name, value)
         {
-            self.touched_properties.insert(name.to_owned());
+            // The value before the first change is the old one (FR-AUTO-053).
+            self.touched_properties
+                .entry(name.to_owned())
+                .or_insert(before);
         }
         Ok(())
+    }
+
+    /// A property as stored, when there is one that is a plain value.
+    fn stored_property(&self, name: &str) -> Option<Value> {
+        let txn = self.doc.transact();
+        match self.properties.get(&txn, name)? {
+            yrs::Out::Any(value) => any_to_json(value).ok(),
+            _ => None,
+        }
     }
 
     pub fn remove_property(&mut self, name: &str) -> Result<(), CrdtError> {
@@ -1039,12 +1052,15 @@ impl CrdtDocument {
         if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
             return Err(CrdtError::StructuralProperty(name.to_string()));
         }
+        let before = self.stored_property(name);
         if self
             .properties
             .remove(&mut self.doc.transact_mut(), name)
             .is_some()
         {
-            self.touched_properties.insert(name.to_owned());
+            self.touched_properties
+                .entry(name.to_owned())
+                .or_insert(before);
         }
         Ok(())
     }
@@ -1869,7 +1885,25 @@ impl CrdtDocument {
     /// it. What they write runs no automation (FR-AUTO-013). `now` is
     /// milliseconds since the Unix epoch.
     pub fn run_triggered_automations(&mut self, now: i64) -> Vec<AutomationRun> {
-        let touched = std::mem::take(&mut self.touched_properties);
+        let touched = self.take_touched_properties();
+        self.run_automations_for(&touched, now)
+    }
+
+    /// The properties this copy's own writes changed since this was last
+    /// asked (or the automations last ran). The device hands them to the
+    /// automations of other documents that watch them (FR-AUTO-044).
+    pub fn take_touched_properties(&mut self) -> BTreeMap<String, Option<Value>> {
+        std::mem::take(&mut self.touched_properties)
+    }
+
+    /// Runs the automations of this document that watch one of `touched`
+    /// and use no other document's values (those run beside the write, on
+    /// the device: FR-AUTO-044).
+    pub fn run_automations_for(
+        &mut self,
+        touched: &BTreeMap<String, Option<Value>>,
+        now: i64,
+    ) -> Vec<AutomationRun> {
         if touched.is_empty() || self.automations.len(&self.doc.transact()) == 0 {
             return Vec::new();
         }
@@ -1878,21 +1912,15 @@ impl CrdtDocument {
             let Ok(automation) = planrs_automation::parse(&value) else {
                 continue;
             };
-            if !automation.enabled {
+            if !automation.enabled || automation.uses_other_documents() {
                 continue;
             }
-            let fired = automation.when.iter().find_map(|trigger| match trigger {
-                planrs_automation::Trigger::Changed { handle } => automation
-                    .context
-                    .get(handle)
-                    .filter(|watched| touched.contains(watched.property().trim()))
-                    .map(|_| planrs_automation::Fired::Changed {
-                        handle: handle.clone(),
-                    }),
-                planrs_automation::Trigger::Schedule { .. } => None,
-            });
-            if let Some(fired) = fired {
-                runs.push(self.run_automation(id, &automation, &fired, now));
+            // Each reads the document as the ones before it left it.
+            let Ok((stored, previous)) = self.automation_inputs(touched) else {
+                continue;
+            };
+            if let Some(fired) = planrs_automation::fired(&automation, &stored, &previous) {
+                runs.push(self.run_automation(id, &automation, &fired, &stored, &previous, now));
             }
         }
         // What the automations wrote triggers nothing (FR-AUTO-013).
@@ -1928,10 +1956,13 @@ impl CrdtDocument {
             )));
         }
         let touched = std::mem::take(&mut self.touched_properties);
+        let (stored, previous) = self.automation_inputs(&BTreeMap::new())?;
         let run = self.run_automation(
             id.to_owned(),
             &automation,
             &planrs_automation::Fired::Schedule,
+            &stored,
+            &previous,
             now,
         );
         self.touched_properties = touched;
@@ -1941,25 +1972,55 @@ impl CrdtDocument {
     /// Runs `automation` against the document's properties and writes what
     /// it returns in one transaction; a write that cannot be stored writes
     /// nothing of the run.
+    /// What a run reads: the document's properties as stored, and each
+    /// property a change touched as it was before.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the two maps a run takes, built in one place"
+    )]
+    fn automation_inputs(
+        &self,
+        touched: &BTreeMap<String, Option<Value>>,
+    ) -> Result<
+        (
+            BTreeMap<planrs_automation::Location, Value>,
+            BTreeMap<planrs_automation::Location, Option<Value>>,
+        ),
+        CrdtError,
+    > {
+        let here = |property: &String| planrs_automation::Location {
+            document: None,
+            property: property.clone(),
+        };
+        let stored = self
+            .get_properties()?
+            .iter()
+            .map(|(property, value)| (here(property), value.clone()))
+            .collect();
+        let previous = touched
+            .iter()
+            .map(|(property, before)| (here(property), before.clone()))
+            .collect();
+        Ok((stored, previous))
+    }
+
     fn run_automation(
         &self,
         id: String,
         automation: &planrs_automation::Automation,
         fired: &planrs_automation::Fired,
+        stored: &BTreeMap<planrs_automation::Location, Value>,
+        previous: &BTreeMap<planrs_automation::Location, Option<Value>>,
         now: i64,
     ) -> AutomationRun {
         let name = automation.name.trim().to_owned();
         let failed = |message: String| AutomationResult::Failed { message };
-        let result = match self.get_properties().map(|properties| {
-            let stored: BTreeMap<String, Value> = properties.into_iter().collect();
-            planrs_automation::run(automation, &stored, fired, now)
-        }) {
-            Err(error) => failed(error.to_string()),
-            Ok(Err(failure)) => failed(failure.to_string()),
-            Ok(Ok(planrs_automation::Outcome::Skipped { condition })) => {
+        let result = match planrs_automation::run(automation, stored, previous, fired, now) {
+            Err(failure) => failed(failure.to_string()),
+            Ok(planrs_automation::Outcome::Skipped { condition }) => {
                 AutomationResult::Skipped { condition }
             }
-            Ok(Ok(planrs_automation::Outcome::Ran { writes })) => {
+            Ok(planrs_automation::Outcome::Ran { writes }) => {
                 match self.write_automation_properties(&writes) {
                     Ok(changed) => AutomationResult::Ran { changed },
                     Err(error) => failed(error.to_string()),
@@ -1973,14 +2034,21 @@ impl CrdtDocument {
         }
     }
 
-    /// Writes what an automation run returned, all or nothing, and returns
-    /// the properties whose value changed.
-    fn write_automation_properties(
+    /// Writes what an automation run returned for this document, all or
+    /// nothing, and returns the properties whose value changed. The writes
+    /// run no automation (FR-AUTO-013). A write that names another
+    /// document is refused: each document is written by its own copy.
+    pub fn write_automation_properties(
         &self,
         writes: &[planrs_automation::Write],
     ) -> Result<Vec<String>, CrdtError> {
         let mut values = Vec::with_capacity(writes.len());
         for write in writes {
+            if write.document.is_some() {
+                return Err(CrdtError::InvalidAutomation(
+                    "a write of another document's value reached this one".into(),
+                ));
+            }
             let name = write.property.trim();
             if name.is_empty() {
                 return Err(CrdtError::EmptyName("property name"));
@@ -2882,6 +2950,7 @@ fn any_to_json(value: Any) -> Result<Value, CrdtError> {
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use super::{CrdtDocument, SetSection};
+    use std::collections::BTreeMap;
     use wasm_bindgen::prelude::*;
 
     #[wasm_bindgen]
@@ -2889,6 +2958,9 @@ mod wasm {
         document: CrdtDocument,
         /// The automation runs since `takeAutomationRuns` was last called.
         automation_runs: Vec<super::AutomationRun>,
+        /// The properties this copy's own writes changed since
+        /// `takeLocalChanges` was last called (FR-AUTO-044).
+        local_changes: BTreeMap<String, Option<serde_json::Value>>,
     }
 
     #[wasm_bindgen]
@@ -2900,6 +2972,7 @@ mod wasm {
             Self {
                 document,
                 automation_runs: Vec::new(),
+                local_changes: BTreeMap::new(),
             }
         }
 
@@ -2908,10 +2981,14 @@ mod wasm {
         /// automations they triggered wrote, in the same update
         /// (FR-AUTO-010, FR-AUTO-014).
         fn take_update(&mut self) -> Result<Vec<u8>, JsValue> {
+            let touched = self.document.take_touched_properties();
             let runs = self
                 .document
-                .run_triggered_automations(chrono::Utc::now().timestamp_millis());
+                .run_automations_for(&touched, chrono::Utc::now().timestamp_millis());
             self.automation_runs.extend(runs);
+            for (property, before) in touched {
+                self.local_changes.entry(property).or_insert(before);
+            }
             // A writer that never asks keeps only the latest runs.
             let excess = self
                 .automation_runs
@@ -2952,6 +3029,28 @@ mod wasm {
         #[wasm_bindgen(js_name = takeAutomationRuns)]
         pub fn take_automation_runs(&mut self) -> Result<String, JsValue> {
             serde_json::to_string(&std::mem::take(&mut self.automation_runs)).map_err(js_error)
+        }
+
+        /// The properties this copy's own writes changed since the last
+        /// call, as a JSON object from the name to the value before the
+        /// change (`null`: none): what automations of other documents may
+        /// watch, and what they read as `old` (FR-AUTO-044, FR-AUTO-053).
+        #[wasm_bindgen(js_name = takeLocalChanges)]
+        pub fn take_local_changes(&mut self) -> Result<String, JsValue> {
+            serde_json::to_string(&std::mem::take(&mut self.local_changes)).map_err(js_error)
+        }
+
+        /// Writes what an automation run returned for this document
+        /// (`[{ property, value }]`, `null` removing it), all or nothing,
+        /// running no automation (FR-AUTO-013, FR-AUTO-041).
+        #[wasm_bindgen(js_name = applyAutomationWrites)]
+        pub fn apply_automation_writes(&mut self, writes_json: &str) -> Result<Vec<u8>, JsValue> {
+            let writes: Vec<planrs_automation::Write> =
+                serde_json::from_str(writes_json).map_err(js_error)?;
+            self.document
+                .write_automation_properties(&writes)
+                .map_err(js_error)?;
+            self.document.take_recorded_update().map_err(js_error)
         }
 
         #[wasm_bindgen(js_name = defineShape)]
@@ -3188,7 +3287,7 @@ mod wasm {
         /// object from the target's id to `all` or `properties`.
         #[wasm_bindgen(js_name = references)]
         pub fn references(&self) -> Result<String, JsValue> {
-            let references: std::collections::BTreeMap<String, &'static str> = self
+            let references: BTreeMap<String, &'static str> = self
                 .document
                 .references()
                 .into_iter()
@@ -3374,6 +3473,157 @@ mod wasm {
             }
         };
         serde_json::to_string(&report).map_err(js_error)
+    }
+
+    /// Runs an automation against values gathered from the documents it
+    /// names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
+    /// changed?, old? }]` (`changed` with `old`, the value before the change
+    /// that fired it, `null` for none: FR-AUTO-053),
+    /// `fired_json` `{ kind: "schedule" }` for a schedule; for a change
+    /// anything else, and the trigger it fires is told from the changed
+    /// values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+    /// `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
+    /// or `{ outcome: "idle" }` when the change fires none of its triggers;
+    /// nothing is written.
+    #[wasm_bindgen(js_name = runAutomation)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn run_automation(
+        definition_json: &str,
+        stored_json: &str,
+        fired_json: &str,
+        now: f64,
+    ) -> Result<String, JsValue> {
+        #[derive(serde::Deserialize)]
+        struct Stored {
+            #[serde(default)]
+            document: Option<String>,
+            property: String,
+            value: serde_json::Value,
+            #[serde(default)]
+            changed: bool,
+            #[serde(default)]
+            old: serde_json::Value,
+        }
+        let definition: serde_json::Value =
+            serde_json::from_str(definition_json).map_err(js_error)?;
+        let automation = planrs_automation::parse(&definition).map_err(js_error)?;
+        let stored: Vec<Stored> = serde_json::from_str(stored_json).map_err(js_error)?;
+        let mut values = BTreeMap::new();
+        let mut previous = BTreeMap::new();
+        for entry in stored {
+            let location = planrs_automation::Location {
+                document: entry.document,
+                property: entry.property,
+            };
+            if entry.changed {
+                previous.insert(
+                    location.clone(),
+                    (!entry.old.is_null()).then_some(entry.old),
+                );
+            }
+            if !entry.value.is_null() {
+                values.insert(location, entry.value);
+            }
+        }
+        let fired: serde_json::Value = serde_json::from_str(fired_json).map_err(js_error)?;
+        let scheduled = fired.get("kind").and_then(serde_json::Value::as_str) == Some("schedule");
+        let fired = if scheduled {
+            planrs_automation::Fired::Schedule
+        } else if let Some(fired) = planrs_automation::fired(&automation, &values, &previous) {
+            fired
+        } else {
+            return Ok(r#"{"outcome":"idle"}"#.to_owned());
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "milliseconds since the epoch fit an i64 for millions of years"
+        )]
+        let now = now as i64;
+        let report = match planrs_automation::run(&automation, &values, &previous, &fired, now) {
+            Ok(outcome) => serde_json::to_value(outcome).map_err(js_error)?,
+            Err(failure) => serde_json::json!({
+                "outcome": "failed",
+                "problems": failure.problems,
+            }),
+        };
+        serde_json::to_string(&report).map_err(js_error)
+    }
+
+    /// The DSL's functions and operators, each `[types in] -> name ->
+    /// [type out]`, as a JSON array (FR-AUTO-046).
+    #[wasm_bindgen(js_name = automationFunctions)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn automation_functions() -> Result<String, JsValue> {
+        serde_json::to_string(planrs_automation::dsl::functions()).map_err(js_error)
+    }
+
+    fn dsl_env(env_json: &str) -> Result<planrs_automation::dsl::Env, JsValue> {
+        serde_json::from_str(env_json).map_err(js_error)
+    }
+
+    fn dsl_expected(expected_json: &str) -> Result<Option<planrs_automation::dsl::Type>, JsValue> {
+        if expected_json.is_empty() || expected_json == "null" {
+            return Ok(None);
+        }
+        serde_json::from_str(expected_json)
+            .map(Some)
+            .map_err(js_error)
+    }
+
+    /// Checks an expression against the types of the names it may use
+    /// (`env_json`: name to type) and the type it must give (`expected_json`,
+    /// `null` for any): `{ type, type_name, understood, diagnostics }`,
+    /// positions in UTF-16 code units (FR-AUTO-047).
+    #[wasm_bindgen(js_name = checkExpression)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn check_expression(
+        expression: &str,
+        env_json: &str,
+        expected_json: &str,
+    ) -> Result<String, JsValue> {
+        let checked = planrs_automation::dsl::check(
+            expression,
+            &dsl_env(env_json)?,
+            dsl_expected(expected_json)?.as_ref(),
+        );
+        let type_name = checked.ty.name();
+        let mut report = serde_json::to_value(&checked).map_err(js_error)?;
+        if let Some(report) = report.as_object_mut() {
+            report.insert("type_name".to_owned(), type_name.into());
+        }
+        serde_json::to_string(&report).map_err(js_error)
+    }
+
+    /// What can be written at `cursor` (a UTF-16 offset) of an expression:
+    /// names, the fields of an object, and the functions that take the type
+    /// before a `.`, as a JSON array (FR-AUTO-048).
+    #[wasm_bindgen(js_name = completeExpression)]
+    #[allow(
+        unreachable_pub,
+        reason = "wasm-bindgen exports public functions only; JavaScript reaches it"
+    )]
+    pub fn complete_expression(
+        expression: &str,
+        cursor: usize,
+        env_json: &str,
+        expected_json: &str,
+    ) -> Result<String, JsValue> {
+        let completions = planrs_automation::dsl::complete(
+            expression,
+            cursor,
+            &dsl_env(env_json)?,
+            dsl_expected(expected_json)?.as_ref(),
+        );
+        serde_json::to_string(&completions).map_err(js_error)
     }
 
     fn js_error(error: impl std::fmt::Display) -> JsValue {
@@ -5954,6 +6204,96 @@ mod tests {
             Err(CrdtError::InvalidAutomation(_))
         ));
         assert!(document.automations().is_empty());
+    }
+
+    // FR-AUTO-053: an automation reads the value its trigger's change
+    // replaced as `old`, the first of several changes before it runs.
+    #[test]
+    fn the_core_hands_on_the_value_before_a_change() {
+        let mut document = CrdtDocument::new();
+        document
+            .set_property("Status", &json!({ "type": "string", "value": "Draft" }))
+            .unwrap();
+        document.take_touched_properties();
+        document
+            .set_automation(
+                "a1",
+                &json!({
+                    "name": "Note the step",
+                    "context": {
+                        "status": { "kind": "property", "name": "Status", "type": "string" },
+                        "note": { "kind": "property", "name": "Note", "type": "string" }
+                    },
+                    "when": [{ "kind": "changed", "handle": "status" }],
+                    "if": ["old.status != status"],
+                    "then": [{ "kind": "set", "handle": "note", "value": "old.status + \" → \" + status" }]
+                }),
+            )
+            .unwrap();
+        for value in ["Review", "Ready"] {
+            document
+                .set_property("Status", &json!({ "type": "string", "value": value }))
+                .unwrap();
+        }
+        let runs = document.run_triggered_automations(NOW);
+        assert!(matches!(runs[0].result, AutomationResult::Ran { .. }));
+        assert_eq!(
+            property(&document, "Note"),
+            Some(json!({ "type": "string", "value": "Draft → Ready" }))
+        );
+    }
+
+    // FR-AUTO-055: what an automation wrote is data. Replaying the stored
+    // updates, at any later time, gives the same document and runs nothing:
+    // `today` and `now` are when the change was made, never when it is read.
+    #[test]
+    fn replaying_the_updates_gives_what_the_automation_wrote_then() {
+        let mut device = CrdtDocument::new();
+        device.enable_update_recording();
+        device
+            .set_automation(
+                "a1",
+                &json!({
+                    "name": "Stamp",
+                    "context": {
+                        "status": { "kind": "property", "name": "Status", "type": "string" },
+                        "stamp": { "kind": "property", "name": "Stamp" }
+                    },
+                    "when": [{ "kind": "changed", "handle": "status" }],
+                    "then": [{ "kind": "set", "handle": "stamp", "value": "today" }]
+                }),
+            )
+            .unwrap();
+        let saved = device.take_recorded_update().unwrap();
+        device
+            .set_property("Status", &json!({ "type": "string", "value": "Ready" }))
+            .unwrap();
+        assert_eq!(device.run_triggered_automations(NOW).len(), 1);
+        let changed = device.take_recorded_update().unwrap();
+        let stamp = property(&device, "Stamp");
+        assert_eq!(
+            stamp,
+            Some(json!({ "type": "string", "value": "2026-12-03" }))
+        );
+
+        // The server's log, read back a year later, on another copy.
+        let a_year_later = NOW + 365 * 24 * 60 * 60 * 1000;
+        let mut replayed = CrdtDocument::restore(&[], &[saved.clone(), changed.clone()]).unwrap();
+        assert_eq!(property(&replayed, "Stamp"), stamp);
+        assert!(replayed.run_triggered_automations(a_year_later).is_empty());
+        assert_eq!(property(&replayed, "Stamp"), stamp);
+        // In any order of arrival, and again: the same document.
+        let mut merged = CrdtDocument::new();
+        for update in [&changed, &saved, &changed] {
+            let _ = merged.apply_update(update);
+        }
+        let _ = merged.apply_update(&saved);
+        let _ = merged.apply_update(&changed);
+        assert!(merged.run_triggered_automations(a_year_later).is_empty());
+        assert_eq!(
+            merged.get_properties().unwrap(),
+            replayed.get_properties().unwrap()
+        );
     }
 
     // FR-AUTO-001: two writers who change two automations offline both

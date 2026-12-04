@@ -32,6 +32,12 @@ export class WasmCrdtDocument {
      * each), in one update.
      */
     addBlocks(blocks_json: string): Uint8Array;
+    /**
+     * Writes what an automation run returned for this document
+     * (`[{ property, value }]`, `null` removing it), all or nothing,
+     * running no automation (FR-AUTO-013, FR-AUTO-041).
+     */
+    applyAutomationWrites(writes_json: string): Uint8Array;
     applyUpdate(update: Uint8Array | number[]): void;
     /**
      * The automations this document holds, as a JSON object from id to
@@ -156,6 +162,13 @@ export class WasmCrdtDocument {
      * `{ automation, name, result, ... }` (FR-AUTO-015).
      */
     takeAutomationRuns(): string;
+    /**
+     * The properties this copy's own writes changed since the last
+     * call, as a JSON object from the name to the value before the
+     * change (`null`: none): what automations of other documents may
+     * watch, and what they read as `old` (FR-AUTO-044, FR-AUTO-053).
+     */
+    takeLocalChanges(): string;
 }
 
 export class WorkspaceCore {
@@ -186,11 +199,46 @@ export function analyzeAutomation(value_json: string): string;
 export function authModel(): string;
 
 /**
+ * The DSL's functions and operators, each `[types in] -> name ->
+ * [type out]`, as a JSON array (FR-AUTO-046).
+ */
+export function automationFunctions(): string;
+
+/**
+ * Checks an expression against the types of the names it may use
+ * (`env_json`: name to type) and the type it must give (`expected_json`,
+ * `null` for any): `{ type, type_name, understood, diagnostics }`,
+ * positions in UTF-16 code units (FR-AUTO-047).
+ */
+export function checkExpression(expression: string, env_json: string, expected_json: string): string;
+
+/**
+ * What can be written at `cursor` (a UTF-16 offset) of an expression:
+ * names, the fields of an object, and the functions that take the type
+ * before a `.`, as a JSON array (FR-AUTO-048).
+ */
+export function completeExpression(expression: string, cursor: number, env_json: string, expected_json: string): string;
+
+/**
  * Device-local credential verifier for cached offline sign-in. This is
  * not the server password hash; the API still verifies the real bcrypt
  * hash when a session is created or refreshed.
  */
 export function localCredentialVerifier(password: string, salt: string): string;
+
+/**
+ * Runs an automation against values gathered from the documents it
+ * names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
+ * changed?, old? }]` (`changed` with `old`, the value before the change
+ * that fired it, `null` for none: FR-AUTO-053),
+ * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
+ * anything else, and the trigger it fires is told from the changed
+ * values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+ * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
+ * or `{ outcome: "idle" }` when the change fires none of its triggers;
+ * nothing is written.
+ */
+export function runAutomation(definition_json: string, stored_json: string, fired_json: string, now: number): string;
 
 /**
  * The id of an update (FR-COLLAB-018): see [`super::update_id`]. Bytes
@@ -209,7 +257,11 @@ export interface InitOutput {
     readonly __wbg_workspacecore_free: (a: number, b: number) => void;
     readonly analyzeAutomation: (a: number, b: number, c: number) => void;
     readonly authModel: (a: number) => void;
+    readonly automationFunctions: (a: number) => void;
+    readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
+    readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly wasmaccesscontrol_canCreateFolder: (a: number, b: number, c: number) => number;
@@ -227,6 +279,7 @@ export interface InitOutput {
     readonly wasmaccesscontrol_new: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly wasmcrdtdocument_addBlock: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly wasmcrdtdocument_addBlocks: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_applyAutomationWrites: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_automations: (a: number, b: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
@@ -263,6 +316,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_setSection: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_snapshot: (a: number, b: number) => void;
     readonly wasmcrdtdocument_takeAutomationRuns: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_takeLocalChanges: (a: number, b: number) => void;
     readonly workspacecore_applyUpdate: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly workspacecore_canCreateFolder: (a: number, b: number, c: number) => number;
     readonly workspacecore_canRead: (a: number, b: number, c: number) => number;
