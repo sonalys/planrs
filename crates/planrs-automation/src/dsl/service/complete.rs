@@ -1162,7 +1162,8 @@ mod tests {
         // What the field is offered now.
         let offered = complete("ol", 2, &env, None);
         assert_eq!(labels(&offered).contains(&"old"), OFFER_OLD_CALL);
-        assert!(!OFFER_OLD_CALL);
+        // Off until package 3 of DR-0070 turns it on.
+        const { assert!(!OFFER_OLD_CALL) };
         assert!(!labels(&complete("val", 3, &env, None)).contains(&"value"));
         for receiver in ["status.", "tags.", "\"a\"."] {
             let offered = complete(receiver, receiver.len(), &env, None);

@@ -1620,13 +1620,12 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
         (Returns::User, _) => Type::User.name(),
-        (Returns::Value, _) => "the value's type".to_owned(),
         (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()
         }
-        (Returns::Same, _) => "the value's type".to_owned(),
+        (Returns::Same | Returns::Value, _) => "the value's type".to_owned(),
         (Returns::List, Some(first)) if *first != Type::Any => first.name(),
         (Returns::List, _) => "the list".to_owned(),
         (Returns::Mapped, _) => "[]anything".to_owned(),
