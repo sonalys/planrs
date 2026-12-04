@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { DocumentSocket } from '@/lib/api/socket'
-import { initWasm, WasmCrdtDocument } from '@/lib/api/wasm'
+import { initWasm, readBlock, readBlocksInside, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
   addPageBlocks,
   pageBlockRoots,
@@ -84,7 +84,23 @@ const { pageDocumentState, refreshSnapshot } = await import(
   './pageDocument.svelte'
 )
 const { routingState } = await import('./routing.svelte')
-const { accessState, resetReferenceAccessOnChange } = await import('./access.svelte')
+const {
+  accessState,
+  checklistItemCanTick,
+  checklistItemCanWrite,
+  resetReferenceAccessOnChange,
+} = await import('./access.svelte')
+const { removeChecklistItem, saveChecklistLabel, toggleChecklist } = await import(
+  './checklistItems.svelte'
+)
+const { handleChecklistReorderKeydown, indentChecklistItem } = await import(
+  './checklistReorder.svelte'
+)
+const {
+  checklistEntryEditorState,
+  openEditChecklistEntryEditor,
+  unpointChecklistEntryEditor,
+} = await import('./checklistEntryEditor.svelte')
 const { authState } = await import('./auth.svelte')
 const { connectionState, workspace } = await import('./connection.svelte')
 const { documentsState } = await import('./documents.svelte')
@@ -411,5 +427,74 @@ describe('a view of a checklist is a pointer to it', () => {
     })
     expect(streams()).toEqual([stream])
     release()
+  })
+})
+
+describe('an entry pointing at a page the writer cannot change', () => {
+  // FR-CHECK-078: removing, indenting, moving, or unpointing an entry block
+  // writes only the open page; its tick and label are the pointed page's.
+  it('an entry pointing at a page the writer cannot change', async () => {
+    fake.access.real = true
+    const readOnly = newDocumentId()
+    const me = newDocumentId()
+    authState.session = { user_id: me, role: 'member' } as never
+    documentsState.documents = [
+      {
+        id: readOnly,
+        created_at: '',
+        updated_at: '',
+        deleted_at: null,
+        properties: { content_type: 'page', title: 'Read only' },
+      },
+    ]
+    accessState.accessRelations = [
+      { subject_id: me, object_type: 'document', object_id: readOnly, relation: 'viewer' },
+    ] as typeof accessState.accessRelations
+    accessState.accessControl = null
+    resetReferenceAccessOnChange()
+    const document = openEntryPage([
+      { block: { id: 'e1', type: 'entry', label: '<p>One</p>' } },
+      { block: { id: 'e2', type: 'entry', page: { $ref: readOnly, label: 'title', done: 'done' } } },
+      { block: { id: 'e3', type: 'entry', label: '<p>Three</p>' } },
+    ])
+    const row = (id: string) => {
+      const item = blockChecklistItems('list').find((entry) => entry.targetId === id)
+      if (!item) throw new Error(`no row for ${id}`)
+      return item
+    }
+    const ids = () => readBlocksInside(document, 'list').map(({ id }) => id)
+
+    expect(checklistItemCanWrite(row('e2'))).toBe(true)
+    expect(checklistItemCanTick(row('e2'))).toBe(false)
+    expect(checklistItemCanTick(row('e1'))).toBe(true)
+
+    // Its tick and its label are the read-only page's: nothing is written.
+    await toggleChecklist(row('e2'), 'list')
+    await saveChecklistLabel(row('e2'), 'Renamed', 'list')
+    expect(row('e2').done).toBe(false)
+    expect(readBlock(document, 'e2')).toMatchObject({ checked: false, label: '' })
+
+    // Indented, moved, and unpointed on the open page.
+    await indentChecklistItem(row('e2'), 1, 'list')
+    expect(readBlock(document, 'e2')?.indent).toBe(1)
+    handleChecklistReorderKeydown(
+      new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true }),
+      row('e2').key,
+      'list',
+    )
+    await vi.waitFor(() => expect(ids()).toEqual(['e1', 'e3', 'e2']))
+    openEditChecklistEntryEditor(row('e2'))
+    expect(checklistEntryEditorState.checklistEntryEditor?.entryBlock).toBe('e2')
+    unpointChecklistEntryEditor()
+    expect(readBlock(document, 'e2')?.page ?? null).toBeNull()
+
+    // And removed.
+    await removeChecklistItem(row('e2'), 'list')
+    expect(ids()).toEqual(['e1', 'e3'])
+
+    checklistEntryEditorState.checklistEntryEditor = null
+    authState.session = null
+    accessState.accessRelations = []
+    documentsState.documents = []
   })
 })
