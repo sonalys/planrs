@@ -19,7 +19,10 @@ and status endpoint (`src/controller/automations.rs`,
 `web/src/lib/app/automations.svelte.ts`,
 `web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
 `web/src/lib/app/automationRunner.ts`, `web/src/lib/api/automationReports.ts`,
-`web/src/lib/components/automations/`. Related specs:
+`web/src/lib/components/automations/`, and, for what the picker draws, a
+view's block preview (`web/src/lib/components/view/ViewBlockPreview.svelte`,
+`viewPreviews.ts`) and the property table's value display
+(`web/src/lib/components/page/PropertyValueDisplay.svelte`). Related specs:
 [`product.spec.md`](../../docs/specs/product.spec.md) (`FR-ACCESS`,
 `FR-COLLAB`, `FR-SYNC`), [`properties.spec.md`](../../web/src/lib/models/properties.spec.md)
 (typed property values).
@@ -726,23 +729,35 @@ and loses, is
   of a view of another page's checklist in the tree. Picking through the
   tree in `AutomationsPage.test.ts`.
 - `FR-AUTO-098` — `web/src/lib/components/view/ViewBlockPreview.test.ts`
-  (an entry, its tick, its label, a row, and a cell marked; no mark draws
-  the block as before; more entries and rows when asked; the entries the
-  page holds given) and `ValueTreePicker.browser.test.ts` in Chromium (a
-  checklist drawn with its entries; an entry's tick marked and scrolled
-  into sight; moving between the entries of one checklist keeps one drawn
-  block and reads it once; a table's row and cell marked; Tab never lands
-  in the drawn block; a property draws no block; the dialog's height the
-  same whatever is drawn), with where each value lies in its block in
-  `automationValues.svelte.test.ts`.
+  (an entry, its tick, its label, a row, and a cell marked, changing the
+  mark reading nothing again; no mark draws the block as before; an entry
+  or a row past what is drawn marking the line of how many more, a cell of
+  a column past them its row; more entries and rows when asked; the
+  entries the page holds given; a held cell redrawn when its value changes,
+  with no placeholder and nothing read), `ViewBlockPreview.arbitrary.test.ts`
+  (arbitrary entries, limits, marks, and held values never throw),
+  `viewPreviews.test.ts` (a held row drawn from what is held, an empty path
+  as its title, the rest read; an entry a list names twice previewed once),
+  `automationValues.svelte.test.ts` (where each value lies in its block;
+  the open page's block, its entries, and its rows' values), and
+  `ValueTreePicker.browser.test.ts` in Chromium (a checklist drawn with its
+  entries; an entry's tick marked and scrolled into sight; moving between
+  the entries of one checklist keeps one drawn block and reads it once; a
+  table's row and cell marked; a cell of a wide table scrolled sideways
+  into sight; Tab never lands in the drawn block; a property draws no
+  block; a block removed while the picker is open drawn no more; the
+  dialog's height the same whatever is drawn; Pick in sight at 390×844 for
+  a table row and a checklist).
 - `FR-AUTO-099` — `web/src/lib/components/page/PropertyValueDisplay.test.ts`
-  (a dictionary's key marked, and none without a mark),
+  (a dictionary's key and its value marked, and none without a mark),
   `automationValues.svelte.test.ts` (the value each property, cell, and
-  value inside a dictionary draws), and `ValueTreePicker.browser.test.ts`
-  in Chromium (a list property drawn as its items, a value inside a
-  dictionary drawn as the dictionary with its key marked, a reference
-  drawn as the page it names, a cell drawn under the table, all inert;
-  "This page" and Properties draw no value).
+  value inside a dictionary draws; a dictionary stored untyped drawn as a
+  dictionary), and `ValueTreePicker.browser.test.ts` in Chromium (a list
+  property drawn as its items, a reference drawn as the page it names, a
+  value inside a dictionary drawn as the dictionary with its key marked,
+  the marked key of a long dictionary scrolled into sight, a cell's value
+  drawn above its table with the cell marked in it, all inert; "This page"
+  and Properties draw no value).
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
   in `src/crdt.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.
