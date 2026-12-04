@@ -57,9 +57,29 @@ pub(super) enum Class {
     Each,
     /// A lambda written there, `|total, item| …`, giving the next total.
     Fold,
+    /// A list of numbers or of durations, or one whose items' type is not
+    /// known (FR-AUTO-101).
+    Amounts,
+    /// A list of numbers, of times, or of durations, or one whose items'
+    /// type is not known (FR-AUTO-101).
+    Ordered,
+    /// A lambda written there, `|item| …`, giving a number or a duration
+    /// for an item (FR-AUTO-101).
+    AmountEach,
+    /// A lambda written there, `|item| …`, giving a number, a time, or a
+    /// duration for an item (FR-AUTO-101).
+    OrderedEach,
 }
 
 impl Class {
+    /// Whether the parameter takes a lambda written there (DR-0065).
+    pub(super) const fn is_function(self) -> bool {
+        matches!(
+            self,
+            Self::Test | Self::Each | Self::Fold | Self::AmountEach | Self::OrderedEach
+        )
+    }
+
     /// How people read the class: "text", "a whole number", a list
     /// "[]anything" (FR-AUTO-100).
     pub(super) const fn name(self) -> &'static str {
@@ -79,6 +99,10 @@ impl Class {
             Self::Test => "a function |item| … giving true or false",
             Self::Each => "a function |item| …",
             Self::Fold => "a function |total, item| …",
+            Self::Amounts => "[]number or []duration",
+            Self::Ordered => "[]number, []time, or []duration",
+            Self::AmountEach => "a function |item| … giving a number or a duration",
+            Self::OrderedEach => "a function |item| … giving a number, a time, or a duration",
         }
     }
 }
@@ -111,6 +135,15 @@ pub(super) enum Returns {
     Mapped,
     /// What the lambda gives, as the initial value (`reduce`).
     Total,
+    /// The sum of the list's numbers or durations, or of what the lambda
+    /// gives: a whole number when they all are, a number, or a duration
+    /// (FR-AUTO-101).
+    Sum,
+    /// Their mean, median, or a percentile: a number, or a duration
+    /// (FR-AUTO-101, FR-AUTO-103).
+    Mean,
+    /// The smallest or largest of them: of their type (FR-AUTO-101).
+    Extreme,
 }
 
 /// One parameter of a [`Function`].
@@ -758,6 +791,141 @@ static FUNCTIONS: &[Function] = &[
         &[param("list", Class::List), param("test", Class::Test)],
         Returns::Item,
     ),
+    // FR-AUTO-101: what a list's numbers, times, or durations add up to,
+    // directly or by a lambda.
+    entry(
+        "sum",
+        "sum",
+        Form::Call,
+        "sum",
+        "The list's numbers or durations added up; 0 for none: scores.sum().",
+        &[param("list", Class::Amounts)],
+        Returns::Sum,
+    ),
+    entry(
+        "sum_by",
+        "sum",
+        Form::Call,
+        "sum of",
+        "What the function gives for each item, added up; 0 for none: tasks.sum(|t| t.points).",
+        &[param("list", Class::List), param("each", Class::AmountEach)],
+        Returns::Sum,
+    ),
+    entry(
+        "avg",
+        "avg",
+        Form::Call,
+        "average",
+        "The mean of the list's numbers or durations; nothing for none: scores.avg().",
+        &[param("list", Class::Amounts)],
+        Returns::Mean,
+    ),
+    entry(
+        "avg_by",
+        "avg",
+        Form::Call,
+        "average of",
+        "The mean of what the function gives for each item; nothing for none: tasks.avg(|t| t.points).",
+        &[param("list", Class::List), param("each", Class::AmountEach)],
+        Returns::Mean,
+    ),
+    // FR-AUTO-103: the middle of a list's numbers or durations, and a
+    // percentile of them, directly or by a lambda; p comes second in both.
+    entry(
+        "median",
+        "median",
+        Form::Call,
+        "median",
+        "The middle of the list's numbers or durations, the mean of the two middle ones for an even count; nothing for none: scores.median().",
+        &[param("list", Class::Amounts)],
+        Returns::Mean,
+    ),
+    entry(
+        "median_by",
+        "median",
+        Form::Call,
+        "median of",
+        "The middle of what the function gives for each item; nothing for none: tasks.median(|t| t.points).",
+        &[param("list", Class::List), param("each", Class::AmountEach)],
+        Returns::Mean,
+    ),
+    entry(
+        "percentile",
+        "percentile",
+        Form::Call,
+        "percentile",
+        "The value p percent of the way from the list's smallest number or duration to its largest (p from 0 to 100), between neighbours as a spreadsheet's PERCENTILE.INC; nothing for none: scores.percentile(90).",
+        &[param("list", Class::Amounts), param("p", Class::Number)],
+        Returns::Mean,
+    ),
+    entry(
+        "percentile_by",
+        "percentile",
+        Form::Call,
+        "percentile of",
+        "The p-th percentile (0 to 100) of what the function gives for each item; nothing for none: tasks.percentile(90, |t| t.points).",
+        &[
+            param("list", Class::List),
+            param("p", Class::Number),
+            param("each", Class::AmountEach),
+        ],
+        Returns::Mean,
+    ),
+    // FR-AUTO-105, FR-AUTO-106: the list's own items, reordered or cut.
+    entry(
+        "sort",
+        "sort",
+        Form::Call,
+        "sorted",
+        "The items in ascending order: numbers, text by character, times, durations, or booleans; items of another kind last: tags.sort().",
+        LIST,
+        Returns::List,
+    ),
+    entry(
+        "sort_by",
+        "sort_by",
+        Form::Call,
+        "sorted by",
+        "The items in ascending order of what the function gives for each, as sort orders: tasks.sort_by(|t| t.due).",
+        &[param("list", Class::List), param("key", Class::Each)],
+        Returns::List,
+    ),
+    entry(
+        "reverse",
+        "reverse",
+        Form::Call,
+        "reversed",
+        "The items in the opposite order: tasks.reverse().",
+        LIST,
+        Returns::List,
+    ),
+    entry(
+        "unique",
+        "unique",
+        Form::Call,
+        "without repeats",
+        "The items with each value once, the first kept: tags.unique().",
+        LIST,
+        Returns::List,
+    ),
+    entry(
+        "take",
+        "take",
+        Form::Call,
+        "the first items",
+        "The first n items; all of them when there are fewer: tasks.take(3).",
+        &[param("list", Class::List), param("count", Class::Integer)],
+        Returns::List,
+    ),
+    entry(
+        "skip",
+        "skip",
+        Form::Call,
+        "after the first items",
+        "The items after the first n; none when there are fewer: tasks.skip(1).",
+        &[param("list", Class::List), param("count", Class::Integer)],
+        Returns::List,
+    ),
     entry(
         "length",
         "length",
@@ -847,6 +1015,48 @@ static FUNCTIONS: &[Function] = &[
         "The larger of the two numbers.",
         NUMS,
         Returns::Number,
+    ),
+    entry(
+        "min_of",
+        "min",
+        Form::Call,
+        "smallest",
+        "The list's smallest number, earliest time, or shortest duration; nothing for none: dates.min().",
+        &[param("list", Class::Ordered)],
+        Returns::Extreme,
+    ),
+    entry(
+        "min_by",
+        "min",
+        Form::Call,
+        "smallest of",
+        "The smallest of what the function gives for each item; nothing for none: tasks.min(|t| t.due).",
+        &[
+            param("list", Class::List),
+            param("each", Class::OrderedEach),
+        ],
+        Returns::Extreme,
+    ),
+    entry(
+        "max_of",
+        "max",
+        Form::Call,
+        "largest",
+        "The list's largest number, latest time, or longest duration; nothing for none: dates.max().",
+        &[param("list", Class::Ordered)],
+        Returns::Extreme,
+    ),
+    entry(
+        "max_by",
+        "max",
+        Form::Call,
+        "largest of",
+        "The largest of what the function gives for each item; nothing for none: tasks.max(|t| t.due).",
+        &[
+            param("list", Class::List),
+            param("each", Class::OrderedEach),
+        ],
+        Returns::Extreme,
     ),
     entry(
         "first",
@@ -1109,6 +1319,72 @@ static FUNCTIONS: &[Function] = &[
         DUR_STEP,
         Returns::Duration,
     ),
+    // FR-AUTO-104: numbers rounded down and up, without a sign, kept
+    // between bounds, rounded to digits, and what is left of a division.
+    entry(
+        "floor",
+        "floor",
+        Form::Call,
+        "rounded down",
+        "The largest whole number at most the number; nothing past the whole numbers: floor(2.7).",
+        NUM,
+        Returns::Integer,
+    ),
+    entry(
+        "ceil",
+        "ceil",
+        Form::Call,
+        "rounded up",
+        "The smallest whole number at least the number; nothing past the whole numbers: ceil(2.1).",
+        NUM,
+        Returns::Integer,
+    ),
+    entry(
+        "number_abs",
+        "abs",
+        Form::Call,
+        "without its sign",
+        "The number without its sign; nothing for the smallest whole number: abs(-3).",
+        NUM,
+        Returns::Number,
+    ),
+    entry(
+        "clamp",
+        "clamp",
+        Form::Call,
+        "kept between",
+        "The number kept between the two bounds, given in either order: clamp(progress, 0, 100).",
+        &[
+            param("number", Class::Number),
+            param("low", Class::Number),
+            param("high", Class::Number),
+        ],
+        Returns::Number,
+    ),
+    entry(
+        "round_digits",
+        "round",
+        Form::Call,
+        "rounded to digits",
+        "The number rounded to that many decimals, halves away from zero; negative digits round to tens, hundreds: round(3.14159, 2).",
+        &[
+            param("number", Class::Number),
+            param("digits", Class::Integer),
+        ],
+        Returns::Float,
+    ),
+    entry(
+        "mod",
+        "mod",
+        Form::Call,
+        "modulo",
+        "What is left of the number after dividing by the divisor, with the divisor's sign; nothing for 0: mod(-1, 7) is 6.",
+        &[
+            param("number", Class::Number),
+            param("divisor", Class::Number),
+        ],
+        Returns::Number,
+    ),
     entry(
         "time_millisecond",
         "time.millisecond",
@@ -1303,6 +1579,45 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
             fields: std::collections::BTreeMap::new(),
         }
         .name(),
+        (Returns::Sum | Returns::Mean | Returns::Extreme, first) => {
+            let known = match first {
+                Some(Type::List { item: Some(item) }) if !takes_function(function) => {
+                    aggregated(function.returns, item)
+                }
+                _ => Type::Any,
+            };
+            match (known, function.returns) {
+                (Type::Any, Returns::Extreme) => "a number, a time, or a duration".to_owned(),
+                (Type::Any, _) => "a number or a duration".to_owned(),
+                (known, _) => known.name(),
+            }
+        }
+    }
+}
+
+/// Whether `function` takes a lambda written there (DR-0065).
+pub(super) fn takes_function(function: &Function) -> bool {
+    function
+        .params
+        .iter()
+        .any(|param| param.class.is_function())
+}
+
+/// The type an aggregate that gives `returns` gives for items of `item`
+/// (FR-AUTO-101, FR-AUTO-103): a sum of whole numbers is a whole number, a
+/// mean a number, the smallest or largest of their own type; anything when
+/// the items are of no type it reads.
+pub(super) fn aggregated(returns: Returns, item: &Type) -> Type {
+    match (returns, item) {
+        // The sum of no numbers is 0.
+        (Returns::Sum, Type::Integer | Type::Nothing) | (Returns::Extreme, Type::Integer) => {
+            Type::Integer
+        }
+        (Returns::Sum | Returns::Mean | Returns::Extreme, Type::Float)
+        | (Returns::Mean, Type::Integer) => Type::Float,
+        (Returns::Sum | Returns::Mean | Returns::Extreme, Type::Duration) => Type::Duration,
+        (Returns::Extreme, Type::Time) => Type::Time,
+        _ => Type::Any,
     }
 }
 

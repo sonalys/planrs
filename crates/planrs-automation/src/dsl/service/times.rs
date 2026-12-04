@@ -178,6 +178,16 @@ impl Time {
 }
 
 impl Duration {
+    /// A duration of `millis` milliseconds.
+    pub(super) const fn from_millis(millis: i64) -> Self {
+        Self(millis)
+    }
+
+    /// The duration in milliseconds.
+    pub(super) const fn millis(self) -> i64 {
+        self.0
+    }
+
     fn checked(millis: Option<i64>) -> Outcome<Self> {
         millis.map_or_else(
             || fail("the duration is out of range"),
@@ -536,7 +546,7 @@ fn format(time: Time, layout: &str) -> Outcome<String> {
 }
 
 /// How a value reads in a message.
-fn kind(value: &Dynamic) -> String {
+pub(super) fn kind(value: &Dynamic) -> String {
     if value.is::<Time>() {
         return "a time".to_owned();
     }

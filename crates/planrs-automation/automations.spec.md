@@ -215,7 +215,8 @@ and loses, is
 ### Lists and their functions (DR-0065)
 
 - **FR-AUTO-072** The system shall let an expression give a list function
-  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`) a function
+  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`, those of
+  `FR-AUTO-101` and `FR-AUTO-103`, and `sort_by`) a function
   written there (`|item| …`, `|total, item| …`), and type its parameters
   from the list's items (and `reduce`'s initial value), its body (a boolean
   for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
@@ -227,9 +228,79 @@ and loses, is
   function.
 - **FR-AUTO-074** Every expression shall end: one that would take more
   than the engine's operations, depth, or sizes shall fail with why rather
-  than run on.
+  than run on; a list function the engine runs natively (`FR-AUTO-101`–
+  `FR-AUTO-106`) shall count one operation for each item of the list it
+  goes through, a stored list longer than the engine's own cap included.
 - **FR-AUTO-075** The system shall offer, while a writer writes the body of
   a function given to a list function, its parameters and their fields.
+- **FR-AUTO-101** The system shall give an expression `sum`, `avg`, `min`,
+  and `max` of a list of numbers, times, or durations, each over the list
+  itself (`scores.avg()`, `dates.min()`) or over what a function gives for
+  each item (`tasks.sum(|t| t.points)`, `tasks.min(|t| t.due)`, which gives
+  the earliest due date, not the task): `sum` adds numbers or durations,
+  `avg` gives their mean (a number, or a duration to the millisecond toward
+  zero), and `min` and `max` the smallest and largest number, time, or
+  duration, the first of equals. A sum, a smallest, or a largest of whole
+  numbers is a whole number, and a number with a fraction when any item has
+  one. The checker shall type each from the list's items or the function's
+  body, and refuse a list or a body of another kind with what is needed;
+  `min(a, b)` and `max(a, b)` of two numbers shall stay as they were.
+- **FR-AUTO-102** When `sum`, `avg`, `min`, or `max` reads a list, the
+  system shall read only the items of the kind of the first item it reads
+  (numbers, whole or not, being one kind) and skip the rest: values that
+  are not there, text, and items of another kind; with no item left (an
+  empty list, or one that is not there), `sum` shall give the zero of the
+  type the checker gives it (no time for a sum of durations, directly or
+  by a function, so `tasks.sum(|t| t.end - t.start).hours()` gives 0; 0.0
+  for a number; 0 otherwise) and the others nothing; and a result too large
+  for a whole number, a number, or a duration to hold shall be nothing
+  rather than a failure of the run.
+- **FR-AUTO-103** The system shall give an expression `median` and
+  `percentile` of a list's numbers or durations, over the list itself
+  (`scores.median()`, `scores.percentile(90)`) or over what a function
+  gives for each item, `p` coming second in both forms
+  (`tasks.percentile(90, |t| t.points)`): a number for numbers, a duration
+  (to the millisecond toward zero) for durations; the median of an even
+  count shall be the mean of its two middle values, and a percentile, `p`
+  from 0 to 100, shall lie between the two values it falls between as a
+  spreadsheet's PERCENTILE.INC does, `p` beyond 0–100 counting as the
+  nearer end and a `p` that is no finite number giving nothing; items are
+  read, skipped, and an empty list gives nothing as `FR-AUTO-102` says.
+- **FR-AUTO-104** The system shall give an expression `floor(x)` and
+  `ceil(x)` (a whole number; nothing for a number no whole number holds),
+  `abs(x)` of a number (a whole number staying whole; nothing for the
+  smallest whole number; a duration's `abs` as before), `clamp(x, low,
+  high)` (the bounds in either order meaning the range between them),
+  `round(x, digits)` (a number rounded to that many decimals of how it is
+  written, halves away from zero, negative digits rounding to tens and
+  hundreds, digits held to −15…15), and `mod(a, b)` (what is left with the
+  divisor's sign: `mod(-1, 7)` is 6; nothing for a divisor of 0); a whole
+  number shall stay whole where all the arguments are whole (`clamp`,
+  `mod`), a number not there shall count as 0 (except in `abs`, which
+  gives nothing for it, as a duration's `abs` does), and a result no whole
+  or finite number holds shall be nothing rather than a failure of the
+  run.
+- **FR-AUTO-105** The system shall give an expression `sort()`,
+  `sort_by(|item| key)`, `reverse()`, `unique()`, `take(n)`, and
+  `skip(n)` of a list, each giving a new list of that list's items, of its
+  type, and changing no list it reads: sorted as `FR-AUTO-106` says, by the
+  items or by what the function gives for each; in the opposite order;
+  with each value once, the first kept (two items being the same when of
+  one kind and equal: numbers by value, text by its characters, times,
+  durations, booleans, objects by their fields, lists by their items); the
+  first `n`; or those after the first `n` (a negative `n`, or one not
+  there, counting as 0, and an `n` past the end taking or skipping them
+  all); a list that is not there giving an empty list. Rhai's own `sort`,
+  `sort_by`, and `reverse`, which change a list in place, shall not be
+  reached by those names.
+- **FR-AUTO-106** When the system sorts a list, it shall order its items
+  (or the keys the function gives for them) ascending and stably by the
+  kind of the first one that has an order: numbers by value, whole and not
+  together; text (a character being one-character text) by its
+  characters' code points, the same on the server
+  and in the browser; times earliest first; durations shortest first;
+  false before true; items of another kind, values that are not there, and
+  a number that is no number shall follow, in their original order.
 
 ### The automations page and editor
 
@@ -570,8 +641,11 @@ and loses, is
   the names it may use, the type it gives and each problem with where it
   is: a name or a field that is not there, a function given types it does
   not take, a condition that does not give a boolean, a written value that
-  does not fit the type of what it is written to; Rhai the checker does not
-  read shall run unchecked, with a warning.
+  does not fit the type of what it is written to; a call given a value of
+  a type not known, which several forms of a function take that give
+  different types (`abs` of a dictionary's value), shall give a type not
+  known; Rhai the checker does not read shall run unchecked, with a
+  warning.
 - **FR-AUTO-048** The system shall tell what can be written at a place in
   an expression: the names, the fields of an object after a `.`, and the
   functions that take the type before a `.`, each with its types, those
@@ -861,6 +935,74 @@ and loses, is
 - `FR-AUTO-075` — `inside_a_lambda_its_parameters_and_their_fields` in
   `src/dsl/service/complete.rs` (a parameter and its fields, `reduce`'s
   two, nested lambdas, none once the lambda is closed).
+- `FR-AUTO-101`, `FR-AUTO-105` — through WASM, "offers the list functions
+  with their types" in `web/src/lib/models/automations.test.ts` (a list's
+  `sum` and `take` offered with their types, `max` of mixed numbers typed
+  as a number, `sum` of text refused).
+- `FR-AUTO-101` — `sums_means_and_extremes` in `src/dsl/service/lists.rs`
+  (each over numbers, times, and durations, directly and by a lambda,
+  whole numbers kept whole, the two-number `min` and `max`);
+  `list_aggregates_are_typed_from_the_items_or_the_lambda` in
+  `src/dsl/service/check.rs` (types, values through the automation's own,
+  a list or a body of another kind refused with what is needed);
+  `list_aggregates_are_offered_with_their_types` in
+  `src/dsl/service/complete.rs`; `numbers_compare_exactly` in
+  `src/dsl/service/numbers.rs`; and each catalog entry's declared types
+  against what the engine gives (`every_entry_gives_what_the_catalog_says`,
+  `every_entry_takes_a_value_that_is_not_there`).
+- `FR-AUTO-102` — `items_of_another_kind_are_skipped` in
+  `src/dsl/service/lists.rs` (nothing, text, other kinds, and a float that
+  is no number skipped; empty lists and lists that are not there; whole,
+  number, and too-large results);
+  `a_typed_sum_of_nothing_is_the_zero_of_its_type` in
+  `src/dsl/service/check.rs` (what a run compiles: each `sum` typed a
+  duration or a number given that zero, directly, by a lambda, nested, and
+  after wide characters; empty and non-empty lists, the `.hours()` chain,
+  and the whole number 0 as written failing it);
+  `an_empty_sum_of_durations_is_no_time_in_a_run` in `src/lib.rs` (a
+  condition and a value over an empty checklist and over one entry).
+- `FR-AUTO-047` — `overloads_of_a_value_not_known_give_a_type_not_known`
+  in `src/dsl/service/check.rs` (`abs`, `clamp`, `mod`, and `round` of a
+  dictionary's value, compared and run; one form, known arguments, and
+  nothing keeping the catalog's type).
+- `FR-AUTO-074` — `native_list_work_is_charged_by_the_lists_length` in
+  `src/lib.rs` (on the production engine under a run's budget: nested
+  list work over 1,000-item lists, a lambda over budget inside `sort_by`,
+  `sum`, and `percentile`, and a 5,000-item stored list through `take` and
+  `max`, each stopped with too many operations within seconds; the same
+  work within the limit runs; sorting past the cap fails at once).
+- `FR-AUTO-102`, `FR-AUTO-103` — `aggregates_of_nothing_agree_with_their_types`
+  in `src/dsl/service/check.rs` (avg, min, max, median, and percentile of
+  empty and all-skipped lists: the checker's type, and nothing at run
+  time).
+- `FR-AUTO-103` — `percentiles_are_exact_and_durations_round_toward_zero`
+  in `src/dsl/service/lists.rs` (the 7th and 29th percentile of 0 to 100
+  exactly; negative durations toward zero, as `avg`).
+- `FR-AUTO-105`, `FR-AUTO-106` — `characters_are_text_to_sort_and_unique`
+  in `src/dsl/service/lists.rs`.
+- `FR-AUTO-103` — `medians_and_percentiles` in `src/dsl/service/lists.rs`
+  (odd and even counts, numbers and durations, interpolation, `p` clamped,
+  not there, and not finite, by a lambda, items skipped, empty lists);
+  `medians_and_percentiles_are_typed` in `src/dsl/service/check.rs`;
+  `medians_and_percentiles_are_offered_with_their_types` in
+  `src/dsl/service/complete.rs`.
+- `FR-AUTO-104` — `number_helpers` in `src/dsl/service/numbers.rs` (each
+  helper, whole and fraction, nothing, extremes, the halves and the
+  decimals as written, digits held, Rhai's own `floor` and `abs` shadowed,
+  the duration's `abs` and the one-number `round` kept);
+  `number_helpers_are_typed` in `src/dsl/service/check.rs`;
+  `number_helpers_are_offered_after_a_number` in
+  `src/dsl/service/complete.rs`.
+- `FR-AUTO-105` — `lists_are_shaped_into_new_lists` in
+  `src/dsl/service/lists.rs` (each function, nothing, counts negative, past
+  the end, and not whole, equality by kind, a bound list unchanged, Rhai's
+  in-place `sort`, `sort_by`, and `reverse` unreachable);
+  `list_shaping_keeps_the_lists_type` in `src/dsl/service/check.rs`;
+  `list_shaping_is_offered_after_a_list` in `src/dsl/service/complete.rs`.
+- `FR-AUTO-106` — `sorting_orders_one_kind_and_keeps_the_rest_last` in
+  `src/dsl/service/lists.rs` (numbers exactly, text by code point beyond
+  UTF-16's order, booleans, times, durations, mixed kinds, keys of mixed
+  kinds, a number that is no number).
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
   `src/lib.rs` (watched and written by its keys, not run when another
@@ -1032,7 +1174,13 @@ and loses, is
   checklists of the page with entries that point at pages, members before
   and after a change (reordered, one added, one taken out), and a
   definition that writes only blocks' fields (10,000 rounds found none,
-  2026-12-04). `a_panic_is_contained_as_an_error` in the crate;
+  2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
+  are among the tokens and the sound expressions, and
+  `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
+  runs each with seeded extreme, mixed, missing, and wrong arguments and
+  lambdas (a 999-item list sorted, by a key, and without repeats among
+  them), each ending within two seconds without a panic.
+  `a_panic_is_contained_as_an_error` in the crate;
   the server reads and runs automations through `contained`
   (`src/ports/repository.rs`, `run_automation` in `src/crdt.rs`).
 - `NFR-AUTO-001` —
@@ -1078,6 +1226,13 @@ and loses, is
   `GET /api/documents/{id}/automations` answers `404`
   to a caller who may not read the document. `PLANRS_AUTOMATION_TICK_SECS`
   takes 1 to 86,400.
+- A run compiles each expression through `dsl::to_run`
+  (`src/dsl/service/check.rs`): every `sum` the checker types as a duration
+  or a number is given a last, hidden argument naming that type's zero
+  (`"duration"`, `"number"`), which `sum` gives for an empty list
+  (`FR-AUTO-102`); at run time an empty list does not say what it would
+  hold. No `sum` the checker accepts is given text, so the marker cannot be
+  written.
 - The page's own blocks (DR-0066): a slot's `block` names a block of the
   automation's document and its `name` the field; a list's `in_page` says
   its members are the blocks inside its block. A `Location` names a

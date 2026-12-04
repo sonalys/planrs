@@ -5,7 +5,8 @@
 
 use super::catalog::{Form, Function, functions, returns_name, signature};
 use super::check::{
-    Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result, type_of,
+    LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
+    type_of,
 };
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
@@ -307,10 +308,7 @@ fn lambda_scope(before: &[char], env: &Env) -> Env {
             .unwrap_or_default()
             .iter()
             .collect();
-        if !matches!(
-            name.as_str(),
-            "filter" | "map" | "reduce" | "all" | "any" | "count" | "find"
-        ) {
+        if !LIST_FUNCTIONS.contains(&name.as_str()) {
             continue;
         }
         let Some(dot) = name_start
@@ -907,6 +905,108 @@ mod tests {
         assert_eq!(
             find(&at_end("cou", None), "count").detail,
             "([]anything) → a whole number"
+        );
+    }
+
+    // FR-AUTO-101: after a list, the aggregates that read its items, with
+    // the type they give; by a lambda, what the lambda may give; inside the
+    // lambda, its item and its fields.
+    #[test]
+    fn list_aggregates_are_offered_with_their_types() {
+        let offered = at_end("[1, 2].", None);
+        assert_eq!(find(&offered, "sum").detail, "→ a whole number");
+        assert_eq!(find(&offered, "sum").insert, "sum()");
+        assert_eq!(find(&offered, "avg").detail, "→ a number");
+        assert_eq!(find(&offered, "min").detail, "→ a whole number");
+        assert_eq!(find(&at_end("[1.5].", None), "max").detail, "→ a number");
+        let offered = at_end("tasks.", None);
+        let sum = find(&offered, "sum");
+        assert_eq!(
+            sum.detail,
+            "a function |item| … giving a number or a duration → a number or a duration"
+        );
+        assert_eq!(sum.insert, "sum(");
+        assert_eq!(
+            find(&offered, "max").detail,
+            "a function |item| … giving a number, a time, or a duration → a number, a time, \
+             or a duration"
+        );
+        assert!(!labels(&at_end("status.", None)).contains(&"sum"));
+        assert_eq!(
+            labels(&at_end("tasks.sum(|t| t.", None))[..2],
+            ["checked", "label"]
+        );
+        assert_eq!(
+            labels(&at_end("tasks.max(|t| t.", None))[..2],
+            ["checked", "label"]
+        );
+    }
+
+    // FR-AUTO-103: median and percentile after a list, p first in the
+    // detail; inside a percentile's lambda, its item and fields.
+    #[test]
+    fn medians_and_percentiles_are_offered_with_their_types() {
+        let offered = at_end("[1, 2].", None);
+        assert_eq!(find(&offered, "median").detail, "→ a number");
+        let percentile = find(&offered, "percentile");
+        assert_eq!(percentile.detail, "a number → a number");
+        assert_eq!(percentile.insert, "percentile(");
+        assert_eq!(
+            find(&at_end("tasks.", None), "percentile").detail,
+            "a number, a function |item| … giving a number or a duration → a number or a \
+             duration"
+        );
+        assert_eq!(
+            labels(&at_end("tasks.percentile(90, |t| t.", None))[..2],
+            ["checked", "label"]
+        );
+        assert_eq!(
+            labels(&at_end("tasks.median(|t| t.", None))[..2],
+            ["checked", "label"]
+        );
+    }
+
+    // FR-AUTO-104: after a number, the number helpers with their types;
+    // after text, none.
+    #[test]
+    fn number_helpers_are_offered_after_a_number() {
+        let offered = at_end("(progress + 1).", None);
+        let labels = labels(&offered);
+        for label in ["floor", "ceil", "abs", "clamp", "mod", "round"] {
+            assert!(labels.contains(&label), "{label}: {labels:?}");
+        }
+        assert_eq!(find(&offered, "floor").detail, "→ a whole number");
+        assert_eq!(
+            find(&offered, "clamp").detail,
+            "a number, a number → a number"
+        );
+        assert_eq!(find(&offered, "clamp").insert, "clamp(");
+        let text = at_end("status.", None);
+        for label in ["floor", "ceil", "abs", "clamp", "mod"] {
+            assert!(!text.iter().any(|offer| offer.label == label), "{label}");
+        }
+    }
+
+    // FR-AUTO-105: after a list, the functions that shape it, giving its
+    // own type; inside sort_by's lambda, its item and fields.
+    #[test]
+    fn list_shaping_is_offered_after_a_list() {
+        let offered = at_end("tags.", None);
+        assert_eq!(find(&offered, "sort").detail, "→ []text");
+        assert_eq!(find(&offered, "sort").insert, "sort()");
+        assert_eq!(find(&offered, "take").detail, "a whole number → []text");
+        assert_eq!(find(&offered, "skip").insert, "skip(");
+        for label in ["reverse", "unique", "sort_by"] {
+            assert!(offered.iter().any(|offer| offer.label == label), "{label}");
+        }
+        assert_eq!(
+            labels(&at_end("tasks.sort_by(|t| t.", None))[..2],
+            ["checked", "label"]
+        );
+        assert!(
+            !at_end("status.", None)
+                .iter()
+                .any(|offer| offer.label == "sort")
         );
     }
 

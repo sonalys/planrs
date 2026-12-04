@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use super::catalog::{Class, Form, Function, Returns, functions, value_index};
+use super::catalog::{
+    Class, Form, Function, Returns, aggregated, functions, takes_function, value_index,
+};
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
 use super::times::parse_time;
@@ -96,7 +98,8 @@ pub fn check(expression: &str, env: &Env, expected: Option<&Type>) -> Checked {
                 length,
                 Severity::Error,
                 "A function is written only in an expression this checker reads: \
-                 as what filter, map, reduce, all, any, count, or find is given",
+                 as what filter, map, reduce, all, any, count, find, sum, avg, min, max, \
+                 median, percentile, or sort_by is given",
             ),
             Ok(_) => diagnostic(0, length, Severity::Warning, NOT_CHECKED),
             Err(message) => rhai_error(expression, message),
@@ -144,6 +147,43 @@ pub(super) fn type_of(expression: &str, env: &Env) -> Typed {
     })
 }
 
+/// What a run compiles for `expression`, whose names have the types of
+/// `env` (FR-AUTO-102): each `sum` the checker types as a duration or a
+/// number is given the zero of that type last (`"duration"`, `"number"`),
+/// so an empty list sums to a zero duration or 0.0, not the whole number 0;
+/// the expression as it is when the checker does not read it. The marker
+/// is text, which no `sum` the checker accepts is given.
+#[must_use]
+pub fn to_run(expression: &str, env: &Env) -> String {
+    let Some(tree) = parse(expression) else {
+        return expression.to_owned();
+    };
+    let mut checker = Checker::new(env, false);
+    let _ = checker.expr(&tree);
+    let mut zeros = checker.zeros;
+    if zeros.is_empty() {
+        return expression.to_owned();
+    }
+    // From the last, so the places before stay where they are.
+    zeros.sort_by_key(|zero| std::cmp::Reverse(zero.at));
+    zeros.dedup_by_key(|zero| zero.at);
+    let chars = Chars::new(expression);
+    let mut text = chars.chars.clone();
+    for zero in zeros {
+        let index = chars.index(zero.at);
+        if text.get(index) != Some(&')') {
+            continue;
+        }
+        let marker = if zero.bare {
+            format!("\"{}\"", zero.kind)
+        } else {
+            format!(", \"{}\"", zero.kind)
+        };
+        text.splice(index..index, marker.chars());
+    }
+    text.into_iter().collect()
+}
+
 /// Whether a value of `actual` fits where `expected` is needed. An object
 /// fits an object type when every field it has is one of the type's and
 /// fits it (it need not have them all), and fits a dictionary.
@@ -181,7 +221,7 @@ const fn is_text(ty: &Type) -> bool {
 /// the first argument of the call and the one before `arg`.
 pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Typed) -> bool {
     // A lambda is what a lambda parameter takes, and only that (DR-0065).
-    let wants_function = matches!(class, Class::Test | Class::Each | Class::Fold);
+    let wants_function = class.is_function();
     let function = arg.of == Of::Function;
     if function || wants_function {
         return function && wants_function;
@@ -211,8 +251,51 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
                     Type::Integer | Type::Float | Type::Boolean | Type::Time | Type::Duration
                 )
         }
-        Class::Test | Class::Each | Class::Fold => false,
+        // FR-AUTO-101: a list of what an aggregate reads, or of items not
+        // known.
+        Class::Amounts => list_of(&arg.ty, |item| {
+            matches!(item, Type::Integer | Type::Float | Type::Duration)
+        }),
+        Class::Ordered => list_of(&arg.ty, |item| {
+            matches!(
+                item,
+                Type::Integer | Type::Float | Type::Time | Type::Duration
+            )
+        }),
+        Class::Test | Class::Each | Class::Fold | Class::AmountEach | Class::OrderedEach => false,
     }
+}
+
+/// Whether `ty` is a list whose items `holds` takes, or whose items' type
+/// is not known.
+fn list_of(ty: &Type, holds: impl Fn(&Type) -> bool) -> bool {
+    match ty {
+        Type::List { item: None } => true,
+        Type::List { item: Some(item) } => {
+            matches!(**item, Type::Any | Type::Nothing) || holds(item)
+        }
+        _ => false,
+    }
+}
+
+/// What a lambda given as a parameter of `class` must give when its body
+/// gives `ty` and that does not fit: how people read it (FR-AUTO-101).
+fn misfit(class: Class, ty: &Type) -> Option<&'static str> {
+    let (fitting, needed) = match class {
+        Class::AmountEach => (
+            matches!(ty, Type::Integer | Type::Float | Type::Duration),
+            "a number or a duration",
+        ),
+        Class::OrderedEach => (
+            matches!(
+                ty,
+                Type::Integer | Type::Float | Type::Time | Type::Duration
+            ),
+            "a number, a time, or a duration",
+        ),
+        _ => return None,
+    };
+    (!fitting && !matches!(ty, Type::Any | Type::Nothing)).then_some(needed)
 }
 
 /// Whether two values can be the same: equal types, two numbers, two
@@ -276,6 +359,21 @@ pub(super) fn result(function: &Function, args: &[Typed]) -> Type {
             (Some(Type::Dict), _) | (_, Some(Type::Dict)) => Type::Dict,
             _ => Type::Any,
         },
+        // A list function's list, as it is; one that is not there gives an
+        // empty one.
+        Returns::List => match args.first().map(|arg| &arg.ty) {
+            Some(Type::Nothing) => Type::List { item: None },
+            Some(ty) => ty.clone(),
+            None => Type::Any,
+        },
+        // By the list's items; by a lambda, once it is typed (`lambdas`).
+        Returns::Sum | Returns::Mean | Returns::Extreme if !takes_function(function) => {
+            match args.first().map(|arg| &arg.ty) {
+                Some(Type::List { item: Some(item) }) => aggregated(function.returns, item),
+                Some(Type::Nothing) => aggregated(function.returns, &Type::Nothing),
+                _ => Type::Any,
+            }
+        }
         _ => Type::Any,
     }
 }
@@ -295,7 +393,10 @@ const fn fixed(returns: Returns) -> Option<Type> {
         | Returns::Merged
         | Returns::List
         | Returns::Mapped
-        | Returns::Total => None,
+        | Returns::Total
+        | Returns::Sum
+        | Returns::Mean
+        | Returns::Extreme => None,
     }
 }
 
@@ -343,7 +444,25 @@ struct Checker<'a> {
     /// what is reported depends on it.
     ask_engine: bool,
     diagnostics: Vec<Diagnostic>,
+    /// Each `sum` typed as a duration or a number (FR-AUTO-102).
+    zeros: Vec<Zero>,
 }
+
+/// A `sum` call the checker types as a duration or a number: where its
+/// closing bracket is (a UTF-16 offset), whether it is written with no
+/// argument in its brackets, and the zero of its type, as the run's
+/// engine reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Zero {
+    at: usize,
+    bare: bool,
+    kind: &'static str,
+}
+
+/// What a run's `sum` is given last, by [`to_run`], for the zero of its
+/// type (FR-AUTO-102).
+pub(super) const DURATION_ZERO: &str = "duration";
+pub(super) const NUMBER_ZERO: &str = "number";
 
 impl<'a> Checker<'a> {
     const fn new(env: &'a Env, ask_engine: bool) -> Self {
@@ -351,6 +470,25 @@ impl<'a> Checker<'a> {
             env,
             ask_engine,
             diagnostics: Vec::new(),
+            zeros: Vec::new(),
+        }
+    }
+
+    /// Notes a call of `function`, typed `ty`, that gives the zero of a
+    /// duration or a number for an empty list (FR-AUTO-102).
+    fn zero(&mut self, function: &Function, ty: &Type, call: &Expr, method: bool, args: usize) {
+        let kind = match (function.returns, ty) {
+            (Returns::Sum, Type::Duration) => DURATION_ZERO,
+            (Returns::Sum, Type::Float) => NUMBER_ZERO,
+            _ => return,
+        };
+        let written = if method { args.saturating_sub(1) } else { args };
+        if let Some(at) = call.to.checked_sub(1) {
+            self.zeros.push(Zero {
+                at,
+                bare: written == 0,
+                kind,
+            });
         }
     }
 
@@ -506,7 +644,9 @@ impl<'a> Checker<'a> {
                             (expr.from, expr.to),
                         );
                         if let Some(chosen) = chosen {
-                            self.lambdas(chosen, &function.text, arg_exprs, &args, ty)
+                            let ty = self.lambdas(chosen, &function.text, arg_exprs, &args, ty);
+                            self.zero(chosen, &ty, expr, *method, args.len());
+                            ty
                         } else {
                             // Lambdas of a call that fits nothing are still
                             // read, for what is wrong in them; one given to
@@ -722,7 +862,7 @@ impl<'a> Checker<'a> {
         // Rhai's own operators on two pieces of text run before any other:
         // two text literals are not read as times there.
         let texts = form == Form::Infix && args.iter().all(|arg| arg.literal);
-        let fitting = candidates.iter().find(|function| {
+        let fits_args = |function: &Function| {
             function.params.len() == args.len()
                 && !(texts
                     && function
@@ -741,9 +881,28 @@ impl<'a> Checker<'a> {
                             .unwrap_or(&anything);
                         fits_param(param.class, arg, first, previous)
                     })
-        });
-        if let Some(function) = fitting {
-            return (result(function, args), Some(*function));
+        };
+        let mut fitting = candidates
+            .iter()
+            .copied()
+            .filter(|function| fits_args(function));
+        if let Some(function) = fitting.next() {
+            let ty = result(function, args);
+            // FR-AUTO-047: a value not known fits every overload; when
+            // those that fit give different types, the call's is not known
+            // either (`abs` of a dictionary's value is a number or a
+            // duration). The first still decides the rest. Nothing is
+            // resolved by the catalog's order, which the engine's own
+            // registrations for nothing follow (`-()` is 0).
+            let unknown = args
+                .iter()
+                .any(|arg| arg.of == Of::Value && arg.ty == Type::Any);
+            let ty = if unknown && fitting.any(|other| result(other, args) != ty) {
+                Type::Any
+            } else {
+                ty
+            };
+            return (ty, Some(function));
         }
         let mut takes: Vec<String> = Vec::new();
         for function in &candidates {
@@ -773,7 +932,8 @@ impl<'a> Checker<'a> {
             span.0,
             span.1,
             Severity::Error,
-            format!("‘{name}’ takes {}; got {got}", takes.join(" or ")),
+            // "; or " between overloads, as a signature may hold "or".
+            format!("‘{name}’ takes {}; got {got}", takes.join("; or ")),
         );
         // What every candidate gives, when they agree whatever the
         // arguments.
@@ -816,7 +976,7 @@ impl<'a> Checker<'a> {
             };
             let (types, wanted) = match param.class {
                 Class::Test => (vec![item.clone()], Some(Type::Boolean)),
-                Class::Each => (vec![item.clone()], None),
+                Class::Each | Class::AmountEach | Class::OrderedEach => (vec![item.clone()], None),
                 Class::Fold => {
                     let total = args
                         .get(2)
@@ -854,7 +1014,17 @@ impl<'a> Checker<'a> {
                 );
             }
             let params: Vec<(Ident, Type)> = params.iter().cloned().zip(types).collect();
-            body_type = Some(self.lambda_body(&params, body, wanted.as_ref()));
+            let ty = self.lambda_body(&params, body, wanted.as_ref());
+            // FR-AUTO-101: an aggregate's lambda gives what it reads.
+            if let Some(needed) = misfit(param.class, &ty) {
+                self.report(
+                    body.from,
+                    body.to,
+                    Severity::Error,
+                    format!("This gives {}; {needed} is needed", ty.name()),
+                );
+            }
+            body_type = Some(ty);
         }
         match function.returns {
             // A list that is not there filters to an empty one.
@@ -863,6 +1033,10 @@ impl<'a> Checker<'a> {
                 Some(ty) => ty.clone(),
                 None => Type::Any,
             },
+            // FR-AUTO-101: by what the lambda gives.
+            Returns::Sum | Returns::Mean | Returns::Extreme => {
+                body_type.map_or(given, |ty| aggregated(function.returns, &ty))
+            }
             Returns::Mapped => Type::List {
                 item: body_type
                     .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
@@ -908,6 +1082,7 @@ impl<'a> Checker<'a> {
         let mut inner = Checker::new(&env, self.ask_engine);
         let typed = inner.expr(body);
         self.diagnostics.append(&mut inner.diagnostics);
+        self.zeros.append(&mut inner.zeros);
         if let Some(wanted) = wanted
             && !fits(&typed, wanted)
         {
@@ -926,12 +1101,28 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// The functions a lambda is given to (DR-0065).
-const LIST_FUNCTIONS: [&str; 7] = ["filter", "map", "reduce", "all", "any", "count", "find"];
+/// The functions a lambda is given to (DR-0065, FR-AUTO-101, FR-AUTO-103,
+/// FR-AUTO-105).
+pub(super) const LIST_FUNCTIONS: [&str; 14] = [
+    "filter",
+    "map",
+    "reduce",
+    "all",
+    "any",
+    "count",
+    "find",
+    "sum",
+    "avg",
+    "min",
+    "max",
+    "median",
+    "percentile",
+    "sort_by",
+];
 
 /// Why a lambda written anywhere else is refused (FR-AUTO-073).
-const AS_VALUE: &str =
-    "A function is written only as what filter, map, reduce, all, any, count, or find is given";
+const AS_VALUE: &str = "A function is written only as what filter, map, reduce, all, any, \
+                        count, find, sum, avg, min, max, median, percentile, or sort_by is given";
 
 /// The name a value is read from: `old` for `old.tags`, `tags` for
 /// `tags.map(…)`; none for a literal.
@@ -1329,9 +1520,9 @@ mod tests {
             error(
                 0,
                 16,
-                "‘+’ takes a number, a number or a time, a duration or a duration, a time or \
-                 a duration, a duration or text, text or text, a value or a value, text or \
-                 an object, an object; got a whole number, a boolean"
+                "‘+’ takes a number, a number; or a time, a duration; or a duration, a time; \
+                 or a duration, a duration; or text, text; or text, a value; or a value, \
+                 text; or an object, an object; got a whole number, a boolean"
             )
         );
         assert_eq!(
@@ -1339,17 +1530,19 @@ mod tests {
             error(
                 0,
                 12,
-                "‘>’ takes a number, a number or a time, a time or a duration, a duration or \
-                 text, text; got text, a whole number"
+                "‘>’ takes a number, a number; or a time, a time; or a duration, a duration; \
+                 or text, text; got text, a whole number"
             )
         );
         assert_eq!(
             only("count(tags, 1)", None).message,
-            "‘count’ takes []anything or []anything, a function |item| … giving true or false; got []text, a whole number"
+            "‘count’ takes []anything; or []anything, a function |item| … giving true or \
+             false; got []text, a whole number"
         );
         assert_eq!(
             only("count()", None).message,
-            "‘count’ takes []anything or []anything, a function |item| … giving true or false; got nothing"
+            "‘count’ takes []anything; or []anything, a function |item| … giving true or \
+             false; got nothing"
         );
         assert_eq!(
             only("tags.has(1)", None).message,
@@ -1437,7 +1630,7 @@ mod tests {
             error(
                 15,
                 26,
-                "‘time.date’ takes a whole number, a whole number, a whole number or a whole \
+                "‘time.date’ takes a whole number, a whole number, a whole number; or a whole \
                  number, a whole number, a whole number, a whole number, a whole number; got \
                  nothing"
             )
@@ -1694,9 +1887,9 @@ mod tests {
         assert_eq!(clean("now.sub(today)"), Type::Duration);
         assert_eq!(
             only("today + 3", None).message,
-            "‘+’ takes a number, a number or a time, a duration or a duration, a time or a \
-             duration, a duration or text, text or text, a value or a value, text or an \
-             object, an object; got a time, a whole number"
+            "‘+’ takes a number, a number; or a time, a duration; or a duration, a time; or \
+             a duration, a duration; or text, text; or text, a value; or a value, text; or \
+             an object, an object; got a time, a whole number"
         );
         assert_eq!(
             only("today.add(3)", None),
@@ -1858,6 +2051,17 @@ mod tests {
             (_, Class::Test) => &["|x| x == x"],
             (_, Class::Each) => &["|x| x"],
             (_, Class::Fold) => &["|total, x| total"],
+            // FR-AUTO-101: lists of what an aggregate reads, and lambdas
+            // giving it; durations only come typed from a lambda.
+            (_, Class::Amounts) => &["[3, 1, 2]", "[1.5, 2]", "[2, 1].map(|x| x * time.hour)"],
+            (_, Class::Ordered) => &[
+                "[3, 1, 2]",
+                "[1.5, 2]",
+                "[today, now]",
+                "[2, 1].map(|x| x * time.hour)",
+            ],
+            (_, Class::AmountEach) => &["|x| 2", "|x| 0.5", "|x| time.hour"],
+            (_, Class::OrderedEach) => &["|x| 2", "|x| 0.5", "|x| today", "|x| time.hour"],
         };
         literals
             .iter()
@@ -1959,9 +2163,10 @@ mod tests {
                 if matches!(function.name, "&&" | "||")
                     || (function.name == "/" && index == 1)
                     // A lambda is written, never missing (DR-0065).
-                    || function.params.get(index).is_some_and(|param| {
-                        matches!(param.class, Class::Test | Class::Each | Class::Fold)
-                    })
+                    || function
+                        .params
+                        .get(index)
+                        .is_some_and(|param| param.class.is_function())
                 {
                     continue;
                 }
@@ -2033,6 +2238,347 @@ mod tests {
         );
     }
 
+    // FR-AUTO-101: sum, avg, min, and max read a list's numbers, times, or
+    // durations, directly or by a lambda typed from its items; they give
+    // the type of what they read (a whole number only when every item is
+    // one), and refuse a list or a lambda of another kind; min and max of
+    // two numbers are as they were.
+    #[test]
+    fn list_aggregates_are_typed_from_the_items_or_the_lambda() {
+        for (expression, ty) in [
+            ("[1, 2].sum()", Type::Integer),
+            ("[1, 2.5].sum()", Type::Float),
+            ("sum(())", Type::Integer),
+            ("tasks.sum(|t| t.label.length())", Type::Integer),
+            ("tasks.sum(|t| due - today)", Type::Duration),
+            ("[1, 2].avg()", Type::Float),
+            ("tasks.avg(|t| now - due)", Type::Duration),
+            ("dates.min()", Type::Time),
+            ("[3, 1].max()", Type::Integer),
+            ("[3, 1.5].min()", Type::Float),
+            ("tasks.max(|t| due)", Type::Time),
+            ("tasks.min(|t| progress * 1.5)", Type::Float),
+            ("min(1, 2)", Type::Integer),
+            ("max(1, 2.5)", Type::Float),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        for (expression, value) in [
+            ("tasks.sum(|t| t.label.length())", json!(12)),
+            ("tasks.sum(|t| if t.checked { 1 } else { 0 })", json!(1)),
+            ("tasks.avg(|t| t.label.length())", json!(4.0)),
+            ("dates.min()", json!("2026-12-01")),
+            ("dates.max()", json!("2026-12-24")),
+            ("tasks.max(|t| due)", json!("2026-12-01")),
+        ] {
+            assert_eq!(stored(expression), value, "{expression}");
+        }
+        assert_eq!(
+            only("tags.sum()", None).message,
+            "‘sum’ takes []number or []duration; or []anything, a function |item| … giving \
+             a number or a duration; got []text"
+        );
+        assert_eq!(
+            only("tags.min()", None).message,
+            "‘min’ takes a number, a number; or []number, []time, or []duration; or \
+             []anything, a function |item| … giving a number, a time, or a duration; got \
+             []text"
+        );
+        let expression = "tasks.sum(|t| t.label)";
+        let (from, to) = span(expression, "t.label");
+        assert_eq!(
+            only(expression, None),
+            error(
+                from,
+                to,
+                "This gives text; a number or a duration is needed"
+            )
+        );
+        assert_eq!(
+            only("tasks.max(|t| t.checked)", None).message,
+            "This gives a boolean; a number, a time, or a duration is needed"
+        );
+        assert_eq!(
+            only("tasks.avg(|a, b| 1)", None).message,
+            "The function given to ‘avg’ takes one item: |item| …"
+        );
+    }
+
+    // FR-AUTO-102: what a run compiles gives each sum the checker types as
+    // a duration or a number the zero of that type last, directly and by a
+    // lambda, nested too, at the right place after text of any width; so
+    // an empty list sums to no time (its hours 0) or 0.0, and a list with
+    // items to what it did; a sum typed a whole number or not known, and
+    // what the checker does not read, run as written.
+    #[test]
+    fn a_typed_sum_of_nothing_is_the_zero_of_its_type() {
+        for (expression, run_as) in [
+            (
+                "[1, 2].map(|x| x * time.hour).sum()",
+                "[1, 2].map(|x| x * time.hour).sum(\"duration\")",
+            ),
+            (
+                "tasks.sum(|t| now - due).hours()",
+                "tasks.sum(|t| now - due, \"duration\").hours()",
+            ),
+            (
+                "sum(tasks.map(|t| now - due))",
+                "sum(tasks.map(|t| now - due), \"duration\")",
+            ),
+            ("[1.5].sum( )", "[1.5].sum( \"number\")"),
+            (
+                "tasks.map(|t| [score].sum()).sum()",
+                "tasks.map(|t| [score].sum(\"number\")).sum(\"number\")",
+            ),
+            (
+                "\"😀\" + text(tasks.sum(|t| now - due))",
+                "\"😀\" + text(tasks.sum(|t| now - due, \"duration\"))",
+            ),
+            ("[1, 2].sum()", "[1, 2].sum()"),
+            ("tags.sum(|t| t.length())", "tags.sum(|t| t.length())"),
+            ("sum(())", "sum(())"),
+            ("tags.count()", "tags.count()"),
+            ("`at ${progress}`", "`at ${progress}`"),
+        ] {
+            assert_eq!(to_run(expression, &env()), run_as, "{expression}");
+        }
+        for (expression, empty) in [
+            ("[].map(|x| x * time.hour).sum().hours()", json!(0.0)),
+            ("[].sum(|x| x * time.hour).hours()", json!(0.0)),
+            ("sum([].map(|x| x * time.hour)).minutes()", json!(0.0)),
+            ("[].sum(|x| x * time.hour) < time.minute", json!(true)),
+            ("[1.5].filter(|x| x > 2).sum()", json!(0.0)),
+            ("[1].filter(|x| x > 2).sum()", json!(0)),
+            ("[1, 2].sum(|x| x * time.hour).hours()", json!(3.0)),
+            ("[1, 2].map(|x| x * time.hour).sum().hours()", json!(3.0)),
+            ("[1.5, 2].sum()", json!(3.5)),
+        ] {
+            clean(expression);
+            let run_as = to_run(expression, &env());
+            let given = run(&run_as, &values()).unwrap_or_else(|error| panic!("{run_as}: {error}"));
+            assert_eq!(from_script(&given).unwrap(), empty, "{run_as}");
+        }
+        // As written, the empty sum is the whole number 0, which has no
+        // hours: the translation is what keeps the run.
+        assert!(run("[].sum(|x| x * time.hour).hours()", &values()).is_err());
+        // Text where a sum takes none is refused when written.
+        assert!(!checked("[1.5].sum(\"number\")").diagnostics.is_empty());
+    }
+
+    // FR-AUTO-047, FR-AUTO-104: a value not known fits every overload; when
+    // those that fit give different types the call's type is not known, so
+    // `abs` of a dictionary's value is no duration and compares with a
+    // number; one overload, known arguments, and nothing keep the type the
+    // catalog gives, as the engine does.
+    #[test]
+    fn overloads_of_a_value_not_known_give_a_type_not_known() {
+        let mut env = env();
+        env.insert("data".to_owned(), Type::Dict);
+        let typed = |expression: &str| {
+            let found = check(expression, &env, None);
+            assert_eq!(found.diagnostics, [], "{expression}");
+            found.ty
+        };
+        for (expression, ty) in [
+            ("abs(data.delta)", Type::Any),
+            ("clamp(data.delta, 0, 1)", Type::Any),
+            ("mod(data.delta, 7)", Type::Any),
+            ("round(data.delta, data.digits)", Type::Any),
+            ("abs(data.delta) > 3", Type::Boolean),
+            ("round(data.delta, 2)", Type::Float),
+            ("round(data.delta)", Type::Integer),
+            ("abs(score)", Type::Float),
+            ("abs(now - due)", Type::Duration),
+            ("abs(())", Type::Duration),
+            ("-()", Type::Integer),
+            ("\"2026-12-03\" + time.hour", Type::Time),
+        ] {
+            assert_eq!(typed(expression), ty, "{expression}");
+        }
+        let data = to_script(&json!({ "delta": -5, "digits": 1 }), &Type::Dict).unwrap();
+        for (expression, value) in [
+            ("abs(data.delta) > 3", json!(true)),
+            ("abs(data.delta)", json!(5)),
+            ("clamp(data.delta, 0, 1)", json!(0)),
+            ("mod(data.delta, 7)", json!(2)),
+        ] {
+            let given = run(expression, &[("data", data.clone())]).unwrap();
+            assert_eq!(from_script(&given).unwrap(), value, "{expression}");
+        }
+    }
+
+    // FR-AUTO-102, FR-AUTO-103: over an empty list, and one whose items
+    // are all skipped, avg, min, max, median, and percentile give nothing,
+    // which fits the type the checker gives them.
+    #[test]
+    fn aggregates_of_nothing_agree_with_their_types() {
+        for (expression, ty) in [
+            ("[1].filter(|x| x > 5).avg()", Type::Float),
+            ("[1].filter(|x| x > 5).min()", Type::Integer),
+            ("[1.5].filter(|x| x > 5).max()", Type::Float),
+            ("dates.filter(|d| d.year() > 3000).min()", Type::Time),
+            ("[1].filter(|x| x > 5).median()", Type::Float),
+            ("[1].filter(|x| x > 5).percentile(90)", Type::Float),
+            (
+                "[1].map(|x| x * time.hour).filter(|d| d > time.day).avg()",
+                Type::Duration,
+            ),
+            (
+                "tasks.filter(|t| t.label == \"none\").max(|t| due)",
+                Type::Time,
+            ),
+            (
+                "tasks.filter(|t| t.label == \"none\").median(|t| now - due)",
+                Type::Duration,
+            ),
+            ("[(), ()].avg()", Type::Any),
+            ("[(), \"a\"].max()", Type::Any),
+            ("[\"a\", true].percentile(50)", Type::Any),
+            ("[].min()", Type::Any),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+            let given = run(expression, &values()).unwrap();
+            assert!(given.is_unit(), "{expression}: {given:?}");
+            assert!(holds(&given, &ty) || given.is_unit(), "{expression}");
+        }
+    }
+
+    // FR-AUTO-103: median and percentile give a number for numbers and a
+    // duration for durations, directly or by a lambda with p second, and
+    // refuse a list, a p, or a body of another kind.
+    #[test]
+    fn medians_and_percentiles_are_typed() {
+        for (expression, ty) in [
+            ("[1, 2].median()", Type::Float),
+            ("[1.5, 2].median()", Type::Float),
+            ("tasks.median(|t| now - due)", Type::Duration),
+            ("[1, 2].percentile(90)", Type::Float),
+            ("[1, 2].percentile(progress * 0.5)", Type::Float),
+            ("tasks.percentile(90, |t| t.label.length())", Type::Float),
+            ("tasks.percentile(50, |t| due - today)", Type::Duration),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(stored("tasks.median(|t| t.label.length())"), json!(4.0));
+        assert_eq!(
+            stored("tasks.percentile(100, |t| if t.checked { 1 } else { 0 })"),
+            json!(1.0)
+        );
+        assert_eq!(
+            only("tags.median()", None).message,
+            "‘median’ takes []number or []duration; or []anything, a function |item| … \
+             giving a number or a duration; got []text"
+        );
+        assert_eq!(
+            only("[1, 2].percentile(\"a\")", None).message,
+            "‘percentile’ takes []number or []duration, a number; or []anything, a number, \
+             a function |item| … giving a number or a duration; got []whole number, text"
+        );
+        assert_eq!(
+            only("tasks.percentile(90, |t| t.label)", None).message,
+            "This gives text; a number or a duration is needed"
+        );
+    }
+
+    // FR-AUTO-104: the number helpers keep a whole number whole where they
+    // may, and refuse what is no number; `abs` of a duration and the
+    // one-number `round` are as they were.
+    #[test]
+    fn number_helpers_are_typed() {
+        for (expression, ty) in [
+            ("floor(2.5)", Type::Integer),
+            ("ceil(progress)", Type::Integer),
+            ("abs(-3)", Type::Integer),
+            ("abs(score)", Type::Float),
+            ("abs(now - due)", Type::Duration),
+            ("clamp(progress, 0, 100)", Type::Integer),
+            ("clamp(score, 0, 1)", Type::Float),
+            ("round(score, 2)", Type::Float),
+            ("progress.round(-1)", Type::Float),
+            ("round(score)", Type::Integer),
+            ("mod(progress, 7)", Type::Integer),
+            ("mod(score, 2)", Type::Float),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(stored("clamp(progress, 0, 30)"), json!(30));
+        assert_eq!(stored("mod(-progress, 7)"), json!(2));
+        assert_eq!(stored("round(score * 1.01, 1)"), json!(2.5));
+        assert_eq!(
+            only("floor(status)", None).message,
+            "‘floor’ takes a number; got text"
+        );
+        assert_eq!(
+            only("abs(status)", None).message,
+            "‘abs’ takes a duration; or a number; got text"
+        );
+        assert_eq!(
+            only("round(score, 1.5)", None).message,
+            "‘round’ takes a number; or a time, a duration; or a duration, a duration; or a \
+             number, a whole number; got a number, a number"
+        );
+        assert_eq!(
+            only("clamp(progress, 0)", None).message,
+            "‘clamp’ takes a number, a number, a number; got a whole number, a whole number"
+        );
+    }
+
+    // FR-AUTO-105: sort, sort_by, reverse, unique, take, and skip give the
+    // list's own type; sort_by's key is typed from the items; a count that
+    // is no whole number and a receiver that is no list are refused.
+    #[test]
+    fn list_shaping_keeps_the_lists_type() {
+        let texts = Type::List {
+            item: Some(Box::new(Type::String)),
+        };
+        let entries = Type::List {
+            item: Some(Box::new(checklist())),
+        };
+        for (expression, ty) in [
+            ("tags.sort()", texts.clone()),
+            ("tags.reverse()", texts.clone()),
+            ("tags.unique()", texts.clone()),
+            ("tags.take(2)", texts.clone()),
+            ("tags.skip(progress)", texts),
+            ("tasks.sort_by(|t| t.label)", entries.clone()),
+            ("tasks.sort_by(|t| t.checked).take(1)", entries),
+            ("tags.skip(1).first()", Type::String),
+            ("sort(())", Type::List { item: None }),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(
+            stored("tasks.sort_by(|t| t.label).map(|t| t.label)"),
+            json!(["Plan", "Ship", "Test"])
+        );
+        assert_eq!(
+            stored("tasks.sort_by(|t| !t.checked).take(1).map(|t| t.label)"),
+            json!(["Ship"])
+        );
+        assert_eq!(
+            only("tags.take(\"a\")", None).message,
+            "‘take’ takes []anything, a whole number; got []text, text"
+        );
+        assert_eq!(
+            only("status.sort()", None).message,
+            "‘sort’ takes []anything; got text"
+        );
+        assert!(
+            only("tasks.sort_by(|t| t.nope)", None)
+                .message
+                .contains("no ‘nope’")
+        );
+        // Rhai's own comparer form is no function of the language.
+        let found = check("tags.sort(|a, b| a)", &env(), None);
+        assert!(
+            found
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.starts_with("A function is written only")),
+            "{found:?}"
+        );
+    }
+
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
     // one that reads the list it goes through, one whose body gives the
     // wrong type, or one with the wrong parameters is refused, at the
@@ -2076,7 +2622,8 @@ mod tests {
 
     #[test]
     fn a_lambda_is_only_what_a_list_function_is_given() {
-        let as_value = "A function is written only as what filter, map, reduce, all, any, count, or find is given";
+        let as_value = "A function is written only as what filter, map, reduce, all, any, count, \
+                        find, sum, avg, min, max, median, percentile, or sort_by is given";
         assert_eq!(only("[|x| x]", None).message, as_value);
         assert_eq!(only("#{ f: |x| x }", None).message, as_value);
         assert_eq!(only("tasks.map(|t| |u| u)", None).message, as_value);

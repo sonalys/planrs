@@ -999,6 +999,74 @@ mod tests {
         );
     }
 
+    // FR-AUTO-102: in a run, a sum the checker types as a duration is no
+    // time over an empty checklist, so a condition comparing it and a value
+    // reading its hours hold and give 0, never a failed run; over entries,
+    // their durations added.
+    #[test]
+    fn an_empty_sum_of_durations_is_no_time_in_a_run() {
+        let automation = automation(json!({
+            "name": "Hours",
+            "context": {
+                "tasks": {
+                    "kind": "list",
+                    "block": "b1",
+                    "fields": {
+                        "checked": { "name": "done", "type": "boolean" },
+                        "due": { "name": "due", "type": "date" }
+                    }
+                },
+                "hours": { "kind": "property", "name": "Hours", "type": "float" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.checked" }],
+            "if": ["tasks.sum(|t| t.due - today) >= time.hour * 0"],
+            "then": [{
+                "kind": "set",
+                "handle": "hours",
+                "value": "tasks.sum(|t| t.due - today).hours()"
+            }]
+        }));
+        assert!(analyze(&automation).is_ok());
+        let fired = Fired::Changed {
+            handle: "tasks.checked".into(),
+        };
+        let ran = |members: &Members, stored: &BTreeMap<Location, Value>| {
+            let Outcome::Ran { writes } =
+                run_with(&automation, stored, &BTreeMap::new(), members, &fired, 0).unwrap()
+            else {
+                panic!("did not run");
+            };
+            writes[0].value.clone()
+        };
+        assert_eq!(
+            ran(&Members::new(), &BTreeMap::new()),
+            Some(json!({ "type": "float", "value": 0.0 }))
+        );
+        let slot = |property: &str, value_type: ValueType| Slot {
+            name: property.to_owned(),
+            document: Some("e1".to_owned()),
+            block: None,
+            value_type: Some(value_type),
+            item_type: None,
+            path: Vec::new(),
+        };
+        let members = Members::from([(
+            "tasks".to_owned(),
+            vec![BTreeMap::from([
+                ("checked".to_owned(), slot("done", ValueType::Boolean)),
+                ("due".to_owned(), slot("due", ValueType::Date)),
+            ])],
+        )]);
+        let stored = BTreeMap::from([
+            (there("e1", "done"), json!(false)),
+            (there("e1", "due"), json!("1970-01-02")),
+        ]);
+        assert_eq!(
+            ran(&members, &stored),
+            Some(json!({ "type": "float", "value": 24.0 }))
+        );
+    }
+
     // FR-AUTO-081: members that are not the list's, too many, a schedule
     // with a list, and a write to a list or its field are refused.
     #[test]
@@ -1051,6 +1119,72 @@ mod tests {
                 "{problems:?}"
             );
         }
+    }
+
+    // FR-AUTO-074: a native list function charges the list it goes
+    // through by its length, a stored list longer than the engine's own cap
+    // too, so nested list work, and a lambda over budget inside sort_by,
+    // sum, or percentile, stops with too many operations, soon.
+    #[test]
+    fn native_list_work_is_charged_by_the_lists_length() {
+        let list = |count: i64| {
+            (
+                json!((0..count).rev().collect::<Vec<_>>()),
+                dsl::Type::List {
+                    item: Some(Box::new(dsl::Type::Integer)),
+                },
+            )
+        };
+        let names = ["a", "b", "big"];
+        let evaluate = |expression: &str| {
+            let ast = engine::compile(&engine::Bindings::names(names), expression).unwrap();
+            let mut values = engine::Bindings::values(
+                names.map(|name| {
+                    let (value, ty) = list(if name == "big" { 5_000 } else { 1_000 });
+                    (name.to_owned(), value, ty)
+                }),
+                0,
+                &Value::Null,
+                (Value::Null, dsl::Type::Any),
+            )
+            .unwrap();
+            let started = std::time::Instant::now();
+            let given = engine::run_budget(|| engine::evaluate(&mut values, &ast));
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(5),
+                "{expression}"
+            );
+            given
+        };
+        for expression in [
+            "a.map(|x| b.sort().count())",
+            "a.sort_by(|x| b.sort().count())",
+            "a.sum(|x| b.sort().count())",
+            "a.percentile(50, |x| b.sort().count())",
+            "a.map(|x| b.unique().count())",
+            "a.map(|x| b.reverse().count())",
+            "a.map(|x| b.skip(999).count())",
+            // 5,000 items charged as 5,000, 25 times over.
+            "a.take(25).map(|x| big.take(1).count())",
+            "a.take(25).map(|x| big.max())",
+        ] {
+            let failed = evaluate(expression).unwrap_err();
+            assert!(
+                failed.contains("too many operations"),
+                "{expression}: {failed}"
+            );
+        }
+        // Within the limit, the same work runs.
+        assert_eq!(
+            evaluate("a.take(10).map(|x| big.take(1).count()).count()"),
+            Ok(json!(10))
+        );
+        assert_eq!(evaluate("big.max()"), Ok(json!(4_999)));
+        // A list longer than the engine's cap is charged when sorted, and
+        // what sorting gives is past the cap (DR-0065): an error, at once.
+        let failed = evaluate("big.sort().count()").unwrap_err();
+        assert!(failed.contains("Size of array"), "{failed}");
+        assert_eq!(evaluate("b.sort().first()"), Ok(json!(0)));
     }
 
     // DR-0065, NFR-AUTO-002: one run's expressions share a budget, so a
