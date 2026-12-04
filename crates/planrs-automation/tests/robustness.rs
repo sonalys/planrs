@@ -208,6 +208,22 @@ const TOKENS: &[&str] = &[
     "user(\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\")",
     "\"0B7E3F4A-9C2D-4E1F-8A6B-5C4D3E2F1A0B\"",
     "has",
+    // DR-0070: values written in place, and templates.
+    "value",
+    "value(",
+    "old(",
+    "value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"string\\\"}\")",
+    "old(\"{\\\"kind\\\":\\\"list\\\",\\\"block\\\":\\\"b\\\",\\\"fields\\\":{}}\")",
+    "value(\"{}\")",
+    "`a ${",
+    "}`",
+    "\\${",
+    "``",
+    "#\"",
+    "\"#",
+    "/*",
+    "*/",
+    "//",
     // spaces and odd characters
     " ",
     " ",
@@ -264,6 +280,14 @@ const VALID: &[&str] = &[
     // FR-AUTO-107, FR-AUTO-108: users by their id, and a list's contains.
     "status == user(\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\") || \
      !tags.contains(user(\"5c4d3e2f-1a0b-4e1f-8a6b-0b7e3f4a9c2d\")) && ().contains(status)",
+    // DR-0070: values written in place, and templates.
+    "value(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"string\\\"}\") \
+     != old(\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"string\\\"}\")",
+    "value(\"{\\\"kind\\\":\\\"list\\\",\\\"block\\\":\\\"b\\\",\\\"in_page\\\":true,\\\"fields\\\":\
+     {\\\"checked\\\":{\\\"name\\\":\\\"checked\\\",\\\"type\\\":\\\"boolean\\\"}}}\").count(|t| t.checked) > 0",
+    "`done at ${count}% by ${status}, ${tags.count()} tags`",
+    "`${ `${task.label}!` } ``${count}`` \\${count} ${if task.checked { \"yes\" } else { \"no\" }}`",
+    "tasks.map(|t| `${t.label}: ${t.checked}`).count() > 0",
 ];
 
 fn random_expression(rng: &mut Rng) -> String {
@@ -814,6 +838,19 @@ fn no_expression_stops_the_language_service_or_a_run() {
             || format!("check {expression:?}"),
             || {
                 let _ = dsl::check(&expression, &env, expected.as_ref());
+            },
+        );
+        // DR-0070: the chips of any text, and what it counts.
+        contained(
+            &mut findings,
+            || format!("scan {expression:?}"),
+            || {
+                let length = expression.encode_utf16().count();
+                for call in dsl::scan(&expression) {
+                    assert!(call.from < call.to && call.to <= length);
+                    assert!(expression.get(call.bytes).is_some());
+                }
+                let _ = dsl::counted_bytes(&expression);
             },
         );
         let length = expression.encode_utf16().count();

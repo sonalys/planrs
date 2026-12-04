@@ -16,7 +16,8 @@ pub const MAX_HANDLES: usize = 32;
 pub const MAX_TRIGGERS: usize = 16;
 pub const MAX_CONDITIONS: usize = 16;
 pub const MAX_ACTIONS: usize = 16;
-/// The longest name and expression, in bytes.
+/// The longest name and expression, in bytes; a value written in place in
+/// an expression counts as [`crate::dsl::CHIP_BYTES`] (DR-0070).
 pub const MAX_NAME_BYTES: usize = 200;
 pub const MAX_EXPRESSION_BYTES: usize = 2_048;
 
@@ -213,10 +214,16 @@ fn check_expression(
     if expression.trim().is_empty() {
         return vec![Problem::new(part, "is empty")];
     }
-    if expression.len() > MAX_EXPRESSION_BYTES {
+    // FR-AUTO-122 (DR-0070): a value written in place counts as
+    // `CHIP_BYTES`, whatever its address; the checker caps the address.
+    if crate::dsl::counted_bytes(expression) > MAX_EXPRESSION_BYTES {
         return vec![Problem::new(
             part,
-            format!("an expression holds at most {MAX_EXPRESSION_BYTES} bytes"),
+            format!(
+                "an expression holds at most {MAX_EXPRESSION_BYTES} bytes, each value \
+                 picked counting {}",
+                crate::dsl::CHIP_BYTES
+            ),
         )];
     }
     if let Err(error) = engine::compile(bindings, expression) {

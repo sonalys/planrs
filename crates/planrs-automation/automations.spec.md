@@ -1004,9 +1004,13 @@ Until then they stand as written.
   `src/dsl/service/complete.rs` (`FR-AUTO-119`);
   `chips_are_found_where_code_is` (the cases of
   `crates/planrs-automation/tests/scan-vectors.json`, which the field's
-  scanner reads too) and `the_scanner_never_panics` in
-  `src/dsl/service/scan.rs`, and `a_chip_counts_sixteen_bytes` in
-  `src/analysis.rs` (`FR-AUTO-114`, `FR-AUTO-122`). Then: runs, `fired`,
+  scanner reads too), `the_scanner_never_panics`, and
+  `a_chip_counts_sixteen_bytes` in `src/dsl/service/scan.rs`, and
+  `an_expression_counts_a_chip_as_sixteen_bytes` in the crate's
+  `src/lib.rs` (an expression longer than 2,048 bytes as written accepted
+  for its chips, one byte past the limit as counted refused, an address of
+  more than 4,096 bytes refused at its condition) (`FR-AUTO-114`,
+  `FR-AUTO-122`). Then: runs, `fired`,
   conflicts, `old`, and the 32 values with chips in `src/lib.rs`, and the
   derived values in `automations.test.ts` and `automationRunner.test.ts`
   (package 2: `FR-AUTO-113`, `FR-AUTO-114`, `FR-AUTO-122`);
@@ -1417,7 +1421,10 @@ Until then they stand as written.
   definition that writes only blocks' fields (10,000 rounds found none,
   2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
   and `user` with ids well and badly written (`FR-AUTO-107`,
-  `FR-AUTO-108`) are among the tokens and the sound expressions, and
+  `FR-AUTO-108`), and `value` and `old` chips well and badly written,
+  templates, raw strings, and comments (DR-0070), are among the tokens
+  and the sound expressions, every expression is also scanned for its
+  chips, and
   `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
   runs each with seeded extreme, mixed, missing, and wrong arguments and
   lambdas (a 999-item list sorted, by a key, and without repeats among

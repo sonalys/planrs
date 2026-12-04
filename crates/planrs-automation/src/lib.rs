@@ -323,6 +323,46 @@ mod tests {
         );
     }
 
+    // FR-AUTO-122 (DR-0070): a value written in place counts 16 bytes
+    // toward an expression's 2,048, whatever its address; an address holds
+    // at most 4,096, refused where it is.
+    #[test]
+    fn an_expression_counts_a_chip_as_sixteen_bytes() {
+        let address = |label: usize| {
+            json!({
+                "kind": "property", "name": "Status", "type": "string",
+                "source": { "label": "x".repeat(label) }
+            })
+            .to_string()
+        };
+        let chip = format!("value({:?})", address(3_000));
+        assert!(chip.len() > MAX_EXPRESSION_BYTES);
+        let with = |condition: String| {
+            let mut automation = mark_done();
+            automation.conditions = vec![condition];
+            analyze(&automation)
+        };
+        assert!(with(format!("{chip} != \"Done\"")).is_ok());
+        let room = MAX_EXPRESSION_BYTES - dsl::CHIP_BYTES - " != \"\"".len();
+        assert!(with(format!("{chip} != \"{}\"", "a".repeat(room))).is_ok());
+        let problems = with(format!("{chip} != \"{}\"", "a".repeat(room + 1))).unwrap_err();
+        assert_eq!(
+            (problems[0].part, problems[0].message.as_str()),
+            (
+                Part::Condition(0),
+                "an expression holds at most 2048 bytes, each value picked counting 16"
+            )
+        );
+        let problems = with(format!("value({:?}) != \"Done\"", address(5_000))).unwrap_err();
+        assert_eq!(
+            (problems[0].part, problems[0].message.as_str()),
+            (
+                Part::Condition(0),
+                "A value's address holds at most 4096 bytes: type # and pick a value"
+            )
+        );
+    }
+
     // FR-AUTO-007
     #[test]
     fn problems_are_all_reported() {
