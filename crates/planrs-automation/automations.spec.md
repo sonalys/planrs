@@ -702,6 +702,26 @@ expression field as the mention a page shows, is
   `!=`, a list's `has`), and give every list `contains`, meaning `has`
   (`assignees.contains(user("<id>"))`, `!tags.contains("x")`); a value
   that is not there contains nothing (DR-0069).
+- **FR-AUTO-119** The system shall read a template
+  (`` `done at ${progress}%` ``) as text, each `${…}` in it an expression
+  checked and typed as any other, one giving a number, a boolean, a time,
+  a duration, text, or nothing written as `text()` writes it (nothing as no
+  text) (DR-0070).
+- **FR-AUTO-125** When a template's `${…}` gives a user or a page, the
+  system shall warn there that it writes the id (DR-0070).
+- **FR-AUTO-126** When a template's `${…}` gives a list, a dictionary, an
+  object, or a place, the system shall refuse it there (DR-0070).
+- **FR-AUTO-127** The system shall read ```` `` ```` in a template as a
+  backtick and `\${` as the text `${`, and `${` in a string literal as
+  text (DR-0070).
+- **FR-AUTO-128** The system shall offer, at a place inside a template's
+  `${…}`, what it offers at that place of an expression (`FR-AUTO-048`),
+  with the parameters of the functions around the template, and nothing in
+  a template's text or in a comment (DR-0070).
+- **FR-AUTO-124** When an automation is written with an expression of more
+  than 2,048 bytes as written, a value written in place counting its own
+  bytes, the system shall refuse it as one that cannot run (`FR-AUTO-007`)
+  and name the part, before reading anything else of it (DR-0070).
 
 ### Users in the expression field (DR-0069)
 
@@ -727,6 +747,101 @@ the text (`FR-AUTO-107`).
   the expression, with a way to try again, and try again when the device
   is back online; when trying again fails too, it shall say to reload the
   page and offer to reload it.
+
+### Values in place (proposed, DR-0070)
+
+These requirements are proposed; each is accepted with the package of
+DR-0070 that delivers it (`FR-AUTO-119` and `FR-AUTO-124`–`FR-AUTO-128`,
+templates and an expression's length, were accepted with the language and
+lie under it). When they are accepted, `FR-AUTO-052` (renaming a
+variable), `FR-AUTO-053` (`old` read by a variable's name), `FR-AUTO-057`
+(another value for a variable), and `FR-AUTO-096` (the picker opened on a
+variable's value) are superseded, and `FR-AUTO-002`, `FR-AUTO-004`,
+`FR-AUTO-007`, `FR-AUTO-008`, `FR-AUTO-017`, `FR-AUTO-031`,
+`FR-AUTO-032`, `FR-AUTO-040`, `FR-AUTO-043`, `FR-AUTO-045`,
+`FR-AUTO-051`, `FR-AUTO-054`, `FR-AUTO-056`, `FR-AUTO-076`,
+`FR-AUTO-080`–`FR-AUTO-083`, `FR-AUTO-085`, `FR-AUTO-086`,
+`FR-AUTO-089`, `FR-AUTO-093`–`FR-AUTO-100`, `FR-AUTO-107`, and
+`FR-AUTO-110` are reworded to speak of values written in place rather than
+of variables and their names: "a variable" becomes "a value", a handle's
+name a chip of the value's ids, and the editor's "What" is gone. Until
+then they stand as written.
+
+- **FR-AUTO-112** (proposed, DR-0070) The system shall let an expression
+  name a value of a document in place by a chip, a Rhai name built from
+  the value's ids alone (its document's, and its property's, block's,
+  block's field's, table row's, or cell's; a row's field by its column's id
+  after a `.`), of the type the documents give that value, fitting wherever
+  that type fits; the name the value has shall never be part of what is
+  stored, checked, or run.
+- **FR-AUTO-113** (proposed, DR-0070) The system shall give an expression
+  `old(<chip>)`, the value the chip names as it was before the change that
+  runs the automation (the value the change replaced for a value it
+  changed, nothing when there was none, and the value itself for one it
+  left alone and for a run on a schedule), of the chip's type, refusing
+  anything else in its brackets there; the completer shall offer `old(`.
+- **FR-AUTO-114** (proposed, DR-0070) The system shall take an
+  automation's values from what names them, each value once however often
+  it is named: the chips of its expressions (none in text or a comment),
+  the values its triggers watch, and the values its actions write, with no
+  list of values kept beside them; it shall refuse a call of `old` not
+  written `old(<chip>)` exactly, and a function's parameter or a For each's
+  item named as a chip.
+- **FR-AUTO-115** (proposed, DR-0070) When the system reads an automation
+  stored with a list of named values (before DR-0070), it shall not run
+  it, on the device or on the server, and the automations page shall list
+  it as needing to be redone, with Redo (a new automation of its name in
+  its place) and Remove.
+- **FR-AUTO-116** (proposed, DR-0070) When a writer types `#` in an
+  expression, outside text and a comment, or accepts the suggestion
+  `old(`, the system shall list the page's values (inside a For each, the
+  item's fields first), narrowed by the names and paths that hold what is
+  typed after the `#`, at most 8, then "Browse all values…", which opens
+  the picker's tree (`FR-AUTO-051`) and gives the focus and the caret back
+  to the field; picking one shall show it as a chip, as a page shows a
+  reference, and write its chip in the expression, as `old(<chip>)` in
+  place of an `old(` written just before the `#`.
+- **FR-AUTO-117** (proposed, DR-0070) The system shall show each chip of
+  an expression, to a writer and a reader, with the value's current name
+  from the documents (an old value marked as one, a row's field as `.` and
+  its column's chip), and a value the documents no longer hold as missing:
+  a rename changes the chip and never the expression, copying and pasting a
+  chip carries its ids (pasted into another page's automation, it still
+  names its first page's value), and the problems marked (`FR-AUTO-049`)
+  and the suggestions offered, after a `.` past a chip too, land on the
+  same text across a chip as without one.
+- **FR-AUTO-118** (proposed, DR-0070) The system shall let a writer pick
+  the value a trigger watches and the value an action writes from the
+  picker's tree directly, each shown as a chip button that opens the tree
+  with that value in focus: an action offered single values only, a
+  trigger only the values of the automation's own page (its properties and
+  blocks, its checklists and tables included: triggers come only from the
+  automation's own page, as a later record on triggers holds), and a
+  trigger on a list the choice of any field or one field.
+- **FR-AUTO-120** (proposed, DR-0070) When an action sets a text or a
+  link value, or adds to a list of text, the system shall let the writer
+  type its value as text, without quotes, `#` inserting a chip of a value,
+  an old value, or a field of the For each's item, and `@` being text; it
+  shall store the text as a text literal with no chip and as a template
+  with one, open a value as text only when it is empty or written exactly
+  so, and never rewrite it on loading; a value never edited stays empty,
+  and one edited and cleared is `""`.
+- **FR-AUTO-121** (proposed, DR-0070) The system shall let a writer turn a
+  text value's field (`FR-AUTO-120`) into an expression and back with an
+  "Expression" checkbox: into an expression keeping the stored text as it
+  is, and back into text only when the expression is written as the text
+  field writes it, the checkbox otherwise saying why it cannot be cleared.
+- **FR-AUTO-122** (proposed, DR-0070) When an automation is written that
+  uses more than 32 values, the system shall refuse it as one that cannot
+  run (`FR-AUTO-007`) and name the part.
+- **FR-AUTO-123** (proposed, DR-0070) When an expression's chip names a
+  value the documents do not hold, or a row's field names a column its
+  table lacks, the system shall say at the chip that the value is missing,
+  and how to pick it again.
+- **FR-AUTO-129** (proposed, DR-0070) When a page is duplicated, the
+  system shall rewrite the chips of the copy's automations that name the
+  page or its blocks to name the copy and its copied blocks, and leave a
+  chip naming another page as it is.
 
 ## Non-functional requirements
 
@@ -886,6 +1001,80 @@ the text (`FR-AUTO-107`).
   that fails too offering Reload on the same, still focused, button; a
   load again when back online; nothing said for a disabled field, which
   loads its editor once enabled.
+- `FR-AUTO-119`, `FR-AUTO-125`, `FR-AUTO-126` (DR-0070) —
+  `templates_are_text_and_their_parts_are_checked` and
+  `an_interpolation_writes_what_text_writes` in `src/dsl/service/check.rs`
+  (each scalar type written as `text()` writes it, `()` as no text, a
+  template where text is and is not needed, a problem inside at its place
+  past emoji; a user's and a page's warning; a list's, a dictionary's, an
+  object's, and a place's error at its `${…}`), with a `sum` inside a
+  `${…}` given its zero in `a_typed_sum_of_nothing_is_the_zero_of_its_type`;
+  `reads_templates_with_their_parts` in `src/dsl/service/parser.rs`; and,
+  through WASM, "reads a template as text and the code in it as code" in
+  `web/src/lib/models/automations.test.ts`.
+- `FR-AUTO-127` (DR-0070) — `reads_templates` and
+  `template_positions_are_utf16` in `src/dsl/service/tokens.rs`
+  (```` `` ````, `\${`, a lone `$`, a line break after the opening
+  backtick, nested templates and braces, too deep, offsets past emoji
+  across interpolations), and a `${` inside a string literal kept text in
+  `templates_are_text_and_their_parts_are_checked`.
+- `FR-AUTO-128` (DR-0070) — `inside_an_interpolation_code_is_completed`
+  and `inside_a_string_nothing` (nothing in a template's text, a
+  character, or a comment) in `src/dsl/service/complete.rs`, with
+  `the_end_is_in_code_in_text_or_in_a_templates_code` in
+  `src/dsl/service/scan.rs`, and the completion in "reads a template as
+  text and the code in it as code" in `automations.test.ts`.
+- `FR-AUTO-124` (DR-0070) — `a_chip_counts_as_written` in the crate's
+  `src/lib.rs` (a chip counted as written, one byte past the limit refused,
+  a text far past it refused before it is scanned, and an action's value
+  and a For each's list alike, told once).
+- `FR-AUTO-112`–`FR-AUTO-118`, `FR-AUTO-120`–`FR-AUTO-123`, `FR-AUTO-129`
+  (proposed, DR-0070) — tests to come with the record's packages. The
+  language (package 1): `chips_name_their_ids` in
+  `src/dsl/service/scan.rs` (every form of the grammar read back into its
+  ids; a near miss of the prefix naming nothing);
+  `values_are_typed_from_the_document` in `src/dsl/service/check.rs` (a
+  property's, a block's, and a table's chips and a row's column chip typed
+  from the documents, `old(<chip>)` alike, where each fits; a chip and a
+  column the documents lack told missing; a chip of another document
+  typed; `v_status` no chip; anything but a chip right inside `old(…)`
+  (`old( <chip> )`, `old (<chip>)`, `old()`, `old(<chip>, 1)`), and `old`
+  after a `.`, refused, `old(<missing chip>)` told missing; a parameter, a
+  key, and a function named as a chip refused, and no message showing a
+  chip's ids; nothing at run time), `every_entry_gives_what_the_catalog_says`
+  and `every_entry_takes_a_value_that_is_not_there` (`old` given a chip,
+  and refused nothing, with nothing at run time), and
+  `old_is_offered_and_value_never` (`old(` only behind `OFFER_OLD_CALL`,
+  off until package 3; neither `old` nor a chip offered after a `.` or by
+  its ids, nor a row's column after a `.` or as a key; `old.<name>` still
+  completed) and `after_a_chip_its_type` in
+  `src/dsl/service/complete.rs` (`FR-AUTO-112`, `FR-AUTO-113`,
+  `FR-AUTO-123`); `chips_are_found_where_code_is` (the cases of
+  `crates/planrs-automation/tests/scan-vectors.json`, which the field's
+  scanner will read, package 3) and `the_scanner_never_panics` in
+  `src/dsl/service/scan.rs`, `the_scanner_reads_chips_as_rhai_does` in
+  `tests/robustness.rs` (the chips and calls of `old` the scanner finds,
+  each line's, are those Rhai's own syntax tree holds, over the shared
+  cases and fuzzed Rhai), and `values_in_place_are_refused_until_they_are_derived`
+  in the crate's `src/lib.rs` (`FR-AUTO-114`). Then: runs, `fired`,
+  conflicts, `old`, and the 32 values with chips in `src/lib.rs`, and the
+  derived values in `automations.test.ts` and `automationRunner.test.ts`
+  (package 2: `FR-AUTO-113`, `FR-AUTO-114`, `FR-AUTO-122`,
+  `FR-AUTO-123`); `expressionDocument.test.ts` (the shared cases, round
+  trip, offsets, paste), `ExpressionField.test.ts` (the list, keys,
+  Escape, a value not loaded, a missing value), and
+  `ExpressionField.browser.test.ts` (the caret past a chip, a problem on a
+  chip, a `.` after a list's chip) (package 3: `FR-AUTO-116`,
+  `FR-AUTO-117`); `AutomationsPage.test.ts` and
+  `ValueTreePicker.browser.test.ts` (package 4: `FR-AUTO-118`); the
+  checker's template cases, encoding and decoding text (a backslash before
+  a chip, what is written as the text field writes it), the checkbox in
+  `ExpressionField.test.ts`, and typing `"`, `` ` ``, and `${` in Chromium
+  (package 5: `FR-AUTO-120`, `FR-AUTO-121`); an automation stored with a
+  list of named values never run and listed to redo in `src/crdt.rs`,
+  `AutomationsPage.test.ts`, and `tests/postgres_repository.rs`, and a
+  duplicated page's automations naming the copy (package 6: `FR-AUTO-115`,
+  `FR-AUTO-129`).
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration
@@ -1280,7 +1469,10 @@ the text (`FR-AUTO-107`).
   definition that writes only blocks' fields (10,000 rounds found none,
   2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
   and `user` with ids well and badly written (`FR-AUTO-107`,
-  `FR-AUTO-108`) are among the tokens and the sound expressions, and
+  `FR-AUTO-108`), and `value` and `old` chips well and badly written,
+  templates, raw strings, and comments (DR-0070), are among the tokens
+  and the sound expressions, every expression is also scanned for its
+  chips, and
   `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
   runs each with seeded extreme, mixed, missing, and wrong arguments and
   lambdas (a 999-item list sorted, by a key, and without repeats among
@@ -1349,6 +1541,18 @@ the text (`FR-AUTO-107`).
   change; a member is told by where its values are, so a reorder keeps it.
   A run's `Write` names a block's field by `block` and stores its bare
   value (`values::field_value`).
+
+- Values in place (DR-0070), until package 2 derives an automation's
+  values from its chips: `scan` (`src/dsl/service/scan.rs`) finds the
+  chips (`value_chip`, `column_chip`, the grammar of DR-0070) and the calls
+  of `old` in an expression's code; the checker types a chip from the env
+  its caller hands it, as it types a variable, and tells one the env lacks
+  as missing. The analysis (`check_expression` in `src/analysis.rs`)
+  measures an expression as written before anything scans it, then
+  refuses any chip or call of `old` ("cannot be saved yet"), since a chip
+  would read nothing; package 2 replaces that refusal with the derivation
+  (`FR-AUTO-114`) (`values_in_place_are_refused_until_they_are_derived`
+  and `a_chip_counts_as_written` in the crate's `src/lib.rs`).
 
 ## Open questions
 

@@ -323,6 +323,91 @@ mod tests {
         );
     }
 
+    const NOT_YET: &str = "values written in place cannot be saved yet: pick the value under \
+                           What and use its name";
+
+    /// A chip of a property of a document (DR-0070).
+    const STATUS_CHIP: &str = "v_0190a000_0000_7000_8000_00000000d0c1_prop_\
+                               0190a000_0000_7000_8000_00000000a001";
+
+    // DR-0070: until the automation's values are derived from its chips
+    // (package 2), a chip would read nothing, so a chip or a call of `old`
+    // is refused wherever it is; `old.x` and a chip in text are not.
+    #[test]
+    fn values_in_place_are_refused_until_they_are_derived() {
+        let column = ".v_col_0190a000_0000_7000_8000_00000000c011";
+        for (index, condition) in [
+            format!("{STATUS_CHIP} != \"Done\""),
+            format!("old({STATUS_CHIP}) == status"),
+            "old(status) == status".to_owned(),
+            format!("{STATUS_CHIP}.len() % 2 == 0"),
+            format!("`${{{STATUS_CHIP}}}` != \"\""),
+            format!("status{column} == 1"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut automation = mark_done();
+            automation.conditions = vec![condition.clone()];
+            let problems = analyze(&automation).unwrap_err();
+            assert_eq!(
+                (problems[0].part, problems[0].message.as_str()),
+                (Part::Condition(0), NOT_YET),
+                "{index}: {condition}"
+            );
+        }
+        let mut automation = mark_done();
+        automation.conditions = vec![format!(
+            "old.status != status && \"{STATUS_CHIP}\" != status // {STATUS_CHIP}"
+        )];
+        assert!(analyze(&automation).is_ok());
+    }
+
+    // FR-AUTO-124 (DR-0070): a chip counts as written toward an
+    // expression's 2,048 bytes, measured before anything scans it.
+    #[test]
+    fn a_chip_counts_as_written() {
+        let with = |condition: String| {
+            let mut automation = mark_done();
+            automation.conditions = vec![condition];
+            analyze(&automation).unwrap_err()
+        };
+        let room = MAX_EXPRESSION_BYTES - " != \"\"".len() - STATUS_CHIP.len();
+        let fits = with(format!("{STATUS_CHIP} != \"{}\"", "a".repeat(room)));
+        assert_eq!(fits[0].message, NOT_YET);
+        let over = with(format!("{STATUS_CHIP} != \"{}\"", "a".repeat(room + 1)));
+        assert_eq!(over[0].message, "an expression holds at most 2048 bytes");
+        let long = with(format!("{} == \"\"", "#".repeat(100_000)));
+        assert_eq!(long[0].message, "an expression holds at most 2048 bytes");
+        // An action's value, and the list a For each goes through, alike:
+        // told once, nothing more read of it.
+        let too_long = format!("{STATUS_CHIP} + \"{}\"", "a".repeat(MAX_EXPRESSION_BYTES));
+        for action in [
+            Action::Set {
+                handle: "status".to_owned(),
+                value: too_long,
+            },
+            Action::ForEach {
+                list: format!("{}.filter(|t| t.checked)", "#".repeat(100_000)),
+                item: "t".to_owned(),
+                then: vec![Action::Set {
+                    handle: "t.checked".to_owned(),
+                    value: "true".to_owned(),
+                }],
+            },
+        ] {
+            let mut automation = mark_done();
+            automation.then = vec![action];
+            let problems = analyze(&automation).unwrap_err();
+            let messages: Vec<&str> = problems
+                .iter()
+                .filter(|problem| problem.part == Part::Action(0))
+                .map(|problem| problem.message.as_str())
+                .collect();
+            assert_eq!(messages, ["an expression holds at most 2048 bytes"]);
+        }
+    }
+
     // FR-AUTO-007
     #[test]
     fn problems_are_all_reported() {

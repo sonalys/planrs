@@ -9,17 +9,32 @@
 use std::collections::BTreeMap;
 
 use super::catalog::{
-    Class, Form, Function, Returns, USER, aggregated, functions, takes_function, value_index,
+    Class, Form, Function, OLD_AT, Returns, USER, aggregated, functions, takes_function,
+    value_index,
 };
 use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
+use super::scan::{column_chip, value_chip};
 use super::times::parse_time;
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Checked, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings};
 
 const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the checker reads";
+
+/// What a chip written where a name is is told (DR-0070); never its ids.
+const AS_NAME: &str = "A value picked with # is no name";
+
+/// Whether `name` is a chip, of a value or of a column (DR-0070).
+fn is_chip(name: &str) -> bool {
+    value_chip(name).is_some() || column_chip(name).is_some()
+}
+
+/// What a chip whose value the documents no longer hold is told
+/// (FR-AUTO-112, DR-0070).
+const MISSING: &str = "This value is missing: it is no longer there, or not loaded here; \
+                       pick it again with #";
 
 /// The name of Go's `time` package, always in scope.
 pub(super) const TIME: &str = "time";
@@ -336,6 +351,7 @@ pub(super) fn result(function: &Function, args: &[Typed]) -> Type {
             Some(Type::List { item: Some(item) }) => (**item).clone(),
             _ => Type::Any,
         },
+        Returns::Old => args.first().map_or(Type::Any, |arg| arg.ty.clone()),
         Returns::Same => {
             let index = value_index(function).unwrap_or_default();
             let value = args.get(index).map_or(&Type::Any, |arg| &arg.ty);
@@ -389,7 +405,8 @@ const fn fixed(returns: Returns) -> Option<Type> {
         Returns::Time => Some(Type::Time),
         Returns::Duration => Some(Type::Duration),
         Returns::User => Some(Type::User),
-        Returns::Number
+        Returns::Old
+        | Returns::Number
         | Returns::Item
         | Returns::Same
         | Returns::Merged
@@ -578,6 +595,12 @@ impl<'a> Checker<'a> {
                 return Typed::plain(Type::Any);
             }
             Kind::Name(name) => return self.name(name),
+            Kind::Template(items) => {
+                for item in items {
+                    self.interpolation(item);
+                }
+                Type::String
+            }
             Kind::List(items) => {
                 let types: Vec<Type> = items.iter().map(|item| self.expr(item).ty).collect();
                 Type::List {
@@ -588,7 +611,14 @@ impl<'a> Checker<'a> {
                 let mut fields = BTreeMap::new();
                 for (key, value) in entries {
                     let ty = self.expr(value).ty;
-                    if fields.insert(key.text.clone(), ty).is_some() {
+                    if is_chip(&key.text) {
+                        self.report(
+                            key.from,
+                            key.to,
+                            Severity::Error,
+                            format!("{AS_NAME}: write a name for the key"),
+                        );
+                    } else if fields.insert(key.text.clone(), ty).is_some() {
                         self.report(
                             key.from,
                             key.to,
@@ -648,6 +678,15 @@ impl<'a> Checker<'a> {
                         if let Some(chosen) = chosen {
                             if chosen.id == USER {
                                 self.user_id(arg_exprs);
+                            }
+                            if chosen.id == OLD_AT {
+                                return Typed::plain(self.old_value(
+                                    function,
+                                    arg_exprs,
+                                    &args,
+                                    *method,
+                                    (expr.from, expr.to),
+                                ));
                             }
                             let ty = self.lambdas(chosen, &function.text, arg_exprs, &args, ty);
                             self.zero(chosen, &ty, expr, *method, args.len());
@@ -751,6 +790,78 @@ impl<'a> Checker<'a> {
         })
     }
 
+    /// FR-AUTO-119 (DR-0070): a template writes what each `${…}` gives as
+    /// `text()` writes it: one value (a number, a boolean, a time, a
+    /// duration, text, nothing as no text); a user or a page as its id,
+    /// with a warning; anything that holds more is refused there.
+    fn interpolation(&mut self, item: &Expr) {
+        let typed = self.expr(item);
+        let (severity, message) = match &typed.ty {
+            Type::User => (
+                Severity::Warning,
+                "This writes the user's id, not their name".to_owned(),
+            ),
+            Type::Reference => (
+                Severity::Warning,
+                "This writes the page's id, not its title".to_owned(),
+            ),
+            Type::List { .. } | Type::Dict | Type::Record { .. } | Type::Coordinates => (
+                Severity::Error,
+                format!(
+                    "A template writes one value in each ${{…}}: text, a number, a boolean, \
+                     a time, or a duration; this gives {}",
+                    typed.ty.name()
+                ),
+            ),
+            _ => return,
+        };
+        self.report(item.from, item.to, severity, message);
+    }
+
+    /// FR-AUTO-113 (DR-0070): `old(<chip>)` is the value a chip names as
+    /// it was before the change that runs the automation, of the chip's
+    /// type, written right inside its brackets as the scanner reads it;
+    /// anything else in its brackets is refused there, and a call after a
+    /// `.` at the call.
+    fn old_value(
+        &mut self,
+        function: &Ident,
+        args: &[Expr],
+        typed: &[Typed],
+        method: bool,
+        call: (usize, usize),
+    ) -> Type {
+        const PICK: &str = "old( takes a value picked with #";
+        if method {
+            self.report(
+                call.0,
+                call.1,
+                Severity::Error,
+                format!("{PICK}, written by itself, not after a ‘.’"),
+            );
+            return Type::Any;
+        }
+        match (args.first(), typed.first()) {
+            (
+                Some(Expr {
+                    kind: Kind::Name(name),
+                    ..
+                }),
+                Some(typed),
+            ) if value_chip(&name.text).is_some()
+                && function.to + 1 == name.from
+                && name.to + 1 == call.1 =>
+            {
+                typed.ty.clone()
+            }
+            (Some(arg), _) => {
+                self.report(arg.from, arg.to, Severity::Error, PICK.to_owned());
+                Type::Any
+            }
+            (None, _) => Type::Any,
+        }
+    }
+
     /// FR-AUTO-107: a user is written by their id, as text in the form of
     /// one, which the field shows as a mention; anything else is refused
     /// at the argument.
@@ -774,12 +885,14 @@ impl<'a> Checker<'a> {
         if let Some(ty) = builtin(&name.text).or_else(|| self.env.get(&name.text).cloned()) {
             return Typed::plain(ty);
         }
-        self.report(
-            name.from,
-            name.to,
-            Severity::Error,
-            format!("‘{}’ is not a value of this automation", name.text),
-        );
+        // FR-AUTO-112 (DR-0070): a chip names a value by its ids; one the
+        // documents no longer hold is a missing value.
+        let message = if value_chip(&name.text).is_some() {
+            MISSING.to_owned()
+        } else {
+            format!("‘{}’ is not a value of this automation", name.text)
+        };
+        self.report(name.from, name.to, Severity::Error, message);
         Typed::plain(Type::Any)
     }
 
@@ -789,21 +902,25 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = fields.get(&field.text) {
                     return ty.clone();
                 }
-                self.report(
-                    field.from,
-                    field.to,
-                    Severity::Error,
-                    no_field(&field.text, fields),
-                );
+                let message = if column_chip(&field.text).is_some() {
+                    MISSING.to_owned()
+                } else {
+                    no_field(&field.text, fields)
+                };
+                self.report(field.from, field.to, Severity::Error, message);
             }
             // A dictionary's keys and a place's parts are not known here.
             Type::Any | Type::Dict | Type::Coordinates => {}
             other => {
-                let message = format!(
-                    "{} has no field ‘{}’",
-                    capitalized(&other.name()),
-                    field.text
-                );
+                let message = if column_chip(&field.text).is_some() {
+                    MISSING.to_owned()
+                } else {
+                    format!(
+                        "{} has no field ‘{}’",
+                        capitalized(&other.name()),
+                        field.text
+                    )
+                };
                 self.report(field.from, field.to, Severity::Error, message);
             }
         }
@@ -830,6 +947,11 @@ impl<'a> Checker<'a> {
                     "The time package has no ‘{member}’; it has {}",
                     names.join(", ")
                 ),
+            )
+        } else if is_chip(name) {
+            (
+                Severity::Error,
+                format!("{AS_NAME}: it is called as no function"),
             )
         } else if !self.ask_engine {
             return;
@@ -1082,7 +1204,14 @@ impl<'a> Checker<'a> {
     ) -> Type {
         let mut env = self.env.clone();
         for (param, ty) in params {
-            if param.text == TIME
+            if is_chip(&param.text) {
+                self.report(
+                    param.from,
+                    param.to,
+                    Severity::Error,
+                    format!("{AS_NAME}: call the item something else"),
+                );
+            } else if param.text == TIME
                 || param.text == engine::OLD
                 || builtin(&param.text).is_some()
                 || self.env.contains_key(&param.text)
@@ -1165,7 +1294,7 @@ fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
         | Kind::Str(_)
         | Kind::Bool(_)
         | Kind::Unit => None,
-        Kind::List(items) | Kind::Call { args: items, .. } => {
+        Kind::List(items) | Kind::Call { args: items, .. } | Kind::Template(items) => {
             items.iter().find_map(|item| reads(item, list))
         }
         Kind::Map(entries) => entries.iter().find_map(|(_, value)| reads(value, list)),
@@ -1356,6 +1485,7 @@ mod tests {
                     item: Some(Box::new(checklist())),
                 },
             ),
+            (STATUS_CHIP.to_owned(), Type::String),
         ])
     }
 
@@ -1382,6 +1512,7 @@ mod tests {
                     { "checked": false, "label": "Test" },
                 ]),
             ),
+            (STATUS_CHIP, json!("Doing")),
         ]
         .into_iter()
         .map(|(name, value)| (name, to_script(&value, &env[name]).unwrap()))
@@ -1658,9 +1789,323 @@ mod tests {
         );
     }
 
+    /// A chip of a text property, as the documents give it (DR-0070).
+    const STATUS_CHIP: &str = "v_0190a000_0000_7000_8000_00000000d0c1_prop_\
+                               0190a000_0000_7000_8000_00000000a001";
+
+    /// A chip of the same document with its ids in `property`'s place.
+    fn chip(at: &str) -> String {
+        format!("v_0190a000_0000_7000_8000_00000000d0c1_{at}")
+    }
+
+    // FR-AUTO-112, FR-AUTO-113 (DR-0070): a chip has the type the documents
+    // give its ids; one they no longer hold is a missing value; `old(…)`
+    // takes a chip and gives its type; a column chip is a row's field.
+    #[test]
+    fn values_are_typed_from_the_document() {
+        let column = "v_col_0190a000_0000_7000_8000_00000000c011";
+        let entry = chip("blk_0190a000_0000_7000_8000_0000000b10c1");
+        let rows = chip("blk_0190a000_0000_7000_8000_0000000b10c2");
+        let mut env = env();
+        env.insert(entry.clone(), checklist());
+        env.insert(
+            rows.clone(),
+            Type::List {
+                item: Some(Box::new(Type::Record {
+                    fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
+                })),
+            },
+        );
+        let typed = |expression: &str| {
+            let found = check(expression, &env, None);
+            assert_eq!(found.diagnostics, [], "{expression}");
+            found.ty
+        };
+        assert_eq!(typed(STATUS_CHIP), Type::String);
+        assert_eq!(typed(&format!("old({STATUS_CHIP})")), Type::String);
+        assert_eq!(
+            typed(&format!("{entry}.checked && !old({entry}).checked")),
+            Type::Boolean
+        );
+        assert_eq!(
+            typed(&format!("{rows}.map(|r| r.{column})")),
+            Type::List {
+                item: Some(Box::new(Type::Integer))
+            }
+        );
+        assert_eq!(typed(&format!("`by ${{{STATUS_CHIP}}}`")), Type::String);
+        assert_eq!(
+            typed(&format!(
+                "old({STATUS_CHIP}) != {STATUS_CHIP} && status == \"a\""
+            )),
+            Type::Boolean
+        );
+        assert_eq!(
+            check(STATUS_CHIP, &env, Some(&Type::Integer)).diagnostics[0].message,
+            "This gives text; a whole number is needed"
+        );
+        // Missing: a chip the documents do not hold, and a column a row
+        // does not have.
+        let gone = chip("prop_0190a000_0000_7000_8000_00000000ffff");
+        let found = check(&format!("{gone} == \"a\""), &env, None);
+        assert_eq!(found.diagnostics, [error(0, gone.len(), MISSING)]);
+        let other = "v_col_0190a000_0000_7000_8000_00000000ffff";
+        let expression = format!("{rows}.map(|r| r.{other})");
+        let (from, to) = span(&expression, other);
+        assert_eq!(
+            check(&expression, &env, None).diagnostics,
+            [error(from, to, MISSING)]
+        );
+        // A name of the prefix that is no chip is no value.
+        assert_eq!(
+            check("v_status", &env, None).diagnostics[0].message,
+            "‘v_status’ is not a value of this automation"
+        );
+        // `old(…)` takes a chip, by itself.
+        let pick = "old( takes a value picked with #";
+        for (expression, part) in [
+            ("old(status)".to_owned(), "status"),
+            (
+                format!("old({STATUS_CHIP} + \"a\")"),
+                &*format!("{STATUS_CHIP} + \"a\""),
+            ),
+            ("old(())".to_owned(), "()"),
+        ] {
+            let (from, to) = span(&expression, part);
+            assert_eq!(
+                check(&expression, &env, None).diagnostics,
+                [error(from, to, pick)],
+                "{expression}"
+            );
+        }
+        let method = format!("{STATUS_CHIP}.old()");
+        assert_eq!(
+            check(&method, &env, None).diagnostics,
+            [error(
+                0,
+                method.len(),
+                "old( takes a value picked with #, written by itself, not after a ‘.’"
+            )]
+        );
+        // A function's parameter is never named as a chip, told without
+        // its ids.
+        let shadow = format!("tags.map(|{STATUS_CHIP}| 1)");
+        assert_eq!(
+            check(&shadow, &env, None).diagnostics[0].message,
+            "A value picked with # is no name: call the item something else"
+        );
+        // `old` given a chip with anything around it, as the scanner reads
+        // no chip there; given nothing, or more; given a missing chip.
+        for expression in [
+            format!("old( {STATUS_CHIP} )"),
+            format!("old ({STATUS_CHIP})"),
+        ] {
+            let (from, to) = span(&expression, STATUS_CHIP);
+            assert_eq!(
+                check(&expression, &env, None).diagnostics,
+                [error(from, to, pick)],
+                "{expression}"
+            );
+        }
+        let commented = format!("old/* c */({STATUS_CHIP})");
+        assert!(!check(&commented, &env, None).diagnostics.is_empty());
+        for expression in ["old()".to_owned(), format!("old({STATUS_CHIP}, 1)")] {
+            let found = check(&expression, &env, None);
+            assert_eq!(found.diagnostics.len(), 1, "{expression}");
+            assert_eq!(found.diagnostics[0].severity, Severity::Error);
+        }
+        let expression = format!("old({gone})");
+        assert_eq!(
+            check(&expression, &env, None).diagnostics,
+            [error(4, 4 + gone.len(), MISSING)]
+        );
+        // A chip of another document, typed as the documents give it.
+        let elsewhere = "v_0190a000_0000_7000_8000_0000000d0c22_blk_\
+                         0190a000_0000_7000_8000_0000000b10c9_f_checked";
+        let mut other = env.clone();
+        other.insert(elsewhere.to_owned(), Type::Boolean);
+        let found = check(&format!("{elsewhere} && !old({elsewhere})"), &other, None);
+        assert_eq!((found.ty, found.diagnostics), (Type::Boolean, Vec::new()));
+        // A chip where a name is: a key, a function, a field of no row; told
+        // without its ids.
+        for (expression, part, message) in [
+            (
+                format!("#{{ {STATUS_CHIP}: 1 }}"),
+                STATUS_CHIP,
+                "A value picked with # is no name: write a name for the key",
+            ),
+            (
+                format!("{STATUS_CHIP}(1)"),
+                STATUS_CHIP,
+                "A value picked with # is no name: it is called as no function",
+            ),
+            (format!("status.{column}"), column, MISSING),
+        ] {
+            let found = check(&expression, &env, None);
+            let (from, to) = span(&expression, part);
+            assert!(
+                found.diagnostics.contains(&error(from, to, message)),
+                "{expression}: {found:?}"
+            );
+            for diagnostic in &found.diagnostics {
+                assert!(
+                    !diagnostic.message.contains("0190a000"),
+                    "{expression}: {diagnostic:?}"
+                );
+            }
+        }
+        // Run as written, `old` gives nothing.
+        assert_eq!(stored(&format!("old({STATUS_CHIP})")), Value::Null);
+    }
+
+    // FR-AUTO-119 (DR-0070): a template is text; each `${…}` is an
+    // expression, checked where it is.
+    #[test]
+    fn templates_are_text_and_their_parts_are_checked() {
+        for expression in [
+            "`at ${progress}% (${score}) by ${status}: ${done}, ${due}, ${now}, ${link}`",
+            "`${time.hour * 2} ${()} ${task.label} ${tasks.count()} ${progress ?? 0}`",
+            "`${if done { \"yes\" } else { \"no\" }}`",
+            "`a``b \\${nope} $ {nope}`",
+            "`${ `${status}!` }`",
+        ] {
+            assert_eq!(clean(expression), Type::String, "{expression}");
+        }
+        // Text where text is needed, and not where a number is.
+        let template = "`${progress}`";
+        assert_eq!(check(template, &env(), Some(&Type::String)).diagnostics, []);
+        assert_eq!(
+            only(template, Some(&Type::Integer)),
+            error(0, 13, "This gives text; a whole number is needed")
+        );
+        assert_eq!(
+            clean("tasks.map(|t| `${t.label}: ${t.checked}`)"),
+            Type::List {
+                item: Some(Box::new(Type::String))
+            }
+        );
+        // In a string literal, `${` is text.
+        assert_eq!(clean("\"a ${nope}\""), Type::String);
+        assert!(checked("\"a ${nope}\" == status").diagnostics.is_empty());
+        // A user or a page is written as its id.
+        for (expression, part, message) in [
+            (
+                "`by ${user}`",
+                "user",
+                "This writes the user's id, not their name",
+            ),
+            (
+                "`see ${page}`",
+                "page",
+                "This writes the page's id, not its title",
+            ),
+        ] {
+            let found = checked(expression);
+            assert_eq!(found.ty, Type::String);
+            let (from, to) = span(expression, part);
+            assert_eq!(
+                found.diagnostics,
+                [diagnostic(from, to, Severity::Warning, message)],
+                "{expression}"
+            );
+        }
+        // What holds more is refused at its `${…}`.
+        for (expression, part, ty) in [
+            ("`😀 ${tags}`", "tags", "[]text"),
+            ("`${task} and ${status}`", "task", "an object"),
+            ("`${#{ a: 1 }}`", "#{ a: 1 }", "an object"),
+            ("`${tasks}`", "tasks", "[]object"),
+        ] {
+            let (from, to) = span(expression, part);
+            assert_eq!(
+                only(expression, None),
+                error(
+                    from,
+                    to,
+                    &format!(
+                        "A template writes one value in each ${{…}}: text, a number, a \
+                         boolean, a time, or a duration; this gives {ty}"
+                    )
+                ),
+                "{expression}"
+            );
+        }
+        let mut more = env();
+        more.insert("meta".to_owned(), Type::Dict);
+        more.insert("spot".to_owned(), Type::Coordinates);
+        for (expression, ty) in [("`${meta}`", "a dictionary"), ("`${spot}`", "a place")] {
+            assert_eq!(
+                check(expression, &more, None).diagnostics,
+                [error(
+                    3,
+                    7,
+                    &format!(
+                        "A template writes one value in each ${{…}}: text, a number, a \
+                         boolean, a time, or a duration; this gives {ty}"
+                    )
+                )],
+                "{expression}"
+            );
+        }
+        // A problem inside is where it is, past emoji and earlier parts.
+        let expression = "`😀 ${status} é ${ nope + 1 }`";
+        let (from, to) = span(expression, "nope");
+        assert_eq!(
+            only(expression, None),
+            error(from, to, "‘nope’ is not a value of this automation")
+        );
+    }
+
+    // FR-AUTO-119: `${x}` writes what `text(x)` gives, for every one value,
+    // nothing as no text.
+    #[test]
+    fn an_interpolation_writes_what_text_writes() {
+        for value in [
+            "progress",
+            "-12",
+            "score",
+            "1.0",
+            "0.1 + 0.2",
+            "1.0 / 3.0",
+            "-0.0",
+            "true",
+            "done",
+            "status",
+            "\"\"",
+            "due",
+            "today",
+            "now",
+            "time.parse(\"2026-12-03T09:30:00.123Z\")",
+            "time.hour * 36",
+            "90 * time.second",
+            "time.duration(\"1h30m\")",
+            "-time.minute",
+            "link",
+            "page",
+            "user",
+            "()",
+        ] {
+            let interpolated = run(&format!("`${{{value}}}`"), &values())
+                .unwrap_or_else(|error| panic!("{value}: {error}"));
+            let text = run(&format!("text({value})"), &values())
+                .unwrap_or_else(|error| panic!("{value}: {error}"));
+            assert_eq!(
+                interpolated.into_string().unwrap(),
+                text.into_string().unwrap(),
+                "{value}"
+            );
+        }
+        assert_eq!(stored("`a${()}b`"), json!("ab"));
+        assert_eq!(stored("`${progress}%`"), json!("40%"));
+    }
+
     #[test]
     fn rhai_beyond_the_reader_is_accepted_untyped() {
-        for expression in ["`at ${progress}`", "\"a\" in status", "progress % 2 == 0"] {
+        for expression in [
+            "`at ${progress % 2}`",
+            "\"a\" in status",
+            "progress % 2 == 0",
+        ] {
             let found = checked(expression);
             assert!(!found.understood, "{expression}");
             assert_eq!(found.ty, Type::Any);
@@ -2210,6 +2655,8 @@ mod tests {
             ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
             // FR-AUTO-107: only an id written there.
             (USER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
+            // FR-AUTO-113: only a chip written there.
+            (OLD_AT, _) => &[STATUS_CHIP],
             (_, Class::Any) => &["1", "\"a\"", "[1]", "true", "today"],
             (_, Class::Text) => &["\"abc\"", "status"],
             (_, Class::Number) => &["2", "2.5"],
@@ -2318,6 +2765,14 @@ mod tests {
                 assert_ne!(found.ty, Type::Any, "{expression}");
                 let value = run(&expression, &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
+                // FR-AUTO-113: `old(<chip>)` runs as the value before the
+                // change the automation's values give it; as written,
+                // nothing.
+                if function.id == OLD_AT {
+                    assert!(value.is_unit(), "{expression} gave {value:?}");
+                    ran += 1;
+                    continue;
+                }
                 assert!(
                     holds(&value, &found.ty),
                     "{} ({expression}) gave {value:?}, not {}",
@@ -2356,9 +2811,10 @@ mod tests {
                 let found = check(&expression, &env(), None);
                 let value = run(&expression, &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
-                // FR-AUTO-107: a user is written by their id, which the
-                // checker asks for; a run given nothing gives nothing.
-                if function.id == USER {
+                // FR-AUTO-107, FR-AUTO-113: a user is written by their id
+                // and an old value by its chip, which the checker asks for;
+                // a run given nothing gives nothing.
+                if matches!(function.id, USER | OLD_AT) {
                     assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
                     assert!(value.is_unit(), "{expression} gave {value:?}");
                     continue;
@@ -2526,6 +2982,11 @@ mod tests {
             ("sum(())", "sum(())"),
             ("tags.count()", "tags.count()"),
             ("`at ${progress}`", "`at ${progress}`"),
+            // Inside a template's `${…}` too (DR-0070).
+            (
+                "`😀 ${tasks.sum(|t| now - due).hours()} h`",
+                "`😀 ${tasks.sum(|t| now - due, \"duration\").hours()} h`",
+            ),
         ] {
             assert_eq!(to_run(expression, &env()), run_as, "{expression}");
         }

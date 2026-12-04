@@ -5,6 +5,9 @@ invariant that the server writes to no document: it writes one when a
 scheduled automation runs, and for nothing else. Its handle (a property of
 the automation's own document), its editor (comparison blocks), and where
 an automation that uses other documents runs are changed by DR-0063.
+DR-0070 (proposed) would amend its stored shape: an automation keeps no
+context, and its triggers and actions name the values they watch and
+write by chips, Rhai names of the values' ids.
 
 ## Context
 

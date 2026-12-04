@@ -40,5 +40,11 @@ chrono = { workspace = true, default-features = false, features = ["alloc"] }
 croner = { version = "5.0.1", default-features = false, features = ["std", "jiff"] }
 jiff = { version = "1.0.3", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
+[dev-dependencies]
+# The tests compare the chip scanner with Rhai's own reading of an
+# expression, through its syntax tree, which `internals` exposes (DR-0070).
+# Only the tests build it.
+rhai = { version = "1.27.0", default-features = false, features = ["internals"] }
+
 [lints]
 workspace = true

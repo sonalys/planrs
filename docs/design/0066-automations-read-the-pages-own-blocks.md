@@ -4,7 +4,9 @@ Status: accepted (2026-12-04); proof of concept, built in steps (the crate
 first, then the core and the device). Amends DR-0063 (a slot is a property
 of another document; a schedule reads no block) and DR-0065 (a list's
 members are documents of their own; gaining and losing an entry is a
-follow-up).
+follow-up). DR-0070 (proposed) would amend it: a checklist of the page, an
+entry, and their fields are written in place as chips of their ids, not
+named.
 
 ## Context
 

@@ -146,6 +146,9 @@ pub(super) enum Returns {
     Extreme,
     /// A user of the workspace (FR-AUTO-107).
     User,
+    /// The value it is given as it was before the change, of its type
+    /// (FR-AUTO-113, DR-0070).
+    Old,
 }
 
 /// One parameter of a [`Function`].
@@ -286,6 +289,9 @@ const SECONDS: &[Param] = &[param("seconds", Class::Integer)];
 /// The name and id of the function that gives a user by their id, which
 /// takes only an id written there (FR-AUTO-107).
 pub(super) const USER: &str = "user";
+/// The function that gives a value as it was before the change, given a
+/// chip (DR-0070).
+pub(super) const OLD_AT: &str = "old";
 
 static FUNCTIONS: &[Function] = &[
     entry(
@@ -712,6 +718,18 @@ static FUNCTIONS: &[Function] = &[
         "The user of that id, written by typing @ and picking one: user(\"…\").",
         &[param("id", Class::Text)],
         Returns::User,
+    ),
+    // FR-AUTO-113 (DR-0070): a value picked with # as it was before the
+    // change.
+    entry(
+        OLD_AT,
+        OLD_AT,
+        Form::Call,
+        "the value before the change",
+        "The value as it was before the change that runs the automation: \
+         type old( and pick a value.",
+        VALUE,
+        Returns::Old,
     ),
     entry(
         "starts_with",
@@ -1597,8 +1615,8 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()
         }
-        (Returns::Same, _) => "the value's type".to_owned(),
-        (Returns::List, Some(first)) if *first != Type::Any => first.name(),
+        (Returns::List | Returns::Old, Some(first)) if *first != Type::Any => first.name(),
+        (Returns::Same | Returns::Old, _) => "the value's type".to_owned(),
         (Returns::List, _) => "the list".to_owned(),
         (Returns::Mapped, _) => "[]anything".to_owned(),
         (Returns::Total, _) => "the initial value's type".to_owned(),

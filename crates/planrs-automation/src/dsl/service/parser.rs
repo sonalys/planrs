@@ -11,9 +11,10 @@
 //! product  := unary (("*" | "/") unary)*
 //! unary    := ("!" | "-") unary | postfix
 //! postfix  := primary ("." NAME ("(" args? ")")?)*
-//! primary  := NUMBER | STRING | "true" | "false" | "()" | NAME
+//! primary  := NUMBER | STRING | TEMPLATE | "true" | "false" | "()" | NAME
 //!           | NAME "(" args? ")" | "(" expr ")" | "[" args? "]" | if
 //!           | "#{" (KEY ":" expr ("," KEY ":" expr)* ","?)? "}"
+//! TEMPLATE := "`" (TEXT | "${" expr "}")* "`"
 //! if       := "if" expr "{" expr "}" ("else" (if | "{" expr "}"))?
 //! KEY      := NAME | STRING
 //! ```
@@ -122,6 +123,9 @@ pub(super) enum Kind {
     Int(i64),
     Float(f64),
     Str(String),
+    /// A template with `${…}` in it (DR-0070): the expression of each
+    /// `${…}`, in order; its text is text.
+    Template(Vec<Expr>),
     Bool(bool),
     /// `()`.
     Unit,
@@ -169,7 +173,7 @@ impl Expr {
     fn new(kind: Kind, from: usize, to: usize) -> Option<Self> {
         let children = match &kind {
             Kind::Field { receiver, .. } => receiver.depth,
-            Kind::Call { args: items, .. } | Kind::List(items) => items
+            Kind::Call { args: items, .. } | Kind::List(items) | Kind::Template(items) => items
                 .iter()
                 .map(|item| item.depth)
                 .max()
@@ -380,6 +384,21 @@ impl Parser {
             Tok::Int(value) => Expr::new(Kind::Int(value), from, to),
             Tok::Float(value) => Expr::new(Kind::Float(value), from, to),
             Tok::Str(value) => Expr::new(Kind::Str(value), from, to),
+            Tok::Template(parts) => {
+                let mut items = Vec::with_capacity(parts.len());
+                for part in parts {
+                    let mut inner = Self {
+                        tokens: part.tokens,
+                        at: 0,
+                    };
+                    let item = inner.binary(0, depth + 1)?;
+                    if inner.at != inner.tokens.len() {
+                        return None;
+                    }
+                    items.push(item);
+                }
+                Expr::new(Kind::Template(items), from, to)
+            }
             Tok::Name(name) if name == "true" || name == "false" => {
                 Expr::new(Kind::Bool(name == "true"), from, to)
             }
@@ -572,6 +591,10 @@ mod tests {
             Kind::Int(value) => value.to_string(),
             Kind::Float(value) => format!("{value:?}"),
             Kind::Str(value) => format!("{value:?}"),
+            Kind::Template(items) => format!(
+                "(` {})",
+                items.iter().map(shape).collect::<Vec<_>>().join(" ")
+            ),
             Kind::Bool(value) => value.to_string(),
             Kind::Unit => "()".into(),
             Kind::Name(name) => name.text.clone(),
@@ -699,6 +722,40 @@ mod tests {
             read("tasks.map(|t| t > 1 && t < 3)"),
             "(map tasks (|t| (&& (> t 1) (< t 3))))"
         );
+    }
+
+    // FR-AUTO-119 (DR-0070): a template is a primary expression holding the
+    // expression of each `${…}`, each where it is written.
+    #[test]
+    fn reads_templates_with_their_parts() {
+        assert_eq!(
+            read("`done at ${p + 1}% by ${who.name}` + x"),
+            "(+ (` (+ p 1) (. who name)) x)"
+        );
+        assert_eq!(read("`plain` == s"), "(== \"plain\" s)");
+        assert_eq!(
+            read("tasks.map(|t| `${t.label}: ${ `${t.n}` }`)"),
+            "(map tasks (|t| (` (. t label) (` (. t n)))))"
+        );
+        assert_eq!(read("`${a}`.len()"), "(len (` a))");
+        let expr = parse("`é ${ab} ${ c }`").unwrap();
+        let Kind::Template(items) = &expr.kind else {
+            panic!("no template");
+        };
+        assert_eq!((expr.from, expr.to), (0, 16));
+        assert_eq!((items[0].from, items[0].to), (5, 7));
+        assert_eq!((items[1].from, items[1].to), (12, 13));
+        // A `${…}` the checker does not read, or that holds more than one
+        // expression.
+        for text in [
+            "`${}`",
+            "`${a b}`",
+            "`${a; b}`",
+            "`${ let x = 1 }`",
+            "`${a`",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
     }
 
     #[test]

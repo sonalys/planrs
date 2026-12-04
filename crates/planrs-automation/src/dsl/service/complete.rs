@@ -3,11 +3,12 @@
 //! members of the `time` package, and the fields an object literal may
 //! still have.
 
-use super::catalog::{Form, Function, USER, functions, returns_name, signature};
+use super::catalog::{Form, Function, OLD_AT, USER, functions, returns_name, signature};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of,
 };
+use super::scan::{Place, column_chip, place, value_chip};
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
 use crate::engine;
@@ -26,6 +27,15 @@ struct Offer {
     gives: Type,
 }
 
+/// How deeply templates may nest, one in another's `${…}`, for the
+/// completer to read them.
+const MAX_TEMPLATE_DEPTH: usize = 32;
+
+/// Whether `old(` is offered (FR-AUTO-113). Off until the expression
+/// field picks the value that follows it with `#` (DR-0070, package 3),
+/// which turns it on here.
+const OFFER_OLD_CALL: bool = false;
+
 /// What can be written at `cursor` (a UTF-16 offset) of `expression`.
 #[must_use]
 pub fn complete(
@@ -34,11 +44,49 @@ pub fn complete(
     env: &Env,
     expected: Option<&Type>,
 ) -> Vec<Completion> {
+    complete_in(expression, cursor, env, expected, 0)
+}
+
+/// [`complete`], inside `depth` templates.
+fn complete_in(
+    expression: &str,
+    cursor: usize,
+    env: &Env,
+    expected: Option<&Type>,
+    depth: usize,
+) -> Vec<Completion> {
     let chars = Chars::new(expression);
     let end = chars.index(cursor);
     let before = chars.chars.get(..end).unwrap_or_default();
-    if in_literal(before) {
-        return Vec::new();
+    match place(&Chars::new(&before.iter().collect::<String>())) {
+        // Nothing in text or a comment.
+        Place::Text => return Vec::new(),
+        // FR-AUTO-119 (DR-0070): a template's `${…}` is code, completed as
+        // an expression of its own, with the parameters of the lambdas
+        // around the template.
+        Place::Interpolation { template, code } => {
+            if depth >= MAX_TEMPLATE_DEPTH {
+                return Vec::new();
+            }
+            let scope = lambda_scope(before.get(..template).unwrap_or_default(), env);
+            let inner: String = chars.chars.get(code..).unwrap_or_default().iter().collect();
+            let shift = chars.offset(code);
+            return complete_in(
+                &inner,
+                cursor.saturating_sub(shift),
+                &scope,
+                None,
+                depth + 1,
+            )
+            .into_iter()
+            .map(|completion| Completion {
+                from: completion.from + shift,
+                to: completion.to + shift,
+                ..completion
+            })
+            .collect();
+        }
+        Place::Code => {}
     }
     let mut start = end;
     while start > 0 && chars.get(start - 1).is_some_and(is_name_char) {
@@ -85,7 +133,7 @@ pub fn complete(
                 .collect();
             members(&type_of(&receiver, env))
         }
-        None => names(env, expected),
+        None => names(env, expected, OFFER_OLD_CALL),
     };
     place(offers)
 }
@@ -149,7 +197,8 @@ fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<
     Some(
         fields
             .iter()
-            .filter(|(name, _)| !written.contains(*name))
+            // A column is picked with `#` (DR-0070), never offered by its id.
+            .filter(|(name, _)| !written.contains(*name) && column_chip(name).is_none())
             .map(|(name, ty)| Offer {
                 label: name.clone(),
                 kind: CompletionKind::Field,
@@ -229,27 +278,6 @@ fn written_keys(chars: &[char], brace: usize) -> Vec<String> {
         index += 1;
     }
     keys
-}
-
-/// Whether the end of `chars` is inside a string, a character, or a
-/// template literal.
-fn in_literal(chars: &[char]) -> bool {
-    let mut quote = None;
-    let mut escaped = false;
-    for &c in chars {
-        if let Some(q) = quote {
-            if escaped {
-                escaped = false;
-            } else if c == '\\' && q != '`' {
-                escaped = true;
-            } else if c == q {
-                quote = None;
-            }
-        } else if matches!(c, '"' | '\'' | '`') {
-            quote = Some(c);
-        }
-    }
-    quote.is_some()
 }
 
 /// The index of the `.` before `start` (spaces between), unless it is part
@@ -475,7 +503,11 @@ fn members(receiver: &Typed) -> Vec<Offer> {
     }
     let mut offers = Vec::new();
     if let Type::Record { fields } = &receiver.ty {
-        for (name, ty) in fields {
+        // A column is picked with `#` (DR-0070), never offered by its id.
+        for (name, ty) in fields
+            .iter()
+            .filter(|(name, _)| column_chip(name).is_none())
+        {
             offers.push(Offer {
                 label: name.clone(),
                 kind: CompletionKind::Field,
@@ -486,8 +518,9 @@ fn members(receiver: &Typed) -> Vec<Offer> {
             });
         }
     }
-    // FR-AUTO-107: a user is written `user("<id>")`, never as a method.
-    for function in calls().filter(|function| function.id != USER) {
+    // FR-AUTO-107, FR-AUTO-113: a user and an old value are written by
+    // themselves, never as a method.
+    for function in calls().filter(|function| !matches!(function.id, USER | OLD_AT)) {
         let Some(first) = function.params.first() else {
             continue;
         };
@@ -549,11 +582,20 @@ fn package_members() -> Vec<Offer> {
 
 /// Where a name may be written: the automation's values, the names every
 /// expression has, `true`, `false`, `if`, `time`, then every function;
-/// `user(` first where `expected` is a user.
-fn names(env: &Env, expected: Option<&Type>) -> Vec<Offer> {
+/// `user(` first where `expected` is a user. `old` is offered only as
+/// `old(` (FR-AUTO-113), and only when `old_call`: the field picks its
+/// value with `#` (DR-0070, package 3); `old.<name>` is still read.
+fn names(env: &Env, expected: Option<&Type>, old_call: bool) -> Vec<Offer> {
     let mut offers: Vec<Offer> = env
         .iter()
-        .filter(|(name, _)| builtin(name).is_none() && name.as_str() != TIME)
+        .filter(|(name, _)| {
+            builtin(name).is_none()
+                && name.as_str() != TIME
+                && name.as_str() != engine::OLD
+                // A chip is picked with `#` and shown by its value's name
+                // (DR-0070), never offered by its ids.
+                && value_chip(name).is_none()
+        })
         .map(|(name, ty)| Offer {
             label: name.clone(),
             kind: CompletionKind::Value,
@@ -607,7 +649,9 @@ fn names(env: &Env, expected: Option<&Type>) -> Vec<Offer> {
         insert: TIME.to_owned(),
         gives: Type::Any,
     });
-    for function in calls() {
+    // FR-AUTO-113 (DR-0070): `old(` is offered, which the field follows
+    // with the values to pick; a value itself is written by typing `#`.
+    for function in calls().filter(|function| old_call || function.id != OLD_AT) {
         let params = function
             .params
             .iter()
@@ -1097,6 +1141,124 @@ mod tests {
         }
     }
 
+    // FR-AUTO-113 (DR-0070): `old` is offered only as `old(`, once the
+    // field picks what follows it (`OFFER_OLD_CALL`); `value(` never, and
+    // neither after a `.`; `old.<name>` is still read.
+    #[test]
+    fn old_is_offered_and_value_never() {
+        let mut env = env();
+        env.insert(
+            engine::OLD.to_owned(),
+            Type::Record {
+                fields: BTreeMap::from([("status".to_owned(), Type::String)]),
+            },
+        );
+        let olds = |offers: &[Offer]| -> Vec<(CompletionKind, String)> {
+            offers
+                .iter()
+                .filter(|offer| offer.label == "old")
+                .map(|offer| (offer.kind, offer.insert.clone()))
+                .collect()
+        };
+        let on = names(&env, None, true);
+        assert_eq!(olds(&on), [(CompletionKind::Function, "old(".to_owned())]);
+        let off = names(&env, None, false);
+        assert_eq!(olds(&off), []);
+        for offers in [&on, &off] {
+            assert!(!offers.iter().any(|offer| offer.label == "value"));
+        }
+        // What the field is offered now.
+        let offered = complete("ol", 2, &env, None);
+        assert_eq!(labels(&offered).contains(&"old"), OFFER_OLD_CALL);
+        // Off until package 3 of DR-0070 turns it on.
+        const { assert!(!OFFER_OLD_CALL) };
+        assert!(!labels(&complete("val", 3, &env, None)).contains(&"value"));
+        for receiver in ["status.", "tags.", "\"a\"."] {
+            let offered = complete(receiver, receiver.len(), &env, None);
+            for label in ["value", "old", "user"] {
+                assert!(!labels(&offered).contains(&label), "{receiver} {label}");
+            }
+        }
+        // `old.<name>` of a stored automation.
+        assert_eq!(labels(&complete("old.", 4, &env, None))[0], "status");
+    }
+
+    // FR-AUTO-112 (DR-0070): after a chip, what its type takes, the
+    // documents giving its type; a row's columns are chips too, offered by
+    // their ids after a `.`.
+    #[test]
+    fn after_a_chip_its_type() {
+        let doc = "v_0190a000_0000_7000_8000_00000000d0c1";
+        let list = format!("{doc}_blk_0190a000_0000_7000_8000_0000000b10c1");
+        let entry = format!("{list}_f_checked");
+        let rows = format!("{doc}_blk_0190a000_0000_7000_8000_0000000b10c2");
+        let status = format!("{doc}_prop_0190a000_0000_7000_8000_00000000a001");
+        let column = "v_col_0190a000_0000_7000_8000_00000000c011";
+        let mut env = env();
+        env.insert(
+            list.clone(),
+            Type::List {
+                item: Some(Box::new(checklist())),
+            },
+        );
+        env.insert(entry.clone(), Type::Boolean);
+        env.insert(status.clone(), Type::String);
+        env.insert(
+            rows.clone(),
+            Type::List {
+                item: Some(Box::new(Type::Record {
+                    fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
+                })),
+            },
+        );
+        let at =
+            |expression: &str| complete(expression, expression.encode_utf16().count(), &env, None);
+        for expression in [format!("{list}."), format!("`${{ {list}.")] {
+            let offered = at(&expression);
+            for label in ["filter", "count", "sort_by"] {
+                find(&offered, label);
+            }
+            assert!(!labels(&offered).contains(&"checked"), "{expression}");
+        }
+        assert_eq!(
+            labels(&at(&format!("{list}.filter(|t| t.")))[..2],
+            ["checked", "label"]
+        );
+        assert_eq!(
+            labels(&at(&format!("old({list}).filter(|t| t.")))[..2],
+            ["checked", "label"]
+        );
+        assert!(labels(&at(&format!("{entry}."))).contains(&"is_set"));
+        let typing = format!("old({status}).st");
+        let offered = at(&typing);
+        let starts = find(&offered, "starts_with");
+        let end = typing.encode_utf16().count();
+        assert_eq!((starts.from, starts.to), (end - 2, end));
+        // A row's column is picked with `#` (package 3), never offered by
+        // its id, after a `.` or as an object's key.
+        let offered = at(&format!("{rows}.map(|r| r."));
+        assert!(
+            !labels(&offered).contains(&column),
+            "{:?}",
+            labels(&offered)
+        );
+        find(&offered, "is_set");
+        let mut keyed = env.clone();
+        let row = Type::Record {
+            fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
+        };
+        keyed.insert("r".to_owned(), row.clone());
+        let literal = "#{ ";
+        let keys = complete(literal, literal.len(), &keyed, Some(&row));
+        assert!(!labels(&keys).contains(&column), "{:?}", labels(&keys));
+        // A chip is picked with `#`, never offered by its ids.
+        assert!(
+            !labels(&at("v_"))
+                .iter()
+                .any(|label| label.starts_with("v_"))
+        );
+    }
+
     #[test]
     fn inside_a_string_nothing() {
         assert_eq!(at_end("status == \"ab", None), []);
@@ -1104,6 +1266,53 @@ mod tests {
         assert_eq!(at_end("x(\"a\") + \"b", None), []);
         assert!(!at_end("status == \"a\" && ta", None).is_empty());
         assert_eq!(at_end("12", None), []);
+        // Nor in a template's text, a character, or a comment.
+        assert_eq!(at_end("`done st", None), []);
+        assert_eq!(at_end("`${status}` + `a", None), []);
+        assert_eq!(at_end("`\\${st", None), []);
+        assert_eq!(at_end("'s", None), []);
+        assert_eq!(at_end("status // st", None), []);
+        assert_eq!(at_end("status /* st", None), []);
+        assert!(!at_end("/* a */ st", None).is_empty());
+    }
+
+    // FR-AUTO-119 (DR-0070): a template's `${…}` is code: names, fields
+    // after a `.`, and the parameters of the lambdas around it, each placed
+    // where it is written in the whole expression.
+    #[test]
+    fn inside_an_interpolation_code_is_completed() {
+        let expression = "`😀 ${st";
+        let offered = at_end(expression, Some(&Type::Boolean));
+        let status = find(&offered, "status");
+        assert_eq!((status.from, status.to), (6, 8));
+        assert_eq!(status.insert, "status");
+        // After a `.`, the receiver's fields and functions.
+        let offered = at_end("`a ${b} ${task.", None);
+        assert_eq!(labels(&offered)[..2], ["checked", "label"]);
+        let checked = find(&offered, "checked");
+        assert_eq!((checked.from, checked.to), (15, 15));
+        // A lambda's parameter, around the template and inside it.
+        let offered = at_end("tasks.map(|t| `${t.", None);
+        assert_eq!(labels(&offered)[..2], ["checked", "label"]);
+        let offered = at_end(
+            "tags.map(|g| `${ tasks.filter(|t| t.label == g).count() } ${t",
+            None,
+        );
+        assert!(!labels(&offered).contains(&"t"), "{:?}", labels(&offered));
+        let offered = at_end("tags.map(|g| `${ tasks.filter(|t| g", None);
+        assert_eq!(find(&offered, "g").detail, "text");
+        // A template inside a template's `${…}`.
+        let offered = at_end("`${ `${ta", None);
+        let tags = find(&offered, "tags");
+        assert_eq!((tags.from, tags.to), (7, 9));
+        // In the middle of an expression, up to the cursor.
+        let expression = "`${prog} done`";
+        let offered = complete(expression, 7, &env(), None);
+        let progress = find(&offered, "progress");
+        assert_eq!((progress.from, progress.to), (3, 7));
+        // Too deep.
+        let deep = format!("{}st", "`${".repeat(40));
+        assert_eq!(at_end(&deep, None), []);
     }
 
     #[test]

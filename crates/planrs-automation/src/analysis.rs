@@ -16,7 +16,8 @@ pub const MAX_HANDLES: usize = 32;
 pub const MAX_TRIGGERS: usize = 16;
 pub const MAX_CONDITIONS: usize = 16;
 pub const MAX_ACTIONS: usize = 16;
-/// The longest name and expression, in bytes.
+/// The longest name and expression, in bytes; a value written in place in
+/// an expression counts as written (DR-0070).
 pub const MAX_NAME_BYTES: usize = 200;
 pub const MAX_EXPRESSION_BYTES: usize = 2_048;
 
@@ -129,6 +130,10 @@ fn holds_nul(automation: &Automation) -> bool {
 /// The list variable a For each goes through (DR-0065): its name and its
 /// handle, when `list` is one, or what `filter` keeps of one.
 fn each_list<'a>(automation: &'a Automation, list: &str) -> Option<(String, &'a crate::Handle)> {
+    // FR-AUTO-124: nothing longer than an expression is read.
+    if list.len() > MAX_EXPRESSION_BYTES {
+        return None;
+    }
     let root = crate::dsl::filtered_list(list)?;
     let handle = automation.context.get(&root)?;
     matches!(handle, crate::Handle::List { .. }).then_some((root, handle))
@@ -213,10 +218,23 @@ fn check_expression(
     if expression.trim().is_empty() {
         return vec![Problem::new(part, "is empty")];
     }
+    // FR-AUTO-124 (DR-0070): measured as written, chips included, before
+    // anything scans it.
     if expression.len() > MAX_EXPRESSION_BYTES {
         return vec![Problem::new(
             part,
             format!("an expression holds at most {MAX_EXPRESSION_BYTES} bytes"),
+        )];
+    }
+    // Values written in place run once the automation's values are derived
+    // from them (DR-0070, package 2, which replaces this refusal); until
+    // then a chip would read nothing, so no automation holds a chip or a
+    // call of `old`.
+    if !crate::dsl::scan(expression).is_empty() {
+        return vec![Problem::new(
+            part,
+            "values written in place cannot be saved yet: pick the value under What \
+             and use its name",
         )];
     }
     if let Err(error) = engine::compile(bindings, expression) {
@@ -753,6 +771,11 @@ fn check_for_each(
     part: Part,
     (list, item, then): (&str, &str, &[Action]),
 ) -> Vec<Problem> {
+    // FR-AUTO-124: a list longer than an expression is told so, and
+    // nothing more is read of it.
+    if list.len() > MAX_EXPRESSION_BYTES {
+        return check_expression(bindings, env, part, list, None);
+    }
     let mut problems = Vec::new();
     let Some((
         _,

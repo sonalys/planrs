@@ -48,6 +48,10 @@ pub fn register(engine: &mut Engine) {
     // FR-AUTO-107: a user by their id; anything that is no user's id
     // gives nothing.
     engine.register_fn("user", |id: Dynamic| user(&id));
+    // FR-AUTO-113 (DR-0070): `old(<chip>)` runs as the value before the
+    // change, which the automation's values give it; run as written, it
+    // gives nothing.
+    engine.register_fn("old", |_: Dynamic| Dynamic::UNIT);
     engine.register_fn("count", |list: Array| count(list.len()));
     engine.register_fn("count", |(): ()| ZERO);
 
