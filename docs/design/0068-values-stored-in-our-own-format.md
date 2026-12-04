@@ -1131,20 +1131,86 @@ costs a write or time, never content):
   number (`delete_keeping_unknown` in `diff.rs`): each kept block splits
   the removal, and each removal performed shifts the children after it.
 
-**Open spike, before package 5.** Does `text:labels` join the page's undo
-history (the page editor's undo manager covers the body and the block roots
-today, `RichTextEditor.svelte`), so that removing an entry and its `label`
-is one undo step and undo brings both back? The label editor's own undo is
-per bound `doc`. If it cannot join, the fallback is to leave the `label`
-element when its entry is removed: an entry reads its label by its id, so
-an orphan is never shown, and undo of the removal brings back the entry
-block with its id, which finds its label again. An orphan is swept only
-when no undo step can restore its entry. Undo steps are per tab (an undo
-manager reverts only its own tab's changes), so only the tab that removed
-the entry can restore it; that tab sweeps the label, as a write of its own,
-when the removal leaves its history (trimmed past its depth, or the page
-closed). A label orphaned by a tab that ended before sweeping stays stored,
-unread, until a general sweep.
+Settled by the spike, before package 5 (the evidence is
+`web/src/lib/collab/labelsUndo.spike.test.ts`, which builds the page editor
+and the label editors package 5 would, on Tiptap's Collaboration binding):
+`text:labels` joins the page's history, so removing an entry and its `label`
+is one undo step and undo brings both back. The fallback (leave the `label`
+when its entry goes, and sweep it once the removal leaves the tab's
+history) is not taken, and `FR-CHECK-080` holds as written; its note that it
+is subject to this spike goes when package 5 accepts it.
+
+- **One manager holds the labels.** The page editor's undo manager takes
+  `text:labels` into its scope beside the body and the block roots
+  (`addToScope`, where `RichTextEditor.svelte` adds `pageBlockTypes`). A
+  transaction under the binding's origin (`ySyncPluginKey`) that removes an
+  entry block and its `label` is one step; undo brings both back, the label
+  in its place with its `id` and content as before, and redo removes both
+  again.
+- **A label comes back as a new element.** Yjs restores a removed type as a
+  new object; the removed one stays removed. A label editor binds a `doc`
+  element as it binds a root (Collaboration's `fragment` option; a
+  `Y.XmlElement` is a `Y.XmlFragment`) and makes no root. An editor bound to
+  a removed `doc` is dead: it shows nothing written to the restored label,
+  and what is typed in it still goes out as an update, into the removed
+  element, which no reader sees. So the row is keyed by its element, the
+  first `label` its entry's id finds (the lookup of `FR-CHECK-086`), not by
+  the document as today (`ChecklistRowContent.svelte`): a removal unmounts
+  the editor before it can write, which is the only way `FR-CHECK-082`'s
+  "writes nothing" holds, and an undo mounts a new editor on the restored
+  element, with an empty history of its own.
+- **Typing in a label is one manager's step.** Every binding writes under
+  one origin, `ySyncPluginKey`, so a page manager holding `text:labels` also
+  takes the typing the label editor's own manager takes: two steps for one
+  edit. Once the label's manager undoes it (under its own origin, which the
+  page's does not track), the page's step is stale, and the page's next undo
+  drops it silently and takes back the older step under it as well.
+  Package 5 therefore keeps each label editor's own manager per bound `doc`,
+  as now, and the page editor's manager takes no transaction whose every
+  change lies inside a label: the page editor makes the manager
+  `yUndoPlugin` would make, with that `captureTransaction` predicate over
+  `transaction.changed`, and passes it as `yUndoOptions.undoManager`. Adding
+  or removing a `label` changes the root itself and stays the page's step.
+- **No manager is lent to the label editors.** A label editor that borrows
+  the page's manager (`yUndoOptions.undoManager`) keeps its typing undoable
+  across a removal and its undo (Yjs follows removed text to its restored
+  copy), but Tiptap's undo plugin destroys the manager it was given when the
+  editor unmounts, which stops the page's history; and the timeline
+  (`pageUndoTimeline`) records a step for each editor whose manager grew
+  (`trackHistory`), so one manager in several editors is counted more than
+  once.
+- **A checklist removes entries through the core.** Removing an entry from
+  its checklist is the core's write (`writeEntryChecklist`,
+  `writePageBlocksOutcome`), whose update reaches the editor's replica under
+  `REMOTE_ORIGIN` (`sendPageUpdate`): no manager takes it, and its step is
+  the page history's (`removeChecklistItem`, `pushPageHistoryBatched`).
+  There the core removes the entry's `label` in the same update as the entry
+  (beside its fields, `remove_block_trees`), and the step's undo re-adds the
+  entry with its label's rich text, remembered at the removal as
+  `knownEntryBlocks` remembers the entry, in one update of the core (the add
+  of `FR-CHECK-085`). The label comes back as a new element with its id and
+  content as before, as it does from the manager. A cross-section deletion
+  that removes a checklist block in the page editor's transaction
+  (`applyCrossSectionDeletion`, `removePageBlockTrees`) removes its entries'
+  labels in that transaction, mirroring the core, and the page manager's
+  undo brings them back.
+- **Other tabs stay out.** Another replica's update, applied under
+  `REMOTE_ORIGIN`, that removes, adds, or types into a label is no step of
+  this tab, and this tab's undo of its own removal keeps another replica's
+  later changes to the labels root. Undo steps stay per tab.
+- **A removal and its undo lose the label's typing steps.** Typing in a
+  label before its entry was removed is not undone after the removal's undo:
+  the editor that held those steps was unmounted (they leave the timeline,
+  `pageUndoTimeline.forget`), and the restored label is other text to Yjs (a
+  re-add by the core is no Yjs redo, so even a shared manager would not
+  reach it). Today a label saved on blur is a page-history step that
+  survives this; with no save on blur (`FR-CHECK-087`) it is not. Accepted:
+  the label comes back as it was when removed.
+
+Row 5 keeps its scope: the predicate and the manager the page editor
+passes, the row keyed by its element, the core removing a label with its
+entry, and the re-add with the label are how it meets `FR-CHECK-080` and
+`FR-CHECK-082`, and its tests take over what they keep of the spike's.
 
 ## Code anchors
 
