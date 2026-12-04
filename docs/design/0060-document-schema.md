@@ -306,10 +306,18 @@ Each stage is merged by itself and leaves the product working.
   `ENTRY_BLOCK_MAPPING`, `checklistEntryPage`);
   `web/src/lib/app/pageDocument.svelte.ts` (`writePageBlocks`, and
   `changesPageBlocks` watching the four roots);
-  `web/src/lib/collab/pageBlocks.ts` (`addPageBlocks`);
+  `web/src/lib/collab/pageBlocks.ts` (`addPageBlocks`, and
+  `setPageReference` and `registerEntryPages`, the register written beside
+  entries the editor adds);
   `web/src/lib/app/checklistEntries.svelte.ts` (`makeEntryBlock`),
-  `checklistItems.svelte.ts`, `checklistEntryEditor.svelte.ts`,
-  `checklistPaste.ts` (`newChecklistBlock`); the views of a checklist of
+  `checklistItems.svelte.ts`, `checklistEntryEditor.svelte.ts`
+  (`unpointChecklistEntryEditor`), `checklistPaste.ts` (`newChecklistBlock`,
+  `pasteEntryBlocks`, `pasteChecklistSection`, `unlinkEntryChecklist`);
+  `blockChecklists.svelte.ts` (`unpointChecklistEntry`);
+  `web/src/lib/editor/checklistClipboard.ts` (`clipboardEntryBlocks`,
+  `newChecklistEntryBlocks`, the `page` of a copied entry) and
+  `web/src/lib/editor/pageClipboard.ts` (`pageSectionsFromClipboard`
+  returning the blocks inside the pasted ones); the views of a checklist of
   entry blocks in `web/src/lib/app/viewSources.svelte.ts`
   (`viewSourceBlocksInside`) and `web/src/lib/collab/blocksInside.ts`.
 - Later stages: to be filled in as each lands.
