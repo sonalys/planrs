@@ -3,6 +3,8 @@
 Status: accepted (2026-12-04), for the language (`FR-AUTO-107`,
 `FR-AUTO-108`) and the field (`FR-AUTO-109`–`FR-AUTO-111`). Amends
 DR-0063, which chose no editor framework for the expression field.
+DR-0070 (proposed) would amend the field's document and scanner: values
+are chips beside mentions, `#` picks one, and templates are typed.
 
 ## Context
 

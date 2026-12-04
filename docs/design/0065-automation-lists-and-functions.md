@@ -3,6 +3,8 @@
 Status: accepted (2026-12-04); proof of concept, built in steps. Builds on
 DR-0063 and supersedes its "Planned next" (field-name functions such as
 `tasks.all("checked")` and an action that writes in every item of a list).
+DR-0070 (proposed) would amend it: a list or an object is written in place
+by its address, not named; a lambda's parameters stay names.
 
 ## Context
 
