@@ -146,6 +146,9 @@ pub(super) enum Returns {
     Extreme,
     /// A user of the workspace (FR-AUTO-107).
     User,
+    /// The value of the page its address names, of the type the address
+    /// gives (FR-AUTO-112, DR-0070).
+    Value,
 }
 
 /// One parameter of a [`Function`].
@@ -286,6 +289,10 @@ const SECONDS: &[Param] = &[param("seconds", Class::Integer)];
 /// The name and id of the function that gives a user by their id, which
 /// takes only an id written there (FR-AUTO-107).
 pub(super) const USER: &str = "user";
+/// A value of the page, and the same before the change, by its address
+/// (DR-0070).
+pub(super) const VALUE_AT: &str = "value";
+pub(super) const OLD_AT: &str = "old";
 
 static FUNCTIONS: &[Function] = &[
     entry(
@@ -712,6 +719,27 @@ static FUNCTIONS: &[Function] = &[
         "The user of that id, written by typing @ and picking one: user(\"…\").",
         &[param("id", Class::Text)],
         Returns::User,
+    ),
+    // FR-AUTO-112, FR-AUTO-113 (DR-0070): a value of the page by the
+    // address the field writes when one is picked with #.
+    entry(
+        VALUE_AT,
+        VALUE_AT,
+        Form::Call,
+        "the value",
+        "A value of the page, written by typing # and picking one.",
+        &[param("address", Class::Text)],
+        Returns::Value,
+    ),
+    entry(
+        OLD_AT,
+        OLD_AT,
+        Form::Call,
+        "the value before the change",
+        "The value as it was before the change that runs the automation: \
+         type old( and pick a value.",
+        &[param("address", Class::Text)],
+        Returns::Value,
     ),
     entry(
         "starts_with",
@@ -1592,6 +1620,7 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
         (Returns::User, _) => Type::User.name(),
+        (Returns::Value, _) => "the value's type".to_owned(),
         (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {

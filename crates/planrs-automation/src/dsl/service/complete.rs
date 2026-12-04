@@ -3,7 +3,7 @@
 //! members of the `time` package, and the fields an object literal may
 //! still have.
 
-use super::catalog::{Form, Function, USER, functions, returns_name, signature};
+use super::catalog::{Form, Function, OLD_AT, USER, VALUE_AT, functions, returns_name, signature};
 use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of,
@@ -30,6 +30,11 @@ struct Offer {
 /// How deeply templates may nest, one in another's `${…}`, for the
 /// completer to read them.
 const MAX_TEMPLATE_DEPTH: usize = 32;
+
+/// Whether `old(` is offered (FR-AUTO-113). Off until the expression
+/// field picks the value that follows it with `#` (DR-0070, package 3),
+/// which turns it on here.
+const OFFER_OLD_CALL: bool = false;
 
 /// What can be written at `cursor` (a UTF-16 offset) of `expression`.
 #[must_use]
@@ -128,7 +133,7 @@ fn complete_in(
                 .collect();
             members(&type_of(&receiver, env))
         }
-        None => names(env, expected),
+        None => names(env, expected, OFFER_OLD_CALL),
     };
     place(offers)
 }
@@ -508,8 +513,9 @@ fn members(receiver: &Typed) -> Vec<Offer> {
             });
         }
     }
-    // FR-AUTO-107: a user is written `user("<id>")`, never as a method.
-    for function in calls().filter(|function| function.id != USER) {
+    // FR-AUTO-107, FR-AUTO-112, FR-AUTO-113: a user and a value are
+    // written by themselves, never as a method.
+    for function in calls().filter(|function| !matches!(function.id, USER | VALUE_AT | OLD_AT)) {
         let Some(first) = function.params.first() else {
             continue;
         };
@@ -571,11 +577,15 @@ fn package_members() -> Vec<Offer> {
 
 /// Where a name may be written: the automation's values, the names every
 /// expression has, `true`, `false`, `if`, `time`, then every function;
-/// `user(` first where `expected` is a user.
-fn names(env: &Env, expected: Option<&Type>) -> Vec<Offer> {
+/// `user(` first where `expected` is a user. `old` is offered only as
+/// `old(` (FR-AUTO-113), and only when `old_call`: the field picks its
+/// value with `#` (DR-0070, package 3); `old.<name>` is still read.
+fn names(env: &Env, expected: Option<&Type>, old_call: bool) -> Vec<Offer> {
     let mut offers: Vec<Offer> = env
         .iter()
-        .filter(|(name, _)| builtin(name).is_none() && name.as_str() != TIME)
+        .filter(|(name, _)| {
+            builtin(name).is_none() && name.as_str() != TIME && name.as_str() != engine::OLD
+        })
         .map(|(name, ty)| Offer {
             label: name.clone(),
             kind: CompletionKind::Value,
@@ -629,7 +639,11 @@ fn names(env: &Env, expected: Option<&Type>) -> Vec<Offer> {
         insert: TIME.to_owned(),
         gives: Type::Any,
     });
-    for function in calls() {
+    // FR-AUTO-113 (DR-0070): `old(` is offered, which the field follows
+    // with the values to pick; a value itself is written by typing `#`.
+    for function in
+        calls().filter(|function| function.id != VALUE_AT && (old_call || function.id != OLD_AT))
+    {
         let params = function
             .params
             .iter()
@@ -1117,6 +1131,91 @@ mod tests {
             assert_eq!(contains.insert, "contains(", "{receiver}");
             assert!(contains.detail.ends_with("→ a boolean"), "{receiver}");
         }
+    }
+
+    // FR-AUTO-113 (DR-0070): `old` is offered only as `old(`, once the
+    // field picks what follows it (`OFFER_OLD_CALL`); `value(` never, and
+    // neither after a `.`; `old.<name>` is still read.
+    #[test]
+    fn old_is_offered_and_value_never() {
+        let mut env = env();
+        env.insert(
+            engine::OLD.to_owned(),
+            Type::Record {
+                fields: BTreeMap::from([("status".to_owned(), Type::String)]),
+            },
+        );
+        let olds = |offers: &[Offer]| -> Vec<(CompletionKind, String)> {
+            offers
+                .iter()
+                .filter(|offer| offer.label == "old")
+                .map(|offer| (offer.kind, offer.insert.clone()))
+                .collect()
+        };
+        let on = names(&env, None, true);
+        assert_eq!(olds(&on), [(CompletionKind::Function, "old(".to_owned())]);
+        let off = names(&env, None, false);
+        assert_eq!(olds(&off), []);
+        for offers in [&on, &off] {
+            assert!(!offers.iter().any(|offer| offer.label == "value"));
+        }
+        // What the field is offered now.
+        let offered = complete("ol", 2, &env, None);
+        assert_eq!(labels(&offered).contains(&"old"), OFFER_OLD_CALL);
+        assert!(!OFFER_OLD_CALL);
+        assert!(!labels(&complete("val", 3, &env, None)).contains(&"value"));
+        for receiver in ["status.", "tags.", "\"a\"."] {
+            let offered = complete(receiver, receiver.len(), &env, None);
+            for label in ["value", "old", "user"] {
+                assert!(!labels(&offered).contains(&label), "{receiver} {label}");
+            }
+        }
+        // `old.<name>` of a stored automation.
+        assert_eq!(labels(&complete("old.", 4, &env, None))[0], "status");
+    }
+
+    // FR-AUTO-112 (DR-0070): after a chip, what its address's type takes.
+    #[test]
+    fn after_a_chip_its_type() {
+        let chip =
+            |kind: &str, address: serde_json::Value| format!("{kind}({:?})", address.to_string());
+        let list = chip(
+            "value",
+            serde_json::json!({ "kind": "list", "block": "b1", "in_page": true, "fields": {
+                "checked": { "name": "checked", "type": "boolean" },
+                "label": { "name": "label", "type": "string" }
+            } }),
+        );
+        let entry = chip(
+            "old",
+            serde_json::json!({ "kind": "object", "fields": {
+                "checked": { "name": "checked", "block": "e1", "type": "boolean" },
+                "label": { "name": "label", "block": "e1", "type": "string" }
+            } }),
+        );
+        let status = chip(
+            "old",
+            serde_json::json!({ "kind": "property", "name": "Status", "type": "string" }),
+        );
+        for expression in [format!("{list}."), format!("`${{ {list}.")] {
+            let offered = at_end(&expression, None);
+            for label in ["filter", "count", "sort_by"] {
+                find(&offered, label);
+            }
+            assert!(!labels(&offered).contains(&"checked"), "{expression}");
+        }
+        assert_eq!(
+            labels(&at_end(&format!("{list}.filter(|t| t."), None))[..2],
+            ["checked", "label"]
+        );
+        assert_eq!(
+            labels(&at_end(&format!("{entry}."), None))[..2],
+            ["checked", "label"]
+        );
+        let offered = at_end(&format!("{status}.st"), None);
+        let starts = find(&offered, "starts_with");
+        let end = status.encode_utf16().count() + 3;
+        assert_eq!((starts.from, starts.to), (end - 2, end));
     }
 
     #[test]

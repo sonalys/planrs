@@ -9,13 +9,16 @@
 use std::collections::BTreeMap;
 
 use super::catalog::{
-    Class, Form, Function, Returns, USER, aggregated, functions, takes_function, value_index,
+    Class, Form, Function, OLD_AT, Returns, USER, VALUE_AT, aggregated, functions, takes_function,
+    value_index,
 };
 use super::functions::is_user_id;
 use super::parser::{Expr, Ident, Kind, parse};
 use super::rhai_own::is_rhai_function;
+use super::scan::MAX_ADDRESS_BYTES;
 use super::times::parse_time;
 use super::tokens::{Chars, is_name_char};
+use crate::Handle;
 use crate::dsl::{Checked, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings};
 
@@ -389,7 +392,8 @@ const fn fixed(returns: Returns) -> Option<Type> {
         Returns::Time => Some(Type::Time),
         Returns::Duration => Some(Type::Duration),
         Returns::User => Some(Type::User),
-        Returns::Number
+        Returns::Value
+        | Returns::Number
         | Returns::Item
         | Returns::Same
         | Returns::Merged
@@ -655,6 +659,13 @@ impl<'a> Checker<'a> {
                             if chosen.id == USER {
                                 self.user_id(arg_exprs);
                             }
+                            if matches!(chosen.id, VALUE_AT | OLD_AT) {
+                                return Typed::plain(self.addressed(
+                                    arg_exprs,
+                                    *method,
+                                    (expr.from, expr.to),
+                                ));
+                            }
                             let ty = self.lambdas(chosen, &function.text, arg_exprs, &args, ty);
                             self.zero(chosen, &ty, expr, *method, args.len());
                             ty
@@ -783,6 +794,39 @@ impl<'a> Checker<'a> {
             _ => return,
         };
         self.report(item.from, item.to, severity, message);
+    }
+
+    /// FR-AUTO-112, FR-AUTO-113 (DR-0070): a value of the page is written
+    /// by its address, one text literal naming a value, which the field
+    /// shows as a chip, and has the type the address gives; anything else
+    /// is refused at the argument, and a call after a `.` at the call. The
+    /// label the address holds is read by nothing.
+    fn addressed(&mut self, args: &[Expr], method: bool, call: (usize, usize)) -> Type {
+        const PICK: &str = "type # and pick a value";
+        if method {
+            self.report(
+                call.0,
+                call.1,
+                Severity::Error,
+                format!("A value is written by itself, not after a ‘.’: {PICK}"),
+            );
+            return Type::Any;
+        }
+        let Some(address) = args.first() else {
+            return Type::Any;
+        };
+        let message = match &address.kind {
+            Kind::Str(text) if text.len() > MAX_ADDRESS_BYTES => {
+                format!("A value's address holds at most {MAX_ADDRESS_BYTES} bytes: {PICK}")
+            }
+            Kind::Str(text) => match serde_json::from_str::<Handle>(text) {
+                Ok(handle) => return handle.ty(),
+                Err(_) => format!("This is no value's address: {PICK}"),
+            },
+            _ => format!("A value is written by its address, as text: {PICK}"),
+        };
+        self.report(address.from, address.to, Severity::Error, message);
+        Type::Any
     }
 
     /// FR-AUTO-107: a user is written by their id, as text in the form of
@@ -1692,6 +1736,156 @@ mod tests {
         );
     }
 
+    /// `kind("<address>")`, the address written as a string literal.
+    fn chip(kind: &str, address: &str) -> String {
+        format!("{kind}({address:?})")
+    }
+
+    // FR-AUTO-112, FR-AUTO-113 (DR-0070): a value of the page is written
+    // by its address, which gives its type; `old` alike; anything else is
+    // refused at the argument, and nothing comes of it at run time.
+    #[test]
+    fn values_are_written_by_their_address() {
+        let status = json!({
+            "kind": "property", "name": "Status", "type": "string",
+            "source": { "label": "Status" }
+        })
+        .to_string();
+        let owner = json!({
+            "kind": "property", "name": "Meta", "type": "user", "path": ["owner"]
+        })
+        .to_string();
+        let entry = json!({ "kind": "object", "fields": {
+            "checked": { "name": "checked", "block": "e1", "type": "boolean" },
+            "label": { "name": "label", "block": "e1", "type": "string" }
+        } })
+        .to_string();
+        let list = json!({ "kind": "list", "block": "b1", "in_page": true, "fields": {
+            "checked": { "name": "checked", "type": "boolean" },
+            "label": { "name": "label", "type": "string" }
+        } })
+        .to_string();
+        let untyped = json!({ "kind": "property", "name": "Notes" }).to_string();
+        for kind in ["value", "old"] {
+            assert_eq!(clean(&chip(kind, &status)), Type::String);
+            assert_eq!(clean(&chip(kind, &owner)), Type::User);
+            assert_eq!(clean(&chip(kind, &entry)), checklist());
+            assert_eq!(
+                clean(&chip(kind, &list)),
+                Type::List {
+                    item: Some(Box::new(checklist()))
+                }
+            );
+            assert_eq!(clean(&chip(kind, &untyped)), Type::Any);
+        }
+        // Where its type fits, in a lambda's list and a template too.
+        let expressions = [
+            format!("{} != {}", chip("old", &status), chip("value", &status)),
+            format!("{}.count(|t| t.checked) > 0", chip("value", &list)),
+            format!(
+                "{}.checked && !{}.checked",
+                chip("value", &entry),
+                chip("old", &entry)
+            ),
+            format!(
+                "{} == user(\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\")",
+                chip("value", &owner)
+            ),
+        ];
+        for expression in &expressions {
+            assert_eq!(clean(expression), Type::Boolean, "{expression}");
+        }
+        assert_eq!(
+            clean(&format!("`by ${{{}}}`", chip("value", &status))),
+            Type::String
+        );
+        assert_eq!(
+            only(&chip("value", &status), Some(&Type::Integer)).message,
+            "This gives text; a whole number is needed"
+        );
+        // The label it was picked with is read by nothing.
+        let renamed = json!({
+            "kind": "property", "name": "Status", "type": "string",
+            "source": { "label": "Renamed" }
+        })
+        .to_string();
+        assert_eq!(
+            checked(&chip("value", &renamed)),
+            checked(&chip("value", &status))
+        );
+        // Anything else is refused at its argument.
+        let pick = "type # and pick a value";
+        let as_text = format!("A value is written by its address, as text: {pick}");
+        let no_address = format!("This is no value's address: {pick}");
+        let long = "a".repeat(4_097);
+        for (expression, part, message) in [
+            ("value(status)".to_owned(), "status", &as_text),
+            ("old(\"a\" + \"b\")".to_owned(), "\"a\" + \"b\"", &as_text),
+            ("value(())".to_owned(), "()", &as_text),
+            ("value(\"Status\")".to_owned(), "\"Status\"", &no_address),
+            (chip("value", "{}"), "\"{}\"", &no_address),
+            (
+                chip("old", "{\"kind\":\"property\"}"),
+                "\"{\\\"kind\\\":\\\"property\\\"}\"",
+                &no_address,
+            ),
+            (
+                chip("value", "{\"kind\":\"property\",\"name\":\"S\",\"more\":1}"),
+                "\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"S\\\",\\\"more\\\":1}\"",
+                &no_address,
+            ),
+            (
+                chip("value", &long),
+                long.as_str(),
+                &format!("A value's address holds at most 4096 bytes: {pick}"),
+            ),
+        ] {
+            let (from, to) = span(&expression, part);
+            // The literal's quotes are part of the argument.
+            let (from, to) = if part == long {
+                (from - 1, to + 1)
+            } else {
+                (from, to)
+            };
+            assert_eq!(
+                only(&expression, None),
+                error(from, to, message),
+                "{expression}"
+            );
+        }
+        // After a `.`, at the call.
+        let expression = format!("{status:?}.value()");
+        assert_eq!(
+            only(&expression, None),
+            error(
+                0,
+                expression.encode_utf16().count(),
+                &format!("A value is written by itself, not after a ‘.’: {pick}")
+            )
+        );
+        // No address, or two: a call nothing fits.
+        for expression in ["value()", "old(\"a\", \"b\")"] {
+            assert_eq!(only(expression, None).severity, Severity::Error);
+        }
+        // Run as written, nothing; a value of the automation named `value`
+        // stays a name beside the function.
+        for expression in [
+            chip("value", &status),
+            chip("old", &status),
+            "value(1)".to_owned(),
+        ] {
+            assert_eq!(stored(&expression), Value::Null, "{expression}");
+        }
+        let mut named = env();
+        named.insert("value".to_owned(), Type::Integer);
+        let found = check(
+            &format!("value + 1 > 0 && {} == \"a\"", chip("value", &status)),
+            &named,
+            None,
+        );
+        assert_eq!((found.ty, found.diagnostics), (Type::Boolean, Vec::new()));
+    }
+
     // FR-AUTO-119 (DR-0070): a template is text; each `${…}` is an
     // expression, checked where it is.
     #[test]
@@ -2372,6 +2566,10 @@ mod tests {
             ("format", Class::Text) => &["\"Jan 2, 2006 15:04\""],
             // FR-AUTO-107: only an id written there.
             (USER, _) => &["\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\""],
+            // FR-AUTO-112, FR-AUTO-113: only an address written there.
+            (VALUE_AT | OLD_AT, _) => &[
+                "\"{\\\"kind\\\":\\\"property\\\",\\\"name\\\":\\\"Status\\\",\\\"type\\\":\\\"string\\\"}\"",
+            ],
             (_, Class::Any) => &["1", "\"a\"", "[1]", "true", "today"],
             (_, Class::Text) => &["\"abc\"", "status"],
             (_, Class::Number) => &["2", "2.5"],
@@ -2480,6 +2678,13 @@ mod tests {
                 assert_ne!(found.ty, Type::Any, "{expression}");
                 let value = run(&expression, &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
+                // FR-AUTO-112, FR-AUTO-113: a chip runs as the value the
+                // automation's values give it; as written, nothing.
+                if matches!(function.id, VALUE_AT | OLD_AT) {
+                    assert!(value.is_unit(), "{expression} gave {value:?}");
+                    ran += 1;
+                    continue;
+                }
                 assert!(
                     holds(&value, &found.ty),
                     "{} ({expression}) gave {value:?}, not {}",
@@ -2518,9 +2723,10 @@ mod tests {
                 let found = check(&expression, &env(), None);
                 let value = run(&expression, &values())
                     .unwrap_or_else(|error| panic!("{expression}: {error}"));
-                // FR-AUTO-107: a user is written by their id, which the
-                // checker asks for; a run given nothing gives nothing.
-                if function.id == USER {
+                // FR-AUTO-107, FR-AUTO-112, FR-AUTO-113: a user is written
+                // by their id and a value by its address, which the checker
+                // asks for; a run given nothing gives nothing.
+                if matches!(function.id, USER | VALUE_AT | OLD_AT) {
                     assert_eq!(found.diagnostics.len(), 1, "{expression}: {found:?}");
                     assert!(value.is_unit(), "{expression} gave {value:?}");
                     continue;
