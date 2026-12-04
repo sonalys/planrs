@@ -19,7 +19,9 @@ and status endpoint (`src/controller/automations.rs`,
 `web/src/lib/app/automations.svelte.ts`,
 `web/src/lib/app/automationRuns.ts`, `web/src/lib/app/automationValues.svelte.ts`,
 `web/src/lib/app/automationRunner.ts`, `web/src/lib/api/automationReports.ts`,
-`web/src/lib/components/automations/`, and, for what the picker draws, a
+`web/src/lib/components/automations/`, `web/src/lib/models/expressionDocument.ts`
+and `web/src/lib/editor/userMentionNode.ts` (the expression field's
+document and mention, DR-0069), and, for what the picker draws, a
 view's block preview (`web/src/lib/components/view/ViewBlockPreview.svelte`,
 `viewPreviews.ts`) and the property table's value display
 (`web/src/lib/components/page/PropertyValueDisplay.svelte`). Related specs:
@@ -701,18 +703,18 @@ expression field as the mention a page shows, is
   (`assignees.contains(user("<id>"))`, `!tags.contains("x")`); a value
   that is not there contains nothing (DR-0069).
 
-### Users in the expression field (proposed, DR-0069)
+### Users in the expression field (DR-0069)
 
-These two requirements are not authoritative until the expression field
-is built on them. Until then `FR-AUTO-049` stays as it is: the field is
-text, and a user is written as `user("<id>")` by hand (`FR-AUTO-107`).
+The expression field is an editor of the expression's text in which each
+`user("<id>")` is shown as the mention a page shows; what is stored stays
+the text (`FR-AUTO-107`).
 
-- **FR-AUTO-109** (proposed, DR-0069) When a writer types `@` in an
+- **FR-AUTO-109** When a writer types `@` in an
   expression, outside text and a comment, the system shall list the
   workspace's users, the writer first, narrowed by what is typed after
   the `@`; picking one shall show the user as a mention, as a page shows
   one, and write `user("<id>")` in the expression.
-- **FR-AUTO-110** (proposed, DR-0069) The system shall show each
+- **FR-AUTO-110** The system shall show each
   `user("<id>")` of an expression, to a writer and a reader, as a mention
   with the user's current name, or `@unknown user` for an id no user has:
   a user's rename changes the mention and never the expression, copying and pasting a mention carries its id, and the
@@ -839,21 +841,27 @@ text, and a user is written as `user("<id>")` by hand (`FR-AUTO-107`).
   (both catalog entries, a user's type named `a user`, the comparisons and
   `contains`, a malformed id refused at its text, `user(` offered first);
   `[]user` in "names a list's type as [] and its item's" (`FR-AUTO-100`).
-- `FR-AUTO-109`, `FR-AUTO-110` (proposed, DR-0069) — tests to come with
-  the field: `web/src/lib/models/expressionDocument.test.ts` (an
-  expression read into mentions and back unchanged; `user(` inside text,
-  a comment, or after a `.` kept as text; places before, inside, and after
-  a mention), `ExpressionField.test.ts` (the behaviours of `FR-AUTO-049`
-  kept; a mention from a stored expression, a rename changing the mention
-  and not the expression, `@unknown user`, a problem marked on a
-  mention), and `ExpressionField.browser.test.ts` in Chromium (`@`, a
-  filter, the arrows, and Enter giving a mention and `user("<id>")`;
-  Backspace removing a mention whole and the arrows stepping over it; a
-  suggestion and a problem after a mention on the right text; Escape
-  closing the list only; a new line at the end; a pasted
-  `user("<id>")` becoming a mention; undo). Running app: a condition
-  `assignees.contains(@user)` written by picking, saved, and shown with
-  the user's new name after a rename.
+- `FR-AUTO-109`, `FR-AUTO-110` (DR-0069) —
+  `web/src/lib/models/expressionDocument.test.ts` (an expression read
+  into mentions and back unchanged; `user(` inside text, a comment, after
+  a name character, or after a `.` kept as text; places before, inside,
+  and after a mention; the `@` being typed); `users.test.ts`
+  (`userMentionOptions`: the writer first); `ExpressionField.test.ts`
+  (the behaviours of `FR-AUTO-049` kept; `@` listing the users, the writer
+  first, narrowed, nothing said while one is picked, and Enter writing
+  `user("<id>")`; a mention from a stored expression, in the static line
+  too, a rename changing the mention and not the expression,
+  `@unknown user` to a reader and a writer, a problem marked on a mention
+  and after it); `AutomationsPage.test.ts` (expressions written through
+  the field's editor, a reader's static line); and
+  `ExpressionField.browser.test.ts` in Chromium (`@`, a filter, the
+  arrows, and Enter giving a mention and `user("<id>")`; Backspace
+  removing a mention whole and the arrows stepping over it; a suggestion
+  and a problem after a mention on the right text; Escape closing the
+  list only; a new line at the end; a pasted `user("<id>")` becoming a
+  mention and a copied one its id; undo and redo). Running app: a
+  condition `assignees.contains(@user)` written by picking, saved, and
+  shown with the user's new name after a rename.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration

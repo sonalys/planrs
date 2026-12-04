@@ -1,9 +1,8 @@
 # DR-0069: An expression names a user by their id, `user("<id>")`, shown as the page's mention; the expression field becomes a Tiptap editor
 
-Status: accepted (2026-12-04) for the language (`FR-AUTO-107`,
-`FR-AUTO-108`); proposed for the field (`FR-AUTO-109`, `FR-AUTO-110`)
-until it is built. Amends DR-0063, which chose no editor framework for the
-expression field.
+Status: accepted (2026-12-04), for the language (`FR-AUTO-107`,
+`FR-AUTO-108`) and the field (`FR-AUTO-109`, `FR-AUTO-110`). Amends
+DR-0063, which chose no editor framework for the expression field.
 
 ## Context
 
@@ -124,10 +123,10 @@ The behavior is specified in
   user is compared by id (`FR-AUTO-108`); a run never fails on a bad id
   (`FR-AUTO-107`). The catalog stays the one description of the language
   (`FR-AUTO-046`).
-- **Follow-up** — The field (`FR-AUTO-109`, `FR-AUTO-110`) and its
-  browser test; then the requirements lose their proposed marker. Users
-  in the completer's suggestions for an argument (`.has(` of a list of
-  users) are not offered by type yet.
+- **Follow-up** — Users in the completer's suggestions for an argument
+  (`.has(` of a list of users) are not offered by type yet. A mention is
+  selected whole before the caret passes it with the arrow keys, as in a
+  page; undo takes back a picked user with what was typed just before it.
 
 ## Alternatives considered
 
@@ -160,11 +159,15 @@ The behavior is specified in
   time, `is_user_id`; `src/dsl/service/complete.rs` — `user(` first where
   a user is expected, not after a `.`.
 - `web/src/lib/models/automations.ts` — the type's label in the editor.
-- `web/src/lib/components/automations/ExpressionField.svelte` and, with
-  the field, `web/src/lib/models/expressionDocument.ts`,
-  `web/src/lib/components/automations/expressionEditor.ts`,
-  `web/src/lib/editor/userMentionNode.ts`.
+- `web/src/lib/components/automations/ExpressionField.svelte` (the
+  field, its popup, the static line), `web/src/lib/models/expressionDocument.ts`
+  (text ↔ document, the offset map, the `@` being typed),
+  `web/src/lib/components/automations/expressionEditor.ts` (every Tiptap
+  import of the field, loaded when it mounts),
+  `web/src/lib/editor/userMentionNode.ts`, and `userMentionOptions` in
+  `web/src/lib/models/users.ts` (shared with the page's mention picker).
 - Tests: the crate's `src/dsl/service/` tests named in the spec's
   acceptance criteria, `web/src/lib/models/automations.test.ts` through
-  WASM; with the field, `expressionDocument.test.ts`,
-  `ExpressionField.test.ts`, `ExpressionField.browser.test.ts`.
+  WASM; `expressionDocument.test.ts`, `users.test.ts`,
+  `ExpressionField.test.ts`, `AutomationsPage.test.ts`,
+  `ExpressionField.browser.test.ts`.
