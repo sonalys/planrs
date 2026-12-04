@@ -44,9 +44,9 @@ page a list of its blocks, both read and written inside the page's own
 update, and why a list fires on what it reads and on the entries it gets
 and loses, is
 [DR-0066](../../docs/design/0066-automations-read-the-pages-own-blocks.md).
-Why an expression names a member by its id, `member("<id>")`, shown in the
+Why an expression names a user by their id, `user("<id>")`, shown in the
 expression field as the mention a page shows, is
-[DR-0069](../../docs/design/0069-members-in-expressions.md).
+[DR-0069](../../docs/design/0069-users-in-expressions.md).
 
 ## Actors
 
@@ -687,36 +687,35 @@ expression field as the mention a page shows, is
   as `[]` followed by its item's type with no article (`[]text`,
   `[]whole number`, `[][]text`, `[]{ checked: boolean, label: text }`),
   and `[]anything` when its item's type is not known; every other type
-  keeps its words (`a whole number`, `text`, `an object`).
-- **FR-AUTO-107** The system shall give an expression `member("<id>")`,
-  a member of the workspace written by its id, as a member: of the type a
-  member variable has, fitting wherever one fits. The checker shall refuse
-  an id not written there as text in the form of a member's id (a UUID in
-  lower case), and say so at the argument, with how to write a member: by
+  keeps its words (`a whole number`, `text`, `a user`, `an object`).
+- **FR-AUTO-107** The system shall give an expression `user("<id>")`, a
+  user of the workspace written by their id, as a user: of the type a
+  user variable has, fitting wherever one fits. The checker shall refuse
+  an id not written there as text in the form of a user's id (a UUID in
+  lower case), and say so at the argument, with how to write a user: by
   picking one; a run given anything else (text that is no such id,
   nothing) shall give nothing rather than fail. A value of the automation
-  named `member` stays a name (DR-0069).
-- **FR-AUTO-108** The system shall compare members by their id (`==`,
+  named `user` stays a name (DR-0069).
+- **FR-AUTO-108** The system shall compare users by their id (`==`,
   `!=`, a list's `has`), and give every list `contains`, meaning `has`
-  (`assignees.contains(member("<id>"))`, `!tags.contains("x")`); a value
+  (`assignees.contains(user("<id>"))`, `!tags.contains("x")`); a value
   that is not there contains nothing (DR-0069).
 
-### Members in the expression field (proposed, DR-0069)
+### Users in the expression field (proposed, DR-0069)
 
 These two requirements are not authoritative until the expression field
 is built on them. Until then `FR-AUTO-049` stays as it is: the field is
-text, and a member is written as `member("<id>")` by hand (`FR-AUTO-107`).
+text, and a user is written as `user("<id>")` by hand (`FR-AUTO-107`).
 
 - **FR-AUTO-109** (proposed, DR-0069) When a writer types `@` in an
   expression, outside text and a comment, the system shall list the
-  workspace's members, the writer first, narrowed by what is typed after
-  the `@`; picking one shall show the member as a mention, as a page
-  shows one, and write `member("<id>")` in the expression.
+  workspace's users, the writer first, narrowed by what is typed after
+  the `@`; picking one shall show the user as a mention, as a page shows
+  one, and write `user("<id>")` in the expression.
 - **FR-AUTO-110** (proposed, DR-0069) The system shall show each
-  `member("<id>")` of an expression, to a writer and a reader, as a
-  mention with the member's current name, or `@unknown member` for an id
-  no member has: a member's rename changes the mention and never the
-  expression, copying and pasting a mention carries its id, and the
+  `user("<id>")` of an expression, to a writer and a reader, as a mention
+  with the user's current name, or `@unknown user` for an id no user has:
+  a user's rename changes the mention and never the expression, copying and pasting a mention carries its id, and the
   problems marked (`FR-AUTO-049`) and the suggestions offered land on the
   same text across a mention as without one.
 
@@ -816,44 +815,45 @@ text, and a member is written as `member("<id>")` by hand (`FR-AUTO-107`).
 - `FR-AUTO-049` — `ExpressionField.test.ts` (the list, the arrow keys,
   Enter, Escape kept from the dialog, no list on an empty place, problems
   marked and said after a pause or on leaving, nothing for a sound one).
-- `FR-AUTO-107` — `members_are_written_by_their_id` in
-  `src/dsl/service/check.rs` (a member's type and value, where a member
-  and a list of members are needed, a value named `member` beside the
-  function; an id that is no UUID, one in upper case, a name, nothing, and
-  text built there each refused at the argument; no argument and a number
-  refused at the call; each giving nothing when run anyway);
+- `FR-AUTO-107` — `users_are_written_by_their_id` in
+  `src/dsl/service/check.rs` (a user's type and value, where a user and a
+  list of users are needed, a value named `user` beside the function; an
+  id that is no UUID, one in upper case, a name, nothing, and text built
+  there each refused at the argument; no argument and a number refused at
+  the call; each giving nothing when run anyway);
   `every_entry_gives_what_the_catalog_says` and
   `every_entry_takes_a_value_that_is_not_there` (refused, and nothing at
-  run time); `a_member_is_offered_by_its_id_first_where_one_is_expected` in
-  `src/dsl/service/complete.rs` (`member(` first where a member is
+  run time); `a_user_is_offered_by_their_id_first_where_one_is_expected`
+  in `src/dsl/service/complete.rs` (`user(` first where a user is
   expected, never after a `.`).
-- `FR-AUTO-108` — `members_compare_by_id_and_lists_contain_them` in
-  `src/dsl/service/check.rs` (`==`, `!=`, `has`, and `contains` on members,
+- `FR-AUTO-108` — `users_compare_by_id_and_lists_contain_them` in
+  `src/dsl/service/check.rs` (`==`, `!=`, `has`, and `contains` on users,
   on text, times, numbers, and a mapped list, `!`, nothing containing
   nothing, typed and run; a list given an item of another type refused);
   `a_call_nothing_fits_is_an_error_on_the_call` (both forms of `contains`
   named); `after_a_chain_its_type` and
-  `a_member_is_offered_by_its_id_first_where_one_is_expected` in
+  `a_user_is_offered_by_their_id_first_where_one_is_expected` in
   `src/dsl/service/complete.rs` (`contains` after a list).
-- `FR-AUTO-107`, `FR-AUTO-108` — through WASM, "names a member by its id
-  and finds it in a list" in `web/src/lib/models/automations.test.ts` (both
-  catalog entries, a member's type, the comparisons and `contains`, a
-  malformed id refused at its text, `member(` offered first).
+- `FR-AUTO-107`, `FR-AUTO-108` — through WASM, "names a user by their id
+  and finds them in a list" in `web/src/lib/models/automations.test.ts`
+  (both catalog entries, a user's type named `a user`, the comparisons and
+  `contains`, a malformed id refused at its text, `user(` offered first);
+  `[]user` in "names a list's type as [] and its item's" (`FR-AUTO-100`).
 - `FR-AUTO-109`, `FR-AUTO-110` (proposed, DR-0069) — tests to come with
   the field: `web/src/lib/models/expressionDocument.test.ts` (an
-  expression read into mentions and back unchanged; `member(` inside text,
+  expression read into mentions and back unchanged; `user(` inside text,
   a comment, or after a `.` kept as text; places before, inside, and after
   a mention), `ExpressionField.test.ts` (the behaviours of `FR-AUTO-049`
   kept; a mention from a stored expression, a rename changing the mention
-  and not the expression, `@unknown member`, a problem marked on a
+  and not the expression, `@unknown user`, a problem marked on a
   mention), and `ExpressionField.browser.test.ts` in Chromium (`@`, a
-  filter, the arrows, and Enter giving a mention and `member("<id>")`;
+  filter, the arrows, and Enter giving a mention and `user("<id>")`;
   Backspace removing a mention whole and the arrows stepping over it; a
   suggestion and a problem after a mention on the right text; Escape
   closing the list only; a new line at the end; a pasted
-  `member("<id>")` becoming a mention; undo). Running app: a condition
-  `assignees.contains(@member)` written by picking, saved, and shown with
-  the member's new name after a rename.
+  `user("<id>")` becoming a mention; undo). Running app: a condition
+  `assignees.contains(@user)` written by picking, saved, and shown with
+  the user's new name after a rename.
 - `FR-AUTO-058`, `FR-AUTO-059` — `dates_are_times_with_durations_between_them`
   in the crate (through the real engine and the writes) and the tests of
   `crates/planrs-automation/src/dsl/service/` (every time and duration
@@ -1247,7 +1247,7 @@ text, and a member is written as `member("<id>")` by hand (`FR-AUTO-107`).
   and after a change (reordered, one added, one taken out), and a
   definition that writes only blocks' fields (10,000 rounds found none,
   2026-12-04). The list and number functions (`FR-AUTO-101`–`FR-AUTO-106`)
-  and `member` with ids well and badly written (`FR-AUTO-107`,
+  and `user` with ids well and badly written (`FR-AUTO-107`,
   `FR-AUTO-108`) are among the tokens and the sound expressions, and
   `random_arguments_never_panic_and_end` in `src/dsl/service/lists.rs`
   runs each with seeded extreme, mixed, missing, and wrong arguments and

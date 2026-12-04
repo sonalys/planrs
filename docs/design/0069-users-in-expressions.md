@@ -1,4 +1,4 @@
-# DR-0069: An expression names a member by its id, `member("<id>")`, shown as the page's mention; the expression field becomes a Tiptap editor
+# DR-0069: An expression names a user by their id, `user("<id>")`, shown as the page's mention; the expression field becomes a Tiptap editor
 
 Status: accepted (2026-12-04) for the language (`FR-AUTO-107`,
 `FR-AUTO-108`); proposed for the field (`FR-AUTO-109`, `FR-AUTO-110`)
@@ -8,12 +8,12 @@ expression field.
 ## Context
 
 Members want conditions about people: "the assignees contain me", "the
-owner is not Ana". An expression reads a member variable as its id, which
-is text (DR-0063: "a member reads as text, the id"), so today such a
-condition needs the id written by hand, `owner == "0b7e…"`. Nobody knows
+owner is not Ana". An expression reads a user variable as the user's id,
+which is text (DR-0063: a user value reads as text, its id), so today such
+a condition needs the id written by hand, `owner == "0b7e…"`. Nobody knows
 an id, and writing a name instead breaks on the first rename: the page
-already shows a member as a mention (`@ana`) that keeps the id and draws
-the current name, and the expression should do the same.
+already shows a user as a mention (`@ana`) that keeps the id and draws the
+current name, and the expression should do the same.
 
 Three things must hold:
 
@@ -32,35 +32,40 @@ its text: its value is the text, character by character.
 
 The behavior is specified in
 [`automations.spec.md`](../../crates/planrs-automation/automations.spec.md)
-(`FR-AUTO-107`–`FR-AUTO-110`).
+(`FR-AUTO-100`, `FR-AUTO-107`–`FR-AUTO-110`).
 
 ## Decision
 
-### The language: `member("<id>")`
+### The language: `user("<id>")`
 
-- **A catalog function `member(id)`** gives a member (`Type::User`) from
-  its id. A member stays a value held as text (DR-0063), so
-  `owner == member("<id>")`, `owner == "<id>"`, and
-  `assignees.has(member("<id>"))` compare ids.
-- **Only a literal id.** The checker accepts `member` only with a string
-  literal in the form of a member's id, a UUID in lower case, and refuses
-  anything else at the argument ("‘abc’ is no member's id: type @ and pick
-  a member"). An expression that builds an id (`member(status)`) could
-  not be shown as a mention, and the field could not tell which member it
-  names. The checker does not ask whether the id is a member of the
-  workspace: the language service has no list of members, and an
-  expression stays valid when a member leaves.
-- **Runs never fail on it.** At run time `member` gives the id when it is
+- **A catalog function `user(id)`** gives a user (`Type::User`) from
+  their id. A user stays a value held as text (DR-0063), so
+  `owner == user("<id>")`, `owner == "<id>"`, and
+  `assignees.has(user("<id>"))` compare ids.
+- **The type is named "user" in words** (`a user`, `[]user`, `users`),
+  in the checker's messages, the completer's details, and the editor's
+  labels alike (`FR-AUTO-100`). It was "member", which reads as a role in
+  a workspace rather than the person a value names; the function and the
+  type now say the same.
+- **Only a literal id.** The checker accepts `user` only with a string
+  literal in the form of a user's id, a UUID in lower case, and refuses
+  anything else at the argument ("‘abc’ is no user's id: type @ and pick a
+  user"). An expression that builds an id (`user(status)`) could not be
+  shown as a mention, and the field could not tell which user it names.
+  The checker does not ask whether the id is a user of the workspace: the
+  language service has no list of users, and an expression stays valid
+  when someone leaves.
+- **Runs never fail on it.** At run time `user` gives the id when it is
   one and nothing otherwise (`FR-AUTO-046`), so a definition written by
   another client, or by hand, never fails a run because of it.
 - **`contains` on any list means `has`.** People write "assignees contains
   me"; a new catalog entry, `contains` over a list and an item, types it as
   `has` does, and Rhai's own array `contains` runs it. `().contains(x)` is
   false, as for text.
-- **`member` is not reserved.** Functions and values have their own names
-  in Rhai: a variable called `member` still reads as itself.
-- **Completion** offers `member(` first where a member is expected, and
-  never after a `.` (`"…".member()` names no one the field can show).
+- **`user` is not reserved.** Functions and values have their own names
+  in Rhai: a variable called `user` still reads as itself.
+- **Completion** offers `user(` first where a user is expected, and never
+  after a `.` (`"…".user()` names no one the field can show).
 
 ### The field: a Tiptap editor whose document maps to the text
 
@@ -70,16 +75,16 @@ The behavior is specified in
   break as text, its own undo history. A mention is the page's own
   `userMention` node (moved to a module of its own so the field does not
   load the page's extensions), drawn `@<current username>`, or
-  `@unknown member` for an id no member has.
+  `@unknown user` for an id no user has.
 - **The expression is the stored value; the document is a view of it.**
   Loading reads the text into a document: each exact
-  `member("<lower-case uuid>")` outside text and comments, and not after a
+  `user("<lower-case uuid>")` outside text and comments, and not after a
   name character or a `.`, becomes a mention holding the id; everything
   else stays text. Writing turns the document back into the text, a
-  mention into `member("<id>")`. The round trip is lossless, so an
+  mention into `user("<id>")`. The round trip is lossless, so an
   expression nobody edits is never rewritten.
 - **An offset map** translates between the two: a mention is one position
-  in the document and the length of `member("<id>")` in the text. The
+  in the document and the length of `user("<id>")` in the text. The
   checker's problems and the completer's ranges (UTF-16 offsets in the
   text) map onto the document, and the caret maps back for the completer;
   a text offset inside a mention snaps to its edges.
@@ -89,10 +94,10 @@ The behavior is specified in
   Custom Highlight ranges and their `<mark>` fallback. Decorations are held
   while an input method composes.
 - **Copy and paste carry the id.** The clipboard's plain text holds
-  `member("<id>")`; pasted text is read like a stored expression, so a
+  `user("<id>")`; pasted text is read like a stored expression, so a
   pasted id becomes a mention.
-- **`@` picks a member.** Outside text and comments, `@` lists the
-  workspace's members (the writer first), filtered by what follows; picking
+- **`@` picks a user.** Outside text and comments, `@` lists the
+  workspace's users (the writer first), filtered by what follows; picking
   one inserts a mention. The list shares the field's popup with the
   completions.
 - **Loaded lazily.** All of the field's Tiptap imports sit in one module
@@ -110,25 +115,26 @@ The behavior is specified in
 - **Negative** — A second Tiptap schema to keep beside the page's, and an
   offset map between text and document that every range crosses. jsdom
   cannot measure a caret, so the field needs a browser test. A core cached
-  offline before this change does not know `member`: a run there fails
-  with the engine's reason until the app updates.
+  offline before this change does not know `user`: a run there fails with
+  the engine's reason until the app updates. Messages that named the type
+  "a member" now say "a user".
 - **Invariants** — The stored expression is text the language reads; the
   field never stores anything the checker and the engine do not read. An
   expression the writer does not edit is not rewritten by loading it. A
-  member is compared by id (`FR-AUTO-108`); a run never fails on a bad id
+  user is compared by id (`FR-AUTO-108`); a run never fails on a bad id
   (`FR-AUTO-107`). The catalog stays the one description of the language
   (`FR-AUTO-046`).
 - **Follow-up** — The field (`FR-AUTO-109`, `FR-AUTO-110`) and its
-  browser test; then the requirements lose their proposed marker. Members
+  browser test; then the requirements lose their proposed marker. Users
   in the completer's suggestions for an argument (`.has(` of a list of
-  members) are not offered by type yet.
+  users) are not offered by type yet.
 
 ## Alternatives considered
 
 - **A textarea with chips drawn over it** — the text under a chip is still
-  `member("<id>")`, so the caret, selection, Backspace, and a screen
-  reader all walk through the id; keeping an overlay aligned with wrapped
-  text is fragile.
+  `user("<id>")`, so the caret, selection, Backspace, and a screen reader
+  all walk through the id; keeping an overlay aligned with wrapped text is
+  fragile.
 - **A custom `contenteditable`** — atomic inline nodes, selection,
   undo, paste, and input methods would be written again, where the page
   already depends on ProseMirror for all of them.
@@ -136,19 +142,24 @@ The behavior is specified in
   framework beside the page's, and its widgets would not be the page's
   mention.
 - **Names instead of ids (`@ana` in the text)** — breaks on a rename and
-  on two members of one name.
-- **Accept any text in `member(…)`** — the field could not show an
+  on two people of one name.
+- **Accept any text in `user(…)`** — the field could not show an
   expression-built id as a mention, and a typo would be found only when a
   run compares nothing.
+- **`member("<id>")`, and the type named "member"** — first written so;
+  "member" names a role in a workspace, and a value names the person, a
+  user.
 
 ## Code anchors
 
-- `crates/planrs-automation/src/dsl/service/catalog.rs` — the `member`
-  and `contains_item` entries, `Returns::Member`.
+- `crates/planrs-automation/src/dsl/service/catalog.rs` — the `user` and
+  `contains_item` entries, `Returns::User`, `USER`;
+  `crates/planrs-automation/src/dsl/mod.rs` — the type's words.
 - `crates/planrs-automation/src/dsl/service/check.rs` — the literal id
-  check of a `member` call; `src/dsl/service/functions.rs` — `member` at
-  run time, `is_member_id`; `src/dsl/service/complete.rs` — `member(`
-  first where a member is expected, not after a `.`.
+  check of a `user` call; `src/dsl/service/functions.rs` — `user` at run
+  time, `is_user_id`; `src/dsl/service/complete.rs` — `user(` first where
+  a user is expected, not after a `.`.
+- `web/src/lib/models/automations.ts` — the type's label in the editor.
 - `web/src/lib/components/automations/ExpressionField.svelte` and, with
   the field, `web/src/lib/models/expressionDocument.ts`,
   `web/src/lib/components/automations/expressionEditor.ts`,
