@@ -710,8 +710,11 @@ by its id and show its name, and the Context says so.
   (`FR-PROP-090`), `only_a_property_both_roots_hold_under_its_id_is_read`
   (a system key and a property stored by name before not read as user
   properties; `FR-PROP-091`, `FR-PROP-095`, `FR-PROP-097`),
-  `the_projection_maps_a_name_to_its_oldest_property` (`FR-PROP-094`),
+  `the_projection_maps_a_name_to_its_oldest_property` and
+  `the_listing_is_oldest_first` (`FR-PROP-094`),
   `a_create_after_a_removal_makes_a_new_property` (`FR-PROP-098`),
+  `a_create_meeting_a_concurrent_removal_follows_client_order` (a create
+  by a device that had not seen the removal: `FR-PROP-089`, `FR-PROP-098`),
   `a_property_named_like_a_system_key_is_left_out_of_the_projection`
   (`FR-PROP-099`), and
   `a_create_and_a_rename_refuse_an_empty_a_reserved_and_a_shown_name`

@@ -798,7 +798,8 @@ have ids; from package 6a the properties of a page do too.
   `name` that is a string, non-empty once trimmed, reads as a property
   named by its id; `created` is read only when it is a finite number of at
   least 0 (a NaN, an infinity, a negative number, a string, or a BigInt
-  reads as absent).
+  no JavaScript number holds exactly reads as absent; Yrs decodes a
+  BigInt as an integer, so a smaller one, `5n`, reads as its number).
 - **Names: one trim, no normalization, unique where they are made.** A
   name is trimmed of its leading and trailing characters of Unicode's
   White_Space property and U+FEFF, the same rule in Rust and in JS (not
@@ -839,9 +840,14 @@ have ids; from package 6a the properties of a page do too.
     creates "Status"): both are kept and shown, each by its id.
   - A removal that meets a concurrent rename, or a concurrent value edit,
     keeps the property removed: a names entry or a value alone is not read.
-    A removal that meets both from one device can lose, when Yjs orders
-    that device's names entry after the tombstone: the property comes back
-    with that device's name and value.
+    A removal that meets both, from one device or from two, can lose: when
+    Yjs orders the rename's names entry after the tombstone, the property
+    comes back with that name and the edited value (the removal deleted
+    only the value it had seen).
+  - A removal meets a create the same way when a device that has not seen
+    the removed property creates its name: both write the derived id, and
+    when Yjs orders the create's names entry after the tombstone, the
+    created property is read, with its own value.
 - **Readers read by id.** The core's API reads and writes properties by
   id: `get_properties` gives each property's id, name, and value; a create
   takes a name and returns the id; a rename, a value write, and a removal
@@ -906,25 +912,41 @@ Settled with package 6a-2 (the core, which nothing calls until 6a-3):
   `White_Space` and U+FEFF) rather than calling either language's trim; a
   test holds the list to Rust's `char::is_whitespace` plus U+FEFF over
   every code point. `trimPropertyName` exports it to the browser.
-- **Both ids come from the `uuid` crate** (features `v4`, `v5`, `js`,
-  shared by the server and the WASM build): v5 hashes with `sha1_smol`, and
-  v4 draws from the browser's `crypto.getRandomValues` in WASM and the
-  operating system's source on the server.
+- **Both ids are built with the `uuid` crate** (features `v5` and `js`,
+  shared by the server and the WASM build; `js` gives the workspace's `v7`
+  its source of randomness in WASM): v5 hashes with `sha1_smol`; a v4 is
+  built from 16 bytes `getrandom` draws (the browser's
+  `crypto.getRandomValues` in WASM, the operating system's source on the
+  server). A draw that fails is an error, `NoPropertyId`, never a panic,
+  which in WASM would trap the core.
 - **An id is read only when it is a lower-case hyphenated UUID**: a names
   entry under any other key (a system key's among them) names no property,
   so no system key is ever read as a user property (`FR-PROP-091`).
 - **`created` written** is the creating device's clock in ms when it lies
-  between 0 and 2^53 − 1, and absent otherwise; read, an integer no
-  JavaScript number holds exactly (what a BigInt is once Yrs decodes it)
-  is absent, as NaN, the infinities, negatives, and non-numbers are; -0
-  reads as 0.
+  between 0 and 2^53 − 1, and absent otherwise; the clock a browser hands
+  (`created_from_js_clock`) is truncated to whole ms, and one that is NaN
+  (`+undefined`), an infinity, or negative stores no `created`. Read, an
+  integer no JavaScript number holds exactly is absent, whether it was
+  stored as a number or as a BigInt (Yrs decodes both to an integer, so a
+  BigInt a number holds, `5n`, reads as 5), as NaN, the infinities,
+  negatives, and non-numbers are; -0 reads as 0.
 - **A rename keeps the whole entry** (its `created` and any field another
   writer stored) and sets only `name`; an unchanged entry writes nothing.
-- **The removal that meets a rename and a value edit from one device**
-  follows Yrs's order of the two clients, the larger client id last: the
-  remover last keeps it removed; the editor last brings it back with the
-  editor's name and value (fixed-client tests in
+- **The removal that meets a rename and a value edit** follows Yrs's
+  order of the remover's and the renamer's clients, the larger client id
+  last, whichever device edited the value: the remover last keeps it
+  removed; the renamer last brings it back with the new name and the
+  edited value. A create meeting a removal of its derived id follows the
+  creator's and the remover's order the same way (fixed-client tests in
   `src/crdt/property_ids/tests.rs`).
+- **The by-id listing is oldest first**, in the projection's order
+  (`created`, absent last, then id), so the server and the browser list a
+  page's properties alike. Reading stays linear; the order adds a sort's
+  comparisons, counted beside it in the test of `NFR-RELIABILITY-041`.
+- **The names root is live from this package**: every document registers
+  it, and on the server a change to it, a rename or an entry another
+  writer leaves, flips `take_properties_changed` and the `properties`
+  section change, as a change of `map:properties` does.
 - **A create refuses** an empty name, a system key's, and one a property
   read on the page shows (`FR-PROP-100`), as a rename does for a name
   another property shows; a write by an id the page does not read is
@@ -971,8 +993,9 @@ Settled with package 6a-2 (the core, which nothing calls until 6a-3):
   name, header, and scalar value are then one device's by Yjs's order of
   clients, not the later write (l). Removing a property leaves a tombstone,
   so creating its name again makes a new property and references to the
-  removed one stay missing; a removal that meets a rename and a value edit
-  from one device can lose to them (l). The properties of documents other
+  removed one stay missing; a removal that meets a rename and a value
+  edit, from one device or two, can lose to them, as it can to a create
+  of the name by a device that had not seen the removed property (l). The properties of documents other
   than pages keep their names until DR-0060 stages 3–4.
   Four wire version bumps (packages 5, 6, 6a, and 8), each reloading open
   tabs.
