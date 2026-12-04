@@ -1,0 +1,7 @@
+{
+  "canonical": true,
+  "input": "stored",
+  "limits": "body",
+  "richText": true,
+  "scope": "value"
+}

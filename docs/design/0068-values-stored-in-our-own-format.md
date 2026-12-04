@@ -672,11 +672,13 @@ Settled with package 2 (the fixtures):
   texts merged, the forbidden characters left out); the raw stored tree is
   only in the input. An input that is not rich text reads as the value a
   writer stores for literal text.
-- **The name says how a fixture is checked.** A first word `body` or
-  `labels` is a page's body or labels root, any other a value; the word
-  `unknown` or `misfit` (content the format does not list, a content rule
-  broken) marks a tree `is_canonical_v1` refuses, every other is canonical;
-  a first word `literal` is not rich text.
+- **Each fixture states how it is checked**, in `<name>.meta.json`, never
+  by its name: `input` (`xml` or `stored`), `scope` (`value`, `body`, or
+  `labels`: where its tree lies, for `is_canonical_v1`), `limits` (`value`,
+  `body`, or `label`: what holds the input, nothing, a body's `section`, or
+  a label's `doc`, and so how deep it may nest), `richText` (whether the
+  input is rich text rather than literal text), and `canonical` (whether
+  its tree is canonical v1).
 - **Written by the crate, never by hand.**
   `UPDATE_RICHTEXT_FIXTURES=1 scripts/cargo test -p planrs-richtext --test fixtures`
   writes every file, `names.json`, and `MANIFEST.sha256` (in `sha256sum`'s
