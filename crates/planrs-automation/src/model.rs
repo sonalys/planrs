@@ -58,17 +58,22 @@ pub enum ValueType {
     Color,
 }
 
-/// One stored value: a property of a document, and its type when the
-/// editor knew it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// One stored value: a property of a document, or a field of a block of
+/// the automation's own document, and its type when the editor knew it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Slot {
-    /// The property's name.
+    /// The property's name, or the field's for a block's.
     pub name: String,
     /// Another document (a table row, a checklist entry; DR-0063); none
     /// for the automation's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
+    /// A block of the automation's own document whose field `name` is
+    /// (DR-0060 stage 2, DR-0066): a checklist entry's `checked`. Never
+    /// with `document` or `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
     /// The type of the value, as the editor saw it. What is stored may have
     /// changed since: it tells the checker what to expect, not the run.
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
@@ -87,18 +92,28 @@ impl Slot {
     /// Where the value is.
     #[must_use]
     pub fn location(&self) -> Location {
-        Location {
-            block: None,
-            document: self
-                .document
-                .as_deref()
+        let id = |id: &Option<String>| {
+            id.as_deref()
                 .map(str::trim)
-                .filter(|document| !document.is_empty())
-                .map(str::to_owned),
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+        };
+        Location {
+            list: None,
+            document: id(&self.document),
+            // A block is named by its id as the page holds it, spaces and
+            // all: the core names members by the ids it reads (DR-0067).
+            block: self.block.clone().filter(|block| !block.trim().is_empty()),
             property: self.name.trim().to_owned(),
             // A key is the dictionary's as written, spaces too.
             path: self.path.clone(),
         }
+    }
+
+    /// Whether it is a field of a block of the automation's own document.
+    #[must_use]
+    pub fn is_block_field(&self) -> bool {
+        self.block.is_some()
     }
 
     /// The type an expression reads it as.
@@ -120,6 +135,8 @@ pub enum Handle {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         document: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<String>,
         #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
         value_type: Option<ValueType>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,12 +156,19 @@ pub enum Handle {
         source: Option<serde_json::Value>,
     },
     /// A whole checklist or table (DR-0065): a list of objects, one a
-    /// member (an entry, a row), each in a document of its own. The device
-    /// that runs the automation looks its members up ([`Members`]);
-    /// `fields` gives each field's property and type in a member.
+    /// member (an entry, a row). Its members are looked up when it runs
+    /// ([`Members`]); `fields` gives each field's property, or a block's
+    /// field, and type in a member.
     List {
         /// The block whose members it holds.
         block: String,
+        /// Whether its members are blocks inside `block` in the
+        /// automation's own document, each field a field of the member
+        /// (DR-0066): a checklist of the page, whose entries the core reads
+        /// inside the write. Otherwise each member is a document of its own,
+        /// looked up on the device.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        in_page: bool,
         fields: BTreeMap<String, Slot>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source: Option<serde_json::Value>,
@@ -159,19 +183,28 @@ pub type Members = BTreeMap<String, Vec<BTreeMap<String, Slot>>>;
 /// The most members a list holds in a run: the engine's array cap.
 pub const MAX_MEMBERS: usize = 1_000;
 
+/// The names a block's field may not have: what a block read whole holds
+/// besides its fields (DR-0060), and an entry's page.
+pub const BLOCK_KEYS: [&str; 4] = ["id", "type", "parent", "page"];
+
 /// Where a value is: a property of the automation's own document
 /// (`document` none) or of another, or a value inside it (`path`, the keys
-/// of dictionaries from the property in; DR-0065); or the property in
-/// every member of a list (`block`), whichever documents they are.
+/// of dictionaries from the property in; DR-0065); a field of a block of
+/// the automation's own document (`block`, DR-0066); or the property or
+/// field in every member of a list (`list`), whichever they are. A list's
+/// own place, with no property, is what it holds: its members, which a
+/// trigger may watch get and lose one (FR-AUTO-056).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Location {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<String>,
     pub property: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub path: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub block: Option<String>,
+    pub list: Option<String>,
 }
 
 impl Location {
@@ -180,29 +213,45 @@ impl Location {
     pub const fn property(document: Option<String>, property: String) -> Self {
         Self {
             document,
+            block: None,
             property,
             path: Vec::new(),
-            block: None,
+            list: None,
         }
     }
 
-    /// The property the value is in, whole: where it is stored.
+    /// A field of a block of the automation's own document (DR-0066).
+    #[must_use]
+    pub const fn field(block: String, field: String) -> Self {
+        Self {
+            document: None,
+            block: Some(block),
+            property: field,
+            path: Vec::new(),
+            list: None,
+        }
+    }
+
+    /// The property or field the value is in, whole: where it is stored.
     #[must_use]
     pub fn whole(&self) -> Self {
-        Self::property(self.document.clone(), self.property.clone())
+        Self {
+            path: Vec::new(),
+            ..self.clone()
+        }
     }
 
     /// Whether a write to one changes the other: the same value, or one
     /// inside the other. A list's members are not known before it runs, so
-    /// its property overlaps the same property of its list and of any other
-    /// document (FR-AUTO-079).
+    /// its field overlaps the same field of its list and the same property
+    /// or field of any other document or block (FR-AUTO-079).
     #[must_use]
     pub fn overlaps(&self, other: &Self) -> bool {
-        let same_place = match (&self.block, &other.block) {
+        let same_place = match (&self.list, &other.list) {
             (Some(mine), Some(theirs)) => mine == theirs,
-            (Some(_), None) => other.document.is_some(),
-            (None, Some(_)) => self.document.is_some(),
-            (None, None) => self.document == other.document,
+            (Some(_), None) => other.document.is_some() || other.block.is_some(),
+            (None, Some(_)) => self.document.is_some() || self.block.is_some(),
+            (None, None) => self.document == other.document && self.block == other.block,
         };
         same_place
             && self.property == other.property
@@ -232,6 +281,7 @@ impl Handle {
             Self::Property {
                 name,
                 document,
+                block,
                 value_type,
                 item_type,
                 path,
@@ -241,6 +291,7 @@ impl Handle {
                 Slot {
                     name: name.clone(),
                     document: document.clone(),
+                    block: block.clone(),
                     value_type: *value_type,
                     item_type: *item_type,
                     path: path.clone(),
@@ -295,22 +346,45 @@ impl Handle {
         source.as_ref()?.get("label")?.as_str()
     }
 
-    /// Where a field of a list is in each of its members: its property, in
-    /// every member of the block (DR-0065). None for a value that is no list.
+    /// Where a field of a list is in each of its members: its property or
+    /// field, in every member of the block (DR-0065). None for a value that
+    /// is no list.
     #[must_use]
     pub fn list_locations(&self, field: Option<&str>) -> Option<Vec<Location>> {
         let Self::List { block, fields, .. } = self else {
             return None;
         };
         let place = |slot: &Slot| Location {
-            block: Some(block.trim().to_owned()),
+            list: Some(block.trim().to_owned()),
             document: None,
+            block: None,
             ..slot.location()
         };
         match field {
             None => Some(fields.values().map(place).collect()),
             Some(field) => fields.get(field).map(|slot| vec![place(slot)]),
         }
+    }
+
+    /// What a list holds, as a place a trigger watches get and lose a
+    /// member (FR-AUTO-056, DR-0066): its own, with no property, which no
+    /// write reaches. None for a value that is no list.
+    #[must_use]
+    pub fn members_location(&self) -> Option<Location> {
+        let Self::List { block, .. } = self else {
+            return None;
+        };
+        Some(Location {
+            list: Some(block.trim().to_owned()),
+            ..Location::property(None, String::new())
+        })
+    }
+
+    /// Whether it is a list of blocks of the automation's own document
+    /// (DR-0066).
+    #[must_use]
+    pub const fn is_list_in_page(&self) -> bool {
+        matches!(self, Self::List { in_page: true, .. })
     }
 }
 
@@ -363,11 +437,13 @@ impl Automation {
 
     /// Whether it uses a value of another document: it then runs beside
     /// the write that triggers it, on the device, not inside it (DR-0063).
-    /// A list's members are documents of their own (DR-0065).
+    /// A list's members are documents of their own (DR-0065), unless they
+    /// are blocks of the page (DR-0066); a page one of those points at is
+    /// found when it runs.
     #[must_use]
     pub fn uses_other_documents(&self) -> bool {
         self.context.values().any(|handle| {
-            matches!(handle, Handle::List { .. })
+            matches!(handle, Handle::List { in_page: false, .. })
                 || handle
                     .slots()
                     .iter()

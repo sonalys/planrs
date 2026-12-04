@@ -5,7 +5,6 @@ import {
   newSectionId,
   tryColumnId,
   type ColumnId,
-  type DocumentId,
   type SectionId,
 } from '@/lib/models/ids'
 import type { TableSectionConfig } from '@/lib/models/types'
@@ -173,11 +172,11 @@ describe('a copied canvas', () => {
   it('pastes as a canvas of its own with the objects the page copied for it', async () => {
     const copy = newDocumentId()
     const asked: unknown[] = []
-    const sections = await pageSectionsFromClipboard(
+    const { sections } = await pageSectionsFromClipboard(
       [{ type: 'canvas', canvas }],
       {
         newSectionId,
-        createChecklist: async () => null,
+        checklists: true,
         cloneTable: async (source) => source,
         cloneCanvas: async (source, sectionId) => {
           asked.push(source, sectionId)
@@ -195,22 +194,18 @@ describe('a copied canvas', () => {
 })
 
 describe('pasting page blocks', () => {
-  // FR-SECTION-059
+  // FR-SECTION-059, FR-CHECK-047
   it('rebuilds the blocks in order with ids of their own', async () => {
-    const list = newDocumentId()
     const cloned: TableSectionConfig = { ...table, rows: [] }
     const ids: SectionId[] = []
     const asked: unknown[] = []
-    const sections = await pageSectionsFromClipboard(blocks, {
+    const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId: () => {
         const id = newSectionId()
         ids.push(id)
         return id
       },
-      createChecklist: async (entries) => {
-        asked.push(entries)
-        return list
-      },
+      checklists: true,
       cloneTable: async (source, sectionId) => {
         asked.push(source)
         // The copies of the table's rows are made for the pasted block.
@@ -219,63 +214,75 @@ describe('pasting page blocks', () => {
       },
     })
 
+    // The checklist block's id, then its two entries' ids.
     expect(sections).toEqual([
       { id: ids[0], type: 'text', value: '<h2>Heading</h2>' },
       { id: ids[1], type: 'text', value: '<p>One</p><p>Two</p>' },
-      // FR-CHECK-041, FR-CHECK-054: a pasted checklist is a checklist block
-      // with a list of its own.
-      { id: ids[2], type: 'checklist', checklist: { $ref: list } },
-      { id: ids[3], type: 'table', table: cloned },
-      { id: ids[4], type: 'view', view: { $ref: SOURCE, block: SOURCE_BLOCK } },
+      // FR-CHECK-041, FR-CHECK-054, DR-0060: a pasted checklist is a
+      // checklist block holding entries of its own, and names no list.
+      { id: ids[2], type: 'checklist' },
+      { id: ids[5], type: 'table', table: cloned },
+      { id: ids[6], type: 'view', view: { $ref: SOURCE, block: SOURCE_BLOCK } },
     ])
-    expect(new Set(ids).size).toBe(5)
-    expect(asked).toEqual([
-      (blocks[2] as { entries: unknown }).entries,
-      table,
+    expect(new Set(ids).size).toBe(7)
+    // FR-CHECK-040, FR-CHECK-047: new entry blocks with the copied labels,
+    // checked states, and indents, naming nothing they were copied from.
+    expect(inside).toEqual([
+      {
+        block: { id: ids[3], type: 'entry', checked: true, label: 'First' },
+        parent: ids[2],
+      },
+      {
+        block: { id: ids[4], type: 'entry', checked: false, label: 'Sec', indent: 1 },
+        parent: ids[2],
+      },
     ])
+    expect(asked).toEqual([table])
   })
 
-  // FR-CHECK-054
-  it('makes a new list for each paste of a whole checklist block', async () => {
-    // An entry of the copied block's list: only its entries are on the
-    // clipboard, never the list itself.
+  // FR-CHECK-054, FR-CHECK-071
+  it('makes new entries for each paste of a whole checklist block, pointing ones at the same page', async () => {
+    // Only the copied entries are on the clipboard, never the block.
     const entries = [
+      { html: 'Pack', text: 'Pack', indent: 2, done: true },
       {
-        html: 'Pack',
-        text: 'Pack',
-        reference: { $ref: ROW, label: 'title', done: 'done' },
+        html: 'Plan',
+        text: 'Plan',
+        indent: 2,
+        page: { $ref: ROW, label: 'title', done: 'done' },
       },
     ]
-    const made: DocumentId[] = []
     const paste = () =>
       pageSectionsFromClipboard([{ type: 'checklist', entries }], {
         newSectionId,
-        createChecklist: async () => {
-          const list = newDocumentId()
-          made.push(list)
-          return list
-        },
+        checklists: true,
         cloneTable: async (source) => source,
       })
-    const [first] = await paste()
-    const [second] = await paste()
-    expect(first).toMatchObject({
-      type: 'checklist',
-      checklist: { $ref: made[0] },
-    })
-    expect(second).toMatchObject({
-      type: 'checklist',
-      checklist: { $ref: made[1] },
-    })
-    expect(made[0]).not.toBe(made[1])
-    expect(first?.view).toBeUndefined()
+    const first = await paste()
+    const second = await paste()
+    expect(first.sections[0]?.id).not.toBe(second.sections[0]?.id)
+    expect(first.sections[0]?.view).toBeUndefined()
+    const firstIds = first.inside.map(({ block }) => (block as { id: string }).id)
+    const secondIds = second.inside.map(({ block }) => (block as { id: string }).id)
+    expect(firstIds.some((id) => secondIds.includes(id))).toBe(false)
+    // A checklist of its own: the first entry at the top, the next at most
+    // one deeper; the one that pointed at a page points at it again.
+    expect(first.inside.map(({ block }) => block)).toEqual([
+      { id: firstIds[0], type: 'entry', checked: true, label: 'Pack' },
+      {
+        id: firstIds[1],
+        type: 'entry',
+        page: { $ref: ROW, label: 'title', done: 'done' },
+        indent: 1,
+      },
+    ])
   })
 
   // FR-SECTION-059
-  it('leaves out a checklist that could not be created', async () => {
-    const sections = await pageSectionsFromClipboard(blocks, {
+  it('leaves out a checklist the page cannot hold, or one with no text', async () => {
+    const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId,
-      createChecklist: async () => null,
+      checklists: false,
       cloneTable: async (source) => source,
     })
     expect(sections.map((section) => section.type)).toEqual([
@@ -284,6 +291,12 @@ describe('pasting page blocks', () => {
       'table',
       'view',
     ])
+    expect(inside).toEqual([])
+    const empty = await pageSectionsFromClipboard(
+      [{ type: 'checklist', entries: [{ html: '', text: ' ' }] }],
+      { newSectionId, checklists: true, cloneTable: async (source) => source },
+    )
+    expect(empty).toEqual({ sections: [], inside: [] })
   })
 })
 
@@ -359,9 +372,9 @@ describe('copied image blocks', () => {
         },
       ]),
     )
-    const sections = await pageSectionsFromClipboard(blocks ?? [], {
+    const { sections } = await pageSectionsFromClipboard(blocks ?? [], {
       newSectionId,
-      createChecklist: async () => null,
+      checklists: true,
       cloneTable: async (table) => table,
     })
     expect(sections.map((section) => section.image)).toEqual([
@@ -377,9 +390,9 @@ describe('copied image blocks', () => {
         { type: 'image', image: { blob, width: 10, height: 20, alt: 'Plan' } },
       ]),
     )
-    const sections = await pageSectionsFromClipboard(blocks ?? [], {
+    const { sections } = await pageSectionsFromClipboard(blocks ?? [], {
       newSectionId,
-      createChecklist: async () => null,
+      checklists: true,
       cloneTable: async (table) => table,
     })
     expect(sections).toEqual([
@@ -492,7 +505,7 @@ describe('copied link blocks', () => {
       { type: 'link', link: { href: 'https://example.com/d' } },
       { type: 'link', link: { href: 'https://example.com/e' } },
     ])
-    const sections = await pageSectionsFromClipboard(
+    const { sections } = await pageSectionsFromClipboard(
       parsePageClipboard(
         serializePageClipboard([
           { type: 'link', link: { href: 'https://example.com/a', align: 'right' } },
@@ -500,7 +513,7 @@ describe('copied link blocks', () => {
       ) ?? [],
       {
         newSectionId,
-        createChecklist: async () => null,
+        checklists: true,
         cloneTable: async (table) => table,
       },
     )
@@ -567,9 +580,9 @@ describe('copied link blocks', () => {
         { type: 'link', link: { href: 'https://example.com/a', preview } },
       ]),
     )
-    const sections = await pageSectionsFromClipboard(blocks ?? [], {
+    const { sections } = await pageSectionsFromClipboard(blocks ?? [], {
       newSectionId,
-      createChecklist: async () => null,
+      checklists: true,
       cloneTable: async (table) => table,
     })
     expect(sections).toEqual([

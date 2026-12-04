@@ -5,6 +5,7 @@ import {
   readCanvasOverlays,
   writeCanvasOverlay,
 } from '@/lib/collab/canvasObjects'
+import { normalizePageBlock } from './blockFields'
 import { canvasOrders, remappedArrowEnds } from './canvas'
 import {
   CANVAS_BLOCK_PROPERTY,
@@ -25,7 +26,10 @@ import type {
  * of it (FR-DOC-011): its checklist entries, the list of each checklist block
  * with its entries (FR-CHECK-054), and the rows of its tables. Each of those gets
  * its own copy, so the duplicate shares nothing editable with the original.
- * Pages that the original merely links to are left shared.
+ * Pages that the original merely links to are left shared. A checklist whose
+ * entries are blocks of the page (DR-0060) needs nothing here: its entries
+ * come with the page's state, and an entry that points at a page keeps
+ * pointing at it (FR-CHECK-048, FR-CHECK-050).
  *
  * A document is a part of the one it is placed under, and of no other
  * (DR-0023): a view of another page's checklist is a link. A table row also
@@ -276,8 +280,13 @@ export async function planDeepClone(
     }
   }
 
-  const blocks: PageSectionEntry[] = snapshot.blocks ?? []
-  for (const [index, block] of blocks.entries()) {
+  const blocks: readonly unknown[] = snapshot.blocks ?? []
+  for (const [index, stored] of blocks.entries()) {
+    // DR-0067: each block is read as the app draws it, a name holding
+    // another type as its zero value; a block written back keeps every
+    // other name as stored.
+    const block = normalizePageBlock(stored)
+    if (!block) continue
     // FR-CHECK-048, FR-CHECK-054: a checklist block's list is a part of the
     // page, so the copy gets a list of its own. A view is a link to another
     // page's content and is never cloned (FR-CHECK-049).
@@ -290,7 +299,10 @@ export async function planDeepClone(
       updates.push(
         root.setPageBlock(
           index,
-          JSON.stringify({ ...block, checklist: { $ref: list } }),
+          JSON.stringify({
+            ...(stored as PageSectionEntry),
+            checklist: { $ref: list },
+          }),
         ),
       )
       continue
@@ -307,7 +319,10 @@ export async function planDeepClone(
       updates.push(
         root.setPageBlock(
           index,
-          JSON.stringify({ ...block, table: remapTableRows(table, copyOf) }),
+          JSON.stringify({
+            ...(stored as PageSectionEntry),
+            table: remapTableRows(table, copyOf),
+          }),
         ),
       )
     }

@@ -17,13 +17,11 @@ import type {
   DocumentSummary,
   PageSectionEntry,
   PageTemplateOptions,
-  ReferenceAnnotation,
 } from '@/lib/models/types'
 import { canCreateFolderKey } from './access.svelte'
 import { workspace } from './connection.svelte'
 import { documentsState, PAGE_CONTENT_TYPE } from './documents.svelte'
 import { layoutState } from './layout.svelte'
-import { createChecklistDocument } from './linkedChecklist.svelte'
 import { noticesState, showNotice } from './notices.svelte'
 import { selectPageTitleText } from './pageSections.svelte'
 import { pushRoute, routingState, selectPage } from './routing.svelte'
@@ -47,16 +45,6 @@ function definePageTemplate(
     'page',
     JSON.stringify(PAGE_TEMPLATE_SECTIONS),
   )
-  if (update.length > 0) pageSocket.sendUpdate(update)
-}
-
-export function writeTemplateSection(
-  document: WasmCrdtDocument,
-  pageSocket: DocumentSocket,
-  section: string,
-  value: unknown,
-): void {
-  const update = document.setSection(section, JSON.stringify(value))
   if (update.length > 0) pageSocket.sendUpdate(update)
 }
 
@@ -112,37 +100,13 @@ async function createTemplatePage(
       table: options.table,
     })
   }
-  if (options.includeChecklist !== false) {
-    pageSections.push(
-      options.linkedChecklist
-        ? { id: newSectionId(), type: 'view' }
-        : { id: newSectionId(), type: 'checklist' },
-    )
-  }
-  await withPageSocket(page.id, async (document, pageSocket) => {
+  await withPageSocket(page.id, (document, pageSocket) => {
     definePageTemplate(document, pageSocket)
     writeTemplateProperties(document, pageSocket, {
       title: name,
       ...(options.userProperties ?? {}),
     })
     writeTemplatePageBlocks(document, pageSocket, pageSections)
-    if (options.includeChecklist === false) return
-    if (options.linkedChecklist) {
-      writeTemplateSection(document, pageSocket, 'checklist', [
-        {
-          $ref: options.linkedChecklist.id,
-          section: options.linkedChecklist.section,
-        },
-      ])
-    } else {
-      const checklist: ReferenceAnnotation[] = []
-      for (const entry of options.checklist) {
-        checklist.push(
-          await createChecklistDocument(entry.label, entry.done, page.id),
-        )
-      }
-      writeTemplateSection(document, pageSocket, 'checklist', checklist)
-    }
   })
   documentsState.pageTitles = {
     ...documentsState.pageTitles,
@@ -173,8 +137,6 @@ export async function newPage(targetFolder?: ResolvedFolder): Promise<void> {
       title: 'Untitled',
       icon: '📄',
       intro: '',
-      checklist: [],
-      includeChecklist: false,
       properties: { ...folder.filter },
     })
     await resolvePageTree(true)

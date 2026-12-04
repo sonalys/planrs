@@ -11,8 +11,7 @@ use crate::update_skim;
 use crate::update_skim::{MAX_TYPE_DEPTH, SkimError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(not(target_arch = "wasm32"))]
-use yrs::types::Event;
+use yrs::types::{EntryChange, Event};
 use yrs::{
     Any, Array, ArrayRef, DeepObservable, Doc, Map, MapRef, Number, ReadTxn, StateVector, Transact,
     Update, WriteTxn, types::ToJson, updates::decoder::Decode,
@@ -44,6 +43,369 @@ pub const PAGE_BLOCK_ORDER_ROOT: &str = "list:display-order";
 /// parent's (DR-0060). A block with no entry is at the top. Kept apart
 /// from the block itself, so moving a block and changing it both stay.
 pub const BLOCK_PARENTS_ROOT: &str = "map:parents";
+
+/// The values of a block that change by themselves (DR-0060): one entry a
+/// value, keyed by the block's id and the value's name
+/// (`<block>|<name>`), so two people who change two fields of one block
+/// both keep theirs. A block is read whole with its fields; a field whose
+/// block the document does not hold is not read.
+pub const FIELDS_ROOT: &str = "map:fields";
+
+/// What separates a block's id from a field's name in a key of
+/// [`FIELDS_ROOT`]. A block's id never holds it.
+const FIELD_KEY_SEPARATOR: char = '|';
+
+/// How many fields one block may have (FR-COLLAB-038).
+pub const MAX_BLOCK_FIELDS: usize = 1_000;
+
+/// How large one field's value may be, as [`value_size`] counts it
+/// (FR-COLLAB-038).
+pub const MAX_FIELD_BYTES: usize = 256 * 1024;
+
+/// The name under which a block read whole carries the block it lies
+/// inside (DR-0060). It is the block's entry of [`BLOCK_PARENTS_ROOT`],
+/// never part of the block as stored.
+const BLOCK_PARENT_KEY: &str = "parent";
+
+/// What a field of a block holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FieldKind {
+    Bool,
+    String,
+    Integer,
+}
+
+impl FieldKind {
+    /// Whether `value` is of this kind: an integer one a JavaScript number
+    /// holds exactly.
+    fn accepts(self, value: &Value) -> bool {
+        match self {
+            Self::Bool => value.is_boolean(),
+            Self::String => value.is_string(),
+            Self::Integer => value
+                .as_i64()
+                .is_some_and(|integer| !encodes_as_bigint(integer)),
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Bool => "true or false",
+            Self::String => "a string",
+            Self::Integer => "an integer",
+        }
+    }
+
+    /// What a field of this kind reads as when it holds another kind, or
+    /// nothing (FR-COLLAB-040): false, empty text, 0.
+    fn zero(self) -> Value {
+        match self {
+            Self::Bool => Value::Bool(false),
+            Self::String => Value::String(String::new()),
+            Self::Integer => Value::from(0),
+        }
+    }
+}
+
+/// The fields a block of `block_type` has, stored apart from the block
+/// (DR-0060): a checklist entry's tick, its label (HTML), and its indent,
+/// which readers clamp. A block of any other type has none.
+fn block_fields(block_type: &str) -> &'static [(&'static str, FieldKind)] {
+    match block_type {
+        "entry" => &[
+            ("checked", FieldKind::Bool),
+            ("label", FieldKind::String),
+            ("indent", FieldKind::Integer),
+        ],
+        _ => &[],
+    }
+}
+
+/// What the field `name` of a block of `block_type` holds, when the type
+/// has such a field.
+fn field_kind(block_type: &str, name: &str) -> Option<FieldKind> {
+    block_fields(block_type)
+        .iter()
+        .find(|(field, _)| *field == name)
+        .map(|(_, kind)| *kind)
+}
+
+/// The names a block of `block_type` keeps in its record, never in a
+/// field of the same name (FR-COLLAB-041, DR-0067): an entry's `page`, and
+/// the value of every other block.
+fn record_names(block_type: &str) -> &'static [&'static str] {
+    match block_type {
+        "entry" => &["page"],
+        _ => &[
+            "value",
+            "level",
+            "checklist",
+            "view",
+            "draft",
+            "table",
+            "canvas",
+            "image",
+            "link",
+        ],
+    }
+}
+
+/// The page an entry's `page` points at (FR-COLLAB-040): an object whose
+/// `$ref` is text that is not blank. Any other `page` points at nothing.
+fn entry_page(page: Option<&Value>) -> Option<&Value> {
+    page.filter(|page| {
+        page.get("$ref")
+            .and_then(Value::as_str)
+            .is_some_and(|id| !id.trim().is_empty())
+    })
+}
+
+/// The key of a block's field in [`FIELDS_ROOT`].
+fn field_key(id: &str, name: &str) -> String {
+    format!("{id}{FIELD_KEY_SEPARATOR}{name}")
+}
+
+/// The block and the field a key of [`FIELDS_ROOT`] names; `None` for a
+/// key that names no block or no field.
+fn split_field_key(key: &str) -> Option<(&str, &str)> {
+    key.split_once(FIELD_KEY_SEPARATOR)
+        .filter(|(id, name)| !id.is_empty() && !name.is_empty())
+}
+
+/// What a write does to one field of a block: its value as stored, or
+/// `None` to remove it.
+type FieldWrite = (String, Option<Any>);
+
+/// The write of the field `name` of a block (FR-COLLAB-038, DR-0067):
+/// `null` removes it, and any other plain value is stored whatever its
+/// kind, when it holds no integer a JavaScript number cannot and fits
+/// [`MAX_FIELD_BYTES`]. A field has a name.
+fn field_write(name: &str, value: &Value) -> Result<FieldWrite, CrdtError> {
+    if name.is_empty() {
+        return Err(CrdtError::InvalidSnapshot(
+            "a block's field has a name".to_owned(),
+        ));
+    }
+    if value.is_null() {
+        return Ok((name.to_owned(), None));
+    }
+    let stored = json_to_any(value)?;
+    check_js_integers(&stored, &format!("the field '{name}'"))?;
+    if value_size(&stored) > MAX_FIELD_BYTES {
+        return Err(CrdtError::InvalidSnapshot(format!(
+            "a block's field holds at most {MAX_FIELD_BYTES} bytes"
+        )));
+    }
+    Ok((name.to_owned(), Some(stored)))
+}
+
+/// The writes that remove the fields a block of `old_type` declares and
+/// one of `new_type` does not: what a change of its type drops
+/// (FR-COLLAB-042).
+fn retyped_fields(old_type: &str, new_type: &str) -> Vec<FieldWrite> {
+    block_fields(old_type)
+        .iter()
+        .filter(|(name, _)| field_kind(new_type, name).is_none())
+        .map(|(name, _)| ((*name).to_owned(), None))
+        .collect()
+}
+
+/// Whether the field `name` of a block holds rich text (HTML): an entry's
+/// label, the only such field ([`block_fields`]). Automations read it as
+/// plain text and write plain text to it (FR-AUTO-040, DR-0066).
+fn is_rich_text_field(name: &str) -> bool {
+    name == "label"
+}
+
+/// A block's field as an automation reads it (FR-AUTO-040, FR-AUTO-091):
+/// a field an entry declares holding another kind is not there (`None`);
+/// an entry's label as the plain text it shows; any other field as stored.
+fn automation_field_value(name: &str, value: Value) -> Option<Value> {
+    if field_kind("entry", name).is_some_and(|kind| !kind.accepts(&value)) {
+        return None;
+    }
+    Some(match value {
+        Value::String(html) if is_rich_text_field(name) => Value::String(rich_text_to_plain(&html)),
+        value => value,
+    })
+}
+
+/// Drops from `previous` each entry's label a change left showing the same
+/// text (its formatting alone changed): what a run reads of it did not
+/// change (DR-0066).
+fn keep_changed_labels(
+    stored: &BTreeMap<planrs_automation::Location, Value>,
+    previous: &mut BTreeMap<planrs_automation::Location, Option<Value>>,
+) {
+    previous.retain(|location, before| {
+        location.block.is_none()
+            || !is_rich_text_field(&location.property)
+            || before.as_ref() != stored.get(location)
+    });
+}
+
+/// The text rich text (HTML) shows: its tags and comments dropped and its
+/// character references unescaped, so a mention or a reference reads as
+/// its visible text; trimmed, as the editor's plain text is. A `<` that
+/// opens no tag and an `&` that names no character are text.
+fn rich_text_to_plain(html: &str) -> String {
+    let mut text = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(start) = rest.find(['<', '&']) {
+        text.push_str(&rest[..start]);
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+        } else if rest.starts_with('<') {
+            let opens_tag = rest[1..]
+                .chars()
+                .next()
+                .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
+            if opens_tag {
+                let end = tag_end(rest);
+                // A line break, and the end of a block between content, is
+                // a new line, so the words on either side stay apart.
+                match line_break(end.map_or(rest, |end| &rest[..end])) {
+                    Some(LineBreak::Always) => text.push('\n'),
+                    Some(LineBreak::BetweenContent)
+                        if !text.is_empty() && !text.ends_with('\n') =>
+                    {
+                        text.push('\n');
+                    }
+                    _ => {}
+                }
+                rest = end.map_or("", |end| &rest[end..]);
+            } else {
+                text.push('<');
+                rest = &rest[1..];
+            }
+        } else if let Some((character, length)) = character_reference(rest) {
+            text.push(character);
+            rest = &rest[length..];
+        } else {
+            text.push('&');
+            rest = &rest[1..];
+        }
+    }
+    text.push_str(rest);
+    text.trim().to_owned()
+}
+
+/// How a tag of rich text breaks the line it is in.
+enum LineBreak {
+    /// A `<br>`: a new line, wherever it is.
+    Always,
+    /// The end of a block (`</p>`, `</li>`, ...): a new line when content
+    /// came before it.
+    BetweenContent,
+}
+
+/// How the tag `tag` (from its `<` to its `>`) breaks the line, if it does.
+fn line_break(tag: &str) -> Option<LineBreak> {
+    let closing = tag[1..].starts_with('/');
+    let name: String = tag[1..]
+        .trim_start_matches('/')
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    match name.as_str() {
+        "br" => Some(LineBreak::Always),
+        "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre"
+        | "tr" => closing.then_some(LineBreak::BetweenContent),
+        _ => None,
+    }
+}
+
+/// Where the tag `html` starts with ends: past its `>`, a `>` inside a
+/// quoted attribute value not counting; `None` when it never ends.
+fn tag_end(html: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (index, character) in html.char_indices() {
+        match quote {
+            Some(open) => {
+                if character == open {
+                    quote = None;
+                }
+            }
+            None if matches!(character, '"' | '\'') => quote = Some(character),
+            None if character == '>' => return Some(index + 1),
+            None => {}
+        }
+    }
+    None
+}
+
+/// The character the reference `html` starts with names (`&amp;`,
+/// `&#38;`, `&#x26;`), and its length; `None` for one it does not know.
+fn character_reference(html: &str) -> Option<(char, usize)> {
+    let (end, _) = html
+        .char_indices()
+        .take(34)
+        .find(|(_, character)| *character == ';')?;
+    let name = &html[1..end];
+    let character = if let Some(hex) = name.strip_prefix("#x").or_else(|| name.strip_prefix("#X")) {
+        u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+    } else if let Some(decimal) = name.strip_prefix('#') {
+        decimal.parse::<u32>().ok().and_then(char::from_u32)
+    } else {
+        match name {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            "nbsp" => Some('\u{a0}'),
+            _ => None,
+        }
+    }?;
+    (character != '\0').then_some((character, end + 1))
+}
+
+/// Plain text as rich text that shows it (FR-AUTO-040): `&`, `<`, `>`, `"`,
+/// and `'` escaped, so it is text wherever it is put.
+fn plain_to_rich_text(text: &str) -> String {
+    let mut html = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => html.push_str("&amp;"),
+            '<' => html.push_str("&lt;"),
+            '>' => html.push_str("&gt;"),
+            '"' => html.push_str("&quot;"),
+            '\'' => html.push_str("&#39;"),
+            _ => html.push(character),
+        }
+    }
+    html
+}
+
+/// The size of a plain value: the bytes of its strings, keys, and
+/// buffers, and 8 for every other value it holds. Walked with a stack, so
+/// a deep value cannot exhaust the call stack.
+fn value_size(value: &Any) -> usize {
+    let mut size = 0usize;
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        let own = match value {
+            Any::String(text) => text.len(),
+            Any::Buffer(bytes) => bytes.len(),
+            Any::Array(items) => {
+                pending.extend(items.iter());
+                8
+            }
+            Any::Map(entries) => {
+                for (key, item) in entries.iter() {
+                    size = size.saturating_add(key.len());
+                    pending.push(item);
+                }
+                8
+            }
+            _ => 8,
+        };
+        size = size.saturating_add(own);
+    }
+    size
+}
 
 /// The documents a document depends on (DR-0060): the target's id to how
 /// much of it a reader needs. The key is the target's id, so two people
@@ -220,6 +582,97 @@ fn validate_page_blocks(blocks: &[Value]) -> Result<(), CrdtError> {
         }
     }
     Ok(())
+}
+
+/// The fields a document holds, by the id of their block: each field's
+/// name and value.
+type BlockFields = std::collections::HashMap<String, Vec<(String, Any)>>;
+
+/// A block to write: its id, the block as the map stores it, and what to
+/// do to each field the written value names.
+struct BlockWrite {
+    id: String,
+    record: Any,
+    block_type: String,
+    fields: Vec<FieldWrite>,
+}
+
+/// The blocks a document shows, as stored, in display order, each with
+/// its first place in the order list, and the block each lies inside as
+/// a reader takes it (FR-COLLAB-026).
+struct ShownBlocks {
+    blocks: Vec<(u32, Value)>,
+    parents: BTreeMap<String, String>,
+}
+
+impl ShownBlocks {
+    /// The shown blocks at the top, in display order: the page's blocks
+    /// (FR-COLLAB-036).
+    fn top(&self) -> impl Iterator<Item = &(u32, Value)> {
+        self.blocks.iter().filter(|(_, block)| {
+            page_block_id(block).is_none_or(|id| !self.parents.contains_key(id))
+        })
+    }
+}
+
+/// A block read whole (FR-COLLAB-034, FR-COLLAB-040, FR-COLLAB-041): each
+/// name from one source. `id` and `type` from the record, `parent` from
+/// where the block lies; the fields its type declares from its fields
+/// alone, a copy in the record ignored, each holding another kind, or
+/// missing, read as its kind's zero value; the names its type keeps in its
+/// record, and any other name the record holds, from the record; any other
+/// field as stored. An entry's `page` that names no page is left out.
+/// Reading never fails for a value (NFR-RELIABILITY-030).
+fn whole_block(
+    block: &Value,
+    fields: Option<&Vec<(String, Any)>>,
+    parent: Option<&String>,
+) -> Value {
+    let mut whole = block.clone();
+    let Some(object) = whole.as_object_mut() else {
+        return whole;
+    };
+    object.remove(BLOCK_PARENT_KEY);
+    let block_type = object
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let declared = block_fields(&block_type);
+    for (name, _) in declared {
+        object.remove(*name);
+    }
+    if block_type == "entry" && entry_page(object.get("page")).is_none() {
+        object.remove("page");
+    }
+    let owned = record_names(&block_type);
+    let mut read = Vec::new();
+    for (name, value) in fields.into_iter().flatten() {
+        let name = name.as_str();
+        if matches!(name, "id" | "type" | BLOCK_PARENT_KEY)
+            || owned.contains(&name)
+            || object.contains_key(name)
+        {
+            continue;
+        }
+        let Ok(value) = any_to_json(value.clone()) else {
+            continue;
+        };
+        if field_kind(&block_type, name).is_some_and(|kind| !kind.accepts(&value)) {
+            continue;
+        }
+        read.push((name.to_owned(), value));
+    }
+    object.extend(read);
+    for (name, kind) in declared {
+        object
+            .entry((*name).to_owned())
+            .or_insert_with(|| kind.zero());
+    }
+    if let Some(parent) = parent {
+        object.insert(BLOCK_PARENT_KEY.to_owned(), Value::String(parent.clone()));
+    }
+    whole
 }
 
 pub fn crdt_properties(value: &Value) -> Option<serde_json::Map<String, Value>> {
@@ -493,11 +946,17 @@ pub struct CrdtSnapshot {
     pub sections: BTreeMap<String, Value>,
     #[serde(default)]
     pub properties: serde_json::Map<String, Value>,
+    /// The page's blocks: the shown blocks at the top, in display order,
+    /// each read whole (FR-COLLAB-034, FR-COLLAB-036).
     #[serde(default)]
     pub blocks: Vec<Value>,
     /// The parent of each shown block that lies inside another (DR-0060).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub parents: BTreeMap<String, String>,
+    /// The shown blocks that lie inside another, by the block they lie
+    /// inside, each in display order and read whole (FR-COLLAB-035).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub inside: BTreeMap<String, Vec<Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +1023,316 @@ pub enum AutomationResult {
     Failed { message: String },
 }
 
+/// A block inside another, as a list of the page reads it (DR-0066): its
+/// id, its type, and, for an entry, the page it points at (`{ $ref,
+/// label, done }`, as stored) when it points at one. A block that is no
+/// entry is no member of its list (FR-AUTO-091).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EntryBlock {
+    pub id: String,
+    #[serde(rename = "type")]
+    pub block_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Value>,
+}
+
+/// The entry blocks inside each shown block that holds any, in display
+/// order (DR-0066).
+type EntriesView = BTreeMap<String, Vec<EntryBlock>>;
+
+/// What a device's own writes changed (DR-0066, FR-AUTO-087): each property
+/// and each field of a block with its value before the first change (`None`:
+/// there was none), and, for each block whose entries changed (an entry
+/// added, removed, moved in or out, or reordered, or pointed elsewhere), the
+/// entries it held before. What an update from elsewhere changed, and what
+/// an automation wrote, is never here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LocalChanges {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, Option<Value>>,
+    /// By block, then field.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
+    /// By the block the entries lie inside.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub inside: BTreeMap<String, Vec<EntryBlock>>,
+    /// The automations of the document these changes may fire that the core
+    /// left to the device: they use another document (FR-AUTO-044).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub automations: BTreeSet<String>,
+}
+
+impl LocalChanges {
+    /// Whether no value and no block's entries changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty() && self.fields.is_empty() && self.inside.is_empty()
+    }
+
+    /// Adds `later`, keeping for each value, and each block's entries, what
+    /// it was before the first change.
+    pub fn merge(&mut self, later: Self) {
+        for (name, before) in later.properties {
+            self.properties.entry(name).or_insert(before);
+        }
+        for (block, fields) in later.fields {
+            let held = self.fields.entry(block).or_default();
+            for (field, before) in fields {
+                held.entry(field).or_insert(before);
+            }
+        }
+        for (block, before) in later.inside {
+            self.inside.entry(block).or_insert(before);
+        }
+        self.automations.extend(later.automations);
+    }
+
+    /// Whether these changes reach the value `slot` names: a property of
+    /// the document or a field of one of its blocks.
+    fn touch(&self, slot: &planrs_automation::Slot) -> bool {
+        let location = slot.location();
+        match (&location.document, &location.block) {
+            (None, None) => self.properties.contains_key(&location.property),
+            (None, Some(block)) => self
+                .fields
+                .get(block)
+                .is_some_and(|fields| fields.contains_key(&location.property)),
+            (Some(_), _) => false,
+        }
+    }
+}
+
+/// What the transactions since it was last read changed (DR-0066), as the
+/// document's observers saw each: a property's and a block's field's first
+/// value before, and whether a block was added, removed, changed, or moved.
+#[derive(Debug, Default)]
+struct Tracked {
+    properties: BTreeMap<String, Option<Value>>,
+    fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
+    moved: bool,
+}
+
+/// The value a map entry held before a change, as JSON; `None` when it
+/// was added.
+fn value_before(change: &EntryChange) -> Option<Value> {
+    match change {
+        EntryChange::Inserted(_) => None,
+        EntryChange::Updated(old, _) | EntryChange::Removed(old) => match old {
+            yrs::Out::Any(value) => any_to_json(value.clone()).ok(),
+            _ => None,
+        },
+    }
+}
+
+/// Where the field a list names is in `entry` (DR-0066): an entry of the
+/// page's own field of its block; for one that points at a page, its tick
+/// that page's `done` property and its label that page's `label` property
+/// (`done` and `title` when the entry does not say).
+fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_automation::Slot {
+    let field = slot.name.trim();
+    let named = |page: &Value, key: &str, default: &str| {
+        page.get(key)
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(default)
+            .to_owned()
+    };
+    let pointed = entry.page.as_ref().and_then(|page| {
+        let document = entry_page(Some(page))?.get("$ref")?.as_str()?.to_owned();
+        let property = match field {
+            "checked" => named(page, "done", "done"),
+            "label" => named(page, "label", "title"),
+            _ => return None,
+        };
+        Some((document, property))
+    });
+    match pointed {
+        Some((document, name)) => planrs_automation::Slot {
+            name,
+            document: Some(document),
+            block: None,
+            ..slot.clone()
+        },
+        None => planrs_automation::Slot {
+            name: field.to_owned(),
+            document: None,
+            block: Some(entry.id.clone()),
+            path: Vec::new(),
+            ..slot.clone()
+        },
+    }
+}
+
+/// The members of `automation`'s lists of the page (DR-0066): now, the
+/// entries `view` holds inside each list's block when `checklist` says it
+/// is a checklist of the page (a view, or a block of another type, holds
+/// none: FR-AUTO-090), and before the change, those `inside` says the
+/// block held, or those it holds now.
+fn page_list_members(
+    automation: &planrs_automation::Automation,
+    view: &EntriesView,
+    inside: &BTreeMap<String, Vec<EntryBlock>>,
+    checklist: impl Fn(&str) -> bool,
+) -> (planrs_automation::Members, planrs_automation::Members) {
+    let mut now = planrs_automation::Members::new();
+    let mut before = planrs_automation::Members::new();
+    for (name, handle) in &automation.context {
+        let planrs_automation::Handle::List {
+            block,
+            in_page: true,
+            fields,
+            ..
+        } = handle
+        else {
+            continue;
+        };
+        let block = block.trim();
+        let held = view
+            .get(block)
+            .filter(|_| checklist(block))
+            .map_or(&[][..], Vec::as_slice);
+        let was = inside.get(block).map_or(held, Vec::as_slice);
+        // Only entries are members, and numbered (FR-AUTO-091, FR-AUTO-054).
+        let members = |entries: &[EntryBlock]| {
+            entries
+                .iter()
+                .filter(|entry| entry.block_type == "entry")
+                .map(|entry| {
+                    fields
+                        .iter()
+                        .map(|(field, slot)| (field.clone(), entry_slot(slot, entry)))
+                        .collect()
+                })
+                .collect()
+        };
+        now.insert(name.clone(), members(held));
+        before.insert(name.clone(), members(was));
+    }
+    (now, before)
+}
+
+/// Whether a member of these lists points at a page: its values are
+/// another document's.
+fn points_at_pages(members: &planrs_automation::Members) -> bool {
+    members
+        .values()
+        .flatten()
+        .any(|member| member.values().any(|slot| slot.document.is_some()))
+}
+
+/// Whether `changes` reach a value a trigger of `automation` watches,
+/// `members` and `before` holding its lists of the page now and before:
+/// for an automation the core leaves to the device (FR-AUTO-044).
+fn touched_by(
+    automation: &planrs_automation::Automation,
+    changes: &LocalChanges,
+    members: &planrs_automation::Members,
+    before: &planrs_automation::Members,
+) -> bool {
+    use planrs_automation::{Handle, Trigger};
+    automation.when.iter().any(|trigger| {
+        let (Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle }) =
+            trigger
+        else {
+            return false;
+        };
+        let (name, field) = planrs_automation::split_path(handle);
+        match automation.context.get(name) {
+            Some(Handle::List {
+                block,
+                in_page: true,
+                ..
+            }) => {
+                changes.inside.contains_key(block.trim())
+                    || [members, before]
+                        .iter()
+                        .filter_map(|lists| lists.get(name))
+                        .flatten()
+                        .flat_map(|member| {
+                            member
+                                .iter()
+                                .filter(|(key, _)| field.is_none_or(|field| field == *key))
+                        })
+                        .any(|(_, slot)| changes.touch(slot))
+            }
+            Some(Handle::List { .. }) | None => false,
+            Some(_) => automation
+                .slots_at(handle)
+                .is_some_and(|slots| slots.iter().any(|slot| changes.touch(slot))),
+        }
+    })
+}
+
+/// How a run's write is told (FR-AUTO-015, FR-AUTO-054): a property by its
+/// name; a field of a block by the variable that names it, or the list,
+/// the entry's place, and the field, never by what it holds.
+fn written_label(
+    automation: &planrs_automation::Automation,
+    members: &planrs_automation::Members,
+    write: &planrs_automation::Write,
+) -> String {
+    use planrs_automation::Handle;
+    let Some(block) = write.block.as_deref() else {
+        return write.property.clone();
+    };
+    let source = |handle: &Handle| {
+        let (Handle::Property { source, .. }
+        | Handle::Object { source, .. }
+        | Handle::List { source, .. }) = handle;
+        source.clone()
+    };
+    let field_label = |handle: &Handle, field: &str| {
+        source(handle)
+            .and_then(|source| {
+                source
+                    .get("fields")?
+                    .get(field)?
+                    .as_str()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| field.to_owned())
+    };
+    let names = |slot: &planrs_automation::Slot| {
+        slot.location().block.as_deref() == Some(block) && slot.name.trim() == write.property
+    };
+    for (name, list) in members {
+        let Some(handle) = automation.context.get(name) else {
+            continue;
+        };
+        for (index, member) in list.iter().enumerate() {
+            if let Some((field, _)) = member.iter().find(|(_, slot)| names(slot)) {
+                let label = handle.label().unwrap_or(name);
+                return format!(
+                    "{label} › Entry {} › {}",
+                    index + 1,
+                    field_label(handle, field)
+                );
+            }
+        }
+    }
+    for (name, handle) in &automation.context {
+        for (field, slot) in handle.slots() {
+            if names(&slot) {
+                let label = handle.label().unwrap_or(name);
+                return field.map_or_else(
+                    || label.to_owned(),
+                    |field| format!("{label} › {}", field_label(handle, field)),
+                );
+            }
+        }
+    }
+    write.property.clone()
+}
+
+/// What a run reads and the members of its lists, as they are and as they
+/// were before the change that fired it.
+struct RunInputs {
+    stored: BTreeMap<planrs_automation::Location, Value>,
+    previous: BTreeMap<planrs_automation::Location, Option<Value>>,
+    members: planrs_automation::Members,
+    before: planrs_automation::Members,
+}
+
 pub struct CrdtDocument {
     doc: Doc,
     shape: MapRef,
@@ -572,6 +1341,7 @@ pub struct CrdtDocument {
     page_blocks: MapRef,
     page_block_order: ArrayRef,
     block_parents: MapRef,
+    fields: MapRef,
     references: MapRef,
     /// Set whenever the register of what the document depends on changes.
     #[cfg(not(target_arch = "wasm32"))]
@@ -585,13 +1355,23 @@ pub struct CrdtDocument {
     /// the scheduled ones (DR-0062).
     #[cfg(not(target_arch = "wasm32"))]
     automations_changed: Arc<AtomicBool>,
-    /// The properties this copy's own writes changed since automations last
-    /// ran for them (FR-AUTO-010). Only [`Self::set_property`] and
-    /// [`Self::remove_property`] add to it: an update merged from elsewhere
-    /// runs nothing here, since the device that made it already ran them.
-    touched_properties: BTreeMap<String, Option<Value>>,
+    /// What the transactions since it was last read changed, as the
+    /// observers of the properties, the blocks' fields, and the blocks saw
+    /// it (DR-0066). A local write leaves it there to be taken in as this
+    /// copy's own ([`Self::absorb_local_changes`]); an update merged from
+    /// elsewhere, and what an automation writes, is forgotten
+    /// ([`Self::forget_tracked`]).
+    tracked: Arc<Mutex<Tracked>>,
+    /// What this copy's own writes changed since it was last taken
+    /// (FR-AUTO-010, FR-AUTO-087): the device that made a change runs what
+    /// it fires; an update merged from elsewhere runs nothing here.
+    local_changes: LocalChanges,
+    /// The entries inside each block when the local changes were last
+    /// taken in, which a local write's are compared to (DR-0066); `None`
+    /// on a copy that does not record its own edits (the server's).
+    entries_view: Option<EntriesView>,
     /// Set whenever a structural root (shape, sections, properties, page
-    /// layout) changes. Rich-text fragments are separate roots, so ordinary
+    /// layout, blocks' fields) changes. Rich-text fragments are separate roots, so ordinary
     /// typing does not set it. Used to skip full snapshot validation on the
     /// collaborative hot path.
     structure_changed: Arc<AtomicBool>,
@@ -692,6 +1472,7 @@ impl CrdtDocument {
         let page_blocks = doc.get_or_insert_map(PAGE_BLOCKS_ROOT);
         let page_block_order = doc.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
         let block_parents = doc.get_or_insert_map(BLOCK_PARENTS_ROOT);
+        let fields = doc.get_or_insert_map(FIELDS_ROOT);
         let references = doc.get_or_insert_map(REFERENCES_ROOT);
         #[cfg(not(target_arch = "wasm32"))]
         let references_changed = Arc::new(AtomicBool::new(false));
@@ -732,6 +1513,7 @@ impl CrdtDocument {
             (&sections, "section_structure"),
             (&properties, "property_structure"),
             (&block_parents, "block_parents_structure"),
+            (&fields, "fields_structure"),
         ] {
             let observed_structure = structure_changed.clone();
             root.observe_deep(key, move |_txn, _events| {
@@ -750,6 +1532,64 @@ impl CrdtDocument {
         let observed_shape = shape_stale.clone();
         shape.observe_deep("shape_cache", move |_txn, _events| {
             observed_shape.store(true, Ordering::Relaxed);
+        });
+        // DR-0066: every value a transaction changes in the properties and
+        // the blocks' fields, with its first value before, and whether a
+        // block came, went, changed, or moved.
+        let tracked = Arc::new(Mutex::new(Tracked::default()));
+        let observed = tracked.clone();
+        properties.observe_deep("tracked_properties", move |txn, events| {
+            let mut tracked = lock(&observed);
+            for event in events.iter() {
+                let Event::Map(event) = event else {
+                    continue;
+                };
+                if !event.path().is_empty() {
+                    continue;
+                }
+                for (name, change) in event.keys(txn) {
+                    tracked
+                        .properties
+                        .entry(name.to_string())
+                        .or_insert_with(|| value_before(change));
+                }
+            }
+        });
+        let observed = tracked.clone();
+        fields.observe_deep("tracked_fields", move |txn, events| {
+            let mut tracked = lock(&observed);
+            for event in events.iter() {
+                let Event::Map(event) = event else {
+                    continue;
+                };
+                if !event.path().is_empty() {
+                    continue;
+                }
+                for (key, change) in event.keys(txn) {
+                    let Some((block, field)) = split_field_key(key) else {
+                        continue;
+                    };
+                    tracked
+                        .fields
+                        .entry(block.to_owned())
+                        .or_default()
+                        .entry(field.to_owned())
+                        .or_insert_with(|| value_before(change));
+                }
+            }
+        });
+        for (root, key) in [
+            (&page_blocks, "tracked_blocks"),
+            (&block_parents, "tracked_parents"),
+        ] {
+            let observed = tracked.clone();
+            root.observe_deep(key, move |_txn, _events| {
+                lock(&observed).moved = true;
+            });
+        }
+        let observed = tracked.clone();
+        page_block_order.observe_deep("tracked_order", move |_txn, _events| {
+            lock(&observed).moved = true;
         });
         #[cfg(not(target_arch = "wasm32"))]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
@@ -788,6 +1628,7 @@ impl CrdtDocument {
             page_blocks,
             page_block_order,
             block_parents,
+            fields,
             references,
             #[cfg(not(target_arch = "wasm32"))]
             references_changed,
@@ -797,7 +1638,9 @@ impl CrdtDocument {
             automations,
             #[cfg(not(target_arch = "wasm32"))]
             automations_changed,
-            touched_properties: BTreeMap::new(),
+            tracked,
+            local_changes: LocalChanges::default(),
+            entries_view: None,
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
@@ -824,6 +1667,8 @@ impl CrdtDocument {
         document.structure_changed.store(false, Ordering::Relaxed);
         #[cfg(not(target_arch = "wasm32"))]
         document.take_section_changes();
+        // Its state is no write of this copy's.
+        document.forget_tracked();
         document
     }
 
@@ -863,12 +1708,17 @@ impl CrdtDocument {
             #[cfg(target_arch = "wasm32")]
             let _ = pruned;
         }
+        // The stored updates are no write of this copy's (FR-AUTO-055).
+        let mut document = document;
+        document.forget_tracked();
         document.validate()?;
         Ok(document)
     }
 
     /// Starts recording local edits: from now on, the update each committed
     /// transaction makes is kept until [`Self::take_recorded_update`] (NFR-RELIABILITY-015).
+    /// A copy that records its own edits is a device's: from now on it also
+    /// tells how they change the entries inside a block (DR-0066).
     /// Doing it again changes nothing.
     pub fn enable_update_recording(&mut self) {
         if self.update_recorder.is_none() {
@@ -876,6 +1726,155 @@ impl CrdtDocument {
             recorder.subscribe(&self.doc);
             self.update_recorder = Some(recorder);
         }
+        if self.entries_view.is_none() {
+            self.absorb_local_changes();
+            self.entries_view = Some(self.read_entries_view());
+        }
+    }
+
+    /// Takes in what the transactions since the last time changed as this
+    /// copy's own (FR-AUTO-087): each value's first value before, and, on a
+    /// copy that tells it, each block whose entries are not what they were,
+    /// with those it held.
+    fn absorb_local_changes(&mut self) {
+        let tracked = std::mem::take(&mut *lock(&self.tracked));
+        let mut later = LocalChanges {
+            properties: tracked.properties,
+            fields: tracked.fields,
+            ..LocalChanges::default()
+        };
+        if tracked.moved
+            && let Some(before) = self.entries_view.take()
+        {
+            let after = self.read_entries_view();
+            for block in before.keys().chain(after.keys()) {
+                let was = before.get(block);
+                if was != after.get(block) {
+                    later
+                        .inside
+                        .entry(block.clone())
+                        .or_insert_with(|| was.cloned().unwrap_or_default());
+                }
+            }
+            self.entries_view = Some(after);
+        }
+        self.local_changes.merge(later);
+    }
+
+    /// Forgets what the transactions since the last time changed: an update
+    /// from elsewhere, or what an automation wrote, which runs nothing here
+    /// (FR-AUTO-012, FR-AUTO-013). The entries each block holds are read
+    /// again when blocks moved, so a later local write is compared to them.
+    fn forget_tracked(&mut self) {
+        let moved = std::mem::take(&mut *lock(&self.tracked)).moved;
+        if moved && self.entries_view.is_some() {
+            self.entries_view = Some(self.read_entries_view());
+        }
+    }
+
+    /// What this copy's own writes changed since this was last asked
+    /// (FR-AUTO-087): each property and field of a block with its value
+    /// before, and each block whose entries changed with those it held. A
+    /// value written back to what it was, and entries put back as they
+    /// were, changed nothing (FR-AUTO-010).
+    pub fn take_local_changes(&mut self) -> LocalChanges {
+        self.absorb_local_changes();
+        let mut changes = std::mem::take(&mut self.local_changes);
+        self.prune_local_changes(&mut changes);
+        changes
+    }
+
+    /// Drops from `changes` what the document holds again as it was.
+    pub fn prune_local_changes(&self, changes: &mut LocalChanges) {
+        let txn = self.doc.transact();
+        let plain = |value: Option<yrs::Out>| match value {
+            Some(yrs::Out::Any(value)) => any_to_json(value).ok(),
+            _ => None,
+        };
+        changes
+            .properties
+            .retain(|name, before| plain(self.properties.get(&txn, name)) != *before);
+        changes.fields.retain(|block, fields| {
+            fields.retain(|field, before| {
+                plain(self.fields.get(&txn, &field_key(block, field))) != *before
+            });
+            !fields.is_empty()
+        });
+        if let Some(view) = &self.entries_view {
+            changes.inside.retain(|block, before| {
+                view.get(block)
+                    .map_or(!before.is_empty(), |now| now != before)
+            });
+        }
+    }
+
+    /// The entry blocks inside each shown block that holds any, in display
+    /// order, each with the page it points at (DR-0066): read from the
+    /// order, the blocks, and where each lies, without reading a block
+    /// whole.
+    fn read_entries_view(&self) -> EntriesView {
+        let txn = self.doc.transact();
+        let mut seen = std::collections::HashSet::new();
+        let shown: Vec<String> = self
+            .page_block_order
+            .iter(&txn)
+            .filter_map(|value| match value {
+                yrs::Out::Any(Any::String(id)) => Some(id.to_string()),
+                _ => None,
+            })
+            .filter(|id| self.page_blocks.get(&txn, id).is_some() && seen.insert(id.clone()))
+            .collect();
+        let parents = {
+            let ids: std::collections::HashSet<&str> = shown.iter().map(String::as_str).collect();
+            self.shown_block_parents(&txn, &ids)
+        };
+        let mut view = EntriesView::new();
+        for id in shown {
+            let Some(parent) = parents.get(&id) else {
+                continue;
+            };
+            let Some(yrs::Out::Any(Any::Map(record))) = self.page_blocks.get(&txn, &id) else {
+                continue;
+            };
+            if !matches!(record.get("id"), Some(Any::String(stored)) if **stored == *id) {
+                continue;
+            }
+            let block_type = match record.get("type") {
+                Some(Any::String(kind)) => kind.to_string(),
+                _ => String::new(),
+            };
+            // An entry whose `page` names no page is the page's own
+            // (FR-COLLAB-040); a block of another type points at nothing.
+            let page = record
+                .get("page")
+                .filter(|_| block_type == "entry")
+                .and_then(|page| any_to_json(page.clone()).ok())
+                .filter(|page| entry_page(Some(page)).is_some());
+            view.entry(parent.clone()).or_default().push(EntryBlock {
+                id,
+                block_type,
+                page,
+            });
+        }
+        view
+    }
+
+    /// The type of the block `id` when the document shows it.
+    fn shown_block_type<T: ReadTxn>(&self, txn: &T, id: &str) -> Option<String> {
+        let yrs::Out::Any(record) = self.page_blocks.get(txn, id)? else {
+            return None;
+        };
+        let listed = self
+            .page_block_order
+            .iter(txn)
+            .any(|value| matches!(value, yrs::Out::Any(Any::String(other)) if &*other == id));
+        listed.then(|| match &record {
+            Any::Map(entries) => match entries.get("type") {
+                Some(Any::String(kind)) => kind.to_string(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        })
     }
 
     /// The updates recorded since recording started or was last taken or
@@ -917,6 +1916,10 @@ impl CrdtDocument {
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
         let result = edit(self);
         UpdateRecorder::unsubscribe(&self.doc, UpdateRecorder::EDIT_KEY);
+        // A server edit is no device's change: it runs no automation, and
+        // nothing of it is kept for one (DR-0066).
+        self.forget_tracked();
+        self.local_changes = LocalChanges::default();
         self.structure_changed.store(false, Ordering::Relaxed);
         if recorder.len() == 0 {
             return (result, None);
@@ -1021,27 +2024,11 @@ impl CrdtDocument {
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
         // An unchanged value makes no update (NFR-RELIABILITY-021), and
-        // runs no automation (FR-AUTO-010).
-        let before = self.stored_property(name);
-        if self
-            .properties
-            .try_update(&mut self.doc.transact_mut(), name, value)
-        {
-            // The value before the first change is the old one (FR-AUTO-053).
-            self.touched_properties
-                .entry(name.to_owned())
-                .or_insert(before);
-        }
+        // runs no automation (FR-AUTO-010). A change is this copy's own,
+        // with the value before it (FR-AUTO-053).
+        self.properties
+            .try_update(&mut self.doc.transact_mut(), name, value);
         Ok(())
-    }
-
-    /// A property as stored, when there is one that is a plain value.
-    fn stored_property(&self, name: &str) -> Option<Value> {
-        let txn = self.doc.transact();
-        match self.properties.get(&txn, name)? {
-            yrs::Out::Any(value) => any_to_json(value).ok(),
-            _ => None,
-        }
     }
 
     pub fn remove_property(&mut self, name: &str) -> Result<(), CrdtError> {
@@ -1052,16 +2039,7 @@ impl CrdtDocument {
         if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
             return Err(CrdtError::StructuralProperty(name.to_string()));
         }
-        let before = self.stored_property(name);
-        if self
-            .properties
-            .remove(&mut self.doc.transact_mut(), name)
-            .is_some()
-        {
-            self.touched_properties
-                .entry(name.to_owned())
-                .or_insert(before);
-        }
+        self.properties.remove(&mut self.doc.transact_mut(), name);
         Ok(())
     }
 
@@ -1072,57 +2050,85 @@ impl CrdtDocument {
     }
 
     /// The ids in the order list, as stored: an id two people moved at once
-    /// is there twice.
-    fn stored_block_order<T: ReadTxn>(&self, txn: &T) -> Result<Vec<String>, CrdtError> {
+    /// is there twice. An element that is no id reads as the empty id,
+    /// which names no block, so every other keeps its place (DR-0067); an
+    /// update that adds one is refused ([`Self::check_blocks_and_fields`]).
+    fn stored_block_order<T: ReadTxn>(&self, txn: &T) -> Vec<String> {
         self.page_block_order
             .iter(txn)
             .map(|value| match value {
-                yrs::Out::Any(Any::String(id)) => Ok(id.to_string()),
-                _ => Err(CrdtError::InvalidSnapshot(
-                    "the block order must be a list of ids".into(),
-                )),
+                yrs::Out::Any(Any::String(id)) => id.to_string(),
+                _ => String::new(),
             })
             .collect()
     }
 
-    /// The blocks the page shows, in order: each id of the order list once,
-    /// at its first place (FR-SECTION-112), with the block the map holds
-    /// under it. An id without a block is skipped; a block whose id is not
-    /// in the list is not shown.
-    fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Result<Vec<Value>, CrdtError> {
+    /// Every block the document shows, in order, as stored: each id of the
+    /// order list once, at its first place (FR-SECTION-112), with the block
+    /// the map holds under it and that place. An id without a block is
+    /// skipped; a block whose id is not in the list is not shown. With
+    /// them, the block each lies inside, as a reader takes it
+    /// (FR-COLLAB-026).
+    fn shown_blocks<T: ReadTxn>(&self, txn: &T) -> ShownBlocks {
         let mut seen = std::collections::HashSet::new();
-        let mut shown = Vec::new();
-        for id in self.stored_block_order(txn)? {
-            if !seen.insert(id.clone()) {
+        let mut blocks = Vec::new();
+        for (place, id) in (0u32..).zip(self.stored_block_order(txn)) {
+            if id.is_empty() || !seen.insert(id.clone()) {
                 continue;
             }
-            let Some(stored) = self.page_blocks.get(txn, &id) else {
+            // A block is a plain object under its own id, holding no
+            // integer a JavaScript number cannot (DR-0058): a read skips
+            // any other record, which an update is refused for
+            // (NFR-RELIABILITY-030, [`Self::check_blocks_and_fields`]).
+            let Some(yrs::Out::Any(record @ Any::Map(_))) = self.page_blocks.get(txn, &id) else {
                 continue;
             };
-            // A block is a plain value: the map holds no shared type
-            // (DR-0058).
-            let yrs::Out::Any(block) = stored else {
-                return Err(CrdtError::InvalidSnapshot(
-                    "a page block must be a plain object".into(),
-                ));
+            if holds_bigint(&record) {
+                continue;
+            }
+            let Ok(block) = any_to_json(record) else {
+                continue;
             };
-            check_js_integers(&block, "a page block")?;
-            let block = any_to_json(block)?;
             if page_block_id(&block) != Some(id.as_str()) {
-                return Err(CrdtError::InvalidSnapshot(format!(
-                    "the page block stored under '{id}' has another id"
-                )));
+                continue;
             }
-            shown.push(block);
+            blocks.push((place, block));
         }
-        Ok(shown)
+        let parents = {
+            let shown: std::collections::HashSet<&str> = blocks
+                .iter()
+                .filter_map(|(_, block)| page_block_id(block))
+                .collect();
+            self.shown_block_parents(txn, &shown)
+        };
+        ShownBlocks { blocks, parents }
     }
 
-    /// The id of the block shown at `index`.
+    /// The page's blocks: the shown blocks at the top, in order, each read
+    /// whole (FR-COLLAB-034, FR-COLLAB-036). What lies inside a block is
+    /// read with [`Self::blocks_inside`].
+    fn page_blocks_value<T: ReadTxn>(&self, txn: &T) -> Vec<Value> {
+        let shown = self.shown_blocks(txn);
+        let fields = self.stored_fields(txn);
+        shown
+            .top()
+            .map(|(_, block)| {
+                whole_block(
+                    block,
+                    page_block_id(block).and_then(|id| fields.get(id)),
+                    None,
+                )
+            })
+            .collect()
+    }
+
+    /// The id of the page block shown at `index`: the `index`th block at
+    /// the top.
     fn shown_block_id<T: ReadTxn>(&self, txn: &T, index: u32) -> Result<String, CrdtError> {
-        self.page_blocks_value(txn)?
-            .get(index as usize)
-            .and_then(page_block_id)
+        self.shown_blocks(txn)
+            .top()
+            .nth(index as usize)
+            .and_then(|(_, block)| page_block_id(block))
             .map(str::to_owned)
             .ok_or_else(|| {
                 CrdtError::InvalidSnapshot(format!("page block index {index} is out of range"))
@@ -1131,13 +2137,9 @@ impl CrdtDocument {
 
     /// Takes every place of `id` out of the order list and returns the
     /// first, if it had one.
-    fn remove_from_order(
-        &self,
-        txn: &mut yrs::TransactionMut<'_>,
-        id: &str,
-    ) -> Result<Option<u32>, CrdtError> {
+    fn remove_from_order(&self, txn: &mut yrs::TransactionMut<'_>, id: &str) -> Option<u32> {
         let places: Vec<u32> = (0u32..)
-            .zip(self.stored_block_order(txn)?)
+            .zip(self.stored_block_order(txn))
             .filter(|(_, stored)| stored == id)
             .map(|(place, _)| place)
             .collect();
@@ -1145,109 +2147,275 @@ impl CrdtDocument {
         for place in places.iter().rev() {
             self.page_block_order.remove(txn, *place);
         }
-        Ok(places.first().copied())
+        places.first().copied()
     }
 
-    /// Where in the stored order list the block shown at `index` is; the
-    /// end of the list when fewer are shown.
-    fn order_place<T: ReadTxn>(&self, txn: &T, index: u32) -> Result<u32, CrdtError> {
-        let mut seen = std::collections::HashSet::new();
-        let mut shown = 0u32;
-        let order = self.stored_block_order(txn)?;
-        for (place, id) in (0u32..).zip(&order) {
-            if !seen.insert(id.as_str()) || self.page_blocks.get(txn, id).is_none() {
-                continue;
-            }
-            if shown == index {
-                return Ok(place);
-            }
-            shown += 1;
-        }
-        Ok(self.page_block_order.len(txn))
+    /// Where in the stored order list the page block shown at `index` is;
+    /// the end of the list when fewer are shown at the top.
+    fn order_place<T: ReadTxn>(&self, txn: &T, index: u32) -> u32 {
+        self.shown_blocks(txn)
+            .top()
+            .nth(index as usize)
+            .map_or_else(|| self.page_block_order.len(txn), |(place, _)| *place)
     }
 
-    /// Returns the ordered page body as one vector of opaque blocks.
+    /// Returns the page's blocks: the shown blocks at the top, in order,
+    /// each read whole (FR-COLLAB-036).
     #[cfg_attr(
         not(target_arch = "wasm32"),
         tracing::instrument(name = "crdt.get_page_blocks", skip_all)
     )]
     pub fn get_page_blocks(&self) -> Result<Vec<Value>, CrdtError> {
         let txn = self.doc.transact();
-        self.page_blocks_value(&txn)
+        Ok(self.page_blocks_value(&txn))
     }
 
-    /// A block as the map stores it, and its id.
-    fn stored_page_block(value: &Value) -> Result<(String, Any), CrdtError> {
+    /// A shown block read whole (FR-COLLAB-034): the block as stored, its
+    /// fields, and, when it lies inside another shown block, that block's
+    /// id as `parent`. `None` when the document does not show it.
+    pub fn block(&self, id: &str) -> Result<Option<Value>, CrdtError> {
+        let txn = self.doc.transact();
+        let shown = self.shown_blocks(&txn);
+        let Some((_, block)) = shown
+            .blocks
+            .iter()
+            .find(|(_, block)| page_block_id(block) == Some(id))
+        else {
+            return Ok(None);
+        };
+        let fields = self.fields_of(&txn, id);
+        Ok(Some(whole_block(
+            block,
+            Some(&fields),
+            shown.parents.get(id),
+        )))
+    }
+
+    /// The shown blocks that lie inside the block `parent`, in display
+    /// order, each read whole (FR-COLLAB-035): a checklist's entries. A
+    /// block whose parent a reader does not take (FR-COLLAB-026) is at the
+    /// top, not here.
+    pub fn blocks_inside(&self, parent: &str) -> Result<Vec<Value>, CrdtError> {
+        let txn = self.doc.transact();
+        let shown = self.shown_blocks(&txn);
+        let fields = self.stored_fields(&txn);
+        let parent = parent.to_owned();
+        Ok(shown
+            .blocks
+            .iter()
+            .filter_map(|(_, block)| {
+                let id = page_block_id(block)?;
+                (shown.parents.get(id) == Some(&parent)).then_some((id, block))
+            })
+            .map(|(id, block)| whole_block(block, fields.get(id), Some(&parent)))
+            .collect())
+    }
+
+    /// The fields the document holds, by the id of their block, from one
+    /// pass over [`FIELDS_ROOT`]. A key that names no block and field, and
+    /// a value that is no plain value, is no field.
+    fn stored_fields<T: ReadTxn>(&self, txn: &T) -> BlockFields {
+        let mut fields = BlockFields::new();
+        for (key, value) in self.fields.iter(txn) {
+            let (Some((id, name)), yrs::Out::Any(value)) = (split_field_key(key), value) else {
+                continue;
+            };
+            fields
+                .entry(id.to_owned())
+                .or_default()
+                .push((name.to_owned(), value));
+        }
+        fields
+    }
+
+    /// The fields of the block `id`.
+    fn fields_of<T: ReadTxn>(&self, txn: &T, id: &str) -> Vec<(String, Any)> {
+        self.fields
+            .iter(txn)
+            .filter_map(|(key, value)| match (split_field_key(key), value) {
+                (Some((block, name)), yrs::Out::Any(value)) if block == id => {
+                    Some((name.to_owned(), value))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Writes fields of the block `id`, one entry each: a value replaces
+    /// the field's, and `None` removes it. Returns whether anything was
+    /// written; the value a field already holds writes nothing
+    /// (NFR-RELIABILITY-021).
+    fn write_fields(
+        &self,
+        txn: &mut yrs::TransactionMut<'_>,
+        id: &str,
+        fields: Vec<FieldWrite>,
+    ) -> bool {
+        let mut written = false;
+        for (name, value) in fields {
+            let key = field_key(id, &name);
+            written |= match value {
+                Some(value) => self.fields.try_update(txn, key, value),
+                None => self.fields.remove(txn, &key).is_some(),
+            };
+        }
+        written
+    }
+
+    /// Removes every field of the blocks `ids`.
+    fn remove_fields(
+        &self,
+        txn: &mut yrs::TransactionMut<'_>,
+        ids: &std::collections::HashSet<&str>,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        let keys: Vec<String> = self
+            .fields
+            .keys(txn)
+            .filter(|key| {
+                key.split_once(FIELD_KEY_SEPARATOR)
+                    .is_some_and(|(id, _)| ids.contains(id))
+            })
+            .map(str::to_owned)
+            .collect();
+        for key in keys {
+            self.fields.remove(txn, &key);
+        }
+    }
+
+    /// A block as written: the block as the map stores it, without
+    /// `parent` and without its fields, and the writes of the fields the
+    /// value names (`null` removing one). Its id may not hold `|`, which
+    /// separates a block from a field's name (FR-COLLAB-033).
+    fn stored_page_block(value: &Value) -> Result<BlockWrite, CrdtError> {
         validate_page_blocks(std::slice::from_ref(value))?;
-        let block = json_to_any(value)?;
-        check_js_integers(&block, "a page block")?;
-        // Checked above: the block has an id.
+        // Checked above: the block is an object with an id.
         let id = page_block_id(value).unwrap_or_default().to_owned();
-        Ok((id, block))
+        if id.contains(FIELD_KEY_SEPARATOR) {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "a block's id may not hold '{FIELD_KEY_SEPARATOR}'"
+            )));
+        }
+        let mut record = value.as_object().cloned().unwrap_or_default();
+        // Where a block lies is its entry of `map:parents`, not the block's.
+        record.remove(BLOCK_PARENT_KEY);
+        let block_type = record
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut fields = Vec::new();
+        for (name, _) in block_fields(&block_type) {
+            if let Some(value) = record.remove(*name) {
+                fields.push(field_write(name, &value)?);
+            }
+        }
+        let record = json_to_any(&Value::Object(record))?;
+        check_js_integers(&record, "a page block")?;
+        Ok(BlockWrite {
+            id,
+            record,
+            block_type,
+            fields,
+        })
     }
 
-    /// Replaces the block shown at `index`, in its place. A block of
-    /// another id takes that place under its own id.
+    /// Replaces the page block shown at `index`, in its place. A block of
+    /// another id takes that place under its own id, and the block it
+    /// replaces goes with what lies inside it (FR-COLLAB-037).
     pub fn set_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
-        let (id, block) = Self::stored_page_block(value)?;
+        let write = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
         let shown = self.shown_block_id(&txn, index)?;
-        if shown != id {
-            if self.page_blocks.get(&txn, &id).is_some() {
+        if shown != write.id {
+            if self.page_blocks.get(&txn, &write.id).is_some() {
                 return Err(CrdtError::InvalidSnapshot(format!(
-                    "two page blocks have the id '{id}'"
+                    "two page blocks have the id '{}'",
+                    write.id
                 )));
             }
             // A place the list kept for a block that is gone.
-            self.remove_from_order(&mut txn, &id)?;
-            let place = self.remove_from_order(&mut txn, &shown)?.unwrap_or(0);
-            self.page_blocks.remove(&mut txn, &shown);
-            self.page_block_order.insert(&mut txn, place, id.clone());
+            self.remove_from_order(&mut txn, &write.id);
+            let replaced = self.with_insides(&txn, std::slice::from_ref(&shown));
+            // Its place, once the places of what goes with it are out.
+            let order = self.stored_block_order(&txn);
+            let first = order.iter().position(|id| *id == shown).unwrap_or(0);
+            let doomed: std::collections::HashSet<&str> =
+                replaced.iter().map(String::as_str).collect();
+            let earlier = order[..first]
+                .iter()
+                .filter(|id| doomed.contains(id.as_str()))
+                .count();
+            let place = u32::try_from(first - earlier).unwrap_or(u32::MAX);
+            self.remove_in(&mut txn, &replaced);
+            self.page_block_order
+                .insert(&mut txn, place, write.id.clone());
         }
         // Writing the block it already is changes nothing
         // (NFR-RELIABILITY-021).
-        self.page_blocks.try_update(&mut txn, id, block);
+        self.store_block(
+            &mut txn,
+            &write.id,
+            write.record,
+            &write.block_type,
+            write.fields,
+        );
         Ok(())
     }
 
-    /// Inserts a block before the one shown at `index`, or at the end.
+    /// Inserts a block at the top, before the page block shown at `index`,
+    /// or at the end.
     pub fn insert_page_block(&mut self, index: u32, value: &Value) -> Result<(), CrdtError> {
-        let (id, block) = Self::stored_page_block(value)?;
+        let write = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
-        if self.page_blocks.get(&txn, &id).is_some() && self.stored_block_order(&txn)?.contains(&id)
+        if self.page_blocks.get(&txn, &write.id).is_some()
+            && self.stored_block_order(&txn).contains(&write.id)
         {
             return Err(CrdtError::InvalidSnapshot(format!(
-                "two page blocks have the id '{id}'"
+                "two page blocks have the id '{}'",
+                write.id
             )));
         }
         // A place the list kept for a block that is gone is not this
         // block's: it goes where it was asked to.
-        self.remove_from_order(&mut txn, &id)?;
-        let place = self.order_place(&txn, index)?;
-        self.page_blocks.try_update(&mut txn, id.clone(), block);
-        self.page_block_order.insert(&mut txn, place, id);
+        self.remove_from_order(&mut txn, &write.id);
+        let place = self.order_place(&txn, index);
+        // A page block lies at the top.
+        self.block_parents.remove(&mut txn, &write.id);
+        self.store_block(
+            &mut txn,
+            &write.id,
+            write.record,
+            &write.block_type,
+            write.fields,
+        );
+        self.page_block_order.insert(&mut txn, place, write.id);
         Ok(())
     }
 
+    /// Removes the page block shown at `index` with what lies inside it
+    /// (FR-COLLAB-037).
     pub fn remove_page_block(&mut self, index: u32) -> Result<(), CrdtError> {
         let mut txn = self.doc.transact_mut();
         let id = self.shown_block_id(&txn, index)?;
-        self.remove_from_order(&mut txn, &id)?;
-        self.page_blocks.remove(&mut txn, &id);
+        let doomed = self.with_insides(&txn, &[id]);
+        self.remove_in(&mut txn, &doomed);
         Ok(())
     }
 
-    /// Moves the block shown at `index` to be the one shown at `to`. Only
-    /// the order list changes, so a change someone else makes to the block
-    /// meanwhile stays (FR-SECTION-114).
+    /// Moves the page block shown at `index` to be the one shown at `to`.
+    /// Only the order list changes, so a change someone else makes to the
+    /// block meanwhile stays (FR-SECTION-114).
     pub fn move_page_block(&mut self, index: u32, to: u32) -> Result<(), CrdtError> {
         let mut txn = self.doc.transact_mut();
         let id = self.shown_block_id(&txn, index)?;
         if index == to {
             return Ok(());
         }
-        self.remove_from_order(&mut txn, &id)?;
-        let place = self.order_place(&txn, to)?;
+        self.remove_from_order(&mut txn, &id);
+        let place = self.order_place(&txn, to);
         self.page_block_order.insert(&mut txn, place, id);
         Ok(())
     }
@@ -1255,97 +2423,131 @@ impl CrdtDocument {
     /// Writes a block under its id (DR-0060): the block it already is
     /// changes nothing, another value replaces it, and a block the document
     /// does not show is placed before the block `before` or, when that is
-    /// none or not shown, last. Its place is otherwise left as it is.
+    /// none or not shown, last. Its place is otherwise left as it is. The
+    /// fields the value names are written one by one; the others stay.
     pub fn set_block(&mut self, value: &Value, before: Option<&str>) -> Result<(), CrdtError> {
-        let (id, block) = Self::stored_page_block(value)?;
+        let write = Self::stored_page_block(value)?;
         let mut txn = self.doc.transact_mut();
-        self.write_block(&mut txn, id, block, before)
+        self.write_block(&mut txn, write, before);
+        Ok(())
     }
 
     /// Adds a block inside the block `parent`, or at the top, in one
-    /// transaction: the block, where it lies, and its place before the
-    /// block `before` or last. A block the document already shows is
-    /// changed and put there, keeping its place in the order.
+    /// transaction: the block, its fields, where it lies, and its place
+    /// before the block `before` or last. A block the document already
+    /// shows is changed and put there, keeping its place in the order.
     pub fn add_block(
         &mut self,
         value: &Value,
         before: Option<&str>,
         parent: Option<&str>,
     ) -> Result<(), CrdtError> {
-        let (id, block) = Self::stored_page_block(value)?;
-        if parent == Some(id.as_str()) {
+        let write = Self::stored_page_block(value)?;
+        if parent == Some(write.id.as_str()) {
             return Err(CrdtError::InvalidSnapshot(
                 "a block cannot lie inside itself".to_string(),
             ));
         }
         let mut txn = self.doc.transact_mut();
+        self.write_parent(&mut txn, &write.id, parent);
+        self.write_block(&mut txn, write, before);
+        Ok(())
+    }
+
+    /// Writes where the block `id` lies: inside `parent`, or at the top.
+    fn write_parent(&self, txn: &mut yrs::TransactionMut<'_>, id: &str, parent: Option<&str>) {
         match parent {
             Some(parent) => {
                 self.block_parents
-                    .try_update(&mut txn, id.as_str(), Any::String(parent.into()));
+                    .try_update(txn, id, Any::String(parent.into()));
             }
             None => {
-                self.block_parents.remove(&mut txn, &id);
+                self.block_parents.remove(txn, id);
             }
         }
-        self.write_block(&mut txn, id, block, before)
     }
 
     fn write_block(
         &self,
         txn: &mut yrs::TransactionMut<'_>,
-        id: String,
-        block: Any,
+        write: BlockWrite,
         before: Option<&str>,
-    ) -> Result<(), CrdtError> {
-        let order = self.stored_block_order(txn)?;
+    ) {
+        let BlockWrite {
+            id,
+            record,
+            block_type,
+            fields,
+        } = write;
+        let order = self.stored_block_order(txn);
         let shown = order.contains(&id) && self.page_blocks.get(txn, &id).is_some();
-        self.page_blocks.try_update(txn, id.clone(), block);
+        self.store_block(txn, &id, record, &block_type, fields);
         if !shown {
             // A place the list kept for a block that was gone is not its.
-            self.remove_from_order(txn, &id)?;
-            let place = self.place_before(txn, before)?;
+            self.remove_from_order(txn, &id);
+            let place = self.place_before(txn, before);
             self.page_block_order.insert(txn, place, id);
         }
-        Ok(())
     }
 
-    /// Adds several blocks in one transaction, each inside the block it
-    /// names or at the top, before the block it names or last, in the order
-    /// given: what seeds a document, or copies a tree of blocks, is one
-    /// update. A block whose parent is neither shown nor added before it is
-    /// not added. Returns how many were.
+    /// Writes a block's record and the fields `fields` names; a write that
+    /// changes the block's type removes, in it, the fields its old type
+    /// declares and the new one does not (FR-COLLAB-042). Whether anything
+    /// was written.
+    fn store_block(
+        &self,
+        txn: &mut yrs::TransactionMut<'_>,
+        id: &str,
+        record: Any,
+        block_type: &str,
+        fields: Vec<FieldWrite>,
+    ) -> bool {
+        let old_type = self.page_blocks.get(txn, id).map(|stored| match stored {
+            yrs::Out::Any(Any::Map(entries)) => match entries.get("type") {
+                Some(Any::String(old)) => old.to_string(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        });
+        let mut written = self.page_blocks.try_update(txn, id, record);
+        if let Some(old_type) = old_type
+            && old_type != block_type
+        {
+            written |= self.write_fields(txn, id, retyped_fields(&old_type, block_type));
+        }
+        self.write_fields(txn, id, fields) || written
+    }
+
+    /// Adds several blocks in one transaction, each with its fields, inside
+    /// the block it names or at the top, before the block it names or last,
+    /// in the order given: what seeds a document, copies a tree of blocks,
+    /// or adds a checklist with its entries, is one update. A block whose
+    /// parent is neither shown nor added before it is not added. Returns how
+    /// many were.
     pub fn add_blocks(&mut self, blocks: &[NewBlock]) -> Result<usize, CrdtError> {
         let stored = blocks
             .iter()
             .map(|new| Self::stored_page_block(&new.block))
             .collect::<Result<Vec<_>, _>>()?;
+        let mut txn = self.doc.transact_mut();
         let mut shown: std::collections::HashSet<String> = self
-            .get_page_blocks()?
+            .shown_blocks(&txn)
+            .blocks
             .iter()
-            .filter_map(page_block_id)
+            .filter_map(|(_, block)| page_block_id(block))
             .map(str::to_owned)
             .collect();
-        let mut txn = self.doc.transact_mut();
         let mut added = 0;
-        for (new, (id, block)) in blocks.iter().zip(stored) {
+        for (new, write) in blocks.iter().zip(stored) {
             let parent = new.parent.as_deref();
-            if parent == Some(id.as_str()) || parent.is_some_and(|parent| !shown.contains(parent)) {
+            if parent == Some(write.id.as_str())
+                || parent.is_some_and(|parent| !shown.contains(parent))
+            {
                 continue;
             }
-            match parent {
-                Some(parent) => {
-                    self.block_parents.try_update(
-                        &mut txn,
-                        id.as_str(),
-                        Any::String(parent.into()),
-                    );
-                }
-                None => {
-                    self.block_parents.remove(&mut txn, &id);
-                }
-            }
-            self.write_block(&mut txn, id.clone(), block, new.before.as_deref())?;
+            let id = write.id.clone();
+            self.write_parent(&mut txn, &id, parent);
+            self.write_block(&mut txn, write, new.before.as_deref());
             shown.insert(id);
             added += 1;
         }
@@ -1363,13 +2565,15 @@ impl CrdtDocument {
         parent: Option<&str>,
         before: Option<&str>,
     ) -> Result<usize, CrdtError> {
-        let blocks = self.get_page_blocks()?;
-        let shown: std::collections::HashSet<&str> =
-            blocks.iter().filter_map(page_block_id).collect();
+        let mut txn = self.doc.transact_mut();
+        let ShownBlocks { blocks, parents } = self.shown_blocks(&txn);
+        let shown: std::collections::HashSet<&str> = blocks
+            .iter()
+            .filter_map(|(_, block)| page_block_id(block))
+            .collect();
         if parent.is_some_and(|parent| !shown.contains(parent)) {
             return Ok(0);
         }
-        let parents = self.shown_block_parents(&blocks);
         // The blocks `parent` lies inside, itself included.
         let mut above = std::collections::HashSet::new();
         let mut at = parent;
@@ -1386,24 +2590,12 @@ impl CrdtDocument {
         if moving.is_empty() {
             return Ok(0);
         }
-        let mut txn = self.doc.transact_mut();
         for id in &moving {
-            match parent {
-                Some(parent) => {
-                    self.block_parents.try_update(
-                        &mut txn,
-                        id.as_str(),
-                        Any::String(parent.into()),
-                    );
-                }
-                None => {
-                    self.block_parents.remove(&mut txn, id.as_str());
-                }
-            }
+            self.write_parent(&mut txn, id, parent);
         }
         // Their place: before `before`, unless that is one of them.
         let before = before.filter(|before| !moving.iter().any(|id| id.as_str() == *before));
-        let order = self.stored_block_order(&txn)?;
+        let order = self.stored_block_order(&txn);
         let target = before
             .filter(|before| shown.contains(before))
             .and_then(|before| order.iter().position(|other| other == before))
@@ -1439,73 +2631,183 @@ impl CrdtDocument {
         Ok(moving.len())
     }
 
-    /// Removes blocks and every block inside them, in one transaction.
-    /// Returns how many blocks were removed.
-    pub fn remove_block_trees(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
-        let mut doomed: Vec<String> = Vec::new();
-        {
-            let txn = self.doc.transact();
-            // By what the document stores, shown or not: nothing that lay
-            // inside a removed block is left pointing at it.
-            let mut inside: std::collections::HashMap<String, Vec<String>> =
-                std::collections::HashMap::new();
-            for (id, value) in self.block_parents.iter(&txn) {
-                if let yrs::Out::Any(Any::String(parent)) = value {
-                    inside
-                        .entry(parent.to_string())
-                        .or_default()
-                        .push(id.to_owned());
-                }
-            }
-            let mut seen = std::collections::HashSet::new();
-            let mut stack: Vec<String> = ids.to_vec();
-            while let Some(id) = stack.pop() {
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                if let Some(children) = inside.get(&id) {
-                    stack.extend(children.iter().cloned());
-                }
-                doomed.push(id);
+    /// `ids` and every block that lies inside one of them, by what the
+    /// document stores, shown or not: nothing that lay inside a removed
+    /// block is left pointing at it.
+    fn with_insides<T: ReadTxn>(&self, txn: &T, ids: &[String]) -> Vec<String> {
+        let mut inside: std::collections::HashMap<String, Vec<String>> =
+            std::collections::HashMap::new();
+        for (id, value) in self.block_parents.iter(txn) {
+            if let yrs::Out::Any(Any::String(parent)) = value {
+                inside
+                    .entry(parent.to_string())
+                    .or_default()
+                    .push(id.to_owned());
             }
         }
-        self.remove_blocks(&doomed)
+        let mut seen = std::collections::HashSet::new();
+        let mut doomed = Vec::new();
+        let mut stack: Vec<String> = ids.to_vec();
+        while let Some(id) = stack.pop() {
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Some(children) = inside.get(&id) {
+                stack.extend(children.iter().cloned());
+            }
+            doomed.push(id);
+        }
+        doomed
     }
 
-    /// Changes fields of a shown block: each entry of `patch` replaces the
-    /// field of its name, and `null` removes it. `false`, and nothing
-    /// written, when the block is not shown or already has these values;
-    /// its `id` is never changed.
+    /// Removes `places`, in ascending order, from the order list: each run
+    /// of adjacent places at once, from the end, so earlier places stay
+    /// what they were.
+    fn remove_order_places(&self, txn: &mut yrs::TransactionMut<'_>, places: &[u32]) {
+        let mut end = places.len();
+        while end > 0 {
+            let mut start = end - 1;
+            while start > 0 && places[start - 1] + 1 == places[start] {
+                start -= 1;
+            }
+            self.page_block_order.remove_range(
+                txn,
+                places[start],
+                places[end - 1] - places[start] + 1,
+            );
+            end = start;
+        }
+    }
+
+    /// Removes blocks: every place of theirs in the order list, the blocks,
+    /// where they lay, and their fields. Returns how many the document
+    /// held or listed.
+    fn remove_in(&self, txn: &mut yrs::TransactionMut<'_>, ids: &[String]) -> usize {
+        let doomed: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        // The order list is read once, and its places removed from the
+        // end, so earlier places stay what they were.
+        let order = self.stored_block_order(txn);
+        let places: Vec<u32> = (0u32..)
+            .zip(&order)
+            .filter(|(_, id)| doomed.contains(id.as_str()))
+            .map(|(place, _)| place)
+            .collect();
+        let listed: std::collections::HashSet<&str> = places
+            .iter()
+            .map(|place| order[*place as usize].as_str())
+            .collect();
+        self.remove_order_places(txn, &places);
+        let mut removed = 0;
+        for id in &doomed {
+            let held = self.page_blocks.remove(txn, id).is_some();
+            self.block_parents.remove(txn, id);
+            removed += usize::from(held || listed.contains(id));
+        }
+        self.remove_fields(txn, &doomed);
+        removed
+    }
+
+    /// Removes blocks and every block inside them, with their fields, in
+    /// one transaction (FR-COLLAB-037). Returns how many blocks were
+    /// removed.
+    pub fn remove_block_trees(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
+        let mut txn = self.doc.transact_mut();
+        let doomed = self.with_insides(&txn, ids);
+        Ok(self.remove_in(&mut txn, &doomed))
+    }
+
+    /// Changes a shown block: each entry of `patch` replaces the value of
+    /// its name, and `null` removes it. A name that is a field of the
+    /// block's type is written as that field (FR-COLLAB-033); any other
+    /// changes the block as stored. `false`, and nothing written, when the
+    /// block is not shown or already has these values; its `id` and where
+    /// it lies (`parent`) are never changed here.
     pub fn patch_block(&mut self, id: &str, patch: &Value) -> Result<bool, CrdtError> {
         let Some(patch) = patch.as_object() else {
             return Err(CrdtError::InvalidSnapshot(
                 "a block is changed by an object of its fields".to_string(),
             ));
         };
-        let Some(mut block) = self
-            .get_page_blocks()?
+        let mut txn = self.doc.transact_mut();
+        let Some((_, mut block)) = self
+            .shown_blocks(&txn)
+            .blocks
             .into_iter()
-            .find(|block| page_block_id(block) == Some(id))
+            .find(|(_, block)| page_block_id(block) == Some(id))
         else {
             return Ok(false);
         };
         let before = block.clone();
-        if let Some(fields) = block.as_object_mut() {
+        let block_type = patch
+            .get("type")
+            .or_else(|| block.get("type"))
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let mut fields = Vec::new();
+        if let Some(stored) = block.as_object_mut() {
             for (name, value) in patch {
-                if name == "id" {
+                if name == "id" || name == BLOCK_PARENT_KEY {
                     continue;
                 }
-                if value.is_null() {
-                    fields.remove(name);
+                if field_kind(&block_type, name).is_some() {
+                    fields.push(field_write(name, value)?);
+                } else if value.is_null() {
+                    stored.remove(name);
                 } else {
-                    fields.insert(name.clone(), value.clone());
+                    stored.insert(name.clone(), value.clone());
                 }
             }
         }
-        if block == before {
+        // A change of type drops the old type's fields (FR-COLLAB-042).
+        let old_type = before
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if old_type != block_type {
+            fields.extend(
+                retyped_fields(old_type, &block_type)
+                    .into_iter()
+                    .filter(|(name, _)| !patch.contains_key(name)),
+            );
+        }
+        let mut changed = false;
+        if block != before {
+            let record = json_to_any(&block)?;
+            check_js_integers(&record, "a page block")?;
+            changed |= self.page_blocks.try_update(&mut txn, id, record);
+        }
+        changed |= self.write_fields(&mut txn, id, fields);
+        Ok(changed)
+    }
+
+    /// Changes fields of a shown block one by one (FR-COLLAB-033): each
+    /// entry of `fields` replaces the field of its name, and `null` removes
+    /// it; the block itself, and its other fields, are not written, so a
+    /// change someone else makes to them meanwhile stays. A field may hold
+    /// any plain value within the document's limits, whatever its kind
+    /// (FR-COLLAB-038). `false`, and nothing written, when the document
+    /// does not show the block.
+    pub fn set_block_fields(&mut self, id: &str, fields: &Value) -> Result<bool, CrdtError> {
+        let Some(fields) = fields.as_object() else {
+            return Err(CrdtError::InvalidSnapshot(
+                "a block's fields are changed by an object of them".to_string(),
+            ));
+        };
+        let mut txn = self.doc.transact_mut();
+        if self.page_blocks.get(&txn, id).is_none()
+            || !self
+                .stored_block_order(&txn)
+                .iter()
+                .any(|other| other == id)
+        {
             return Ok(false);
         }
-        self.set_block(&block, None)?;
+        let writes = fields
+            .iter()
+            .map(|(name, value)| field_write(name, value))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.write_fields(&mut txn, id, writes);
         Ok(true)
     }
 
@@ -1513,26 +2815,16 @@ impl CrdtDocument {
     /// removes one. Returns how many the document held.
     pub fn remove_blocks(&mut self, ids: &[String]) -> Result<usize, CrdtError> {
         let mut txn = self.doc.transact_mut();
-        let mut removed = 0;
-        for id in ids {
-            let listed = self.remove_from_order(&mut txn, id)?.is_some();
-            let held = self.page_blocks.remove(&mut txn, id).is_some();
-            self.block_parents.remove(&mut txn, id);
-            removed += usize::from(listed || held);
-        }
-        Ok(removed)
+        Ok(self.remove_in(&mut txn, ids))
     }
 
-    /// Removes a block, its place, and where it lay. `false` when the
-    /// document holds no such block. Blocks inside it are left: a reader
-    /// shows them at the top, and whoever removes a block removes them too
-    /// when they are to go.
+    /// Removes a block, its place, where it lay, and its fields. `false`
+    /// when the document holds no such block. Blocks inside it are left: a
+    /// reader shows them at the top, and whoever removes a block removes
+    /// them too when they are to go ([`Self::remove_block_trees`]).
     pub fn remove_block(&mut self, id: &str) -> Result<bool, CrdtError> {
         let mut txn = self.doc.transact_mut();
-        let listed = self.remove_from_order(&mut txn, id)?.is_some();
-        let held = self.page_blocks.remove(&mut txn, id).is_some();
-        self.block_parents.remove(&mut txn, id);
-        Ok(listed || held)
+        Ok(self.remove_in(&mut txn, &[id.to_owned()]) > 0)
     }
 
     /// Moves a shown block before the block `before`, or last. Only the
@@ -1543,7 +2835,7 @@ impl CrdtDocument {
         if self.page_blocks.get(&txn, id).is_none() {
             return Ok(false);
         }
-        let order = self.stored_block_order(&txn)?;
+        let order = self.stored_block_order(&txn);
         if before == Some(id) {
             return Ok(order.iter().any(|other| other == id));
         }
@@ -1565,8 +2857,8 @@ impl CrdtDocument {
         if places.len() == 1 && first + 1 == target {
             return Ok(true);
         }
-        self.remove_from_order(&mut txn, id)?;
-        let place = self.place_before(&txn, before)?;
+        self.remove_from_order(&mut txn, id);
+        let place = self.place_before(&txn, before);
         self.page_block_order.insert(&mut txn, place, id);
         Ok(true)
     }
@@ -1580,41 +2872,34 @@ impl CrdtDocument {
             ));
         }
         let mut txn = self.doc.transact_mut();
-        match parent {
-            Some(parent) => {
-                self.block_parents
-                    .try_update(&mut txn, id, Any::String(parent.into()));
-            }
-            None => {
-                self.block_parents.remove(&mut txn, id);
-            }
-        }
+        self.write_parent(&mut txn, id, parent);
         Ok(())
     }
 
     /// Where in the stored order list a block goes to be shown before
     /// `before`: that block's first place, or the end.
-    fn place_before<T: ReadTxn>(&self, txn: &T, before: Option<&str>) -> Result<u32, CrdtError> {
-        let order = self.stored_block_order(txn)?;
+    fn place_before<T: ReadTxn>(&self, txn: &T, before: Option<&str>) -> u32 {
+        let order = self.stored_block_order(txn);
         // A block that is not shown has no place to go before.
         let place = before
             .filter(|before| self.page_blocks.get(txn, before).is_some())
             .and_then(|before| order.iter().position(|id| id == before));
-        Ok(place.map_or_else(
+        place.map_or_else(
             || self.page_block_order.len(txn),
             |place| u32::try_from(place).unwrap_or(u32::MAX),
-        ))
+        )
     }
 
-    /// The parent of each of `blocks` that lies inside another shown block,
-    /// as a reader is to take it: a parent that is not shown, and one that
-    /// closes a loop, is left out, so that block is at the top.
-    fn shown_block_parents(&self, blocks: &[Value]) -> BTreeMap<String, String> {
-        let txn = self.doc.transact();
-        let shown: std::collections::HashSet<&str> =
-            blocks.iter().filter_map(page_block_id).collect();
+    /// The parent of each `shown` block that lies inside another shown
+    /// block, as a reader is to take it: a parent that is not shown, and one
+    /// that closes a loop, is left out, so that block is at the top.
+    fn shown_block_parents<T: ReadTxn>(
+        &self,
+        txn: &T,
+        shown: &std::collections::HashSet<&str>,
+    ) -> BTreeMap<String, String> {
         let mut parents = BTreeMap::new();
-        for (id, value) in self.block_parents.iter(&txn) {
+        for (id, value) in self.block_parents.iter(txn) {
             if let yrs::Out::Any(Any::String(parent)) = value
                 && shown.contains(id)
                 && shown.contains(parent.as_ref())
@@ -1747,9 +3032,11 @@ impl CrdtDocument {
 
     /// The members this document mentions, by id, read from what it holds
     /// rather than from its register (FR-COLLAB-032): a `userMention`
-    /// element of rich text names one by its `userId` attribute, and a plain
+    /// element of rich text names one by its `userId` attribute, a plain
     /// value of a map root by an object's `$user` string, however deep in
-    /// the value (a property, a block, a field, or a section).
+    /// the value (a property, a block, a field, or a section), and a field
+    /// of a block the document holds also by a mention in its HTML (an
+    /// entry's label, FR-COLLAB-039).
     #[must_use]
     pub fn mentioned_members(&self) -> BTreeSet<String> {
         use yrs::{Xml as _, XmlFragment as _};
@@ -1776,6 +3063,21 @@ impl CrdtDocument {
                         && !id.is_empty()
                     {
                         members.insert(id.to_string());
+                    }
+                }
+            } else if name == FIELDS_ROOT {
+                // A field of a block the document holds; its text is HTML,
+                // as an entry's label is (FR-COLLAB-039).
+                let txn = self.doc.transact();
+                for (key, value) in self.fields.iter(&txn) {
+                    let yrs::Out::Any(value) = value else {
+                        continue;
+                    };
+                    if split_field_key(key)
+                        .is_some_and(|(id, _)| self.page_blocks.get(&txn, id).is_some())
+                    {
+                        mentioned_in_value(&value, &mut members);
+                        mentioned_in_text(&value, &mut members);
                     }
                 }
             } else if name.starts_with(update_skim::MAP_ROOT_PREFIX) && name != MENTIONS_ROOT {
@@ -1908,60 +3210,92 @@ impl CrdtDocument {
             .is_some()
     }
 
-    /// Runs the automations that watch a property this copy's own writes
-    /// changed since they last ran (FR-AUTO-010): each enabled automation,
-    /// in ascending order of id, once however many of its watched
-    /// properties changed, reading the document as the ones before it left
-    /// it. What they write runs no automation (FR-AUTO-013). `now` is
+    /// Runs the automations that watch a value this copy's own writes
+    /// changed since they last ran (FR-AUTO-010, FR-AUTO-087): each enabled
+    /// automation, in ascending order of id, once however many of its
+    /// watched values changed, reading the document as the ones before it
+    /// left it. What they write runs no automation (FR-AUTO-013). `now` is
     /// milliseconds since the Unix epoch.
     pub fn run_triggered_automations(&mut self, now: i64) -> Vec<AutomationRun> {
-        let touched = self.take_touched_properties();
-        self.run_automations_for(&touched, now)
+        let mut changes = self.take_local_changes();
+        self.run_automations_for(&mut changes, now)
     }
 
-    /// The properties this copy's own writes changed since this was last
-    /// asked (or the automations last ran). The device hands them to the
-    /// automations of other documents that watch them (FR-AUTO-044).
-    pub fn take_touched_properties(&mut self) -> BTreeMap<String, Option<Value>> {
-        std::mem::take(&mut self.touched_properties)
-    }
-
-    /// Runs the automations of this document that watch one of `touched`
-    /// and use no other document's values (those run beside the write, on
-    /// the device: FR-AUTO-044).
+    /// Runs, inside the write, the automations of this document that
+    /// `changes` fire and that use only this document (DR-0066): its
+    /// properties, its blocks' fields, and checklists of the page whose
+    /// entries are all the page's. The others it may fire use another
+    /// document and run beside the write, on the device (FR-AUTO-044): their
+    /// ids are added to `changes.automations`.
     pub fn run_automations_for(
         &mut self,
-        touched: &BTreeMap<String, Option<Value>>,
+        changes: &mut LocalChanges,
         now: i64,
     ) -> Vec<AutomationRun> {
-        if touched.is_empty() || self.automations.len(&self.doc.transact()) == 0 {
+        if changes.is_empty() || self.automations.len(&self.doc.transact()) == 0 {
             return Vec::new();
         }
+        // What is tracked from here on is what the automations write.
+        self.absorb_local_changes();
+        let mut view: Option<EntriesView> = None;
         let mut runs = Vec::new();
         for (id, value) in self.automations().into_iter().take(MAX_AUTOMATIONS) {
             let Ok(automation) = planrs_automation::parse(&value) else {
                 continue;
             };
-            if !automation.enabled || automation.uses_other_documents() {
+            if !automation.enabled {
+                continue;
+            }
+            let has_page_lists = automation
+                .context
+                .values()
+                .any(planrs_automation::Handle::is_list_in_page);
+            let (members, before) = if has_page_lists {
+                let view = view.get_or_insert_with(|| self.read_entries_view());
+                page_list_members(&automation, view, &changes.inside, |block| {
+                    self.is_page_checklist(block)
+                })
+            } else {
+                Default::default()
+            };
+            if automation.uses_other_documents()
+                || points_at_pages(&members)
+                || points_at_pages(&before)
+            {
+                if touched_by(&automation, changes, &members, &before) {
+                    changes.automations.insert(id);
+                }
                 continue;
             }
             // Each reads the document as the ones before it left it.
-            let Ok((stored, previous)) = self.automation_inputs(touched) else {
+            let Ok((stored, previous)) =
+                self.automation_inputs(&automation, changes, [&members, &before])
+            else {
                 continue;
             };
-            if let Ok(Some(fired)) = planrs_automation::contained(|| {
-                planrs_automation::fired(&automation, &stored, &previous)
-            }) {
-                runs.push(self.run_automation(id, &automation, &fired, &stored, &previous, now));
+            let fired = planrs_automation::contained(|| {
+                planrs_automation::fired_in(&automation, &stored, &previous, &members, &before)
+            });
+            if let Ok(Some(fired)) = fired {
+                let inputs = RunInputs {
+                    stored,
+                    previous,
+                    members,
+                    before,
+                };
+                runs.push(self.run_automation(id, &automation, &fired, &inputs, now));
             }
         }
-        // What the automations wrote triggers nothing (FR-AUTO-013).
-        self.touched_properties.clear();
         runs
     }
 
     /// Runs one automation because its schedule came due (FR-AUTO-020): the
-    /// server's run. What it writes runs no other automation (FR-AUTO-013).
+    /// server's run, over the page's properties and its own blocks
+    /// (FR-AUTO-042). A checklist of the page holding an entry that points
+    /// at a page fails it, writing nothing (FR-AUTO-088), as does a list or
+    /// an entry naming a block that is no checklist or entry of the page,
+    /// a view among them (FR-AUTO-090). What it writes runs no other
+    /// automation (FR-AUTO-013).
     pub fn run_scheduled_automation(
         &mut self,
         id: &str,
@@ -1987,32 +3321,66 @@ impl CrdtDocument {
                 "automation '{id}' has no schedule"
             )));
         }
-        let touched = std::mem::take(&mut self.touched_properties);
-        let (stored, previous) = self.automation_inputs(&BTreeMap::new())?;
-        let run = self.run_automation(
+        // What this copy's own writes changed stays theirs.
+        self.absorb_local_changes();
+        let (members, _) = page_list_members(
+            &automation,
+            &self.read_entries_view(),
+            &BTreeMap::new(),
+            |block| self.is_page_checklist(block),
+        );
+        if let Some(list) = members.iter().find_map(|(name, list)| {
+            list.iter()
+                .any(|member| member.values().any(|slot| slot.document.is_some()))
+                .then_some(name)
+        }) {
+            let label = automation
+                .context
+                .get(list)
+                .and_then(planrs_automation::Handle::label)
+                .unwrap_or(list);
+            return Ok(AutomationRun {
+                automation: id.to_owned(),
+                name: automation.name.trim().to_owned(),
+                result: AutomationResult::Failed {
+                    message: format!(
+                        "the checklist ‘{label}’ holds an entry that points at a page, and a schedule runs on this page alone"
+                    ),
+                },
+            });
+        }
+        let (stored, previous) =
+            self.automation_inputs(&automation, &LocalChanges::default(), [&members, &members])?;
+        let inputs = RunInputs {
+            stored,
+            previous,
+            before: members.clone(),
+            members,
+        };
+        Ok(self.run_automation(
             id.to_owned(),
             &automation,
             &planrs_automation::Fired::Schedule,
-            &stored,
-            &previous,
+            &inputs,
             now,
-        );
-        self.touched_properties = touched;
-        Ok(run)
+        ))
     }
 
-    /// Runs `automation` against the document's properties and writes what
-    /// it returns in one transaction; a write that cannot be stored writes
-    /// nothing of the run.
-    /// What a run reads: the document's properties as stored, and each
-    /// property a change touched as it was before.
+    /// What a run reads (DR-0066): the document's properties, and the
+    /// fields of every block the automation names and of every member its
+    /// lists hold or held before the change (an entry moved to another
+    /// checklist keeps its fields), as stored, an entry's label as the plain
+    /// text it shows (FR-AUTO-040); with each property and field `changes`
+    /// touched as it was before.
     #[expect(
         clippy::type_complexity,
         reason = "the two maps a run takes, built in one place"
     )]
     fn automation_inputs(
         &self,
-        touched: &BTreeMap<String, Option<Value>>,
+        automation: &planrs_automation::Automation,
+        changes: &LocalChanges,
+        lists: [&planrs_automation::Members; 2],
     ) -> Result<
         (
             BTreeMap<planrs_automation::Location, Value>,
@@ -2020,35 +3388,173 @@ impl CrdtDocument {
         ),
         CrdtError,
     > {
-        let here =
-            |property: &String| planrs_automation::Location::property(None, property.clone());
-        let stored = self
+        use planrs_automation::Location;
+        let mut stored: BTreeMap<Location, Value> = self
             .get_properties()?
-            .iter()
-            .map(|(property, value)| (here(property), value.clone()))
+            .into_iter()
+            .map(|(property, value)| (Location::property(None, property), value))
             .collect();
-        let previous = touched
-            .iter()
-            .map(|(property, before)| (here(property), before.clone()))
+        let blocks: BTreeSet<String> = automation
+            .context
+            .values()
+            .flat_map(|handle| handle.slots().into_iter().map(|(_, slot)| slot))
+            .chain(
+                lists
+                    .into_iter()
+                    .flat_map(BTreeMap::values)
+                    .flatten()
+                    .flat_map(|member| member.values().cloned()),
+            )
+            .filter_map(|slot| slot.location().block)
             .collect();
+        if !blocks.is_empty() {
+            let txn = self.doc.transact();
+            for (key, value) in self.fields.iter(&txn) {
+                let (Some((block, field)), yrs::Out::Any(value)) = (split_field_key(key), value)
+                else {
+                    continue;
+                };
+                // A field of another kind than its block's type declares
+                // is not there (FR-AUTO-091).
+                if blocks.contains(block)
+                    && let Some(value) = any_to_json(value)
+                        .ok()
+                        .and_then(|value| automation_field_value(field, value))
+                {
+                    stored.insert(Location::field(block.to_owned(), field.to_owned()), value);
+                }
+            }
+        }
+        let mut previous: BTreeMap<Location, Option<Value>> = changes
+            .properties
+            .iter()
+            .map(|(property, before)| (Location::property(None, property.clone()), before.clone()))
+            .collect();
+        for (block, fields) in &changes.fields {
+            for (field, before) in fields {
+                previous.insert(
+                    Location::field(block.clone(), field.clone()),
+                    before
+                        .clone()
+                        .and_then(|value| automation_field_value(field, value)),
+                );
+            }
+        }
+        keep_changed_labels(&stored, &mut previous);
         Ok((stored, previous))
     }
 
+    /// Whether the page shows the block `id` as a checklist.
+    fn is_page_checklist(&self, id: &str) -> bool {
+        let txn = self.doc.transact();
+        self.shown_block_type(&txn, id).as_deref() == Some("checklist")
+    }
+
+    /// Why `automation` cannot read a block of the page it names, or `None`
+    /// (FR-AUTO-081, FR-AUTO-090): a list of the page whose block the page
+    /// no longer shows or is no checklist, or an entry whose block is gone
+    /// or no entry inside a checklist of the page. A view only points at a
+    /// block of another page: nothing reads or writes through it.
+    fn misnamed_block(&self, automation: &planrs_automation::Automation) -> Option<String> {
+        use planrs_automation::Handle;
+        let label = |variable: &str, handle: &Handle| handle.label().unwrap_or(variable).to_owned();
+        {
+            let txn = self.doc.transact();
+            for (variable, handle) in &automation.context {
+                let Handle::List {
+                    block,
+                    in_page: true,
+                    ..
+                } = handle
+                else {
+                    continue;
+                };
+                match self.shown_block_type(&txn, block.trim()).as_deref() {
+                    Some("checklist") => {}
+                    None => {
+                        let list = label(variable, handle);
+                        return Some(format!("its list ‘{list}’ is no longer on this page"));
+                    }
+                    Some(_) => {
+                        let list = label(variable, handle);
+                        return Some(format!("its list ‘{list}’ names no checklist of this page"));
+                    }
+                }
+            }
+        }
+        let entries: Vec<(&str, &Handle, String)> = automation
+            .context
+            .iter()
+            .flat_map(|(variable, handle)| {
+                handle.slots().into_iter().filter_map(move |(_, slot)| {
+                    slot.location()
+                        .block
+                        .map(|block| (variable.as_str(), handle, block))
+                })
+            })
+            .collect();
+        if entries.is_empty() {
+            return None;
+        }
+        let view = self.read_entries_view();
+        let txn = self.doc.transact();
+        let in_checklists: BTreeSet<&str> = view
+            .iter()
+            .filter(|(parent, _)| {
+                self.shown_block_type(&txn, parent).as_deref() == Some("checklist")
+            })
+            .flat_map(|(_, entries)| {
+                entries
+                    .iter()
+                    .filter(|entry| entry.block_type == "entry")
+                    .map(|entry| entry.id.as_str())
+            })
+            .collect();
+        let (variable, handle, block) = entries
+            .into_iter()
+            .find(|(_, _, block)| !in_checklists.contains(block.as_str()))?;
+        let entry = label(variable, handle);
+        Some(if self.shown_block_type(&txn, &block).is_none() {
+            format!("its entry ‘{entry}’ is no longer on this page")
+        } else {
+            format!("its entry ‘{entry}’ names no entry of a checklist of this page")
+        })
+    }
+
+    /// Runs `automation` and writes what it returns in one transaction; a
+    /// write that cannot be made writes nothing of the run. A list or an
+    /// entry naming a block that is not the page's own checklist or entry
+    /// (gone, a view, or a block of another type) fails it (FR-AUTO-081,
+    /// FR-AUTO-090).
     fn run_automation(
-        &self,
+        &mut self,
         id: String,
         automation: &planrs_automation::Automation,
         fired: &planrs_automation::Fired,
-        stored: &BTreeMap<planrs_automation::Location, Value>,
-        previous: &BTreeMap<planrs_automation::Location, Option<Value>>,
+        inputs: &RunInputs,
         now: i64,
     ) -> AutomationRun {
         let name = automation.name.trim().to_owned();
         let failed = |message: String| AutomationResult::Failed { message };
+        if let Some(message) = self.misnamed_block(automation) {
+            return AutomationRun {
+                automation: id,
+                name,
+                result: failed(message),
+            };
+        }
         // NFR-AUTO-002: a panic computing it is a failed run; nothing was
         // written yet, so the document is as it was.
         let outcome = planrs_automation::contained(|| {
-            planrs_automation::run(automation, stored, previous, fired, now)
+            planrs_automation::run_in(
+                automation,
+                &inputs.stored,
+                &inputs.previous,
+                &inputs.members,
+                &inputs.before,
+                fired,
+                now,
+            )
         })
         .and_then(|outcome| outcome.map_err(|failure| failure.to_string()));
         let result = match outcome {
@@ -2058,7 +3564,13 @@ impl CrdtDocument {
             }
             Ok(planrs_automation::Outcome::Ran { writes }) => {
                 match self.write_automation_properties(&writes) {
-                    Ok(changed) => AutomationResult::Ran { changed },
+                    Ok(written) => AutomationResult::Ran {
+                        changed: written
+                            .into_iter()
+                            .filter_map(|index| writes.get(index))
+                            .map(|write| written_label(automation, &inputs.members, write))
+                            .collect(),
+                    },
                     Err(error) => failed(error.to_string()),
                 }
             }
@@ -2071,44 +3583,131 @@ impl CrdtDocument {
     }
 
     /// Writes what an automation run returned for this document, all or
-    /// nothing, and returns the properties whose value changed. The writes
-    /// run no automation (FR-AUTO-013). A write that names another
-    /// document is refused: each document is written by its own copy.
+    /// nothing, in one transaction, and returns the index of each write
+    /// that changed a value (FR-AUTO-084). Every write is checked first: one
+    /// that names another document, or a document and a block, a field of
+    /// a block the document does not show, a field its block's type does
+    /// not have or a value not of the field's kind, or that removes a
+    /// field, writes nothing. An entry's label is written as the plain text
+    /// given, escaped, in place of its formatting; text it already shows
+    /// writes nothing (FR-AUTO-040). The writes run no automation
+    /// (FR-AUTO-013).
     pub fn write_automation_properties(
-        &self,
+        &mut self,
         writes: &[planrs_automation::Write],
-    ) -> Result<Vec<String>, CrdtError> {
-        let mut values = Vec::with_capacity(writes.len());
-        for write in writes {
-            if write.document.is_some() {
-                return Err(CrdtError::InvalidAutomation(
-                    "a write of another document's value reached this one".into(),
-                ));
-            }
-            let name = write.property.trim();
-            if name.is_empty() {
-                return Err(CrdtError::EmptyName("property name"));
-            }
-            if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
-                return Err(CrdtError::StructuralProperty(name.to_string()));
-            }
-            let value = write.value.as_ref().map(json_to_any).transpose()?;
-            if let Some(value) = &value {
-                check_js_integers(value, &format!("property '{name}'"))?;
-            }
-            values.push((name, value));
+    ) -> Result<Vec<usize>, CrdtError> {
+        enum Planned<'a> {
+            Property(&'a str, Option<Any>),
+            Field(String, Any),
+            Unchanged,
         }
-        let mut txn = self.doc.transact_mut();
+        let refused = |message: String| CrdtError::InvalidAutomation(message);
+        let mut planned = Vec::with_capacity(writes.len());
+        {
+            let txn = self.doc.transact();
+            for write in writes {
+                let name = write.property.trim();
+                match (&write.document, &write.block) {
+                    (Some(_), Some(_)) => {
+                        return Err(refused(format!(
+                            "the write of '{name}' names a document and a block"
+                        )));
+                    }
+                    (Some(_), None) => {
+                        return Err(refused(
+                            "a write of another document's value reached this one".into(),
+                        ));
+                    }
+                    (None, Some(block)) => {
+                        let Some(block_type) = self.shown_block_type(&txn, block) else {
+                            return Err(refused(format!(
+                                "'{name}' is a field of a block the page no longer shows"
+                            )));
+                        };
+                        let Some(value) = &write.value else {
+                            return Err(refused(format!(
+                                "'{name}' is a field of a block, which is set, never removed"
+                            )));
+                        };
+                        let rich = match value {
+                            Value::String(text)
+                                if block_type == "entry" && is_rich_text_field(name) =>
+                            {
+                                let shown = match self.fields.get(&txn, &field_key(block, name)) {
+                                    Some(yrs::Out::Any(Any::String(html))) => {
+                                        Some(rich_text_to_plain(&html))
+                                    }
+                                    _ => None,
+                                };
+                                if shown.as_deref() == Some(text.as_str()) {
+                                    planned.push(Planned::Unchanged);
+                                    continue;
+                                }
+                                Some(Value::String(plain_to_rich_text(text)))
+                            }
+                            _ => None,
+                        };
+                        let value = rich.as_ref().unwrap_or(value);
+                        // The kind the block's type declares is the
+                        // automation's to keep (FR-AUTO-084); the document
+                        // takes any (FR-COLLAB-038).
+                        let Some(kind) = field_kind(&block_type, name) else {
+                            return Err(CrdtError::InvalidSnapshot(format!(
+                                "'{name}' is no field of a block of type '{block_type}'"
+                            )));
+                        };
+                        if !kind.accepts(value) {
+                            return Err(CrdtError::InvalidSnapshot(format!(
+                                "the field '{name}' of a block of type '{block_type}' must be {}",
+                                kind.name()
+                            )));
+                        }
+                        let (field, Some(value)) = field_write(name, value)? else {
+                            return Err(refused(format!(
+                                "'{name}' is a field of a block, which is set, never removed"
+                            )));
+                        };
+                        planned.push(Planned::Field(field_key(block, &field), value));
+                    }
+                    (None, None) => {
+                        if name.is_empty() {
+                            return Err(CrdtError::EmptyName("property name"));
+                        }
+                        if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
+                            return Err(CrdtError::StructuralProperty(name.to_string()));
+                        }
+                        let value = write.value.as_ref().map(json_to_any).transpose()?;
+                        if let Some(value) = &value {
+                            check_js_integers(value, &format!("property '{name}'"))?;
+                        }
+                        planned.push(Planned::Property(name, value));
+                    }
+                }
+            }
+        }
+        // What this copy's own writes changed before stays theirs; what the
+        // automation writes is forgotten below.
+        self.absorb_local_changes();
         let mut changed = Vec::new();
-        for (name, value) in values {
-            let wrote = match value {
-                Some(value) => self.properties.try_update(&mut txn, name, value),
-                None => self.properties.remove(&mut txn, name).is_some(),
-            };
-            if wrote {
-                changed.push(name.to_owned());
+        {
+            let mut txn = self.doc.transact_mut();
+            for (index, planned) in planned.into_iter().enumerate() {
+                let wrote = match planned {
+                    Planned::Property(name, Some(value)) => {
+                        self.properties.try_update(&mut txn, name, value)
+                    }
+                    Planned::Property(name, None) => {
+                        self.properties.remove(&mut txn, name).is_some()
+                    }
+                    Planned::Field(key, value) => self.fields.try_update(&mut txn, key, value),
+                    Planned::Unchanged => false,
+                };
+                if wrote {
+                    changed.push(index);
+                }
             }
         }
+        self.forget_tracked();
         Ok(changed)
     }
 
@@ -2224,10 +3823,12 @@ impl CrdtDocument {
             .collect()
     }
 
-    /// Makes `blocks` the page body, changing only what differs: a block is
-    /// written when it is new or changed, removed when it is gone, and the
-    /// order list is rewritten only when the order shown differs. Used to
-    /// seed a new page.
+    /// Makes `blocks` the page's blocks, at the top, changing only what
+    /// differs: a block is written when it is new or changed, and the order
+    /// of the blocks at the top is rewritten only when it differs. What lies
+    /// inside a listed block stays, with its fields and its place among its
+    /// siblings (FR-COLLAB-036); every other block goes, with its fields.
+    /// Used to seed a new page.
     #[cfg_attr(
         not(target_arch = "wasm32"),
         tracing::instrument(name = "crdt.set_page_blocks", skip_all)
@@ -2242,26 +3843,62 @@ impl CrdtDocument {
             .map(Self::stored_page_block)
             .collect::<Result<Vec<_>, _>>()?;
         let mut txn = self.doc.transact_mut();
-        let kept: std::collections::HashSet<&str> =
-            stored.iter().map(|(id, _)| id.as_str()).collect();
+        let order: Vec<String> = stored.iter().map(|write| write.id.clone()).collect();
+        let listed: std::collections::HashSet<&str> = order.iter().map(String::as_str).collect();
+        // What lies inside a listed block, by what the document stores.
+        let inside: std::collections::HashSet<String> = self
+            .with_insides(&txn, &order)
+            .into_iter()
+            .filter(|id| !listed.contains(id.as_str()))
+            .collect();
         let gone: Vec<String> = self
             .page_blocks
             .keys(&txn)
-            .filter(|id| !kept.contains(id))
+            .filter(|id| !listed.contains(id) && !inside.contains(*id))
             .map(str::to_owned)
             .collect();
-        for id in gone {
-            self.page_blocks.remove(&mut txn, &id);
+        for id in &gone {
+            self.page_blocks.remove(&mut txn, id);
+            self.block_parents.remove(&mut txn, id);
         }
-        let order: Vec<String> = stored.iter().map(|(id, _)| id.clone()).collect();
-        for (id, block) in stored {
-            self.page_blocks.try_update(&mut txn, id, block);
+        // Fields of blocks that are gone, or were before, are not kept.
+        let orphaned: Vec<String> = self
+            .fields
+            .keys(&txn)
+            .filter(|key| {
+                key.split_once(FIELD_KEY_SEPARATOR)
+                    .is_none_or(|(id, _)| !listed.contains(id) && !inside.contains(id))
+            })
+            .map(str::to_owned)
+            .collect();
+        for key in orphaned {
+            self.fields.remove(&mut txn, &key);
         }
-        if self.stored_block_order(&txn)? != order {
-            let len = self.page_block_order.len(&txn);
-            if len > 0 {
-                self.page_block_order.remove_range(&mut txn, 0, len);
-            }
+        for write in stored {
+            // The page's blocks lie at the top.
+            self.block_parents.remove(&mut txn, &write.id);
+            self.store_block(
+                &mut txn,
+                &write.id,
+                write.record,
+                &write.block_type,
+                write.fields,
+            );
+        }
+        // The order list, without the places of what lies inside a listed
+        // block, is to be the order given.
+        let stored_order = self.stored_block_order(&txn);
+        let at_top: Vec<&String> = stored_order
+            .iter()
+            .filter(|id| !inside.contains(*id))
+            .collect();
+        if !at_top.iter().copied().eq(order.iter()) {
+            let places: Vec<u32> = (0u32..)
+                .zip(&stored_order)
+                .filter(|(_, id)| !inside.contains(*id))
+                .map(|(place, _)| place)
+                .collect();
+            self.remove_order_places(&mut txn, &places);
             // One insertion for the whole order; an empty one inserts
             // nothing.
             self.page_block_order.insert_range(&mut txn, 0, order);
@@ -2337,6 +3974,7 @@ impl CrdtDocument {
             (&self.properties, "a property"),
             (&self.page_blocks, "a page block"),
             (&self.block_parents, "a block's parent"),
+            (&self.fields, "a block's field"),
         ] {
             if map
                 .iter(&txn)
@@ -2353,6 +3991,7 @@ impl CrdtDocument {
             check_js_integers(&self.shape.to_json(&txn), "the shape")?;
             check_js_integers(&sections_any, "a section")?;
             check_js_integers(&properties_any, "a property")?;
+            self.check_blocks_and_fields(&txn)?;
         }
         let sections_value = any_to_json(sections_any)?;
         let sections = serde_json::from_value(sections_value)
@@ -2362,16 +4001,103 @@ impl CrdtDocument {
             .as_object()
             .cloned()
             .ok_or_else(|| CrdtError::InvalidSnapshot("properties must be a map".to_string()))?;
-        drop(txn);
-        let blocks = self.get_page_blocks()?;
-        let parents = self.shown_block_parents(&blocks);
+        let ShownBlocks {
+            blocks: shown,
+            parents,
+        } = self.shown_blocks(&txn);
+        let fields = self.stored_fields(&txn);
+        let mut blocks = Vec::new();
+        let mut inside: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for (_, block) in &shown {
+            let id = page_block_id(block).unwrap_or_default();
+            let parent = parents.get(id);
+            let whole = whole_block(block, fields.get(id), parent);
+            match parent {
+                Some(parent) => inside.entry(parent.clone()).or_default().push(whole),
+                None => blocks.push(whole),
+            }
+        }
         Ok(CrdtSnapshot {
             shape,
             sections,
             properties,
             blocks,
             parents,
+            inside,
         })
+    }
+
+    /// Refuses what a document's blocks and fields may not hold
+    /// (FR-COLLAB-038): a block whose id holds `|`, a field's key that
+    /// names no block and field (`<block>|<name>`), a field's value larger
+    /// than [`MAX_FIELD_BYTES`] or holding an integer no JavaScript number
+    /// holds exactly, and more than [`MAX_BLOCK_FIELDS`] fields of one
+    /// block. Read when an update changed the document's structure; a
+    /// stored document is not refused for it when it is loaded.
+    fn check_blocks_and_fields<T: ReadTxn>(&self, txn: &T) -> Result<(), CrdtError> {
+        // A read skips an element of the order that is no id and a listed
+        // block that is no plain object under its own id or holds an
+        // integer no JavaScript number holds (NFR-RELIABILITY-030); an
+        // update that makes one is refused here.
+        let mut listed = std::collections::HashSet::new();
+        for value in self.page_block_order.iter(txn) {
+            let yrs::Out::Any(Any::String(id)) = value else {
+                return Err(CrdtError::InvalidSnapshot(
+                    "the block order must be a list of ids".into(),
+                ));
+            };
+            if !listed.insert(id.clone()) {
+                continue;
+            }
+            let Some(yrs::Out::Any(record)) = self.page_blocks.get(txn, &id) else {
+                continue;
+            };
+            let Any::Map(entries) = &record else {
+                return Err(CrdtError::InvalidSnapshot(
+                    "a page block must be a plain object".into(),
+                ));
+            };
+            if !matches!(entries.get("id"), Some(Any::String(stored)) if **stored == *id) {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "the page block stored under '{id}' has another id"
+                )));
+            }
+            check_js_integers(&record, "a page block")?;
+        }
+        if self
+            .page_blocks
+            .keys(txn)
+            .any(|id| id.contains(FIELD_KEY_SEPARATOR))
+        {
+            return Err(CrdtError::InvalidSnapshot(format!(
+                "a block's id may not hold '{FIELD_KEY_SEPARATOR}'"
+            )));
+        }
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for (key, value) in self.fields.iter(txn) {
+            let Some((id, _)) = split_field_key(key) else {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "a field's key names a block and a field, as '<block>{FIELD_KEY_SEPARATOR}<name>'"
+                )));
+            };
+            // Shared types are refused before this is read.
+            if let yrs::Out::Any(value) = value {
+                check_js_integers(&value, "a block's field")?;
+                if value_size(&value) > MAX_FIELD_BYTES {
+                    return Err(CrdtError::InvalidSnapshot(format!(
+                        "a block's field holds at most {MAX_FIELD_BYTES} bytes"
+                    )));
+                }
+            }
+            let count = counts.entry(id).or_default();
+            *count += 1;
+            if *count > MAX_BLOCK_FIELDS {
+                return Err(CrdtError::InvalidSnapshot(format!(
+                    "a block has at most {MAX_BLOCK_FIELDS} fields"
+                )));
+            }
+        }
+        Ok(())
     }
 
     #[cfg_attr(
@@ -2638,6 +4364,8 @@ impl CrdtDocument {
             ));
         };
         drop(std::mem::ManuallyDrop::into_inner(txn));
+        // A client's update is no change of this copy's (FR-AUTO-012).
+        self.forget_tracked();
         let delta = applied?;
         // An update that depends on changes this document has never seen
         // cannot be integrated or validated. Yrs would park it and carry it
@@ -2678,6 +4406,9 @@ impl CrdtDocument {
         // The optimistic path avoids copying the whole document. Keep a
         // binary backup so a rejected structural update still leaves the
         // caller's document intact.
+        // What this copy's own writes changed so far stays theirs; what the
+        // update changes is no change of this copy's (FR-AUTO-012).
+        self.absorb_local_changes();
         let backup = self.encode_state();
         let before_shape = self.shape_snapshot()?;
         let recorded_count = self.update_recorder.as_ref().map(UpdateRecorder::len);
@@ -2702,7 +4433,12 @@ impl CrdtDocument {
             // its own state, so it needs no validation; rebuilding never
             // fails, and parked data stays parked as before.
             let recorder = self.update_recorder.take();
+            let local_changes = std::mem::take(&mut self.local_changes);
+            let entries_view = self.entries_view.take();
             *self = Self::rebuild(&backup);
+            // The backup is the document the changes and the view were of.
+            self.local_changes = local_changes;
+            self.entries_view = entries_view;
             if let Some(recorder) = recorder {
                 // The refused update is not a local edit: forget it, and
                 // record the rebuilt document's later edits.
@@ -2714,25 +4450,50 @@ impl CrdtDocument {
             }
             return Err(error);
         }
+        self.forget_tracked();
         Ok(())
     }
 
     /// Merges an update the log already holds, as `restore` replays a tail:
     /// it was validated when it was accepted. Merging one the document
-    /// already holds changes nothing.
+    /// already holds changes nothing, and it runs no automation
+    /// (FR-AUTO-055).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn merge_stored_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
-        self.apply_update_unchecked(update_bytes)
+        self.absorb_local_changes();
+        let merged = self.apply_update_unchecked(update_bytes);
+        self.forget_tracked();
+        merged
     }
 
     /// Merges an update that is part of the document whatever this copy
-    /// makes of it: one the server stored, or one the editor bound to this
-    /// copy already holds. Unlike [`Self::apply_update`] it keeps no copy of
-    /// the document to fall back to and validates nothing, so its cost is
-    /// the update's, not the document's. Returns whether the update changed
-    /// anything outside rich text (the shape, sections, properties, or page
-    /// blocks), which is when a reader of the snapshot has to read it again.
+    /// makes of it: one the server stored, or one another device made.
+    /// Unlike [`Self::apply_update`] it keeps no copy of the document to
+    /// fall back to and validates nothing, so its cost is the update's, not
+    /// the document's (on a device's copy, an update that moves blocks also
+    /// has the entries inside each block read again, DR-0066). It is no
+    /// change of this copy's and runs no automation (FR-AUTO-012). Returns
+    /// whether the update changed anything outside rich text (the shape,
+    /// sections, properties, or page blocks), which is when a reader of the
+    /// snapshot has to read it again.
     pub fn merge_trusted_update(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
+        self.absorb_local_changes();
+        let merged = self.merge_unchecked(update_bytes);
+        self.forget_tracked();
+        merged
+    }
+
+    /// Merges an update this device's page editor made and already holds
+    /// (DR-0066): a change of its own, its undo and redo included, as
+    /// [`Self::merge_trusted_update`] merges one, but kept as this copy's
+    /// own change, so the automations it fires run here (FR-AUTO-087).
+    pub fn merge_local_update(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
+        self.merge_unchecked(update_bytes)
+    }
+
+    /// Merges an update without checking it; whether it changed anything
+    /// outside rich text.
+    fn merge_unchecked(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
         self.structure_changed.store(false, Ordering::Relaxed);
         let merged = self.apply_update_unchecked(update_bytes);
         #[cfg(not(target_arch = "wasm32"))]
@@ -2766,6 +4527,9 @@ impl CrdtSnapshot {
         }
         if !self.blocks.is_empty() {
             validate_page_blocks(&self.blocks)?;
+        }
+        for blocks in self.inside.values() {
+            validate_page_blocks(blocks)?;
         }
         let Some(shape) = &self.shape else {
             if self.sections.is_empty() {
@@ -2979,13 +4743,88 @@ fn mentioned_in_value(value: &Any, members: &mut BTreeSet<String>) {
     }
 }
 
+/// Adds to `members` every member a mention in the HTML strings of a plain
+/// value names: the `data-user-id` attribute of the editor's mention
+/// (`<span data-user-id="<id>" class="user-mention">`), as an entry's
+/// label holds it (FR-COLLAB-039). Walked with a stack, as
+/// [`mentioned_in_value`] is.
+fn mentioned_in_text(value: &Any, members: &mut BTreeSet<String>) {
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Any::String(text) => mentioned_in_html(text, members),
+            Any::Map(entries) => pending.extend(entries.values()),
+            Any::Array(items) => pending.extend(items.iter()),
+            _ => {}
+        }
+    }
+}
+
+/// The attribute an HTML mention names a member by.
+const USER_MENTION_HTML_ATTRIBUTE: &str = "data-user-id=";
+
+/// Adds to `members` the id of every `data-user-id` attribute of a tag of
+/// `html`, quoted with `"` or `'`; the same characters in its text, or in a
+/// comment, mention nobody (FR-COLLAB-039).
+fn mentioned_in_html(html: &str, members: &mut BTreeSet<String>) {
+    let mut rest = html;
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        if !rest[1..]
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_ascii_alphabetic())
+        {
+            rest = &rest[1..];
+            continue;
+        }
+        let Some(end) = tag_end(rest) else {
+            break;
+        };
+        mentioned_in_tag(&rest[..end], members);
+        rest = &rest[end..];
+    }
+}
+
+/// Adds to `members` the id of every `data-user-id` attribute of the tag
+/// `tag`: one that follows a space, its value quoted.
+fn mentioned_in_tag(tag: &str, members: &mut BTreeSet<String>) {
+    let mut from = 0;
+    while let Some(at) = tag[from..].find(USER_MENTION_HTML_ATTRIBUTE) {
+        let at = from + at;
+        from = at + USER_MENTION_HTML_ATTRIBUTE.len();
+        if !tag[..at].ends_with(char::is_whitespace) {
+            continue;
+        }
+        let Some(quote) = tag[from..]
+            .chars()
+            .next()
+            .filter(|quote| matches!(quote, '"' | '\''))
+        else {
+            continue;
+        };
+        let value = &tag[from + 1..];
+        let Some(end) = value.find(quote) else {
+            break;
+        };
+        if end > 0 {
+            members.insert(value[..end].to_owned());
+        }
+        from += end + 2;
+    }
+}
+
 fn any_to_json(value: Any) -> Result<Value, CrdtError> {
     serde_json::to_value(value).map_err(|error| CrdtError::Serialization(error.to_string()))
 }
 
 #[cfg(target_arch = "wasm32")]
 mod wasm {
-    use super::{CrdtDocument, SetSection};
+    use super::{CrdtDocument, SetSection, automation_field_value, keep_changed_labels};
     use std::collections::BTreeMap;
     use wasm_bindgen::prelude::*;
 
@@ -2994,9 +4833,10 @@ mod wasm {
         document: CrdtDocument,
         /// The automation runs since `takeAutomationRuns` was last called.
         automation_runs: Vec<super::AutomationRun>,
-        /// The properties this copy's own writes changed since
-        /// `takeLocalChanges` was last called (FR-AUTO-044).
-        local_changes: BTreeMap<String, Option<serde_json::Value>>,
+        /// What this copy's own writes changed since `takeLocalChanges` was
+        /// last called, with the automations left to the device
+        /// (FR-AUTO-044, FR-AUTO-087).
+        local_changes: super::LocalChanges,
     }
 
     #[wasm_bindgen]
@@ -3008,7 +4848,7 @@ mod wasm {
             Self {
                 document,
                 automation_runs: Vec::new(),
-                local_changes: BTreeMap::new(),
+                local_changes: super::LocalChanges::default(),
             }
         }
 
@@ -3017,14 +4857,12 @@ mod wasm {
         /// automations they triggered wrote, in the same update
         /// (FR-AUTO-010, FR-AUTO-014).
         fn take_update(&mut self) -> Result<Vec<u8>, JsValue> {
-            let touched = self.document.take_touched_properties();
+            let mut changes = self.document.take_local_changes();
             let runs = self
                 .document
-                .run_automations_for(&touched, chrono::Utc::now().timestamp_millis());
+                .run_automations_for(&mut changes, chrono::Utc::now().timestamp_millis());
             self.automation_runs.extend(runs);
-            for (property, before) in touched {
-                self.local_changes.entry(property).or_insert(before);
-            }
+            self.local_changes.merge(changes);
             // A writer that never asks keeps only the latest runs.
             let excess = self
                 .automation_runs
@@ -3078,18 +4916,41 @@ mod wasm {
             serde_json::to_string(&std::mem::take(&mut self.automation_runs)).map_err(js_error)
         }
 
-        /// The properties this copy's own writes changed since the last
-        /// call, as a JSON object from the name to the value before the
-        /// change (`null`: none): what automations of other documents may
-        /// watch, and what they read as `old` (FR-AUTO-044, FR-AUTO-053).
+        /// What this copy's own writes changed since the last call, as JSON
+        /// (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
+        /// before }, fields?: { block: { field: before } }, inside?: {
+        /// block: [{ id, page? }] }, automations?: [id] }`, each value before
+        /// the first change (`null`: none), `inside` the entries a block held
+        /// before its entries changed, `automations` those of this document
+        /// the changes may fire that use another document, left to the
+        /// device; `{}` when nothing changed. A value written back to what it
+        /// was is not there.
         #[wasm_bindgen(js_name = takeLocalChanges)]
         pub fn take_local_changes(&mut self) -> Result<String, JsValue> {
-            serde_json::to_string(&std::mem::take(&mut self.local_changes)).map_err(js_error)
+            let mut changes = std::mem::take(&mut self.local_changes);
+            self.document.prune_local_changes(&mut changes);
+            serde_json::to_string(&changes).map_err(js_error)
+        }
+
+        /// Merges an update the page's editor made and already holds, its
+        /// undo and redo included, as this copy's own change (DR-0066): the
+        /// automations it fires run, and the update of what they wrote is
+        /// returned for the caller to send after the editor's (the empty
+        /// update when they wrote nothing). Their runs and the change are
+        /// taken with `takeAutomationRuns` and `takeLocalChanges`.
+        #[wasm_bindgen(js_name = mergeLocalUpdate)]
+        pub fn merge_local_update(&mut self, update: &[u8]) -> Result<Vec<u8>, JsValue> {
+            self.document.merge_local_update(update).map_err(js_error)?;
+            // The editor holds the update and sends it.
+            self.document.clear_recorded_updates();
+            self.take_update()
         }
 
         /// Writes what an automation run returned for this document
-        /// (`[{ property, value }]`, `null` removing it), all or nothing,
-        /// running no automation (FR-AUTO-013, FR-AUTO-041).
+        /// (`[{ property, value }]`, `null` removing it; `{ block, property,
+        /// value }` a field of a block of the page, DR-0066), all or
+        /// nothing, running no automation (FR-AUTO-013, FR-AUTO-041,
+        /// FR-AUTO-084).
         #[wasm_bindgen(js_name = applyAutomationWrites)]
         pub fn apply_automation_writes(&mut self, writes_json: &str) -> Result<Vec<u8>, JsValue> {
             let writes: Vec<planrs_automation::Write> =
@@ -3265,6 +5126,37 @@ mod wasm {
             self.take_update()
         }
 
+        /// Sets fields of a shown block one by one, in one update
+        /// (FR-COLLAB-033): `fields_json` is an object from a field's name
+        /// to its value, `null` removing it. A block the document does not
+        /// show is left alone, and the update is empty.
+        #[wasm_bindgen(js_name = setBlockFields)]
+        pub fn set_block_fields(
+            &mut self,
+            id: &str,
+            fields_json: &str,
+        ) -> Result<Vec<u8>, JsValue> {
+            self.document
+                .set_block_fields(id, &serde_json::from_str(fields_json).map_err(js_error)?)
+                .map_err(js_error)?;
+            self.take_update()
+        }
+
+        /// The shown blocks inside the block `parent`, in display order,
+        /// each read whole, as a JSON array (FR-COLLAB-035).
+        #[wasm_bindgen(js_name = blocksInside)]
+        pub fn blocks_inside(&self, parent: &str) -> Result<String, JsValue> {
+            serde_json::to_string(&self.document.blocks_inside(parent).map_err(js_error)?)
+                .map_err(js_error)
+        }
+
+        /// The shown block `id` read whole as JSON, or `null` when the
+        /// document does not show it (FR-COLLAB-034).
+        #[wasm_bindgen(js_name = block)]
+        pub fn block(&self, id: &str) -> Result<String, JsValue> {
+            serde_json::to_string(&self.document.block(id).map_err(js_error)?).map_err(js_error)
+        }
+
         /// Removes the blocks whose ids `ids_json` lists, in one update.
         #[wasm_bindgen(js_name = removeBlocks)]
         pub fn remove_blocks(&mut self, ids_json: &str) -> Result<Vec<u8>, JsValue> {
@@ -3293,7 +5185,7 @@ mod wasm {
             self.take_update()
         }
 
-        /// Removes a block, its place, and where it lay.
+        /// Removes a block, its place, where it lay, and its fields.
         #[wasm_bindgen(js_name = removeBlock)]
         pub fn remove_block(&mut self, id: &str) -> Result<Vec<u8>, JsValue> {
             self.document.remove_block(id).map_err(js_error)?;
@@ -3593,15 +5485,21 @@ mod wasm {
     }
 
     /// Runs an automation against values gathered from the documents it
-    /// names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
-    /// changed?, old? }]` (`changed` with `old`, the value before the change
+    /// names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
+    /// value, changed?, old? }]` (`block` with `property` a field of a block
+    /// of the automation's document, DR-0066; `changed` with `old`, the value before the change
     /// that fired it, `null` for none: FR-AUTO-053),
     /// `members_json` the members of its lists by the list's name, each a
     /// member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
-    /// DR-0065; `{}` for none),
+    /// DR-0065; `{}` for none), `members_before_json` the members each list
+    /// held before the change, which a list gets and loses members by and
+    /// `old` reads (DR-0066; a list it does not name held what it holds
+    /// now, `{}` for all),
     /// `fired_json` `{ kind: "schedule" }` for a schedule; for a change
     /// anything else, and the trigger it fires is told from the changed
-    /// values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+    /// values (FR-AUTO-056). An entry's label (a block's `label`, rich
+    /// text) is read as the plain text it shows, as inside the write
+    /// (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
     /// `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
     /// or `{ outcome: "idle" }` when the change fires none of its triggers;
     /// nothing is written.
@@ -3614,6 +5512,7 @@ mod wasm {
         definition_json: &str,
         stored_json: &str,
         members_json: &str,
+        members_before_json: &str,
         fired_json: &str,
         now: f64,
     ) -> Result<String, JsValue> {
@@ -3621,6 +5520,10 @@ mod wasm {
         struct Stored {
             #[serde(default)]
             document: Option<String>,
+            /// A block of the automation's document whose field `property`
+            /// is (DR-0066).
+            #[serde(default)]
+            block: Option<String>,
             property: String,
             value: serde_json::Value,
             #[serde(default)]
@@ -3635,25 +5538,36 @@ mod wasm {
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for entry in stored {
-            let location = planrs_automation::Location::property(entry.document, entry.property);
+            // A block's field as a run reads it: an entry's label as text.
+            let read = |value: serde_json::Value| match &entry.block {
+                Some(_) => automation_field_value(&entry.property, value)
+                    .unwrap_or(serde_json::Value::Null),
+                None => value,
+            };
+            let old = read(entry.old);
+            let value = read(entry.value);
+            let location = match entry.block {
+                Some(block) => planrs_automation::Location::field(block, entry.property),
+                None => planrs_automation::Location::property(entry.document, entry.property),
+            };
             if entry.changed {
-                previous.insert(
-                    location.clone(),
-                    (!entry.old.is_null()).then_some(entry.old),
-                );
+                previous.insert(location.clone(), (!old.is_null()).then_some(old));
             }
-            if !entry.value.is_null() {
-                values.insert(location, entry.value);
+            if !value.is_null() {
+                values.insert(location, value);
             }
         }
+        keep_changed_labels(&values, &mut previous);
         let members: planrs_automation::Members =
             serde_json::from_str(members_json).map_err(js_error)?;
+        let before: planrs_automation::Members =
+            serde_json::from_str(members_before_json).map_err(js_error)?;
         let fired: serde_json::Value = serde_json::from_str(fired_json).map_err(js_error)?;
         let scheduled = fired.get("kind").and_then(serde_json::Value::as_str) == Some("schedule");
         let fired = if scheduled {
             planrs_automation::Fired::Schedule
         } else if let Some(fired) =
-            planrs_automation::fired_with(&automation, &values, &previous, &members)
+            planrs_automation::fired_in(&automation, &values, &previous, &members, &before)
         {
             fired
         } else {
@@ -3664,11 +5578,12 @@ mod wasm {
             reason = "milliseconds since the epoch fit an i64 for millions of years"
         )]
         let now = now as i64;
-        let report = match planrs_automation::run_with(
+        let report = match planrs_automation::run_in(
             &automation,
             &values,
             &previous,
             &members,
+            &before,
             &fired,
             now,
         ) {
@@ -4817,6 +6732,18 @@ mod tests {
         right.apply_update(&from_left).unwrap();
     }
 
+    /// Every block the document shows, at the top or inside another, in
+    /// display order.
+    fn all_shown_ids(document: &CrdtDocument) -> Vec<String> {
+        let txn = document.doc.transact();
+        document
+            .shown_blocks(&txn)
+            .blocks
+            .iter()
+            .map(|(_, block)| block["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
     fn shown_ids(document: &CrdtDocument) -> Vec<String> {
         document
             .get_page_blocks()
@@ -4907,11 +6834,7 @@ mod tests {
         sync(&mut left, &mut right);
         assert_eq!(parents(&left), BTreeMap::from([("c".into(), "a".into())]));
         assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
-        let blocks = left.get_page_blocks().unwrap();
-        assert_eq!(
-            blocks.iter().find(|block| block["id"] == "c").unwrap()["name"],
-            json!("C")
-        );
+        assert_eq!(left.block("c").unwrap().unwrap()["name"], json!("C"));
 
         // Each moves one of two blocks into the other.
         left.set_block_parent("a", Some("b")).unwrap();
@@ -4931,12 +6854,12 @@ mod tests {
         let added = left.take_recorded_update().unwrap();
         right.apply_update(&added).unwrap();
         assert_eq!(parents(&right).get("d"), Some(&"a".to_owned()));
-        assert_eq!(shown_ids(&right), ["a", "b", "d", "c"]);
+        assert_eq!(all_shown_ids(&right), ["a", "b", "d", "c"]);
         assert_eq!(
             left.remove_blocks(&["d".into(), "missing".into()]).unwrap(),
             1
         );
-        assert_eq!(shown_ids(&left), ["a", "b", "c"]);
+        assert_eq!(all_shown_ids(&left), ["a", "b", "c"]);
         sync(&mut left, &mut right);
 
         // A loop of three with blocks hanging below it: opened once, at
@@ -4965,7 +6888,7 @@ mod tests {
         assert!(left.set_block_parent("a", Some("a")).is_err());
         left.remove_block("a").unwrap();
         assert!(parents(&left).is_empty());
-        assert_eq!(shown_ids(&left), ["b", "c"]);
+        assert_eq!(all_shown_ids(&left), ["b", "c"]);
         left.set_block_parent("c", None).unwrap();
         let vector = left.state_vector();
         left.set_block_parent("c", None).unwrap();
@@ -5002,7 +6925,7 @@ mod tests {
         let seeded = document.take_recorded_update().unwrap();
         let mut peer = CrdtDocument::new();
         peer.apply_update(&seeded).unwrap();
-        assert_eq!(shown_ids(&peer), ["root", "a", "b", "a1"]);
+        assert_eq!(all_shown_ids(&peer), ["root", "a", "b", "a1"]);
         assert_eq!(parents(&peer).get("a1"), Some(&"a".to_owned()));
 
         // A move is one update: where the blocks lie and their place.
@@ -5014,7 +6937,7 @@ mod tests {
         );
         let moved = document.take_recorded_update().unwrap();
         peer.apply_update(&moved).unwrap();
-        assert_eq!(shown_ids(&peer), ["a1", "b", "root", "a"]);
+        assert_eq!(all_shown_ids(&peer), ["a1", "b", "root", "a"]);
         assert_eq!(
             parents(&peer),
             BTreeMap::from([("a".into(), "root".into())])
@@ -5069,13 +6992,11 @@ mod tests {
         );
         assert!(!document.patch_block("a", &json!({ "name": "A" })).unwrap());
         assert!(document.patch_block("a", &json!({ "icon": null })).unwrap());
-        let a = document
-            .get_page_blocks()
-            .unwrap()
-            .into_iter()
-            .find(|block| block["id"] == "a")
-            .unwrap();
-        assert_eq!(a, json!({ "id": "a", "type": "folder", "name": "A" }));
+        // Read whole, it names the block it lies inside (FR-COLLAB-034).
+        assert_eq!(
+            document.block("a").unwrap(),
+            Some(json!({ "id": "a", "type": "folder", "name": "A", "parent": "root" }))
+        );
         assert!(
             !document
                 .patch_block("gone", &json!({ "name": "x" }))
@@ -5087,11 +7008,445 @@ mod tests {
         document.take_recorded_update().unwrap();
         assert_eq!(document.remove_block_trees(&ids(&["root"])).unwrap(), 3);
         let removed = document.take_recorded_update().unwrap();
-        assert_eq!(shown_ids(&document), ["a1"]);
+        assert_eq!(all_shown_ids(&document), ["a1"]);
         assert!(parents(&document).is_empty());
         let mut peer = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
         peer.apply_update(&removed).unwrap();
-        assert_eq!(shown_ids(&peer), ["a1"]);
+        assert_eq!(all_shown_ids(&peer), ["a1"]);
+    }
+
+    /// A checklist entry as the browser writes it, with its fields.
+    fn entry(id: &str, label: &str, checked: bool) -> Value {
+        json!({ "id": id, "type": "entry", "checked": checked, "label": label, "indent": 0 })
+    }
+
+    /// A page with a text block, a checklist of the entries `entries`, and
+    /// another text block, and a second copy of it.
+    fn checklist_pair(entries: &[Value]) -> (CrdtDocument, CrdtDocument) {
+        let (mut left, _) = synced_pair(&json!([
+            { "id": "a", "type": "text", "value": "" },
+            { "id": "list", "type": "checklist" },
+            { "id": "b", "type": "text", "value": "" },
+        ]));
+        let added = left
+            .add_blocks(
+                &entries
+                    .iter()
+                    .map(|block| NewBlock {
+                        block: block.clone(),
+                        parent: Some("list".into()),
+                        before: None,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        assert_eq!(added, entries.len());
+        let right = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        (left, right)
+    }
+
+    fn inside_ids(document: &CrdtDocument, parent: &str) -> Vec<String> {
+        document
+            .blocks_inside(parent)
+            .unwrap()
+            .iter()
+            .map(|block| block["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    // FR-COLLAB-033: a block's fields are stored one by one, apart from the
+    // block, so what two people change in different fields of one block,
+    // or in a field and in the block, all stays.
+    #[test]
+    fn fields_of_one_block_are_written_one_by_one_and_merge() {
+        let (mut left, mut right) = checklist_pair(&[entry("e1", "One", false)]);
+        // The block as stored holds none of its fields.
+        {
+            let txn = left.doc.transact();
+            let Some(yrs::Out::Any(Any::Map(stored))) = left.page_blocks.get(&txn, "e1") else {
+                panic!("the entry is stored as a plain object");
+            };
+            let mut names: Vec<&String> = stored.keys().collect();
+            names.sort();
+            assert_eq!(names, ["id", "type"]);
+            assert_eq!(left.fields.len(&txn), 3);
+        }
+
+        // One ticks the entry while the other relabels it: both stay.
+        assert!(
+            left.set_block_fields("e1", &json!({ "checked": true }))
+                .unwrap()
+        );
+        assert!(
+            right
+                .set_block_fields("e1", &json!({ "label": "<p>Renamed</p>" }))
+                .unwrap()
+        );
+        sync(&mut left, &mut right);
+        let merged = json!({
+            "id": "e1", "type": "entry", "checked": true,
+            "label": "<p>Renamed</p>", "indent": 0, "parent": "list",
+        });
+        assert_eq!(left.block("e1").unwrap(), Some(merged.clone()));
+        assert_eq!(right.block("e1").unwrap(), Some(merged));
+
+        // One changes the block while the other changes a field: both stay.
+        left.set_block(
+            &json!({ "id": "e1", "type": "entry", "page": { "$ref": "p1" } }),
+            None,
+        )
+        .unwrap();
+        right
+            .set_block_fields("e1", &json!({ "indent": 2 }))
+            .unwrap();
+        sync(&mut left, &mut right);
+        let block = left.block("e1").unwrap().unwrap();
+        assert_eq!(
+            (block["page"].clone(), block["indent"].clone()),
+            (json!({ "$ref": "p1" }), json!(2))
+        );
+        assert_eq!(block["checked"], json!(true));
+        assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+
+        // Both add an entry at once: both are kept, in one order everywhere.
+        left.add_block(&entry("e2", "Two", false), None, Some("list"))
+            .unwrap();
+        right
+            .add_block(&entry("e3", "Three", true), None, Some("list"))
+            .unwrap();
+        sync(&mut left, &mut right);
+        assert_eq!(inside_ids(&left, "list"), inside_ids(&right, "list"));
+        let mut ids = inside_ids(&left, "list");
+        ids.sort();
+        assert_eq!(ids, ["e1", "e2", "e3"]);
+
+        // A patch writes a field as a field and the rest as the block, and
+        // never where the block lies.
+        assert!(
+            left.patch_block(
+                "e2",
+                &json!({ "checked": true, "parent": "a", "note": "x" })
+            )
+            .unwrap()
+        );
+        let e2 = left.block("e2").unwrap().unwrap();
+        assert_eq!(
+            (
+                e2["checked"].clone(),
+                e2["parent"].clone(),
+                e2["note"].clone()
+            ),
+            (json!(true), json!("list"), json!("x"))
+        );
+
+        // The values the fields already hold write nothing; `null` removes
+        // a field.
+        let vector = left.state_vector();
+        assert!(
+            left.set_block_fields("e2", &json!({ "checked": true, "label": "Two" }))
+                .unwrap()
+        );
+        assert!(!left.patch_block("e2", &json!({ "checked": true })).unwrap());
+        assert_eq!(left.state_vector(), vector);
+        left.set_block_fields("e2", &json!({ "indent": null }))
+            .unwrap();
+        assert!(left.fields.get(&left.doc.transact(), "e2|indent").is_none());
+        // FR-COLLAB-040: a declared field that is missing reads as zero.
+        assert_eq!(left.block("e2").unwrap().unwrap()["indent"], json!(0));
+
+        // A block that is not shown is left alone; fields that are not an
+        // object, and a block's id holding the separator, are refused,
+        // writing nothing (FR-COLLAB-038).
+        let vector = left.state_vector();
+        assert!(
+            !left
+                .set_block_fields("missing", &json!({ "checked": true }))
+                .unwrap()
+        );
+        assert!(left.set_block_fields("e2", &json!(["checked"])).is_err());
+        assert!(left.set_block_fields("e2", &json!({ "": true })).is_err());
+        assert!(
+            left.add_block(&entry("x|y", "bad", false), None, Some("list"))
+                .is_err()
+        );
+        assert_eq!(left.state_vector(), vector);
+    }
+
+    // FR-COLLAB-034: a block is read whole, and a field one person sets on
+    // a block another removes is not read: the block stays removed.
+    #[test]
+    fn a_block_removed_while_another_changes_its_fields_stays_removed() {
+        let (mut left, mut right) =
+            checklist_pair(&[entry("e1", "One", false), entry("e2", "Two", false)]);
+        assert_eq!(left.remove_block_trees(&["e1".into()]).unwrap(), 1);
+        right
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        right
+            .set_block_fields("e2", &json!({ "label": "Kept" }))
+            .unwrap();
+        sync(&mut left, &mut right);
+        for document in [&left, &right] {
+            assert_eq!(document.block("e1").unwrap(), None);
+            assert_eq!(inside_ids(document, "list"), ["e2"]);
+            assert_eq!(document.block("e2").unwrap().unwrap()["label"], "Kept");
+            assert!(
+                !document
+                    .snapshot()
+                    .unwrap()
+                    .blocks
+                    .iter()
+                    .any(|block| block["id"] == "e1")
+            );
+        }
+        assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+        // The tick is left behind under the removed block, and not read.
+        let txn = left.doc.transact();
+        assert!(left.fields.get(&txn, "e1|checked").is_some());
+    }
+
+    // FR-COLLAB-035, FR-COLLAB-036: the page's blocks are the blocks at
+    // the top; the blocks inside a block are read in their order, whole,
+    // and writes by place count the blocks at the top only.
+    #[test]
+    fn the_page_blocks_are_the_blocks_at_the_top() {
+        let (mut document, _) =
+            checklist_pair(&[entry("e1", "One", true), entry("e2", "Two", false)]);
+        assert_eq!(shown_ids(&document), ["a", "list", "b"]);
+        let snapshot = document.snapshot().unwrap();
+        assert_eq!(
+            snapshot
+                .blocks
+                .iter()
+                .map(|block| block["id"].clone())
+                .collect::<Vec<_>>(),
+            [json!("a"), json!("list"), json!("b")]
+        );
+        assert_eq!(
+            snapshot.inside,
+            BTreeMap::from([(
+                "list".to_owned(),
+                vec![
+                    json!({ "id": "e1", "type": "entry", "checked": true, "label": "One", "indent": 0, "parent": "list" }),
+                    json!({ "id": "e2", "type": "entry", "checked": false, "label": "Two", "indent": 0, "parent": "list" }),
+                ]
+            )])
+        );
+        assert_eq!(
+            document.blocks_inside("list").unwrap(),
+            snapshot.inside["list"]
+        );
+        assert!(document.blocks_inside("a").unwrap().is_empty());
+        assert_eq!(
+            document.block("list").unwrap(),
+            Some(json!({ "id": "list", "type": "checklist" }))
+        );
+
+        // Inserting, moving, and replacing by place count the page's blocks.
+        document
+            .insert_page_block(2, &json!({ "id": "c", "type": "text", "value": "" }))
+            .unwrap();
+        assert_eq!(shown_ids(&document), ["a", "list", "c", "b"]);
+        document.move_page_block(0, 3).unwrap();
+        assert_eq!(shown_ids(&document), ["list", "c", "b", "a"]);
+        assert!(document.remove_page_block(4).is_err());
+        assert_eq!(inside_ids(&document, "list"), ["e1", "e2"]);
+        document.move_block("e2", Some("e1")).unwrap();
+        assert_eq!(inside_ids(&document, "list"), ["e2", "e1"]);
+
+        // Setting the page's blocks keeps what lies inside a listed block,
+        // its fields, and its order, and writes nothing when they already
+        // are the page's blocks.
+        document
+            .set_page_blocks(&json!([
+                { "id": "b", "type": "text", "value": "" },
+                { "id": "list", "type": "checklist" },
+            ]))
+            .unwrap();
+        assert_eq!(shown_ids(&document), ["b", "list"]);
+        assert_eq!(inside_ids(&document, "list"), ["e2", "e1"]);
+        assert_eq!(document.block("e1").unwrap().unwrap()["checked"], true);
+        let vector = document.state_vector();
+        document
+            .set_page_blocks(&json!([
+                { "id": "b", "type": "text", "value": "" },
+                { "id": "list", "type": "checklist" },
+            ]))
+            .unwrap();
+        assert_eq!(document.state_vector(), vector);
+
+        // A block left out goes with what lies inside it and their fields.
+        document
+            .set_page_blocks(&json!([{ "id": "b", "type": "text", "value": "" }]))
+            .unwrap();
+        assert_eq!(all_shown_ids(&document), ["b"]);
+        let txn = document.doc.transact();
+        assert_eq!(document.fields.len(&txn), 0);
+        assert_eq!(document.block_parents.len(&txn), 0);
+        assert_eq!(document.page_blocks.len(&txn), 1);
+    }
+
+    // FR-COLLAB-037: removing a block removes what lies inside it, where
+    // each lay, and their fields, in one update.
+    #[test]
+    fn removing_a_block_removes_what_lies_inside_it_with_their_fields() {
+        let (mut document, mut peer) =
+            checklist_pair(&[entry("e1", "One", true), entry("e2", "Two", false)]);
+        document.enable_update_recording();
+        assert_eq!(document.remove_block_trees(&["list".into()]).unwrap(), 3);
+        let removed = document.take_recorded_update().unwrap();
+        peer.apply_update(&removed).unwrap();
+        for copy in [&document, &peer] {
+            assert_eq!(all_shown_ids(copy), ["a", "b"]);
+            let txn = copy.doc.transact();
+            assert_eq!(copy.fields.len(&txn), 0);
+            assert_eq!(copy.block_parents.len(&txn), 0);
+            assert_eq!(copy.page_blocks.len(&txn), 2);
+        }
+
+        // By place, and when a block of another id takes its place.
+        let (mut by_place, _) = checklist_pair(&[entry("e1", "One", true)]);
+        by_place.remove_page_block(1).unwrap();
+        assert_eq!(all_shown_ids(&by_place), ["a", "b"]);
+        assert_eq!(by_place.fields.len(&by_place.doc.transact()), 0);
+        let (mut replaced, _) = checklist_pair(&[entry("e1", "One", true)]);
+        // Its entry listed before it does not move where the new block goes.
+        assert!(replaced.move_block("e1", Some("a")).unwrap());
+        replaced
+            .set_page_block(1, &json!({ "id": "c", "type": "text", "value": "" }))
+            .unwrap();
+        assert_eq!(all_shown_ids(&replaced), ["a", "c", "b"]);
+        assert_eq!(replaced.fields.len(&replaced.doc.transact()), 0);
+
+        // One block by itself takes its fields with it; what lies inside it
+        // is then at the top.
+        let (mut single, _) = checklist_pair(&[entry("e1", "One", true)]);
+        assert!(single.remove_block("e1").unwrap());
+        assert_eq!(single.fields.len(&single.doc.transact()), 0);
+        assert!(single.remove_block("list").unwrap());
+        assert_eq!(shown_ids(&single), ["a", "b"]);
+    }
+
+    // FR-COLLAB-038: the server accepts fields within their limits and
+    // refuses an update that leaves the document holding more.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_server_accepts_fields_within_their_limits() {
+        let (document, _) = checklist_pair(&[entry("e1", "One", false)]);
+        let state = document.encode_state();
+        // An update a peer makes by writing `entries` into a root.
+        let written = |root: &str, entries: &[(String, Any)]| {
+            let (peer, _) = raw_peer(&document);
+            let before = peer.transact().state_vector();
+            {
+                let mut txn = peer.transact_mut();
+                let map = txn.get_or_insert_map(root);
+                for (key, value) in entries {
+                    map.insert(&mut txn, key.as_str(), value.clone());
+                }
+            }
+            peer.transact().encode_state_as_update_v1(&before)
+        };
+        let field = |key: &str, value: Any| vec![(key.to_owned(), value)];
+        let text = |bytes: usize| Any::String("x".repeat(bytes).into());
+        let accepted = [
+            field("e1|label", Any::String("<p>Two</p>".into())),
+            field("e1|checked", Any::Bool(true)),
+            field("e1|label", text(MAX_FIELD_BYTES)),
+            // FR-COLLAB-038 (DR-0067): a field of another kind than its
+            // block's type declares is any client's to store.
+            field("e1|checked", Any::String("yes".into())),
+            field("e1|indent", Any::String("deep".into())),
+            field("e1|label", json_to_any(&json!({ "html": [1, 2] })).unwrap()),
+            // A field of a block the document does not hold is kept, and
+            // not read.
+            field("gone|checked", Any::Bool(true)),
+            (0..MAX_BLOCK_FIELDS - 3)
+                .map(|index| (format!("e1|f{index}"), Any::Bool(true)))
+                .collect(),
+        ];
+        for update in &accepted {
+            let mut server = CrdtDocument::restore(&state, &[]).unwrap();
+            let update = written(FIELDS_ROOT, update);
+            assert!(apply_delta(&mut server, &update).unwrap().is_some());
+        }
+        let refused = [
+            (FIELDS_ROOT, field("label", Any::String("no block".into()))),
+            (FIELDS_ROOT, field("|label", Any::String("no block".into()))),
+            (FIELDS_ROOT, field("e1|", Any::String("no name".into()))),
+            (FIELDS_ROOT, field("e1|label", text(MAX_FIELD_BYTES + 1))),
+            (
+                FIELDS_ROOT,
+                field("e1|indent", Any::Number(Number::Int(9_007_199_254_740_993))),
+            ),
+            (
+                FIELDS_ROOT,
+                (0..=MAX_BLOCK_FIELDS - 3)
+                    .map(|index| (format!("e1|f{index}"), Any::Bool(true)))
+                    .collect(),
+            ),
+            (
+                PAGE_BLOCKS_ROOT,
+                field(
+                    "x|y",
+                    json_to_any(&json!({ "id": "x|y", "type": "text" })).unwrap(),
+                ),
+            ),
+        ];
+        for (root, entries) in &refused {
+            let update = written(root, entries);
+            let mut server = CrdtDocument::restore(&state, &[]).unwrap();
+            assert!(
+                matches!(
+                    apply_delta(&mut server, &update),
+                    Err(CrdtError::InvalidSnapshot(_))
+                ),
+                "{root} {:?}",
+                entries.first().map(|(key, _)| key)
+            );
+            // A device refuses it too, and keeps what it held.
+            let mut device = CrdtDocument::restore(&state, &[]).unwrap();
+            assert!(device.apply_update(&update).is_err());
+            assert_eq!(device.snapshot().unwrap(), document.snapshot().unwrap());
+            assert_eq!(device.fields.len(&device.doc.transact()), 3);
+        }
+    }
+
+    // FR-COLLAB-039: a member mentioned in a block's field, as an entry's
+    // label holds a mention, is a member the document tags.
+    #[test]
+    fn a_mention_in_a_blocks_field_tags_the_member() {
+        let mention = |id: &str| {
+            format!(r#"<p>Ask <span data-user-id="{id}" class="user-mention">@{id}</span></p>"#)
+        };
+        let (mut document, _) = checklist_pair(&[
+            entry("e1", &mention("ann"), false),
+            entry("e2", "<p>nobody</p>", false),
+        ]);
+        document
+            .set_block_fields(
+                "e2",
+                &json!({ "label": "<span data-user-id='bob'>@bob</span>" }),
+            )
+            .unwrap();
+        assert_eq!(
+            document.mentioned_members(),
+            BTreeSet::from(["ann".to_owned(), "bob".to_owned()])
+        );
+        assert!(document.reconcile_mentions());
+        assert_eq!(document.mentions(), ["ann", "bob"]);
+
+        // The entry goes: so does its mention. A mention left in a field of
+        // a block that is gone is not read.
+        document.remove_block_trees(&["e1".into()]).unwrap();
+        {
+            let mut txn = document.doc.transact_mut();
+            document
+                .fields
+                .insert(&mut txn, "gone|label", mention("cid"));
+        }
+        assert!(document.reconcile_mentions());
+        assert_eq!(document.mentions(), ["bob"]);
     }
 
     // FR-COLLAB-028: a document registers what it depends on by the
@@ -5355,9 +7710,7 @@ mod tests {
         document.insert_page_block(0, &block("x")).unwrap();
         assert_eq!(ids(&document), ["x", "a", "b"]);
         assert_eq!(
-            document
-                .stored_block_order(&document.doc.transact())
-                .unwrap(),
+            document.stored_block_order(&document.doc.transact()),
             ["x", "a", "b"]
         );
 
@@ -5366,9 +7719,7 @@ mod tests {
             .push_back(&mut document.doc.transact_mut(), "y");
         document.set_page_block(1, &block("y")).unwrap();
         assert_eq!(
-            document
-                .stored_block_order(&document.doc.transact())
-                .unwrap(),
+            document.stored_block_order(&document.doc.transact()),
             ["x", "y", "b"]
         );
     }
@@ -6424,7 +8775,7 @@ mod tests {
         document
             .set_property("Status", &json!({ "type": "string", "value": "Draft" }))
             .unwrap();
-        document.take_touched_properties();
+        document.take_local_changes();
         document
             .set_automation(
                 "a1",
@@ -6617,5 +8968,1804 @@ mod tests {
             document.run_scheduled_automation("missing", NOW),
             Err(CrdtError::InvalidAutomation(_))
         ));
+    }
+
+    // -----------------------------------------------------------------------
+    // The page's own blocks (DR-0066): an entry of the page is a field of a
+    // block, a checklist of the page a list of its blocks, both read and
+    // written inside the page's own update, by the device's own changes.
+    // -----------------------------------------------------------------------
+
+    /// The checklist `list` of the page whole, as an automation's list.
+    fn tasks_list() -> Value {
+        json!({
+            "kind": "list",
+            "block": "list",
+            "in_page": true,
+            "fields": {
+                "checked": { "name": "checked", "type": "boolean" },
+                "label": { "name": "label", "type": "string" }
+            },
+            "source": { "kind": "checklist", "label": "Tasks" }
+        })
+    }
+
+    /// Sets Progress to the share of ticked entries when a tick changes.
+    fn progress() -> Value {
+        json!({
+            "name": "Progress",
+            "context": {
+                "tasks": tasks_list(),
+                "progress": { "kind": "property", "name": "Progress", "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.checked" }],
+            "then": [{
+                "kind": "set",
+                "handle": "progress",
+                "value": "tasks.count(|t| t.checked) * 100 / max(tasks.count(), 1)"
+            }]
+        })
+    }
+
+    /// Ticks every entry when Done becomes true.
+    fn close_all() -> Value {
+        json!({
+            "name": "Close all",
+            "context": {
+                "tasks": tasks_list(),
+                "done": { "kind": "property", "name": "Done", "type": "boolean" }
+            },
+            "when": [{ "kind": "changed", "handle": "done" }],
+            "if": ["done"],
+            "then": [{
+                "kind": "for_each", "list": "tasks", "item": "task",
+                "then": [{ "kind": "set", "handle": "task.checked", "value": "true" }]
+            }]
+        })
+    }
+
+    /// Plan, Build (ticked), and Ship.
+    fn three_entries() -> Vec<Value> {
+        vec![
+            entry("e1", "Plan", false),
+            entry("e2", "Build", true),
+            entry("e3", "Ship", false),
+        ]
+    }
+
+    /// A device's copy of a page with the checklist `list` of `entries` and
+    /// `automations`, as it is once loaded: nothing of it left to run.
+    fn checklist_device(entries: &[Value], automations: &[(&str, Value)]) -> CrdtDocument {
+        let (mut device, _) = checklist_pair(entries);
+        for (id, automation) in automations {
+            device.set_automation(id, automation).unwrap();
+        }
+        let mut device = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        device.enable_update_recording();
+        device
+    }
+
+    /// The field `field` of the block `id` as the document reads it.
+    fn field_of(document: &CrdtDocument, id: &str, field: &str) -> Option<Value> {
+        document
+            .block(id)
+            .unwrap()
+            .and_then(|block| block.get(field).cloned())
+    }
+
+    fn integer(value: i64) -> Value {
+        json!({ "type": "integer", "value": value })
+    }
+
+    fn ran(automation: &str, name: &str, changed: &[&str]) -> AutomationRun {
+        AutomationRun {
+            automation: automation.into(),
+            name: name.into(),
+            result: AutomationResult::Ran {
+                changed: changed.iter().map(|label| (*label).to_owned()).collect(),
+            },
+        }
+    }
+
+    // FR-AUTO-010, FR-AUTO-014, FR-AUTO-041, FR-AUTO-082, FR-AUTO-087
+    // (DR-0066): ticking an entry of the page is this device's change of a
+    // field of its block; the automation counting the checklist's ticks runs
+    // inside the write, and one update carries the tick and what it wrote.
+    #[test]
+    fn a_tick_and_what_its_automation_writes_are_one_update() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        assert_eq!(device.take_local_changes(), LocalChanges::default());
+        let before = device.encode_state();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.fields,
+            BTreeMap::from([(
+                "e1".to_owned(),
+                BTreeMap::from([("checked".to_owned(), Some(json!(false)))])
+            )])
+        );
+        assert!(changes.properties.is_empty() && changes.inside.is_empty());
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs, [ran("a1", "Progress", &["Progress"])]);
+        assert!(changes.automations.is_empty());
+        assert_eq!(property(&device, "Progress"), Some(integer(66)));
+
+        // One update: another copy that applies it holds both.
+        let update = device.take_recorded_update().unwrap();
+        let mut other = CrdtDocument::restore(&before, &[]).unwrap();
+        other.apply_update(&update).unwrap();
+        assert_eq!(field_of(&other, "e1", "checked"), Some(json!(true)));
+        assert_eq!(property(&other, "Progress"), Some(integer(66)));
+        // What the automation wrote is no change of the device's.
+        assert_eq!(device.take_local_changes(), LocalChanges::default());
+        assert!(device.run_triggered_automations(NOW).is_empty());
+
+        // The indent is none of the list's values, and a tick written back
+        // to what it was changed nothing: neither runs it.
+        device
+            .set_block_fields("e2", &json!({ "indent": 1 }))
+            .unwrap();
+        device
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        device
+            .set_block_fields("e3", &json!({ "checked": false }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(changes.fields.keys().collect::<Vec<_>>(), ["e2"]);
+        assert!(device.run_automations_for(&mut changes, NOW).is_empty());
+    }
+
+    // FR-AUTO-083, FR-AUTO-084 (DR-0066): a For each over a checklist of the
+    // page writes each entry it keeps as a field of its block, in the
+    // change's own update, told by the entry's place; a write to a block
+    // the page no longer shows, of another kind, or that removes a field,
+    // fails the run, which writes nothing.
+    #[test]
+    fn for_each_writes_the_pages_entries_in_the_changes_update() {
+        let mut device = checklist_device(&three_entries(), &[("a1", close_all())]);
+        let before = device.encode_state();
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        // Build was ticked already: only what changed is told.
+        assert_eq!(
+            runs,
+            [ran(
+                "a1",
+                "Close all",
+                &["Tasks › Entry 1 › checked", "Tasks › Entry 3 › checked"]
+            )]
+        );
+        let update = device.take_recorded_update().unwrap();
+        let mut other = CrdtDocument::restore(&before, &[]).unwrap();
+        other.apply_update(&update).unwrap();
+        for id in ["e1", "e2", "e3"] {
+            assert_eq!(field_of(&other, id, "checked"), Some(json!(true)), "{id}");
+        }
+        assert_eq!(
+            property(&other, "Done"),
+            Some(json!({ "type": "boolean", "value": true }))
+        );
+
+        // Every write is checked before any is made.
+        let write =
+            |block: Option<&str>, property: &str, value: Option<Value>| planrs_automation::Write {
+                document: None,
+                block: block.map(str::to_owned),
+                property: property.into(),
+                value,
+            };
+        let note = write(
+            None,
+            "Note",
+            Some(json!({ "type": "string", "value": "x" })),
+        );
+        let mut named_document = write(Some("e1"), "checked", Some(json!(false)));
+        named_document.document = Some("other".into());
+        for (refused, says) in [
+            (
+                write(Some("gone"), "checked", Some(json!(false))),
+                "no longer shows",
+            ),
+            (
+                write(Some("e1"), "checked", Some(json!("no"))),
+                "true or false",
+            ),
+            (write(Some("e1"), "checked", None), "never removed"),
+            (
+                write(Some("list"), "checked", Some(json!(false))),
+                "no field",
+            ),
+            (named_document, "a document and a block"),
+        ] {
+            let error = device
+                .write_automation_properties(&[note.clone(), refused])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(says), "{error}");
+            assert_eq!(property(&device, "Note"), None);
+        }
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        assert!(adds_nothing(&device.take_recorded_update().unwrap()));
+    }
+
+    fn adds_nothing(update: &[u8]) -> bool {
+        update == EMPTY_UPDATE
+    }
+
+    // FR-AUTO-084, FR-AUTO-090 (DR-0066): an automation whose entry the page
+    // no longer shows fails, writing nothing and saying why, as a list whose
+    // checklist is gone does.
+    #[test]
+    fn a_write_to_an_entry_the_page_no_longer_shows_fails_the_run() {
+        let label_e1 = json!({
+            "name": "Label",
+            "context": {
+                "task": { "kind": "object", "fields": {
+                    "label": { "name": "label", "block": "e1", "type": "string" }
+                } },
+                "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "changed", "handle": "flag" }],
+            "then": [
+                { "kind": "set", "handle": "note", "value": "\"labelled\"" },
+                { "kind": "set", "handle": "task.label", "value": "\"Flagged\"" }
+            ]
+        });
+        let mut device = checklist_device(&three_entries(), &[("a1", label_e1)]);
+        device.remove_block_trees(&["e1".to_owned()]).unwrap();
+        device.run_triggered_automations(NOW);
+        device
+            .set_property("Flag", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(
+            message.contains("‘task’ is no longer on this page"),
+            "{message}"
+        );
+        assert_eq!(property(&device, "Note"), None);
+    }
+
+    /// A view, of id `id`, of the checklist `list` of the page `source`: a
+    /// pointer to a block of another page.
+    fn view_block(id: &str) -> Value {
+        json!({ "id": id, "type": "view", "view": { "$ref": "source", "block": "list" } })
+    }
+
+    /// Sets Count to how many entries the checklist holds when Flag
+    /// changes, or, `scheduled`, every hour.
+    fn count_tasks(scheduled: bool) -> Value {
+        json!({
+            "name": "Count",
+            "context": {
+                "tasks": tasks_list(),
+                "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                "count": { "kind": "property", "name": "Count", "type": "integer" }
+            },
+            "when": [if scheduled {
+                json!({ "kind": "schedule", "every_minutes": 60 })
+            } else {
+                json!({ "kind": "changed", "handle": "flag" })
+            }],
+            "then": [{ "kind": "set", "handle": "count", "value": "tasks.count()" }]
+        })
+    }
+
+    fn flag(value: bool) -> Value {
+        json!({ "type": "boolean", "value": value })
+    }
+
+    // FR-AUTO-090 (DR-0066): a view only points at a block of another page
+    // and is never a value of this one. The checklist `list` turned back
+    // into a view of the same id (an unlink undone) is no list an automation
+    // reads, its entries still inside it or not: a run over it fails,
+    // writing nothing and saying why, on a change and on a schedule.
+    #[test]
+    fn a_list_whose_checklist_became_a_view_fails_on_a_change_and_on_a_schedule() {
+        let mut device = checklist_device(
+            &three_entries(),
+            &[("a1", count_tasks(false)), ("s1", count_tasks(true))],
+        );
+        device.set_property("Flag", &flag(true)).unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Count", &["Count"])]
+        );
+        assert_eq!(property(&device, "Count"), Some(integer(3)));
+
+        device.set_block(&view_block("list"), None).unwrap();
+        assert_eq!(inside_ids(&device, "list"), ["e1", "e2", "e3"]);
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        device.set_property("Flag", &flag(false)).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(
+            message.contains("‘Tasks’ names no checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(property(&device, "Count"), Some(integer(3)));
+
+        // Empty, as an undone unlink leaves it: still no list of the page.
+        device
+            .remove_block_trees(&["e1".to_owned(), "e2".to_owned(), "e3".to_owned()])
+            .unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(
+            message.contains("‘Tasks’ names no checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(delta, None);
+        assert_eq!(property(&device, "Count"), Some(integer(3)));
+    }
+
+    /// Sets Note when Flag changes, or, `scheduled`, every hour, naming the
+    /// tick of the block `block` as the entry Task.
+    fn note_with_entry(block: &str, scheduled: bool) -> Value {
+        json!({
+            "name": "Mark",
+            "context": {
+                "task": {
+                    "kind": "object",
+                    "fields": {
+                        "checked": { "name": "checked", "block": block, "type": "boolean" }
+                    },
+                    "source": { "kind": "entry", "label": "Task" }
+                },
+                "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [if scheduled {
+                json!({ "kind": "schedule", "every_minutes": 60 })
+            } else {
+                json!({ "kind": "changed", "handle": "flag" })
+            }],
+            "then": [{ "kind": "set", "handle": "note", "value": "\"marked\"" }]
+        })
+    }
+
+    // FR-AUTO-090 (DR-0066): an entry that names a view of the page, or an
+    // entry no longer inside a checklist (its checklist turned into a view),
+    // is no entry of the page: the run fails, writing nothing and saying
+    // why, on a change and on a schedule; an entry of a checklist runs.
+    #[test]
+    fn an_entry_naming_a_view_fails_the_run() {
+        let mut device = checklist_device(
+            &three_entries(),
+            &[
+                ("a1", note_with_entry("v1", false)),
+                ("a2", note_with_entry("e1", false)),
+                ("s1", note_with_entry("v1", true)),
+                ("s2", note_with_entry("e1", true)),
+            ],
+        );
+        device.add_block(&view_block("v1"), None, None).unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        device.set_property("Flag", &flag(true)).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(fired(&runs), ["a1", "a2"]);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(
+            message.contains("‘Task’ names no entry of a checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(runs[1], ran("a2", "Mark", &["Note"]));
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(
+            message.contains("‘Task’ names no entry of a checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(delta, None);
+
+        // Its checklist turned into a view: the entry is in no checklist.
+        device.remove_property("Note").unwrap();
+        device.set_block(&view_block("list"), None).unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        device.set_property("Flag", &flag(false)).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(fired(&runs), ["a1", "a2"]);
+        for run in runs {
+            let AutomationResult::Failed { message } = &run.result else {
+                panic!("{run:?}");
+            };
+            assert!(
+                message.contains("names no entry of a checklist"),
+                "{message}"
+            );
+        }
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s2", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(
+            message.contains("‘Task’ names no entry of a checklist of this page"),
+            "{message}"
+        );
+        assert_eq!(delta, None);
+        assert_eq!(property(&device, "Note"), None);
+    }
+
+    // FR-AUTO-012, FR-AUTO-087: a tick, an entry added, and an entry
+    // removed on another device reach this one and run nothing here, by
+    // whichever way they are merged.
+    #[test]
+    fn a_change_of_the_pages_blocks_from_elsewhere_runs_nothing() {
+        let welcome = json!({
+            "name": "Welcome",
+            "context": {
+                "tasks": tasks_list(),
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [
+                { "kind": "added", "handle": "tasks" },
+                { "kind": "removed", "handle": "tasks" }
+            ],
+            "then": [{ "kind": "set", "handle": "note", "value": "trigger.kind" }]
+        });
+        let mut device = checklist_device(&three_entries(), &[("a1", progress()), ("a2", welcome)]);
+        let mut other = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        other.enable_update_recording();
+        other
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        other
+            .add_block(&entry("e4", "Review", false), None, Some("list"))
+            .unwrap();
+        other.remove_block_trees(&["e2".to_owned()]).unwrap();
+        let update = other.take_recorded_update().unwrap();
+        let mut trusted = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        trusted.enable_update_recording();
+        device.apply_update(&update).unwrap();
+        trusted.merge_trusted_update(&update).unwrap();
+        for copy in [&mut device, &mut trusted] {
+            assert_eq!(copy.take_local_changes(), LocalChanges::default());
+            assert!(copy.run_triggered_automations(NOW).is_empty());
+            assert_eq!(property(copy, "Progress"), None);
+            assert_eq!(property(copy, "Note"), None);
+            assert_eq!(inside_ids(copy, "list"), ["e1", "e3", "e4"]);
+        }
+        // A change of the device's own after them is compared to them.
+        device.remove_block_trees(&["e4".to_owned()]).unwrap();
+        let changes = device.take_local_changes();
+        assert_eq!(
+            changes.inside["list"]
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1", "e3", "e4"]
+        );
+    }
+
+    // FR-AUTO-013 (DR-0066): what an automation writes in the page's blocks
+    // runs no other automation: a For each ticking every entry does not run
+    // the one counting ticks, each saved on a device of its own and merged
+    // (FR-AUTO-064 refuses the two side by side).
+    #[test]
+    fn what_an_automation_writes_in_the_pages_blocks_runs_nothing() {
+        let mut device = checklist_device(&three_entries(), &[("a1", close_all())]);
+        let mut elsewhere = CrdtDocument::new();
+        elsewhere.set_automation("a2", &progress()).unwrap();
+        device.apply_update(&elsewhere.encode_state()).unwrap();
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].automation, "a1");
+        assert_eq!(field_of(&device, "e3", "checked"), Some(json!(true)));
+        assert_eq!(property(&device, "Progress"), None);
+        assert_eq!(device.take_local_changes(), LocalChanges::default());
+    }
+
+    /// An entry of the checklist that points at the page `page`.
+    fn pointing_entry(id: &str, page: &str) -> Value {
+        json!({
+            "id": id,
+            "type": "entry",
+            "page": { "$ref": page, "label": "title", "done": "done" },
+            "indent": 0
+        })
+    }
+
+    // FR-AUTO-044, FR-AUTO-088 (DR-0066): a checklist of the page holding
+    // an entry that points at a page uses that page: a tick of the page's
+    // own entry runs it beside the write, on the device (its id handed on
+    // with the change), and a scheduled run over it fails, writing nothing,
+    // saying why.
+    #[test]
+    fn a_checklist_with_an_entry_that_points_at_a_page_is_left_to_the_device() {
+        let mut scheduled = progress();
+        scheduled["name"] = json!("Hourly progress");
+        scheduled["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+        let mut device = checklist_device(
+            &[entry("e1", "Plan", false), pointing_entry("e2", "page-q")],
+            &[("a1", progress())],
+        );
+        let mut elsewhere = CrdtDocument::new();
+        elsewhere.set_automation("s1", &scheduled).unwrap();
+        device.apply_update(&elsewhere.encode_state()).unwrap();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert!(device.run_automations_for(&mut changes, NOW).is_empty());
+        assert_eq!(changes.automations, BTreeSet::from(["a1".to_owned()]));
+        assert_eq!(property(&device, "Progress"), None);
+        // A change it does not watch leaves it alone.
+        device
+            .set_property("Other", &json!({ "type": "string", "value": "x" }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        device.run_automations_for(&mut changes, NOW);
+        assert!(changes.automations.is_empty());
+
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(
+            message.contains("‘Tasks’ holds an entry that points at a page"),
+            "{message}"
+        );
+        assert_eq!(delta, None);
+        assert_eq!(property(&device, "Progress"), None);
+    }
+
+    // FR-AUTO-042, FR-AUTO-020 (DR-0066): a scheduled run reads and writes
+    // the page's own checklist: it counts its ticks, and a For each unticks
+    // them, each in one update.
+    #[test]
+    fn a_scheduled_run_over_the_pages_checklist_writes_one_update() {
+        let mut hourly = progress();
+        hourly["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+        let mut reset = close_all();
+        reset["name"] = json!("Reset");
+        reset["when"] = json!([{ "kind": "schedule", "every_minutes": 1440 }]);
+        reset["if"] = json!([]);
+        reset["then"][0]["then"][0]["value"] = json!("false");
+        let (mut server, _) = checklist_pair(&three_entries());
+        server.set_automation("s1", &hourly).unwrap();
+        server.set_automation("s2", &reset).unwrap();
+        let mut reader = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+
+        let (run, delta) =
+            server.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        assert_eq!(run.unwrap(), ran("s1", "Progress", &["Progress"]));
+        reader.apply_update(&delta.unwrap()).unwrap();
+        assert_eq!(property(&reader, "Progress"), Some(integer(33)));
+
+        let (run, delta) =
+            server.edit_and_encode_delta(|document| document.run_scheduled_automation("s2", NOW));
+        assert_eq!(
+            run.unwrap(),
+            ran("s2", "Reset", &["Tasks › Entry 2 › checked"])
+        );
+        reader.apply_update(&delta.unwrap()).unwrap();
+        for id in ["e1", "e2", "e3"] {
+            assert_eq!(field_of(&reader, id, "checked"), Some(json!(false)), "{id}");
+        }
+    }
+
+    // FR-AUTO-040: an entry's label is rich text; an automation reads the
+    // text it shows and writes plain text, escaped.
+    #[test]
+    fn rich_text_reads_as_the_text_it_shows() {
+        for (html, text) in [
+            ("<p>Ship &amp; <strong>go</strong></p>", "Ship & go"),
+            (
+                r#"<p>Ask <span data-user-id="bob" class="mention" title="a > b">@bob</span></p>"#,
+                "Ask @bob",
+            ),
+            (
+                "<p><a data-ref='d1' href=\"/d1\">Spec</a> &lt;draft&gt; &#38;&#x26;&quot;</p>",
+                "Spec <draft> &&\"",
+            ),
+            ("Plain & simple; a < b", "Plain & simple; a < b"),
+            ("<!-- note --><p> x&nbsp;</p>", "x"),
+            ("&unknown; &#0; &#xZZ;", "&unknown; &#0; &#xZZ;"),
+            ("<p>cut", "cut"),
+            ("<span", ""),
+        ] {
+            assert_eq!(rich_text_to_plain(html), text, "{html}");
+        }
+        assert_eq!(
+            plain_to_rich_text(r#"Ship & go <now> "x""#),
+            "Ship &amp; go &lt;now&gt; &quot;x&quot;"
+        );
+        for text in ["Ship & go", "a < b > c", "\"quoted\"", "é ✓"] {
+            assert_eq!(rich_text_to_plain(&plain_to_rich_text(text)), text);
+        }
+        assert_eq!(
+            automation_field_value("label", json!("<b>x</b>")),
+            Some(json!("x"))
+        );
+        // FR-AUTO-091: a tick holding text is not there; a field no entry
+        // declares is read as stored.
+        assert_eq!(automation_field_value("checked", json!("<b>x</b>")), None);
+        assert_eq!(automation_field_value("label", json!(3)), None);
+        assert_eq!(
+            automation_field_value("note", json!("<b>x</b>")),
+            Some(json!("<b>x</b>"))
+        );
+    }
+
+    // FR-AUTO-040, FR-COLLAB-039 (DR-0067): a line break and the end of a
+    // block between content read as a new line; plain text written back is
+    // escaped, `'` too; a mention is read only from a tag, never from text
+    // that spells one; arbitrary text never stops either.
+    #[test]
+    fn rich_text_breaks_lines_and_mentions_only_in_tags() {
+        for (html, text) in [
+            ("<p>Plan</p><p>Ship</p>", "Plan\nShip"),
+            ("Plan<br>Ship<br/>", "Plan\nShip"),
+            ("<ul><li>a</li><li>b</li></ul>", "a\nb"),
+            ("a<br><br>b", "a\n\nb"),
+            ("<p></p><p>x</p>", "x"),
+        ] {
+            assert_eq!(rich_text_to_plain(html), text, "{html}");
+        }
+        assert_eq!(plain_to_rich_text("it's"), "it&#39;s");
+        for text in ["it's", "a\nb", "<'\"&>"] {
+            assert_eq!(rich_text_to_plain(&plain_to_rich_text(text)), text);
+        }
+        let mentioned = |html: &str| {
+            let mut members = BTreeSet::new();
+            mentioned_in_html(html, &mut members);
+            members.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            mentioned(r#"<span data-type="mention" data-user-id='u1'>@A</span>"#),
+            ["u1"]
+        );
+        assert!(mentioned("data-user-id='x' as text").is_empty());
+        assert!(mentioned(&plain_to_rich_text("<b data-user-id='x'>")).is_empty());
+        assert!(mentioned("<!-- <b data-user-id='x'> -->").is_empty());
+        assert!(mentioned(r#"<b title="data-user-id='x'">"#).is_empty());
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let pieces = [
+            "<",
+            ">",
+            "</p>",
+            "<br>",
+            "'",
+            "\"",
+            "&",
+            "&#",
+            ";",
+            "data-user-id=",
+            "é",
+            "✓",
+            "\u{0}",
+            "<!--",
+            "-->",
+            " ",
+            "a",
+        ];
+        for _ in 0..2_000 {
+            let mut html = String::new();
+            for _ in 0..(seed % 24) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let piece = pieces[usize::try_from(seed % pieces.len() as u64).unwrap()];
+                html.push_str(piece);
+                if seed.is_multiple_of(5) {
+                    html.push(
+                        char::from_u32(u32::try_from(seed % 0x11_0000).unwrap()).unwrap_or('x'),
+                    );
+                }
+            }
+            let _ = rich_text_to_plain(&html);
+            let _ = mentioned(&html);
+            assert_eq!(rich_text_to_plain(&plain_to_rich_text(&html)), html.trim());
+        }
+    }
+
+    // FR-AUTO-040, FR-AUTO-085 (DR-0066): a run reads an entry's label as the
+    // text it shows, so a change of its formatting alone fires nothing, and
+    // writes plain text, escaped, in place of the label's formatting; the
+    // text the label already shows writes nothing.
+    #[test]
+    fn an_entrys_label_is_read_and_written_as_plain_text() {
+        let labels = json!({
+            "name": "Labels",
+            "context": {
+                "tasks": tasks_list(),
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.label" }],
+            "then": [{
+                "kind": "set",
+                "handle": "note",
+                "value": "tasks.reduce(|all, t| all + t.label + \";\", \"\")"
+            }]
+        });
+        let entries = [
+            entry("e1", "<p>Ship &amp; <strong>go</strong></p>", false),
+            entry(
+                "e2",
+                r#"<p>Ask <span data-user-id="bob" class="mention">@bob</span></p>"#,
+                false,
+            ),
+        ];
+        let mut device = checklist_device(&entries, &[("a1", labels)]);
+        let note = |document: &CrdtDocument| {
+            property(document, "Note").and_then(|note| note.get("value").cloned())
+        };
+        // Its formatting alone: the label reads the same.
+        device
+            .set_block_fields("e1", &json!({ "label": "<p>Ship &amp; go</p>" }))
+            .unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        assert_eq!(note(&device), None);
+        // Its text: the list reads every label as text.
+        device
+            .set_block_fields("e1", &json!({ "label": "<p>Ship <em>now</em></p>" }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Labels", &["Note"])]
+        );
+        assert_eq!(note(&device), Some(json!("Ship now;Ask @bob;")));
+
+        let write = |block: &str, text: &str| planrs_automation::Write {
+            document: None,
+            block: Some(block.into()),
+            property: "label".into(),
+            value: Some(json!(text)),
+        };
+        // The text it shows: nothing written, its formatting kept.
+        assert_eq!(
+            device
+                .write_automation_properties(&[write("e2", "Ask @bob")])
+                .unwrap(),
+            Vec::<usize>::new()
+        );
+        assert_eq!(
+            field_of(&device, "e2", "label"),
+            Some(json!(
+                r#"<p>Ask <span data-user-id="bob" class="mention">@bob</span></p>"#
+            ))
+        );
+        // Other text: escaped, in place of the label's formatting.
+        assert_eq!(
+            device
+                .write_automation_properties(&[write("e2", "Ask <bob> & \"ann\"")])
+                .unwrap(),
+            [0]
+        );
+        assert_eq!(
+            field_of(&device, "e2", "label"),
+            Some(json!("Ask &lt;bob&gt; &amp; &quot;ann&quot;"))
+        );
+        // What an automation writes runs nothing (FR-AUTO-013).
+        assert!(device.run_triggered_automations(NOW).is_empty());
+    }
+
+    /// Adds or removes an entry: sets Note to what it was and its label.
+    fn welcome() -> Value {
+        json!({
+            "name": "Welcome",
+            "context": {
+                "tasks": tasks_list(),
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [
+                { "kind": "added", "handle": "tasks" },
+                { "kind": "removed", "handle": "tasks" }
+            ],
+            "then": [{
+                "kind": "set",
+                "handle": "note",
+                "value": "`${trigger.kind} ${(trigger.added + trigger.removed)[0].label}`"
+            }]
+        })
+    }
+
+    /// Counts its runs in `property` when the checklist, or its ticks,
+    /// read otherwise.
+    fn counter(property: &str, handle: &str) -> Value {
+        json!({
+            "name": property,
+            "context": {
+                "tasks": tasks_list(),
+                "n": { "kind": "property", "name": property, "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": handle }],
+            "then": [{ "kind": "set", "handle": "n", "value": "(n ?? 0) + 1" }]
+        })
+    }
+
+    fn note(document: &CrdtDocument) -> Option<String> {
+        property(document, "Note").and_then(|note| note["value"].as_str().map(str::to_owned))
+    }
+
+    fn fired(runs: &[AutomationRun]) -> Vec<&str> {
+        runs.iter().map(|run| run.automation.as_str()).collect()
+    }
+
+    // FR-AUTO-085, FR-AUTO-086, FR-AUTO-087 (DR-0066): the device's own
+    // entries added, removed with their fields, moved to another checklist,
+    // and reordered: added and removed give each entry as an object, a
+    // removed one as it was; a reorder fires the list whole only; the
+    // changes name each checklist whose entries changed with those it held.
+    #[test]
+    fn entries_added_removed_moved_and_reordered_fire_as_they_read() {
+        let mut device = checklist_device(
+            &three_entries(),
+            &[
+                ("a1", welcome()),
+                ("a2", counter("Whole", "tasks")),
+                ("a3", counter("Ticks", "tasks.checked")),
+            ],
+        );
+        device
+            .add_block(&entry("e4", "Review", false), None, Some("list"))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(changes.inside["list"].len(), 3);
+        assert_eq!(
+            changes.fields["e4"],
+            BTreeMap::from([
+                ("checked".to_owned(), None),
+                ("indent".to_owned(), None),
+                ("label".to_owned(), None),
+            ])
+        );
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(fired(&runs), ["a1", "a2", "a3"]);
+        assert_eq!(note(&device).as_deref(), Some("added Review"));
+
+        // Removed with its fields: read as it was.
+        device.remove_block_trees(&["e2".to_owned()]).unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.fields["e2"]["label"],
+            Some(json!("Build")),
+            "{changes:?}"
+        );
+        assert_eq!(
+            fired(&device.run_automations_for(&mut changes, NOW)),
+            ["a1", "a2", "a3"]
+        );
+        assert_eq!(note(&device).as_deref(), Some("removed Build"));
+
+        // Reordered: the list whole only.
+        device
+            .move_blocks(&["e3".to_owned()], Some("list"), Some("e1"))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(fired(&runs), ["a2"]);
+        assert_eq!(inside_ids(&device, "list"), ["e3", "e1", "e4"]);
+
+        // Moved to another checklist: removed from this one, and both
+        // checklists' entries before are named.
+        device
+            .add_block(&json!({ "id": "later", "type": "checklist" }), None, None)
+            .unwrap();
+        device.run_triggered_automations(NOW);
+        device
+            .move_blocks(&["e1".to_owned()], Some("later"), None)
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(changes.inside.keys().collect::<Vec<_>>(), ["later", "list"]);
+        assert!(changes.inside["later"].is_empty());
+        assert!(changes.fields.is_empty());
+        device.run_automations_for(&mut changes, NOW);
+        assert_eq!(note(&device).as_deref(), Some("removed Plan"));
+
+        // Removing the checklist whole: its list is no longer on the page,
+        // and the run says so.
+        device.remove_block_trees(&["list".to_owned()]).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(
+            message.contains("‘Tasks’ is no longer on this page"),
+            "{message}"
+        );
+    }
+
+    /// The page's editor bound to `device`: a Y document holding what the
+    /// device holds, the page's blocks in the scope of its history.
+    fn editor_of(device: &CrdtDocument) -> (Doc, yrs::UndoManager) {
+        let editor = Doc::new();
+        let blocks = editor.get_or_insert_map(PAGE_BLOCKS_ROOT);
+        let order = editor.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
+        let parents = editor.get_or_insert_map(BLOCK_PARENTS_ROOT);
+        let fields = editor.get_or_insert_map(FIELDS_ROOT);
+        editor
+            .transact_mut()
+            .apply_update(Update::decode_v1(&device.encode_state()).unwrap())
+            .unwrap();
+        let mut history = yrs::UndoManager::new();
+        history.expand_scope(&editor, &blocks);
+        history.expand_scope(&editor, &order);
+        history.expand_scope(&editor, &parents);
+        history.expand_scope(&editor, &fields);
+        (editor, history)
+    }
+
+    /// What `edit` does to the editor's document, as the update it makes.
+    fn edited(editor: &Doc, edit: impl FnOnce()) -> Vec<u8> {
+        let known = editor.transact().state_vector();
+        edit();
+        editor.transact().encode_state_as_update_v1(&known)
+    }
+
+    // FR-AUTO-087 (DR-0066): the page editor's own change, merged into the
+    // core as this device's (a deletion across sections taking an entry
+    // with it), runs what it fires, its undo too; the same update merged as
+    // another device's runs nothing.
+    #[test]
+    fn the_editors_own_change_and_its_undo_are_the_devices_own() {
+        let mut device = checklist_device(&three_entries(), &[("a1", welcome())]);
+        let mut twin = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        twin.enable_update_recording();
+        let (editor, mut history) = editor_of(&device);
+        let removal = edited(&editor, || {
+            let blocks = editor.get_or_insert_map(PAGE_BLOCKS_ROOT);
+            let order = editor.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
+            let parents = editor.get_or_insert_map(BLOCK_PARENTS_ROOT);
+            let fields = editor.get_or_insert_map(FIELDS_ROOT);
+            let mut txn = editor.transact_mut();
+            let place = order
+                .iter(&txn)
+                .position(|id| matches!(id, yrs::Out::Any(Any::String(id)) if &*id == "e3"))
+                .unwrap();
+            order.remove(&mut txn, u32::try_from(place).unwrap());
+            blocks.remove(&mut txn, "e3");
+            parents.remove(&mut txn, "e3");
+            for field in ["checked", "label", "indent"] {
+                fields.remove(&mut txn, &field_key("e3", field));
+            }
+        });
+        device.merge_local_update(&removal).unwrap();
+        // The editor holds it and sends it: only what the run writes is
+        // this copy's to send.
+        device.clear_recorded_updates();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(runs, [ran("a1", "Welcome", &["Note"])]);
+        assert_eq!(note(&device).as_deref(), Some("removed Ship"));
+        let written = device.take_recorded_update().unwrap();
+        assert!(!adds_nothing(&written));
+
+        twin.merge_trusted_update(&removal).unwrap();
+        assert!(twin.run_triggered_automations(NOW).is_empty());
+        assert_eq!(inside_ids(&twin, "list"), ["e1", "e2"]);
+
+        // The editor's undo puts the entry back as it was: added.
+        let undo = edited(&editor, || {
+            assert!(history.undo_blocking());
+        });
+        device.merge_local_update(&undo).unwrap();
+        assert_eq!(inside_ids(&device, "list"), ["e1", "e2", "e3"]);
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(runs, [ran("a1", "Welcome", &["Note"])]);
+        assert_eq!(note(&device).as_deref(), Some("added Ship"));
+    }
+
+    // FR-AUTO-016, FR-AUTO-055 (DR-0066): two devices that change one
+    // checklist of the page offline, each running its automations inside
+    // its writes, end at one document once each holds the other's updates,
+    // running nothing on the merge; the stored updates replayed in another
+    // order, and twice, give that document and run nothing.
+    #[test]
+    fn entries_changed_offline_on_two_devices_converge_and_replay() {
+        let mut left = checklist_device(&three_entries(), &[("a1", progress())]);
+        let saved = left.encode_state();
+        let mut right = CrdtDocument::restore(&saved, &[]).unwrap();
+        right.enable_update_recording();
+        left.set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(left.run_triggered_automations(NOW).len(), 1);
+        let from_left = left.take_recorded_update().unwrap();
+        right
+            .add_block(&entry("e4", "Review", false), None, Some("list"))
+            .unwrap();
+        right.remove_block_trees(&["e2".to_owned()]).unwrap();
+        assert_eq!(right.run_triggered_automations(NOW).len(), 1);
+        let from_right = right.take_recorded_update().unwrap();
+
+        left.apply_update(&from_right).unwrap();
+        right.apply_update(&from_left).unwrap();
+        for copy in [&mut left, &mut right] {
+            assert_eq!(copy.take_local_changes(), LocalChanges::default());
+            assert!(copy.run_triggered_automations(NOW).is_empty());
+        }
+        assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+        assert_eq!(inside_ids(&left, "list"), ["e1", "e3", "e4"]);
+
+        let a_year_later = NOW + 365 * 24 * 60 * 60 * 1000;
+        let mut replayed = CrdtDocument::restore(
+            &saved,
+            &[from_right.clone(), from_left.clone(), from_right.clone()],
+        )
+        .unwrap();
+        replayed.enable_update_recording();
+        let mut merged = CrdtDocument::new();
+        merged.enable_update_recording();
+        for update in [&from_left, &saved, &from_right, &from_left] {
+            merged.apply_update(update).unwrap();
+        }
+        for copy in [&mut replayed, &mut merged] {
+            assert_eq!(copy.take_local_changes(), LocalChanges::default());
+            assert!(copy.run_triggered_automations(a_year_later).is_empty());
+            assert_eq!(copy.snapshot().unwrap(), left.snapshot().unwrap());
+        }
+    }
+
+    /// The update a peer makes by writing `entries` into the map `root` of
+    /// its copy of `document`, as any client may (DR-0067).
+    fn peer_writes(document: &CrdtDocument, root: &str, entries: &[(&str, Any)]) -> Vec<u8> {
+        let (peer, _) = raw_peer(document);
+        let before = peer.transact().state_vector();
+        {
+            let mut txn = peer.transact_mut();
+            let map = txn.get_or_insert_map(root);
+            for (key, value) in entries {
+                map.insert(&mut txn, *key, value.clone());
+            }
+        }
+        peer.transact().encode_state_as_update_v1(&before)
+    }
+
+    fn any(value: &Value) -> Any {
+        json_to_any(value).unwrap()
+    }
+
+    /// Whether the field `key` of `document` holds the text `text`, as
+    /// stored.
+    fn stores_text(document: &CrdtDocument, key: &str, text: &str) -> bool {
+        matches!(
+            document.fields.get(&document.doc.transact(), key),
+            Some(yrs::Out::Any(Any::String(stored))) if &*stored == text
+        )
+    }
+
+    // FR-COLLAB-038, FR-COLLAB-040, NFR-RELIABILITY-030 (DR-0067): a tick, a
+    // label, and an indent of another kind written by a peer are accepted by
+    // the server and a device, read as false, empty, and 0, and left as
+    // stored; a custom field is read as stored; the block read whole is
+    // written back, and re-added, without a refusal, and a tick then stores
+    // the right kind.
+    #[test]
+    fn a_number_a_writer_stores_reads_back_as_written() {
+        // NFR-RELIABILITY-030: a value is read as it was stored. JSON text
+        // comes from the browser, so its numbers are parsed to the nearest
+        // f64, the very number the browser meant.
+        let (mut document, _) = checklist_pair(&[entry("e1", "One", true)]);
+        for text in [
+            "111394710605.96407",
+            "0.1",
+            "-2.5e-300",
+            "1.7976931348623157e308",
+        ] {
+            let fields: Value = serde_json::from_str(&format!(r#"{{"note": {text}}}"#)).unwrap();
+            document.set_block_fields("e1", &fields).unwrap();
+            let read = document.block("e1").unwrap().unwrap();
+            let meant = text.parse::<f64>().unwrap().to_bits();
+            assert_eq!(
+                read["note"].as_f64().map(f64::to_bits),
+                Some(meant),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_field_of_another_kind_reads_as_its_zero_value() {
+        let (document, _) = checklist_pair(&[entry("e1", "One", true)]);
+        let update = peer_writes(
+            &document,
+            FIELDS_ROOT,
+            &[
+                ("e1|checked", any(&json!("yes"))),
+                ("e1|label", any(&json!({ "html": "<b>x</b>" }))),
+                ("e1|indent", any(&json!(1.5))),
+                ("e1|note", any(&json!([1, "two"]))),
+            ],
+        );
+        let mut server = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        assert!(apply_delta(&mut server, &update).unwrap().is_some());
+        let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        device.merge_trusted_update(&update).unwrap();
+        let read = json!({
+            "id": "e1", "type": "entry", "checked": false, "label": "", "indent": 0,
+            "note": [1, "two"], "parent": "list",
+        });
+        for reader in [&server, &device] {
+            assert_eq!(reader.block("e1").unwrap(), Some(read.clone()));
+            assert_eq!(
+                reader.blocks_inside("list").unwrap(),
+                std::slice::from_ref(&read)
+            );
+            assert_eq!(
+                reader.snapshot().unwrap().inside["list"],
+                std::slice::from_ref(&read)
+            );
+            assert!(stores_text(reader, "e1|checked", "yes"));
+        }
+        // The block as read is written back and re-added without a refusal.
+        device.set_block(&read, None).unwrap();
+        assert!(matches!(
+            device.fields.get(&device.doc.transact(), "e1|checked"),
+            Some(yrs::Out::Any(Any::Bool(false)))
+        ));
+        device
+            .add_blocks(&[NewBlock {
+                block: read,
+                parent: Some("list".into()),
+                before: None,
+            }])
+            .unwrap();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+    }
+
+    // FR-COLLAB-041 (DR-0067, scenario A): a field never hides what the
+    // block holds: `a|value` does not hide a text block's text, nor `a|type`
+    // its type, nor `e1|id` an entry's id, and a declared field in the
+    // record is ignored; writing the block shows the edit.
+    #[test]
+    fn a_field_never_hides_what_the_block_holds() {
+        let (document, _) = checklist_pair(&[entry("e1", "One", false)]);
+        let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        device
+            .merge_trusted_update(&peer_writes(
+                &document,
+                FIELDS_ROOT,
+                &[
+                    ("a|value", any(&json!("hidden"))),
+                    ("a|type", any(&json!("entry"))),
+                    ("a|level", any(&json!(9))),
+                    ("a|extra", any(&json!(true))),
+                    ("e1|id", any(&json!("other"))),
+                ],
+            ))
+            .unwrap();
+        device
+            .merge_trusted_update(&peer_writes(
+                &device,
+                PAGE_BLOCKS_ROOT,
+                &[(
+                    "e1",
+                    any(
+                        &json!({ "id": "e1", "type": "entry", "checked": true, "label": "Record" }),
+                    ),
+                )],
+            ))
+            .unwrap();
+        assert_eq!(
+            device.block("a").unwrap(),
+            Some(json!({ "id": "a", "type": "text", "value": "", "extra": true }))
+        );
+        let e1 = device.block("e1").unwrap().unwrap();
+        assert_eq!(
+            (e1["id"].clone(), e1["checked"].clone(), e1["label"].clone()),
+            (json!("e1"), json!(false), json!("One"))
+        );
+        device
+            .set_block(
+                &json!({ "id": "a", "type": "text", "value": "Edited" }),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            device.block("a").unwrap().unwrap()["value"],
+            json!("Edited")
+        );
+        assert_eq!(
+            device.get_page_blocks().unwrap()[0]["value"],
+            json!("Edited")
+        );
+    }
+
+    // FR-COLLAB-040, FR-COLLAB-041 (DR-0067, scenario B): a field named
+    // `page`, and a `page` that is no object or whose `$ref` is no text, is
+    // empty, or is blank, point at nothing in `block`, `blocks_inside`, and
+    // the entries a list reads; a page named points.
+    #[test]
+    fn a_field_named_page_points_nowhere() {
+        let pointing = |id: &str, page: Value| json!({ "id": id, "type": "entry", "page": page });
+        let (document, _) = checklist_pair(&[
+            entry("e1", "One", false),
+            pointing("e2", json!({ "$ref": "" })),
+            pointing("e3", json!({ "$ref": "   " })),
+            pointing("e4", json!("p4")),
+            pointing("e5", json!({ "$ref": 5 })),
+            pointing("e6", json!({ "$ref": "p6" })),
+        ]);
+        let mut device = CrdtDocument::restore(&document.encode_state(), &[]).unwrap();
+        device
+            .merge_trusted_update(&peer_writes(
+                &document,
+                FIELDS_ROOT,
+                &[("e1|page", any(&json!({ "$ref": "p9" })))],
+            ))
+            .unwrap();
+        for id in ["e1", "e2", "e3", "e4", "e5"] {
+            assert!(
+                device.block(id).unwrap().unwrap().get("page").is_none(),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            device.block("e6").unwrap().unwrap()["page"],
+            json!({ "$ref": "p6" })
+        );
+        let inside = device.blocks_inside("list").unwrap();
+        assert_eq!(
+            inside
+                .iter()
+                .filter(|block| block.get("page").is_some())
+                .map(|block| block["id"].clone())
+                .collect::<Vec<_>>(),
+            [json!("e6")]
+        );
+        let view = device.read_entries_view();
+        assert_eq!(
+            view["list"]
+                .iter()
+                .filter(|entry| entry.page.is_some())
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e6"]
+        );
+    }
+
+    // FR-COLLAB-042 (DR-0067, scenario C): a write that changes a block's
+    // type drops the fields its old type declares, by `patch_block`,
+    // `set_block`, and `set_page_block`; one that keeps it keeps them, and a
+    // block turned back reads them as zero.
+    #[test]
+    fn retyping_a_block_drops_its_old_fields() {
+        let (mut device, _) = checklist_pair(&[
+            entry("e1", "One", true),
+            entry("e2", "Two", true),
+            entry("e3", "Three", true),
+        ]);
+        assert!(
+            device
+                .patch_block("e1", &json!({ "type": "view", "view": { "$ref": "p" } }))
+                .unwrap()
+        );
+        device
+            .set_block(&json!({ "id": "e2", "type": "view" }), None)
+            .unwrap();
+        device
+            .set_block(&json!({ "id": "e3", "type": "entry" }), None)
+            .unwrap();
+        device
+            .insert_page_block(
+                0,
+                &json!({ "id": "t", "type": "entry", "checked": true, "label": "Top" }),
+            )
+            .unwrap();
+        device
+            .set_page_block(0, &json!({ "id": "t", "type": "text", "value": "x" }))
+            .unwrap();
+        {
+            let txn = device.doc.transact();
+            for id in ["e1", "e2", "t"] {
+                for name in ["checked", "label", "indent"] {
+                    assert!(
+                        device.fields.get(&txn, &field_key(id, name)).is_none(),
+                        "{id}|{name}"
+                    );
+                }
+            }
+        }
+        assert_eq!(field_of(&device, "e3", "checked"), Some(json!(true)));
+        device
+            .patch_block("e1", &json!({ "type": "entry" }))
+            .unwrap();
+        let e1 = device.block("e1").unwrap().unwrap();
+        assert_eq!(
+            (
+                e1["checked"].clone(),
+                e1["label"].clone(),
+                e1["indent"].clone()
+            ),
+            (json!(false), json!(""), json!(0))
+        );
+    }
+
+    /// A small seeded generator (xorshift), as `tests/robustness.rs` uses.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, bound: usize) -> usize {
+            usize::try_from(self.next() % bound as u64).unwrap()
+        }
+    }
+
+    /// An arbitrary JSON value: texts that look like HTML, mentions, and
+    /// ids, integers no JavaScript number holds, floats, lists, and objects
+    /// with the names a block uses.
+    fn random_json(rng: &mut Rng, depth: u32) -> Value {
+        const TEXTS: [&str; 12] = [
+            "",
+            "   ",
+            "yes",
+            "entry",
+            "checklist",
+            "view",
+            "list",
+            "e1",
+            "<p>a</p><br>b",
+            "<b data-user-id='u1'>@A</b>",
+            "data-user-id='u2'",
+            "é✓\u{0}&amp;<",
+        ];
+        const KEYS: [&str; 12] = [
+            "id", "type", "$ref", "page", "label", "done", "checked", "value", "objects", "view",
+            "$user", "x",
+        ];
+        match rng.below(if depth == 0 { 6 } else { 8 }) {
+            0 => Value::Null,
+            1 => json!(rng.next().is_multiple_of(2)),
+            2 => json!([0i64, -1, 7, 9_007_199_254_740_993, i64::MAX, i64::MIN][rng.below(6)]),
+            3 => json!([0.5f64, -2.25, 1e300][rng.below(3)]),
+            4 => json!(TEXTS[rng.below(TEXTS.len())]),
+            5 => Value::String(
+                (0..rng.below(8))
+                    .map(|_| {
+                        char::from_u32(u32::try_from(rng.next() % 0x11_0000).unwrap())
+                            .unwrap_or('<')
+                    })
+                    .collect(),
+            ),
+            6 => Value::Array(
+                (0..rng.below(4))
+                    .map(|_| random_json(rng, depth - 1))
+                    .collect(),
+            ),
+            _ => Value::Object(
+                (0..rng.below(4))
+                    .map(|_| {
+                        (
+                            KEYS[rng.below(KEYS.len())].to_owned(),
+                            random_json(rng, depth - 1),
+                        )
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    // NFR-RELIABILITY-030, FR-COLLAB-040 (DR-0067): arbitrary values in
+    // every field and record of entry, checklist, view, and text blocks, in
+    // where they lie, and in the order list, written by a peer, never stop a
+    // read, a merge, encoding and restoring, a run inside the write or on a
+    // schedule, or reading who is mentioned. `PLANRS_FUZZ_ITERATIONS` raises
+    // the rounds.
+    #[test]
+    fn no_field_value_stops_a_read_or_a_merge() {
+        let rounds = std::env::var("PLANRS_FUZZ_ITERATIONS")
+            .ok()
+            .and_then(|rounds| rounds.parse().ok())
+            .unwrap_or(400);
+        let base = {
+            let mut device = checklist_device(
+                &[
+                    entry("e1", "One", false),
+                    entry("e2", "Two", true),
+                    json!({ "id": "e3", "type": "entry", "page": { "$ref": "p3" } }),
+                ],
+                &[("a1", progress()), ("a2", welcome())],
+            );
+            device
+                .set_block(
+                    &json!({ "id": "v", "type": "view", "view": { "$ref": "other" } }),
+                    None,
+                )
+                .unwrap();
+            let mut hourly = progress();
+            hourly["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+            device.remove_automation("a1");
+            device.set_automation("s1", &hourly).unwrap();
+            device.set_automation("a1", &progress()).ok();
+            device.encode_state()
+        };
+        let fields = [
+            "e1|checked",
+            "e1|label",
+            "e1|indent",
+            "e1|page",
+            "e2|checked",
+            "e3|label",
+            "list|checked",
+            "list|value",
+            "v|view",
+            "a|value",
+            "a|type",
+            "b|x",
+        ];
+        let blocks = ["e1", "e2", "e3", "list", "v", "a"];
+        let types = ["entry", "checklist", "view", "text", "", "table"];
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for round in 0..rounds {
+            let mut device = CrdtDocument::restore(&base, &[]).unwrap();
+            device.enable_update_recording();
+            let update = {
+                let (peer, _) = raw_peer(&device);
+                let before = peer.transact().state_vector();
+                {
+                    let mut txn = peer.transact_mut();
+                    for _ in 0..=rng.below(3) {
+                        match rng.below(4) {
+                            0 => {
+                                let map = txn.get_or_insert_map(FIELDS_ROOT);
+                                let key = fields[rng.below(fields.len())];
+                                map.insert(&mut txn, key, any(&random_json(&mut rng, 3)));
+                            }
+                            1 => {
+                                let map = txn.get_or_insert_map(PAGE_BLOCKS_ROOT);
+                                let id = blocks[rng.below(blocks.len())];
+                                let mut record = random_json(&mut rng, 2);
+                                if rng.below(2) == 0 {
+                                    let stored_id = if rng.below(4) == 0 {
+                                        random_json(&mut rng, 0)
+                                    } else {
+                                        json!(id)
+                                    };
+                                    record = json!({
+                                        "id": stored_id,
+                                        "type": types[rng.below(types.len())],
+                                        "page": random_json(&mut rng, 2),
+                                        "value": random_json(&mut rng, 1),
+                                    });
+                                }
+                                map.insert(&mut txn, id, any(&record));
+                            }
+                            2 => {
+                                let order = txn.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
+                                order.push_back(&mut txn, any(&random_json(&mut rng, 1)));
+                            }
+                            _ => {
+                                let map = txn.get_or_insert_map(BLOCK_PARENTS_ROOT);
+                                let id = blocks[rng.below(blocks.len())];
+                                map.insert(&mut txn, id, any(&random_json(&mut rng, 0)));
+                            }
+                        }
+                    }
+                }
+                peer.transact().encode_state_as_update_v1(&before)
+            };
+            // The server may refuse it for the document's limits, never
+            // fail otherwise; what it takes it reads.
+            let mut server = CrdtDocument::restore(&base, &[]).unwrap();
+            if apply_delta(&mut server, &update).is_ok() {
+                server.snapshot().unwrap();
+            }
+            device.merge_trusted_update(&update).unwrap();
+            device
+                .snapshot()
+                .unwrap_or_else(|error| panic!("round {round}: {error}"));
+            device.get_page_blocks().unwrap();
+            for id in blocks {
+                device.block(id).unwrap();
+                device.blocks_inside(id).unwrap();
+            }
+            let restored = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+            restored.snapshot().unwrap();
+            let mut other = CrdtDocument::restore(&base, &[]).unwrap();
+            other.merge_trusted_update(&update).unwrap();
+            assert_eq!(other.snapshot().unwrap(), device.snapshot().unwrap());
+            let _ = device.set_block_fields("e1", &json!({ "checked": true }));
+            let _ = device.add_block(&entry("n", "New", false), None, Some("list"));
+            let _ = device.run_triggered_automations(NOW);
+            let _ = device.run_scheduled_automation("s1", NOW);
+            let _ = device.mentioned_members();
+            let _ = device.reconcile_mentions();
+            device.snapshot().unwrap();
+        }
+    }
+
+    // FR-AUTO-084, FR-COLLAB-038 (DR-0067): a tick holding text, which the
+    // document accepts from a peer, is written by an automation as true or
+    // false, never as text: the kind its block's type declares, whatever the
+    // editor saw or the field holds.
+    #[test]
+    fn an_automation_write_keeps_the_declared_kind_of_a_field() {
+        let with_text = |automations: &[(&str, Value)]| {
+            let mut device = checklist_device(&three_entries(), automations);
+            let update = peer_writes(&device, FIELDS_ROOT, &[("e1|checked", any(&json!("yes")))]);
+            device.merge_trusted_update(&update).unwrap();
+            device
+                .set_property("Done", &json!({ "type": "boolean", "value": true }))
+                .unwrap();
+            device
+        };
+        let mut device = with_text(&[("a1", close_all())]);
+        let runs = device.run_triggered_automations(NOW);
+        assert!(
+            matches!(&runs[0].result, AutomationResult::Ran { .. }),
+            "{runs:?}"
+        );
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        let untyped = |value: &str| {
+            json!({
+                "name": "Untyped",
+                "context": {
+                    "first": { "kind": "property", "name": "checked", "block": "e1" },
+                    "done": { "kind": "property", "name": "Done", "type": "boolean" }
+                },
+                "when": [{ "kind": "changed", "handle": "done" }],
+                "then": [{ "kind": "set", "handle": "first", "value": value }]
+            })
+        };
+        let mut device = with_text(&[("a1", untyped("true"))]);
+        let runs = device.run_triggered_automations(NOW);
+        assert!(
+            matches!(&runs[0].result, AutomationResult::Ran { .. }),
+            "{runs:?}"
+        );
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        let mut device = with_text(&[("a1", untyped("\"no\""))]);
+        let runs = device.run_triggered_automations(NOW);
+        assert!(
+            matches!(&runs[0].result, AutomationResult::Failed { message } if message.contains("true or false")),
+            "{runs:?}"
+        );
+        assert!(stores_text(&device, "e1|checked", "yes"));
+    }
+
+    // FR-AUTO-087 (DR-0067): undoing what an automation wrote is the
+    // device's own change: the editor's undo, merged as local, runs what
+    // watches the values it restores.
+    #[test]
+    fn undoing_an_automations_write_fires_what_watches_it() {
+        let mut device = checklist_device(&three_entries(), &[("a1", close_all())]);
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        assert_eq!(device.run_triggered_automations(NOW).len(), 1);
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        // The automation is replaced by one that counts the ticks.
+        assert!(device.remove_automation("a1"));
+        device.set_automation("a2", &progress()).unwrap();
+        assert!(device.run_triggered_automations(NOW).is_empty());
+        // The editor's undo of the tick the automation wrote.
+        let mut editor = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        editor.enable_update_recording();
+        editor
+            .set_block_fields("e1", &json!({ "checked": false }))
+            .unwrap();
+        let undo = editor.take_recorded_update().unwrap();
+        device.merge_local_update(&undo).unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a2", "Progress", &["Progress"])]
+        );
+        assert_eq!(property(&device, "Progress"), Some(integer(66)));
+    }
+
+    // FR-AUTO-013, FR-AUTO-087 (DR-0067): the core's own update merged back
+    // as local (the editor echoing it) changes nothing, runs nothing, and
+    // keeps what the device recorded since.
+    #[test]
+    fn the_cores_own_write_echoed_runs_nothing() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        let start = device.encode_state();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(device.run_triggered_automations(NOW).len(), 1);
+        let own = device.take_recorded_update().unwrap();
+        device
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        assert!(!device.merge_local_update(&own).unwrap());
+        let changes = device.take_local_changes();
+        assert_eq!(changes.fields.keys().collect::<Vec<_>>(), ["e3"]);
+        assert!(changes.properties.is_empty() && changes.inside.is_empty());
+        let pending = device.take_recorded_update().unwrap();
+        let mut other = CrdtDocument::restore(&start, &[]).unwrap();
+        other.apply_update(&own).unwrap();
+        other.apply_update(&pending).unwrap();
+        assert_eq!(field_of(&other, "e3", "checked"), Some(json!(true)));
+        assert!(device.merge_local_update(&own).is_ok());
+        assert!(device.run_triggered_automations(NOW).is_empty());
+    }
+
+    // FR-AUTO-086, FR-AUTO-087 (DR-0067): an update the device refuses
+    // rebuilds its copy with the changes its own writes made and the
+    // entries a list held before them, so a local add and remove still
+    // fire.
+    #[test]
+    fn a_refused_update_rebuilds_with_the_devices_pending_changes() {
+        let mut device = checklist_device(&three_entries(), &[("a1", welcome())]);
+        device
+            .add_block(&entry("e4", "Four", false), None, Some("list"))
+            .unwrap();
+        let refused = peer_writes(
+            &device,
+            FIELDS_ROOT,
+            &[(
+                "e1|label",
+                Any::String("x".repeat(MAX_FIELD_BYTES + 1).into()),
+            )],
+        );
+        assert!(device.apply_update(&refused).is_err());
+        device.remove_block_trees(&["e2".into()]).unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.inside["list"]
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1", "e2", "e3"]
+        );
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs, [ran("a1", "Welcome", &["Note"])]);
+        assert_eq!(
+            property(&device, "Note").unwrap()["value"],
+            json!("added Four")
+        );
+    }
+
+    // FR-AUTO-010, FR-AUTO-044 (DR-0067): an automation that uses only the
+    // page runs inside the write and leaves nothing to the device.
+    #[test]
+    fn a_page_only_run_leaves_nothing_to_the_device() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        device
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs, [ran("a1", "Progress", &["Progress"])]);
+        assert!(changes.automations.is_empty());
+    }
+
+    // FR-AUTO-091 (DR-0067): one entry whose tick holds text is no tick, and
+    // does not fail the run over its list, inside the write and on a
+    // schedule.
+    #[test]
+    fn a_malformed_entry_does_not_fail_a_run_over_its_list() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        let update = peer_writes(&device, FIELDS_ROOT, &[("e2|checked", any(&json!("yes")))]);
+        device.merge_trusted_update(&update).unwrap();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Progress", &["Progress"])]
+        );
+        assert_eq!(property(&device, "Progress"), Some(integer(33)));
+        let mut server = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        assert!(server.remove_automation("a1"));
+        let mut hourly = progress();
+        hourly["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+        server.set_automation("s1", &hourly).unwrap();
+        server
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        let run = server.run_scheduled_automation("s1", NOW).unwrap();
+        assert!(
+            matches!(run.result, AutomationResult::Ran { .. }),
+            "{run:?}"
+        );
+        assert_eq!(property(&server, "Progress"), Some(integer(66)));
+    }
+
+    // FR-AUTO-092 (DR-0067): a checklist of more than 1,000 entries that
+    // gets or loses one fails its added or removed trigger with the run's
+    // reason, without comparing its members.
+    #[test]
+    fn a_list_above_the_cap_fails_without_comparing_members() {
+        let entries: Vec<Value> = (0..=1_000)
+            .map(|index| entry(&format!("e{index}"), "Task", false))
+            .collect();
+        let mut device = checklist_device(&entries, &[("a1", welcome())]);
+        device
+            .add_block(&entry("new", "New", false), None, Some("list"))
+            .unwrap();
+        let fails = |runs: &[AutomationRun]| matches!(runs, [run] if matches!(&run.result, AutomationResult::Failed { message } if message.contains("more than 1000")));
+        let runs = device.run_triggered_automations(NOW);
+        assert!(fails(&runs), "{runs:?}");
+        device.remove_block_trees(&["e0".into()]).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert!(fails(&runs), "{runs:?}");
+        assert_eq!(property(&device, "Note"), None);
+    }
+
+    // FR-AUTO-091, FR-AUTO-054 (DR-0067): the entries a checklist held
+    // before a change name each block's type; a block inside it that is no
+    // entry is no member, so adding or removing one fires nothing, and an
+    // entry's place counts entries only.
+    #[test]
+    fn a_block_inside_a_checklist_that_is_no_entry_is_no_member() {
+        let mut device = checklist_device(&three_entries(), &[("a1", welcome())]);
+        device
+            .add_block(
+                &json!({ "id": "x", "type": "text", "value": "t" }),
+                Some("e1"),
+                Some("list"),
+            )
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.inside["list"]
+                .iter()
+                .map(|block| (block.id.as_str(), block.block_type.as_str()))
+                .collect::<Vec<_>>(),
+            [("e1", "entry"), ("e2", "entry"), ("e3", "entry")]
+        );
+        assert!(device.run_automations_for(&mut changes, NOW).is_empty());
+        assert!(device.remove_automation("a1"));
+        device.set_automation("a2", &close_all()).unwrap();
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran(
+                "a2",
+                "Close all",
+                &["Tasks › Entry 1 › checked", "Tasks › Entry 3 › checked"]
+            )]
+        );
+        device.remove_block_trees(&["x".into()]).unwrap();
+        let changes = device.take_local_changes();
+        assert!(
+            changes.inside["list"]
+                .iter()
+                .any(|block| block.id == "x" && block.block_type == "text")
+        );
+    }
+
+    // FR-AUTO-041 (DR-0067): an entry whose id has spaces around it is read
+    // and written by the id the page holds, never a trimmed one.
+    #[test]
+    fn an_entry_whose_id_has_spaces_is_read_by_that_id() {
+        let mut device = checklist_device(
+            &[entry(" e1 ", "Spaced", false), entry("e2", "Two", true)],
+            &[("a1", progress())],
+        );
+        device
+            .set_block_fields(" e1 ", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(
+            device.run_triggered_automations(NOW),
+            [ran("a1", "Progress", &["Progress"])]
+        );
+        assert_eq!(property(&device, "Progress"), Some(integer(100)));
     }
 }

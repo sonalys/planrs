@@ -259,8 +259,10 @@ export class WasmCrdtDocument {
     }
     /**
      * Writes what an automation run returned for this document
-     * (`[{ property, value }]`, `null` removing it), all or nothing,
-     * running no automation (FR-AUTO-013, FR-AUTO-041).
+     * (`[{ property, value }]`, `null` removing it; `{ block, property,
+     * value }` a field of a block of the page, DR-0066), all or
+     * nothing, running no automation (FR-AUTO-013, FR-AUTO-041,
+     * FR-AUTO-084).
      * @param {string} writes_json
      * @returns {Uint8Array}
      */
@@ -372,6 +374,70 @@ export class WasmCrdtDocument {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The shown block `id` read whole as JSON, or `null` when the
+     * document does not show it (FR-COLLAB-034).
+     * @param {string} id
+     * @returns {string}
+     */
+    block(id) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_block(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr2 = r0;
+            var len2 = r1;
+            if (r3) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
+     * The shown blocks inside the block `parent`, in display order,
+     * each read whole, as a JSON array (FR-COLLAB-035).
+     * @param {string} parent
+     * @returns {string}
+     */
+    blocksInside(parent) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passStringToWasm0(parent, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_blocksInside(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            var ptr2 = r0;
+            var len2 = r1;
+            if (r3) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(r2);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+            wasm.__wbindgen_export5(deferred3_0, deferred3_1, 1);
         }
     }
     /**
@@ -557,6 +623,36 @@ export class WasmCrdtDocument {
         } finally {
             wasm.__wbindgen_add_to_stack_pointer(16);
             wasm.__wbindgen_export5(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Merges an update the page's editor made and already holds, its
+     * undo and redo included, as this copy's own change (DR-0066): the
+     * automations it fires run, and the update of what they wrote is
+     * returned for the caller to send after the editor's (the empty
+     * update when they wrote nothing). Their runs and the change are
+     * taken with `takeAutomationRuns` and `takeLocalChanges`.
+     * @param {Uint8Array | number[]} update
+     * @returns {Uint8Array}
+     */
+    mergeLocalUpdate(update) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            const ptr0 = passArray8ToWasm0(update, wasm.__wbindgen_export3);
+            const len0 = WASM_VECTOR_LEN;
+            wasm.wasmcrdtdocument_mergeLocalUpdate(retptr, this.__wbg_ptr, ptr0, len0);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v2 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v2;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
         }
     }
     /**
@@ -887,7 +983,7 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * Removes a block, its place, and where it lay.
+     * Removes a block, its place, where it lay, and its fields.
      * @param {string} id
      * @returns {Uint8Array}
      */
@@ -1039,6 +1135,44 @@ export class WasmCrdtDocument {
                 throw e;
             }
             wasm.wasmcrdtdocument_setAutomation(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+            var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
+            if (r3) {
+                throw takeFromExternrefTable0(r2);
+            }
+            var v3 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export5(r0, r1 * 1, 1);
+            return v3;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Sets fields of a shown block one by one, in one update
+     * (FR-COLLAB-033): `fields_json` is an object from a field's name
+     * to its value, `null` removing it. A block the document does not
+     * show is left alone, and the update is empty.
+     * @param {string} id
+     * @param {string} fields_json
+     * @returns {Uint8Array}
+     */
+    setBlockFields(id, fields_json) {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+            let ptr0, len0, ptr1, len1;
+            try {
+                ptr0 = passStringToWasm0(id, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len0 = WASM_VECTOR_LEN;
+                ptr1 = passStringToWasm0(fields_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+                len1 = WASM_VECTOR_LEN;
+            } catch (e) {
+                if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
+                if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
+                throw e;
+            }
+            wasm.wasmcrdtdocument_setBlockFields(retptr, this.__wbg_ptr, ptr0, len0, ptr1, len1);
             var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
             var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
             var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
@@ -1363,10 +1497,15 @@ export class WasmCrdtDocument {
         }
     }
     /**
-     * The properties this copy's own writes changed since the last
-     * call, as a JSON object from the name to the value before the
-     * change (`null`: none): what automations of other documents may
-     * watch, and what they read as `old` (FR-AUTO-044, FR-AUTO-053).
+     * What this copy's own writes changed since the last call, as JSON
+     * (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
+     * before }, fields?: { block: { field: before } }, inside?: {
+     * block: [{ id, page? }] }, automations?: [id] }`, each value before
+     * the first change (`null`: none), `inside` the entries a block held
+     * before its entries changed, `automations` those of this document
+     * the changes may fire that use another document, left to the
+     * device; `{}` when nothing changed. A value written back to what it
+     * was is not there.
      * @returns {string}
      */
     takeLocalChanges() {
@@ -1872,32 +2011,39 @@ export function localCredentialVerifier(password, salt) {
 
 /**
  * Runs an automation against values gathered from the documents it
- * names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
- * changed?, old? }]` (`changed` with `old`, the value before the change
+ * names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
+ * value, changed?, old? }]` (`block` with `property` a field of a block
+ * of the automation's document, DR-0066; `changed` with `old`, the value before the change
  * that fired it, `null` for none: FR-AUTO-053),
  * `members_json` the members of its lists by the list's name, each a
  * member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
- * DR-0065; `{}` for none),
+ * DR-0065; `{}` for none), `members_before_json` the members each list
+ * held before the change, which a list gets and loses members by and
+ * `old` reads (DR-0066; a list it does not name held what it holds
+ * now, `{}` for all),
  * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
  * anything else, and the trigger it fires is told from the changed
- * values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+ * values (FR-AUTO-056). An entry's label (a block's `label`, rich
+ * text) is read as the plain text it shows, as inside the write
+ * (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
  * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
  * @param {string} definition_json
  * @param {string} stored_json
  * @param {string} members_json
+ * @param {string} members_before_json
  * @param {string} fired_json
  * @param {number} now
  * @returns {string}
  */
-export function runAutomation(definition_json, stored_json, members_json, fired_json, now) {
-    let deferred7_0;
-    let deferred7_1;
+export function runAutomation(definition_json, stored_json, members_json, members_before_json, fired_json, now) {
+    let deferred8_0;
+    let deferred8_1;
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
-        const val5 = +now;
-        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3;
+        const val6 = +now;
+        let ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4;
         try {
             ptr0 = passStringToWasm0(definition_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len0 = WASM_VECTOR_LEN;
@@ -1905,32 +2051,35 @@ export function runAutomation(definition_json, stored_json, members_json, fired_
             len1 = WASM_VECTOR_LEN;
             ptr2 = passStringToWasm0(members_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len2 = WASM_VECTOR_LEN;
-            ptr3 = passStringToWasm0(fired_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            ptr3 = passStringToWasm0(members_before_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
             len3 = WASM_VECTOR_LEN;
+            ptr4 = passStringToWasm0(fired_json, wasm.__wbindgen_export3, wasm.__wbindgen_export4);
+            len4 = WASM_VECTOR_LEN;
         } catch (e) {
+            if (ptr4) { wasm.__wbindgen_export5(ptr4, len4 * 1, 1); }
             if (ptr3) { wasm.__wbindgen_export5(ptr3, len3 * 1, 1); }
             if (ptr2) { wasm.__wbindgen_export5(ptr2, len2 * 1, 1); }
             if (ptr1) { wasm.__wbindgen_export5(ptr1, len1 * 1, 1); }
             if (ptr0) { wasm.__wbindgen_export5(ptr0, len0 * 1, 1); }
             throw e;
         }
-        wasm.runAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, val5);
+        wasm.runAutomation(retptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, val6);
         var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
         var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
         var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
         var r3 = getDataViewMemory0().getInt32(retptr + 4 * 3, true);
-        var ptr6 = r0;
-        var len6 = r1;
+        var ptr7 = r0;
+        var len7 = r1;
         if (r3) {
-            ptr6 = 0; len6 = 0;
+            ptr7 = 0; len7 = 0;
             throw takeFromExternrefTable0(r2);
         }
-        deferred7_0 = ptr6;
-        deferred7_1 = len6;
-        return getStringFromWasm0(ptr6, len6);
+        deferred8_0 = ptr7;
+        deferred8_1 = len7;
+        return getStringFromWasm0(ptr7, len7);
     } finally {
         wasm.__wbindgen_add_to_stack_pointer(16);
-        wasm.__wbindgen_export5(deferred7_0, deferred7_1, 1);
+        wasm.__wbindgen_export5(deferred8_0, deferred8_1, 1);
     }
 }
 

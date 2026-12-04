@@ -2961,6 +2961,39 @@ tr.property-editing td {
   color: var(--muted);
 }
 
+/* FR-SECTION-118, FR-SECTION-119, FR-CHECK-074, FR-CHECK-075: what stands in
+   for a block or a row the page cannot draw. */
+.block-placeholder {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  padding: 6px 10px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 6px;
+  color: var(--muted);
+}
+
+.block-placeholder-text {
+  flex: 1 1 12em;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.block-placeholder-remove {
+  flex: none;
+}
+
+.check-row-content > .block-placeholder {
+  flex: 1 1 auto;
+  padding-block: 2px;
+}
+
+/* FR-CHECK-075: a row that could not be drawn has no tick to offer. */
+.check-row:has(> .check-row-content > .block-placeholder) > label {
+  visibility: hidden;
+}
+
 /* FR-IMAGE-010: natural size, scaled down to the page width, aspect kept.
    The block is only as wide as the image is shown, so its highlight, focus
    border, and the caret after it follow the image's box. */

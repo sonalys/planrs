@@ -14,7 +14,7 @@ import ExpressionField from './ExpressionField.svelte'
 const env: Record<string, DslType> = { status: { type: 'string' } }
 
 const completions: Completion[] = [
-  { label: 'contains', kind: 'function', detail: 'text → yes or no', info: 'Whether it holds the text.', insert: 'contains(', from: 7, to: 7 },
+  { label: 'contains', kind: 'function', detail: 'text → true or false', info: 'Whether it holds the text.', insert: 'contains(', from: 7, to: 7 },
   { label: 'lower', kind: 'function', detail: '→ text', info: 'In small letters.', insert: 'lower()', from: 7, to: 7 },
 ]
 
@@ -28,7 +28,7 @@ function checked(expression: string): Checked {
           { from: 0, to: 4, severity: 'error', message: '‘nope’ is not a value of this automation' },
         ],
       }
-    : { type: { type: 'boolean' }, type_name: 'yes or no', understood: true, diagnostics: [] }
+    : { type: { type: 'boolean' }, type_name: 'true or false', understood: true, diagnostics: [] }
 }
 
 function setup(value = '') {
@@ -71,7 +71,7 @@ describe('ExpressionField', () => {
     const list = screen.getByRole('listbox', { name: 'Suggestions' })
     const options = within(list).getAllByRole('option')
     expect(options.map((option) => option.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
-      'contains function text → yes or no',
+      'contains function text → true or false',
       'lower function → text',
     ])
     expect(options[0]).toHaveAttribute('aria-selected', 'true')

@@ -205,6 +205,66 @@ pub(crate) fn stored_value(
     Ok(Some(typed_value(kind, value, item_type)))
 }
 
+/// What a field of a block stores when an expression writes `value` over
+/// `current` (DR-0066): the bare value, of the kind the editor saw the
+/// field as (`value_type`) or, without one, of the kind it holds. `()`
+/// and a value of another kind are refused: a block's field keeps its kind.
+pub(crate) fn field_value(
+    value_type: Option<crate::ValueType>,
+    current: Option<&Value>,
+    value: Value,
+) -> Result<Value, String> {
+    use crate::ValueType as Kind;
+    if value.is_null() {
+        return Err("is a field of a block, which () cannot remove".into());
+    }
+    check_integers(&value)?;
+    let integer = |value: &Value| value.as_i64().is_some() || value.as_u64().is_some();
+    let (fits, kind) = match value_type {
+        Some(Kind::Boolean) => (value.is_boolean(), "true or false"),
+        Some(Kind::Integer) => (integer(&value), "a whole number"),
+        Some(Kind::Float) => (value.is_number(), "a number"),
+        Some(Kind::List) => (value.is_array(), "a list"),
+        Some(Kind::Dict | Kind::Coordinates) => (value.is_object(), "a dictionary"),
+        Some(_) => (value.is_string(), "text"),
+        None => match current {
+            // A field never written takes any kind.
+            None | Some(Value::Null) => (true, ""),
+            Some(Value::Bool(_)) => (value.is_boolean(), "true or false"),
+            Some(current @ Value::Number(_)) if integer(current) => {
+                (integer(&value), "a whole number")
+            }
+            Some(Value::Number(_)) => (value.is_number(), "a number"),
+            Some(Value::String(_)) => (value.is_string(), "text"),
+            Some(Value::Array(_)) => (value.is_array(), "a list"),
+            Some(Value::Object(_)) => (value.is_object(), "a dictionary"),
+        },
+    };
+    if fits {
+        Ok(value)
+    } else {
+        Err(format!("holds {kind}, and {value} is not {kind}"))
+    }
+}
+
+/// Whether an expression reads `value` as the type `value_type` gives it
+/// (FR-AUTO-091, DR-0067): nothing, and any value when the type is not
+/// known, always; otherwise a value of that type as an expression reads
+/// one (a page, a member, a link, a date, and a color as text).
+pub(crate) fn reads_as(value_type: Option<crate::ValueType>, value: &Value) -> bool {
+    use crate::ValueType as Kind;
+    match value_type {
+        _ if value.is_null() => true,
+        None => true,
+        Some(Kind::Boolean) => value.is_boolean(),
+        Some(Kind::Integer) => value.as_i64().is_some() || value.as_u64().is_some(),
+        Some(Kind::Float) => value.is_number(),
+        Some(Kind::List) => value.is_array(),
+        Some(Kind::Dict | Kind::Coordinates) => value.is_object(),
+        Some(_) => value.is_string(),
+    }
+}
+
 /// What is stored when an expression adds `item` at the end of the list
 /// `current` holds.
 pub(crate) fn appended_value(current: Option<&Value>, item: Value) -> Result<Value, String> {
@@ -391,6 +451,41 @@ mod tests {
             script_value(Some(&json!({ "type": "nonsense", "value": 1 }))),
             json!({ "type": "nonsense", "value": 1 })
         );
+    }
+
+    // FR-AUTO-084 (DR-0066): a block's field keeps its kind, the editor's
+    // first and else what it holds; it stores the bare value and is never
+    // removed.
+    #[test]
+    fn a_blocks_field_keeps_its_kind() {
+        use crate::ValueType;
+        let ok = |kind, current: Option<Value>, value: Value| {
+            field_value(kind, current.as_ref(), value.clone()) == Ok(value)
+        };
+        assert!(ok(Some(ValueType::Boolean), None, json!(true)));
+        assert!(ok(Some(ValueType::Integer), Some(json!("x")), json!(2)));
+        assert!(ok(Some(ValueType::Float), None, json!(2.5)));
+        assert!(ok(Some(ValueType::String), None, json!("<p>Hi</p>")));
+        assert!(ok(None, Some(json!(1)), json!(2)));
+        assert!(ok(None, Some(json!(1.5)), json!(2)));
+        assert!(ok(None, None, json!([1])));
+        assert!(ok(None, Some(Value::Null), json!("x")));
+        for (kind, current, value) in [
+            (Some(ValueType::Boolean), None, json!("yes")),
+            (Some(ValueType::Integer), None, json!(2.5)),
+            (Some(ValueType::String), Some(json!("a")), json!(1)),
+            (Some(ValueType::List), None, json!({})),
+            (None, Some(json!(true)), json!(1)),
+            (None, Some(json!(1)), json!(1.5)),
+            (None, Some(json!("a")), json!(false)),
+            (None, Some(json!(true)), Value::Null),
+            (None, None, json!(9_007_199_254_740_993_i64)),
+        ] {
+            assert!(
+                field_value(kind, current.as_ref(), value.clone()).is_err(),
+                "{kind:?} {current:?} {value}"
+            );
+        }
     }
 
     #[test]

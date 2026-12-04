@@ -77,7 +77,7 @@ const task: AutomationHandle = {
     kind: 'entry',
     label: 'Launch › Write spec',
     block: 'b1',
-    fields: { checked: 'ticked', label: 'label' },
+    fields: { checked: 'checked', label: 'label' },
   },
 }
 
@@ -171,7 +171,7 @@ describe('AutomationsPage', () => {
     )
     const items = within(screen.getByRole('list', { name: 'Automations' })).getAllByRole('listitem')
     expect(items[0]).toHaveTextContent('Mark done')
-    expect(items[0]).toHaveTextContent('Runs offline · watches Launch › Write spec › ticked')
+    expect(items[0]).toHaveTextContent('Runs offline · watches Launch › Write spec › checked')
     expect(items[0]).toHaveTextContent('writes Status')
     expect(items[1]).toHaveTextContent('Needs the server · every hour')
     expect(items[1]).toHaveTextContent('failed: no access')
@@ -204,7 +204,7 @@ describe('AutomationsPage', () => {
     await pick('Properties', 'Status')
     await pick('Checklist: Launch', 'Write spec')
     expect(screen.getByRole('textbox', { name: 'Value 2: name' })).toHaveValue('write_spec')
-    expect(screen.getByText('Checklist entry · { checked: yes or no, label: text }')).toBeInTheDocument()
+    expect(screen.getByText('Checklist entry · { checked: true or false, label: text }')).toBeInTheDocument()
 
     await fireEvent.click(screen.getByRole('button', { name: 'Add a trigger' }))
     await fireEvent.change(screen.getByRole('combobox', { name: 'When 1: value' }), {

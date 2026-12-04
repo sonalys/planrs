@@ -23,11 +23,19 @@ export type DslType =
   | { type: 'list'; item?: DslType }
   | { type: 'record'; fields: Record<string, DslType> }
 
-/** One stored value: a property of the page or of another document. */
+/**
+ * One stored value: a property of the page or of another document, or a
+ * field of a block of the page (DR-0066).
+ */
 export interface Slot {
   name: string
   /** Another document (a table row, a checklist entry); none for the page. */
   document?: string
+  /**
+   * A block of the page whose field `name` is (DR-0066): an entry's
+   * `checked`. Never with `document` or `path`.
+   */
+  block?: string
   type?: ValueType
   item_type?: ValueType
   /**
@@ -65,7 +73,18 @@ export type AutomationHandle =
    * looked up when it runs; `fields` names each field's property in a
    * member.
    */
-  | { kind: 'list'; block: string; fields: Record<string, Slot>; source?: ValueSource }
+  | {
+      kind: 'list'
+      block: string
+      /**
+       * Its members are the entry blocks inside `block` in the page, each
+       * field a field of the entry (DR-0066); otherwise documents of their
+       * own.
+       */
+      in_page?: boolean
+      fields: Record<string, Slot>
+      source?: ValueSource
+    }
 
 /** How a change fires: any change, or a list or dictionary gaining or losing an item or key. */
 export type ChangeKind = 'changed' | 'added' | 'removed'
@@ -114,13 +133,21 @@ export interface Automation {
   then: AutomationAction[]
 }
 
+/**
+ * Where a value is, as the core names it: a property (`document`: none
+ * for the page's own), a field of a block of the page (`block`, DR-0066),
+ * or the property or field in every member of a list (`list`, DR-0065;
+ * with no `property`, what the list holds: its entries got and lost).
+ */
 interface Location {
   document?: string
+  /** A block of the page whose field `property` is (DR-0066). */
+  block?: string
   property: string
   /** The keys of a value inside the property (FR-AUTO-076). */
   path?: string[]
-  /** The property in every member of this block's list (DR-0065). */
-  block?: string
+  /** The block whose list's members hold the value (DR-0065, DR-0066). */
+  list?: string
 }
 
 interface AutomationAnalysis {
@@ -195,7 +222,7 @@ const VALUE_TYPE_LABELS: Record<ValueType, string> = {
   user: 'member',
   integer: 'whole number',
   float: 'number',
-  boolean: 'yes or no',
+  boolean: 'true or false',
   date: 'date',
   list: 'list',
   dict: 'dictionary',
@@ -264,8 +291,20 @@ export function typeLabel(type: DslType): string {
 export function handleSlots(handle: AutomationHandle): Array<{ field: string | null; slot: Slot }> {
   if (handle.kind === 'list') return []
   if (handle.kind === 'property') {
-    const { name, document, type, item_type, path } = handle
-    return [{ field: null, slot: { name, document, type, item_type, ...(path?.length ? { path } : {}) } }]
+    const { name, document, block, type, item_type, path } = handle
+    return [
+      {
+        field: null,
+        slot: {
+          name,
+          document,
+          ...(block ? { block } : {}),
+          type,
+          item_type,
+          ...(path?.length ? { path } : {}),
+        },
+      },
+    ]
   }
   return Object.entries(handle.fields).map(([field, slot]) => ({ field, slot }))
 }
@@ -288,10 +327,14 @@ export function slotsAt(context: Record<string, AutomationHandle>, path: string)
     .map((entry) => entry.slot)
 }
 
-/** Whether an automation uses a value of another document. */
+/**
+ * Whether an automation uses a value of another document: a list of other
+ * documents, or a value one names (a checklist of the page is the page's,
+ * DR-0066; one of its entries may still point at a page when it runs).
+ */
 export function usesOtherDocuments(automation: Automation): boolean {
   return Object.values(automation.context ?? {}).some((handle) =>
-    handle.kind === 'list' ||
+    (handle.kind === 'list' && !handle.in_page) ||
     handleSlots(handle).some(({ slot }) => !!slot.document),
   )
 }
@@ -408,13 +451,16 @@ export function variableDescription(handle: AutomationHandle): string {
   return `${kind} · ${typeLabel(handleType(handle))}`
 }
 
-/** Where a variable's values are, to tell two variables apart. */
+/**
+ * Where a variable's values are, to tell two variables apart: a field of a
+ * block of the page (`#block`, DR-0066) is not the property of that name.
+ */
 export function variableKey(handle: AutomationHandle): string {
   if (handle.kind === 'list') return `list=${handle.block}`
   return handleSlots(handle)
     .map(
       ({ field, slot }) =>
-        `${field ?? ''}=${slot.document ?? ''}|${slot.name}${slot.path?.length ? `|${JSON.stringify(slot.path)}` : ''}`,
+        `${field ?? ''}=${slot.block ? `#${slot.block}` : (slot.document ?? '')}|${slot.name}${slot.path?.length ? `|${JSON.stringify(slot.path)}` : ''}`,
     )
     .join('&')
 }
@@ -434,7 +480,7 @@ export interface Diagnostic {
 /** What the checker found of an expression (FR-AUTO-047). */
 export interface Checked {
   type: DslType
-  /** The type in words: "yes or no", "a whole number". */
+  /** The type in words: "true or false", "a whole number". */
   type_name: string
   /** Whether the checker read all of it; Rhai beyond it is not typed. */
   understood: boolean
@@ -445,7 +491,7 @@ export interface Checked {
 export interface Completion {
   label: string
   kind: 'value' | 'field' | 'function' | 'keyword'
-  /** Its types in a line: `text → yes or no`. */
+  /** Its types in a line: `text → true or false`. */
   detail: string
   /** One sentence on what it does. */
   info: string
@@ -599,7 +645,7 @@ export interface AutomationDraft {
   /** Its knowledge base: the variables its expressions may read. */
   variables: DraftVariable[]
   when: TriggerBlock[]
-  /** Expressions of the DSL that must all be yes. */
+  /** Expressions of the DSL that must all be true. */
   conditions: string[]
   actions: ActionBlock[]
 }
@@ -1259,17 +1305,20 @@ export function locationLabels(automation: Automation, locations: readonly Locat
   return locations.map((location) => {
     for (const handle of Object.values(automation.context ?? {})) {
       if (handle.kind === 'list') {
-        if (handle.block !== location.block) continue
+        if (location.list === undefined || handle.block.trim() !== location.list) continue
         const label = handle.source?.label ?? handle.block
+        // What the list holds: the entries it gets and loses (DR-0066).
+        if (location.property === '') return label
         const field = Object.entries(handle.fields).find(([, slot]) => slot.name === location.property)?.[0]
         if (field) return `${label} › ${handle.source?.fields?.[field] ?? field}`
         continue
       }
       for (const { field, slot } of handleSlots(handle)) {
         if (
-          location.block !== undefined ||
+          location.list !== undefined ||
           slot.name !== location.property ||
           (slot.document ?? undefined) !== location.document ||
+          (slot.block?.trim() || undefined) !== location.block ||
           JSON.stringify(slot.path ?? []) !== JSON.stringify(location.path ?? [])
         )
           continue

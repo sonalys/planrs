@@ -183,8 +183,6 @@
     arrangeActiveSection: null,
     arrangeActiveEntry: null,
     arrangeSelection: [],
-    // svelte-ignore state_referenced_locally
-    checklistItems,
     checklistItemsFor: (sectionId) =>
       checklistItemsFor?.(sectionId) ?? checklistItems,
     pastePageBlocks: (sectionId, blocks, replaceEmpty, insert) =>
@@ -203,7 +201,6 @@
     checklistIndent: () => {},
     checklistPasteSection: (sectionId, entries) =>
       onPasteChecklistSection?.(sectionId, entries),
-    checklistSourceCanWrite: () => true,
     // svelte-ignore state_referenced_locally
     collaborationFor,
     remoteSelections: {},
@@ -370,7 +367,6 @@
   {viewTableStatuses}
   {resolveView}
   {imageUploads}
-  {checklistItems}
   bind:newSectionMenuIndex
   {dropzone}
   {tableColumnEditor}

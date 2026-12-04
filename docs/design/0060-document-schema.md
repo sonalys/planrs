@@ -6,7 +6,8 @@ supersede the shape and sections of DR-0001 and DR-0002, the server
 commands of DR-0056, and the `sections` subscription mode of DR-0052;
 builds on DR-0058; its invariant that the server writes to no document is
 amended by DR-0062 (the server writes one to run a scheduled automation,
-as its author)
+as its author); what a block's field may hold and how a block is read
+whole in stage 2 are amended by DR-0067
 
 ## Context
 
@@ -289,4 +290,46 @@ Each stage is merged by itself and leaves the product working.
   (`readIndexTree`, `pageOrderPlacement`),
   `web/src/lib/collab/indexDocument.ts`,
   `web/src/lib/app/workspaceIndex.svelte.ts` (`writeIndex`).
+- Stage 2 (core): `src/crdt.rs` (`FIELDS_ROOT`, `set_block_fields`,
+  `block`, `blocks_inside`, `remove_block_trees`, `shown_blocks`, the
+  snapshot's `inside`, the fields' limits in the structural check);
+  `src/update_skim.rs`; `web/src/lib/collab/pageBlocks.ts`
+  (`removePageBlockTrees`, `shownBlockParents`, the four roots of
+  `pageBlockTypes`); `web/src/lib/collab/indexDocument.ts`
+  (`shownBlocksOf`, `indexTreeOfSnapshot`); `web/src/lib/api/wasm.ts`
+  (`readBlock`, `readBlocksInside`, `setBlockFields`).
+- Stage 2 (checklists): `web/src/lib/app/blockChecklists.svelte.ts`
+  (`entryChecklistSource`, `entryChecklists`, `writeEntryChecklist`,
+  `setChecklistEntryFields`, `setChecklistEntryPage`, `rememberEntryBlock`,
+  `watchEntryPages`); `web/src/lib/models/checklistView.ts`
+  (`checklistEntryItems`, `checklistEntryAnnotation`, `checklistEntryPages`);
+  `web/src/lib/models/checklist.ts` (`entryBlock` of a row,
+  `ENTRY_BLOCK_MAPPING`, `checklistEntryPage`);
+  `web/src/lib/app/pageDocument.svelte.ts` (`writePageBlocks`, and
+  `changesPageBlocks` watching the four roots);
+  `web/src/lib/collab/pageBlocks.ts` (`addPageBlocks`, and
+  `setPageReference` and `registerEntryPages`, the register written beside
+  entries the editor adds);
+  `web/src/lib/app/checklistEntries.svelte.ts` (`makeEntryBlock`),
+  `checklistItems.svelte.ts`, `checklistEntryEditor.svelte.ts`
+  (`unpointChecklistEntryEditor`), `checklistPaste.ts` (`newChecklistBlock`,
+  `pasteEntryBlocks`, `pasteChecklistSection`, `unlinkEntryChecklist`);
+  `blockChecklists.svelte.ts` (`unpointChecklistEntry`);
+  `web/src/lib/editor/checklistClipboard.ts` (`clipboardEntryBlocks`,
+  `newChecklistEntryBlocks`, the `page` of a copied entry) and
+  `web/src/lib/editor/pageClipboard.ts` (`pageSectionsFromClipboard`
+  returning the blocks inside the pasted ones); the views of a checklist of
+  entry blocks in `web/src/lib/app/viewSources.svelte.ts`
+  (`viewSourceBlocksInside`) and `web/src/lib/collab/blocksInside.ts`.
+- Stage 2 (DR-0037 follow-up done): the page's own `checklist` section and the
+  linked-checklist state are gone (`linkedChecklist.svelte.ts` removed); a
+  new checklist block always holds entry blocks (`newChecklistBlock` in
+  `checklistPaste.ts`), and only checklist blocks and views read entries.
+  A bare `{ type: 'checklist' }` block whose entries sat in the page's
+  `sections.checklist` shows empty: stored data may be pruned in the proof
+  of concept, and there is no migration or read fallback.
+- Stage 2 (amended by DR-0067): a field of a block may hold any plain value
+  within the document's limits; a known field of another type reads as its
+  zero value, each name of a block read whole has one source, and a write
+  that changes a block's type removes its old type's declared fields.
 - Later stages: to be filled in as each lands.

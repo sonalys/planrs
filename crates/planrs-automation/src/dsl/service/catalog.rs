@@ -48,9 +48,9 @@ pub(super) enum Class {
     /// The type of the argument before it.
     Same,
     /// One value, written as text where text is needed: text, a number,
-    /// yes or no, a time, a duration; not a list or an object.
+    /// true or false, a time, a duration; not a list or an object.
     Scalar,
-    /// A lambda written there, `|item| …`, giving yes or no for an item of
+    /// A lambda written there, `|item| …`, giving true or false for an item of
     /// the list (DR-0065).
     Test,
     /// A lambda written there, `|item| …`, giving a value for an item.
@@ -67,7 +67,7 @@ impl Class {
             Self::Text => "text",
             Self::Number => "a number",
             Self::Integer => "a whole number",
-            Self::Boolean => "yes or no",
+            Self::Boolean => "true or false",
             Self::Time => "a time",
             Self::Duration => "a duration",
             Self::List => "a list",
@@ -75,7 +75,7 @@ impl Class {
             Self::Item => "an item of the list",
             Self::Same => "the same type",
             Self::Scalar => "a value",
-            Self::Test => "a function |item| … giving yes or no",
+            Self::Test => "a function |item| … giving true or false",
             Self::Each => "a function |item| …",
             Self::Fold => "a function |total, item| …",
         }
@@ -695,7 +695,7 @@ static FUNCTIONS: &[Function] = &[
         "count",
         Form::Call,
         "count where",
-        "How many items the function gives yes for: tasks.count(|t| t.checked).",
+        "How many items the function gives true for: tasks.count(|t| t.checked).",
         &[param("list", Class::List), param("test", Class::Test)],
         Returns::Integer,
     ),
@@ -704,7 +704,7 @@ static FUNCTIONS: &[Function] = &[
         "filter",
         Form::Call,
         "filter",
-        "The items the function gives yes for, in order: tasks.filter(|t| !t.checked).",
+        "The items the function gives true for, in order: tasks.filter(|t| !t.checked).",
         &[param("list", Class::List), param("test", Class::Test)],
         Returns::List,
     ),
@@ -735,7 +735,7 @@ static FUNCTIONS: &[Function] = &[
         "all",
         Form::Call,
         "all",
-        "Whether the function gives yes for every item (yes for no items): tasks.all(|t| t.checked).",
+        "Whether the function gives true for every item (true for no items): tasks.all(|t| t.checked).",
         &[param("list", Class::List), param("test", Class::Test)],
         Returns::Boolean,
     ),
@@ -744,7 +744,7 @@ static FUNCTIONS: &[Function] = &[
         "any",
         Form::Call,
         "any",
-        "Whether the function gives yes for some item: tasks.any(|t| t.label == \"Ship\").",
+        "Whether the function gives true for some item: tasks.any(|t| t.label == \"Ship\").",
         &[param("list", Class::List), param("test", Class::Test)],
         Returns::Boolean,
     ),
@@ -753,7 +753,7 @@ static FUNCTIONS: &[Function] = &[
         "find",
         Form::Call,
         "find",
-        "The first item the function gives yes for, or nothing: tasks.find(|t| !t.checked).",
+        "The first item the function gives true for, or nothing: tasks.find(|t| !t.checked).",
         &[param("list", Class::List), param("test", Class::Test)],
         Returns::Item,
     ),

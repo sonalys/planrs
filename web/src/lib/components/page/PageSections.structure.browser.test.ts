@@ -454,9 +454,14 @@ describe('PageSections paste at the caret', () => {
     const before = await settled(container)
     await pasteAt(container, 'This checklist belongs')
 
-    await waitFor(() => expect(structure(container)).toHaveLength(18), {
-      timeout: 5000,
-    })
+    // The pasted checklist's rows are drawn once its entries are shown.
+    await waitFor(
+      () => {
+        expect(structure(container)).toHaveLength(18)
+        expect(structure(container)[13]).toMatch(pasted)
+      },
+      { timeout: 5000 },
+    )
     const after = structure(container)
     expect(after.slice(0, 12)).toEqual(before.slice(0, 12))
     expect(after[12]).toBe('text: p(This checklist belongs)')
@@ -477,9 +482,13 @@ describe('PageSections paste at the caret', () => {
     const before = await settled(container)
     await pasteAt(container, '')
 
-    await waitFor(() => expect(structure(container)).toHaveLength(17), {
-      timeout: 5000,
-    })
+    await waitFor(
+      () => {
+        expect(structure(container)).toHaveLength(17)
+        expect(structure(container)[12]).toMatch(pasted)
+      },
+      { timeout: 5000 },
+    )
     const after = structure(container)
     expect(after[12]).toMatch(pasted)
     expect(after[13]).toBe(before[12])
@@ -541,9 +550,13 @@ describe('PageSections paste at the caret', () => {
     const before = await settled(container)
     await pasteAt(container, TEXT)
 
-    await waitFor(() => expect(structure(container)).toHaveLength(17), {
-      timeout: 5000,
-    })
+    await waitFor(
+      () => {
+        expect(structure(container)).toHaveLength(17)
+        expect(structure(container)[13]).toMatch(pasted)
+      },
+      { timeout: 5000 },
+    )
     const after = structure(container)
     expect(after[12]).toBe(before[12])
     expect(after[13]).toMatch(pasted)

@@ -38,6 +38,7 @@
   import { checklistListHTML } from '@/lib/editor/checklistList'
   import { MAX_CHECKLIST_INDENT } from '@/lib/models/checklistIndent'
   import type RichTextEditor from '@/lib/components/editor/RichTextEditor.svelte'
+  import BlockPlaceholder, { reportBlockError } from './BlockPlaceholder.svelte'
   import ChecklistDraftContent from './ChecklistDraftContent.svelte'
   import ChecklistRowContent from './ChecklistRowContent.svelte'
   import { reconcileChildren } from './reconcileChildren'
@@ -373,19 +374,135 @@
       const current = itemForKey(item.key) ?? item
       handleRowClick(event, current)
     })
-    li.addEventListener('keydown', (event) => {
-      if (
-        !event.altKey ||
-        (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
-      ) {
-        return
+    li.addEventListener('keydown', (event) => reorderKeydown(event, item.key))
+  }
+
+  function reorderKeydown(event: KeyboardEvent, key: string): void {
+    if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) {
+      return
+    }
+    // FR-CHECK-020: a view's entries are not reordered from the view.
+    if (!reorderable) return
+    event.preventDefault()
+    event.stopPropagation()
+    onReorderKeydown(event, key)
+  }
+
+  /** Rows drawn as a placeholder, with what each was drawn for. */
+  const placeholderRows = new WeakMap<
+    HTMLLIElement,
+    { item: ChecklistItemState; writable: boolean }
+  >()
+
+  function rowBlockType(item: ChecklistItemState): string {
+    return item.foreign ? item.foreign.type : 'entry'
+  }
+
+  /**
+   * FR-CHECK-074, FR-CHECK-075: a row drawn as a placeholder naming its
+   * block's type, with Remove for a writer: a block inside the checklist that
+   * is no entry, or a row that threw while it was drawn. It has no tick or
+   * label, keeps its place among the rows, and moves with Alt+↑/↓.
+   */
+  function placeholderRow(
+    item: ChecklistItemState,
+    reason: 'failed' | 'foreign',
+  ): HTMLLIElement {
+    const li = document.createElement('li')
+    li.className = 'check-row check-row-placeholder'
+    li.setAttribute('role', 'listitem')
+    li.tabIndex = -1
+    li.dataset.checklistKey = item.key
+    li.dataset.checklistTarget = String(item.targetId)
+    li.dataset.indent = String(item.indent)
+    li.dataset.rowPlaceholder = reason
+    const content = document.createElement('div')
+    content.className = 'check-row-content'
+    li.append(content)
+    const type = rowBlockType(item)
+    const writable = itemEditable(item)
+    try {
+      rowInstances.set(
+        item.key,
+        mount(BlockPlaceholder, {
+          target: content,
+          props: {
+            type,
+            reason,
+            onRemove: writable
+              ? () => onRemove(itemForKey(item.key) ?? item)
+              : undefined,
+          },
+        }),
+      )
+    } catch (error) {
+      reportBlockError(String(item.targetId), type, error)
+      content.textContent = `This ${type || 'untyped'} block can't be shown`
+    }
+    rowElements.set(item.key, li)
+    placeholderRows.set(li, { item, writable })
+    li.addEventListener('keydown', (event) => reorderKeydown(event, item.key))
+    return li
+  }
+
+  /**
+   * Draw a row the list has not shown yet. A block that is no entry is a
+   * placeholder; so is a row whose drawing, its mounted label editor
+   * included, throws: the other rows are drawn, and the error is logged once
+   * (FR-CHECK-075).
+   */
+  function drawRow(
+    li: HTMLLIElement,
+    item: ChecklistItemState,
+    index: number,
+  ): HTMLLIElement {
+    if (item.foreign) return placeholderRow(item, 'foreign')
+    try {
+      configureRow(li, item, index)
+      return li
+    } catch (error) {
+      reportBlockError(String(item.targetId), 'entry', error)
+      disposeRow(item.key)
+      return placeholderRow(item, 'failed')
+    }
+  }
+
+  /**
+   * Update a row the list shows. Returns the row to show: the same one, a
+   * placeholder when its update throws (FR-CHECK-075), or null when it must
+   * be drawn again, as a placeholder row is once what it shows has changed.
+   */
+  function refreshRow(
+    li: HTMLLIElement,
+    item: ChecklistItemState,
+    index: number,
+  ): HTMLLIElement | null {
+    const placeholder = placeholderRows.get(li)
+    if (placeholder) {
+      // A block that is no entry shows only its type; a row that threw is
+      // tried again once its item changes.
+      const same =
+        placeholder.item === item ||
+        (item.foreign !== undefined &&
+          placeholder.item.foreign?.type === item.foreign.type &&
+          placeholder.item.indent === item.indent)
+      if (same && placeholder.writable === itemEditable(item)) {
+        placeholderRows.set(li, { item, writable: placeholder.writable })
+        return li
       }
-      // FR-CHECK-020: a view's entries are not reordered from the view.
-      if (!reorderable) return
-      event.preventDefault()
-      event.stopPropagation()
-      onReorderKeydown(event, item.key)
-    })
+      disposeRow(item.key)
+      return null
+    }
+    try {
+      updateRowElement(li, item)
+      const state = rowStates.get(item.key)
+      if (state) updateRowState(state, item, index)
+      return li
+    } catch (error) {
+      reportBlockError(String(item.targetId), rowBlockType(item), error)
+      disposeRow(item.key)
+      return placeholderRow(item, 'failed')
+    }
   }
 
   /** What a row last showed, so an update writes only what changed. */
@@ -616,15 +733,14 @@
     const children: HTMLLIElement[] = []
     items.forEach((item, index) => {
       if (reorderable) children.push(createSlot(index))
-      let li = rowElements.get(item.key)
-      if (!li) {
-        li = generated.get(item.key) ?? document.createElement('li')
-        configureRow(li, item, index)
-      } else {
-        updateRowElement(li, item)
-        const state = rowStates.get(item.key)
-        if (state) updateRowState(state, item, index)
-      }
+      const shown = rowElements.get(item.key)
+      const li =
+        (shown ? refreshRow(shown, item, index) : null) ??
+        drawRow(
+          generated.get(item.key) ?? document.createElement('li'),
+          item,
+          index,
+        )
       children.push(li)
     })
     if (reorderable) children.push(createSlot(items.length))
@@ -643,13 +759,16 @@
   }
 
   function syncRows(): void {
+    let redraw = false
     items.forEach((item, index) => {
       const li = rowElements.get(item.key)
-      if (li) updateRowElement(li, item)
-      const state = rowStates.get(item.key)
-      if (state) updateRowState(state, item, index)
+      if (!li) return
+      const next = refreshRow(li, item, index)
+      if (next === null) redraw = true
+      else if (next !== li) li.replaceWith(next)
     })
-    updateSlots()
+    if (redraw) renderRows()
+    else updateSlots()
   }
 
   $effect(() => {
@@ -814,22 +933,38 @@
   function clipboardEntries(
     values: Array<{ part: SelectedLabelPart; value: CopiedLabel }>,
   ): ChecklistClipboardEntry[] {
-    return values.map(({ part, value }) => ({
-      html: value.html,
-      text: value.text,
-      ...(part.item ? { indent: part.item.indent, done: part.item.done } : {}),
-      // FR-CHECK-040: an entry taken whole names its item so a paste can
-      // clone all of its data; a partly selected one pastes as its text.
-      ...(part.item && part.full
-        ? {
-            reference: {
-              $ref: part.item.targetId,
-              label: part.item.mapping.label,
-              done: part.item.mapping.done,
-            },
-          }
-        : {}),
-    }))
+    return values.map(({ part, value }) => {
+      const item = part.item
+      // DR-0060: an entry block is no document; its label and checked
+      // state are all of it. One that points at a page, taken whole, names
+      // that page, and a paste points at it too (FR-CHECK-050).
+      const page = item?.entryBlock?.page
+      return {
+        html: value.html,
+        text: value.text,
+        ...(item ? { indent: item.indent, done: item.done } : {}),
+        // FR-CHECK-040: an entry taken whole names its item so a paste can
+        // clone all of its data; a partly selected one pastes as its text.
+        ...(item && part.full && !item.entryBlock
+          ? {
+              reference: {
+                $ref: item.targetId,
+                label: item.mapping.label,
+                done: item.mapping.done,
+              },
+            }
+          : {}),
+        ...(item && part.full && page
+          ? {
+              page: {
+                $ref: page,
+                label: item.mapping.label,
+                done: item.mapping.done,
+              },
+            }
+          : {}),
+      }
+    })
   }
 
   function writeChecklistClipboard(

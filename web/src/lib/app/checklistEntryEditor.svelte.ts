@@ -1,12 +1,16 @@
 import { withDocumentSocket } from '@/lib/api/documentSockets'
-import { errorText } from '@/lib/api/wasm'
+import { errorText, readBlock } from '@/lib/api/wasm'
 import {
   checklistDoneProperty,
   type ChecklistEntryEditor,
+  checklistEntryPage,
+  type ChecklistEntryPage,
   type ChecklistItemState,
 } from '@/lib/models/checklist'
+import { isEntryBlock, normalizeEntry } from '@/lib/models/blockFields'
 import type { DocumentId } from '@/lib/models/ids'
 import { propertyLabel } from '@/lib/models/properties'
+import { REDACTED_REFERENCE } from '@/lib/models/references'
 import type { ReferenceAnnotation } from '@/lib/models/types'
 import {
   canReadReference,
@@ -14,13 +18,15 @@ import {
   checklistItemCanWrite,
   requirePageWrite,
 } from './access.svelte'
-import { checklistItemsState } from './checklistItems.svelte'
 import { documentsState, pageTitle } from './documents.svelte'
 import {
-  linkedChecklistState,
-  updateLinkedChecklistArray,
-} from './linkedChecklist.svelte'
-import { applySectionValues } from './pageDocument.svelte'
+  checklistShowingEntry,
+  setChecklistEntryPage,
+  setChecklistList,
+  unpointChecklistEntry,
+} from './blockChecklists.svelte'
+import { pageDocumentState } from './pageDocument.svelte'
+import { pushPageHistory } from './pageHistory'
 import { loadReferenceTarget } from './references.svelte'
 import { routingState } from './routing.svelte'
 
@@ -29,10 +35,19 @@ class ChecklistEntryEditorState {
   checklistEntryPageOptions = $derived.by(() => {
     const editor = this.checklistEntryEditor
     if (!editor) return []
+    // The pages the checklist's other rows show: an entry block's page is
+    // the one it points at, not its own id; one holding its own values, or
+    // a row that is no entry, shows none.
     const existing = new Set(
-      checklistItemsState.checklistItems
+      editedChecklistItems(editor)
         .filter((item) => item.key !== editor.key)
-        .map((item) => item.targetId),
+        .flatMap((item) =>
+          item.entryBlock
+            ? item.entryBlock.page === null
+              ? []
+              : [item.entryBlock.page]
+            : [item.targetId],
+        ),
     )
     return documentsState.sortedDocuments
       .filter(
@@ -65,6 +80,11 @@ class ChecklistEntryEditorState {
 }
 
 export const checklistEntryEditorState = new ChecklistEntryEditorState()
+
+/** The rows of the checklist that shows the entry being edited. */
+function editedChecklistItems(editor: ChecklistEntryEditor): ChecklistItemState[] {
+  return editor.key ? (checklistShowingEntry(editor.key)?.items ?? []) : []
+}
 
 let checklistEntryLabelFields = $derived.by(() => {
   const editor = checklistEntryEditorState.checklistEntryEditor
@@ -108,35 +128,137 @@ export function openEditChecklistEntryEditor(item: ChecklistItemState): void {
     closeChecklistEntryEditor()
     return
   }
+  // DR-0060: an entry block edits the page it points at, if any.
+  const page = item.entryBlock ? item.entryBlock.page : item.targetId
   checklistEntryEditorState.checklistEntryEditor = {
     mode: 'edit',
     key: item.key,
     index: item.index,
-    targetId: item.targetId,
-    loading: true,
+    ...(item.entryBlock
+      ? { entryBlock: item.targetId, shown: shownEntryValues(item) }
+      : {}),
+    targetId: page,
+    loading: page !== null,
     fields: [],
-    label: item.mapping.label,
-    done: item.mapping.done,
+    label: page === null ? '' : item.mapping.label,
+    done: page === null ? '' : item.mapping.done,
     newPropertyOpen: false,
     newPropertyName: '',
     error: '',
   }
-  void loadChecklistEntryTarget(item.targetId, true)
+  if (page !== null) void loadChecklistEntryTarget(page, true)
+}
+
+/** Plain text as rich text, as the core writes it (`plain_to_rich_text`). */
+function plainTextLabel(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;')
+}
+
+/**
+ * FR-CHECK-072: the label and checked state a row shows, as an entry would
+ * hold them: its label as rich text, so a page's title of `x <y> & z` reads
+ * so in the entry, never as markup, and no label for one that is redacted,
+ * not loaded, or not available offline.
+ */
+function shownEntryValues(item: ChecklistItemState): {
+  label: string
+  checked: boolean
+} {
+  const known = item.loaded && !item.offline && item.label !== REDACTED_REFERENCE
+  // A text property is plain text; a reference and a `checklist_label` are
+  // rich text already.
+  const rich = item.labelIsReference === true || item.mapping.label === 'checklist_label'
+  const label = known ? (rich ? item.label : plainTextLabel(item.label)) : ''
+  return { label, checked: item.done }
+}
+
+/** DR-0060: the page entry block `id` of the open page points at now. */
+function storedEntryPage(id: string): ChecklistEntryPage | null {
+  const document = pageDocumentState.crdt
+  return document ? checklistEntryPage(readBlock(document, id)?.page) : null
 }
 
 export function closeChecklistEntryEditor(): void {
   checklistEntryEditorState.checklistEntryEditor = null
 }
 
+/**
+ * The page entry block `id` of the open page points at, as the page's
+ * snapshot shows it. The snapshot is state, so what reads this follows a
+ * change made elsewhere (another writer, an undo); the core's copy is not.
+ */
+function shownEntryPage(id: string): ChecklistEntryPage | null {
+  for (const blocks of Object.values(pageDocumentState.snapshot.inside ?? {})) {
+    const block = blocks.find((entry) => entry.id === id)
+    if (block) return isEntryBlock(block) ? normalizeEntry(block).page : null
+  }
+  return null
+}
+
+/**
+ * FR-CHECK-072: whether the entry block being edited points at a page, so
+ * the editor offers to stop it; it follows the page as it changes.
+ */
+export function checklistEntryEditorPointing(
+  editor: NonNullable<typeof checklistEntryEditorState.checklistEntryEditor>,
+): boolean {
+  return editor.entryBlock !== undefined && shownEntryPage(editor.entryBlock) !== null
+}
+
+/**
+ * DR-0060, FR-CHECK-072: the entry block being edited stops pointing at its
+ * page and keeps the label and checked state it showed as its own values.
+ * One step of the page's history (FR-CHECK-069) points it at the page
+ * again; redo stops it again.
+ */
+export function unpointChecklistEntryEditor(): void {
+  const editor = checklistEntryEditorState.checklistEntryEditor
+  if (!editor || editor.entryBlock === undefined || !editor.shown) return
+  const id = editor.entryBlock
+  const previous = storedEntryPage(id)
+  // Pointing at no page any more (someone else stopped it): nothing to do.
+  if (!previous) {
+    closeChecklistEntryEditor()
+    return
+  }
+  // What the row shows now, not when the editor opened: the page may have
+  // been renamed or ticked meanwhile.
+  const item = editedChecklistItems(editor).find((entry) => entry.key === editor.key)
+  const own = item ? shownEntryValues(item) : editor.shown
+  const written = unpointChecklistEntry(id, own)
+  if (written.refused !== null) return
+  if (written.sent) {
+    pushPageHistory({
+      undo: () => {
+        setChecklistEntryPage(id, previous)
+      },
+      redo: () => {
+        unpointChecklistEntry(id, own)
+      },
+    })
+  }
+  closeChecklistEntryEditor()
+}
+
 export function checklistEntryEditorUnpublished(
   editor: NonNullable<typeof checklistEntryEditorState.checklistEntryEditor>,
 ): boolean {
-  const item =
-    editor.index !== null
-      ? checklistItemsState.checklistItems[editor.index]
-      : checklistItemsState.checklistItems.find(
-          (entry) => entry.key === editor.key,
-        )
+  const item = editedChecklistItems(editor).find(
+    (entry) => entry.key === editor.key,
+  )
+  if (editor.entryBlock !== undefined) {
+    const page = storedEntryPage(editor.entryBlock)
+    return (
+      (page?.$ref ?? null) !== editor.targetId ||
+      (page?.label ?? '') !== editor.label ||
+      (page?.done ?? '') !== editor.done
+    )
+  }
   if (!item) return true
   return (
     item.targetId !== editor.targetId ||
@@ -282,6 +404,33 @@ export async function saveChecklistEntryEditor(): Promise<void> {
     return
   }
   editor.error = ''
+  if (editor.entryBlock !== undefined) {
+    // DR-0060: the entry block now points at the page; one step of the
+    // page's history (FR-CHECK-069) takes it back to what it was.
+    const id = editor.entryBlock
+    const page: ChecklistEntryPage = {
+      $ref: editor.targetId,
+      label: editor.label,
+      done: editor.done,
+    }
+    const previous = storedEntryPage(id)
+    const written = setChecklistEntryPage(id, page)
+    // A refusal is shown and the editor stays; pointing where it points
+    // already changes nothing and is no step of the history.
+    if (written.refused !== null) return
+    if (written.sent) {
+      pushPageHistory({
+        undo: () => {
+          setChecklistEntryPage(id, previous)
+        },
+        redo: () => {
+          setChecklistEntryPage(id, page)
+        },
+      })
+    }
+    closeChecklistEntryEditor()
+    return
+  }
   const annotation: ReferenceAnnotation = {
     $ref: editor.targetId,
     properties: {
@@ -289,19 +438,17 @@ export async function saveChecklistEntryEditor(): Promise<void> {
       done: editor.done,
     },
   }
+  // A document entry of a list document: the list names the chosen page.
+  const checklist = editor.key ? checklistShowingEntry(editor.key) : null
+  if (!checklist) {
+    editor.error = 'This checklist is no longer on the page.'
+    return
+  }
   try {
-    if (linkedChecklistState.checklistSourceId) {
-      const next = linkedChecklistState.linkedChecklistAnnotations.map(
-        (current, index) => (index === editor.index ? annotation : current),
-      )
-      await updateLinkedChecklistArray(next)
-    } else {
-      const next = checklistItemsState.checklistRefs.map(
-        ({ index, annotation: current }) =>
-          index === editor.index ? annotation : current,
-      )
-      await applySectionValues([['checklist', next]])
-    }
+    const next = checklist.annotations.map((current, index) =>
+      index === editor.index ? { ...current, ...annotation } : current,
+    )
+    if (!(await setChecklistList(checklist.sectionId, next))) return
     closeChecklistEntryEditor()
   } catch (error) {
     editor.error = errorText(error)

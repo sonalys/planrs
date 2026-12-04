@@ -10,11 +10,11 @@
     setPageBlocks,
     shownPageBlocks,
   } from '@/lib/collab/pageBlocks'
-  import type { ChecklistClipboardEntry } from '@/lib/editor/checklistClipboard'
   import { pageSectionsFromClipboard } from '@/lib/editor/pageClipboard'
   import type { ChecklistItemState } from '@/lib/models/checklist'
-  import { newDocumentId, newSectionId } from '@/lib/models/ids'
+  import { type DocumentId, newSectionId } from '@/lib/models/ids'
   import type {
+    CoreBlock,
     PageSectionEntry,
     TableSectionConfig,
     ViewBlockConfig,
@@ -193,22 +193,25 @@
     for (const undo of parts) undo()
   }
 
+  // As the app shows a pasted checklist: its entries are blocks inside its
+  // block (DR-0060), keyed by the block.
   function pastedItems(
-    listId: string,
-    entries: ChecklistClipboardEntry[],
+    blockId: string,
+    entries: readonly CoreBlock[],
   ): ChecklistItemState[] {
     return entries.map((entry, index) => ({
-      key: `block:${listId}:${index}`,
+      key: `block:${blockId}:${entry.id}`,
       index,
-      indent: entry.indent ?? 0,
-      targetId: newDocumentId(),
-      mapping: { label: 'title', done: 'done' },
+      indent: typeof entry.indent === 'number' ? entry.indent : 0,
+      targetId: entry.id as DocumentId,
+      mapping: { label: 'label', done: 'checked' },
       values: {},
-      labelIsProperty: false,
-      label: `<p>${entry.html}</p>`,
-      done: entry.done === true,
+      labelIsProperty: true,
+      label: `<p>${typeof entry.label === 'string' ? entry.label : ''}</p>`,
+      done: entry.checked === true,
       loaded: true,
       status: 'live',
+      entryBlock: { page: null },
     }))
   }
 
@@ -232,15 +235,19 @@
   >['onPastePageBlocks'] = (_sectionId, pasted, replaceEmpty, insert) => {
     void pageSectionsFromClipboard(pasted, {
       newSectionId,
+      checklists: true,
       cloneTable: async (table) => table,
-      createChecklist: async (entries) => {
-        const id = newDocumentId()
-        lists = { ...lists, [id]: pastedItems(id, entries) }
-        return id
-      },
-    }).then((made) => {
-      // The page editor adds them, as one step of its history.
-      insert(made, replaceEmpty)
+    }).then(({ sections: made, inside }) => {
+      for (const section of made) {
+        if (section.type !== 'checklist') continue
+        const entries = inside
+          .filter((entry) => entry.parent === section.id)
+          .map(({ block }) => block as CoreBlock)
+        lists = { ...lists, [section.id]: pastedItems(section.id, entries) }
+      }
+      // The page editor adds them, with their entries, as one step of its
+      // history.
+      insert(made, replaceEmpty, inside)
     })
   }
 </script>

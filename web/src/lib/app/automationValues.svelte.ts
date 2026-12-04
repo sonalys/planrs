@@ -9,7 +9,8 @@ import {
   variableDescription,
   variableKey,
 } from '@/lib/models/automations'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import { isEntryBlock } from '@/lib/models/blockFields'
+import { type ChecklistItemState, checklistEntryPage } from '@/lib/models/checklist'
 import { type DocumentId, isDocumentId } from '@/lib/models/ids'
 import { INTERNAL_PROPERTY_KEYS, propertyEntry, tableColumnType } from '@/lib/models/properties'
 import type { PageSectionEntry, TableColumnConfig, TableSectionConfig } from '@/lib/models/types'
@@ -27,9 +28,11 @@ import { isLocalTableRow, tableRowLabel } from './tableCells.svelte'
  * a dictionary, at any depth; each with where its values are stored and
  * their types. A row is an object with a field a column; an entry an
  * object with `checked` and `label`. What holds more lies above what it
- * holds, so a picker opens it (FR-AUTO-080). Cells and entries are
- * properties of their row's and entry's documents today (DR-0060 stages
- * 2–3 move them into the page).
+ * holds, so a picker opens it (FR-AUTO-080). Cells are properties of their
+ * row's documents today (DR-0060 stage 3 moves them into the page); an
+ * entry of a checklist of the page is fields of its block, or, when it
+ * points at a page, that page's properties (DR-0066). A view only points
+ * at a block of another page and is never a variable (FR-AUTO-090).
  */
 export function pageVariables(): PageVariable[] {
   return [...propertyVariables(), ...blockVariables()].map(({ handle, ...placed }) => ({
@@ -288,12 +291,65 @@ function tableRows(table: TableSectionConfig): {
   return { rows, template, labels, columns }
 }
 
+/** A field of a block of the page (DR-0066): an entry's `checked`. */
+function blockSlot(block: string, name: string, type: ValueType): Slot {
+  return { name, block, type }
+}
+
+/**
+ * The fields of a checklist of the page, as a list names them (DR-0066):
+ * each entry's tick and its label, as text (FR-AUTO-040).
+ */
+const ENTRY_FIELDS: Readonly<Record<string, Slot>> = {
+  checked: { name: 'checked', type: 'boolean' },
+  label: { name: 'label', type: 'string' },
+}
+
+/**
+ * Where a list's fields are in an entry block of the page (DR-0066, as the
+ * core's `entry_slot` finds them when it runs): an entry of the page's own
+ * `checked` and `label` are fields of its block; one that points at a page
+ * has its tick as that page's `done` property and its label as its `label`
+ * property (`done` and `title` when the entry does not say), values of
+ * another document.
+ */
+export function entryMember(
+  fields: Record<string, Slot>,
+  entry: { id: string; page?: unknown },
+): Record<string, Slot> {
+  const page = checklistEntryPage(entry.page)
+  return Object.fromEntries(
+    Object.entries(fields).map(([field, saved]): [string, Slot] => {
+      const name = saved.name.trim()
+      const { document: _, block: __, path, ...kept } = saved
+      if (page && (name === 'checked' || name === 'label')) {
+        const property = name === 'checked' ? page.done : page.label
+        const fallback = name === 'checked' ? 'done' : 'title'
+        return [
+          field,
+          {
+            ...kept,
+            name: property.trim() ? property : fallback,
+            document: page.$ref,
+            ...(path?.length ? { path } : {}),
+          },
+        ]
+      }
+      return [field, { ...kept, name, block: entry.id }]
+    }),
+  )
+}
+
 /**
  * A checklist's entries as objects (FR-AUTO-040, DR-0065): each entry's
  * tick, and its label when that is a property; and the list's fields, its
- * label when every loaded entry's is.
+ * label when every loaded entry's is. A checklist of the page whose
+ * entries are blocks (DR-0060, DR-0066) names an entry of its own by the
+ * fields of its block and one that points at a page by that page's
+ * properties; its list holds both (`inPage`).
  */
 function checklistEntries(sectionId: string): {
+  inPage: boolean
   entries: Array<{
     entryIndex: number
     item: ChecklistItemState
@@ -302,10 +358,29 @@ function checklistEntries(sectionId: string): {
   template: Record<string, Slot>
   labels: Record<string, string>
 } {
-  const items = blockChecklistForSection(sectionId)?.items ?? []
+  const checklist = blockChecklistForSection(sectionId)
+  // A block inside the checklist that is no entry is no member, and is not
+  // offered (FR-CHECK-074).
+  const items = (checklist?.items ?? []).filter((item) => !item.foreign)
+  const labels: Record<string, string> = { checked: 'checked', label: 'label' }
+  if (checklist?.entries && !checklist.entries.view) {
+    const entries = items.map((item, entryIndex) => {
+      const page = item.entryBlock?.page
+      const fields: Record<string, Slot> = page
+        ? {
+            checked: slot(page, item.mapping.done, 'boolean'),
+            ...(item.labelIsProperty ? { label: slot(page, item.mapping.label, 'string') } : {}),
+          }
+        : {
+            checked: blockSlot(item.targetId, 'checked', 'boolean'),
+            label: blockSlot(item.targetId, 'label', 'string'),
+          }
+      return { entryIndex, item, fields }
+    })
+    return { inPage: true, entries, template: { ...ENTRY_FIELDS }, labels }
+  }
   const loaded = items.filter((item) => item.loaded)
   const withLabel = loaded.length > 0 && loaded.every((item) => item.labelIsProperty)
-  const labels: Record<string, string> = { checked: 'ticked', label: 'label' }
   const entries = items.map((item, entryIndex) => {
     const checked = slot(item.targetId, item.mapping.done, 'boolean')
     const label = slot(item.targetId, item.mapping.label, 'string')
@@ -320,7 +395,7 @@ function checklistEntries(sectionId: string): {
     checked: slot(null, first.done, 'boolean'),
     ...(withLabel ? { label: slot(null, first.label, 'string') } : {}),
   }
-  return { entries, template, labels }
+  return { inPage: false, entries, template, labels }
 }
 
 /** The same place in a document: one property, and the same keys in it. */
@@ -367,7 +442,14 @@ export function listMembers(list: {
       })
   }
   if (section?.type === 'checklist') {
-    const items = blockChecklistForSection(list.block)?.items ?? []
+    const checklist = blockChecklistForSection(list.block)
+    // DR-0066: entries that are blocks of the page, in their order.
+    if (checklist?.entries && !checklist.entries.view)
+      return checklist.entries.blocks
+        // A block inside the checklist that is no entry is no member (FR-CHECK-074).
+        .filter(isEntryBlock)
+        .map((entry) => entryMember(list.fields, entry))
+    const items = checklist?.items ?? []
     return items.map((item) =>
       Object.fromEntries(
         fields.map(([field, saved]) => {
@@ -453,16 +535,18 @@ function blockVariables(): Placed[] {
     }
     if (section.type === 'checklist') {
       const checklistPath = [`Checklist: ${blockLabel}`]
-      const { entries, template, labels: fieldLabels } = checklistEntries(section.id)
+      const { inPage, entries, template, labels: fieldLabels } = checklistEntries(section.id)
       // The checklist whole: a list of its entries (DR-0065), or opened for
-      // them.
-      if (entries.length > 0)
+      // them. One of the page's own entry blocks is offered empty too: it
+      // may be watched for the entries it gets (DR-0066).
+      if (inPage || entries.length > 0)
         handles.push({
           path: [],
           name: checklistPath[0],
           handle: {
             kind: 'list',
             block: section.id,
+            ...(inPage ? { in_page: true } : {}),
             fields: template,
             source: {
               kind: 'checklist',

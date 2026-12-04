@@ -7,6 +7,7 @@ import {
   insertPageBlocks,
   movePageBlock,
   movePageBlocksAfter,
+  type NewPageBlock,
   PAGE_STRUCTURE_ORIGIN,
   type PageBlockPlace,
   type PageBlockRoots,
@@ -30,6 +31,7 @@ import {
   canvasBlockStoredValue,
   readCanvasBlock,
 } from '@/lib/models/canvasBlock'
+import { normalizePageBlock } from '@/lib/models/blockFields'
 import { planCanvasBlockCopy } from '@/lib/models/deepClone'
 import {
   type DocumentId,
@@ -67,7 +69,6 @@ import {
 } from './canvasSections.svelte'
 import { blockChecklistItems } from './blockChecklists.svelte'
 import { cellSetupState } from './cellSetup.svelte'
-import { createChecklistSourceDocument } from './checklistPaste'
 import { IMAGE_SHARE_WARNING, shareImagesWith } from './imageUpload.svelte'
 import { checklistReorderState } from './checklistReorder.svelte'
 import { workspace } from './connection.svelte'
@@ -102,24 +103,31 @@ class PageSectionsState {
   // editors drop virtual section nodes the command left behind.
   flowRevision = $state(0)
   pageSections = $derived.by(() => {
-    const blocks = pageDocumentState.snapshot.blocks ?? []
+    const blocks: unknown[] = pageDocumentState.snapshot.blocks ?? []
     const overlays = pageDocumentState.canvasOverlays
-    // DR-0031: a canvas lists what its block started with, as changed by
-    // the entries of the page document.
-    return blocks.map((block) => {
+    // DR-0067: each block read once into the shape the page draws, so one
+    // value of another type shows as its zero value instead of failing the
+    // page.
+    return blocks.flatMap((raw) => {
+      const block = normalizePageBlock(raw)
+      if (!block) return []
+      // DR-0031: a canvas lists what its block started with, as changed by
+      // the entries of the page document.
       const overlay = block.type === 'canvas' ? overlays[block.id] : undefined
-      if (!overlay) return block
-      return {
-        ...block,
-        canvas: {
-          ...block.canvas,
-          objects: canvasOrders(
-            block.canvas?.objects ?? [],
-            overlay.orders,
-          ).map(({ id }) => ({ $ref: id })),
-          ...(overlay.height !== undefined ? { height: overlay.height } : {}),
+      if (!overlay) return [block]
+      return [
+        {
+          ...block,
+          canvas: {
+            ...block.canvas,
+            objects: canvasOrders(
+              block.canvas?.objects ?? [],
+              overlay.orders,
+            ).map(({ id }) => ({ $ref: id })),
+            ...(overlay.height !== undefined ? { height: overlay.height } : {}),
+          },
         },
-      }
+      ]
     })
   })
   /**
@@ -352,7 +360,10 @@ export function savePageSection(section: PageSectionEntry): Promise<boolean> {
     return Promise.resolve(true)
   }
   // FR-SECTION-113: the block where it is when the write is made.
-  return applyPageSectionUpdate((roots) => setPageBlock(roots, section))
+  // DR-0067, FR-SECTION-120: only what differs from the block as the page
+  // shows it is written, so a value shown as its zero value, a name the app
+  // does not know, and a change someone else made to another name stay.
+  return applyPageSectionUpdate((roots) => setPageBlock(roots, section, current))
 }
 
 /**
@@ -749,34 +760,29 @@ export function pastePageBlocks(
   insert: (
     sections: PageSectionEntry[],
     replaceEmpty: boolean,
+    inside: readonly NewPageBlock[],
   ) => { replaced: boolean } | null,
 ): void {
   if (!requirePageWrite()) return
   const pageId = routingState.selectedId
   void (async () => {
-    const sections = await pageSectionsFromClipboard(blocks, {
+    const { sections, inside } = await pageSectionsFromClipboard(blocks, {
       newSectionId,
+      checklists: pageSectionsState.isTemplatePage,
       cloneTable: (table, sectionId) =>
         cloneTableForPaste(table, pageId, sectionId),
       cloneCanvas: (canvas, sectionId) =>
         cloneCanvasForPaste(canvas, pageId, sectionId),
-      createChecklist: async (entries) => {
-        if (!pageSectionsState.isTemplatePage) return null
-        const created = await createChecklistSourceDocument(
-          entries,
-          pageId ?? undefined,
-        )
-        return created?.id ?? null
-      },
     })
     if (sections.length === 0 || routingState.selectedId !== pageId) return
     // The page editor adds the blocks, to the text and to the block list,
-    // as one step of its history: undo and redo are its own (DR-0026). The
-    // blocks took a moment to make (a checklist, a table's rows), and the
-    // writer may have typed into the caret's block meanwhile; the editor
-    // only takes it away if it is still empty.
+    // with the blocks inside them (a checklist's entries, DR-0060), as one
+    // step of its history: undo and redo are its own (DR-0026). The blocks
+    // took a moment to make (a table's rows), and the writer may have typed
+    // into the caret's block meanwhile; the editor only takes it away if it
+    // is still empty.
     const anchor = findPageSection(sectionId)
-    const pasted = insert(sections, replaceEmpty)
+    const pasted = insert(sections, replaceEmpty, inside)
     if (!pasted) {
       noticesState.editorError = 'The page could not take the pasted blocks'
       return

@@ -3,6 +3,7 @@ import { newDocumentId } from './ids'
 import {
   MAX_CHECKLIST_INDENT,
   checklistIndent,
+  type ChecklistRowAnnotation,
   checklistSubtreeEnd,
   indentChecklistEntries,
   moveChecklistSubtree,
@@ -75,6 +76,50 @@ describe('checklist indentation', () => {
   it('rejects dropping a row inside its own subtree', () => {
     const list = [row(0), row(1), row(2)]
     expect(moveChecklistSubtree(list, 0, 2)).toBeNull()
+  })
+})
+
+// FR-CHECK-074: a block inside the checklist that is no entry has no indent
+// and takes no part in indenting the entries around it.
+describe('checklist indentation around a row that is no entry', () => {
+  const foreign = (): ChecklistRowAnnotation => ({ $ref: newDocumentId(), foreign: true })
+
+  it('clamps an entry after it against the entry before it', () => {
+    const list = [row(0), row(1), foreign(), row(2), row(3)]
+    const next = normalizeChecklistIndents(list)
+    expect(indents(next)).toEqual([0, 1, 0, 2, 3])
+    expect(next[2]).toBe(list[2])
+    // A first entry after one is still at the top.
+    expect(indents(normalizeChecklistIndents([foreign(), row(2)]))).toEqual([0, 0])
+  })
+
+  it('indents an entry after it against the entry before it, and never itself', () => {
+    const list = [row(0), foreign(), row(0)]
+    const next = indentChecklistEntries(list, 2, 1)
+    expect(next && indents(next)).toEqual([0, 0, 1])
+    expect(next?.[1]).toBe(list[1])
+    expect(indentChecklistEntries(list, 1, 1)).toBeNull()
+    expect(indentChecklistEntries([foreign(), row(0)], 1, 1)).toBeNull()
+  })
+
+  it('goes with the entries around it when they move, and has none under it', () => {
+    const list = [row(0), row(1), foreign(), row(2), row(0)]
+    expect(checklistSubtreeEnd(list, 1)).toBe(4)
+    expect(checklistSubtreeEnd(list, 2)).toBe(3)
+    // Outdenting the parent leaves the row that is no entry as it is.
+    const outdented = indentChecklistEntries(list, 1, -1)
+    expect(outdented && indents(outdented)).toEqual([0, 0, 0, 1, 0])
+    expect(outdented?.[2]).toBe(list[2])
+    // A trailing one is not under the entry before it.
+    expect(checklistSubtreeEnd([row(0), row(1), foreign()], 0)).toBe(2)
+    // It moves on its own, and an entry dropped after it is clamped
+    // against the entry before it.
+    const moved = moveChecklistSubtree(list, 2, 0)
+    expect(moved?.[0]).toEqual(list[2])
+    const dropped = moveChecklistSubtree([row(0), row(1), foreign(), row(0), row(2)], 3, 3)
+    expect(dropped).toBeNull()
+    const after = moveChecklistSubtree([row(0), row(1), foreign(), row(1)], 3, 2)
+    expect(after && indents(after)).toEqual([0, 1, 1, 0])
   })
 })
 

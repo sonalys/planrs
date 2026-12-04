@@ -1,6 +1,7 @@
 import { untrack } from 'svelte'
 import * as Y from 'yjs'
 import { DocumentSocket } from '@/lib/api/socket'
+import { shownBlocksInside } from '@/lib/collab/blocksInside'
 import {
   type CanvasOverlay,
   readCanvasOverlays,
@@ -11,9 +12,10 @@ import {
   type SectionContent,
   sectionContent,
 } from '@/lib/editor/sectionContent'
+import { normalizePageBlock } from '@/lib/models/blockFields'
 import { canvasOrders } from '@/lib/models/canvas'
 import type { DocumentId } from '@/lib/models/ids'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { sameValue } from '@/lib/utils/equality'
 import { canReadReference } from './access.svelte'
 
@@ -35,10 +37,18 @@ export interface ViewSourceState {
   /**
    * Counts the changes to the page's status and blocks. A change to the text
    * alone leaves this state as it is and is told to text readers only
-   * (`viewSourceSectionContent`, FR-SECTION-079).
+   * (`viewSourceSectionContent`, FR-SECTION-079); so is a change to what
+   * lies inside a block alone, a checklist's entries, told to the readers of
+   * that block's entries (`viewSourceBlocksInside`).
    */
   revision: number
 }
+
+/** The blocks inside each block of a page, by the block they lie inside. */
+type BlocksInside = Readonly<Record<string, readonly CoreBlock[]>>
+
+const NO_BLOCKS: readonly CoreBlock[] = Object.freeze([])
+const NOTHING_INSIDE: BlocksInside = Object.freeze({})
 
 const NO_ACCESS = 'You do not have access to that page.'
 const NOT_FOUND = 'That page no longer exists.'
@@ -64,9 +74,51 @@ const replicas = new Map<DocumentId, Replica>()
 // of each change wherever it first read them.
 let sources = $state.raw<Record<DocumentId, ViewSourceState>>({})
 let textRevisions = $state.raw<Record<DocumentId, number>>({})
+// DR-0060: what lies inside each block of a page (a checklist's entries) is
+// kept apart from its blocks, and replaced only when it changes, so a tick on
+// the source page wakes only what reads that checklist's entries.
+let insides = $state.raw<Record<DocumentId, BlocksInside>>({})
 
 function setSource(pageId: DocumentId, next: ViewSourceState): void {
   sources = { ...untrack(() => sources), [pageId]: next }
+}
+
+/** Forget what lies inside the page's blocks: it shows none now. */
+function clearInside(pageId: DocumentId): void {
+  const current = untrack(() => insides)
+  if (!(pageId in current)) return
+  const next = { ...current }
+  delete next[pageId]
+  insides = next
+}
+
+/**
+ * FR-SECTION-117: read what lies inside the page's blocks again. A list whose
+ * blocks are all the same keeps its identity, and so does every block that
+ * stayed the same, so what reads another checklist's entries, or an entry
+ * that did not change, is not redrawn.
+ */
+function showInside(pageId: DocumentId, doc: Y.Doc): void {
+  const previous = untrack(() => insides)[pageId] ?? NOTHING_INSIDE
+  const next: Record<string, readonly CoreBlock[]> = {}
+  let changed = false
+  for (const [parent, read] of shownBlocksInside(doc)) {
+    const before = previous[parent] ?? NO_BLOCKS
+    const known = new Map(before.map((block) => [block.id, block]))
+    const blocks = read.map((block) => {
+      const old = known.get(block.id)
+      return old && sameValue(old, block) ? old : block
+    })
+    const same =
+      before.length === blocks.length &&
+      before.every((block, index) => block === blocks[index])
+    next[parent] = same ? before : blocks
+    if (!same) changed = true
+  }
+  if (!changed && Object.keys(previous).length === Object.keys(next).length) {
+    return
+  }
+  insides = { ...untrack(() => insides), [pageId]: next }
 }
 
 function nextRevision(pageId: DocumentId): number {
@@ -79,6 +131,7 @@ function bumpText(pageId: DocumentId): void {
 }
 
 function showError(pageId: DocumentId, error: string): void {
+  clearInside(pageId)
   setSource(pageId, {
     status: 'error',
     error,
@@ -87,13 +140,13 @@ function showError(pageId: DocumentId, error: string): void {
   })
 }
 
+/**
+ * DR-0067: a block of the source page as the open page reads its own
+ * (`normalizePageBlock`): a value of another type reads as its zero value,
+ * and a block of a type the app does not know is kept.
+ */
 function parseBlock(block: unknown): PageSectionEntry | null {
-  if (!block || typeof block !== 'object' || Array.isArray(block)) return null
-  const { id, type } = block as { id?: unknown; type?: unknown }
-  if (typeof id !== 'string' || id === '' || typeof type !== 'string') {
-    return null
-  }
-  return block as PageSectionEntry
+  return normalizePageBlock(block)
 }
 
 /**
@@ -106,9 +159,7 @@ function withCanvasOverlay(
   overlay: CanvasOverlay | undefined,
 ): PageSectionEntry {
   if (block.type !== 'canvas' || !overlay) return block
-  const objects = Array.isArray(block.canvas?.objects)
-    ? block.canvas.objects
-    : []
+  const objects = block.canvas?.objects ?? []
   return {
     ...block,
     canvas: {
@@ -133,6 +184,7 @@ function sourceBlocks(doc: Y.Doc): PageSectionEntry[] {
 function showReplica(pageId: DocumentId, doc: Y.Doc): void {
   const previous = untrack(() => sources[pageId])
   bumpText(pageId)
+  showInside(pageId, doc)
   // Unchanged blocks keep their identity, so a change to one block does not
   // redraw what reads another, and a change to the text alone does not
   // redraw what only reads the blocks.
@@ -275,6 +327,7 @@ function release(pageId: DocumentId, replica: Replica): void {
     delete next[pageId]
     textRevisions = next
   }
+  clearInside(pageId)
 }
 
 /**
@@ -323,6 +376,21 @@ export function viewSourceBlock(
   return (
     sources[pageId]?.blocks.find((block) => block.id === blockId) ?? null
   )
+}
+
+/**
+ * FR-SECTION-117: the blocks inside block `blockId` of the page (a
+ * checklist's entries), in order, each read whole with its fields: an
+ * entry's `checked`, `label`, and `indent`, or the page it points at. Empty
+ * while the page is not read or the block holds nothing. Reactive: it changes
+ * when those blocks change on their page, and returns the same list for as
+ * long as they stay the same.
+ */
+export function viewSourceBlocksInside(
+  pageId: DocumentId,
+  blockId: string,
+): readonly CoreBlock[] {
+  return insides[pageId]?.[blockId] ?? NO_BLOCKS
 }
 
 /**

@@ -1,6 +1,6 @@
 # Page Sections Specification
 
-Status: implemented (2026-12-03)
+Status: implemented (2026-12-04)
 
 Registry: [`docs/specs/README.md`](../../../../../docs/specs/README.md).
 
@@ -25,7 +25,11 @@ drawer when the contents opens, and `.main:has(.page-toc.open)` in
 screen. The arrow keys between the page title, the page properties table,
 and the first block are `PageTitle.svelte`, `focusAdjacentPageSection` and
 `moveFromPageHeader` in `web/src/lib/navigation/pageSectionFocus.ts`, and
-`web/src/lib/navigation/pageHeaderFocus.ts`.
+`web/src/lib/navigation/pageHeaderFocus.ts`. A block the page cannot draw
+is `BlockPlaceholder.svelte`, inside a `<svelte:boundary>` in each block's
+frame in `PageSections.svelte`; a block is read through `normalizePageBlock`
+in `web/src/lib/models/blockFields.ts`, and stored rich text through
+`inertHtml` in `web/src/lib/editor/richText.ts`.
 
 Related specs: [`touchDrag.spec.md`](../../drag/touchDrag.spec.md) (`FR-DRAG`)
 for the shared touch path, [`TableBlock.spec.md`](../table/TableBlock.spec.md)
@@ -37,7 +41,9 @@ paste, with DR-0027 for a paste without a paste event; DR-0026 for how an
 action that changes text and blocks is recorded; DR-0037 for views, which name
 one block of another page and are resolved live by
 `web/src/lib/app/viewSources.svelte.ts` and `viewSource.svelte.ts`, with the
-source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view/`.
+source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view/`;
+DR-0067 for how a block is read whatever its fields hold, and what one block
+that cannot be drawn costs.
 
 ## Actors
 
@@ -56,6 +62,9 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
 - **Opaque widget** — a checklist, table, view, or canvas block. The page root stores
   only its identity and kind as an atom node; the widget keeps its own content,
   editors, collaboration, and access checks.
+- **Placeholder** — what stands in for a block the page cannot draw: a line
+  naming the block's type, as stored and as text only, with Remove for a
+  writer, in the block's own frame.
 - **Flow run** — a maximal contiguous run of text and heading blocks rendered
   by one parser. Flow runs are a rendering detail, not an order container.
 
@@ -88,17 +97,23 @@ source picker in `ViewSourceEditorPanel.svelte` and `web/src/lib/components/view
   page history with the editor's usual keyboard shortcuts.
 - **FR-SECTION-012** When a writer pastes copied or cut checklist entries into
   a page, the system shall create a new checklist block after the block that
-  holds the caret, whose entries are new entries as described in FR-CHECK-040.
+  holds the caret, whose entries are new entries as described in FR-CHECK-040,
+  each a block of the page inside the new block (DR-0060).
 - **FR-SECTION-013** A heading shall be a native rich-text heading inside a
   text block, and the contents panel shall list `h1`, `h2`, and `h3` headings
   from the page document.
 - **FR-SECTION-014** When a writer unlinks a view of a checklist, the system
-  shall clone the viewed checklist's list and entry documents, keep the
-  source author as creator and copy the source access grants, and replace
-  only that view with a checklist of this page holding the clone. A writer
-  without write access to the source shall not unlink it. The unlink action
-  is offered in the view's source picker (`FR-SECTION-054`) only while the
-  view shows a checklist.
+  shall replace only that view with a checklist of this page holding a copy
+  of the viewed checklist's entries, and leave the viewed checklist
+  unchanged. For a checklist stored in a list document, the system shall
+  clone its list and entry documents, keep the source author as creator,
+  and copy the source access grants, and a writer without write access to
+  the source shall not unlink it. For a checklist of entry blocks (DR-0060),
+  the copies become entries of this page with no grants of their own, so
+  read access to the source and write access to this page suffice, and only
+  a view that is a block of the page offers it. The unlink action is offered
+  in the view's source picker (`FR-SECTION-054`) only while the view shows a
+  checklist.
 - **FR-SECTION-015** The page shall not render a drag handle in the gutter
   beside a page block.
 - **FR-SECTION-016** While a page is collaborative, a text or heading edit or
@@ -455,6 +470,17 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   the pages of the workspace other than the open one, and not the documents
   that are parts of a page: a checklist's list or entries, a canvas's
   objects, or a table's rows.
+- **FR-SECTION-117** When a view's block is a checklist whose entries are
+  blocks of its page (DR-0060), the system shall show those entries in their
+  order on that page, each with its checked state and label, and an entry
+  that points at a page with that page's label and checked state. The view
+  shall hold only the page and the block it names, and no entry of its own:
+  an entry added to, removed from, or moved in that checklist on its page
+  shall appear, disappear, or move in the view and its preview without a
+  reload, and so shall a change to an entry's checked state or label. When
+  that checklist is removed from its page, the view shall show no entries
+  and say so in its place (`FR-SECTION-081`). A checklist that names a list
+  document of its own keeps showing that list's entries.
 
 ### Copying, removing, and pasting whole blocks
 
@@ -561,6 +587,38 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
 - **FR-SECTION-062** When a touch on a view lifts without moving, the system
   shall not move the page caret into the text beside the view: a view is
   read-only (`FR-CHECK-046`), so it has no caret of its own to place.
+
+### Blocks the page cannot draw
+
+Any writer may store any value in a block (DR-0067); the page reads every
+block tolerantly and lets one block cost only itself.
+
+- **FR-SECTION-118** When a page holds a block of a type this app does not
+  draw, the system shall keep the block as stored and show in its place a
+  placeholder naming its type; the block shall move with the page, be
+  arranged, and be removed as any other block, and shall never be drawn as a
+  block of another type.
+- **FR-SECTION-119** When drawing a block of the page fails, the system shall
+  show in its place a placeholder naming the block's type, keep the block's
+  place, carets, and arrangement, draw every other block of the page, and log
+  the error once for that block.
+- **FR-SECTION-120** When a name of a page block that the app owns (`value`,
+  `level`, `view`, `table`, `canvas`, `image`, `link`) holds a value of
+  another type, or is missing, the system shall show the block with that
+  name's zero value and leave the stored value as it is; a change to the
+  block shall write only the names it edits and keep every name the app does
+  not own.
+- **FR-SECTION-121** Rich text read from a block's field or from a referenced
+  value shall be untrusted: the system shall parse it in an inert document,
+  never in an element of the page, show it only through the editor's schema,
+  and never set it as the HTML of a page element, so markup with handlers
+  stored in it never runs.
+
+Remove on a placeholder removes the block as Delete after the block does
+(`removeBlockAtEnd`), so the undo shortcut brings it back; the caret first
+lands in a neighbouring block (`FR-SECTION-110`). A reader sees no Remove.
+A block whose drawing failed is tried again when the page is drawn again.
+A checklist's rows follow the same rules (`FR-CHECK-074`, `FR-CHECK-075`).
 
 ### Withdrawn requirements
 
@@ -678,7 +736,11 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   and grant copying. `viewSource.test.ts` offers Unlink only while the view
   shows a checklist the writer can write, and unlinks that block's list
   (`unlinkChecklistBlock` in `checklistPaste.ts` turns the view into a
-  checklist block naming the clone, DR-0037).
+  checklist block naming the clone, DR-0037); for a checklist of entry
+  blocks it offers Unlink to a writer of the page who reads the source, and
+  not without either or for a view on a canvas (`viewSourceCanUnlink`);
+  `checklistPaste.test.ts` copies the entries into the page
+  (`FR-CHECK-045`).
 - `FR-SECTION-015` — `PageSections.test.ts` asserts a rendered page has no
   `[data-page-block-handle]` and no left drag rail.
 - `FR-SECTION-016` — the live app types into a collaborative page and asserts
@@ -905,6 +967,36 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   without a parent but not a checklist's list or a canvas object. Verified in
   the running app: the picker no longer lists "📋 Checklist" lists or canvas
   objects.
+- `FR-SECTION-117` — `blocksInside.test.ts` reads each checklist's entries
+  from a page's JavaScript copy in their order, whole with their fields, as
+  the core's snapshot `inside` and `blocksInside` read them, takes no `id`,
+  `type`, or `parent` from a field, reads no field of a block that is not
+  shown, and leaves at the top a block whose parent is gone or closes a
+  loop; `viewSources.test.ts` reads a viewed page's entries in order with
+  their tick, label, and indent and a page-pointing entry's `page`, follows
+  a tick, a relabel, an entry added, moved, and removed, and the checklist
+  removed, keeps the identity of every entry, list, and page state the
+  change left alone, and forgets the entries when the page can no longer be
+  read; `viewPreviews.test.ts` previews the first entries with their label
+  and tick and counts them all, shows the label and tick of the page an
+  entry points at, says a page unknown offline (or readable but not on the
+  device while offline) is not available offline and leaves out one the
+  viewer cannot read; `ViewBlockPreview.test.ts` previews a checklist
+  without a list document from the page's entries and reads it again when
+  they change, keeping what it shows meanwhile (`shownBlocksInside` in
+  `blocksInside.ts`, `viewSourceBlocksInside` in `viewSources.svelte.ts`,
+  `loadEntryChecklistPreview` in `viewPreviews.ts`).
+  `checklistEntryBlockViews.test.ts` shows the live view in the page (the
+  checklist store the page and a canvas's view take their rows from,
+  `entryChecklistSource` in `blockChecklists.svelte.ts`) with the viewed
+  page's entries, follows a change of an entry's label and tick, shows a
+  page-pointing entry with its page's values, and writes nothing through it
+  (`FR-CHECK-020`–`021` in `ChecklistBlock.spec.md`); it shows an entry
+  added to the viewed checklist in its place, drops one removed, and moves
+  one moved, each through the one stream the view retained at the start, and
+  once the checklist is removed from its page the view has no rows and
+  resolves to "The block this view shows was removed from …"
+  (`resolveViewTarget` in `viewSource.svelte.ts`).
 - `FR-SECTION-021` — `PageSections.selection.browser.test.ts` presses inside a
   table widget and asserts the page selection bridge stays non-editable and the
   page editor is not focused.
@@ -1115,7 +1207,10 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   local rows. `PageSections.structure.browser.test.ts` selects all on the "All
   features" structure, cuts, pastes, and asserts the rendered structure equals
   the original with no quotation or plain list, the pasted checklist editable,
-  and both views still views. Verified in the running app on the seeded "All
+  and both views still views; a pasted checklist is a block naming no list,
+  with new entry blocks inside it that the page editor adds in the same step
+  (`pageSectionsFromClipboard` returning the blocks and what lies inside
+  them; `insertPageSections` in `RichTextEditor.svelte`). Verified in the running app on the seeded "All
   features" page with real `Ctrl+A`, `Ctrl+X`, `Ctrl+V`: same structure, table
   rows, and checked states, before and after a reload (`pastePageBlocks` and
   `cloneTableForPaste` in `pageSections.svelte.ts`).
@@ -1190,3 +1285,32 @@ list of headings it opens. `FR-SECTION-013` names what it lists.
   element is not editable. The report that prompted this, a caret landing
   above the view on a phone, was not reproduced in Chromium before or after
   `FR-CHECK-046`; other mobile browsers were not available to check.
+- `FR-SECTION-118` — `PageSections.resilience.browser.test.ts` ("shows a
+  block of an unknown type as a placeholder that removes it", "moves a block
+  of an unknown type with the page and arranges it", "offers no Remove to a
+  reader of the page"): the placeholder names the type, is no table, text, or
+  checklist, keeps the carets, its Remove (a native button named "Remove
+  gadget block") removes the block, a reorder of the page moves it, and the
+  arranged page draws it as a block. `virtualSections.test.ts` keeps an
+  unknown kind as its own widget kind, never a checklist;
+  `pageSections.svelte.test.ts` and `viewSources.test.ts` keep a block of an
+  unknown type.
+- `FR-SECTION-119` — `PageSections.resilience.browser.test.ts` ("draws every
+  other block when one throws, and logs it once"): a table block whose table
+  throws when read shows "This table block can't be shown" with Remove, the
+  text blocks around it are drawn, and drawing the page again logs nothing
+  more for that block.
+- `FR-SECTION-120` — `pageSections.svelte.test.ts` ("shows them as zero
+  values, keeps an unknown type, and drops no block", "writes only the name
+  an edit changes and keeps the stored rest"), `pageBlocks.test.ts` ("keeps
+  names the app does not own and values it showed as zero values"), and
+  `virtualSections.test.ts` ("reads a value or level of another type as its
+  zero value").
+- `FR-SECTION-121` — `references.svelte.test.ts` ("reads a referenced value
+  without running its handlers"): a referenced value holding
+  `<img onerror>`, `<details ontoggle>`, and an element the page defines
+  resolves to its text and runs nothing; it fails when the value is parsed in
+  an element of the page. `ChecklistBlock.resilience.browser.test.ts` ("never
+  runs handlers stored in an entry label") draws a label holding the same
+  markup in a real browser and finds no handler run and none of the markup
+  in the row.

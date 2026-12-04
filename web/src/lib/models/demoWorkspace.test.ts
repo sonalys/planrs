@@ -107,12 +107,12 @@ function blocks(page: Planned): Array<Record<string, unknown>> {
 describe('planDemoWorkspace', () => {
   beforeAll(() => initWasm())
 
-  // FR-SEED-001, FR-SEED-002, FR-SEED-017, NFR-SEED-001: ten pages, six
-  // checklist lists, twenty entries, and seven canvas objects.
+  // FR-SEED-001, FR-SEED-002, FR-SEED-017, NFR-SEED-001: ten pages and
+  // seven canvas objects; checklist entries are blocks of their pages.
   it('plans every demo page and its parts as one batch, parents first', () => {
     const { operations, documents, pages, page, welcomeId } = plan()
 
-    expect(operations).toHaveLength(43)
+    expect(operations).toHaveLength(17)
     expect(
       operations.every(({ properties }) => properties.content_type === 'page'),
     ).toBe(true)
@@ -147,52 +147,65 @@ describe('planDemoWorkspace', () => {
   })
 
   // FR-SEED-002, FR-SEED-017
-  it('gives every checklist block its own list, whose entries are its parts', () => {
+  it('gives every checklist block entry blocks of its own, written with its page', () => {
     const { documents, pages, page } = plan()
-    const byId = new Map(documents.map((entry) => [entry.operation.id, entry]))
-    type Entries = Array<{
-      $ref: DocumentId
-      properties: Record<string, string>
-    }>
-    const lists = new Set<string>()
+    // Only canvas objects are parts: no checklist has a list or entry
+    // document.
+    for (const { snapshot, operation } of documents) {
+      if (typeof operation.properties.parent !== 'string') continue
+      expect(typeof snapshot.properties.source).toBe('string')
+    }
+    const entryIds = new Set<string>()
+    let checklists = 0
     for (const current of pages) {
       expect(current.snapshot.sections.checklist ?? []).toEqual([])
       for (const block of blocks(current)) {
         if (block.type !== 'checklist') continue
-        expect(Object.keys(block).sort()).toEqual(['checklist', 'id', 'type'])
-        const { $ref } = block.checklist as { $ref: DocumentId }
-        expect(lists.has($ref)).toBe(false)
-        lists.add($ref)
-        const list = byId.get($ref)
-        expect(list?.operation.properties.parent).toBe(current.operation.id)
-        expect(list?.operation.properties.folder).toBeUndefined()
-        expect(list?.snapshot.shape?.name).toBe('page')
-        expect(list?.snapshot.properties.title).toBe('📋 Checklist')
-        const entries = list?.snapshot.sections.checklist as Entries
+        checklists += 1
+        expect(Object.keys(block).sort()).toEqual(['id', 'type'])
+        const entries = current.snapshot.inside?.[block.id as string] ?? []
         expect(entries.length).toBeGreaterThan(0)
         for (const entry of entries) {
-          expect(entry.properties).toEqual({ label: 'title', done: 'done' })
-          expect(byId.get(entry.$ref)?.operation.properties.parent).toBe($ref)
+          expect(entry.parent).toBe(block.id)
+          // FR-COLLAB-040: a whole read gives every declared field, the
+          // indent the demo leaves out as 0.
+          expect(Object.keys(entry).sort()).toEqual([
+            'checked',
+            'id',
+            'indent',
+            'label',
+            'parent',
+            'type',
+          ])
+          expect(entry.indent).toBe(0)
+          expect(entry.type).toBe('entry')
+          expect(typeof entry.checked).toBe('boolean')
+          expect(typeof entry.label).toBe('string')
+          expect(entryIds.has(entry.id)).toBe(false)
+          entryIds.add(entry.id)
         }
       }
     }
-    expect(lists.size).toBe(6)
+    expect(checklists).toBe(6)
+    expect(entryIds.size).toBe(20)
 
-    const launch = blocks(page('🚀 Launch checklist')).find(
+    const launchPage = page('🚀 Launch checklist')
+    const launch = blocks(launchPage).find(
       (block) => block.type === 'checklist',
-    ) as { checklist: { $ref: DocumentId } }
-    const entries = byId.get(launch.checklist.$ref)?.snapshot.sections
-      .checklist as Entries
-    const items = entries.map((entry) => byId.get(entry.$ref))
-    expect(items.map((item) => item?.snapshot.properties.title)).toEqual([
+    ) as { id: string }
+    const entries = launchPage.snapshot.inside?.[launch.id] ?? []
+    expect(entries.map((entry) => entry.label)).toEqual([
       'Ship the generic page-section model',
       'Verify offline edits replay',
       'Review sharing rules',
       'Publish the demo workspace',
     ])
-    expect(items.map((item) => item?.snapshot.properties.done)).toEqual(
-      [true, true, false, false].map((value) => ({ type: 'boolean', value })),
-    )
+    expect(entries.map((entry) => entry.checked)).toEqual([
+      true,
+      true,
+      false,
+      false,
+    ])
   })
 
   // FR-SEED-004, FR-SEED-018
@@ -293,6 +306,7 @@ describe('planDemoWorkspace', () => {
       }
       for (const value of strings([
         blocks(current),
+        current.snapshot.inside,
         current.snapshot.sections,
       ])) {
         for (const reference of references(value)) {
@@ -568,7 +582,7 @@ describe('addDemoContent', () => {
     expect(workspace.applyDocumentBatch).toHaveBeenCalledOnce()
     const [operations] = workspace.applyDocumentBatch.mock
       .calls[0] as unknown as [DocumentBatchOperation[]]
-    expect(operations).toHaveLength(43)
+    expect(operations).toHaveLength(17)
     // The pages go in the folders the port found.
     const folders = new Set(
       operations.map(({ properties }) => properties.folder).filter(Boolean),

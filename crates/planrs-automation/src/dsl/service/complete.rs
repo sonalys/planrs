@@ -757,12 +757,12 @@ mod tests {
             ]
         );
         assert_eq!(offered[0].kind, CompletionKind::Field);
-        assert_eq!(offered[0].detail, "yes or no");
+        assert_eq!(offered[0].detail, "true or false");
         assert_eq!((offered[0].from, offered[0].to), (5, 5));
         let is_empty = find(&offered, "is_empty");
         assert_eq!(is_empty.kind, CompletionKind::Function);
         assert_eq!(is_empty.insert, "is_empty()");
-        assert_eq!(is_empty.detail, "→ yes or no");
+        assert_eq!(is_empty.detail, "→ true or false");
     }
 
     #[test]
@@ -784,7 +784,7 @@ mod tests {
         }
         let contains = find(&offered, "contains");
         assert_eq!(contains.insert, "contains(");
-        assert_eq!(contains.detail, "text → yes or no");
+        assert_eq!(contains.detail, "text → true or false");
         assert_eq!(find(&offered, "length").detail, "→ a whole number");
         assert_eq!(find(&offered, "lower").insert, "lower()");
     }
@@ -877,7 +877,7 @@ mod tests {
         let from = "!task.label.lower().".encode_utf16().count();
         assert_eq!((offered[0].from, offered[0].to), (from, from + 2));
         let offered = at_end("tags.", None);
-        assert_eq!(find(&offered, "has").detail, "text → yes or no");
+        assert_eq!(find(&offered, "has").detail, "text → true or false");
         assert_eq!(find(&offered, "first").detail, "→ text");
         assert!(!labels(&offered).contains(&"contains"));
         assert!(labels(&at_end("(progress + 1).", None)).contains(&"round"));
@@ -917,7 +917,7 @@ mod tests {
         assert_eq!(if_else.detail, "if condition { value } else { other }");
         let contains = find(&all, "contains");
         assert_eq!(contains.insert, "contains(");
-        assert_eq!(contains.detail, "(text, text) → yes or no");
+        assert_eq!(contains.detail, "(text, text) → true or false");
         // Members of `time` are reached through it, not at the top.
         assert!(!labels(&all).iter().any(|label| label.starts_with("time.")));
         // An empty fragment: the cursor is where the completion goes.
@@ -956,7 +956,7 @@ mod tests {
         assert!(
             offered[..first_other]
                 .iter()
-                .all(|completion| completion.detail.ends_with("yes or no"))
+                .all(|completion| completion.detail.ends_with("true or false"))
         );
         let offered = at_end("task.", Some(&Type::String));
         assert_eq!(labels(&offered)[..3], ["label", "text", "to_string"]);
@@ -969,7 +969,7 @@ mod tests {
         assert_eq!(labels(&offered), ["checked", "label"]);
         assert_eq!(offered[0].kind, CompletionKind::Field);
         assert_eq!(offered[0].insert, "checked: ");
-        assert_eq!(offered[0].detail, "yes or no");
+        assert_eq!(offered[0].detail, "true or false");
         assert_eq!(
             labels(&at_end("#{ checked: true, ", Some(&task))),
             ["label"]

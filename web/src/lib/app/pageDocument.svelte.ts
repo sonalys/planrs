@@ -63,10 +63,7 @@ import { announceAutomationRuns } from './automationRuns'
 import { authState } from './auth.svelte'
 import { checklistEntriesState } from './checklistEntries.svelte'
 import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
-import {
-  checklistReorderState,
-  endChecklistDrag,
-} from './checklistReorder.svelte'
+import { endChecklistDrag } from './checklistReorder.svelte'
 import { connectionState } from './connection.svelte'
 import {
   applySubscriptionActivity,
@@ -77,7 +74,6 @@ import {
   schedulePageMetaRefresh,
   touchSelectedDocument,
 } from './documents.svelte'
-import { linkedChecklistState } from './linkedChecklist.svelte'
 import { clearNotices, noticesState, showNotice } from './notices.svelte'
 import { offlinePolicyFor, recordOfflineAccess } from './offline.svelte'
 import {
@@ -695,14 +691,20 @@ function createCollaboration(
     ) => {
       if (token !== connectToken || pageDocumentState.collabDoc !== doc) return
       if (origin === REMOTE_ORIGIN) return
+      let written: Uint8Array | undefined
       try {
         // The editor's document holds this update already; the copy beside
         // it has to hold the same, so nothing is checked or kept to undo.
-        pageDocumentState.crdt?.mergeTrustedUpdate(update)
+        // It is this device's own change, its undo and redo too: the
+        // automations it fires run, and what they wrote follows it
+        // (FR-AUTO-087).
+        written = pageDocumentState.crdt?.mergeLocalUpdate(update)
       } catch (error) {
         noticesState.editorError = errorText(error)
       }
       queueCollabUpdate(update, pageSocket, token)
+      if (written && !addsNothing(written)) sendPageUpdate(written)
+      else reportPageAutomations()
       scheduleMentionReconcile(token)
       // The block list changed along with the text (an action recorded in the
       // editor's history, or its undo or redo): show it, and send it at once.
@@ -776,9 +778,7 @@ export async function connectDocument(id: DocumentId): Promise<void> {
   pagePropertiesState.newPropertyValue = ''
   pagePropertiesState.newPropertyType = 'string'
   closeChecklistEntryEditor()
-  linkedChecklistState.checklistMigrationPage = null
   checklistEntriesState.checklistDraft = null
-  checklistEntriesState.pendingChecklistFocus = null
   stopReferenceValueSubscriptions()
   referencesState.richTextReferences = {}
   stopReferenceResolvers(true)
@@ -807,7 +807,6 @@ export async function connectDocument(id: DocumentId): Promise<void> {
     routingState.focusedSectionKey = null
     arrangeState.pageReorderMode = false
     arrangeState.arrangeActiveSection = null
-    checklistReorderState.pendingChecklistReorderFocus = null
     endChecklistDrag()
   }
   routingState.selectedId = id
@@ -872,11 +871,20 @@ export async function connectDocument(id: DocumentId): Promise<void> {
 
 let snapshotRefreshFrame: number | null = null
 
-/** Whether `transaction` changed the page's blocks or their order. */
+/**
+ * Whether `transaction` changed the page's blocks: the blocks, their order,
+ * where each lies, or their fields (DR-0060), such as a checklist's entries
+ * the editor added or its undo took back.
+ */
 function changesPageBlocks(doc: Y.Doc, transaction: Y.Transaction): boolean {
-  const { blocks, order } = pageBlockRoots(doc)
+  const { blocks, order, parents, fields } = pageBlockRoots(doc)
   const changed: ReadonlyMap<unknown, unknown> = transaction.changed
-  return changed.has(blocks) || changed.has(order)
+  return (
+    changed.has(blocks) ||
+    changed.has(order) ||
+    changed.has(parents) ||
+    changed.has(fields)
+  )
 }
 
 function scheduleSnapshotRefresh(): void {
@@ -969,6 +977,75 @@ export function applySectionValues(entries: Array<[string, unknown]>): void {
 }
 
 /**
+ * What a write of the open page's blocks did: whether an update of the page
+ * went out, and why a change was not made, if one was not: the core refused
+ * it, or the page cannot be written here. A write that changed nothing
+ * (`sent` false, `refused` null) is neither a failure nor a step of the
+ * page's history.
+ */
+export interface PageBlocksWrite {
+  sent: boolean
+  refused: unknown
+}
+
+/** Why a write of the open page's blocks was not tried (already shown). */
+const PAGE_NOT_WRITABLE = new Error('The page cannot be written here')
+
+/**
+ * DR-0060: change the open page's blocks through the core. `write` makes its
+ * changes to the page's WASM copy and hands each update to `made`; they go
+ * out as one update of the page, and the page shows them at once. What the
+ * copy took before a change the core refused goes out too, so the copy and
+ * the page never differ, and the refusal is shown. Nothing is sent when the
+ * page cannot be written here (read-only, not connected: refused, and said
+ * so) or nothing changed.
+ */
+export function writePageBlocksOutcome(
+  write: (document: WasmCrdtDocument, made: (update: Uint8Array) => void) => void,
+): PageBlocksWrite {
+  const document = pageDocumentState.crdt
+  if (!document) return { sent: false, refused: PAGE_NOT_WRITABLE }
+  if (!requireLocalWrite()) return { sent: false, refused: PAGE_NOT_WRITABLE }
+  if (!pageDocumentState.socket) {
+    noticesState.editorError = 'Connect to a page before editing'
+    return { sent: false, refused: PAGE_NOT_WRITABLE }
+  }
+  const updates: Uint8Array[] = []
+  let refused: unknown = null
+  try {
+    write(document, (update) => {
+      // A write that changed nothing gives an update holding nothing.
+      if (!addsNothing(update)) updates.push(update)
+    })
+  } catch (error) {
+    refused = error
+  }
+  if (updates.length > 0) {
+    sendPageUpdate(
+      updates.length === 1
+        ? (updates[0] as Uint8Array)
+        : Y.mergeUpdates(updates),
+    )
+    refreshSnapshot()
+    touchSelectedDocument()
+  }
+  if (refused !== null) noticesState.editorError = errorText(refused)
+  return { sent: updates.length > 0, refused }
+}
+
+/**
+ * `writePageBlocksOutcome`, as whether an update of the page went out: true
+ * for a change the page took, in part too (the refusal of the rest is
+ * shown), so its caller records the step an undo takes back; false when
+ * nothing changed or nothing could be written.
+ */
+export function writePageBlocks(
+  write: (document: WasmCrdtDocument, made: (update: Uint8Array) => void) => void,
+): boolean {
+  return writePageBlocksOutcome(write).sent
+}
+
+/**
  * Send an update the WASM replica of the open page made, and give it to the
  * replica the editor is bound to as well, so the two never differ (DR-0026).
  */
@@ -983,10 +1060,16 @@ export function sendPageUpdate(update: Uint8Array): void {
     Y.applyUpdate(pageDocumentState.collabDoc, update, REMOTE_ORIGIN)
   // FR-COLLAB-032: a property or a block may name a member.
   if (!addsNothing(update)) scheduleMentionReconcile(connectToken)
-  // FR-AUTO-015: the update carries what the automations the change ran
-  // wrote; say what they did.
+  reportPageAutomations()
+}
+
+/**
+ * FR-AUTO-015: says what the automations a change of the page ran did (the
+ * update carries what they wrote); FR-AUTO-044, FR-AUTO-087: hands on what
+ * the change did, for the automations the device runs beside it.
+ */
+function reportPageAutomations(): void {
   announceAutomationRuns(pageDocumentState.crdt?.takeAutomationRuns())
-  // FR-AUTO-044: what it changed, for automations that use other documents.
   const pageId = routingState.selectedId
   const changes = pageDocumentState.crdt?.takeLocalChanges()
   if (pageId && changes) reportLocalChanges(pageId, changes)
@@ -1006,7 +1089,6 @@ export function closeSelectedPage(): void {
   routingState.focusedSectionKey = null
   arrangeState.pageReorderMode = false
   arrangeState.arrangeActiveSection = null
-  checklistReorderState.pendingChecklistReorderFocus = null
   endChecklistDrag()
   pageDocumentState.crdt = null
   pageDocumentState.initialLoaded = false
@@ -1034,9 +1116,7 @@ export function closeSelectedPage(): void {
   pagePropertiesState.newPropertyValue = ''
   pagePropertiesState.newPropertyType = 'string'
   closeChecklistEntryEditor()
-  linkedChecklistState.checklistMigrationPage = null
   checklistEntriesState.checklistDraft = null
-  checklistEntriesState.pendingChecklistFocus = null
   stopReferenceValueSubscriptions()
   stopReferenceResolvers(true)
   stopTableSubscriptions()

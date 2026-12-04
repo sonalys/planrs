@@ -1,29 +1,49 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
+import { flushSync } from 'svelte'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SectionContent } from '@/lib/editor/sectionContent'
 import type { DocumentId, SectionId } from '@/lib/models/ids'
-import type { PageSectionEntry } from '@/lib/models/types'
+import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import ViewBlockPreview from './ViewBlockPreview.svelte'
 import {
   loadCanvasPreview,
   loadChecklistPreview,
+  loadEntryChecklistPreview,
   loadTablePreview,
   textPreviewLines,
 } from './viewPreviews'
 
 const contents = vi.hoisted(() => new Map<string, SectionContent>())
-
-vi.mock('@/lib/app/viewSources.svelte', () => ({
-  viewSourceSectionContent: (_page: string, block: string) =>
-    contents.get(block) ?? null,
+/** The entries of each checklist of the source page, by block; reactive. */
+const inside = vi.hoisted(() => ({
+  blocks: null as Map<string, readonly CoreBlock[]> | null,
 }))
+
+vi.mock('@/lib/app/viewSources.svelte', async () => {
+  const { SvelteMap } = await import('svelte/reactivity')
+  const blocks = new SvelteMap<string, readonly CoreBlock[]>()
+  inside.blocks = blocks
+  return {
+    viewSourceSectionContent: (_page: string, block: string) =>
+      contents.get(block) ?? null,
+    viewSourceBlocksInside: (_page: string, block: string) =>
+      blocks.get(block) ?? [],
+  }
+})
 
 vi.mock('./viewPreviews', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./viewPreviews')>()),
   loadChecklistPreview: vi.fn(),
+  loadEntryChecklistPreview: vi.fn(),
   loadTablePreview: vi.fn(),
   loadCanvasPreview: vi.fn(),
 }))
+
+/** Set the entries the source page holds inside checklist `block`. */
+function setEntries(block: string, entries: readonly CoreBlock[]): void {
+  if (!inside.blocks) throw new Error('the view sources mock is not loaded')
+  inside.blocks.set(block, entries)
+}
 
 const PAGE = '00000000-0000-4000-8000-000000000001' as DocumentId
 const id = (n: number) =>
@@ -35,7 +55,9 @@ function preview(block: PageSectionEntry) {
 
 beforeEach(() => {
   contents.clear()
+  inside.blocks?.clear()
   vi.mocked(loadChecklistPreview).mockReset()
+  vi.mocked(loadEntryChecklistPreview).mockReset()
   vi.mocked(loadTablePreview).mockReset()
   vi.mocked(loadCanvasPreview).mockReset()
 })
@@ -133,6 +155,86 @@ describe('ViewBlockPreview', () => {
     expect(screen.getByText('Buy milk, Call Ana')).toHaveClass(
       'view-block-summary',
     )
+  })
+
+  // FR-SECTION-117
+  it('previews a checklist whose entries are blocks of its page, and follows a change to them', async () => {
+    const entry = (id: string, label: string, checked = false): CoreBlock => ({
+      id,
+      type: 'entry',
+      parent: 'c2',
+      label,
+      checked,
+    })
+    // Each entry as its label and tick, as the real loader reads them.
+    vi.mocked(loadEntryChecklistPreview).mockImplementation(async (blocks) => ({
+      entries: blocks.map((block) => ({
+        id: block.id,
+        label: String(block.label),
+        done: block.checked === true,
+      })),
+      total: blocks.length,
+    }))
+    const first = [entry('e1', 'Buy milk'), entry('e2', 'Call Ana', true)]
+    setEntries('c2', first)
+    const { container } = preview({ id: 'c2' as SectionId, type: 'checklist' })
+
+    await waitFor(() =>
+      expect(container.querySelectorAll('.view-block-entry')).toHaveLength(2),
+    )
+    expect(loadChecklistPreview).not.toHaveBeenCalled()
+    expect(loadEntryChecklistPreview).toHaveBeenLastCalledWith(first)
+    const labels = () =>
+      Array.from(container.querySelectorAll('.view-block-entry'), (row) => [
+        row.textContent?.replace(/\s+/g, ' ').trim(),
+        row.classList.contains('done'),
+      ])
+    expect(labels()).toEqual([
+      ['Buy milk', false],
+      ['✓ Call Ana', true],
+    ])
+    expect(container.querySelector('.view-block-caption')).toHaveTextContent(
+      'Checklist 2 entries',
+    )
+
+    // A tick and a new entry on the source page: the preview is read again,
+    // and keeps what it shows meanwhile instead of drawing placeholders.
+    const next = [
+      entry('e1', 'Buy milk', true),
+      entry('e2', 'Call Ana', true),
+      entry('e3', 'Book flights'),
+    ]
+    setEntries('c2', next)
+    flushSync()
+    expect(container.querySelector('.skeleton')).toBeNull()
+    expect(loadEntryChecklistPreview).toHaveBeenLastCalledWith(next)
+    await waitFor(() =>
+      expect(container.querySelectorAll('.view-block-entry')).toHaveLength(3),
+    )
+    expect(labels()).toEqual([
+      ['✓ Buy milk', true],
+      ['✓ Call Ana', true],
+      ['Book flights', false],
+    ])
+    expect(container.querySelector('.view-block-caption')).toHaveTextContent(
+      'Checklist 3 entries',
+    )
+  })
+
+  // FR-SECTION-117
+  it('says a checklist with no entries on its page has none', async () => {
+    vi.mocked(loadEntryChecklistPreview).mockResolvedValue({
+      entries: [],
+      total: 0,
+    })
+    const { container } = preview({ id: 'c3' as SectionId, type: 'checklist' })
+
+    await waitFor(() =>
+      expect(container.querySelector('.view-block-empty')).toHaveTextContent(
+        'No entries',
+      ),
+    )
+    expect(loadEntryChecklistPreview).toHaveBeenCalledWith([])
   })
 
   // FR-SECTION-078

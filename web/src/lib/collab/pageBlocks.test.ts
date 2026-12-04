@@ -1,7 +1,14 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import * as Y from 'yjs'
-import { initWasm, parseSnapshot, WasmCrdtDocument } from '@/lib/api/wasm'
 import {
+  initWasm,
+  parseSnapshot,
+  readBlock,
+  readBlocksInside,
+  WasmCrdtDocument,
+} from '@/lib/api/wasm'
+import {
+  addPageBlocks,
   insertPageBlock,
   movePageBlock,
   movePageBlocksAfter,
@@ -9,11 +16,16 @@ import {
   type PageBlockRoots,
   pageBlockIndex,
   pageBlockRoots,
+  pageBlockTypes,
   REMOTE_ORIGIN,
+  registerEntryPages,
   removePageBlock,
+  removePageBlockTrees,
   repairPageBlocks,
   setPageBlock,
   setPageBlocks,
+  setPageReference,
+  shownBlockParents,
   shownPageBlocks,
 } from './pageBlocks'
 
@@ -155,13 +167,18 @@ describe('page blocks written through the JavaScript replica', () => {
     const { doc, wasm, jsIds, ids } = page([heading, text])
     // What the app does for a write the WASM replica still makes: send it,
     // and apply it to the JavaScript replica as an update from elsewhere.
-    const update = wasm.setSection('checklist', JSON.stringify([{ $ref: 'e1' }]))
+    const update = wasm.setSection(
+      'checklist',
+      JSON.stringify([{ $ref: 'e1' }]),
+    )
     Y.applyUpdate(doc, update, REMOTE_ORIGIN)
     Y.applyUpdate(doc, wasm.removePageBlock(0), REMOTE_ORIGIN)
 
     expect(jsIds()).toEqual(['b4'])
     expect(ids()).toEqual(jsIds())
-    expect(doc.getMap('map:sections').get('checklist')).toEqual([{ $ref: 'e1' }])
+    expect(doc.getMap('map:sections').get('checklist')).toEqual([
+      { $ref: 'e1' },
+    ])
   })
 })
 
@@ -343,5 +360,422 @@ describe('page blocks changed by two people at once', () => {
       'type',
       'value',
     ])
+  })
+})
+
+/*
+ * DR-0060: a checklist's entries are blocks inside the checklist block, each
+ * with its fields in `map:fields`. The page's blocks are the ones at the top
+ * (FR-COLLAB-036), and removing a block removes what lies inside it, where
+ * each lay, and their fields (FR-COLLAB-037), the same on both replicas.
+ */
+describe('blocks inside a block', () => {
+  const entry = (id: string, label: string, checked = false) => ({
+    block: { id, type: 'entry', checked, label, indent: 0 },
+    parent: 'b2',
+  })
+
+  /** A page with a heading, a checklist of two entries, and a text block. */
+  function checklistPage() {
+    const held = page([heading, checklist, text])
+    const added = held.wasm.addBlocks(
+      JSON.stringify([entry('e1', 'One'), entry('e2', 'Two', true)]),
+    )
+    Y.applyUpdate(held.doc, added, REMOTE_ORIGIN)
+    const roots = () => pageBlockRoots(held.doc)
+    return { ...held, roots }
+  }
+
+  it('reads the blocks at the top as the page, and the entries inside the checklist', () => {
+    // FR-COLLAB-034, FR-COLLAB-035, FR-COLLAB-036
+    const { wasm, ids, jsIds, roots } = checklistPage()
+    expect(jsIds()).toEqual(['b1', 'b2', 'b4'])
+    expect(ids()).toEqual(jsIds())
+    expect(pageBlockIndex(roots(), 'e1')).toBe(-1)
+    expect(roots().fields.get('e2|checked')).toBe(true)
+    expect(roots().blocks.get('e2')).toEqual({ id: 'e2', type: 'entry' })
+    expect(readBlocksInside(wasm, 'b2')).toEqual([
+      {
+        id: 'e1',
+        type: 'entry',
+        checked: false,
+        label: 'One',
+        indent: 0,
+        parent: 'b2',
+      },
+      {
+        id: 'e2',
+        type: 'entry',
+        checked: true,
+        label: 'Two',
+        indent: 0,
+        parent: 'b2',
+      },
+    ])
+    expect(readBlock(wasm, 'e1')?.parent).toBe('b2')
+    expect(readBlock(wasm, 'missing')).toBeNull()
+    expect(parseSnapshot(wasm).inside?.b2?.map(({ id }) => id)).toEqual([
+      'e1',
+      'e2',
+    ])
+  })
+
+  it('moves and inserts page blocks by their place among the blocks at the top', () => {
+    // FR-COLLAB-036
+    const { write, ids, jsIds, wasm, roots } = checklistPage()
+    write((current) => movePageBlock(current, 'b4', 1))
+    expect(jsIds()).toEqual(['b1', 'b4', 'b2'])
+    expect(ids()).toEqual(jsIds())
+    write((current) => insertPageBlock(current, table, 3))
+    expect(ids()).toEqual(['b1', 'b4', 'b2', 'b3'])
+    expect(readBlocksInside(wasm, 'b2').map(({ id }) => id)).toEqual([
+      'e1',
+      'e2',
+    ])
+
+    // A block written at the top no longer lies where it lay.
+    write((current) => {
+      current.parents.set('b3', 'b2')
+      insertPageBlock(current, { ...table }, 0)
+    })
+    expect(roots().parents.has('b3')).toBe(false)
+  })
+
+  it('removes a checklist with its entries, where they lay, and their fields in one update', () => {
+    // FR-COLLAB-037
+    const { write, sent, structural, ids, wasm, roots } = checklistPage()
+    write((current) => expect(removePageBlock(current, 'b2')).toBe(true))
+    expect(sent).toHaveLength(1)
+    expect(structural).toEqual([true])
+    expect(ids()).toEqual(['b1', 'b4'])
+    expect(roots().order.toArray()).toEqual(['b1', 'b4'])
+    expect([...roots().blocks.keys()].toSorted()).toEqual(['b1', 'b4'])
+    expect(roots().parents.size).toBe(0)
+    expect(roots().fields.size).toBe(0)
+    expect(readBlock(wasm, 'e1')).toBeNull()
+    expect(readBlocksInside(wasm, 'b2')).toEqual([])
+  })
+
+  it('removes several trees at once and counts the blocks removed', () => {
+    // FR-COLLAB-037
+    const { write, ids, roots } = checklistPage()
+    write((current) =>
+      expect(removePageBlockTrees(current, ['b2', 'b4', 'gone'])).toBe(4),
+    )
+    expect(ids()).toEqual(['b1'])
+    expect(roots().fields.size).toBe(0)
+  })
+
+  it('brings a removed checklist back with its entries and their fields on undo', () => {
+    // FR-COLLAB-037: the editor's history tracks every root a removal writes.
+    const { doc, write, ids, wasm } = checklistPage()
+    const undo = new Y.UndoManager(pageBlockTypes(doc), {
+      trackedOrigins: new Set([PAGE_STRUCTURE_ORIGIN]),
+    })
+    write((current) => removePageBlock(current, 'b2'))
+    expect(ids()).toEqual(['b1', 'b4'])
+    undo.undo()
+    expect(ids()).toEqual(['b1', 'b2', 'b4'])
+    expect(readBlocksInside(wasm, 'b2').map(({ label }) => label)).toEqual([
+      'One',
+      'Two',
+    ])
+  })
+
+  it('adds entries with where they lie, their places, and their fields in the editor transaction, as the core reads them', () => {
+    // FR-CHECK-070, FR-COLLAB-033, FR-COLLAB-035: one transaction of the
+    // JavaScript replica, so the editor's history holds it as one step.
+    const { doc, write, sent, structural, wasm, roots, jsIds } = checklistPage()
+    const undo = new Y.UndoManager(pageBlockTypes(doc), {
+      trackedOrigins: new Set([PAGE_STRUCTURE_ORIGIN]),
+    })
+    write((current) =>
+      expect(
+        addPageBlocks(current, [
+          {
+            block: { id: 'e3', type: 'entry', checked: true, label: '<p>Three</p>', indent: 1 },
+            parent: 'b2',
+            before: 'e2',
+          },
+          {
+            block: { id: 'e4', type: 'entry', checked: false, label: 'Four', parent: 'b9' },
+            parent: 'b2',
+          },
+          // Its parent is not shown, nor added before it: left out.
+          { block: { id: 'e5', type: 'entry', label: 'Five' }, parent: 'gone' },
+        ]),
+      ).toBe(2),
+    )
+    expect(sent).toHaveLength(1)
+    expect(structural).toEqual([true])
+    expect(jsIds()).toEqual(['b1', 'b2', 'b4'])
+    expect(roots().blocks.get('e3')).toEqual({ id: 'e3', type: 'entry' })
+    expect(roots().fields.get('e3|label')).toBe('<p>Three</p>')
+    expect(roots().parents.get('e4')).toBe('b2')
+    expect(readBlocksInside(wasm, 'b2')).toEqual([
+      { id: 'e1', type: 'entry', checked: false, label: 'One', indent: 0, parent: 'b2' },
+      { id: 'e3', type: 'entry', checked: true, label: '<p>Three</p>', indent: 1, parent: 'b2' },
+      { id: 'e2', type: 'entry', checked: true, label: 'Two', indent: 0, parent: 'b2' },
+      // FR-COLLAB-040: a missing declared field reads as its zero value.
+      { id: 'e4', type: 'entry', checked: false, label: 'Four', indent: 0, parent: 'b2' },
+    ])
+
+    // A block the document shows is changed in its place; a null field goes.
+    write((current) =>
+      addPageBlocks(current, [
+        { block: { id: 'e3', type: 'entry', indent: null }, parent: 'b2', before: 'e1' },
+      ]),
+    )
+    expect(readBlocksInside(wasm, 'b2').map(({ id }) => id)).toEqual([
+      'e1',
+      'e3',
+      'e2',
+      'e4',
+    ])
+    expect(readBlock(wasm, 'e3')).toEqual({
+      id: 'e3',
+      type: 'entry',
+      checked: true,
+      label: '<p>Three</p>',
+      indent: 0,
+      parent: 'b2',
+    })
+
+    // The editor's undo takes the steps back, fields and places included.
+    while (undo.canUndo()) undo.undo()
+    expect(readBlocksInside(wasm, 'b2').map(({ id }) => id)).toEqual(['e1', 'e2'])
+    expect(roots().fields.has('e3|label')).toBe(false)
+  })
+
+  it('puts a removed entry back whole at the place asked for', () => {
+    // FR-CHECK-069, FR-CHECK-070: a place the order kept for the gone block
+    // is not its.
+    const { write, wasm, roots } = checklistPage()
+    write((current) => {
+      removePageBlockTrees(current, ['e1'])
+      current.order.push(['e1'])
+    })
+    write((current) =>
+      addPageBlocks(current, [
+        { block: { id: 'e1', type: 'entry', label: 'Again' }, parent: 'b2', before: 'e2' },
+      ]),
+    )
+    expect(roots().order.toArray().filter((id) => id === 'e1')).toHaveLength(1)
+    expect(readBlocksInside(wasm, 'b2').map(({ id, label }) => [id, label])).toEqual([
+      ['e1', 'Again'],
+      ['e2', 'Two'],
+    ])
+  })
+
+  it('registers the pages added entries point at as the core does, and the core reads the register', () => {
+    // FR-CHECK-071, FR-CHECK-047, DR-0060: the register written beside the
+    // entries in the editor's transaction.
+    const { doc, write, wasm, sent } = checklistPage()
+    const before = wasm.encodeState()
+    const pointed = '0190a000-0000-7000-8000-000000000e01'
+    const blocks = [
+      {
+        block: {
+          id: 'e3',
+          type: 'entry',
+          page: { $ref: pointed, label: 'title', done: 'done' },
+        },
+        parent: 'b2',
+      },
+      { block: { id: 'e4', type: 'entry', label: 'Own' }, parent: 'b2' },
+    ]
+    write((current) => {
+      addPageBlocks(current, blocks)
+      registerEntryPages(doc, blocks)
+    })
+    expect(JSON.parse(wasm.references())).toEqual({ [pointed]: 'properties' })
+    expect(readBlock(wasm, 'e3')?.page).toEqual({
+      $ref: pointed,
+      label: 'title',
+      done: 'done',
+    })
+    // A copy that checks what it takes, as the server does, takes it too.
+    const checked = new WasmCrdtDocument()
+    checked.loadSnapshot(before)
+    for (const update of sent) checked.applyUpdate(update)
+    expect(JSON.parse(checked.references())).toEqual({ [pointed]: 'properties' })
+    // The same need again writes nothing.
+    const count = sent.length
+    write(() => setPageReference(doc, pointed, 'properties'))
+    expect(sent).toHaveLength(count)
+  })
+
+  it('keeps what lies inside a listed block, with its fields and order, when the page blocks are set', () => {
+    // FR-COLLAB-036
+    const { write, ids, wasm, roots } = checklistPage()
+    write((current) => {
+      current.fields.set('gone|label', 'left behind')
+      setPageBlocks(current, [text, checklist])
+    })
+    expect(ids()).toEqual(['b4', 'b2'])
+    expect(readBlocksInside(wasm, 'b2').map(({ id }) => id)).toEqual([
+      'e1',
+      'e2',
+    ])
+    expect(roots().fields.get('e2|checked')).toBe(true)
+    expect(roots().fields.has('gone|label')).toBe(false)
+    expect(roots().blocks.has('b1')).toBe(false)
+
+    // A block left out goes with what lies inside it.
+    write((current) => setPageBlocks(current, [text]))
+    expect(ids()).toEqual(['b4'])
+    expect([...roots().blocks.keys()]).toEqual(['b4'])
+    expect(roots().parents.size).toBe(0)
+    expect(roots().fields.size).toBe(0)
+  })
+
+  it('shows at the top what lies inside a block that is gone, and opens a loop of parents as the core does', () => {
+    // FR-COLLAB-026
+    const { write, ids, jsIds, roots } = checklistPage()
+    write((current) => {
+      current.parents.set('b1', 'b4')
+      current.parents.set('b4', 'b1')
+      current.parents.set('e1', 'nowhere')
+    })
+    expect(jsIds()).toEqual(['b1', 'b2', 'e1'])
+    expect(ids()).toEqual(jsIds())
+    expect(
+      shownBlockParents(roots().parents, new Set(['b1', 'b4', 'b2', 'e1'])),
+    ).toEqual(new Map([['b4', 'b1']]))
+  })
+})
+
+/*
+ * DR-0067: a page block is written as what changed from the block as the
+ * page showed it. A name the app does not know, and a value shown as its
+ * zero value and not edited, stay as stored.
+ */
+describe('a page block written over a block the app does not wholly read', () => {
+  function stored(blocks: Array<Record<string, unknown>>) {
+    const doc = new Y.Doc()
+    const roots = pageBlockRoots(doc)
+    for (const block of blocks) roots.blocks.set(block.id as string, block as never)
+    roots.order.insert(0, blocks.map((block) => block.id as string))
+    return roots
+  }
+
+  // FR-SECTION-120
+  it('keeps names the app does not own and values it showed as zero values', () => {
+    const roots = stored([
+      {
+        id: 'h',
+        type: 'heading',
+        level: 'big',
+        value: 'Title',
+        color: { hue: 3 },
+        image: 7,
+      },
+    ])
+    // The page shows level 2 and no image; the writer changes the text only.
+    expect(
+      setPageBlock(roots, { id: 'h', type: 'heading', value: 'New title' }),
+    ).toBe(true)
+    expect(roots.blocks.get('h')).toEqual({
+      id: 'h',
+      type: 'heading',
+      level: 'big',
+      value: 'New title',
+      color: { hue: 3 },
+      image: 7,
+    })
+    // An edited name is stored with the right type.
+    setPageBlock(roots, { id: 'h', type: 'heading', value: 'New title', level: 3 })
+    expect(roots.blocks.get('h')).toMatchObject({ level: 3, color: { hue: 3 } })
+  })
+
+  it('writes only what differs from the block the page showed, keeping another writer\'s change', () => {
+    const roots = stored([
+      { id: 'v', type: 'view', draft: true, view: { $ref: 'p1', block: 'b' } },
+    ])
+    const shown = { id: 'v', type: 'view', draft: true, view: { $ref: 'p1', block: 'b' } }
+    // Someone else points the view elsewhere meanwhile.
+    roots.blocks.set('v', { id: 'v', type: 'view', draft: true, view: { $ref: 'p2', block: 'c' } })
+    // This writer only takes the draft away.
+    setPageBlock(roots, { id: 'v', type: 'view', view: shown.view }, shown)
+    expect(roots.blocks.get('v')).toEqual({
+      id: 'v',
+      type: 'view',
+      view: { $ref: 'p2', block: 'c' },
+    })
+  })
+
+  // FR-COLLAB-042
+  it('drops the fields the old type declared when a write changes the type', () => {
+    const roots = stored([{ id: 'e', type: 'entry' }])
+    roots.fields.set('e|checked', true)
+    roots.fields.set('e|label', 'x')
+    roots.fields.set('e|custom', 1)
+    setPageBlock(roots, { id: 'e', type: 'view' })
+    expect(roots.blocks.get('e')).toEqual({ id: 'e', type: 'view' })
+    expect([...roots.fields.keys()]).toEqual(['e|custom'])
+  })
+
+  it('merges a listed block the map holds when the page blocks are set', () => {
+    const roots = stored([{ id: 't', type: 'text', value: 5, extra: 'kept' }])
+    setPageBlocks(roots, [
+      { id: 't', type: 'text', value: '' },
+      { id: 'n', type: 'text', value: 'new' },
+    ])
+    expect(roots.blocks.get('t')).toEqual({ id: 't', type: 'text', value: 5, extra: 'kept' })
+    expect(roots.blocks.get('n')).toEqual({ id: 'n', type: 'text', value: 'new' })
+  })
+
+  it('skips a record that is no object or whose id is not its key', () => {
+    const doc = new Y.Doc()
+    const roots = pageBlockRoots(doc)
+    roots.blocks.set('a', { id: 'a', type: 'text', value: '' })
+    roots.blocks.set('s', 'not a block' as never)
+    roots.blocks.set('m', { id: 'other', type: 'text', value: '' })
+    roots.blocks.set('l', [1, 2] as never)
+    roots.order.insert(0, ['s', 'a', 'm', 'l'])
+    expect(shownPageBlocks(roots).map((block) => block.id)).toEqual(['a'])
+    expect(pageBlockIndex(roots, 'm')).toBe(-1)
+  })
+})
+
+// DR-0067: Yjs stores a plain value by what its `constructor` is, so the app
+// cannot write a record whose own top-level name is `constructor`; another
+// writer (the core) can. The app's write of such a block still succeeds.
+describe('a block whose record holds a name the app cannot write', () => {
+  it('writes the block, leaving that one name out and keeping every other', () => {
+    const { doc, wasm, write } = page([heading])
+    wasm.insertPageBlock(
+      1,
+      JSON.stringify({ id: 'c1', type: 'text', value: 'peer', constructor: 'peer', extra: { constructor: 'deep' } }),
+    )
+    Y.applyUpdate(doc, wasm.encodeState(), REMOTE_ORIGIN)
+    const roots = pageBlockRoots(doc)
+    expect(Object.hasOwn(roots.blocks.get('c1') ?? {}, 'constructor')).toBe(true)
+
+    // A write that changes nothing writes nothing, so the name stays.
+    write((roots) => setPageBlock(roots, { id: 'c1', type: 'text', value: 'peer' }))
+    expect(roots.blocks.get('c1')?.constructor).toBe('peer')
+
+    expect(() =>
+      write((roots) => setPageBlock(roots, { id: 'c1', type: 'text', value: 'mine' })),
+    ).not.toThrow()
+    expect(roots.blocks.get('c1')).toEqual({
+      id: 'c1',
+      type: 'text',
+      value: 'mine',
+      extra: { constructor: 'deep' },
+    })
+    expect(parseSnapshot(wasm).blocks?.[1]).toMatchObject({ id: 'c1', value: 'mine' })
+
+    // A block the app puts back with such a name is written without it.
+    expect(() =>
+      write((roots) => {
+        setPageBlocks(roots, [heading, { id: 'c1', type: 'text', value: 'again', constructor: 'x' }])
+        insertPageBlock(roots, { id: 'c2', type: 'text', value: '', constructor: 'x' }, 0)
+        addPageBlocks(roots, [{ block: { id: 'c3', type: 'text', value: '', constructor: 'x' } }])
+      }),
+    ).not.toThrow()
+    expect(roots.blocks.get('c2')).toEqual({ id: 'c2', type: 'text', value: '' })
+    expect(roots.blocks.get('c3')).toEqual({ id: 'c3', type: 'text', value: '' })
   })
 })

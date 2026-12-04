@@ -29,7 +29,6 @@ import { closeChecklistEntryEditor } from './checklistEntryEditor.svelte'
 import { connectionState, workspace } from './connection.svelte'
 import { documentsState, pageTitle, userLabel } from './documents.svelte'
 import { layoutState } from './layout.svelte'
-import { linkedChecklistState } from './linkedChecklist.svelte'
 import { noticesState, showNotice, showWarning } from './notices.svelte'
 import { offlinePolicyFor } from './offline.svelte'
 import {
@@ -452,9 +451,7 @@ export async function selectPage(id: DocumentId): Promise<void> {
   const folderId = workspaceIndexState.pageFolderMap[id]
   if (folderId) routingState.selectedFolderId = folderId
   closeChecklistEntryEditor()
-  linkedChecklistState.checklistMigrationPage = null
   checklistEntriesState.checklistDraft = null
-  checklistEntriesState.pendingChecklistFocus = null
   tableCellsState.tableCellEdit = null
   tableColumnsState.tableColumnEditor = null
   tableColumnsState.tableColumnMenu = null

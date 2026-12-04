@@ -298,13 +298,32 @@ export interface PageSectionEntry {
   draft?: boolean
 }
 
+/**
+ * A block read whole from the core (DR-0060, FR-COLLAB-034): the block as
+ * stored, each of its fields under its name (an entry's `checked`, `label`,
+ * and `indent`), and `parent`, the block it lies inside, when it lies inside
+ * one.
+ */
+export interface CoreBlock {
+  id: string
+  type?: string
+  parent?: string
+  [field: string]: unknown
+}
+
 export interface Snapshot {
   shape: Shape | null
   sections: Record<string, unknown>
   properties: Record<string, unknown>
+  /** The page's blocks: the shown blocks at the top, in order (FR-COLLAB-036). */
   blocks?: PageSectionEntry[] | null
   /** The shown block each shown block lies inside, by id (DR-0060). */
   parents?: Record<string, string>
+  /**
+   * The shown blocks that lie inside another, by the block they lie inside,
+   * each list in display order and each block read whole (FR-COLLAB-035).
+   */
+  inside?: Record<string, CoreBlock[]>
 }
 
 export const MAX_REFERENCE_INDENT = 3
@@ -397,7 +416,6 @@ export interface PageTemplateOptions {
   intro: string
   introHeading?: string
   introHeadingLevel?: HeadingLevel
-  checklist: Array<{ label: string; done: boolean }>
   extraText?: Array<{
     value: string
     heading?: string
@@ -406,8 +424,6 @@ export interface PageTemplateOptions {
   table?: TableSectionConfig
   tableHeading?: string
   tableHeadingLevel?: HeadingLevel
-  linkedChecklist?: { id: DocumentId; section: string }
-  includeChecklist?: boolean
   properties?: Record<string, string>
   userProperties?: Record<string, unknown>
 }

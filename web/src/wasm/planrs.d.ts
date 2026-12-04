@@ -34,8 +34,10 @@ export class WasmCrdtDocument {
     addBlocks(blocks_json: string): Uint8Array;
     /**
      * Writes what an automation run returned for this document
-     * (`[{ property, value }]`, `null` removing it), all or nothing,
-     * running no automation (FR-AUTO-013, FR-AUTO-041).
+     * (`[{ property, value }]`, `null` removing it; `{ block, property,
+     * value }` a field of a block of the page, DR-0066), all or
+     * nothing, running no automation (FR-AUTO-013, FR-AUTO-041,
+     * FR-AUTO-084).
      */
     applyAutomationWrites(writes_json: string): Uint8Array;
     applyUpdate(update: Uint8Array | number[]): void;
@@ -50,6 +52,16 @@ export class WasmCrdtDocument {
      * definition (DR-0062).
      */
     automations(): string;
+    /**
+     * The shown block `id` read whole as JSON, or `null` when the
+     * document does not show it (FR-COLLAB-034).
+     */
+    block(id: string): string;
+    /**
+     * The shown blocks inside the block `parent`, in display order,
+     * each read whole, as a JSON array (FR-COLLAB-035).
+     */
+    blocksInside(parent: string): string;
     defineShape(name: string, sections_json: string): Uint8Array;
     /**
      * Encodes the complete merged CRDT state. The offline cache stores this
@@ -67,6 +79,15 @@ export class WasmCrdtDocument {
      * The ids of the members this document tags, as a JSON array.
      */
     mentions(): string;
+    /**
+     * Merges an update the page's editor made and already holds, its
+     * undo and redo included, as this copy's own change (DR-0066): the
+     * automations it fires run, and the update of what they wrote is
+     * returned for the caller to send after the editor's (the empty
+     * update when they wrote nothing). Their runs and the change are
+     * taken with `takeAutomationRuns` and `takeLocalChanges`.
+     */
+    mergeLocalUpdate(update: Uint8Array | number[]): Uint8Array;
     /**
      * Merges an update the server stored, or one the editor bound to
      * this copy already holds, without the copy of the whole document
@@ -121,7 +142,7 @@ export class WasmCrdtDocument {
      */
     removeBlockTrees(ids_json: string): Uint8Array;
     /**
-     * Removes a block, its place, and where it lay.
+     * Removes a block, its place, where it lay, and its fields.
      */
     removeBlock(id: string): Uint8Array;
     /**
@@ -139,6 +160,13 @@ export class WasmCrdtDocument {
      * refused (FR-AUTO-007).
      */
     setAutomation(id: string, value_json: string): Uint8Array;
+    /**
+     * Sets fields of a shown block one by one, in one update
+     * (FR-COLLAB-033): `fields_json` is an object from a field's name
+     * to its value, `null` removing it. A block the document does not
+     * show is left alone, and the update is empty.
+     */
+    setBlockFields(id: string, fields_json: string): Uint8Array;
     /**
      * Puts a block inside another, or at the top.
      */
@@ -169,10 +197,15 @@ export class WasmCrdtDocument {
      */
     takeAutomationRuns(): string;
     /**
-     * The properties this copy's own writes changed since the last
-     * call, as a JSON object from the name to the value before the
-     * change (`null`: none): what automations of other documents may
-     * watch, and what they read as `old` (FR-AUTO-044, FR-AUTO-053).
+     * What this copy's own writes changed since the last call, as JSON
+     * (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
+     * before }, fields?: { block: { field: before } }, inside?: {
+     * block: [{ id, page? }] }, automations?: [id] }`, each value before
+     * the first change (`null`: none), `inside` the entries a block held
+     * before its entries changed, `automations` those of this document
+     * the changes may fire that use another document, left to the
+     * device; `{}` when nothing changed. A value written back to what it
+     * was is not there.
      */
     takeLocalChanges(): string;
 }
@@ -244,20 +277,26 @@ export function localCredentialVerifier(password: string, salt: string): string;
 
 /**
  * Runs an automation against values gathered from the documents it
- * names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
- * changed?, old? }]` (`changed` with `old`, the value before the change
+ * names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
+ * value, changed?, old? }]` (`block` with `property` a field of a block
+ * of the automation's document, DR-0066; `changed` with `old`, the value before the change
  * that fired it, `null` for none: FR-AUTO-053),
  * `members_json` the members of its lists by the list's name, each a
  * member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
- * DR-0065; `{}` for none),
+ * DR-0065; `{}` for none), `members_before_json` the members each list
+ * held before the change, which a list gets and loses members by and
+ * `old` reads (DR-0066; a list it does not name held what it holds
+ * now, `{}` for all),
  * `fired_json` `{ kind: "schedule" }` for a schedule; for a change
  * anything else, and the trigger it fires is told from the changed
- * values (FR-AUTO-056). Returns `{ outcome: "ran", writes }`,
+ * values (FR-AUTO-056). An entry's label (a block's `label`, rich
+ * text) is read as the plain text it shows, as inside the write
+ * (FR-AUTO-040). Returns `{ outcome: "ran", writes }`,
  * `{ outcome: "skipped", condition }`, `{ outcome: "failed", problems }`,
  * or `{ outcome: "idle" }` when the change fires none of its triggers;
  * nothing is written.
  */
-export function runAutomation(definition_json: string, stored_json: string, members_json: string, fired_json: string, now: number): string;
+export function runAutomation(definition_json: string, stored_json: string, members_json: string, members_before_json: string, fired_json: string, now: number): string;
 
 /**
  * FR-AUTO-070 (DR-0064): the next `count` times a schedule trigger runs
@@ -288,7 +327,7 @@ export interface InitOutput {
     readonly checkExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => void;
     readonly completeExpression: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
     readonly localCredentialVerifier: (a: number, b: number, c: number, d: number, e: number) => void;
-    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
+    readonly runAutomation: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number) => void;
     readonly scheduleNextRuns: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly updateId: (a: number, b: number, c: number) => void;
     readonly verifyLocalCredential: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
@@ -311,6 +350,8 @@ export interface InitOutput {
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_automationConflicts: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_automations: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_block: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_blocksInside: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;
     readonly wasmcrdtdocument_getSection: (a: number, b: number, c: number, d: number) => void;
@@ -318,6 +359,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_listIds: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_loadSnapshot: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_mentions: (a: number, b: number) => void;
+    readonly wasmcrdtdocument_mergeLocalUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_mergeTrustedUpdate: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_moveBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_moveBlocks: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => void;
@@ -336,6 +378,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_removeProperty: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_setAutomation: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlock: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly wasmcrdtdocument_setBlockFields: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setBlockParent: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_setMention: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly wasmcrdtdocument_setPageBlock: (a: number, b: number, c: number, d: number, e: number) => void;

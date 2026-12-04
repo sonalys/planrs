@@ -919,6 +919,16 @@ mod tests {
             let named = skim(&item(CONTENT_ANY, name.as_bytes(), Some(b"k"), &value)).unwrap();
             assert!(named.names_root);
         }
+        // A block's field (FR-COLLAB-038): its limits are the core's.
+        assert!(
+            skim(&item(
+                CONTENT_ANY,
+                b"map:fields",
+                Some(b"block|label"),
+                &value
+            ))
+            .is_ok()
+        );
         assert!(skim(&item(CONTENT_ANY, b"list:x", None, &value)).is_ok());
         assert!(skim(&item(CONTENT_ANY, b"list:display-order", None, &value)).is_ok());
         assert!(skim(&item(CONTENT_TYPE, b"text:page-body", None, &element[1..])).is_ok());

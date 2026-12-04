@@ -4,6 +4,7 @@
   import type * as Y from 'yjs'
   import { preserveTextSelection } from '@/lib/collab/textSelection'
   import { PAGE_BODY_ROOT } from '@/lib/collab/pageBody'
+  import type { NewPageBlock } from '@/lib/collab/pageBlocks'
   import {
     CHECKLIST_CLIPBOARD_MIME,
     type ChecklistClipboardEntry,
@@ -98,6 +99,7 @@
     draggedImageCount,
     transferImageFiles,
   } from '@/lib/editor/imageFiles'
+  import BlockPlaceholder, { reportBlockError } from './BlockPlaceholder.svelte'
   import ChecklistBlock from './ChecklistBlock.svelte'
   import ImageBlock from './ImageBlock.svelte'
   import LinkBlock from './LinkBlock.svelte'
@@ -142,7 +144,6 @@
     arrangeActiveSection: string | null
     arrangeActiveEntry: PageSectionEntry | null
     arrangeSelection: string[]
-    checklistItems: ChecklistProps['items']
     checklistItemsFor: (sectionId: string) => ChecklistProps['items']
     checklistDraft: ChecklistProps['draft']
     checklistDraftIndent: (direction: -1 | 1) => void
@@ -175,13 +176,15 @@
       blocks: PageClipboardBlock[],
       replaceEmpty: boolean,
       /**
-       * Add the blocks made for the paste after `sectionId`, as one step of
-       * the page editor's history (DR-0026). Null when the editor is not
-       * bound to a page document.
+       * Add the blocks made for the paste after `sectionId`, with the blocks
+       * inside them (`inside`: a checklist's entries), as one step of the
+       * page editor's history (DR-0026). Null when the editor is not bound to
+       * a page document.
        */
       insert: (
         sections: PageSectionEntry[],
         replaceEmpty: boolean,
+        inside: readonly NewPageBlock[],
       ) => { replaced: boolean } | null,
     ) => void
     /**
@@ -238,7 +241,6 @@
       layout: ImageLayout,
       editor: ImageBlockEditorSource,
     ) => unknown
-    checklistSourceCanWrite: () => boolean
     collaborationFor: ChecklistProps['collaborationFor']
     remoteSelections: ChecklistProps['remoteSelections']
     linkOptions: ChecklistProps['linkOptions']
@@ -462,7 +464,6 @@
     setLinkBlockAlign,
     linkBlockAdded,
     setImageLayout,
-    checklistSourceCanWrite,
     collaborationFor,
     remoteSelections,
     linkOptions,
@@ -2193,6 +2194,19 @@
   }
 
   /**
+   * FR-SECTION-118, FR-SECTION-119: Remove on a block's placeholder removes
+   * the block as Delete after it does, so the undo shortcut brings it back.
+   * The caret lands in a neighbouring block first, never above the page's
+   * blocks (FR-SECTION-110).
+   */
+  function removePlaceholderBlock(sectionId: string): void {
+    if (!focusAdjacentPageSection(sectionId, 1, true)) {
+      focusAdjacentPageSection(sectionId, -1, true)
+    }
+    onRemoveBlockEnd(sectionId)
+  }
+
+  /**
    * FR-IMAGE-024: Backspace or Delete on a selected block removes it as a
    * cut does, so the undo shortcut brings it back (FR-SECTION-058).
    */
@@ -2733,7 +2747,10 @@
         value: sectionDrafts.value[section.id] ?? section.value ?? '',
       }
     }
-    return { id: section.id, type: 'widget', widget: section.type }
+    // A type the app does not know stays a widget of its own kind; one that
+    // names no type is the kind `unknown`, as the editor reads it back
+    // (`widgetKind`, FR-SECTION-118).
+    return { id: section.id, type: 'widget', widget: section.type || 'unknown' }
   }
 
   const pageFlowInputs = $derived(pageSections.map(sectionFlowInput))
@@ -3275,6 +3292,27 @@
   {/if}
 {/snippet}
 
+{#snippet blockPlaceholder(
+  section: PageSectionEntry,
+  reason: 'failed' | 'unknown',
+)}
+  <!-- FR-SECTION-118, FR-SECTION-119: what stands in for a block the page
+       cannot draw; the block's frame, drag, arrange, and carets stay. -->
+  <div
+    class="page-block-content"
+    data-focus-key={section.id}
+    inert={pageReorderMode}
+  >
+    <BlockPlaceholder
+      type={section.type}
+      {reason}
+      onRemove={pageCanWrite
+        ? () => removePlaceholderBlock(section.id)
+        : undefined}
+    />
+  </div>
+{/snippet}
+
 {#snippet sectionBlock(section: PageSectionEntry, index: number)}
   {@const viewTarget =
     section.type === 'view' && !section.draft && section.view
@@ -3304,82 +3342,88 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      <div
-        class="page-block-content"
-        data-focus-key={section.id}
-        inert={pageReorderMode}
+      <svelte:boundary
+        onerror={(error) => reportBlockError(section.id, section.type, error)}
       >
-        <ChecklistBlock
-          items={checklistItemsFor(section.id)}
-          draft={checklistDraft?.sectionId === section.id
-            ? checklistDraft
-            : null}
-          supported={checklistSupported}
-          labelName={checklistLabelName}
-          editor={checklistEntryEditor}
-          dragKey={checklistDragKey}
-          drop={checklistDrop}
-          dropActive={!readOnlyView && checklistDragSection === section.id}
-          reorderable={!readOnlyView}
-          canWriteSource={() =>
-            !readOnlyView && pageCanWrite && checklistSourceCanWrite()}
-          itemCanWrite={(item) =>
-            !readOnlyView && checklistItemCanWrite(item)}
-          onPasteEntries={(item, entries) =>
-            checklistPasteEntries(item, entries, section.id)}
-          onIndent={(item, direction) =>
-            checklistIndent(item, direction, section.id)}
-          collaborationFor={collaborationFor}
-          remoteSelections={remoteSelections}
-          linkOptions={linkOptions}
-          currentUser={currentUserSummary}
-          users={userDirectory}
-          referenceValues={referenceValues}
-          resolveReferenceValue={resolveReferenceValue}
-          resolveReferencePropertyValue={resolveReferencePropertyValue}
-          openDocumentReference={openDocumentReference}
-          openUser={openUserProfile}
-          loadReferenceTarget={loadReferenceTarget}
-          onToggle={(item) => void toggleChecklist(item, section.id)}
-          onSaveLabel={(item, html) =>
-            void saveChecklistLabel(item, html, section.id)}
-          onEdit={openEditChecklistEntryEditor}
-          onRemove={(item) =>
-            void removeChecklistItem(item, section.id)}
-          onCutSelection={(removed, trimmed) =>
-            cutChecklistSelection(removed, trimmed, section.id)}
-          onEnterItem={(item) =>
-            addChecklistItemAfter(item, section.id)}
-          onDraftEnter={(html) =>
-            handleChecklistDraftEnter(section.id, html)}
-          onDraftLabel={setChecklistDraftLabel}
-          onDraftBlur={(html, key) => void commitChecklistDraft(html, key)}
-          onDraftIndent={checklistDraftIndent}
-          onDraftNavigate={(direction) =>
-            navigateChecklistDraft(direction, section.id)}
-          onBackspaceEmptyItem={(item) =>
-            backspaceEmptyChecklistEntry?.(section.id, item)}
-          onDraftBackspace={() =>
-            backspaceEmptyChecklistEntry?.(section.id, null)}
-          onReferencesChange={(item, ids) =>
-            updateRichTextReferences(
-              `checklist:${item.targetId}`,
-              ids,
-            )}
-          onFocusAdjacent={(item, direction) =>
-            focusAdjacentChecklistEntry(item, direction, section.id)}
-          onDragStart={(event, key) =>
-            beginChecklistDrag(event, key, section.id)}
-          onDragEnd={endChecklistDrag}
-          onSlotDragOver={(event, slotIndex) =>
-            dragOverChecklistSlot(event, section.id, slotIndex)}
-          onSlotDrop={(event, slotIndex) =>
-            dropChecklistSlot(event, section.id, slotIndex)}
-          onReorderKeydown={(event, key) =>
-            handleChecklistReorderKeydown(event, key, section.id)}
-          editorPanel={checklistEntryEditorPanel}
-        />
-      </div>
+        <div
+          class="page-block-content"
+          data-focus-key={section.id}
+          inert={pageReorderMode}
+        >
+          <ChecklistBlock
+            items={checklistItemsFor(section.id)}
+            draft={checklistDraft?.sectionId === section.id
+              ? checklistDraft
+              : null}
+            supported={checklistSupported}
+            labelName={checklistLabelName}
+            editor={checklistEntryEditor}
+            dragKey={checklistDragKey}
+            drop={checklistDrop}
+            dropActive={!readOnlyView && checklistDragSection === section.id}
+            reorderable={!readOnlyView}
+            canWriteSource={() => !readOnlyView && pageCanWrite}
+            itemCanWrite={(item) =>
+              !readOnlyView && checklistItemCanWrite(item)}
+            onPasteEntries={(item, entries) =>
+              checklistPasteEntries(item, entries, section.id)}
+            onIndent={(item, direction) =>
+              checklistIndent(item, direction, section.id)}
+            collaborationFor={collaborationFor}
+            remoteSelections={remoteSelections}
+            linkOptions={linkOptions}
+            currentUser={currentUserSummary}
+            users={userDirectory}
+            referenceValues={referenceValues}
+            resolveReferenceValue={resolveReferenceValue}
+            resolveReferencePropertyValue={resolveReferencePropertyValue}
+            openDocumentReference={openDocumentReference}
+            openUser={openUserProfile}
+            loadReferenceTarget={loadReferenceTarget}
+            onToggle={(item) => void toggleChecklist(item, section.id)}
+            onSaveLabel={(item, html) =>
+              void saveChecklistLabel(item, html, section.id)}
+            onEdit={openEditChecklistEntryEditor}
+            onRemove={(item) =>
+              void removeChecklistItem(item, section.id)}
+            onCutSelection={(removed, trimmed) =>
+              cutChecklistSelection(removed, trimmed, section.id)}
+            onEnterItem={(item) =>
+              addChecklistItemAfter(item, section.id)}
+            onDraftEnter={(html) =>
+              handleChecklistDraftEnter(section.id, html)}
+            onDraftLabel={setChecklistDraftLabel}
+            onDraftBlur={(html, key) => void commitChecklistDraft(html, key)}
+            onDraftIndent={checklistDraftIndent}
+            onDraftNavigate={(direction) =>
+              navigateChecklistDraft(direction, section.id)}
+            onBackspaceEmptyItem={(item) =>
+              backspaceEmptyChecklistEntry?.(section.id, item)}
+            onDraftBackspace={() =>
+              backspaceEmptyChecklistEntry?.(section.id, null)}
+            onReferencesChange={(item, ids) =>
+              updateRichTextReferences(
+                `checklist:${item.targetId}`,
+                ids,
+              )}
+            onFocusAdjacent={(item, direction) =>
+              focusAdjacentChecklistEntry(item, direction, section.id)}
+            onDragStart={(event, key) =>
+              beginChecklistDrag(event, key, section.id)}
+            onDragEnd={endChecklistDrag}
+            onSlotDragOver={(event, slotIndex) =>
+              dragOverChecklistSlot(event, section.id, slotIndex)}
+            onSlotDrop={(event, slotIndex) =>
+              dropChecklistSlot(event, section.id, slotIndex)}
+            onReorderKeydown={(event, key) =>
+              handleChecklistReorderKeydown(event, key, section.id)}
+            editorPanel={checklistEntryEditorPanel}
+          />
+        </div>
+        {#snippet failed()}
+          {@render blockPlaceholder(section, 'failed')}
+        {/snippet}
+      </svelte:boundary>
       {#if readOnlyView}
         {@render viewSourceControl(section)}
       {/if}
@@ -3405,76 +3449,83 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      <div
-        class="page-block-content"
-        data-focus-key={section.id}
-        inert={pageReorderMode}
+      <svelte:boundary
+        onerror={(error) => reportBlockError(section.id, section.type, error)}
       >
-        {#if viewTarget?.status === 'loading'}
-          <div class="rich-text-loading skeleton" aria-hidden="true"></div>
-        {:else if viewTarget?.status === 'error'}
-          <!-- FR-SECTION-081: say why there is nothing to show. -->
-          <p class="view-block-message" role="status">{viewTarget.message}</p>
-        {:else if viewTarget?.block.type === 'table'}
-          <LinkedTableView
-            config={viewTableConfigs[section.id] ??
-              viewTarget.block.table ??
-              null}
-            status={viewTableStatuses[section.id] ?? 'ready'}
-            error={viewTableErrors[section.id] ?? ''}
-            tableId={section.id}
-            headerSnippet={viewTableHeaderSnippet}
-            cellSnippet={viewTableCellSnippet}
-          />
-        {:else if viewTarget?.block.type === 'canvas'}
-          {@render viewCanvasBlock?.(section, viewTarget.block)}
-        {:else if viewTarget}
-          <!-- FR-SECTION-080: a text block or heading of another page,
-               read-only. -->
-          <ViewTextContent
-            content={viewTarget.content}
-            editorProps={{
-              referenceValues,
-              resolveReferenceValue,
-              resolveReferencePropertyValue,
-              openDocumentReference,
-              openUser: openUserProfile,
-              loadReferenceTarget,
-              users: userDirectory,
-              currentUser: currentUserSummary,
-              linkOptions,
-            }}
-          />
-        {:else}
-          <button
-            type="button"
-            class="view-source-draft"
-            data-view-draft={section.id}
-            aria-label="Link a view source"
-            onmousedown={(event) => event.preventDefault()}
-            onclick={() => openViewSourceEditor(section.id)}
-            onkeydown={(event) => {
-              if (event.key === 'Backspace' || event.key === 'Delete') {
-                event.preventDefault()
+        <div
+          class="page-block-content"
+          data-focus-key={section.id}
+          inert={pageReorderMode}
+        >
+          {#if viewTarget?.status === 'loading'}
+            <div class="rich-text-loading skeleton" aria-hidden="true"></div>
+          {:else if viewTarget?.status === 'error'}
+            <!-- FR-SECTION-081: say why there is nothing to show. -->
+            <p class="view-block-message" role="status">{viewTarget.message}</p>
+          {:else if viewTarget?.block.type === 'table'}
+            <LinkedTableView
+              config={viewTableConfigs[section.id] ??
+                viewTarget.block.table ??
+                null}
+              status={viewTableStatuses[section.id] ?? 'ready'}
+              error={viewTableErrors[section.id] ?? ''}
+              tableId={section.id}
+              headerSnippet={viewTableHeaderSnippet}
+              cellSnippet={viewTableCellSnippet}
+            />
+          {:else if viewTarget?.block.type === 'canvas'}
+            {@render viewCanvasBlock?.(section, viewTarget.block)}
+          {:else if viewTarget}
+            <!-- FR-SECTION-080: a text block or heading of another page,
+                 read-only. -->
+            <ViewTextContent
+              content={viewTarget.content}
+              editorProps={{
+                referenceValues,
+                resolveReferenceValue,
+                resolveReferencePropertyValue,
+                openDocumentReference,
+                openUser: openUserProfile,
+                loadReferenceTarget,
+                users: userDirectory,
+                currentUser: currentUserSummary,
+                linkOptions,
+              }}
+            />
+          {:else}
+            <button
+              type="button"
+              class="view-source-draft"
+              data-view-draft={section.id}
+              aria-label="Link a view source"
+              onmousedown={(event) => event.preventDefault()}
+              onclick={() => openViewSourceEditor(section.id)}
+              onkeydown={(event) => {
+                if (event.key === 'Backspace' || event.key === 'Delete') {
+                  event.preventDefault()
+                  discardViewDraft(section.id)
+                }
+              }}
+              onfocusout={(event) => {
+                const next = event.relatedTarget
+                if (
+                  next instanceof Element &&
+                  next.closest('.table-cell-setup')
+                ) {
+                  return
+                }
                 discardViewDraft(section.id)
-              }
-            }}
-            onfocusout={(event) => {
-              const next = event.relatedTarget
-              if (
-                next instanceof Element &&
-                next.closest('.table-cell-setup')
-              ) {
-                return
-              }
-              discardViewDraft(section.id)
-            }}
-          >
-            <Icon name="clip" />
-            <span>Link a view source</span>
-          </button>
-        {/if}
-      </div>
+              }}
+            >
+              <Icon name="clip" />
+              <span>Link a view source</span>
+            </button>
+          {/if}
+        </div>
+        {#snippet failed()}
+          {@render blockPlaceholder(section, 'failed')}
+        {/snippet}
+      </svelte:boundary>
       {#if viewTarget}
         {@render viewSourceControl(section)}
       {/if}
@@ -3498,13 +3549,20 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      <div
-        class="page-block-content"
-        data-focus-key={section.id}
-        inert={pageReorderMode}
+      <svelte:boundary
+        onerror={(error) => reportBlockError(section.id, section.type, error)}
       >
-        {@render canvasBlock?.(section)}
-      </div>
+        <div
+          class="page-block-content"
+          data-focus-key={section.id}
+          inert={pageReorderMode}
+        >
+          {@render canvasBlock?.(section)}
+        </div>
+        {#snippet failed()}
+          {@render blockPlaceholder(section, 'failed')}
+        {/snippet}
+      </svelte:boundary>
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
@@ -3529,35 +3587,42 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      <!-- svelte-ignore a11y_no_static_element_interactions -->
-      <!-- The press and the keys belong to the image inside, which takes
-           focus (FR-IMAGE-024, FR-IMAGE-028); this only passes them on. -->
-      <div
-        class="page-block-content"
-        data-focus-key={section.id}
-        inert={pageReorderMode}
-        onmousedown={(event) => pressImageBlock(event, section.id)}
-        onclick={(event) => clickImageBlock(event, section.id)}
-        onfocusin={(event) => {
-          if (
-            event.target instanceof HTMLElement &&
-            event.target.matches('.image-block-focus')
-          ) {
-            selectWholeBlock(section.id, event.target)
-          }
-        }}
-        onkeydown={(event) => imageBlockKeydown(event, section.id)}
+      <svelte:boundary
+        onerror={(error) => reportBlockError(section.id, section.type, error)}
       >
-        <!-- Never lazy-load what may be the largest image shown first. -->
-        <ImageBlock
-          image={section.image}
-          eager={index < 3}
-          canWrite={pageCanWrite && !pageReorderMode}
-          onlayout={setImageLayout
-            ? (layout) => setImageLayout(section.id, layout, linkBlockEditor)
-            : undefined}
-        />
-      </div>
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <!-- The press and the keys belong to the image inside, which takes
+             focus (FR-IMAGE-024, FR-IMAGE-028); this only passes them on. -->
+        <div
+          class="page-block-content"
+          data-focus-key={section.id}
+          inert={pageReorderMode}
+          onmousedown={(event) => pressImageBlock(event, section.id)}
+          onclick={(event) => clickImageBlock(event, section.id)}
+          onfocusin={(event) => {
+            if (
+              event.target instanceof HTMLElement &&
+              event.target.matches('.image-block-focus')
+            ) {
+              selectWholeBlock(section.id, event.target)
+            }
+          }}
+          onkeydown={(event) => imageBlockKeydown(event, section.id)}
+        >
+          <!-- Never lazy-load what may be the largest image shown first. -->
+          <ImageBlock
+            image={section.image}
+            eager={index < 3}
+            canWrite={pageCanWrite && !pageReorderMode}
+            onlayout={setImageLayout
+              ? (layout) => setImageLayout(section.id, layout, linkBlockEditor)
+              : undefined}
+          />
+        </div>
+        {#snippet failed()}
+          {@render blockPlaceholder(section, 'failed')}
+        {/snippet}
+      </svelte:boundary>
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
@@ -3582,35 +3647,42 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      <div
-        class="page-block-content"
-        data-focus-key={section.id}
-        inert={pageReorderMode}
+      <svelte:boundary
+        onerror={(error) => reportBlockError(section.id, section.type, error)}
       >
-        <LinkBlock
-          link={section.link}
-          loading={linkPreviewPending?.(section.id) ?? false}
-          canWrite={pageCanWrite}
-          online={networkOnline}
-          onShowAsLink={showLinkBlockAsLink
-            ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
-            : undefined}
-          onLoadPreview={requestLinkBlockPreview
-            ? () => requestLinkBlockPreview(section.id, linkBlockEditor)
-            : undefined}
-          onLayoutChange={setLinkBlockLayout
-            ? (layout) => setLinkBlockLayout(section.id, layout, linkBlockEditor)
-            : undefined}
-          onAlignChange={setLinkBlockAlign
-            ? (align) => setLinkBlockAlign(section.id, align, linkBlockEditor)
-            : undefined}
-        />
-      </div>
+        <div
+          class="page-block-content"
+          data-focus-key={section.id}
+          inert={pageReorderMode}
+        >
+          <LinkBlock
+            link={section.link}
+            loading={linkPreviewPending?.(section.id) ?? false}
+            canWrite={pageCanWrite}
+            online={networkOnline}
+            onShowAsLink={showLinkBlockAsLink
+              ? () => showLinkBlockAsLink(section.id, linkBlockEditor)
+              : undefined}
+            onLoadPreview={requestLinkBlockPreview
+              ? () => requestLinkBlockPreview(section.id, linkBlockEditor)
+              : undefined}
+            onLayoutChange={setLinkBlockLayout
+              ? (layout) => setLinkBlockLayout(section.id, layout, linkBlockEditor)
+              : undefined}
+            onAlignChange={setLinkBlockAlign
+              ? (align) => setLinkBlockAlign(section.id, align, linkBlockEditor)
+              : undefined}
+          />
+        </div>
+        {#snippet failed()}
+          {@render blockPlaceholder(section, 'failed')}
+        {/snippet}
+      </svelte:boundary>
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
     </section>
-  {:else}
+  {:else if section.type === 'table'}
     <section
       class="block table-block page-block"
       class:dragging={pageSectionDragKeys.includes(section.id)}
@@ -3627,42 +3699,76 @@
       ondragover={(event) => dragOverPageSectionBody(event, index)}
       ondrop={(event) => dropPageSectionBody(event, index)}
     >
-      <div
-        class="page-block-content"
-        data-focus-key={section.id}
-        inert={pageReorderMode}
-        onpointerdowncapture={() => activateTableSection(section.id)}
-        onfocusincapture={() => activateTableSection(section.id)}
+      <svelte:boundary
+        onerror={(error) => reportBlockError(section.id, section.type, error)}
       >
-        <LocalTableView
-          sectionId={section.id}
-          config={section.table ?? { columns: [], rows: [], cells: {} }}
-          pageCanWrite={pageCanWrite}
-          dragEnabled={pageCanWrite && tableCellEdit === null}
-          columnDrag={tableColumnDrag}
-          columnDrop={tableColumnDrop}
-          rowDrag={tableRowDragSection === section.id ? tableRowDrag : null}
-          rowDrop={tableRowDragSection === section.id ? tableRowDrop : null}
-          onColumnDragStart={(event, columnId) =>
-            beginTableColumnDrag(event, columnId as ColumnId)}
-          onColumnDragEnd={endTableColumnDrag}
-          onColumnDragOver={(event, columnId) =>
-            dragOverTableColumn(event, columnId)}
-          onColumnDrop={(event, columnId) =>
-            dropTableColumn(event, columnId)}
-          onRowDragStart={(event, rowRef) =>
-            beginTableRowDrag(event, rowRef)}
-          onRowDragEnd={endTableRowDrag}
-          onRowDragOver={(event, rowRef) =>
-            dragOverTableRow(event, rowRef)}
-          onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
-          onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
-          headerSnippet={tableHeaderSnippet}
-          cellSnippet={tableCellSnippet}
-          actionsSnippet={tableActionsSnippet}
-          toolsHeaderSnippet={tableToolsHeaderSnippet}
-        />
-      </div>
+        <div
+          class="page-block-content"
+          data-focus-key={section.id}
+          inert={pageReorderMode}
+          onpointerdowncapture={() => activateTableSection(section.id)}
+          onfocusincapture={() => activateTableSection(section.id)}
+        >
+          <LocalTableView
+            sectionId={section.id}
+            config={section.table ?? { columns: [], rows: [], cells: {} }}
+            pageCanWrite={pageCanWrite}
+            dragEnabled={pageCanWrite && tableCellEdit === null}
+            columnDrag={tableColumnDrag}
+            columnDrop={tableColumnDrop}
+            rowDrag={tableRowDragSection === section.id ? tableRowDrag : null}
+            rowDrop={tableRowDragSection === section.id ? tableRowDrop : null}
+            onColumnDragStart={(event, columnId) =>
+              beginTableColumnDrag(event, columnId as ColumnId)}
+            onColumnDragEnd={endTableColumnDrag}
+            onColumnDragOver={(event, columnId) =>
+              dragOverTableColumn(event, columnId)}
+            onColumnDrop={(event, columnId) =>
+              dropTableColumn(event, columnId)}
+            onRowDragStart={(event, rowRef) =>
+              beginTableRowDrag(event, rowRef)}
+            onRowDragEnd={endTableRowDrag}
+            onRowDragOver={(event, rowRef) =>
+              dragOverTableRow(event, rowRef)}
+            onRowDrop={(event, rowRef) => dropTableRow(event, rowRef)}
+            onAddRow={addTableRow ? () => addTableRow(section.id) : undefined}
+            headerSnippet={tableHeaderSnippet}
+            cellSnippet={tableCellSnippet}
+            actionsSnippet={tableActionsSnippet}
+            toolsHeaderSnippet={tableToolsHeaderSnippet}
+          />
+        </div>
+        {#snippet failed()}
+          {@render blockPlaceholder(section, 'failed')}
+        {/snippet}
+      </svelte:boundary>
+      {@render pageSectionArrangeChrome(section.id)}
+      {@render blockStartCaret(section.id)}
+      {@render blockEndCaret(section.id)}
+    </section>
+  {:else}
+    <!-- FR-SECTION-118: a block of a type this app does not know is kept as
+         stored, moves and is removed as any block, and shows what it is. -->
+    {@const storedType = section.type as string}
+    <section
+      class="block unknown-block page-block"
+      class:dragging={pageSectionDragKeys.includes(section.id)}
+      class:arrange-active={pageReorderMode &&
+        arrangeActiveSection === section.id}
+      data-page-section={section.id}
+      data-touch-drag={pageCanWrite ? 'hold' : undefined}
+      ondragstart={pageCanWrite
+        ? (event) => startSectionDrag(event, section.id)
+        : undefined}
+      ondragend={pageCanWrite ? endPageSectionDrag : undefined}
+      role="group"
+      aria-label={storedType === ''
+        ? 'Block with no type'
+        : `Block of unknown type ${storedType}`}
+      ondragover={(event) => dragOverPageSectionBody(event, index)}
+      ondrop={(event) => dropPageSectionBody(event, index)}
+    >
+      {@render blockPlaceholder(section, 'unknown')}
       {@render pageSectionArrangeChrome(section.id)}
       {@render blockStartCaret(section.id)}
       {@render blockEndCaret(section.id)}
@@ -3831,11 +3937,12 @@
                   target.sectionId,
                   blocks,
                   target.empty,
-                  (sections, replaceEmpty) =>
+                  (sections, replaceEmpty, inside) =>
                     insert(
                       sections.map(sectionFlowInput),
                       sections,
                       replaceEmpty,
+                      inside,
                     ),
                 )
             : undefined}
@@ -3915,7 +4022,9 @@
       {@render dropzone(index)}
       {#if run}
         {@render flowEditor(run.key, run.sections.map(sectionFlowInput), false)}
-      {:else if section.type === 'checklist' || section.type === 'view' || section.type === 'table' || section.type === 'canvas' || section.type === 'image' || section.type === 'link'}
+      {:else if isOpaqueSection(section)}
+        <!-- Every block but text and a heading, one of a type this app does
+             not know included (FR-SECTION-118). -->
         {@render sectionBlock(section, index)}
   {:else if section.type === 'heading'}
     {@const headingLevel = section.level ?? 2}

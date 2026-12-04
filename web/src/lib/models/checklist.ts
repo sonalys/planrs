@@ -36,6 +36,45 @@ export interface ChecklistItemState {
   offline?: boolean
   status: 'connecting' | 'live' | 'error' | 'closed'
   error?: string
+  /**
+   * DR-0060: the entry is a block of the page inside its checklist block,
+   * not a document of its own, and `targetId` is the block's id. `page` is
+   * the page the entry points at, whose properties give its label and
+   * checked state; null when the entry holds them itself.
+   */
+  entryBlock?: { page: DocumentId | null }
+  /**
+   * FR-CHECK-074, DR-0067: the row is a block inside the checklist block
+   * that is no entry, of type `type` (empty when it names none). It is drawn
+   * as a placeholder naming its type, with Remove; it has no label or tick
+   * (its mapping is empty), is kept, and moves and is removed as a row.
+   */
+  foreign?: { type: string }
+}
+
+/** DR-0060: where an entry block holds its label and its checked state. */
+export const ENTRY_BLOCK_MAPPING: ChecklistEntryMapping = {
+  label: 'label',
+  done: 'checked',
+}
+
+/** DR-0060: the page an entry block points at, and the properties it reads. */
+export interface ChecklistEntryPage {
+  $ref: DocumentId
+  label: string
+  done: string
+}
+
+/** The page an entry block points at, or null when it holds its values. */
+export function checklistEntryPage(page: unknown): ChecklistEntryPage | null {
+  if (!page || typeof page !== 'object' || Array.isArray(page)) return null
+  const value = page as Record<string, unknown>
+  if (!isReferenceAnnotation({ $ref: value.$ref })) return null
+  return {
+    $ref: value.$ref as DocumentId,
+    label: typeof value.label === 'string' ? value.label : 'title',
+    done: typeof value.done === 'string' ? value.done : 'done',
+  }
 }
 
 export interface ChecklistDraft {
@@ -58,6 +97,16 @@ export interface ChecklistEntryEditor {
   mode: 'new' | 'edit'
   key: string | null
   index: number | null
+  /**
+   * DR-0060: the id of the entry block being edited, whose page `targetId`
+   * is (null when it points at none yet); absent for a document entry.
+   */
+  entryBlock?: string
+  /**
+   * FR-CHECK-072: the label and checked state the entry block showed when
+   * the editor opened, which it keeps when it stops pointing at a page.
+   */
+  shown?: { label: string; checked: boolean }
   targetId: DocumentId | null
   loading: boolean
   fields: ChecklistEntryField[]
@@ -205,17 +254,4 @@ export function checklistPropertyValue(
     }
   }
   return value
-}
-
-export function withChecklistEntryMapping(
-  annotation: ReferenceAnnotation,
-): ReferenceAnnotation {
-  if (annotation.section !== undefined) return annotation
-  if (annotation.properties && !Array.isArray(annotation.properties)) {
-    return annotation
-  }
-  return {
-    $ref: annotation.$ref,
-    properties: { label: 'label', done: 'done' },
-  }
 }
