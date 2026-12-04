@@ -34,22 +34,21 @@ describe('trackWasmDownload', () => {
   // FR-LOADING-003, FR-LOADING-004
   it('reports what has arrived of the total, chunk by chunk', async () => {
     const seen = follow()
-    const tracked = trackWasmDownload(
-      chunked(
-        [
-          [1, 2],
-          [3, 4, 5],
-        ],
-        { 'Content-Length': '5', 'Content-Type': 'application/wasm' },
-      ),
+    const original = chunked(
+      [
+        [1, 2],
+        [3, 4, 5],
+      ],
+      { 'Content-Length': '5', 'Content-Type': 'application/wasm' },
     )
+    const { response, counted } = trackWasmDownload(original)
+    await counted
 
-    const bytes = new Uint8Array(await tracked.arrayBuffer())
-
-    expect([...bytes]).toEqual([1, 2, 3, 4, 5])
-    expect(tracked.status).toBe(200)
-    // The loader compiles a stream only when it is served as WASM.
-    expect(tracked.headers.get('Content-Type')).toBe('application/wasm')
+    // The loader gets the browser's own response, unread.
+    expect(response).toBe(original)
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([
+      1, 2, 3, 4, 5,
+    ])
     expect(seen).toEqual([
       { loaded: 0, total: null, done: false },
       { loaded: 0, total: 5, done: false },
@@ -61,7 +60,7 @@ describe('trackWasmDownload', () => {
   // FR-LOADING-005
   it('has no total when the server does not state the size', async () => {
     const seen = follow()
-    await trackWasmDownload(chunked([[1, 2, 3]], {})).arrayBuffer()
+    await trackWasmDownload(chunked([[1, 2, 3]], {})).counted
 
     expect(seen.at(-1)).toEqual({ loaded: 3, total: null, done: false })
   })
@@ -72,7 +71,7 @@ describe('trackWasmDownload', () => {
     const seen = follow()
     await trackWasmDownload(
       chunked([[1, 2, 3]], { 'Content-Length': '2', 'Content-Encoding': 'br' }),
-    ).arrayBuffer()
+    ).counted
 
     expect(seen.map((download) => download.total)).toEqual([null, null, null])
   })
@@ -82,7 +81,7 @@ describe('trackWasmDownload', () => {
     const seen = follow()
     await trackWasmDownload(
       chunked([[1], [2, 3]], { 'Content-Length': '2' }),
-    ).arrayBuffer()
+    ).counted
 
     expect(seen.slice(-2)).toEqual([
       { loaded: 1, total: 2, done: false },
@@ -95,7 +94,7 @@ describe('trackWasmDownload', () => {
     const seen = follow()
     const failed = new Response('missing', { status: 404 })
 
-    expect(trackWasmDownload(failed)).toBe(failed)
+    expect(trackWasmDownload(failed).response).toBe(failed)
     expect(seen).toEqual([{ loaded: 0, total: null, done: false }])
   })
 
@@ -114,5 +113,17 @@ describe('trackWasmDownload', () => {
       { loaded: 0, total: null, done: true },
     ])
     expect(later).toEqual([{ loaded: 0, total: null, done: false }])
+  })
+
+  // FR-LOADING-006: what is still counted after the end changes nothing.
+  it('stays over once it is over', async () => {
+    const seen = follow()
+    const { counted } = trackWasmDownload(
+      chunked([[1, 2]], { 'Content-Length': '2' }),
+    )
+    finishWasmDownload()
+    await counted
+
+    expect(seen.at(-1)).toEqual({ loaded: 0, total: 2, done: true })
   })
 })

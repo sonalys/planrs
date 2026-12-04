@@ -24,13 +24,12 @@ function startDownload(headers: Record<string, string>) {
       controller = started
     },
   })
-  const tracked = trackWasmDownload(new Response(body, { headers })).body
-  if (!tracked) throw new Error('the tracked response has no body')
-  const reader = tracked.getReader()
+  trackWasmDownload(new Response(body, { headers }))
   return {
     async push(bytes: number): Promise<void> {
       controller.enqueue(new Uint8Array(bytes))
-      await reader.read()
+      // The copy is counted as it is read, a task later.
+      await new Promise((resolve) => setTimeout(resolve, 0))
       await tick()
     },
   }
@@ -66,6 +65,8 @@ describe('StartupSplash', () => {
     await tick()
 
     expect(bar().hasAttribute('value')).toBe(false)
+    // Before any byte, only the bar.
+    expect(document.querySelector('.splash-progress-size')?.textContent).toBe('')
 
     await download.push(2 * MB)
 
@@ -73,6 +74,19 @@ describe('StartupSplash', () => {
     expect(screen.getByText('2 MB downloaded')).toBeInTheDocument()
     // FR-LOADING-007: no percentage of an unknown size.
     expect(document.body.textContent).not.toContain('%')
+  })
+
+  // FR-LOADING-005: a stated size the download outgrows was wrong.
+  it('turns indeterminate when the download outgrows its stated size', async () => {
+    const download = startDownload({ 'Content-Length': String(MB) })
+    render(StartupSplash)
+    await download.push(MB / 2)
+    expect(bar().value).toBe(MB / 2)
+
+    await download.push(MB)
+
+    expect(bar().hasAttribute('value')).toBe(false)
+    expect(screen.getByText('1.5 MB downloaded')).toBeInTheDocument()
   })
 
   // FR-LOADING-006

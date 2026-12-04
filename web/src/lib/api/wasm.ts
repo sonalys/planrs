@@ -19,7 +19,11 @@ export function initWasm(): Promise<void> {
     // FR-LOADING-003: the module is fetched here, not by the loader, so the
     // startup screen can say how much of it has arrived.
     const url = new URL('../../wasm/planrs_bg.wasm', import.meta.url)
-    ready = init({ module_or_path: fetch(url).then(trackWasmDownload) })
+    ready = init({
+      module_or_path: fetch(url).then(
+        (response) => trackWasmDownload(response).response,
+      ),
+    })
       .then(() => {
         loaded = true
       })

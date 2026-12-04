@@ -40,13 +40,18 @@
     <p>Loading your workspace…</p>
   {:else}
     <label for="{uid}-progress">Downloading planrs…</label>
-    <!-- No `value` while the size is unknown: the bar is indeterminate. -->
-    <progress
-      id="{uid}-progress"
-      class="splash-progress"
-      max={download.total ?? undefined}
-      value={download.total === null ? undefined : download.loaded}
-    ></progress>
+    {#if download.total === null}
+      <!-- No `value` while the size is unknown: the bar is indeterminate.
+           Its own element, since a value once set cannot be unset. -->
+      <progress id="{uid}-progress" class="splash-progress"></progress>
+    {:else}
+      <progress
+        id="{uid}-progress"
+        class="splash-progress"
+        max={download.total}
+        value={download.loaded}
+      ></progress>
+    {/if}
     <p class="splash-progress-size">{size}</p>
   {/if}
 </div>

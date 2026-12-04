@@ -13,7 +13,8 @@ Implemented by: `ChecklistBlock.svelte`, `ReferencePicker.svelte`, and the
 shared `.skeleton` rules in `web/src/app.css`; for the startup screen,
 `web/src/lib/api/wasmDownload.ts` (counting what arrives), `initWasm` in
 `web/src/lib/api/wasm.ts` (fetching the module), `StartupSplash.svelte`, and
-`.splash-progress` in `web/src/app.css`.
+`.splash-progress` in `web/src/app.css`; `web/public/sw.js` hands a response
+on before storing its copy, so the download is counted as it arrives.
 
 ## Actors
 
@@ -25,7 +26,9 @@ shared `.skeleton` rules in `web/src/app.css`; for the startup screen,
 - **Skeleton placeholder** — a grey surface with a moving highlight that
   occupies the space the pending content will use.
 - **App download** — fetching the app's WASM core, the largest file the app
-  needs before it can open a workspace.
+  needs before it can open a workspace. It is under way from the app opening
+  until the core is ready to use or has failed to load, so it also covers a
+  core served from the device's cache, which arrives at once.
 - **Startup screen** — what the app shows from opening until it knows which
   screen comes first (setup, sign-in, an invitation, or the workspace).
 
@@ -54,8 +57,9 @@ shared `.skeleton` rules in `web/src/app.css`; for the startup screen,
   download advances.
 - **FR-LOADING-005** While the total size of the app download is not known
   (the server does not state it, or states the size of a compressed
-  transfer), the startup screen shall show the size downloaded so far alone
-  and a progress bar that reports no proportion.
+  transfer), the startup screen shall show the size downloaded so far alone,
+  once any of it has arrived, and a progress bar that reports no proportion.
+  A stated size that the download outgrows counts as not known.
 - **FR-LOADING-006** When the app download ends, whether the app arrived or
   the download failed, the startup screen shall replace the progress bar and
   sizes with its workspace loading message; a failure is reported as before
@@ -74,13 +78,16 @@ shared `.skeleton` rules in `web/src/app.css`; for the startup screen,
 - `FR-LOADING-002` — `ReferencePicker.test.ts` renders the picker in its
   loading state and asserts the skeleton rows are present, then renders the
   resolved rows and asserts the skeletons are gone.
-- `FR-LOADING-003`–`FR-LOADING-007` — `wasmDownload.test.ts` reads a tracked
-  response and asserts the sizes reported chunk by chunk, the unchanged
-  bytes, status, and headers, no total for a compressed transfer or a
-  missing or outgrown length, and a failed response passed through;
+- `FR-LOADING-003`–`FR-LOADING-007` — `wasmDownload.test.ts` tracks a
+  response and asserts the sizes reported chunk by chunk, the same response
+  handed on unread, no total for a compressed transfer or a missing or
+  outgrown length, a failed response not counted, and a download that stays
+  over; `wasm.test.ts` asserts that `initWasm` counts the module and ends the
+  download when it loads, when the server refuses it, and when the network
+  fails;
   `StartupSplash.test.ts` asserts the labelled bar's value and maximum, the
   "downloaded of total" text with its percentage (99% one byte short, 100%
   with all of it), the indeterminate bar with the downloaded size alone and
-  no percentage, and the loading message once the download ends.
+  no percentage (also when a stated size is outgrown), and the loading message once the download ends.
 - Running-app check: with the network throttled, reloading the app shows the
   bar filling and the sizes and percentage counting up, then the workspace.

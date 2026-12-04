@@ -17,6 +17,9 @@ let current: WasmDownload = { loaded: 0, total: null, done: false }
 const listeners = new Set<Listener>()
 
 function publish(next: WasmDownload): void {
+  // Once over, the download stays over: the copy being counted may still be
+  // read after the loader has finished or failed.
+  if (current.done) return
   current = next
   for (const listener of listeners) listener(next)
 }
@@ -51,32 +54,36 @@ function bodySize(response: Response): number | null {
 }
 
 /**
- * A response with the same status, headers, and bytes, that reports how much
- * of its body has been read. It stays a stream, so the module compiles while
- * it downloads. A response that failed or has no readable body is returned
- * as it is, with its address for the error message.
+ * Counts a copy of the response's body as it arrives and returns the
+ * response itself, so the loader compiles the stream the browser gave it
+ * (with its address and its compiled-code cache). A response that failed or
+ * has no readable body is not counted. The returned promise settles when the
+ * copy has been read; the loader does not wait for it.
  */
-export function trackWasmDownload(response: Response): Response {
-  if (!response.ok || !response.body) return response
-  const total = bodySize(response)
-  let loaded = 0
-  publish({ loaded, total, done: false })
-  const counted = response.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        loaded += chunk.byteLength
-        // A size the body outgrew was wrong; stop showing it.
-        const known = current.total !== null && loaded <= current.total
-        publish({ loaded, total: known ? current.total : null, done: false })
-        controller.enqueue(chunk)
-      },
-    }),
-  )
-  return new Response(counted, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  })
+export function trackWasmDownload(response: Response): {
+  response: Response
+  counted: Promise<void>
+} {
+  if (!response.ok || !response.body) {
+    return { response, counted: Promise.resolve() }
+  }
+  let total = bodySize(response)
+  publish({ loaded: 0, total, done: false })
+  const reader = response.clone().body?.getReader()
+  const counted = (async () => {
+    if (!reader) return
+    let loaded = 0
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) return
+      loaded += value.byteLength
+      // A size the body outgrew was wrong; stop showing it.
+      if (total !== null && loaded > total) total = null
+      publish({ loaded, total, done: false })
+    }
+    // A download that breaks off fails the loader, which reports it.
+  })().catch(() => {})
+  return { response, counted }
 }
 
 /** Test seam: forget the download, as before the app started. */
