@@ -1,0 +1,359 @@
+//! Readers of a value (DR-0068 (b), (g)): plain text, mentions, and
+//! references, read from the tree as the core reads it.
+//!
+//! - A `br` and the end of a block between blocks are a line break; a
+//!   `mention` reads as `@` and its `label`, a `ref` as its `label`; `hr`
+//!   reads as nothing.
+//! - An element the format does not list reads as its text, and holds no
+//!   mention or reference; an unknown attribute or mark is ignored.
+//! - Text between blocks (outside any `p`) reads as a paragraph of its own.
+
+use serde::{Deserialize, Serialize};
+
+use crate::WALK_DEPTH;
+use crate::tree::{Element, Node};
+use crate::vocab;
+
+/// A reference held by a `ref`: the page, and the block or property in it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Reference {
+    pub doc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+}
+
+/// One block of a sequence of blocks: an element, or the inline nodes that
+/// lie between blocks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Unit<'a> {
+    pub(crate) nodes: &'a [Node],
+    /// The unit's first position among its siblings.
+    pub(crate) pos: usize,
+    pub(crate) width: usize,
+    /// Inline nodes between blocks, rather than one element.
+    pub(crate) group: bool,
+}
+
+impl<'a> Unit<'a> {
+    pub(crate) fn element(&self) -> Option<&'a Element> {
+        if self.group {
+            None
+        } else {
+            self.nodes.first().and_then(Node::as_element)
+        }
+    }
+
+    /// Inline nodes that hold nothing: only empty runs.
+    pub(crate) fn is_blank(&self) -> bool {
+        self.group
+            && self
+                .nodes
+                .iter()
+                .all(|node| matches!(node, Node::Text(text) if text.text.is_empty()))
+    }
+}
+
+/// A run of text, `br`, `mention`, or `ref`.
+pub(crate) fn is_inline_node(node: &Node) -> bool {
+    match node {
+        Node::Text(_) => true,
+        Node::Element(element) => vocab::is_inline(&element.name),
+    }
+}
+
+/// The blocks of a sequence of nodes read as blocks: each element is one,
+/// and each run of inline nodes between them is one.
+pub(crate) fn block_units(nodes: &[Node]) -> Vec<Unit<'_>> {
+    let mut units = Vec::new();
+    let mut index = 0;
+    let mut pos = 0;
+    while let Some(node) = nodes.get(index) {
+        if is_inline_node(node) {
+            let start = index;
+            let mut width = 0;
+            while let Some(node) = nodes.get(index).filter(|node| is_inline_node(node)) {
+                width += node.width();
+                index += 1;
+            }
+            units.push(Unit {
+                nodes: nodes.get(start..index).unwrap_or(&[]),
+                pos,
+                width,
+                group: true,
+            });
+            pos += width;
+        } else {
+            units.push(Unit {
+                nodes: nodes.get(index..=index).unwrap_or(&[]),
+                pos,
+                width: 1,
+                group: false,
+            });
+            pos += 1;
+            index += 1;
+        }
+    }
+    units
+}
+
+/// The string value of an attribute, when it is one.
+pub(crate) fn attr_str<'a>(element: &'a Element, name: &str) -> Option<&'a str> {
+    element.attrs.get(name).and_then(|value| value.as_str())
+}
+
+/// A `mention`'s or `ref`'s label: the text it shows.
+pub(crate) fn label(element: &Element) -> &str {
+    attr_str(element, "label").unwrap_or("")
+}
+
+/// The text an element the format does not list reads as: its blocks'
+/// text when it holds a block, its inline text otherwise.
+pub(crate) fn text_of(children: &[Node], depth: usize) -> String {
+    let holds_block = children
+        .iter()
+        .any(|node| node.name().is_some_and(vocab::is_block));
+    if holds_block {
+        let mut found = Vec::new();
+        collect_leaves(children, &mut Vec::new(), depth, false, &mut found);
+        join(&found)
+    } else {
+        let mut out = String::new();
+        inline_text(children, depth, &mut out);
+        out
+    }
+}
+
+/// The text of inline nodes.
+pub(crate) fn inline_text(nodes: &[Node], depth: usize, out: &mut String) {
+    if depth > WALK_DEPTH {
+        return;
+    }
+    for node in nodes {
+        match node {
+            Node::Text(text) => out.push_str(&text.text),
+            Node::Element(element) => match element.name.as_str() {
+                "br" => out.push('\n'),
+                "mention" => {
+                    out.push('@');
+                    out.push_str(label(element));
+                }
+                "ref" => out.push_str(label(element)),
+                _ => out.push_str(&text_of(&element.children, depth + 1)),
+            },
+        }
+    }
+}
+
+/// A block that holds text, in the order the plain text reads it.
+pub(crate) struct Leaf<'a> {
+    /// The path of the element whose children hold it.
+    pub(crate) parent: Vec<usize>,
+    /// Its first position among those children, and how many it takes.
+    pub(crate) start: usize,
+    pub(crate) width: usize,
+    pub(crate) text: String,
+    pub(crate) kind: LeafKind<'a>,
+}
+
+pub(crate) enum LeafKind<'a> {
+    /// A `p`, `h`, or `pre`, whose text is edited where it lies.
+    Editable { element: &'a Element, pre: bool },
+    /// Inline nodes between blocks, or an element the format does not
+    /// list: replaced whole when its text changes. `list` when it lies in
+    /// a `ul` or an `ol`.
+    Opaque { list: bool },
+}
+
+/// The blocks of a value that hold text, in order.
+pub(crate) fn leaves(nodes: &[Node]) -> Vec<Leaf<'_>> {
+    let mut found = Vec::new();
+    collect_leaves(nodes, &mut Vec::new(), 0, false, &mut found);
+    found
+}
+
+fn join(leaves: &[Leaf<'_>]) -> String {
+    let texts: Vec<&str> = leaves.iter().map(|leaf| leaf.text.as_str()).collect();
+    texts.join("\n")
+}
+
+fn collect_leaves<'a>(
+    nodes: &'a [Node],
+    parent: &mut Vec<usize>,
+    depth: usize,
+    list: bool,
+    out: &mut Vec<Leaf<'a>>,
+) {
+    if depth > WALK_DEPTH {
+        return;
+    }
+    for unit in block_units(nodes) {
+        let Some(element) = unit.element() else {
+            if !unit.is_blank() {
+                let mut text = String::new();
+                inline_text(unit.nodes, depth, &mut text);
+                out.push(Leaf {
+                    parent: parent.clone(),
+                    start: unit.pos,
+                    width: unit.width,
+                    text,
+                    kind: LeafKind::Opaque { list },
+                });
+            }
+            continue;
+        };
+        match element.name.as_str() {
+            "p" | "h" | "pre" => {
+                let mut text = String::new();
+                inline_text(&element.children, depth + 1, &mut text);
+                out.push(Leaf {
+                    parent: parent.clone(),
+                    start: unit.pos,
+                    width: 1,
+                    text,
+                    kind: LeafKind::Editable {
+                        element,
+                        pre: element.name == "pre",
+                    },
+                });
+            }
+            "ul" | "ol" | "li" | "quote" => {
+                parent.push(unit.pos);
+                let list = matches!(element.name.as_str(), "ul" | "ol");
+                collect_leaves(&element.children, parent, depth + 1, list, out);
+                parent.pop();
+            }
+            "hr" => {}
+            _ => {
+                let text = text_of(&element.children, depth + 1);
+                if !text.is_empty() {
+                    out.push(Leaf {
+                        parent: parent.clone(),
+                        start: unit.pos,
+                        width: 1,
+                        text,
+                        kind: LeafKind::Opaque { list },
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// The plain text of a value (FR-COLLAB-045): its blocks' text, one line
+/// break between blocks.
+pub fn plain_text(nodes: &[Node]) -> String {
+    join(&leaves(nodes))
+}
+
+/// The value whose plain text is `text`, as a writer that hands literal
+/// text stores it: one `p`, each line break a `br`; nothing for no text.
+pub fn literal(text: &str) -> Vec<Node> {
+    if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![Node::element(
+            "p",
+            crate::tree::Attrs::new(),
+            text_nodes(text, &crate::tree::Marks::new(), false),
+        )]
+    }
+}
+
+/// Characters as inline nodes: runs with `marks`, each line break a `br`
+/// (or, in a `pre`, one run without marks).
+pub(crate) fn text_nodes(text: &str, marks: &crate::tree::Marks, pre: bool) -> Vec<Node> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if pre {
+        return vec![Node::text(text)];
+    }
+    let mut nodes = Vec::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if index > 0 {
+            nodes.push(Node::element("br", crate::tree::Attrs::new(), Vec::new()));
+        }
+        if !line.is_empty() {
+            nodes.push(Node::marked(line, marks.clone()));
+        }
+    }
+    nodes
+}
+
+/// Calls `found` with every `mention` and `ref` a value holds where the
+/// format places them: in a paragraph or heading, or between blocks; never
+/// in a code block or in an element the format does not list.
+fn atoms<'a>(nodes: &'a [Node], depth: usize, found: &mut impl FnMut(&'a Element)) {
+    if depth > WALK_DEPTH {
+        return;
+    }
+    for unit in block_units(nodes) {
+        let Some(element) = unit.element() else {
+            unit.nodes
+                .iter()
+                .filter_map(Node::as_element)
+                .for_each(&mut *found);
+            continue;
+        };
+        match element.name.as_str() {
+            "p" | "h" => element
+                .children
+                .iter()
+                .filter_map(Node::as_element)
+                .for_each(&mut *found),
+            "ul" | "ol" | "li" | "quote" => atoms(&element.children, depth + 1, found),
+            _ => {}
+        }
+    }
+}
+
+/// A `mention`'s member id, when it holds one.
+pub(crate) fn mentioned(element: &Element) -> Option<&str> {
+    (element.name == "mention")
+        .then(|| attr_str(element, "user"))
+        .flatten()
+        .filter(|user| !user.is_empty())
+}
+
+/// A `ref`'s reference, when it holds a page id.
+pub(crate) fn referenced(element: &Element) -> Option<Reference> {
+    if element.name != "ref" {
+        return None;
+    }
+    let doc = attr_str(element, "doc").filter(|doc| !doc.is_empty())?;
+    Some(Reference {
+        doc: doc.to_owned(),
+        section: attr_str(element, "section").map(str::to_owned),
+        property: attr_str(element, "property").map(str::to_owned),
+    })
+}
+
+/// The members a value mentions (FR-COLLAB-045): the id of each `mention`,
+/// never its label, once each, in order.
+pub fn mentions(nodes: &[Node]) -> Vec<String> {
+    let mut users: Vec<String> = Vec::new();
+    atoms(nodes, 0, &mut |element| {
+        if let Some(user) = mentioned(element)
+            && !users.iter().any(|known| known == user)
+        {
+            users.push(user.to_owned());
+        }
+    });
+    users
+}
+
+/// The references a value holds (FR-COLLAB-045): each `ref`'s page, block,
+/// and property, once each, in order.
+pub fn references(nodes: &[Node]) -> Vec<Reference> {
+    let mut found: Vec<Reference> = Vec::new();
+    atoms(nodes, 0, &mut |element| {
+        if let Some(reference) = referenced(element)
+            && !found.contains(&reference)
+        {
+            found.push(reference);
+        }
+    });
+    found
+}

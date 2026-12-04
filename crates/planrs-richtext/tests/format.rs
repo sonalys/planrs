@@ -1,0 +1,533 @@
+//! The XML text form, the tree, the canonical serializer, conformance, and
+//! the validator (DR-0068 (a), (b), (g)).
+
+use planrs_richtext::{
+    Limits, MAX_FIELD_BYTES, MAX_MARK_NESTING, Node, Parsed, Scope, TooLarge, conform, depth,
+    from_stored_json, is_canonical_v1, names_json, parse, serialize, to_stored_json,
+};
+use serde_json::{Value, json};
+
+fn doc(inner: &str) -> String {
+    format!("<rich-text v=\"1\">{inner}</rich-text>")
+}
+
+fn tree(xml: &str) -> Vec<Node> {
+    match parse(xml, Limits::BODY) {
+        Ok(Parsed::RichText(nodes)) => nodes,
+        other => panic!("not rich text: {other:?} for {xml}"),
+    }
+}
+
+fn tree_json(inner: &str) -> Value {
+    json!(tree(&doc(inner)))
+}
+
+fn literal(xml: &str) -> bool {
+    parse(xml, Limits::BODY) == Ok(Parsed::Literal)
+}
+
+/// Canonical XML parses and serializes back to itself.
+fn round_trips(inner: &str) {
+    let xml = doc(inner);
+    assert_eq!(serialize(&tree(&xml)), xml, "canonical form of {inner}");
+}
+
+#[test]
+fn every_block_and_its_attributes_parse_typed() {
+    assert_eq!(
+        tree_json(r#"<p>a</p><p align="center">b</p>"#),
+        json!([
+            { "element": "p", "children": [{ "text": "a" }] },
+            { "element": "p", "attrs": { "align": "center" }, "children": [{ "text": "b" }] },
+        ])
+    );
+    assert_eq!(
+        tree_json(r#"<h level="3" align="right">t</h>"#),
+        json!([{ "element": "h", "attrs": { "level": 3, "align": "right" }, "children": [{ "text": "t" }] }])
+    );
+    assert_eq!(
+        tree_json(r#"<ol start="0" type="i"><li><p>x</p></li></ol>"#),
+        json!([{ "element": "ol", "attrs": { "start": 0, "type": "i" }, "children": [
+            { "element": "li", "children": [{ "element": "p", "children": [{ "text": "x" }] }] }
+        ] }])
+    );
+    assert_eq!(
+        tree_json(
+            r#"<ul><li><p>x</p><ul><li><p>y</p></li></ul></li></ul><quote><p>q</p></quote><pre lang="rust">fn</pre><hr/>"#
+        ),
+        json!([
+            { "element": "ul", "children": [{ "element": "li", "children": [
+                { "element": "p", "children": [{ "text": "x" }] },
+                { "element": "ul", "children": [{ "element": "li", "children": [
+                    { "element": "p", "children": [{ "text": "y" }] }
+                ] }] }
+            ] }] },
+            { "element": "quote", "children": [{ "element": "p", "children": [{ "text": "q" }] }] },
+            { "element": "pre", "attrs": { "lang": "rust" }, "children": [{ "text": "fn" }] },
+            { "element": "hr" },
+        ])
+    );
+}
+
+#[test]
+fn an_always_stored_attribute_left_out_takes_its_default() {
+    assert_eq!(
+        tree_json("<h>t</h><ol><li><p/></li></ol>"),
+        json!([
+            { "element": "h", "attrs": { "level": 1 }, "children": [{ "text": "t" }] },
+            { "element": "ol", "attrs": { "start": 1 }, "children": [{ "element": "li", "children": [{ "element": "p" }] }] },
+        ])
+    );
+    assert_eq!(
+        tree_json(r#"<p><mention user="u1"/><ref doc="d1"/></p>"#),
+        json!([{ "element": "p", "children": [
+            { "element": "mention", "attrs": { "user": "u1", "label": "" } },
+            { "element": "ref", "attrs": { "doc": "d1", "label": "" } },
+        ] }])
+    );
+    // The canonical form spells the default.
+    assert_eq!(
+        serialize(&tree(&doc("<h>t</h>"))),
+        doc(r#"<h level="1">t</h>"#)
+    );
+}
+
+#[test]
+fn atoms_hold_their_attributes() {
+    assert_eq!(
+        tree_json(
+            r#"<p>a<br/>b<mention user="u1" label="Ann"/><ref doc="d" section="s" property="p" label="Page"/></p>"#
+        ),
+        json!([{ "element": "p", "children": [
+            { "text": "a" },
+            { "element": "br" },
+            { "text": "b" },
+            { "element": "mention", "attrs": { "user": "u1", "label": "Ann" } },
+            { "element": "ref", "attrs": { "doc": "d", "section": "s", "property": "p", "label": "Page" } },
+        ] }])
+    );
+}
+
+#[test]
+fn every_mark_alone_and_nested_is_a_complete_value() {
+    assert_eq!(
+        tree_json("<p><b>b</b><i>i</i><u>u</u><s>s</s><code>c</code></p>"),
+        json!([{ "element": "p", "children": [
+            { "text": "b", "marks": { "b": {} } },
+            { "text": "i", "marks": { "i": {} } },
+            { "text": "u", "marks": { "u": {} } },
+            { "text": "s", "marks": { "s": {} } },
+            { "text": "c", "marks": { "code": {} } },
+        ] }])
+    );
+    assert_eq!(
+        tree_json(
+            r##"<p><link href="https://x"><color value="#ff0000"><b>x</b></color></link></p>"##
+        ),
+        json!([{ "element": "p", "children": [
+            { "text": "x", "marks": {
+                "link": { "href": "https://x", "title": null },
+                "color": { "value": "#ff0000" },
+                "b": {},
+            } },
+        ] }])
+    );
+    assert_eq!(
+        tree_json(r#"<p><link href="h" title="t">x</link></p>"#),
+        json!([{ "element": "p", "children": [
+            { "text": "x", "marks": { "link": { "href": "h", "title": "t" } } },
+        ] }])
+    );
+}
+
+#[test]
+fn marks_nest_in_one_canonical_order() {
+    // Written inside out, spelled outermost first: link, color, b, i, u, s.
+    let written = doc(
+        r##"<p><s><u><i><b><color value="#00ff00"><link href="h">x</link></color></b></i></u></s></p>"##,
+    );
+    let canonical = doc(
+        r##"<p><link href="h"><color value="#00ff00"><b><i><u><s>x</s></u></i></b></color></link></p>"##,
+    );
+    assert_eq!(serialize(&tree(&written)), canonical);
+    round_trips(
+        r##"<p><link href="h"><color value="#00ff00"><b><i><u><s>x</s></u></i></b></color></link></p>"##,
+    );
+    // Adjacent runs with equal marks merge; a shared outer mark stays open.
+    assert_eq!(
+        serialize(&tree(&doc("<p><b>a</b><b>b</b><b><i>c</i></b>d</p>"))),
+        doc("<p><b>ab<i>c</i></b>d</p>")
+    );
+}
+
+#[test]
+fn canonical_forms_round_trip() {
+    for inner in [
+        "<p>plain</p>",
+        r#"<p align="center">c</p>"#,
+        r#"<h align="right" level="6">t</h>"#,
+        r#"<ol start="3" type="A"><li><p>x</p></li></ol>"#,
+        "<ul><li><p>a</p><quote><p>q</p></quote></li></ul>",
+        "<pre>let x = 1;\n  y</pre>",
+        r#"<pre lang="rust">fn</pre>"#,
+        "<hr/>",
+        "<p/>",
+        r#"<p>a<br/>b<mention label="Ann" user="u1"/>c<ref doc="d" label="L" property="p" section="s"/></p>"#,
+        r#"<p><link href="h" title="t">x</link><code>c</code></p>"#,
+        "<p>&amp;&lt;&gt;&quot;'</p>",
+        r#"<p><mention label="&quot;A&amp;B&quot;" user="u"/></p>"#,
+    ] {
+        round_trips(inner);
+    }
+    assert_eq!(serialize(&[]), "<rich-text v=\"1\"/>");
+    assert_eq!(tree("<rich-text v=\"1\"/>"), Vec::<Node>::new());
+}
+
+#[test]
+fn whitespace_between_blocks_is_formatting_and_text_keeps_its_own() {
+    let pretty = "\n<rich-text v=\"1\">\n  <p> a </p>\n  <ul>\n    <li><p>b</p></li>\n  </ul>\n</rich-text>\n";
+    assert_eq!(
+        serialize(&tree(pretty)),
+        doc("<p> a </p><ul><li><p>b</p></li></ul>")
+    );
+    // A stored run of only whitespace between blocks is spelled so that it
+    // is read back.
+    let stored = vec![
+        Node::text("  "),
+        Node::element("hr", Default::default(), vec![]),
+    ];
+    let xml = serialize(&stored);
+    assert_eq!(xml, doc("&#x20;&#x20;<hr/>"));
+    assert_eq!(tree(&xml), stored);
+}
+
+#[test]
+fn unknown_content_is_kept_by_parse_and_serialize() {
+    // FR-COLLAB-050: an unknown element, attribute, and mark, a suffixed
+    // mark key, and a known attribute of the wrong type stay as stored.
+    let inner = r#"<p future="1">a<mark:sup>2</mark:sup><b--x1y2>c</b--x1y2><widget-x id="w"><p>in</p></widget-x></p><h level="two">t</h><aside><p>x</p></aside>"#;
+    let nodes = tree(&doc(inner));
+    assert_eq!(
+        json!(nodes),
+        json!([
+            { "element": "p", "attrs": { "future": "1" }, "children": [
+                { "text": "a" },
+                { "text": "2", "marks": { "sup": {} } },
+                { "element": "b--x1y2", "children": [{ "text": "c" }] },
+                { "element": "widget-x", "attrs": { "id": "w" }, "children": [
+                    { "element": "p", "children": [{ "text": "in" }] }
+                ] },
+            ] },
+            { "element": "h", "attrs": { "level": "two" }, "children": [{ "text": "t" }] },
+            { "element": "aside", "children": [{ "element": "p", "children": [{ "text": "x" }] }] },
+        ])
+    );
+    assert_eq!(tree(&serialize(&nodes)), nodes);
+    // A suffixed key of a known mark, as the binding writes it, is spelled
+    // as a mark the format does not list.
+    let suffixed = vec![Node::element(
+        "p",
+        Default::default(),
+        vec![Node::marked("x", [("b--abc".to_owned(), json!({}))].into())],
+    )];
+    let xml = serialize(&suffixed);
+    assert_eq!(xml, doc("<p><mark:b--abc>x</mark:b--abc></p>"));
+    assert_eq!(tree(&xml), suffixed);
+}
+
+#[test]
+fn anything_but_a_rich_text_document_is_literal_text() {
+    // FR-COLLAB-046
+    for input in [
+        "",
+        "plain",
+        "<p>html</p>",
+        "<b>bold</b>",
+        "<rich-text>no version</rich-text>",
+        "<rich-text v=\"2\"><p>x</p></rich-text>",
+        "<rich-text v=\"1\" x=\"y\"><p>x</p></rich-text>",
+        "text <rich-text v=\"1\"><p>x</p></rich-text>",
+        "<rich-text v=\"1\"><p>x</p></rich-text> after",
+        "<rich-text v=\"1\"><p>x</p></rich-text><p>second</p>",
+    ] {
+        assert!(literal(input), "{input:?} should be literal");
+    }
+}
+
+#[test]
+fn malformed_documents_read_whole_as_literal_text() {
+    // NFR-RELIABILITY-031: all or nothing, under a v1 root too.
+    for inner in [
+        "<p>unclosed",
+        "<p>a</q>",
+        "<p>a & b</p>",
+        "<p>&nbsp;</p>",
+        "<p>&#xZZ;</p>",
+        "<p>&#1114112;</p>",
+        "<p>&amp</p>",
+        "<p>a < b</p>",
+        "<p a=1>x</p>",
+        "<p a=\"1\"a=\"2\">x</p>",
+        "<p a=\"1\" a=\"2\">x</p>",
+        "<p a=\"<\">x</p>",
+        "<!-- comment --><p>x</p>",
+        "<![CDATA[x]]>",
+        "<?pi x?>",
+        "<b><i>x</b></i>",
+        "<p>x</p></rich-text><p>",
+        "<1p>x</1p>",
+        "</p>",
+    ] {
+        let xml = doc(inner);
+        assert!(literal(&xml), "{xml:?} should be literal");
+    }
+    assert!(literal("<rich-text v=\"1\">"));
+    assert!(literal("<rich-text v=\"1\""));
+}
+
+#[test]
+fn character_references_are_read() {
+    assert_eq!(
+        tree_json("<p>&#65;&#x42;&#x1F600;&apos;&quot;</p>"),
+        json!([{ "element": "p", "children": [{ "text": "AB\u{1F600}'\"" }] }])
+    );
+    assert_eq!(
+        tree_json("<p t='a&amp;b \"q\"'>x</p>"),
+        json!([{ "element": "p", "attrs": { "t": "a&b \"q\"" }, "children": [{ "text": "x" }] }])
+    );
+}
+
+#[test]
+fn a_document_deeper_than_its_place_allows_is_literal_text() {
+    // NFR-RELIABILITY-031: the depth allowed is MAX_TYPE_DEPTH less the
+    // containers above the value.
+    let nested = |levels: usize| {
+        let mut xml = String::new();
+        for _ in 0..levels {
+            xml.push_str("<quote>");
+        }
+        xml.push_str("<p>x</p>");
+        for _ in 0..levels {
+            xml.push_str("</quote>");
+        }
+        doc(&xml)
+    };
+    // `levels` quotes, a p, and its text: levels + 2 deep.
+    let body = Limits::BODY.max_depth;
+    let fits = tree(&nested(body - 2));
+    assert_eq!(depth(&fits), body);
+    assert!(literal(&nested(body - 1)));
+    let label = Limits::LABEL.max_depth;
+    assert!(matches!(
+        parse(&nested(label - 2), Limits::LABEL),
+        Ok(Parsed::RichText(_))
+    ));
+    assert_eq!(
+        parse(&nested(label - 1), Limits::LABEL),
+        Ok(Parsed::Literal)
+    );
+    // Thirty thousand levels are read without recursion, as literal text.
+    let deep = "<quote>".repeat(30_000);
+    assert!(literal(&doc(&deep)));
+}
+
+#[test]
+fn marks_nest_only_so_deep_around_one_text() {
+    let nested = |levels: usize| {
+        let open: String = (0..levels).map(|n| format!("<mark:m{n}>")).collect();
+        let close: String = (0..levels).rev().map(|n| format!("</mark:m{n}>")).collect();
+        doc(&format!("<p>{open}x{close}</p>"))
+    };
+    assert!(!literal(&nested(MAX_MARK_NESTING)));
+    assert!(literal(&nested(MAX_MARK_NESTING + 1)));
+}
+
+#[test]
+fn input_over_the_size_limit_is_refused() {
+    // NFR-RELIABILITY-031: refused, neither markup nor text.
+    let big = "x".repeat(MAX_FIELD_BYTES + 1);
+    assert_eq!(parse(&big, Limits::BODY), Err(TooLarge));
+    let at_limit = "x".repeat(MAX_FIELD_BYTES);
+    assert_eq!(parse(&at_limit, Limits::BODY), Ok(Parsed::Literal));
+}
+
+#[test]
+fn conform_reads_input_as_the_format_holds_it() {
+    // FR-COLLAB-052, FR-COLLAB-063, FR-COLLAB-064
+    let input = tree(&doc(concat!(
+        r#"<p future="1" align="left">a<mark:sup>2</mark:sup><aside>in<br/>side</aside></p>"#,
+        r#"<h level="two">t</h><h level="9">u</h><ol start="-1" type="x"><p>loose</p></ol>"#,
+        r#"<p><link>no href</link><color value="red">no colour</color><mark:b--q>bold</mark:b--q><b--q>el</b--q><code><b>c</b></code></p>"#,
+        r#"<pre><b>x</b><br/>y</pre><li><p>alone</p></li>stray<mention label="Ann"/>"#,
+        r#"<aside><p>a</p><p>b</p></aside><empty/>"#,
+    )));
+    let conformed = conform(&input);
+    assert_eq!(
+        serialize(&conformed),
+        doc(concat!(
+            "<p>a2in<br/>side</p>",
+            r#"<h level="1">t</h><h level="1">u</h><ol start="1"><li><p>loose</p></li></ol>"#,
+            "<p>no hrefno colour<b>bold</b>el<code>c</code></p>",
+            "<pre>x\ny</pre><ul><li><p>alone</p></li></ul><p>stray@Ann</p>",
+            "<p>a<br/>b</p>",
+        ))
+    );
+    assert!(is_canonical_v1(&conformed, Scope::Value));
+    assert!(!is_canonical_v1(&input, Scope::Value));
+}
+
+#[test]
+fn the_validator_accepts_only_the_format() {
+    let ok = |inner: &str| is_canonical_v1(&tree(&doc(inner)), Scope::Value);
+    assert!(ok(
+        r#"<p>a<b>b</b></p><h level="2">h</h><ol start="1"><li><p>x</p></li></ol><hr/>"#
+    ));
+    assert!(ok(
+        r#"<p><link href="h">x</link><mention label="" user="u"/></p>"#
+    ));
+    // Adjacent and empty runs are allowed.
+    let mut runs = tree(&doc("<p>a</p>"));
+    if let Some(Node::Element(p)) = runs.first_mut() {
+        p.children.push(Node::text("b"));
+        p.children.push(Node::text(""));
+    }
+    assert!(is_canonical_v1(&runs, Scope::Value));
+    for inner in [
+        "<aside/>",
+        r#"<p future="1">x</p>"#,
+        r#"<h level="7">x</h>"#,
+        r#"<h level="two">x</h>"#,
+        r#"<p align="left">x</p>"#,
+        "<ul><li><ul><li><p>x</p></li></ul></li></ul>",
+        "<ul><p>x</p></ul>",
+        "<li><p>x</p></li>",
+        "<pre><b>x</b></pre>",
+        "<pre><br/></pre>",
+        "<p><code><b>x</b></code></p>",
+        "<p><mark:sup>x</mark:sup></p>",
+        "<p><b--x>x</b--x></p>",
+        "<p><b x=\"1\">x</b></p>",
+        "<p><color value=\"red\">x</color></p>",
+        "<p><link>x</link></p>",
+        "<p><mention/></p>",
+        "<p><mention user=\"\"/></p>",
+        "<p><ref label=\"x\"/></p>",
+        "<p><br>x</br></p>",
+        "stray",
+        "<p><p>x</p></p>",
+        "<hr>x</hr>",
+    ] {
+        assert!(!ok(inner), "{inner} should not be canonical");
+    }
+}
+
+#[test]
+fn the_validator_checks_bodies_and_labels() {
+    let section = |kind: &str, inner: &str| {
+        let mut nodes = tree(&doc(inner));
+        Node::element(
+            "section",
+            [
+                ("id".to_owned(), json!("s1")),
+                ("kind".to_owned(), json!(kind)),
+            ]
+            .into(),
+            std::mem::take(&mut nodes),
+        )
+    };
+    let widget = Node::element(
+        "widget",
+        [
+            ("id".to_owned(), json!("w1")),
+            ("kind".to_owned(), json!("table")),
+        ]
+        .into(),
+        vec![],
+    );
+    let body = vec![
+        section("text", "<p>a</p><p>b</p>"),
+        widget.clone(),
+        section("heading", "<h level=\"2\">t</h>"),
+    ];
+    assert!(is_canonical_v1(&body, Scope::Body));
+    assert!(!is_canonical_v1(
+        &[section("heading", "<p>a</p>")],
+        Scope::Body
+    ));
+    assert!(!is_canonical_v1(
+        &[section("heading", "<h>a</h><h>b</h>")],
+        Scope::Body
+    ));
+    assert!(!is_canonical_v1(
+        &[section("other", "<p>a</p>")],
+        Scope::Body
+    ));
+    assert!(!is_canonical_v1(&tree(&doc("<p>a</p>")), Scope::Body));
+    let label = |children: Vec<Node>| {
+        Node::element("label", [("id".to_owned(), json!("e1"))].into(), children)
+    };
+    let doc_node = Node::element("doc", Default::default(), tree(&doc("<p>x</p>")));
+    assert!(is_canonical_v1(
+        &[label(vec![doc_node.clone()])],
+        Scope::Labels
+    ));
+    assert!(!is_canonical_v1(&[label(vec![])], Scope::Labels));
+    assert!(!is_canonical_v1(
+        &[label(vec![doc_node.clone(), doc_node])],
+        Scope::Labels
+    ));
+}
+
+#[test]
+fn the_stored_shape_groups_runs_into_one_text() {
+    let nodes = tree(&doc(r#"<p>a<b>b</b><mention label="A" user="u"/>c</p>"#));
+    let stored = to_stored_json(&nodes);
+    assert_eq!(
+        stored,
+        json!([{ "element": "p", "children": [
+            { "text": [{ "insert": "a" }, { "insert": "b", "attributes": { "b": {} } }] },
+            { "element": "mention", "attrs": { "label": "A", "user": "u" } },
+            { "text": [{ "insert": "c" }] },
+        ] }])
+    );
+    assert_eq!(from_stored_json(&stored), Ok(nodes));
+}
+
+#[test]
+fn names_json_lists_the_vocabulary() {
+    let names = names_json();
+    assert_eq!(names["version"], 1);
+    assert_eq!(
+        names["elements"]["h"]["attributes"]["level"]["type"],
+        "number"
+    );
+    assert_eq!(names["elements"]["h"]["attributes"]["level"]["default"], 1);
+    assert_eq!(
+        names["elements"]["h"]["attributes"]["level"]["alwaysStored"],
+        true
+    );
+    assert_eq!(
+        names["elements"]["p"]["attributes"]["align"]["alwaysStored"],
+        false
+    );
+    assert_eq!(
+        names["elements"]["mention"]["attributes"]["user"]["required"],
+        true
+    );
+    assert_eq!(
+        names["markOrder"],
+        json!(["link", "color", "b", "i", "u", "s", "code"])
+    );
+    let elements: Vec<&String> = names["elements"]
+        .as_object()
+        .map(|o| o.keys().collect())
+        .unwrap_or_default();
+    let marks: Vec<&String> = names["marks"]
+        .as_object()
+        .map(|o| o.keys().collect())
+        .unwrap_or_default();
+    assert!(
+        elements.iter().all(|name| !marks.contains(name)),
+        "names and mark keys are disjoint"
+    );
+}
