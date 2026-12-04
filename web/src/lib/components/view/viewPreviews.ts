@@ -363,10 +363,33 @@ export interface TablePreview {
   columnIds?: string[]
 }
 
-/** A table block's column names and its first rows, as text. */
+/**
+ * The properties of a document its caller holds already (the rows of a
+ * table of the open page), or none to read it as a preview does.
+ */
+export type HeldValues = (
+  id: DocumentId,
+) => Record<string, unknown> | undefined
+
+/**
+ * A cell's value in the properties its caller holds, as the automations'
+ * "Now" reads it (FR-AUTO-093): an empty path is the row's title.
+ */
+function heldCellText(properties: Record<string, unknown>, path: string): string {
+  const empty = path.split('.').every((segment) => segment === '')
+  return previewValueText(propertyValueAtPath(properties, empty ? 'title' : path))
+}
+
+/**
+ * A table block's column names and its first rows, as text. A cell whose
+ * document `held` gives is drawn from it, read before anything is awaited
+ * so a reactive caller hears of its changes (FR-AUTO-098); the others are
+ * read as a view reads them.
+ */
 export async function loadTablePreview(
   table: TableSectionConfig,
   limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
+  held?: HeldValues,
 ): Promise<TablePreview> {
   const columns = (table.columns ?? []).slice(0, limits.columns)
   const rows = (table.rows ?? []).slice(0, limits.rows)
@@ -375,10 +398,19 @@ export async function loadTablePreview(
       (column) => table.cells?.[tableCellKey(row.$ref, column.id)] ?? null,
     ),
   )
+  const heldTexts = cells.map((row) =>
+    row.map((cell) => {
+      const id = cell && held ? tryDocumentId(cell.$ref) : null
+      const values = id ? held?.(id) : undefined
+      return cell && values ? heldCellText(values, cell.path) : null
+    }),
+  )
   const ids = new Set<DocumentId>()
-  for (const cell of cells.flat()) {
-    const id = cell ? tryDocumentId(cell.$ref) : null
-    if (id) ids.add(id)
+  for (const [rowIndex, row] of cells.entries()) {
+    for (const [cellIndex, cell] of row.entries()) {
+      const id = cell ? tryDocumentId(cell.$ref) : null
+      if (id && heldTexts[rowIndex][cellIndex] === null) ids.add(id)
+    }
   }
   const read = new Map(
     await Promise.all(
@@ -392,8 +424,10 @@ export async function loadTablePreview(
     columns: columns.map((column) => column.name),
     rowIds: rows.map((row) => row.$ref),
     columnIds: columns.map((column) => column.id),
-    rows: cells.map((row) =>
-      row.map((cell) => {
+    rows: cells.map((row, rowIndex) =>
+      row.map((cell, cellIndex) => {
+        const kept = heldTexts[rowIndex][cellIndex]
+        if (kept !== null) return kept
         const values = cell ? read.get(cell.$ref) : null
         if (values && cell) {
           return previewValueText(propertyValueAtPath(values.properties, cell.path))

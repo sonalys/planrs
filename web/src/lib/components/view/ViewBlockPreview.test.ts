@@ -452,6 +452,36 @@ describe('ViewBlockPreview', () => {
     expect(markedIn(table.container)).toEqual([moreRows])
   })
 
+  // FR-AUTO-098: a table drawn from the values its caller holds follows a
+  // change to them, as "Now" does: no placeholder, nothing read.
+  it('redraws a held cell when its value changes, reading nothing', async () => {
+    const actual = await vi.importActual<typeof import('./viewPreviews')>('./viewPreviews')
+    vi.mocked(loadTablePreview).mockImplementation(actual.loadTablePreview)
+    const row = id(60)
+    const rows = new SvelteMap<string, Record<string, unknown>>([[row, { Owner: 'Ana' }]])
+    const values = vi.fn((document: DocumentId) => rows.get(document))
+    const block = {
+      id: 'tb4' as SectionId,
+      type: 'table',
+      table: {
+        columns: [{ id: 'o', name: 'Owner', type: 'string' }],
+        rows: [{ $ref: row }],
+        cells: { [`${row}|o`]: { $ref: row, path: 'Owner' } },
+      },
+    } as unknown as PageSectionEntry
+    const { container } = render(ViewBlockPreview, {
+      props: { pageId: PAGE, block, values },
+    })
+    const cell = () => container.querySelector('.view-block-grid td')
+    await waitFor(() => expect(cell()).toHaveTextContent('Ana'))
+
+    rows.set(row, { Owner: 'Bo' })
+    flushSync()
+    expect(container.querySelector('.skeleton')).toBeNull()
+    await waitFor(() => expect(cell()).toHaveTextContent('Bo'))
+    expect(values).toHaveBeenCalledWith(row)
+  })
+
   // FR-SECTION-078
   it('draws a canvas’s objects small', async () => {
     const shape = {

@@ -382,7 +382,9 @@ describe('ValueTreePicker', () => {
       } as unknown as PageSectionEntry,
     }
     const blockOf = (id: string): PageBlock | null =>
-      blocks[id] ? { pageId: PAGE, block: blocks[id], inside: id === 'b1' ? entryBlocks : [] } : null
+      blocks[id]
+        ? { pageId: PAGE, block: blocks[id], inside: id === 'b1' ? entryBlocks : [], values: () => undefined }
+        : null
 
     const drawnVariables: PageVariable[] = [
       status,

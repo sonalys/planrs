@@ -140,6 +140,47 @@ describe('view source previews while offline', () => {
 })
 
 /*
+ * Requirements: FR-AUTO-098, FR-AUTO-093. The value picker draws a table of
+ * the open page from the values the page holds, as its "Now" reads them,
+ * and reads only the documents it does not hold.
+ */
+describe('a table preview from values its caller holds', () => {
+  // FR-AUTO-098
+  it('draws a held row from what is held, an empty path as its title, and reads the rest', async () => {
+    const [heldRow, other] = [newDocumentId(), newDocumentId()]
+    access.visibility.set(other, { visible: false, request: false, offline: true })
+    const [title, owner] = [newColumnId(), newColumnId()]
+    const held = vi.fn((id: DocumentId) =>
+      id === heldRow ? { title: 'Write spec', Owner: { type: 'string', value: 'Ana' } } : undefined,
+    )
+
+    const preview = await loadTablePreview(
+      {
+        columns: [
+          { id: title, name: 'Name', type: 'string' },
+          { id: owner, name: 'Owner', type: 'string' },
+        ],
+        rows: [{ $ref: heldRow }, { $ref: other }],
+        cells: {
+          [`${heldRow}|${title}`]: { $ref: heldRow, path: '' },
+          [`${heldRow}|${owner}`]: { $ref: heldRow, path: 'Owner' },
+          [`${other}|${title}`]: { $ref: other, path: 'title' },
+        },
+      },
+      { entries: 50, rows: 50, columns: 8 },
+      held,
+    )
+
+    expect(preview.rows).toEqual([
+      ['Write spec', 'Ana'],
+      [OFFLINE_REFERENCE, ''],
+    ])
+    expect(preview.rowIds).toEqual([heldRow, other])
+    expect(held).toHaveBeenCalledWith(other)
+  })
+})
+
+/*
  * Requirements: FR-SECTION-117, FR-ACCESS-012, FR-ACCESS-014. A checklist
  * whose entries are blocks of its page (DR-0060) previews them as the page
  * holds them; an entry that points at a page shows that page's label and

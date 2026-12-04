@@ -421,6 +421,7 @@
                     pageId={drawn.pageId}
                     block={drawn.block}
                     inside={drawn.inside}
+                    values={drawn.values}
                     limits={DRAWN_LIMITS}
                     {mark}
                   />

@@ -61,6 +61,13 @@ export interface PageBlock {
   block: PageSectionEntry
   /** What lies inside it as the page holds it now: a checklist's entries (DR-0060). */
   inside: readonly CoreBlock[]
+  /** A row's values as the page holds them now, as "Now" reads them (FR-AUTO-093). */
+  values: (id: DocumentId) => Record<string, unknown> | undefined
+}
+
+/** A row's values as the open page holds them; none for one it does not. */
+function heldRowValues(id: DocumentId): Record<string, unknown> | undefined {
+  return tableDataState.tableDocValues[id]
 }
 
 /**
@@ -72,7 +79,12 @@ export function pageBlock(blockId: string): PageBlock | null {
   const pageId = routingState.selectedId
   const block = pageSectionsState.pageSections.find((section) => section.id === blockId)
   if (!pageId || !block || (block.type !== 'checklist' && block.type !== 'table')) return null
-  return { pageId, block, inside: pageDocumentState.snapshot.inside?.[blockId] ?? NO_BLOCKS }
+  return {
+    pageId,
+    block,
+    inside: pageDocumentState.snapshot.inside?.[blockId] ?? NO_BLOCKS,
+    values: heldRowValues,
+  }
 }
 
 /** A variable with where a picker finds it (FR-AUTO-051). */

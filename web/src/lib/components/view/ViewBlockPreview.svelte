@@ -23,6 +23,7 @@
     loadChecklistPreview,
     loadEntryChecklistPreview,
     loadTablePreview,
+    type HeldValues,
     type PreviewLimits,
     type PreviewMark,
     type TablePreview,
@@ -48,9 +49,14 @@
      * page; read from the view's copy of the page unless said.
      */
     inside?: readonly CoreBlock[]
+    /**
+     * The properties of the documents the caller holds (a table's rows),
+     * drawn as they are now; the others are read as a view reads them.
+     */
+    values?: HeldValues
   }
 
-  let { pageId, block, mark, limits, inside }: Props = $props()
+  let { pageId, block, mark, limits, inside, values }: Props = $props()
 
   type Loaded =
     | { kind: 'checklist'; value: ChecklistPreview }
@@ -74,6 +80,7 @@
     current: PageSectionEntry,
     held: readonly CoreBlock[] | undefined,
     limit: PreviewLimits | undefined,
+    heldValues: HeldValues | undefined,
   ): Promise<Loaded> | null {
     // A view's preview is read with the loaders' own limits.
     const limited = limit ? ([limit] as const) : ([] as const)
@@ -92,7 +99,11 @@
       ).then((value) => ({ kind: 'checklist', value }))
     }
     if (current.type === 'table' && current.table) {
-      return loadTablePreview(current.table, ...limited).then((value) => ({
+      return (
+        heldValues
+          ? loadTablePreview(current.table, limit, heldValues)
+          : loadTablePreview(current.table, ...limited)
+      ).then((value) => ({
         kind: 'table',
         value,
       }))
@@ -107,7 +118,7 @@
   }
 
   $effect(() => {
-    const load = startLoad(pageId, block, inside, limits)
+    const load = startLoad(pageId, block, inside, limits, values)
     const key = `${pageId}|${block.id}`
     if (!load) {
       shownKey = ''
