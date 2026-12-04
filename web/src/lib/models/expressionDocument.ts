@@ -13,14 +13,9 @@
 /** A piece of an expression: text, or a user written by their id. */
 export type ExpressionSegment = { kind: 'text'; text: string } | { kind: 'user'; id: string }
 
-const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+/** `user("<id>")` with the id a UUID in lower case, as the checker takes it (FR-AUTO-107). */
 const USER_CALL = /user\("([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"\)/g
 const NAME_CHAR = /[A-Za-z0-9_]/
-
-/** Whether `text` is written as a user's id: a UUID in lower case (FR-AUTO-107). */
-export function isUserIdText(text: string): boolean {
-  return USER_ID.test(text)
-}
 
 /** How the language writes the user of `id`. */
 export function userCall(id: string): string {

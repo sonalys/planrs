@@ -141,7 +141,7 @@ describe('ExpressionField in a browser', () => {
       if (!found) throw new Error('not marked')
       return found
     })
-    expect(mark).toHaveTextContent(/^nope$/)
+    expect(mark.textContent).toBe('nope')
     expect(getComputedStyle(mark).textDecorationStyle).toBe('wavy')
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByText('‘nope’ is not a value of this automation')).toBeInTheDocument()
