@@ -823,7 +823,10 @@ the text (`FR-AUTO-107`).
   and "the expression language" in `automations.test.ts`, through WASM.
 - `FR-AUTO-049` — `ExpressionField.test.ts` (the list, the arrow keys,
   Enter, Escape kept from the dialog, no list on an empty place, problems
-  marked and said after a pause or on leaving, nothing for a sound one).
+  marked and said after a pause or on leaving, nothing for a sound one) and
+  `ExpressionField.browser.test.ts` (a problem marked only by its underline,
+  within its line, on text and on a user chip, never hiding a neighbouring
+  line).
 - `FR-AUTO-107` — `users_are_written_by_their_id` in
   `src/dsl/service/check.rs` (a user's type and value, where a user and a
   list of users are needed, a value named `user` beside the function; an

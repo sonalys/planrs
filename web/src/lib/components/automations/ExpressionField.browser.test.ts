@@ -14,7 +14,9 @@ import ExpressionField from './ExpressionField.svelte'
  * cannot do. `@` lists the users, typing narrows them, the arrows move and
  * Enter writes a mention and `user("<id>")`; a mention is deleted whole and
  * the arrows never stop inside it; a suggestion and a problem after a
- * mention land on the right text; Escape closes the list and nothing else;
+ * mention land on the right text; a problem's mark, on text or a mention,
+ * is only an underline that stays within its line on an expression of
+ * several lines; Escape closes the list and nothing else;
  * Enter at the end shows a new line; a pasted `user("<id>")` becomes a
  * mention and a copied mention is its id; HTML whose id is no user's id
  * stays text; pasted and dropped line breaks are kept; undo and redo.
@@ -26,13 +28,63 @@ const ada: MentionUser = { id: ADA, username: 'ada_l', first_name: 'Ada', last_n
 const bob: MentionUser = { id: BOB, username: 'bob' }
 const env: Record<string, DslType> = { status: { type: 'string' }, owner: { type: 'user' } }
 
+/** Names that are a problem wherever they are written. */
+const UNKNOWN = /\b(?:nope|foo|bar)\b/g
+
 function check(expression: string): Checked {
   const diagnostics: Diagnostic[] = []
-  const nope = expression.indexOf('nope')
-  if (nope >= 0) {
-    diagnostics.push({ from: nope, to: nope + 4, severity: 'error', message: '‘nope’ is not a value of this automation' })
+  for (const match of expression.matchAll(UNKNOWN)) {
+    const [name] = match
+    diagnostics.push({
+      from: match.index,
+      to: match.index + name.length,
+      severity: 'error',
+      message: `‘${name}’ is not a value of this automation`,
+    })
+  }
+  // A user added to something: the problem is the whole `user("<id>")`.
+  const added = expression.indexOf(`owner + ${userCall(ADA)}`)
+  if (added >= 0) {
+    const from = added + 'owner + '.length
+    diagnostics.push({ from, to: from + userCall(ADA).length, severity: 'error', message: 'a user cannot be added' })
   }
   return { type: { type: 'boolean' }, type_name: 'a boolean', understood: true, diagnostics }
+}
+
+/** The box of the `nth` place `text` is written inside one of the field's text nodes. */
+function textBox(field: HTMLElement, text: string, nth = 0): DOMRect {
+  const walker = document.createTreeWalker(field, NodeFilter.SHOW_TEXT)
+  let seen = 0
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const content = node.textContent ?? ''
+    for (let at = content.indexOf(text); at >= 0; at = content.indexOf(text, at + 1)) {
+      if (seen === nth) {
+        const range = document.createRange()
+        range.setStart(node, at)
+        range.setEnd(node, at + text.length)
+        return range.getBoundingClientRect()
+      }
+      seen += 1
+    }
+  }
+  throw new Error(`‘${text}’ is not in the field`)
+}
+
+/** Whether two boxes share any height: on lines of their own, one covers the other. */
+function overlapping(above: DOMRect, below: DOMRect): boolean {
+  return above.top < below.bottom && below.top < above.bottom
+}
+
+/** A mark is only a line under its text: none of the page's boxes, and no taller than its line. */
+function expectOnlyUnderlined(mark: Element, lineHeight: number): void {
+  expect(mark).not.toHaveClass('error')
+  expect(mark).not.toHaveClass('warning')
+  const style = getComputedStyle(mark)
+  expect(style.paddingTop).toBe('0px')
+  expect(style.paddingBottom).toBe('0px')
+  expect(style.textDecorationLine).toBe('underline')
+  expect(style.textDecorationStyle).toBe('wavy')
+  expect(mark.getBoundingClientRect().height).toBeLessThanOrEqual(lineHeight)
 }
 
 /** `status` for a word it starts with. */
@@ -138,7 +190,7 @@ describe('ExpressionField in a browser', () => {
   it('underlines a problem after a mention at its own text', async () => {
     const { field } = await setup(`owner == ${userCall(ADA)} && nope`)
     const mark = await waitFor(() => {
-      const found = field.querySelector('.expression-mark.error')
+      const found = field.querySelector('.expression-mark-error')
       if (!found) throw new Error('not marked')
       return found
     })
@@ -146,6 +198,61 @@ describe('ExpressionField in a browser', () => {
     expect(getComputedStyle(mark).textDecorationStyle).toBe('wavy')
     expect(field).toHaveAttribute('aria-invalid', 'true')
     expect(screen.getByText('‘nope’ is not a value of this automation')).toBeInTheDocument()
+  })
+
+  // FR-AUTO-049: a mark is only the line under what is wrong. It takes none
+  // of the page's utility rules (a padded `.error` box), so on an expression
+  // of several lines it never covers the text of the lines around it.
+  it('marks a problem on each line without covering the lines around it', async () => {
+    const { field } = await setup('nope == "Done"\n|| foo > 3\n|| bar')
+    const marks = await waitFor(() => {
+      const found = [...field.querySelectorAll('.expression-mark')]
+      if (found.length < 3) throw new Error('not marked')
+      return found
+    })
+    expect(marks.map((mark) => mark.textContent)).toEqual(['nope', 'foo', 'bar'])
+    const lineHeight = parseFloat(getComputedStyle(field).lineHeight)
+    for (const mark of marks) {
+      expect(mark).toHaveClass('expression-mark-error')
+      expectOnlyUnderlined(mark, lineHeight)
+      const style = getComputedStyle(mark)
+      expect(style.padding).toBe('0px')
+      expect(style.backgroundColor).toBe('rgba(0, 0, 0, 0)')
+      expect(style.borderRadius).toBe('0px')
+    }
+    const [nope, foo, bar] = marks.map((mark) => mark.getBoundingClientRect())
+    const first = [textBox(field, ' == "Done"')]
+    const second = [textBox(field, '||', 0), textBox(field, ' > 3')]
+    const third = [textBox(field, '||', 1)]
+    for (const text of second) {
+      expect(overlapping(nope, text)).toBe(false)
+      expect(overlapping(bar, text)).toBe(false)
+    }
+    for (const text of [...first, ...third]) expect(overlapping(foo, text)).toBe(false)
+  })
+
+  // FR-AUTO-049, FR-AUTO-110: a mention with a problem keeps its own chip,
+  // underlined, within its line.
+  it('marks a problem on a mention without covering the lines around it', async () => {
+    const { field } = await setup(`owner == ${userCall(BOB)}\n|| owner + ${userCall(ADA)}\n|| x`)
+    const marked = await waitFor(() => {
+      const found = field.querySelector(`.user-mention[data-user-id="${ADA}"]`)
+      if (!found?.classList.contains('expression-mark-error')) throw new Error('not marked')
+      return found
+    })
+    const unmarked = field.querySelector(`.user-mention[data-user-id="${BOB}"]`) as Element
+    expect(unmarked).not.toHaveClass('expression-mark')
+    expectOnlyUnderlined(marked, parseFloat(getComputedStyle(field).lineHeight))
+    // The chip as it is unmarked: its own padding, corners, and colours.
+    const chip = getComputedStyle(unmarked)
+    const style = getComputedStyle(marked)
+    for (const property of ['padding', 'borderRadius', 'backgroundColor', 'color'] as const) {
+      expect(style[property]).toBe(chip[property])
+    }
+    const box = marked.getBoundingClientRect()
+    for (const text of [textBox(field, 'owner =='), unmarked.getBoundingClientRect(), textBox(field, '|| x')]) {
+      expect(overlapping(box, text)).toBe(false)
+    }
   })
 
   // FR-AUTO-049
