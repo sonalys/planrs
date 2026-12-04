@@ -568,8 +568,8 @@ uses other documents runs beside the write, is
 - `FR-AUTO-072` — `list_functions_take_typed_lambdas` in
   `src/dsl/service/check.rs` (each list function's lambda typed from the
   list's items, what each call gives, and what it gives when run);
-  `reads_lambdas` in `src/dsl/service/parser.rs`; the list type carries an
-  object item (`tell what an action must give` in
+  `reads_lambdas` in `src/dsl/service/parser.rs`; a list's item type sent
+  whole (`tells what an action must give by what it writes` in
   `web/src/lib/models/automations.test.ts`).
 - `FR-AUTO-073` — `a_lambda_is_only_what_a_list_function_is_given` in
   `src/dsl/service/check.rs`: a lambda in a list, an object, or returned by
