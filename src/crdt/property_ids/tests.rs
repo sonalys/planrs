@@ -942,17 +942,20 @@ fn reading_and_projecting_a_thousand_properties_takes_linear_work() {
                 .len(),
             count / 2
         );
-        // Each entry visited once and its value looked up once; each name
-        // compared once and its winner's value looked up once.
-        assert_eq!(listing, 2 * count);
+        // Each entry visited once and its value looked up once; the
+        // listing's order then costs a sort's comparisons, O(n log n):
+        // at most 2n·⌈log₂ n⌉. Each name compared once and its winner's value
+        // looked up once, with no sort.
+        let log = usize::try_from(count.bit_width()).unwrap();
+        assert!(listing >= 2 * count, "{listing}");
+        assert!(listing - 2 * count <= 2 * count * log, "{listing}");
         assert!(
             projecting <= 3 * count + SYSTEM_PROPERTY_KEYS.len(),
             "{projecting}"
         );
-        work.push((listing, projecting));
+        work.push(projecting);
     }
-    assert_eq!(work[1].0, 2 * work[0].0);
-    assert!(work[1].1 <= 2 * work[0].1, "{work:?}");
+    assert!(work[1] <= 2 * work[0], "{work:?}");
 }
 
 // FR-COLLAB-065: the names root is one of the document's, merged and
@@ -1043,4 +1046,51 @@ fn a_random_id_that_cannot_be_drawn_is_an_error() {
         Err(CrdtError::NoPropertyId)
     ));
     assert_eq!(draws, RANDOM_ID_TRIES);
+}
+
+// FR-PROP-094: the listing is in one order on every device, the
+// projection's: the smallest `created` first, absent last, ties by id.
+#[test]
+fn the_listing_is_oldest_first() {
+    let entry = |created: Option<f64>| {
+        let mut fields = HashMap::from([("name".to_owned(), Any::from("P"))]);
+        if let Some(created) = created {
+            fields.insert("created".to_owned(), Any::from(created));
+        }
+        Any::from(fields)
+    };
+    let stored = [
+        ("0190a000-0000-7000-8000-000000000005", None),
+        ("0190a000-0000-7000-8000-000000000001", Some(30.0)),
+        ("0190a000-0000-7000-8000-000000000004", Some(10.0)),
+        ("0190a000-0000-7000-8000-000000000002", None),
+        ("0190a000-0000-7000-8000-000000000003", Some(10.0)),
+        ("0190a000-0000-7000-8000-000000000006", Some(0.0)),
+    ];
+    let document = CrdtDocument::new();
+    for (id, created) in stored {
+        write_names_entry(&document, id, entry(created));
+        write_value(&document, id, &json!(id));
+    }
+    let ids = |document: &CrdtDocument| -> Vec<String> {
+        document
+            .properties_by_id()
+            .unwrap()
+            .into_iter()
+            .map(|property| property.id)
+            .collect()
+    };
+    assert_eq!(
+        ids(&document),
+        [
+            "0190a000-0000-7000-8000-000000000006",
+            "0190a000-0000-7000-8000-000000000003",
+            "0190a000-0000-7000-8000-000000000004",
+            "0190a000-0000-7000-8000-000000000001",
+            "0190a000-0000-7000-8000-000000000002",
+            "0190a000-0000-7000-8000-000000000005",
+        ]
+    );
+    // Another device lists the same.
+    assert_eq!(ids(&copy(&document)), ids(&document));
 }

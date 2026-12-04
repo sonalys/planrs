@@ -188,18 +188,20 @@ fn read_created(created: &Any) -> Option<f64> {
     (created.is_finite() && created >= 0.0).then_some(created + 0.0)
 }
 
-/// Whether the property `(created, id)` comes before `other` in the
-/// projection's order (`FR-PROP-094`): the smallest `created` first, one
-/// without it after every one with it, ties and absents by the smaller id.
-fn is_older(created: Option<f64>, id: &str, other_created: Option<f64>, other_id: &str) -> bool {
+/// The order of properties by age (`FR-PROP-094`): the smallest `created`
+/// first, one without it after every one with it, ties and absents by the
+/// smaller id. A total order, the same on every device.
+fn age_order(
+    created: Option<f64>,
+    id: &str,
+    other_created: Option<f64>,
+    other_id: &str,
+) -> std::cmp::Ordering {
     match (created, other_created) {
-        (Some(created), Some(other)) => created
-            .total_cmp(&other)
-            .then_with(|| id.cmp(other_id))
-            .is_lt(),
-        (Some(_), None) => true,
-        (None, Some(_)) => false,
-        (None, None) => id < other_id,
+        (Some(created), Some(other)) => created.total_cmp(&other).then_with(|| id.cmp(other_id)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => id.cmp(other_id),
     }
 }
 
@@ -245,7 +247,8 @@ impl CrdtDocument {
     }
 
     /// The page's properties by id (DR-0068 (l)), each with its name, its
-    /// creation time, and its value, in no particular order.
+    /// creation time, and its value, oldest first in the projection's order
+    /// ([`age_order`]), so the server and the browser list them alike.
     pub fn properties_by_id(&self) -> Result<Vec<PropertyById>, CrdtError> {
         self.properties_by_id_counted(&mut 0)
     }
@@ -262,7 +265,14 @@ impl CrdtDocument {
                 value,
             }));
         });
-        read.into_iter().collect()
+        let mut read = read.into_iter().collect::<Result<Vec<_>, _>>()?;
+        // Reading is linear; the order costs the sort's comparisons, which
+        // `steps` counts too.
+        read.sort_unstable_by(|left, right| {
+            *steps += 1;
+            age_order(left.created, &left.id, right.created, &right.id)
+        });
+        Ok(read)
     }
 
     /// The page's properties by name, for the readers that keep that shape
@@ -294,7 +304,7 @@ impl CrdtDocument {
             match oldest.get_mut(&name) {
                 Some(held) => {
                     compared += 1;
-                    if is_older(property.created, property.id, held.created, &held.id) {
+                    if age_order(property.created, property.id, held.created, &held.id).is_lt() {
                         property.id.clone_into(&mut held.id);
                         held.created = property.created;
                     }

@@ -145,7 +145,7 @@ export class WasmCrdtDocument {
     projectPropertiesByName(): string;
     /**
      * The page's properties by id, as a JSON array of `{ id, name,
-     * created?, value }` in no particular order (DR-0068 (l)).
+     * created?, value }`, oldest first (DR-0068 (l)).
      */
     propertiesById(): string;
     /**

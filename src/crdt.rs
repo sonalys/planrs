@@ -5104,7 +5104,7 @@ mod wasm {
         }
 
         /// The page's properties by id, as a JSON array of `{ id, name,
-        /// created?, value }` in no particular order (DR-0068 (l)).
+        /// created?, value }`, oldest first (DR-0068 (l)).
         #[wasm_bindgen(js_name = propertiesById)]
         pub fn properties_by_id(&self) -> Result<String, JsValue> {
             serde_json::to_string(&self.document.properties_by_id().map_err(js_error)?)
