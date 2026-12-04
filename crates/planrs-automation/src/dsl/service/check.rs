@@ -15,7 +15,6 @@ use super::times::parse_time;
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Checked, Diagnostic, Env, Severity, Type};
 use crate::engine::{self, Bindings};
-use crate::model::ValueType;
 
 const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the checker reads";
 
@@ -123,7 +122,10 @@ pub(super) fn fits(actual: &Typed, expected: &Type) -> bool {
         | (Type::Integer, Type::Float)
         | (Type::Record { .. }, Type::Dict) => true,
         (Type::String, Type::Time) => actual.time,
-        (Type::List { item: a }, Type::List { item: b }) => a.is_none() || b.is_none() || a == b,
+        (Type::List { item: a }, Type::List { item: b }) => match (a, b) {
+            (Some(a), Some(b)) => fits(&Typed::plain((**a).clone()), b),
+            _ => true,
+        },
         (Type::Record { fields: have }, Type::Record { fields: want }) => {
             have.iter().all(|(name, ty)| {
                 want.get(name)
@@ -160,7 +162,7 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
         Class::List => matches!(arg.ty, Type::List { .. }),
         Class::Object => matches!(arg.ty, Type::Record { .. } | Type::Dict),
         Class::Item => match &first.ty {
-            Type::List { item: Some(item) } => alike(&Typed::plain(Type::of(*item, None)), arg),
+            Type::List { item: Some(item) } => alike(&Typed::plain((**item).clone()), arg),
             _ => true,
         },
         Class::Same => alike(previous, arg),
@@ -184,7 +186,10 @@ fn alike(a: &Typed, b: &Typed) -> bool {
         | (Type::Integer | Type::Float, Type::Integer | Type::Float) => true,
         (Type::Time, Type::String) => b.literal,
         (Type::String, Type::Time) => a.literal,
-        (Type::List { item: x }, Type::List { item: y }) => x.is_none() || y.is_none() || x == y,
+        (Type::List { item: x }, Type::List { item: y }) => match (x, y) {
+            (Some(x), Some(y)) => alike(&Typed::plain((**x).clone()), &Typed::plain((**y).clone())),
+            _ => true,
+        },
         (x, y) => x == y || (is_text(x) && is_text(y)),
     }
 }
@@ -205,7 +210,7 @@ pub(super) fn result(function: &Function, args: &[Typed]) -> Type {
             }
         }
         Returns::Item => match args.first().map(|arg| &arg.ty) {
-            Some(Type::List { item: Some(item) }) => Type::of(*item, None),
+            Some(Type::List { item: Some(item) }) => (**item).clone(),
             _ => Type::Any,
         },
         Returns::Same => {
@@ -386,7 +391,7 @@ impl<'a> Checker<'a> {
             Kind::List(items) => {
                 let types: Vec<Type> = items.iter().map(|item| self.expr(item).ty).collect();
                 Type::List {
-                    item: common(&types),
+                    item: common(&types).map(Box::new),
                 }
             }
             Kind::Map(entries) => {
@@ -710,19 +715,19 @@ fn branches(a: &Typed, b: &Typed) -> Option<Typed> {
     })
 }
 
-/// The value type the items of a list share, if any: a mix of whole numbers
-/// and numbers is numbers.
-fn common(types: &[Type]) -> Option<ValueType> {
-    let mut common: Option<ValueType> = None;
+/// The type the items of a list share, if any: a mix of whole numbers and
+/// numbers is numbers; a value not known shares nothing.
+fn common(types: &[Type]) -> Option<Type> {
+    let mut common: Option<Type> = None;
     for ty in types {
-        let value = value_type(ty)?;
+        if matches!(ty, Type::Any | Type::Nothing | Type::Duration) {
+            return None;
+        }
         common = Some(match common {
-            None => value,
-            Some(shared) if shared == value => shared,
-            Some(ValueType::Integer | ValueType::Float)
-                if matches!(value, ValueType::Integer | ValueType::Float) =>
-            {
-                ValueType::Float
+            None => ty.clone(),
+            Some(shared) if &shared == ty => shared,
+            Some(Type::Integer | Type::Float) if matches!(ty, Type::Integer | Type::Float) => {
+                Type::Float
             }
             Some(_) => return None,
         });
@@ -730,23 +735,6 @@ fn common(types: &[Type]) -> Option<ValueType> {
     common
 }
 
-const fn value_type(ty: &Type) -> Option<ValueType> {
-    Some(match ty {
-        Type::String => ValueType::String,
-        Type::Url => ValueType::Url,
-        Type::Reference => ValueType::Reference,
-        Type::User => ValueType::User,
-        Type::Integer => ValueType::Integer,
-        Type::Float => ValueType::Float,
-        Type::Boolean => ValueType::Boolean,
-        Type::Time => ValueType::Date,
-        Type::List { .. } => ValueType::List,
-        Type::Dict => ValueType::Dict,
-        Type::Coordinates => ValueType::Coordinates,
-        Type::Color => ValueType::Color,
-        Type::Any | Type::Nothing | Type::Duration | Type::Record { .. } => return None,
-    })
-}
 
 fn capitalized(text: &str) -> String {
     let mut chars = text.chars();
@@ -848,13 +836,13 @@ mod tests {
             (
                 "tags".to_owned(),
                 Type::List {
-                    item: Some(ValueType::String),
+                    item: Some(Box::new(Type::String)),
                 },
             ),
             (
                 "dates".to_owned(),
                 Type::List {
-                    item: Some(ValueType::Date),
+                    item: Some(Box::new(Type::Time)),
                 },
             ),
             ("task".to_owned(), checklist()),
@@ -928,20 +916,20 @@ mod tests {
         assert_eq!(
             clean("[1, 2]"),
             Type::List {
-                item: Some(ValueType::Integer)
-            }
+                    item: Some(Box::new(Type::Integer)),
+                }
         );
         assert_eq!(
             clean("[1, 2.5]"),
             Type::List {
-                item: Some(ValueType::Float)
-            }
+                    item: Some(Box::new(Type::Float)),
+                }
         );
         assert_eq!(
             clean("[today, due]"),
             Type::List {
-                item: Some(ValueType::Date)
-            }
+                    item: Some(Box::new(Type::Time)),
+                }
         );
         assert_eq!(clean("[1, \"a\"]"), Type::List { item: None });
         assert_eq!(clean("[]"), Type::List { item: None });
@@ -1100,7 +1088,7 @@ mod tests {
             (
                 "tags",
                 Type::List {
-                    item: Some(ValueType::String),
+                    item: Some(Box::new(Type::String)),
                 },
             ),
             ("now.sub(due).hours()", Type::Float),

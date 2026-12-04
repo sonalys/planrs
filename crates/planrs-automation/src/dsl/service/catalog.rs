@@ -1176,7 +1176,7 @@ pub(super) fn signature(function: &Function, receiver: Option<&Type>, skip: usiz
         .enumerate()
         .skip(skip)
         .map(|(index, param)| match (param.class, receiver) {
-            (Class::Item, Some(Type::List { item: Some(item) })) => Type::of(*item, None).name(),
+            (Class::Item, Some(Type::List { item: Some(item) })) => item.name(),
             (Class::Same, Some(first)) if index == 1 && *first != Type::Any => first.name(),
             (class, _) => class.name().to_owned(),
         })
@@ -1204,7 +1204,7 @@ pub(super) fn returns_name(function: &Function, first: Option<&Type>) -> String 
         (Returns::Float | Returns::Number, _) => Type::Float.name(),
         (Returns::Time, _) => Type::Time.name(),
         (Returns::Duration, _) => Type::Duration.name(),
-        (Returns::Item, Some(Type::List { item: Some(item) })) => Type::of(*item, None).name(),
+        (Returns::Item, Some(Type::List { item: Some(item) })) => item.name(),
         (Returns::Item, _) => "an item".to_owned(),
         (Returns::Same, Some(first)) if value_index(function) == Some(0) && *first != Type::Any => {
             first.name()

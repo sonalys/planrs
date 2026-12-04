@@ -545,7 +545,6 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::model::ValueType;
 
     fn checklist() -> Type {
         Type::Record {
@@ -564,7 +563,7 @@ mod tests {
             (
                 "tags".to_owned(),
                 Type::List {
-                    item: Some(ValueType::String),
+                    item: Some(Box::new(Type::String)),
                 },
             ),
             ("task".to_owned(), checklist()),

@@ -195,6 +195,23 @@ uses other documents runs beside the write, is
   shall not be run, its status shall say why, and the server shall read it
   again when it starts.
 
+### Lists and their functions (DR-0065)
+
+- **FR-AUTO-072** The system shall let an expression give a list function
+  (`filter`, `map`, `reduce`, `all`, `any`, `count`, `find`) a function
+  written there (`|item| …`, `|total, item| …`), and type its parameters
+  from the list's items (and `reduce`'s initial value), its body (yes or no
+  for `filter`, `all`, `any`, `count`, `find`), and what the call gives.
+- **FR-AUTO-073** The system shall refuse to save an expression that writes
+  a function anywhere other than as what a list function is given, or that
+  reads, inside the function, the list the function iterates, and say why
+  at the function.
+- **FR-AUTO-074** Every expression shall end: one that would take more
+  than the engine's operations, depth, or sizes shall fail with why rather
+  than run on.
+- **FR-AUTO-075** The system shall offer, while a writer writes the body of
+  a function given to a list function, its parameters and their fields.
+
 ### The automations page and editor
 
 - **FR-AUTO-030** When a signed-in member chooses Automations on a page

@@ -451,7 +451,7 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
                 | Type::Dict,
             ) => None,
             (Action::Set { .. }, ty) => Some(ty),
-            (Action::Append { .. }, Type::List { item }) => item.map(|item| Type::of(item, None)),
+            (Action::Append { .. }, Type::List { item }) => item.map(|item| *item),
             (Action::Append { .. }, ty) => {
                 problems.push(Problem::new(
                     part,

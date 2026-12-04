@@ -19,7 +19,6 @@ use rhai::{Array, Dynamic, Engine, EvalAltResult, FLOAT, INT, ImmutableString, M
 use serde_json::Value;
 
 use crate::dsl::Type;
-use crate::model::ValueType;
 
 type Outcome<T> = Result<T, Box<EvalAltResult>>;
 
@@ -1030,15 +1029,12 @@ pub fn to_script(value: &Value, ty: &Type) -> Result<Dynamic, String> {
             }
             return Ok(Dynamic::from_map(map));
         }
-        (
-            Value::Array(items),
-            Type::List {
-                item: Some(ValueType::Date),
-            },
-        ) => {
+        // Each item as its type: dates as times, an object's fields as
+        // theirs (DR-0065).
+        (Value::Array(items), Type::List { item: Some(item) }) => {
             let items = items
                 .iter()
-                .map(|item| to_script(item, &Type::Time))
+                .map(|value| to_script(value, item))
                 .collect::<Result<Array, _>>()?;
             return Ok(Dynamic::from_array(items));
         }
@@ -1489,8 +1485,8 @@ mod tests {
         assert!(map["label"].is_string());
         assert_eq!(from_script(&script).unwrap(), stored);
         let dates = Type::List {
-            item: Some(ValueType::Date),
-        };
+                    item: Some(Box::new(Type::Time)),
+                };
         let stored = json!(["2026-12-01", "2026-12-24T18:00:00Z"]);
         let script = to_script(&stored, &dates).unwrap();
         assert!(script.clone().cast::<Array>()[1].is::<Time>());
