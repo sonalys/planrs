@@ -405,6 +405,17 @@ fn definitions() -> Vec<Fixture> {
             "mark-across-inline",
             r#"<p><b>a<br/>b<mention label="M" user="u1"/>c<ref doc="d1" label="R"/>d</b></p>"#,
         ),
+        // An atom keeps the marks it was stored with (none: marks are
+        // attributes of text), never those of the text before it: it is
+        // spelled outside every mark, and only a `br` keeps a mark open.
+        value(
+            "mark-atom-keeps-its-own-marks",
+            concat!(
+                r#"<p><link href="h">x</link><mention label="M" user="u1"/> "#,
+                r#"<b>a<mention label="N" user="u2"/>b</b><b>c<ref doc="d1" label="R"/></b> "#,
+                r#"<i>d<br/>e<br/></i></p>"#,
+            ),
+        ),
         // Content rules, kept.
         value(
             "content-code-excludes-marks",
@@ -516,6 +527,13 @@ fn definitions() -> Vec<Fixture> {
             "unknown-mark-json-forbidden",
             r#"<p><_--k json="&quot;a\ufffeb\uffff&quot;">x</_--k></p>"#,
         ).not_canonical(),
+        // A `json` attribute's keys in the order of their bytes, whatever
+        // order the input wrote them in.
+        value(
+            "unknown-mark-json-unsorted-keys",
+            r#"<p><_--o json="{&quot;b&quot;:1,&quot;a&quot;:{&quot;d&quot;:[2,{&quot;z&quot;:0,&quot;y&quot;:1}],&quot;c&quot;:3},&quot;B&quot;:null}">o</_--o></p>"#,
+        )
+        .not_canonical(),
         // A `b--XXXXXXXX` key, what the binding writes for overlapping marks.
         value(
             "unknown-mark-suffixed",

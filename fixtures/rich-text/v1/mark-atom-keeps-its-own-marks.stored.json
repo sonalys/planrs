@@ -1,0 +1,93 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "x"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "label": "M",
+          "user": "u1"
+        },
+        "element": "mention"
+      },
+      {
+        "text": [
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "label": "N",
+          "user": "u2"
+        },
+        "element": "mention"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {}
+            },
+            "insert": "bc"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "R"
+        },
+        "element": "ref"
+      },
+      {
+        "text": [
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "i": {}
+            },
+            "insert": "d"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "attributes": {
+              "i": {}
+            },
+            "insert": "e"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      }
+    ],
+    "element": "p"
+  }
+]

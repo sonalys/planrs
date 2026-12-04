@@ -8,8 +8,9 @@
 //!   an always-stored one left out takes its default.
 //! - Marks are elements around text, nested outermost first in the order of
 //!   [`crate::MARK_ORDER`]; a known mark reads as its value does (one of
-//!   the wrong type as no mark). A mark stays open across an element with
-//!   nothing inside.
+//!   the wrong type as no mark). Marks are spelled around text only: a
+//!   mark stays open across a `br`, and every other element, an atom
+//!   included, is spelled outside every mark, since an element holds none.
 //! - Names are ASCII. A name is spelled as it is when it holds only ASCII
 //!   letters, digits, and `-`, starts with a letter, and does not start with
 //!   `xml` (in any case); any other byte is `_` and two upper-case hex
@@ -900,12 +901,47 @@ fn spelled_marks(marks: &Marks) -> Vec<(String, String)> {
 /// writes as they are, as JSON escapes, so the value spells back. Either
 /// can only stand in a string of the JSON, where the escape reads as it.
 fn json_text(value: &Value) -> String {
-    let json = serde_json::to_string(value).unwrap_or_default();
+    let mut json = String::new();
+    write_json(&mut json, value);
     if json.contains(['\u{FFFE}', '\u{FFFF}']) {
         json.replace('\u{FFFE}', "\\ufffe")
             .replace('\u{FFFF}', "\\uffff")
     } else {
         json
+    }
+}
+
+/// A value's JSON, compact, with the keys of every object in the order of
+/// their bytes, whatever order the value's map keeps.
+fn write_json(out: &mut String, value: &Value) {
+    match value {
+        Value::Object(object) => {
+            let mut keys: Vec<&String> = object.keys().collect();
+            keys.sort_unstable();
+            out.push('{');
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&serde_json::to_string(key).unwrap_or_default());
+                out.push(':');
+                if let Some(item) = object.get(key) {
+                    write_json(out, item);
+                }
+            }
+            out.push('}');
+        }
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_json(out, item);
+            }
+            out.push(']');
+        }
+        scalar => out.push_str(&serde_json::to_string(scalar).unwrap_or_default()),
     }
 }
 
@@ -1015,11 +1051,14 @@ fn write_nodes(out: &mut String, nodes: &[Node], blocks: bool) {
                 }
             }
             Spelled::Element(element) => {
-                // Marks lie on text only, so they stay open across an
-                // element with nothing inside: a mark over many runs that
-                // elements part is spelled once.
+                // Marks are attributes of text, and an element holds none:
+                // an atom keeps the marks it was stored with (none), never
+                // those of the text before it, so every element is spelled
+                // outside the marks. Only a `br`, a line break in the
+                // text, keeps them open: a mark over many lines is spelled
+                // once.
                 let content = has_content(&element.children);
-                if content {
+                if content || element.name != "br" {
                     close_marks(out, &mut level.marks, 0);
                 }
                 let name = spell_name(&element.name, true);

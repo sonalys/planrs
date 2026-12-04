@@ -1,1 +1,1 @@
-<rich-text v="1"><p><b>a<br/>b<mention label="M" user="u1"/>c<ref doc="d1" label="R"/>d</b></p></rich-text>
+<rich-text v="1"><p><b>a<br/>b</b><mention label="M" user="u1"/><b>c</b><ref doc="d1" label="R"/><b>d</b></p></rich-text>

@@ -1,1 +1,1 @@
-<rich-text v="1"><p><link href="a&amp;b&quot;c&lt;d&gt;e'f" title="tab&#x9;line&#xA;cr&#xD;end">x<mention label="single &quot;quoted&quot;" user="u1"/></link></p></rich-text>
+<rich-text v="1"><p><link href="a&amp;b&quot;c&lt;d&gt;e'f" title="tab&#x9;line&#xA;cr&#xD;end">x</link><mention label="single &quot;quoted&quot;" user="u1"/></p></rich-text>

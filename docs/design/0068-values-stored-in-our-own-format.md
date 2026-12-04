@@ -258,8 +258,18 @@ Settled with package 1 (the crate `planrs-richtext`):
   start tag's name as written.
 - **Spelling.** An element with no children is written `<x/>`, and the
   empty value `<rich-text v="1"/>`; the root holds `v="1"` and nothing
-  else. A mark stays open across an element with nothing inside, so a mark
-  over runs that elements part is spelled once. An attribute the format
+  else. Marks are attributes of text and an element holds none, so an atom
+  keeps the marks it was stored with (none), never those of the text
+  before it: every element, an atom included, is spelled outside every
+  mark, and an element spelled inside a mark element reads as holding no
+  mark. Only a `br`, a line break in the text, keeps the marks open, so a
+  mark over many lines is spelled once; the re-spelling around any other
+  element is charged to the mark budget like any text's marks (below), so
+  it stays bounded. (Settled after package 2's review: until then a mark
+  stayed open across any element with nothing inside, which spelled a
+  trailing atom inside the mark before it.) A `json` attribute is the
+  value's compact JSON with the keys of each object in the order of their
+  bytes, whatever order the value's map keeps. An attribute the format
   lists is spelled as it reads: one of the wrong type as its default (an
   always-stored one) or not at all (an optional one), so a no-op round trip
   never turns `level: "2"` into 2 or `user: 5` into a mention, and handing

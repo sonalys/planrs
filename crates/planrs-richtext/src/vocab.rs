@@ -560,7 +560,8 @@ pub fn names_json() -> Value {
         "order": {
             "attributes": "by the bytes (UTF-8) of each attribute's stored name, not of its spelling",
             "marks": "nested outermost first: the marks of markOrder in that order, then the marks the format does not list by the bytes (UTF-8) of their stored key",
-            "runs": "adjacent runs with equal marks are one run; a mark stays open across an element with nothing inside",
+            "runs": "adjacent runs with equal marks are one run; marks are spelled around text only: a mark stays open across a br, and every other element, an atom included, is spelled outside every mark (an element holds no mark)",
+            "json": "a json attribute's JSON is compact, the keys of each object in the order of their bytes (UTF-8)",
         },
         "names": NAMES,
         "escapes": {

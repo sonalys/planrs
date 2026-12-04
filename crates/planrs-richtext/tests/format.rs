@@ -729,7 +729,7 @@ fn names_outside_plain_ascii_are_escaped_and_never_dropped() {
     assert_eq!(
         xml,
         doc(concat!(
-            r#"<p><_-b--aB3_2B_2Fx_3DQ k_2B="v">x<_62 data_3Ax="1"/></_-b--aB3_2B_2Fx_3DQ>"#,
+            r#"<p><_-b--aB3_2B_2Fx_3DQ k_2B="v">x</_-b--aB3_2B_2Fx_3DQ><_62 data_3Ax="1"/>"#,
             "<my_5Fname>y</my_5Fname><_E6_97_A5_E6_9C_AC _=\"e\"/><_/><_39lives/><userMention/>",
             "<_->z</_-></p>",
         ))
@@ -822,7 +822,7 @@ fn an_empty_optional_string_is_absent_and_integers_are_whole() {
     assert_eq!(
         xml,
         doc(
-            r#"<pre>x</pre><p><link href="h">l<ref doc="d" label=""/></link></p><h level="2">t</h>"#
+            r#"<pre>x</pre><p><link href="h">l</link><ref doc="d" label=""/></p><h level="2">t</h>"#
         )
     );
     assert!(!is_canonical_v1(&stored, Scope::Value));
