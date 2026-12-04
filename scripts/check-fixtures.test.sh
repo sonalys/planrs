@@ -6,9 +6,19 @@
 # Called from scripts/check-specs.sh, so `make spec-check` runs it.
 set -euo pipefail
 
+command -v jq >/dev/null || {
+  printf 'check-fixtures.test: jq is required (install jq; see README.md)\n' >&2
+  exit 1
+}
+
 cd "$(dirname "$0")/.."
 root="$PWD"
 export LC_ALL=C
+# Hermetic: no repository, configuration, or hook of the caller's (a git
+# hook runs with GIT_DIR and the like set) reaches the temporary one.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -27,8 +37,9 @@ cp "$root/$dir/names.json" "$repo/$dir/"
 printf '<rich-text v="1"><p>a</p></rich-text>' > "$repo/$dir/a.xml"
 
 git_repo() {
-  git -C "$repo" -c user.name=fixtures-test -c user.email=fixtures-test@example.invalid \
-    -c commit.gpgsign=false "$@"
+  GIT_AUTHOR_NAME=fixtures-test GIT_AUTHOR_EMAIL=fixtures-test@example.invalid \
+    GIT_COMMITTER_NAME=fixtures-test GIT_COMMITTER_EMAIL=fixtures-test@example.invalid \
+    git -C "$repo" -c core.hooksPath=/dev/null -c commit.gpgsign=false "$@"
 }
 
 # Writes the manifest of the fixture directory, as the crate does.

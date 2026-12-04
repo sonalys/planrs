@@ -1134,8 +1134,13 @@ fn write_all(dir: &Path) {
             fs::remove_file(&path).or_fail("a stale fixture removed");
         }
     }
-    for (name, bytes) in &files {
+    // The manifest last, so an interrupted write leaves it disagreeing
+    // with the files rather than vouching for them.
+    for (name, bytes) in files.iter().filter(|(name, _)| *name != MANIFEST) {
         fs::write(dir.join(name), bytes).or_fail("a fixture written");
+    }
+    if let Some(manifest) = files.get(MANIFEST) {
+        fs::write(dir.join(MANIFEST), manifest).or_fail("the manifest written");
     }
 }
 

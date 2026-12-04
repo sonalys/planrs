@@ -219,7 +219,10 @@ The checks are:
   `src/controller/websocket.protocol`, and `make wire-check` fails when they
   are out of date (DR-0052).
 - Docs: `make spec-check` validates requirement ID format and uniqueness,
-  spec/design index coverage, and relative documentation links.
+  spec/design index coverage, and relative documentation links, and checks
+  the frozen rich-text fixtures against their hash manifest
+  (`scripts/check-fixtures.sh`, with its own test). It needs `bash`, `git`,
+  GNU coreutils, and `jq`.
 - Rust: `cargo clippy --workspace --all-targets -- -D warnings` catches
   unreachable and unused code, and `cargo machete` (install with
   `cargo install cargo-machete --locked`) reports dependencies that are no

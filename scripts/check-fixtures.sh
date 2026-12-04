@@ -146,7 +146,7 @@ if ! untracked="$(git ls-files --others --exclude-standard -- fixtures/rich-text
   error "cannot list the untracked files of fixtures/rich-text"
 elif [[ -n "$untracked" ]]; then
   while IFS= read -r file; do
-    error "$file is untracked: add it (or remove it) before the check"
+    error "$file is untracked: run \`git add fixtures/rich-text\` (or remove it) before the check"
   done <<< "$untracked"
 fi
 
