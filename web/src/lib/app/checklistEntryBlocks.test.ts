@@ -644,3 +644,54 @@ describe('a write of the page that changes nothing, or is refused in part', () =
     accessState.pageCanWrite = true
   })
 })
+
+describe('the pages the entry editor offers', () => {
+  // FR-CHECK-072: an entry block offers no page another entry points at.
+  it('leaves out the pages the other entries point at, not their ids', async () => {
+    const { authState } = await import('./auth.svelte')
+    const { documentsState } = await import('./documents.svelte')
+    const { resetReferenceAccessOnChange } = await import('./access.svelte')
+    checklistPage(['<p>One</p>', '<p>Two</p>'])
+    const taken = newDocumentId()
+    const free = newDocumentId()
+    const me = newDocumentId()
+    authState.session = { user_id: me, role: 'member' } as never
+    documentsState.documents = [taken, free].map((id) => ({
+      id,
+      created_at: '',
+      updated_at: '',
+      deleted_at: null,
+      properties: { content_type: 'page', title: id === taken ? 'Taken' : 'Free' },
+    }))
+    accessState.accessRelations = [taken, free].map((id) => ({
+      subject_id: me,
+      object_type: 'document',
+      object_id: id,
+      relation: 'viewer',
+    })) as typeof accessState.accessRelations
+    resetReferenceAccessOnChange()
+    expect(setChecklistEntryPage('e1', { $ref: taken, label: 'title', done: 'done' }).sent).toBe(true)
+    checklistEntryEditorState.checklistEntryEditor = {
+      mode: 'edit',
+      key: `block:${checklist}:e2`,
+      index: 1,
+      entryBlock: 'e2',
+      shown: { label: '<p>Two</p>', checked: false },
+      targetId: null,
+      loading: false,
+      fields: [],
+      label: '',
+      done: '',
+      newPropertyOpen: false,
+      newPropertyName: '',
+      error: '',
+    }
+
+    expect(checklistEntryEditorState.checklistEntryPageOptions.map(({ id }) => id)).toEqual([free])
+
+    checklistEntryEditorState.checklistEntryEditor = null
+    authState.session = null
+    accessState.accessRelations = []
+    documentsState.documents = []
+  })
+})

@@ -35,10 +35,19 @@ class ChecklistEntryEditorState {
   checklistEntryPageOptions = $derived.by(() => {
     const editor = this.checklistEntryEditor
     if (!editor) return []
+    // The pages the checklist's other rows show: an entry block's page is
+    // the one it points at, not its own id; one holding its own values, or
+    // a row that is no entry, shows none.
     const existing = new Set(
       editedChecklistItems(editor)
         .filter((item) => item.key !== editor.key)
-        .map((item) => item.targetId),
+        .flatMap((item) =>
+          item.entryBlock
+            ? item.entryBlock.page === null
+              ? []
+              : [item.entryBlock.page]
+            : [item.targetId],
+        ),
     )
     return documentsState.sortedDocuments
       .filter(
