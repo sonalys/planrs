@@ -384,6 +384,11 @@ remain references.
 - **FR-CHECK-071** When a user copies or cuts a whole entry that points at a
   page and pastes it into a checklist or into page text, the pasted entry
   shall point at that same page, and the system shall not copy the page.
+- **FR-CHECK-072** When a writer stops an entry block pointing at a page from
+  the entry's editor, the system shall keep the label and checked state the
+  entry showed as the entry's own values, in one write of the page and one
+  step of its history, shall leave the page it pointed at unchanged, and
+  shall offer that action only while the entry points at a page.
 
 ## Out of scope
 
@@ -800,3 +805,14 @@ remain references.
   page, registered for its properties, with no document batch. A checklist
   stored in a list document names the page itself
   (`planPastedChecklistEntries` in `checklistPaste.ts`).
+- `FR-CHECK-072` — `checklistEntryBlocks.test.ts` ("an entry block that
+  points at a page") stops two entries pointing at one page from the entry
+  editor: each keeps the label and checked state it showed as its own
+  values, the page stays in the page's register while the other entry still
+  points at it and leaves it after, and one undo points the entry at the page
+  again (`unpointChecklistEntryEditor` in `checklistEntryEditor.svelte.ts`,
+  `unpointChecklistEntry` in `blockChecklists.svelte.ts`).
+  `PageChecklistEntryEditor.test.ts` renders the editor for an entry holding
+  its own values (no "Stop using page" button) and for one pointing at a
+  page, whose button (`type="button"`, `ChecklistEntryEditorPanel.svelte`)
+  makes it hold what it showed.

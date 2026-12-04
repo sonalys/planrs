@@ -6,7 +6,10 @@ import {
   readBlocksInside,
   WasmCrdtDocument,
 } from '@/lib/api/wasm'
-import type { ChecklistItemState } from '@/lib/models/checklist'
+import type {
+  ChecklistEntryEditor,
+  ChecklistItemState,
+} from '@/lib/models/checklist'
 import { PAGE_TEMPLATE_SECTIONS } from '@/lib/models/documentShapes'
 import { type DocumentId, newDocumentId, newSectionId } from '@/lib/models/ids'
 import type { CoreBlock } from '@/lib/models/types'
@@ -37,8 +40,17 @@ const { pageDocumentState, refreshSnapshot } = await import(
 )
 const { routingState } = await import('./routing.svelte')
 const { accessState } = await import('./access.svelte')
-const { blockChecklistItems, checklistListFor, setChecklistList } =
-  await import('./blockChecklists.svelte')
+const {
+  blockChecklistItems,
+  checklistListFor,
+  setChecklistEntryPage,
+  setChecklistList,
+} = await import('./blockChecklists.svelte')
+const {
+  checklistEntryEditorPointing,
+  checklistEntryEditorState,
+  unpointChecklistEntryEditor,
+} = await import('./checklistEntryEditor.svelte')
 const { checklistEntriesState, handleChecklistDraftEnter } = await import(
   './checklistEntries.svelte'
 )
@@ -374,5 +386,73 @@ describe('the page history of entries', () => {
     expect(ids()).toEqual(['e1', 'e2', 'e3'])
     await stepPageHistory('redo')
     expect(ids()).toEqual(['e1', 'e3', 'e2'])
+  })
+})
+
+describe('an entry block that points at a page', () => {
+  /** The entry editor open on entry `id`, which showed `shown`. */
+  function editEntry(
+    id: string,
+    pointed: DocumentId,
+    shown: { label: string; checked: boolean },
+  ): ChecklistEntryEditor {
+    const editor: ChecklistEntryEditor = {
+      mode: 'edit',
+      key: `block:${checklist}:${id}`,
+      index: 0,
+      entryBlock: id,
+      shown,
+      targetId: pointed,
+      loading: false,
+      fields: [],
+      label: 'title',
+      done: 'done',
+      newPropertyOpen: false,
+      newPropertyName: '',
+      error: '',
+    }
+    checklistEntryEditorState.checklistEntryEditor = editor
+    return editor
+  }
+
+  // FR-CHECK-072, FR-CHECK-069
+  it('stops pointing at its page keeping what it showed, leaves the register only when no entry uses the page, and undoes as one step', async () => {
+    const copy = checklistPage(['<p>One</p>', '<p>Two</p>'])
+    const pointed = newDocumentId()
+    const page = { $ref: pointed, label: 'title', done: 'done' }
+    expect(setChecklistEntryPage('e1', page)).toBe(true)
+    expect(setChecklistEntryPage('e2', page)).toBe(true)
+    const register = () => JSON.parse(copy.document.references())
+    expect(register()).toEqual({ [pointed]: 'properties' })
+
+    // Offered only while the entry points at a page.
+    expect(checklistEntryEditorPointing(editEntry('e1', pointed, { label: 'Plan', checked: true }))).toBe(true)
+    unpointChecklistEntryEditor()
+
+    expect(readBlock(copy.document, 'e1')?.page ?? null).toBeNull()
+    expect(readBlock(copy.document, 'e1')).toMatchObject({ label: 'Plan', checked: true })
+    expect(checklistEntryEditorState.checklistEntryEditor).toBeNull()
+    expect([row('e1').label, row('e1').done, row('e1').entryBlock]).toEqual([
+      'Plan',
+      true,
+      { page: null },
+    ])
+    // The other entry still points at the page: it stays registered.
+    expect(register()).toEqual({ [pointed]: 'properties' })
+    expect(checklistEntryEditorPointing(editEntry('e1', pointed, { label: 'Plan', checked: true }))).toBe(false)
+
+    editEntry('e2', pointed, { label: 'Other', checked: false })
+    unpointChecklistEntryEditor()
+    expect(readBlock(copy.document, 'e2')).toMatchObject({ label: 'Other', checked: false })
+    // No entry uses the page any more: it leaves the register.
+    expect(register()).toEqual({})
+
+    // One step of the page's history points it at the page again.
+    await stepPageHistory('undo')
+    expect(readBlock(copy.document, 'e2')?.page).toEqual(page)
+    expect(register()).toEqual({ [pointed]: 'properties' })
+    await stepPageHistory('redo')
+    expect(readBlock(copy.document, 'e2')?.page ?? null).toBeNull()
+    expect(register()).toEqual({})
   })
 })

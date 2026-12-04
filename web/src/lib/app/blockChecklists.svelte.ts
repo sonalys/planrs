@@ -14,6 +14,7 @@ import {
 import {
   errorText,
   parseSnapshot,
+  readBlock,
   readBlocksInside,
   setBlockFields,
   WasmCrdtDocument,
@@ -1179,6 +1180,33 @@ export function setChecklistEntryPage(
   return writePageBlocks((document, made) => {
     made(document.patchBlock(entryId, JSON.stringify({ page })))
     if (page) made(document.setReference(page.$ref, 'properties'))
+  })
+}
+
+/**
+ * DR-0060, FR-CHECK-072: stop the entry block `entryId` of the open page
+ * pointing at a page. In one update of the page it holds `own`, the label
+ * and checked state it showed, as values of its own. The page it pointed at
+ * leaves the page's register when the register holds it for its properties,
+ * which only entries ask for, and no other entry of the page points at it;
+ * a register entry left behind is harmless (a register can lag, DR-0060).
+ */
+export function unpointChecklistEntry(
+  entryId: string,
+  own: { label: string; checked: boolean },
+): boolean {
+  return writePageBlocks((document, made) => {
+    const page = checklistEntryPage(readBlock(document, entryId)?.page)
+    if (!page) return
+    made(document.patchBlock(entryId, JSON.stringify({ page: null })))
+    made(setBlockFields(document, entryId, own))
+    const register = JSON.parse(document.references()) as Record<string, unknown>
+    if (register[page.$ref] !== 'properties') return
+    const inside = parseSnapshot(document).inside ?? {}
+    const named = Object.values(inside).some((blocks) =>
+      blocks.some((block) => checklistEntryPage(block.page)?.$ref === page.$ref),
+    )
+    if (!named) made(document.setReference(page.$ref, null))
   })
 }
 

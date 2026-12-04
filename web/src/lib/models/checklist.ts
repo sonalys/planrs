@@ -95,6 +95,11 @@ export interface ChecklistEntryEditor {
    * is (null when it points at none yet); absent for a document entry.
    */
   entryBlock?: string
+  /**
+   * FR-CHECK-072: the label and checked state the entry block showed when
+   * the editor opened, which it keeps when it stops pointing at a page.
+   */
+  shown?: { label: string; checked: boolean }
   targetId: DocumentId | null
   loading: boolean
   fields: ChecklistEntryField[]

@@ -9,6 +9,7 @@ import {
 } from '@/lib/models/checklist'
 import type { DocumentId } from '@/lib/models/ids'
 import { propertyLabel } from '@/lib/models/properties'
+import { REDACTED_REFERENCE } from '@/lib/models/references'
 import type { ReferenceAnnotation } from '@/lib/models/types'
 import {
   canReadReference,
@@ -22,7 +23,10 @@ import {
   linkedChecklistState,
   updateLinkedChecklistArray,
 } from './linkedChecklist.svelte'
-import { setChecklistEntryPage } from './blockChecklists.svelte'
+import {
+  setChecklistEntryPage,
+  unpointChecklistEntry,
+} from './blockChecklists.svelte'
 import { applySectionValues, pageDocumentState } from './pageDocument.svelte'
 import { pushPageHistory } from './pageHistory'
 import { loadReferenceTarget } from './references.svelte'
@@ -118,7 +122,9 @@ export function openEditChecklistEntryEditor(item: ChecklistItemState): void {
     mode: 'edit',
     key: item.key,
     index: item.index,
-    ...(item.entryBlock ? { entryBlock: item.targetId } : {}),
+    ...(item.entryBlock
+      ? { entryBlock: item.targetId, shown: shownEntryValues(item) }
+      : {}),
     targetId: page,
     loading: page !== null,
     fields: [],
@@ -131,6 +137,19 @@ export function openEditChecklistEntryEditor(item: ChecklistItemState): void {
   if (page !== null) void loadChecklistEntryTarget(page, true)
 }
 
+/**
+ * FR-CHECK-072: the label and checked state a row shows, as an entry would
+ * hold them: no label for one that is redacted, not loaded, or not available
+ * offline.
+ */
+function shownEntryValues(item: ChecklistItemState): {
+  label: string
+  checked: boolean
+} {
+  const known = item.loaded && !item.offline && item.label !== REDACTED_REFERENCE
+  return { label: known ? item.label : '', checked: item.done }
+}
+
 /** DR-0060: the page entry block `id` of the open page points at now. */
 function storedEntryPage(id: string): ChecklistEntryPage | null {
   const document = pageDocumentState.crdt
@@ -139,6 +158,38 @@ function storedEntryPage(id: string): ChecklistEntryPage | null {
 
 export function closeChecklistEntryEditor(): void {
   checklistEntryEditorState.checklistEntryEditor = null
+}
+
+/** FR-CHECK-072: whether the entry block being edited points at a page. */
+export function checklistEntryEditorPointing(
+  editor: NonNullable<typeof checklistEntryEditorState.checklistEntryEditor>,
+): boolean {
+  return editor.entryBlock !== undefined && storedEntryPage(editor.entryBlock) !== null
+}
+
+/**
+ * DR-0060, FR-CHECK-072: the entry block being edited stops pointing at its
+ * page and keeps the label and checked state it showed as its own values.
+ * One step of the page's history (FR-CHECK-069) points it at the page
+ * again; redo stops it again.
+ */
+export function unpointChecklistEntryEditor(): void {
+  const editor = checklistEntryEditorState.checklistEntryEditor
+  if (!editor || editor.entryBlock === undefined || !editor.shown) return
+  const id = editor.entryBlock
+  const previous = storedEntryPage(id)
+  if (!previous) return
+  const own = editor.shown
+  if (!unpointChecklistEntry(id, own)) return
+  pushPageHistory({
+    undo: () => {
+      setChecklistEntryPage(id, previous)
+    },
+    redo: () => {
+      unpointChecklistEntry(id, own)
+    },
+  })
+  closeChecklistEntryEditor()
 }
 
 export function checklistEntryEditorUnpublished(
