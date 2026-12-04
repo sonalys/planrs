@@ -355,6 +355,26 @@ mod tests {
         );
     }
 
+    // FR-AUTO-074 (DR-0065): a lambda applied to itself, the one way to
+    // recurse without names, is refused when it is saved; run on the engine
+    // anyway, its limits end it, and soon.
+    #[test]
+    fn every_expression_ends() {
+        let looping =
+            "[|g| [g].filter(g).count() > 0].filter(|g| [g].filter(g).count() > 0).count() > 0";
+        let mut automation = mark_done();
+        automation.conditions = vec![looping.to_owned()];
+        let problems = analyze(&automation).unwrap_err();
+        assert!(problems.iter().any(|problem| problem.part == Part::Condition(0)), "{problems:?}");
+
+        let ast = engine::compile(&engine::Bindings::names([]), looping).unwrap();
+        let mut values =
+            engine::Bindings::values([], 0, &Value::Null, (Value::Null, dsl::Type::Any)).unwrap();
+        let started = std::time::Instant::now();
+        assert!(engine::evaluate(&mut values, &ast).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
     // NFR-AUTO-002: a panic in what the server calls is an error it goes
     // on from.
     #[test]

@@ -217,6 +217,15 @@ const VALID: &[&str] = &[
     "choose(count > 3, \"many\", \"few\")",
     "time.parse(\"2027-01-15\").before(now)",
     "status.sub_string(1, 3).to_upper()",
+    // DR-0065: lambdas, and what must not be written with them.
+    "tags.filter(|x| x != status).count() > 0",
+    "tags.map(|x| x + \"!\").count()",
+    "tags.reduce(|n, x| n + x.len(), 0)",
+    "tags.all(|x| x.len() > 0) && tags.any(|x| x == \"a\")",
+    "tags.find(|x| x.starts_with(\"a\")) ?? \"none\"",
+    "[|g| [g].filter(g).count() > 0].filter(|g| [g].filter(g).count() > 0).count() > 0",
+    "tags.filter(|x| tags.count() > 1)",
+    "tags.map(|x| |y| y)",
 ];
 
 fn random_expression(rng: &mut Rng) -> String {

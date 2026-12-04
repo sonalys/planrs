@@ -30,6 +30,8 @@ pub(super) struct Typed {
     pub(super) literal: bool,
     pub(super) time: bool,
     pub(super) package: bool,
+    /// A lambda written as an argument, typed once the call is known.
+    pub(super) function: bool,
 }
 
 impl Typed {
@@ -39,6 +41,7 @@ impl Typed {
             literal: false,
             time: false,
             package: false,
+            function: false,
         }
     }
 
@@ -48,6 +51,17 @@ impl Typed {
             literal: false,
             time: false,
             package: true,
+            function: false,
+        }
+    }
+
+    const fn function() -> Self {
+        Self {
+            ty: Type::Any,
+            literal: false,
+            time: false,
+            package: false,
+            function: true,
         }
     }
 }
@@ -148,6 +162,11 @@ const fn is_text(ty: &Type) -> bool {
 /// Whether `arg` fits a parameter of `class`, `first` and `previous` being
 /// the first argument of the call and the one before `arg`.
 pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Typed) -> bool {
+    // A lambda is what a lambda parameter takes, and only that (DR-0065).
+    let wants_function = matches!(class, Class::Test | Class::Each | Class::Fold);
+    if arg.function || wants_function {
+        return arg.function && wants_function;
+    }
     if matches!(arg.ty, Type::Any | Type::Nothing) {
         return true;
     }
@@ -173,6 +192,7 @@ pub(super) fn fits_param(class: Class, arg: &Typed, first: &Typed, previous: &Ty
                     Type::Integer | Type::Float | Type::Boolean | Type::Time | Type::Duration
                 )
         }
+        Class::Test | Class::Each | Class::Fold => false,
     }
 }
 
@@ -250,7 +270,13 @@ const fn fixed(returns: Returns) -> Option<Type> {
         Returns::Float => Some(Type::Float),
         Returns::Time => Some(Type::Time),
         Returns::Duration => Some(Type::Duration),
-        Returns::Number | Returns::Item | Returns::Same | Returns::Merged => None,
+        Returns::Number
+        | Returns::Item
+        | Returns::Same
+        | Returns::Merged
+        | Returns::List
+        | Returns::Mapped
+        | Returns::Total => None,
     }
 }
 
@@ -385,7 +411,19 @@ impl<'a> Checker<'a> {
                     literal: true,
                     time: parse_time(text).is_some(),
                     package: false,
+                    function: false,
                 };
+            }
+            // FR-AUTO-073: a lambda only as what a list function is given.
+            Kind::Lambda { .. } => {
+                self.report(
+                    expr.from,
+                    expr.to,
+                    Severity::Error,
+                    "A function is written only as what filter, map, reduce, all, any, count, or find is given"
+                        .to_owned(),
+                );
+                return Typed::plain(Type::Any);
             }
             Kind::Name(name) => return self.name(name),
             Kind::List(items) => {
@@ -425,10 +463,20 @@ impl<'a> Checker<'a> {
             }
             Kind::Call {
                 function,
-                args,
+                args: arg_exprs,
                 method,
             } => {
-                let args: Vec<Typed> = args.iter().map(|arg| self.expr(arg)).collect();
+                // A lambda is typed once the call is known (DR-0065).
+                let args: Vec<Typed> = arg_exprs
+                    .iter()
+                    .map(|arg| {
+                        if matches!(arg.kind, Kind::Lambda { .. }) {
+                            Typed::function()
+                        } else {
+                            self.expr(arg)
+                        }
+                    })
+                    .collect();
                 match args.split_first() {
                     Some((receiver, rest)) if *method && receiver.package => self.call(
                         &format!("{TIME}.{}", function.text),
@@ -437,13 +485,32 @@ impl<'a> Checker<'a> {
                         (function.from, function.to),
                         (expr.from, expr.to),
                     ),
-                    _ => self.call(
-                        &function.text,
-                        Form::Call,
-                        &args,
-                        (function.from, function.to),
-                        (expr.from, expr.to),
-                    ),
+                    _ => {
+                        let (ty, chosen) = self.call_with(
+                            &function.text,
+                            Form::Call,
+                            &args,
+                            (function.from, function.to),
+                            (expr.from, expr.to),
+                        );
+                        match chosen {
+                            Some(chosen) => self.lambdas(chosen, &function.text, arg_exprs, &args, ty),
+                            None => {
+                                // Lambdas of a call that fits nothing are
+                                // still read, for what is wrong in them.
+                                for arg in arg_exprs {
+                                    if let Kind::Lambda { body, params } = &arg.kind {
+                                        let params: Vec<(Ident, Type)> = params
+                                            .iter()
+                                            .map(|param| (param.clone(), Type::Any))
+                                            .collect();
+                                        self.lambda_body(&params, body, None);
+                                    }
+                                }
+                                ty
+                            }
+                        }
+                    }
                 }
             }
             Kind::Binary { op, left, right } => {
@@ -608,13 +675,25 @@ impl<'a> Checker<'a> {
         name_span: (usize, usize),
         span: (usize, usize),
     ) -> Type {
-        let candidates: Vec<&Function> = functions()
+        self.call_with(name, form, args, name_span, span).0
+    }
+
+    /// [`Self::call`], with the entry that fits, if one does.
+    fn call_with(
+        &mut self,
+        name: &str,
+        form: Form,
+        args: &[Typed],
+        name_span: (usize, usize),
+        span: (usize, usize),
+    ) -> (Type, Option<&'static Function>) {
+        let candidates: Vec<&'static Function> = functions()
             .iter()
             .filter(|function| function.name == name && function.form == form)
             .collect();
         if candidates.is_empty() {
             self.unknown(name, form, name_span);
-            return Type::Any;
+            return (Type::Any, None);
         }
         let anything = Typed::plain(Type::Any);
         let first = args.first().unwrap_or(&anything);
@@ -642,7 +721,7 @@ impl<'a> Checker<'a> {
                     })
         });
         if let Some(function) = fitting {
-            return result(function, args);
+            return (result(function, args), Some(*function));
         }
         let mut takes: Vec<String> = Vec::new();
         for function in &candidates {
@@ -680,12 +759,174 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|function| fixed(function.returns))
             .collect();
-        match given.split_first() {
+        let ty = match given.split_first() {
             Some((Some(ty), rest)) if rest.iter().all(|other| other.as_ref() == Some(ty)) => {
                 ty.clone()
             }
             _ => Type::Any,
+        };
+        (ty, None)
+    }
+
+    /// Checks the lambdas of a call of `function` (DR-0065,
+    /// `FR-AUTO-072`, `FR-AUTO-073`): each parameter typed from the list's
+    /// items (and `reduce`'s initial value), its body as its parameter
+    /// needs; gives what the call gives knowing what they give.
+    fn lambdas(
+        &mut self,
+        function: &Function,
+        name: &str,
+        exprs: &[Expr],
+        args: &[Typed],
+        given: Type,
+    ) -> Type {
+        let item = match args.first().map(|first| &first.ty) {
+            Some(Type::List { item: Some(item) }) => (**item).clone(),
+            _ => Type::Any,
+        };
+        // The list, when it is one of the automation's values by its name:
+        // a lambda that reads it is refused.
+        let iterated = exprs.first().and_then(|first| match &first.kind {
+            Kind::Name(list) => Some(list.text.clone()),
+            _ => None,
+        });
+        let mut body_type = None;
+        for ((param, expr), arg) in function.params.iter().zip(exprs).zip(args) {
+            let Kind::Lambda { params, body } = &expr.kind else {
+                continue;
+            };
+            let (types, wanted) = match param.class {
+                Class::Test => (vec![item.clone()], Some(Type::Boolean)),
+                Class::Each => (vec![item.clone()], None),
+                Class::Fold => {
+                    let total = args
+                        .get(2)
+                        .map(|initial| initial.ty.clone())
+                        .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
+                        .unwrap_or_else(|| item.clone());
+                    (vec![total.clone(), item.clone()], Some(total))
+                }
+                _ => continue,
+            };
+            let _ = arg;
+            if params.len() != types.len() {
+                self.report(
+                    expr.from,
+                    expr.to,
+                    Severity::Error,
+                    if types.len() == 1 {
+                        format!("The function given to ‘{name}’ takes one item: |item| …")
+                    } else {
+                        format!("The function given to ‘{name}’ takes the total and an item: |total, item| …")
+                    },
+                );
+                continue;
+            }
+            if let Some(list) = &iterated
+                && let Some(read) = reads(body, list)
+            {
+                self.report(
+                    read.0,
+                    read.1,
+                    Severity::Error,
+                    format!(
+                        "The function given to ‘{name}’ cannot read ‘{list}’, the list it goes through"
+                    ),
+                );
+            }
+            let params: Vec<(Ident, Type)> = params.iter().cloned().zip(types).collect();
+            body_type = Some(self.lambda_body(&params, body, wanted.as_ref()));
         }
+        match function.returns {
+            // A list that is not there filters to an empty one.
+            Returns::List => match args.first().map(|first| &first.ty) {
+                Some(Type::Nothing) => Type::List { item: None },
+                Some(ty) => ty.clone(),
+                None => Type::Any,
+            },
+            Returns::Mapped => Type::List {
+                item: body_type
+                    .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
+                    .map(Box::new),
+            },
+            Returns::Total => args
+                .get(2)
+                .map(|initial| initial.ty.clone())
+                .filter(|ty| !matches!(ty, Type::Any | Type::Nothing))
+                .or(body_type)
+                .unwrap_or(Type::Any),
+            _ => given,
+        }
+    }
+
+    /// The type a lambda's body gives with `params` in scope, its problems
+    /// reported; `wanted` is what it must give.
+    fn lambda_body(&mut self, params: &[(Ident, Type)], body: &Expr, wanted: Option<&Type>) -> Type {
+        let mut env = self.env.clone();
+        for (param, ty) in params {
+            if param.text == TIME
+                || param.text == engine::OLD
+                || builtin(&param.text).is_some()
+                || self.env.contains_key(&param.text)
+            {
+                self.report(
+                    param.from,
+                    param.to,
+                    Severity::Error,
+                    format!("‘{}’ is a name this automation has; call the item something else", param.text),
+                );
+            }
+            env.insert(param.text.clone(), ty.clone());
+        }
+        let mut inner = Checker::new(&env, self.ask_engine);
+        let typed = inner.expr(body);
+        self.diagnostics.append(&mut inner.diagnostics);
+        if let Some(wanted) = wanted
+            && !fits(&typed, wanted)
+        {
+            self.report(
+                body.from,
+                body.to,
+                Severity::Error,
+                format!("This gives {}; {} is needed", typed.ty.name(), wanted.name()),
+            );
+        }
+        typed.ty
+    }
+}
+
+/// Where `expr` reads the name `list`, if it does.
+fn reads(expr: &Expr, list: &str) -> Option<(usize, usize)> {
+    match &expr.kind {
+        Kind::Name(name) if name.text == list => Some((name.from, name.to)),
+        Kind::Name(_)
+        | Kind::Int(_)
+        | Kind::Float(_)
+        | Kind::Str(_)
+        | Kind::Bool(_)
+        | Kind::Unit => None,
+        Kind::List(items) | Kind::Call { args: items, .. } => {
+            items.iter().find_map(|item| reads(item, list))
+        }
+        Kind::Map(entries) => entries.iter().find_map(|(_, value)| reads(value, list)),
+        Kind::Field { receiver, .. } => reads(receiver, list),
+        Kind::Binary { left, right, .. } => reads(left, list).or_else(|| reads(right, list)),
+        Kind::Unary { operand, .. } => reads(operand, list),
+        // A parameter of the same name hides it.
+        Kind::Lambda { params, body } => {
+            if params.iter().any(|param| param.text == list) {
+                None
+            } else {
+                reads(body, list)
+            }
+        }
+        Kind::If {
+            condition,
+            then,
+            otherwise,
+        } => reads(condition, list)
+            .or_else(|| reads(then, list))
+            .or_else(|| otherwise.as_ref().and_then(|otherwise| reads(otherwise, list))),
     }
 }
 
@@ -703,6 +944,7 @@ fn branches(a: &Typed, b: &Typed) -> Option<Typed> {
             literal: a.literal && b.literal,
             time: a.time && b.time,
             package: false,
+            function: false,
         },
         (Type::Integer | Type::Float, Type::Integer | Type::Float) => Typed::plain(Type::Float),
         (Type::Time, Type::String) if b.time => Typed::plain(Type::Time),
@@ -846,6 +1088,12 @@ mod tests {
                 },
             ),
             ("task".to_owned(), checklist()),
+            (
+                "tasks".to_owned(),
+                Type::List {
+                    item: Some(Box::new(checklist())),
+                },
+            ),
         ])
     }
 
@@ -864,6 +1112,14 @@ mod tests {
             ("tags", json!(["a"])),
             ("dates", json!(["2026-12-01", "2026-12-24"])),
             ("task", json!({ "checked": false, "label": "x" })),
+            (
+                "tasks",
+                json!([
+                    { "checked": true, "label": "Ship" },
+                    { "checked": false, "label": "Plan" },
+                    { "checked": false, "label": "Test" },
+                ]),
+            ),
         ]
         .into_iter()
         .map(|(name, value)| (name, to_script(&value, &env[name]).unwrap()))
@@ -1038,11 +1294,11 @@ mod tests {
         );
         assert_eq!(
             only("count(tags, 1)", None).message,
-            "‘count’ takes a list; got a list of text, a whole number"
+            "‘count’ takes a list or a list, a function |item| … giving yes or no; got a list of text, a whole number"
         );
         assert_eq!(
             only("count()", None).message,
-            "‘count’ takes a list; got nothing"
+            "‘count’ takes a list or a list, a function |item| … giving yes or no; got nothing"
         );
         assert_eq!(
             only("tags.has(1)", None).message,
@@ -1547,6 +1803,10 @@ mod tests {
                 _ => &["\"b\""],
             },
             (_, Class::Same) => return args.last().cloned().into_iter().collect(),
+            // Lambdas that hold for any item (DR-0065).
+            (_, Class::Test) => &["|x| x == x"],
+            (_, Class::Each) => &["|x| x"],
+            (_, Class::Fold) => &["|total, x| total"],
         };
         literals
             .iter()
@@ -1645,7 +1905,13 @@ mod tests {
                 continue;
             };
             for index in 0..args.len() {
-                if matches!(function.name, "&&" | "||") || (function.name == "/" && index == 1) {
+                if matches!(function.name, "&&" | "||")
+                    || (function.name == "/" && index == 1)
+                    // A lambda is written, never missing (DR-0065).
+                    || function.params.get(index).is_some_and(|param| {
+                        matches!(param.class, Class::Test | Class::Each | Class::Fold)
+                    })
+                {
                     continue;
                 }
                 let mut args = args.clone();
@@ -1666,5 +1932,80 @@ mod tests {
                 );
             }
         }
+    }
+
+    // FR-AUTO-072 (DR-0065): a lambda given to a list function is typed
+    // from the list's items, its body as the function needs, and the call
+    // gives what it says; and they run.
+    #[test]
+    fn list_functions_take_typed_lambdas() {
+        let entries = Type::List {
+            item: Some(Box::new(checklist())),
+        };
+        assert_eq!(clean("tasks.filter(|t| !t.checked)"), entries);
+        assert_eq!(
+            clean("tasks.map(|t| t.label)"),
+            Type::List {
+                item: Some(Box::new(Type::String))
+            }
+        );
+        assert_eq!(clean("tasks.reduce(|n, t| n + 1, 0)"), Type::Integer);
+        assert_eq!(clean("tasks.all(|t| t.checked)"), Type::Boolean);
+        assert_eq!(clean("tasks.any(|t| t.label == status)"), Type::Boolean);
+        assert_eq!(clean("tasks.count(|t| !t.checked)"), Type::Integer);
+        assert_eq!(clean("tasks.find(|t| t.checked)"), checklist());
+        assert_eq!(
+            clean("tasks.filter(|t| !t.checked).map(|t| t.label).count()"),
+            Type::Integer
+        );
+        assert_eq!(clean("tags.filter(|tag| tag.contains(\"a\"))").name(), "a list of text");
+
+        assert_eq!(stored("tasks.filter(|t| !t.checked).count()"), json!(2));
+        assert_eq!(stored("tasks.map(|t| t.label)"), json!(["Ship", "Plan", "Test"]));
+        assert_eq!(stored("tasks.reduce(|n, t| n + t.label.len(), 0)"), json!(12));
+        assert_eq!(stored("tasks.any(|t| t.label == \"Plan\")"), json!(true));
+        assert_eq!(stored("tasks.all(|t| t.checked)"), json!(false));
+        assert_eq!(stored("tasks.count(|t| t.checked)"), json!(1));
+        assert_eq!(stored("tasks.find(|t| !t.checked).label"), json!("Plan"));
+        assert_eq!(stored("tasks.filter(|t| t.label != status).count()"), json!(3));
+    }
+
+    // FR-AUTO-073: a lambda anywhere but as what a list function is given,
+    // one that reads the list it goes through, one whose body gives the
+    // wrong type, or one with the wrong parameters is refused, at the
+    // lambda. Self-application cannot be written.
+    #[test]
+    fn a_lambda_is_only_what_a_list_function_is_given() {
+        let as_value = "A function is written only as what filter, map, reduce, all, any, count, or find is given";
+        assert_eq!(only("[|x| x]", None).message, as_value);
+        assert_eq!(only("#{ f: |x| x }", None).message, as_value);
+        assert_eq!(only("tasks.map(|t| |u| u)", None).message, as_value);
+        // A name is no lambda: a function cannot be handed on.
+        assert!(
+            only("tasks.filter(|g| [g].filter(g).count() > 0)", None)
+                .message
+                .starts_with("‘filter’ takes a list, a function |item|")
+        );
+        assert_eq!(
+            only("tasks.filter(|t| tasks.count() > 1)", None),
+            error(
+                span("tasks.filter(|t| tasks.count() > 1)", "tasks.count").0,
+                span("tasks.filter(|t| tasks.count() > 1)", "tasks.count").0 + 5,
+                "The function given to ‘filter’ cannot read ‘tasks’, the list it goes through"
+            )
+        );
+        assert_eq!(
+            only("tasks.filter(|t| t.label)", None).message,
+            "This gives text; yes or no is needed"
+        );
+        assert_eq!(
+            only("tasks.filter(|a, b| a)", None).message,
+            "The function given to ‘filter’ takes one item: |item| …"
+        );
+        assert_eq!(
+            only("tasks.filter(|status| status.checked)", None).message,
+            "‘status’ is a name this automation has; call the item something else"
+        );
+        assert!(only("tasks.filter(|t| t.nope)", None).message.contains("no ‘nope’"));
     }
 }

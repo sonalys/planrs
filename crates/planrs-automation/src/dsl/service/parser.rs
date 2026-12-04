@@ -149,6 +149,12 @@ pub(super) enum Kind {
         op: &'static str,
         operand: Box<Expr>,
     },
+    /// `|a, b| body`: a function written as what a list function is given
+    /// (DR-0065).
+    Lambda {
+        params: Vec<Ident>,
+        body: Box<Expr>,
+    },
     /// `if condition { then } else { otherwise }`; `otherwise` is another
     /// `if` for `else if`.
     If {
@@ -175,6 +181,7 @@ impl Expr {
                 .unwrap_or_default(),
             Kind::Binary { left, right, .. } => left.depth.max(right.depth),
             Kind::Unary { operand, .. } => operand.depth,
+            Kind::Lambda { body, .. } => body.depth,
             Kind::If {
                 condition,
                 then,
@@ -395,6 +402,37 @@ impl Parser {
                 let (entries, end) = self.entries(depth)?;
                 Expr::new(Kind::Map(entries), from, end)
             }
+            // A lambda: `||`, or `|` and names to the next `|`.
+            Tok::Sym(bar @ ("|" | "||")) => {
+                let mut params = Vec::new();
+                if bar == "|" {
+                    loop {
+                        let Token {
+                            tok: Tok::Name(text),
+                            from,
+                            to,
+                        } = self.next()?
+                        else {
+                            return None;
+                        };
+                        params.push(Ident { text, from, to });
+                        if self.eat("|").is_some() {
+                            break;
+                        }
+                        self.eat(",")?;
+                    }
+                }
+                let body = self.binary(0, depth + 1)?;
+                let to = body.to;
+                Expr::new(
+                    Kind::Lambda {
+                        params,
+                        body: Box::new(body),
+                    },
+                    from,
+                    to,
+                )
+            }
             Tok::Sym(_) => None,
         }
     }
@@ -534,6 +572,15 @@ mod tests {
                 format!("({op} {} {})", shape(left), shape(right))
             }
             Kind::Unary { op, operand } => format!("({op} {})", shape(operand)),
+            Kind::Lambda { params, body } => format!(
+                "(|{}| {})",
+                params
+                    .iter()
+                    .map(|param| param.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                shape(body)
+            ),
             Kind::If {
                 condition,
                 then,
@@ -600,10 +647,26 @@ mod tests {
             "a b",
             "x.1",
             "",
-            "|x| x",
+            // A bar alone is no operator the DSL reads, and a lambda's
+            // parameters are names.
+            "a | b",
+            "|1| x",
+            "|x x",
         ] {
             assert_eq!(parse(text), None, "{text}");
         }
+    }
+
+    // DR-0065: a lambda, its parameters, and its body, as far as it goes.
+    #[test]
+    fn reads_lambdas() {
+        assert_eq!(read("tasks.filter(|t| t.checked)"), "(filter tasks (|t| (. t checked)))");
+        assert_eq!(
+            read("tasks.reduce(|total, t| total + 1, 0)"),
+            "(reduce tasks (|total t| (+ total 1)) 0)"
+        );
+        assert_eq!(read("f(|| 1)"), "(f (|| 1))");
+        assert_eq!(read("tasks.map(|t| t > 1 && t < 3)"), "(map tasks (|t| (&& (> t 1) (< t 3))))");
     }
 
     #[test]

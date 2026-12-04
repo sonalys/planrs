@@ -14,7 +14,9 @@
 //! package's of the same name and types (`trim` and `round`, which give
 //! text and a whole number here).
 
-use rhai::{Array, Dynamic, Engine, EvalAltResult, FLOAT, INT, ImmutableString, NativeCallContext};
+use rhai::{
+    Array, Dynamic, Engine, EvalAltResult, FLOAT, FnPtr, INT, ImmutableString, NativeCallContext,
+};
 
 type Outcome<T> = Result<T, Box<EvalAltResult>>;
 
@@ -43,6 +45,40 @@ pub fn register(engine: &mut Engine) {
     engine.register_fn("has", |(): (), _: Dynamic| false);
     engine.register_fn("count", |list: Array| count(list.len()));
     engine.register_fn("count", |(): ()| ZERO);
+
+    // DR-0065: the list functions given a lambda. Rhai's array package has
+    // `filter`, `map`, `reduce`, `all`, and `find`; these add `any` and
+    // `count` with a test, and each for a list that is not there.
+    engine.register_fn(
+        "any",
+        |context: NativeCallContext<'_>, list: Array, test: FnPtr| -> Outcome<bool> {
+            for item in list {
+                if passes(&context, &test, item)? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        },
+    );
+    engine.register_fn(
+        "count",
+        |context: NativeCallContext<'_>, list: Array, test: FnPtr| -> Outcome<INT> {
+            let mut counted = ZERO;
+            for item in list {
+                if passes(&context, &test, item)? {
+                    counted += 1;
+                }
+            }
+            Ok(counted)
+        },
+    );
+    engine.register_fn("any", |(): (), _: FnPtr| false);
+    engine.register_fn("count", |(): (), _: FnPtr| ZERO);
+    engine.register_fn("all", |(): (), _: FnPtr| true);
+    engine.register_fn("filter", |(): (), _: FnPtr| Array::new());
+    engine.register_fn("map", |(): (), _: FnPtr| Array::new());
+    engine.register_fn("find", |(): (), _: FnPtr| Dynamic::UNIT);
+    engine.register_fn("reduce", |(): (), _: FnPtr, initial: Dynamic| initial);
     engine.register_fn("length", |text: ImmutableString| {
         count(text.chars().count())
     });
@@ -128,6 +164,12 @@ pub fn register(engine: &mut Engine) {
         );
         engine.register_fn(operator, |(): (), (): ()| Dynamic::UNIT);
     }
+}
+
+/// Whether `test` gives yes for `item`; anything but yes or no fails, as
+/// Rhai's own `filter` does.
+fn passes(context: &NativeCallContext<'_>, test: &FnPtr, item: Dynamic) -> Outcome<bool> {
+    test.call_within_context::<bool>(context, (item,))
 }
 
 fn is_empty(value: &Dynamic) -> bool {

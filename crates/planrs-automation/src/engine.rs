@@ -1,8 +1,8 @@
 //! The Rhai engine every automation expression runs on (DR-0062).
 //!
 //! Only expressions are compiled: no statements, no assignments, no loops,
-//! no functions of the script's own (the crate is built without them), no
-//! modules, and no clock. Every run is bounded in operations, nesting, and
+//! no named functions, no modules, and no clock; a lambda only as what a
+//! list function is given (DR-0065), which the checker holds to. Every run is bounded in operations, nesting, and
 //! the size of what it builds, so an expression always ends, the same way in
 //! the browser and on the server.
 
@@ -23,6 +23,9 @@ pub(crate) const MAX_STRING_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_ARRAY_LENGTH: usize = 1_000;
 /// The most keys an object an expression builds may hold.
 pub(crate) const MAX_MAP_KEYS: usize = 256;
+/// How deeply calls of lambdas may nest (DR-0065): a backstop, as the
+/// checker lets no lambda call another of itself.
+pub(crate) const MAX_CALL_LEVELS: usize = 16;
 
 /// Names every expression may read besides the automation's handles.
 pub(crate) const NOW: &str = "now";
@@ -35,8 +38,8 @@ pub(crate) const TIME: &str = "time";
 
 /// Keywords and functions no expression may name: they evaluate code, print,
 /// or reach functions by name.
-const DISABLED_SYMBOLS: [&str; 8] = [
-    "eval", "print", "debug", "Fn", "call", "curry", "import", "export",
+const DISABLED_SYMBOLS: [&str; 9] = [
+    "eval", "print", "debug", "Fn", "call", "curry", "import", "export", "is_def_fn",
 ];
 
 static ENGINE: LazyLock<Engine> = LazyLock::new(build_engine);
@@ -76,7 +79,8 @@ fn build_engine() -> Engine {
     engine.set_strict_variables(true);
     engine.set_fail_on_invalid_map_property(false);
     engine.set_max_operations(MAX_OPERATIONS);
-    engine.set_max_expr_depths(MAX_EXPRESSION_DEPTH);
+    engine.set_max_expr_depths(MAX_EXPRESSION_DEPTH, MAX_EXPRESSION_DEPTH);
+    engine.set_max_call_levels(MAX_CALL_LEVELS);
     engine.set_max_string_size(MAX_STRING_BYTES);
     engine.set_max_array_size(MAX_ARRAY_LENGTH);
     engine.set_max_map_size(MAX_MAP_KEYS);
