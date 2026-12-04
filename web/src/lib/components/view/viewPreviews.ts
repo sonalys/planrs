@@ -55,10 +55,30 @@ import { tableCellKey } from '@/lib/table/tableCells'
  */
 
 const TEXT_PREVIEW_LINES = 3
-const CHECKLIST_PREVIEW_ENTRIES = 4
-const TABLE_PREVIEW_ROWS = 3
-const TABLE_PREVIEW_COLUMNS = 5
 const CANVAS_PREVIEW_OBJECTS = 60
+
+/** How much of a checklist or a table a preview shows. */
+export interface PreviewLimits {
+  entries: number
+  rows: number
+  columns: number
+}
+
+/** A view's preview: a few lines of a block (FR-SECTION-078). */
+const VIEW_PREVIEW_LIMITS: PreviewLimits = { entries: 4, rows: 3, columns: 5 }
+
+/**
+ * FR-AUTO-098: the part of a block a preview marks, the one the value
+ * picker's tree has in focus: an entry (by the id its preview gives it), or
+ * one of its fields; a row (by its document), or one of its cells (by its
+ * column).
+ */
+export interface PreviewMark {
+  entry?: string
+  field?: 'checked' | 'label'
+  row?: string
+  column?: string
+}
 /** How long a document read for a preview is reused before it is read again. */
 const PREVIEW_TTL_MS = 30_000
 
@@ -232,9 +252,10 @@ function entryPage(entry: CoreBlock): EntryPage | null {
  */
 export async function loadEntryChecklistPreview(
   blocks: readonly CoreBlock[],
+  limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
 ): Promise<ChecklistPreview> {
   const all = blocks.filter((block) => block.type === 'entry')
-  const shown = all.slice(0, CHECKLIST_PREVIEW_ENTRIES)
+  const shown = all.slice(0, limits.entries)
   const pages = shown.map(entryPage)
   // A page an entry points at keeps its own access (DR-0060), so it is
   // judged by its own metadata, as a table cell's page is.
@@ -291,13 +312,14 @@ export async function loadEntryChecklistPreview(
 export async function loadChecklistPreview(
   pageId: DocumentId,
   listId: DocumentId,
+  limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
 ): Promise<ChecklistPreview> {
   const list = await previewDocument(listId, pageId)
   const raw = list?.sections.checklist
   const annotations = Array.isArray(raw)
     ? raw.filter(isReferenceAnnotation)
     : []
-  const shown = annotations.slice(0, CHECKLIST_PREVIEW_ENTRIES)
+  const shown = annotations.slice(0, limits.entries)
   // An entry is judged under its list, as a linked checklist judges it
   // (`syncBlockChecklistItemSockets`).
   const values = await Promise.all(
@@ -336,14 +358,18 @@ export interface TablePreview {
   columns: string[]
   /** The first rows' cells as text, one per shown column. */
   rows: string[][]
+  /** The shown rows' documents and columns' ids, to mark one (FR-AUTO-098). */
+  rowIds?: string[]
+  columnIds?: string[]
 }
 
 /** A table block's column names and its first rows, as text. */
 export async function loadTablePreview(
   table: TableSectionConfig,
+  limits: PreviewLimits = VIEW_PREVIEW_LIMITS,
 ): Promise<TablePreview> {
-  const columns = (table.columns ?? []).slice(0, TABLE_PREVIEW_COLUMNS)
-  const rows = (table.rows ?? []).slice(0, TABLE_PREVIEW_ROWS)
+  const columns = (table.columns ?? []).slice(0, limits.columns)
+  const rows = (table.rows ?? []).slice(0, limits.rows)
   const cells = rows.map((row) =>
     columns.map(
       (column) => table.cells?.[tableCellKey(row.$ref, column.id)] ?? null,
@@ -364,6 +390,8 @@ export async function loadTablePreview(
   )
   return {
     columns: columns.map((column) => column.name),
+    rowIds: rows.map((row) => row.$ref),
+    columnIds: columns.map((column) => column.id),
     rows: cells.map((row) =>
       row.map((cell) => {
         const values = cell ? read.get(cell.$ref) : null

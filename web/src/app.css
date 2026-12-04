@@ -12898,6 +12898,20 @@ th {
   font-weight: 600;
 }
 
+/* FR-AUTO-098: the part of a block the value picker's tree has in focus,
+   outlined as well as tinted, so it shows in forced colours too. */
+.view-block-body [data-marked] {
+  border-radius: 3px;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  background: var(--accent-soft);
+}
+
+.view-block-grid [data-marked] {
+  border-radius: 0;
+  outline-offset: -2px;
+}
+
 .view-canvas-mini {
   position: relative;
   container-type: size;

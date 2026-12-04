@@ -13,7 +13,7 @@
     CANVAS_BLOCK_LABELS,
   } from '@/lib/models/canvasBlock'
   import type { DocumentId } from '@/lib/models/ids'
-  import type { PageSectionEntry } from '@/lib/models/types'
+  import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
   import {
     blockCountLabel,
     blockKindLabel,
@@ -23,6 +23,8 @@
     loadChecklistPreview,
     loadEntryChecklistPreview,
     loadTablePreview,
+    type PreviewLimits,
+    type PreviewMark,
     type TablePreview,
     textPreviewLines,
   } from './viewPreviews'
@@ -34,9 +36,21 @@
   interface Props {
     pageId: DocumentId
     block: PageSectionEntry
+    /**
+     * FR-AUTO-098: the part of the block to mark. Changing it marks another
+     * part of what is drawn, and reads nothing again.
+     */
+    mark?: PreviewMark
+    /** How much of a checklist or a table it shows; a view's few lines unless said. */
+    limits?: PreviewLimits
+    /**
+     * The blocks inside it (a checklist's entries) when the caller holds its
+     * page; read from the view's copy of the page unless said.
+     */
+    inside?: readonly CoreBlock[]
   }
 
-  let { pageId, block }: Props = $props()
+  let { pageId, block, mark, limits, inside }: Props = $props()
 
   type Loaded =
     | { kind: 'checklist'; value: ChecklistPreview }
@@ -58,10 +72,14 @@
   function startLoad(
     page: DocumentId,
     current: PageSectionEntry,
+    held: readonly CoreBlock[] | undefined,
+    limit: PreviewLimits | undefined,
   ): Promise<Loaded> | null {
+    // A view's preview is read with the loaders' own limits.
+    const limited = limit ? ([limit] as const) : ([] as const)
     if (current.type === 'checklist' && current.checklist?.$ref) {
       // A checklist that names a list document of its own.
-      return loadChecklistPreview(page, current.checklist.$ref).then(
+      return loadChecklistPreview(page, current.checklist.$ref, ...limited).then(
         (value) => ({ kind: 'checklist', value }),
       )
     }
@@ -69,11 +87,12 @@
       // FR-SECTION-117: its entries are blocks of its page (DR-0060), read
       // live with the page; a change to them reads the preview again.
       return loadEntryChecklistPreview(
-        viewSourceBlocksInside(page, current.id),
+        held ?? viewSourceBlocksInside(page, current.id),
+        ...limited,
       ).then((value) => ({ kind: 'checklist', value }))
     }
     if (current.type === 'table' && current.table) {
-      return loadTablePreview(current.table).then((value) => ({
+      return loadTablePreview(current.table, ...limited).then((value) => ({
         kind: 'table',
         value,
       }))
@@ -88,7 +107,7 @@
   }
 
   $effect(() => {
-    const load = startLoad(pageId, block)
+    const load = startLoad(pageId, block, inside, limits)
     const key = `${pageId}|${block.id}`
     if (!load) {
       shownKey = ''
@@ -231,9 +250,22 @@
     {:else}
       <div class="view-block-entries">
         {#each checklist.entries as entry (entry.id)}
-          <div class="view-block-entry" class:done={entry.done}>
-            <span class="view-block-check">{entry.done ? '✓' : ''}</span>
-            <span class="view-block-label">{entry.label || 'Untitled'}</span>
+          {@const marked = mark?.entry === entry.id}
+          <div
+            class="view-block-entry"
+            class:done={entry.done}
+            data-marked={marked && !mark?.field ? '' : undefined}
+          >
+            <span
+              class="view-block-check"
+              data-marked={marked && mark?.field === 'checked' ? '' : undefined}
+              >{entry.done ? '✓' : ''}</span
+            >
+            <span
+              class="view-block-label"
+              data-marked={marked && mark?.field === 'label' ? '' : undefined}
+              >{entry.label || 'Untitled'}</span
+            >
           </div>
         {/each}
       </div>
@@ -255,9 +287,17 @@
         </thead>
         <tbody>
           {#each table.rows as row, rowIndex (rowIndex)}
-            <tr>
+            {@const marked =
+              mark?.row !== undefined && table.rowIds?.[rowIndex] === mark.row}
+            <tr data-marked={marked && !mark?.column ? '' : undefined}>
               {#each row as cell, cellIndex (cellIndex)}
-                <td>{cell}</td>
+                <td
+                  data-marked={marked &&
+                  mark?.column !== undefined &&
+                  table.columnIds?.[cellIndex] === mark.column
+                    ? ''
+                    : undefined}>{cell}</td
+                >
               {/each}
             </tr>
           {/each}

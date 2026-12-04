@@ -1,5 +1,6 @@
 import { render, screen, waitFor } from '@testing-library/svelte'
 import { flushSync } from 'svelte'
+import { SvelteMap } from 'svelte/reactivity'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SectionContent } from '@/lib/editor/sectionContent'
 import type { DocumentId, SectionId } from '@/lib/models/ids'
@@ -10,6 +11,7 @@ import {
   loadChecklistPreview,
   loadEntryChecklistPreview,
   loadTablePreview,
+  type PreviewMark,
   textPreviewLines,
 } from './viewPreviews'
 
@@ -51,6 +53,28 @@ const id = (n: number) =>
 
 function preview(block: PageSectionEntry) {
   return render(ViewBlockPreview, { props: { pageId: PAGE, block } })
+}
+
+/**
+ * A preview whose mark changes alone, as a parent's prop does: the other
+ * props stay as they are.
+ */
+function previewMarking(props: Record<string, unknown>, first?: PreviewMark) {
+  const marks = new SvelteMap<'mark', PreviewMark | undefined>([['mark', first]])
+  const rendered = render(ViewBlockPreview, {
+    props: {
+      pageId: PAGE,
+      ...props,
+      get mark() {
+        return marks.get('mark')
+      },
+    } as never,
+  })
+  const setMark = (mark: PreviewMark | undefined) => {
+    marks.set('mark', mark)
+    flushSync()
+  }
+  return { ...rendered, setMark }
 }
 
 beforeEach(() => {
@@ -277,6 +301,86 @@ describe('ViewBlockPreview', () => {
     expect(container.querySelector('.view-block-caption')).toHaveTextContent(
       'Table 2 columns · 5 rows',
     )
+  })
+
+  // FR-AUTO-098: the part the value picker's tree has in focus is marked;
+  // another mark reads nothing again, and no mark draws it as before.
+  it('marks an entry, its tick, or its label, reading the checklist once', async () => {
+    vi.mocked(loadEntryChecklistPreview).mockImplementation(async (blocks) => ({
+      entries: blocks.map((block) => ({
+        id: block.id,
+        label: String(block.label),
+        done: block.checked === true,
+      })),
+      total: blocks.length,
+    }))
+    const held: CoreBlock[] = [
+      { id: 'e1', type: 'entry', parent: 'c4', label: 'Buy milk', checked: true },
+      { id: 'e2', type: 'entry', parent: 'c4', label: 'Call Ana', checked: false },
+    ]
+    const block = { id: 'c4' as SectionId, type: 'checklist' } as PageSectionEntry
+    const { container, setMark } = previewMarking({ block, inside: held })
+    await waitFor(() =>
+      expect(container.querySelectorAll('.view-block-entry')).toHaveLength(2),
+    )
+    // The entries the caller holds, not the view's copy of the page.
+    expect(loadEntryChecklistPreview).toHaveBeenCalledWith(held)
+    const marked = () => Array.from(container.querySelectorAll('[data-marked]'))
+    expect(marked()).toEqual([])
+
+    const [first, second] = container.querySelectorAll('.view-block-entry')
+    setMark({ entry: 'e2' })
+    expect(marked()).toEqual([second])
+    setMark({ entry: 'e1', field: 'checked' })
+    expect(marked()).toEqual([first.querySelector('.view-block-check')])
+    setMark({ entry: 'e1', field: 'label' })
+    expect(marked()).toEqual([first.querySelector('.view-block-label')])
+    // The same entries drawn all along, read once.
+    expect(container.querySelectorAll('.view-block-entry')[0]).toBe(first)
+    expect(loadEntryChecklistPreview).toHaveBeenCalledTimes(1)
+    expect(container.querySelector('.view-block-body')).toHaveAttribute('inert')
+  })
+
+  // FR-AUTO-098
+  it('marks a row or a cell of a table', async () => {
+    vi.mocked(loadTablePreview).mockResolvedValue({
+      columns: ['Name', 'Owner'],
+      rows: [
+        ['Alpha', 'Ana'],
+        ['Beta', 'Bo'],
+      ],
+      rowIds: [id(51), id(52)],
+      columnIds: ['a', 'b'],
+    })
+    const block = {
+      id: 'tb2' as SectionId,
+      type: 'table',
+      table: {
+        columns: [
+          { id: 'a', name: 'Name', type: 'string' },
+          { id: 'b', name: 'Owner', type: 'string' },
+        ],
+        rows: [{ $ref: id(51) }, { $ref: id(52) }],
+        cells: {},
+      },
+    } as unknown as PageSectionEntry
+    const limits = { entries: 50, rows: 50, columns: 12 }
+    const { container, setMark } = previewMarking({ block, limits }, { row: id(52) })
+    await waitFor(() =>
+      expect(container.querySelectorAll('.view-block-grid tbody tr')).toHaveLength(2),
+    )
+    // As much of the table as asked for.
+    expect(loadTablePreview).toHaveBeenCalledWith(block.table, limits)
+    const rows = container.querySelectorAll('.view-block-grid tbody tr')
+    const marked = () => Array.from(container.querySelectorAll('[data-marked]'))
+    expect(marked()).toEqual([rows[1]])
+    setMark({ row: id(51), column: 'b' })
+    expect(marked()).toEqual([rows[0].querySelectorAll('td')[1]])
+    expect(marked()[0]).toHaveTextContent('Ana')
+    // No mark: the table as a view draws it.
+    setMark(undefined)
+    expect(marked()).toEqual([])
+    expect(loadTablePreview).toHaveBeenCalledTimes(1)
   })
 
   // FR-SECTION-078
