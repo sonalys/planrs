@@ -5,7 +5,7 @@
         "text": [
           {
             "attributes": {
-              "k": "a￾b￿"
+              "x-k": "a￾b￿"
             },
             "insert": "x"
           }

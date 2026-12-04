@@ -254,8 +254,17 @@ Settled with package 1 (the crate `planrs-richtext`):
   is any element's spelling. `names.json` states this escape. No name
   holds a colon, so a namespace-aware parser reads the form; nothing stored
   is dropped or unwrapped when spelled. Only a name's canonical spelling is
-  read (`<_70>`, `<_-b>`, `_61lign` are malformed), and an end tag is its
-  start tag's name as written.
+  read (`<_70>`, `_61lign` are malformed), and an end tag is its start
+  tag's name as written, with one exception, so that a document written
+  before a mark was listed keeps its meaning: a mark the format lists,
+  spelled as a mark it does not list (`<_-b>`, `<_-link href="h">`,
+  `<_--link json="…">`), reads as that listed mark, as its value reads
+  (one of the wrong type as no mark), and the canonical form spells it as
+  listed (decided after package 2c's review). Names starting with `x-` are
+  reserved: the format never adopts one, and the fixtures and tests name
+  content the format does not list with them (`x-block`, `x-mark`,
+  `x-attr`), so a name the format adopts later never changes a frozen
+  fixture.
 - **Spelling.** An element with no children is written `<x/>`, and the
   empty value `<rich-text v="1"/>`; the root holds `v="1"` and nothing
   else. Marks are attributes of text and an element holds none, so an atom

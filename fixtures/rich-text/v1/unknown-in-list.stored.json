@@ -3,7 +3,7 @@
     "children": [
       {
         "attrs": {
-          "future": "3"
+          "x-future": "3"
         },
         "children": [
           {
@@ -14,7 +14,7 @@
             ]
           }
         ],
-        "element": "figure"
+        "element": "x-block"
       },
       {
         "children": [

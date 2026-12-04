@@ -245,6 +245,14 @@ fn spell_mark_tag(key: &str, value: &Value) -> String {
     if vocab::is_mark(key) {
         return key.to_owned();
     }
+    unlisted_mark_tag(key, value)
+}
+
+/// How a mark key the format does not list is spelled: `_-` (or `_--`,
+/// for a value that is not an object of strings) and its escaped bytes.
+/// A key the format lists later keeps this spelling readable: it reads as
+/// that listed mark ([`Parser::mark`]).
+fn unlisted_mark_tag(key: &str, value: &Value) -> String {
     let mut out = String::from(if is_object_of_strings(value) {
         MARK_PREFIX
     } else {
@@ -600,8 +608,15 @@ impl<'a> Parser<'a> {
             }
             Value::Object(object)
         };
-        if spell_mark_tag(&key, &value) != tag.name {
+        if unlisted_mark_tag(&key, &value) != tag.name {
             return Err(Malformed);
+        }
+        // A key the format lists, spelled as it was before it was listed,
+        // reads as that listed mark, as its value reads; the canonical
+        // form spells it as listed.
+        if vocab::is_mark(&key) {
+            let read = vocab::read_mark(&key, &value);
+            return Ok(Some((key, read)));
         }
         Ok(Some((key, Some(value))))
     }

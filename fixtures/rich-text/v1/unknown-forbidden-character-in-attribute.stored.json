@@ -1,7 +1,7 @@
 [
   {
     "attrs": {
-      "future": "ab"
+      "x-future": "ab"
     },
     "children": [
       {

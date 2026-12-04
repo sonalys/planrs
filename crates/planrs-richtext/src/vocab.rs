@@ -564,6 +564,8 @@ pub fn names_json() -> Value {
             "json": "a json attribute's JSON is compact, the keys of each object in the order of their bytes (UTF-8), not of their UTF-16 code units; its numbers are JavaScript numbers, as Yjs stores them: each reads as the nearest double, a whole one of magnitude at most 2^53 - 1 is held and spelled as that integer (2.0 is 2, -0 is 0), and any other is spelled as JSON.stringify spells it (1.5, 1e+300, 1e-7, 0.000001)",
         },
         "names": NAMES,
+        "reserved": "a name starting with x- (an element's, an attribute's, or a mark key) is never adopted by the format: fixtures and tests name content the format does not list with it, so their meaning never changes",
+        "listedLater": "a mark the format lists, spelled as a mark it does not list (_- with its value's strings as attributes, or _-- with its JSON), reads as that listed mark, as its value reads (one of the wrong type as no mark), and the canonical form spells it as listed; so a document written before a mark was listed keeps its meaning",
         "escapes": {
             "text": "& < > \" as &amp; &lt; &gt; &quot;, a carriage return as &#xD;",
             "attribute": "as text, and a tab as &#x9; and a line break as &#xA;",

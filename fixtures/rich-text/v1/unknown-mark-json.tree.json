@@ -5,13 +5,13 @@
         "text": [
           {
             "attributes": {
-              "k": true
+              "x-k": true
             },
             "insert": "t"
           },
           {
             "attributes": {
-              "n": [
+              "x-n": [
                 1,
                 {
                   "a": null
@@ -22,7 +22,7 @@
           },
           {
             "attributes": {
-              "o": {
+              "x-o": {
                 "n": 2
               }
             },

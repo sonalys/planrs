@@ -1,1 +1,1 @@
-<rich-text v="1"><p>a<aside>inline <b>bold</b></aside>z</p><figure><p>x</p></figure><x-y/></rich-text>
+<rich-text v="1"><p>a<x-inline>inline <b>bold</b></x-inline>z</p><x-block><p>x</p></x-block><x-empty/></rich-text>

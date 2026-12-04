@@ -318,12 +318,10 @@ fn malformed_documents_read_whole_as_literal_text() {
         "<p><mark:x>x</mark:x></p>",
         "<_70>x</p>",
         "<_70>x</_70>",
-        "<p><_-b>x</_-b></p>",
         "<p><_-_>x</_-_></p>",
         "<p _61lign=\"center\">x</p>",
         "<xmlfoo>x</xmlfoo>",
         "<p xmlns=\"x\">x</p>",
-        "<p><_--b json=\"true\">x</_--b></p>",
         "<p><_--k json=\"{&quot;a&quot;:&quot;b&quot;}\">x</_--k></p>",
         "<p><_--k json=\"nope\">x</_--k></p>",
         "<p><_-k>x</_-K></p>",
@@ -989,6 +987,41 @@ fn a_well_formed_value_past_a_limit_is_refused() {
     // A canonical form past the size limit is refused too.
     let quotes = doc(&format!("<p>{}</p>", "\"".repeat(MAX_FIELD_BYTES / 2)));
     assert_eq!(parse(&quotes, Limits::BODY), Err(TooLarge));
+}
+
+#[test]
+fn a_listed_mark_spelled_unlisted_reads_as_listed() {
+    // DR-0068 (b): every mark the format lists, spelled as a mark it does
+    // not list (`_-` with its value's strings, or `_--` with its JSON),
+    // reads as the listed mark and is spelled as listed; a value of the
+    // wrong type reads as no mark.
+    for mark in planrs_richtext::MARK_ORDER {
+        let (attrs, json) = match mark {
+            "link" => (
+                r#" href="h""#,
+                r"{&quot;href&quot;:&quot;h&quot;,&quot;title&quot;:null}",
+            ),
+            "color" => (
+                r##" value="#00ff00""##,
+                r"{&quot;value&quot;:&quot;#00ff00&quot;}",
+            ),
+            _ => ("", "{&quot;x&quot;:1}"),
+        };
+        let listed = tree(&doc(&format!("<p><{mark}{attrs}>x</{mark}></p>")));
+        let unlisted = tree(&doc(&format!("<p><_-{mark}{attrs}>x</_-{mark}></p>")));
+        assert_eq!(unlisted, listed, "{mark}");
+        assert_eq!(serialize(&unlisted), serialize(&listed), "{mark}");
+        if mark != "color" {
+            let as_json = tree(&doc(&format!(
+                r#"<p><_--{mark} json="{json}">x</_--{mark}></p>"#
+            )));
+            assert_eq!(as_json, listed, "{mark} as json");
+        }
+        let wrong = tree(&doc(&format!(
+            r#"<p><_--{mark} json="true">x</_--{mark}></p>"#
+        )));
+        assert_eq!(wrong, tree(&doc("<p>x</p>")), "{mark} of the wrong type");
+    }
 }
 
 #[test]

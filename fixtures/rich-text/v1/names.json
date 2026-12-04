@@ -282,6 +282,7 @@
     "inline": "an inline node among the characters of a text, holding nothing and read as what it stands for",
     "list-item": "an item of a list, held only by an element whose holds is li, never where blocks are held"
   },
+  "listedLater": "a mark the format lists, spelled as a mark it does not list (_- with its value's strings as attributes, or _-- with its JSON), reads as that listed mark, as its value reads (one of the wrong type as no mark), and the canonical form spells it as listed; so a document written before a mark was listed keeps its meaning",
   "markOrder": [
     "link",
     "color",
@@ -335,6 +336,7 @@
     "marks": "nested outermost first: the marks of markOrder in that order, then the marks the format does not list by the bytes (UTF-8) of their stored key",
     "runs": "adjacent runs with equal marks are one run; marks are spelled around text only, an element holding none, nested in their order: at a text, the open marks stay open, outermost first, up to the first one the text does not open at that place with an equal value, and the others close, the text's other marks opening inside; an empty br keeps open the open marks, outermost first, up to the first one the next text that spells anything (past further empty brs) does not open at that place with an equal value, and closes the others; every other element, an atom included, closes every open mark, and so does the end of its parent"
   },
+  "reserved": "a name starting with x- (an element's, an attribute's, or a mark key) is never adopted by the format: fixtures and tests name content the format does not list with it, so their meaning never changes",
   "roots": {
     "text:body": {
       "holds": [
