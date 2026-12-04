@@ -3343,11 +3343,8 @@ mod tests {
         let numbers = list(Type::Float);
         for (expression, ty) in [
             ("tags.append(\"blocked\")", texts.clone()),
-            ("tags.append(status, link, page, user, ())", texts.clone()),
-            (
-                "tags.append(\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\")",
-                texts.clone(),
-            ),
+            ("tags.append(status, link, page, user)", texts.clone()),
+            ("tags.append(\"a\", \"b\", \"c\", \"d\")", texts.clone()),
             ("tags.append_all([\"a\"])", texts.clone()),
             ("tags.append_all(tags)", texts.clone()),
             ("tags.append_all(())", texts.clone()),
@@ -3383,15 +3380,12 @@ mod tests {
         );
         assert_eq!(
             only("tags.append(1)", None).message,
-            "‘append’ takes []anything, one to eight items of the list; got []text, a whole number"
+            "‘append’ takes []anything, one to four items of the list; got []text, a whole number"
         );
         assert!(
-            only(
-                "tags.append(\"a\", \"b\", \"c\", \"d\", \"e\", \"f\", \"g\", \"h\", \"i\")",
-                None
-            )
-            .message
-            .starts_with("‘append’ takes []anything, one to eight items of the list; got")
+            only("tags.append(\"a\", \"b\", \"c\", \"d\", \"e\")", None)
+                .message
+                .starts_with("‘append’ takes []anything, one to four items of the list; got")
         );
         assert!(
             only("tags.append()", None)
@@ -3461,7 +3455,7 @@ mod tests {
         }
         assert_eq!(
             only("dates.append(1)", None).message,
-            "‘append’ takes []anything, one to eight items of the list; got []time, a whole number"
+            "‘append’ takes []anything, one to four items of the list; got []time, a whole number"
         );
         assert!(!only("tags.append(today)", None).message.ends_with(hint));
     }

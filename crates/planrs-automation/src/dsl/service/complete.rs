@@ -1084,7 +1084,7 @@ mod tests {
         );
         assert_eq!(
             find(&at_end("appe", None), "append").detail,
-            "([]anything, one to eight items of the list) → the list"
+            "([]anything, one to four items of the list) → the list"
         );
     }
 

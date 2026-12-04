@@ -335,7 +335,7 @@ expression field as the mention a page shows, is
   shall refuse it and say to read the time from the text with
   `time.parse`.
 - **FR-AUTO-144** The checker shall refuse an `append` given no item, or
-  more than eight, and say how many it takes.
+  more than four, and say how many it takes.
 - **FR-AUTO-145** When an expression joins a list whose items are not text,
   the checker shall refuse it and say to write each as text first
   (`.map(|x| text(x)).join(", ")`).
@@ -1353,7 +1353,7 @@ then they stand as written.
   `src/dsl/service/lists.rs` (one and several items, a list given as one
   item, a list that is not there, a bound list and a row's list unchanged,
   the engine's own `append` reached for a list given, appending past the
-  engine's array size failing); `append_takes_one_to_eight_items` in
+  engine's array size failing); `append_takes_one_to_four_items` in
   `src/dsl/service/catalog.rs`; `appending_and_joining_are_offered_after_a_list`
   in `src/dsl/service/complete.rs`; through WASM, "offers append,
   append_all, and join with their types" in
@@ -1374,7 +1374,10 @@ then they stand as written.
   as a time, and a list of text added to times refused with the hint;
   times added to times kept).
 - `FR-AUTO-144` — `appending_and_joining_are_typed` (no item and too many
-  refused); `append_takes_one_to_eight_items`.
+  refused); `append_takes_one_to_four_items`;
+  `appending_is_charged_its_items_and_lookups` in
+  `src/dsl/service/lists.rs` (each call charged its items and Rhai's 2^n
+  lookups, exactly).
 - `FR-AUTO-145` — `appending_and_joining_are_typed` (`join` of numbers,
   objects, and times refused with the hint; of text given another
   separator refused without it).
@@ -1385,7 +1388,9 @@ then they stand as written.
 - `FR-AUTO-074` — `native_list_work_is_charged_by_the_lists_length` in
   `src/lib.rs` (`append`, `append_all`, and `join` over 1,000-item lists in
   a lambda stopped with too many operations; appending to a list at the
-  cap or a 5,000-item stored list fails with the engine's size error).
+  cap or a 5,000-item stored list fails with the engine's size error; four
+  items appended in each of 1,000 calls run within the limit, within a
+  second).
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
   `src/lib.rs` (watched and written by its keys, not run when another
@@ -1624,9 +1629,13 @@ then they stand as written.
 - Rhai's array package has an `append(list, other)` that adds the other's
   items to the list in place. The engine registers its own `append`
   (`src/dsl/service/lists.rs`) for a list or nothing followed by one to
-  eight values of any type, and for exactly two lists, which Rhai finds
+  four values of any type, and for exactly two lists, which Rhai finds
   before the package's, so a script never reaches the in-place one by that
-  name (`FR-AUTO-139`; `lists_are_appended_and_joined`).
+  name (`FR-AUTO-139`; `lists_are_appended_and_joined`). Rhai finds a call
+  with `n` items after looking up the 2^n − 1 choices of arguments matched
+  as any type before it, work it does not count, so `n` is at most four
+  (`MAX_ITEMS`, `FR-AUTO-144`) and each call is charged 2^n operations
+  besides its items (`FR-AUTO-074`).
 - The page's own blocks (DR-0066): a slot's `block` names a block of the
   automation's document and its `name` the field; a list's `in_page` says
   its members are the blocks inside its block. A `Location` names a

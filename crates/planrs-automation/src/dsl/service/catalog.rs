@@ -80,11 +80,13 @@ pub(super) enum Class {
     Texts,
 }
 
-/// The most items one call gives a parameter of [`Class::Items`]: Rhai
-/// matches a value of any type to the first 16 arguments of a call only,
-/// trying every choice of them, so a few keep that search short
-/// (FR-AUTO-139).
-pub(super) const MAX_ITEMS: usize = 8;
+/// The most items one call gives a parameter of [`Class::Items`]
+/// (FR-AUTO-139, FR-AUTO-144). Rhai finds a call of `append` with `n`
+/// items only after looking up every choice of which arguments to match
+/// as any type before it, 2^n − 1 lookups, work it does not count; a few
+/// items keep that search short, and the call is charged for it
+/// (`lists::appended`, FR-AUTO-074).
+pub(super) const MAX_ITEMS: usize = 4;
 
 impl Class {
     /// Whether the parameter takes a lambda written there (DR-0065).
@@ -118,7 +120,7 @@ impl Class {
             Self::Ordered => "[]number, []time, or []duration",
             Self::AmountEach => "a function |item| … giving a number or a duration",
             Self::OrderedEach => "a function |item| … giving a number, a time, or a duration",
-            Self::Items => "one to eight items of the list",
+            Self::Items => "one to four items of the list",
             Self::Like => "a list of the same items",
             Self::Texts => "[]text",
         }
@@ -998,7 +1000,7 @@ static FUNCTIONS: &[Function] = &[
         "append",
         Form::Call,
         "with items added",
-        "A new list of the items, then the one to eight given, the list itself unchanged: tags.append(\"blocked\").",
+        "A new list of the items, then the one to four given, the list itself unchanged: tags.append(\"blocked\").",
         &[param("list", Class::List), param("item", Class::Items)],
         Returns::Appended,
     ),
@@ -1836,22 +1838,22 @@ mod tests {
         }
     }
 
-    // FR-AUTO-139: `append` takes the list and one to eight items, and says
+    // FR-AUTO-144: `append` takes the list and one to four items, and says
     // so where it is named.
     #[test]
-    fn append_takes_one_to_eight_items() {
+    fn append_takes_one_to_four_items() {
         let append = by_id("append");
-        assert_eq!(MAX_ITEMS, 8);
-        assert_eq!(Class::Items.name(), "one to eight items of the list");
-        assert!(append.about.contains("one to eight"));
-        for (count, taken) in [(1, false), (2, true), (9, true), (10, false)] {
+        assert_eq!(MAX_ITEMS, 4);
+        assert_eq!(Class::Items.name(), "one to four items of the list");
+        assert!(append.about.contains("one to four"));
+        for (count, taken) in [(1, false), (2, true), (5, true), (6, false)] {
             assert_eq!(takes_count(append, count), taken, "{count}");
         }
         assert_eq!(
-            param_at(append, 8).map(|param| param.class),
+            param_at(append, 4).map(|param| param.class),
             Some(Class::Items)
         );
-        assert_eq!(param_at(append, 9), None);
+        assert_eq!(param_at(append, 5), None);
         assert_eq!(param_at(by_id("take"), 2), None);
     }
 

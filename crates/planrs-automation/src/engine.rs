@@ -99,6 +99,13 @@ pub(crate) fn charge(operations: usize) -> Result<(), Box<rhai::EvalAltResult>> 
     )))
 }
 
+/// The operations the expression being evaluated may still take, for tests
+/// of what native work charges.
+#[cfg(test)]
+pub(crate) fn operations_left() -> u64 {
+    LEFT.get()
+}
+
 /// Runs `body` as one run: every expression it evaluates draws on one
 /// budget of [`MAX_RUN_OPERATIONS`] (DR-0065).
 pub(crate) fn run_budget<T>(body: impl FnOnce() -> T) -> T {

@@ -1286,6 +1286,14 @@ mod tests {
             assert!(failed.contains("Size of array"), "{expression}: {failed}");
         }
         assert_eq!(evaluate("b.take(999).append(7).last()"), Ok(json!(7)));
+        // FR-AUTO-144: four items over 1,000 calls, charged their lookups,
+        // stay within the limit, and soon.
+        let started = std::time::Instant::now();
+        assert_eq!(
+            evaluate("a.map(|x| [].append(x, x, x, x).count()).sum()"),
+            Ok(json!(4_000))
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
     // DR-0065, NFR-AUTO-002: one run's expressions share a budget, so a

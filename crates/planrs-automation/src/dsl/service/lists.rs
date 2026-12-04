@@ -284,7 +284,7 @@ fn register_shaping(engine: &mut Engine) {
 /// Adds the functions that make a new list or text of a list's items to
 /// `engine` (FR-AUTO-139–FR-AUTO-141).
 fn register_combining(engine: &mut Engine) {
-    // FR-AUTO-139: one to eight items after a list or nothing, each of any
+    // FR-AUTO-139: one to four items after a list or nothing, each of any
     // type. Rhai's own `append(list, other)` adds the other's items in
     // place; one registered on the engine itself for those exact types
     // comes first, so a list given is one item here too.
@@ -350,7 +350,11 @@ fn appended(_: NativeCallContext<'_>, args: &mut [&mut Dynamic]) -> Outcome<Arra
     };
     let list = list.as_array_ref().ok();
     let length = list.as_ref().map_or(0, |list| list.len());
-    crate::engine::charge(length.saturating_add(items.len()))?;
+    // FR-AUTO-074: the items copied, and Rhai's lookups before it found
+    // this function, one for each choice of arguments matched as any type
+    // (`MAX_ITEMS`).
+    let lookups = 1_usize << items.len().min(MAX_ITEMS);
+    crate::engine::charge(length.saturating_add(items.len()).saturating_add(lookups))?;
     let mut appended = Array::with_capacity(length.saturating_add(items.len()));
     if let Some(list) = list {
         appended.extend(list.iter().cloned());
@@ -1066,7 +1070,7 @@ mod tests {
         }
     }
 
-    // FR-AUTO-139–FR-AUTO-141: append adds one to eight items and
+    // FR-AUTO-139–FR-AUTO-141: append adds one to four items and
     // append_all a list's items, each to a new list, the lists read left as
     // they were; join gives one text; a list that is not there reads as an
     // empty one and a separator that is not there as empty text; past the
@@ -1076,10 +1080,7 @@ mod tests {
         for (expression, expected) in [
             ("[1, 2].append(3)", json!([1, 2, 3])),
             ("[\"a\"].append(\"b\", \"c\")", json!(["a", "b", "c"])),
-            (
-                "[].append(1, 2, 3, 4, 5, 6, 7, 8)",
-                json!([1, 2, 3, 4, 5, 6, 7, 8]),
-            ),
+            ("[].append(1, 2, 3, 4)", json!([1, 2, 3, 4])),
             // A list given is one item, never its items.
             ("[[1]].append([2])", json!([[1], [2]])),
             ("[1].append([2], [3])", json!([1, [2], [3]])),
@@ -1138,7 +1139,7 @@ mod tests {
         for expression in [
             "[1].append()",
             "append()",
-            "[].append(1, 2, 3, 4, 5, 6, 7, 8, 9)",
+            "[].append(1, 2, 3, 4, 5)",
             "[1].append_all(2)",
             "().append_all(\"a\")",
             "[\"a\"].join()",
@@ -1172,6 +1173,25 @@ mod tests {
             value(&format!("[\"{half}\"].join(\"-\").len()")),
             json!(9_000)
         );
+    }
+
+    // FR-AUTO-074, FR-AUTO-144: append is charged the list's length, its
+    // items, and Rhai's 2^n lookups before it finds the call of n items;
+    // append_all and join their lists' lengths.
+    #[test]
+    fn appending_is_charged_its_items_and_lookups() {
+        use crate::engine::{MAX_OPERATIONS, operations_left};
+        for (expression, charged) in [
+            ("[].append(1)", 1 + 2),
+            ("[].append(1, 2, 3, 4)", 4 + 16),
+            ("[1, 2, 3].append(4, 5)", 3 + 2 + 4),
+            ("().append((), ())", 2 + 4),
+            ("[1, 2].append_all([3])", 3),
+            ("[\"a\", \"b\"].join(\",\")", 2),
+        ] {
+            run(expression, &[]).unwrap();
+            assert_eq!(MAX_OPERATIONS - operations_left(), charged, "{expression}");
+        }
     }
 
     // FR-AUTO-106: ascending and stable by the kind of the first item that

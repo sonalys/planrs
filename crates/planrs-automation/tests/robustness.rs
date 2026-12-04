@@ -288,7 +288,7 @@ const VALID: &[&str] = &[
     "tasks.percentile(90, |t| t.label.len()) ?? 0.0 > tasks.median(|t| t.label.len()) ?? 0.0",
     // FR-AUTO-139–FR-AUTO-141: appending and joining.
     "tags.append(\"blocked\", status).append_all(tasks.map(|t| t.label)).join(\", \")",
-    "().append(1, 2, 3, 4, 5, 6, 7, 8).append_all(()).map(|x| text(x)).join(())",
+    "().append(1, 2, 3, 4).append_all(()).map(|x| text(x)).join(())",
     // FR-AUTO-107, FR-AUTO-108: users by their id, and a list's contains.
     "status == user(\"0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b\") || \
      !tags.contains(user(\"5c4d3e2f-1a0b-4e1f-8a6b-0b7e3f4a9c2d\")) && ().contains(status)",
