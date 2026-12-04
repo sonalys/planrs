@@ -2943,7 +2943,7 @@ impl CrdtDocument {
                 continue;
             }
             // Each reads the document as the ones before it left it.
-            let Ok((stored, previous)) = self.automation_inputs(&automation, changes, &members)
+            let Ok((stored, previous)) = self.automation_inputs(&automation, changes, [&members, &before])
             else {
                 continue;
             };
@@ -3018,7 +3018,7 @@ impl CrdtDocument {
             });
         }
         let (stored, previous) =
-            self.automation_inputs(&automation, &LocalChanges::default(), &members)?;
+            self.automation_inputs(&automation, &LocalChanges::default(), [&members, &members])?;
         let inputs = RunInputs {
             stored,
             previous,
@@ -3035,9 +3035,10 @@ impl CrdtDocument {
     }
 
     /// What a run reads (DR-0066): the document's properties, and the
-    /// fields of every block the automation names and of every member of
-    /// its lists, as stored; with each property and field `changes` touched
-    /// as it was before.
+    /// fields of every block the automation names and of every member its
+    /// lists hold or held before the change (an entry moved to another
+    /// checklist keeps its fields), as stored; with each property and field
+    /// `changes` touched as it was before.
     #[expect(
         clippy::type_complexity,
         reason = "the two maps a run takes, built in one place"
@@ -3046,7 +3047,7 @@ impl CrdtDocument {
         &self,
         automation: &planrs_automation::Automation,
         changes: &LocalChanges,
-        members: &planrs_automation::Members,
+        lists: [&planrs_automation::Members; 2],
     ) -> Result<
         (
             BTreeMap<planrs_automation::Location, Value>,
@@ -3064,7 +3065,13 @@ impl CrdtDocument {
             .context
             .values()
             .flat_map(|handle| handle.slots().into_iter().map(|(_, slot)| slot))
-            .chain(members.values().flatten().flat_map(|member| member.values().cloned()))
+            .chain(
+                lists
+                    .into_iter()
+                    .flat_map(BTreeMap::values)
+                    .flatten()
+                    .flat_map(|member| member.values().cloned()),
+            )
             .filter_map(|slot| slot.location().block)
             .collect();
         if !blocks.is_empty() {
@@ -8454,5 +8461,662 @@ mod tests {
             document.run_scheduled_automation("missing", NOW),
             Err(CrdtError::InvalidAutomation(_))
         ));
+    }
+
+    // -----------------------------------------------------------------------
+    // The page's own blocks (DR-0066): an entry of the page is a field of a
+    // block, a checklist of the page a list of its blocks, both read and
+    // written inside the page's own update, by the device's own changes.
+    // -----------------------------------------------------------------------
+
+    /// The checklist `list` of the page whole, as an automation's list.
+    fn tasks_list() -> Value {
+        json!({
+            "kind": "list",
+            "block": "list",
+            "in_page": true,
+            "fields": {
+                "checked": { "name": "checked", "type": "boolean" },
+                "label": { "name": "label", "type": "string" }
+            },
+            "source": { "kind": "checklist", "label": "Tasks" }
+        })
+    }
+
+    /// Sets Progress to the share of ticked entries when a tick changes.
+    fn progress() -> Value {
+        json!({
+            "name": "Progress",
+            "context": {
+                "tasks": tasks_list(),
+                "progress": { "kind": "property", "name": "Progress", "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks.checked" }],
+            "then": [{
+                "kind": "set",
+                "handle": "progress",
+                "value": "tasks.count(|t| t.checked) * 100 / max(tasks.count(), 1)"
+            }]
+        })
+    }
+
+    /// Ticks every entry when Done becomes true.
+    fn close_all() -> Value {
+        json!({
+            "name": "Close all",
+            "context": {
+                "tasks": tasks_list(),
+                "done": { "kind": "property", "name": "Done", "type": "boolean" }
+            },
+            "when": [{ "kind": "changed", "handle": "done" }],
+            "if": ["done"],
+            "then": [{
+                "kind": "for_each", "list": "tasks", "item": "task",
+                "then": [{ "kind": "set", "handle": "task.checked", "value": "true" }]
+            }]
+        })
+    }
+
+    /// Plan, Build (ticked), and Ship.
+    fn three_entries() -> Vec<Value> {
+        vec![
+            entry("e1", "Plan", false),
+            entry("e2", "Build", true),
+            entry("e3", "Ship", false),
+        ]
+    }
+
+    /// A device's copy of a page with the checklist `list` of `entries` and
+    /// `automations`, as it is once loaded: nothing of it left to run.
+    fn checklist_device(entries: &[Value], automations: &[(&str, Value)]) -> CrdtDocument {
+        let (mut device, _) = checklist_pair(entries);
+        for (id, automation) in automations {
+            device.set_automation(id, automation).unwrap();
+        }
+        let mut device = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        device.enable_update_recording();
+        device
+    }
+
+    /// The field `field` of the block `id` as the document reads it.
+    fn field_of(document: &CrdtDocument, id: &str, field: &str) -> Option<Value> {
+        document
+            .block(id)
+            .unwrap()
+            .and_then(|block| block.get(field).cloned())
+    }
+
+    fn integer(value: i64) -> Value {
+        json!({ "type": "integer", "value": value })
+    }
+
+    fn ran(automation: &str, name: &str, changed: &[&str]) -> AutomationRun {
+        AutomationRun {
+            automation: automation.into(),
+            name: name.into(),
+            result: AutomationResult::Ran {
+                changed: changed.iter().map(|label| (*label).to_owned()).collect(),
+            },
+        }
+    }
+
+    // FR-AUTO-010, FR-AUTO-014, FR-AUTO-041, FR-AUTO-082, FR-AUTO-087
+    // (DR-0066): ticking an entry of the page is this device's change of a
+    // field of its block; the automation counting the checklist's ticks runs
+    // inside the write, and one update carries the tick and what it wrote.
+    #[test]
+    fn a_tick_and_what_its_automation_writes_are_one_update() {
+        let mut device = checklist_device(&three_entries(), &[("a1", progress())]);
+        assert_eq!(device.take_local_changes(), LocalChanges::default());
+        let before = device.encode_state();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.fields,
+            BTreeMap::from([(
+                "e1".to_owned(),
+                BTreeMap::from([("checked".to_owned(), Some(json!(false)))])
+            )])
+        );
+        assert!(changes.properties.is_empty() && changes.inside.is_empty());
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(runs, [ran("a1", "Progress", &["Progress"])]);
+        assert!(changes.automations.is_empty());
+        assert_eq!(property(&device, "Progress"), Some(integer(66)));
+
+        // One update: another copy that applies it holds both.
+        let update = device.take_recorded_update().unwrap();
+        let mut other = CrdtDocument::restore(&before, &[]).unwrap();
+        other.apply_update(&update).unwrap();
+        assert_eq!(field_of(&other, "e1", "checked"), Some(json!(true)));
+        assert_eq!(property(&other, "Progress"), Some(integer(66)));
+        // What the automation wrote is no change of the device's.
+        assert_eq!(device.take_local_changes(), LocalChanges::default());
+        assert!(device.run_triggered_automations(NOW).is_empty());
+
+        // The indent is none of the list's values, and a tick written back
+        // to what it was changed nothing: neither runs it.
+        device.set_block_fields("e2", &json!({ "indent": 1 })).unwrap();
+        device
+            .set_block_fields("e3", &json!({ "checked": true }))
+            .unwrap();
+        device
+            .set_block_fields("e3", &json!({ "checked": false }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(changes.fields.keys().collect::<Vec<_>>(), ["e2"]);
+        assert!(device.run_automations_for(&mut changes, NOW).is_empty());
+    }
+
+    // FR-AUTO-083, FR-AUTO-084 (DR-0066): a For each over a checklist of the
+    // page writes each entry it keeps as a field of its block, in the
+    // change's own update, told by the entry's place; a write to a block
+    // the page no longer shows, of another kind, or that removes a field,
+    // fails the run, which writes nothing.
+    #[test]
+    fn for_each_writes_the_pages_entries_in_the_changes_update() {
+        let mut device = checklist_device(&three_entries(), &[("a1", close_all())]);
+        let before = device.encode_state();
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        // Build was ticked already: only what changed is told.
+        assert_eq!(
+            runs,
+            [ran(
+                "a1",
+                "Close all",
+                &["Tasks › Entry 1 › checked", "Tasks › Entry 3 › checked"]
+            )]
+        );
+        let update = device.take_recorded_update().unwrap();
+        let mut other = CrdtDocument::restore(&before, &[]).unwrap();
+        other.apply_update(&update).unwrap();
+        for id in ["e1", "e2", "e3"] {
+            assert_eq!(field_of(&other, id, "checked"), Some(json!(true)), "{id}");
+        }
+        assert_eq!(
+            property(&other, "Done"),
+            Some(json!({ "type": "boolean", "value": true }))
+        );
+
+        // Every write is checked before any is made.
+        let write = |block: Option<&str>, property: &str, value: Option<Value>| {
+            planrs_automation::Write {
+                document: None,
+                block: block.map(str::to_owned),
+                property: property.into(),
+                value,
+            }
+        };
+        let note = write(None, "Note", Some(json!({ "type": "string", "value": "x" })));
+        let mut named_document = write(Some("e1"), "checked", Some(json!(false)));
+        named_document.document = Some("other".into());
+        for (refused, says) in [
+            (write(Some("gone"), "checked", Some(json!(false))), "no longer shows"),
+            (write(Some("e1"), "checked", Some(json!("no"))), "truth value"),
+            (write(Some("e1"), "checked", None), "never removed"),
+            (write(Some("list"), "checked", Some(json!(false))), "no field"),
+            (named_document, "a document and a block"),
+        ] {
+            let error = device
+                .write_automation_properties(&[note.clone(), refused])
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(says), "{error}");
+            assert_eq!(property(&device, "Note"), None);
+        }
+        assert_eq!(field_of(&device, "e1", "checked"), Some(json!(true)));
+        assert!(adds_nothing(&device.take_recorded_update().unwrap()));
+    }
+
+    fn adds_nothing(update: &[u8]) -> bool {
+        update == EMPTY_UPDATE
+    }
+
+    // FR-AUTO-084 (DR-0066): an automation whose entry the page no longer
+    // shows fails, writing nothing and saying why.
+    #[test]
+    fn a_write_to_an_entry_the_page_no_longer_shows_fails_the_run() {
+        let label_e1 = json!({
+            "name": "Label",
+            "context": {
+                "task": { "kind": "object", "fields": {
+                    "label": { "name": "label", "block": "e1", "type": "string" }
+                } },
+                "flag": { "kind": "property", "name": "Flag", "type": "boolean" },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [{ "kind": "changed", "handle": "flag" }],
+            "then": [
+                { "kind": "set", "handle": "note", "value": "\"labelled\"" },
+                { "kind": "set", "handle": "task.label", "value": "\"Flagged\"" }
+            ]
+        });
+        let mut device = checklist_device(&three_entries(), &[("a1", label_e1)]);
+        device.remove_block_trees(&["e1".to_owned()]).unwrap();
+        device.run_triggered_automations(NOW);
+        device
+            .set_property("Flag", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(message.contains("no longer shows"), "{message}");
+        assert_eq!(property(&device, "Note"), None);
+    }
+
+    // FR-AUTO-012, FR-AUTO-087: a tick, an entry added, and an entry
+    // removed on another device reach this one and run nothing here, by
+    // whichever way they are merged.
+    #[test]
+    fn a_change_of_the_pages_blocks_from_elsewhere_runs_nothing() {
+        let welcome = json!({
+            "name": "Welcome",
+            "context": {
+                "tasks": tasks_list(),
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [
+                { "kind": "added", "handle": "tasks" },
+                { "kind": "removed", "handle": "tasks" }
+            ],
+            "then": [{ "kind": "set", "handle": "note", "value": "trigger.kind" }]
+        });
+        let mut device = checklist_device(
+            &three_entries(),
+            &[("a1", progress()), ("a2", welcome)],
+        );
+        let mut other = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        other.enable_update_recording();
+        other
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        other
+            .add_block(&entry("e4", "Review", false), None, Some("list"))
+            .unwrap();
+        other.remove_block_trees(&["e2".to_owned()]).unwrap();
+        let update = other.take_recorded_update().unwrap();
+        let mut trusted = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        trusted.enable_update_recording();
+        device.apply_update(&update).unwrap();
+        trusted.merge_trusted_update(&update).unwrap();
+        for copy in [&mut device, &mut trusted] {
+            assert_eq!(copy.take_local_changes(), LocalChanges::default());
+            assert!(copy.run_triggered_automations(NOW).is_empty());
+            assert_eq!(property(copy, "Progress"), None);
+            assert_eq!(property(copy, "Note"), None);
+            assert_eq!(inside_ids(copy, "list"), ["e1", "e3", "e4"]);
+        }
+        // A change of the device's own after them is compared to them.
+        device.remove_block_trees(&["e4".to_owned()]).unwrap();
+        let changes = device.take_local_changes();
+        assert_eq!(
+            changes.inside["list"]
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1", "e3", "e4"]
+        );
+    }
+
+    // FR-AUTO-013 (DR-0066): what an automation writes in the page's blocks
+    // runs no other automation: a For each ticking every entry does not run
+    // the one counting ticks, each saved on a device of its own and merged
+    // (FR-AUTO-064 refuses the two side by side).
+    #[test]
+    fn what_an_automation_writes_in_the_pages_blocks_runs_nothing() {
+        let mut device = checklist_device(&three_entries(), &[("a1", close_all())]);
+        let mut elsewhere = CrdtDocument::new();
+        elsewhere.set_automation("a2", &progress()).unwrap();
+        device.apply_update(&elsewhere.encode_state()).unwrap();
+        device
+            .set_property("Done", &json!({ "type": "boolean", "value": true }))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(runs.len(), 1, "{runs:?}");
+        assert_eq!(runs[0].automation, "a1");
+        assert_eq!(field_of(&device, "e3", "checked"), Some(json!(true)));
+        assert_eq!(property(&device, "Progress"), None);
+        assert_eq!(device.take_local_changes(), LocalChanges::default());
+    }
+
+    /// An entry of the checklist that points at the page `page`.
+    fn pointing_entry(id: &str, page: &str) -> Value {
+        json!({
+            "id": id,
+            "type": "entry",
+            "page": { "$ref": page, "label": "title", "done": "done" },
+            "indent": 0
+        })
+    }
+
+    // FR-AUTO-044, FR-AUTO-088 (DR-0066): a checklist of the page holding
+    // an entry that points at a page uses that page: a tick of the page's
+    // own entry runs it beside the write, on the device (its id handed on
+    // with the change), and a scheduled run over it fails, writing nothing,
+    // saying why.
+    #[test]
+    fn a_checklist_with_an_entry_that_points_at_a_page_is_left_to_the_device() {
+        let mut scheduled = progress();
+        scheduled["name"] = json!("Hourly progress");
+        scheduled["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+        let mut device = checklist_device(
+            &[entry("e1", "Plan", false), pointing_entry("e2", "page-q")],
+            &[("a1", progress())],
+        );
+        let mut elsewhere = CrdtDocument::new();
+        elsewhere.set_automation("s1", &scheduled).unwrap();
+        device.apply_update(&elsewhere.encode_state()).unwrap();
+        device
+            .set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert!(device.run_automations_for(&mut changes, NOW).is_empty());
+        assert_eq!(changes.automations, BTreeSet::from(["a1".to_owned()]));
+        assert_eq!(property(&device, "Progress"), None);
+        // A change it does not watch leaves it alone.
+        device
+            .set_property("Other", &json!({ "type": "string", "value": "x" }))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        device.run_automations_for(&mut changes, NOW);
+        assert!(changes.automations.is_empty());
+
+        let (run, delta) =
+            device.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        let AutomationResult::Failed { message } = run.unwrap().result else {
+            panic!("ran");
+        };
+        assert!(message.contains("‘Tasks’ holds an entry that points at a page"), "{message}");
+        assert_eq!(delta, None);
+        assert_eq!(property(&device, "Progress"), None);
+    }
+
+    // FR-AUTO-042, FR-AUTO-020 (DR-0066): a scheduled run reads and writes
+    // the page's own checklist: it counts its ticks, and a For each unticks
+    // them, each in one update.
+    #[test]
+    fn a_scheduled_run_over_the_pages_checklist_writes_one_update() {
+        let mut hourly = progress();
+        hourly["when"] = json!([{ "kind": "schedule", "every_minutes": 60 }]);
+        let mut reset = close_all();
+        reset["name"] = json!("Reset");
+        reset["when"] = json!([{ "kind": "schedule", "every_minutes": 1440 }]);
+        reset["if"] = json!([]);
+        reset["then"][0]["then"][0]["value"] = json!("false");
+        let (mut server, _) = checklist_pair(&three_entries());
+        server.set_automation("s1", &hourly).unwrap();
+        server.set_automation("s2", &reset).unwrap();
+        let mut reader = CrdtDocument::restore(&server.encode_state(), &[]).unwrap();
+
+        let (run, delta) =
+            server.edit_and_encode_delta(|document| document.run_scheduled_automation("s1", NOW));
+        assert_eq!(run.unwrap(), ran("s1", "Progress", &["Progress"]));
+        reader.apply_update(&delta.unwrap()).unwrap();
+        assert_eq!(property(&reader, "Progress"), Some(integer(33)));
+
+        let (run, delta) =
+            server.edit_and_encode_delta(|document| document.run_scheduled_automation("s2", NOW));
+        assert_eq!(run.unwrap(), ran("s2", "Reset", &["Tasks › Entry 2 › checked"]));
+        reader.apply_update(&delta.unwrap()).unwrap();
+        for id in ["e1", "e2", "e3"] {
+            assert_eq!(field_of(&reader, id, "checked"), Some(json!(false)), "{id}");
+        }
+    }
+
+    /// Adds or removes an entry: sets Note to what it was and its label.
+    fn welcome() -> Value {
+        json!({
+            "name": "Welcome",
+            "context": {
+                "tasks": tasks_list(),
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [
+                { "kind": "added", "handle": "tasks" },
+                { "kind": "removed", "handle": "tasks" }
+            ],
+            "then": [{
+                "kind": "set",
+                "handle": "note",
+                "value": "`${trigger.kind} ${(trigger.added + trigger.removed)[0].label}`"
+            }]
+        })
+    }
+
+    /// Counts its runs in `property` when the checklist, or its ticks,
+    /// read otherwise.
+    fn counter(property: &str, handle: &str) -> Value {
+        json!({
+            "name": property,
+            "context": {
+                "tasks": tasks_list(),
+                "n": { "kind": "property", "name": property, "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": handle }],
+            "then": [{ "kind": "set", "handle": "n", "value": "(n ?? 0) + 1" }]
+        })
+    }
+
+    fn note(document: &CrdtDocument) -> Option<String> {
+        property(document, "Note")
+            .and_then(|note| note["value"].as_str().map(str::to_owned))
+    }
+
+    fn fired(runs: &[AutomationRun]) -> Vec<&str> {
+        runs.iter().map(|run| run.automation.as_str()).collect()
+    }
+
+    // FR-AUTO-085, FR-AUTO-086, FR-AUTO-087 (DR-0066): the device's own
+    // entries added, removed with their fields, moved to another checklist,
+    // and reordered: added and removed give each entry as an object, a
+    // removed one as it was; a reorder fires the list whole only; the
+    // changes name each checklist whose entries changed with those it held.
+    #[test]
+    fn entries_added_removed_moved_and_reordered_fire_as_they_read() {
+        let mut device = checklist_device(
+            &three_entries(),
+            &[
+                ("a1", welcome()),
+                ("a2", counter("Whole", "tasks")),
+                ("a3", counter("Ticks", "tasks.checked")),
+            ],
+        );
+        device
+            .add_block(&entry("e4", "Review", false), None, Some("list"))
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(changes.inside["list"].len(), 3);
+        assert_eq!(
+            changes.fields["e4"],
+            BTreeMap::from([
+                ("checked".to_owned(), None),
+                ("indent".to_owned(), None),
+                ("label".to_owned(), None),
+            ])
+        );
+        let runs = device.run_automations_for(&mut changes, NOW);
+        assert_eq!(fired(&runs), ["a1", "a2", "a3"]);
+        assert_eq!(note(&device).as_deref(), Some("added Review"));
+
+        // Removed with its fields: read as it was.
+        device.remove_block_trees(&["e2".to_owned()]).unwrap();
+        let changes = device.take_local_changes();
+        assert_eq!(
+            changes.fields["e2"]["label"],
+            Some(json!("Build")),
+            "{changes:?}"
+        );
+        let mut again = changes.clone();
+        assert_eq!(fired(&device.run_automations_for(&mut again, NOW)), ["a1", "a2", "a3"]);
+        assert_eq!(note(&device).as_deref(), Some("removed Build"));
+
+        // Reordered: the list whole only.
+        device
+            .move_blocks(&["e3".to_owned()], Some("list"), Some("e1"))
+            .unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(fired(&runs), ["a2"]);
+        assert_eq!(inside_ids(&device, "list"), ["e3", "e1", "e4"]);
+
+        // Moved to another checklist: removed from this one, and both
+        // checklists' entries before are named.
+        device
+            .add_block(&json!({ "id": "later", "type": "checklist" }), None, None)
+            .unwrap();
+        device.run_triggered_automations(NOW);
+        device
+            .move_blocks(&["e1".to_owned()], Some("later"), None)
+            .unwrap();
+        let mut changes = device.take_local_changes();
+        assert_eq!(
+            changes.inside.keys().collect::<Vec<_>>(),
+            ["later", "list"]
+        );
+        assert!(changes.inside["later"].is_empty());
+        assert!(changes.fields.is_empty());
+        device.run_automations_for(&mut changes, NOW);
+        assert_eq!(note(&device).as_deref(), Some("removed Plan"));
+
+        // Removing the checklist whole: its list is no longer on the page,
+        // and the run says so.
+        device.remove_block_trees(&["list".to_owned()]).unwrap();
+        let runs = device.run_triggered_automations(NOW);
+        let AutomationResult::Failed { message } = &runs[0].result else {
+            panic!("{runs:?}");
+        };
+        assert!(message.contains("‘Tasks’ is no longer on this page"), "{message}");
+    }
+
+    /// The page's editor bound to `device`: a Y document holding what the
+    /// device holds, the page's blocks in the scope of its history.
+    fn editor_of(device: &CrdtDocument) -> (Doc, yrs::UndoManager) {
+        let editor = Doc::new();
+        let blocks = editor.get_or_insert_map(PAGE_BLOCKS_ROOT);
+        let order = editor.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
+        let parents = editor.get_or_insert_map(BLOCK_PARENTS_ROOT);
+        let fields = editor.get_or_insert_map(FIELDS_ROOT);
+        editor
+            .transact_mut()
+            .apply_update(Update::decode_v1(&device.encode_state()).unwrap())
+            .unwrap();
+        let mut history = yrs::UndoManager::new();
+        history.expand_scope(&editor, &blocks);
+        history.expand_scope(&editor, &order);
+        history.expand_scope(&editor, &parents);
+        history.expand_scope(&editor, &fields);
+        (editor, history)
+    }
+
+    /// What `edit` does to the editor's document, as the update it makes.
+    fn edited(editor: &Doc, edit: impl FnOnce()) -> Vec<u8> {
+        let known = editor.transact().state_vector();
+        edit();
+        editor.transact().encode_state_as_update_v1(&known)
+    }
+
+    // FR-AUTO-087 (DR-0066): the page editor's own change, merged into the
+    // core as this device's (a deletion across sections taking an entry
+    // with it), runs what it fires, its undo too; the same update merged as
+    // another device's runs nothing.
+    #[test]
+    fn the_editors_own_change_and_its_undo_are_the_devices_own() {
+        let mut device = checklist_device(&three_entries(), &[("a1", welcome())]);
+        let mut twin = CrdtDocument::restore(&device.encode_state(), &[]).unwrap();
+        twin.enable_update_recording();
+        let (editor, mut history) = editor_of(&device);
+        let removal = edited(&editor, || {
+            let blocks = editor.get_or_insert_map(PAGE_BLOCKS_ROOT);
+            let order = editor.get_or_insert_array(PAGE_BLOCK_ORDER_ROOT);
+            let parents = editor.get_or_insert_map(BLOCK_PARENTS_ROOT);
+            let fields = editor.get_or_insert_map(FIELDS_ROOT);
+            let mut txn = editor.transact_mut();
+            let place = order
+                .iter(&txn)
+                .position(|id| matches!(id, yrs::Out::Any(Any::String(id)) if &*id == "e3"))
+                .unwrap();
+            order.remove(&mut txn, u32::try_from(place).unwrap());
+            blocks.remove(&mut txn, "e3");
+            parents.remove(&mut txn, "e3");
+            for field in ["checked", "label", "indent"] {
+                fields.remove(&mut txn, &field_key("e3", field));
+            }
+        });
+        device.merge_local_update(&removal).unwrap();
+        // The editor holds it and sends it: only what the run writes is
+        // this copy's to send.
+        device.clear_recorded_updates();
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(runs, [ran("a1", "Welcome", &["Note"])]);
+        assert_eq!(note(&device).as_deref(), Some("removed Ship"));
+        let written = device.take_recorded_update().unwrap();
+        assert!(!adds_nothing(&written));
+
+        twin.merge_trusted_update(&removal).unwrap();
+        assert!(twin.run_triggered_automations(NOW).is_empty());
+        assert_eq!(inside_ids(&twin, "list"), ["e1", "e2"]);
+
+        // The editor's undo puts the entry back as it was: added.
+        let undo = edited(&editor, || {
+            assert!(history.undo_blocking());
+        });
+        device.merge_local_update(&undo).unwrap();
+        assert_eq!(inside_ids(&device, "list"), ["e1", "e2", "e3"]);
+        let runs = device.run_triggered_automations(NOW);
+        assert_eq!(runs, [ran("a1", "Welcome", &["Note"])]);
+        assert_eq!(note(&device).as_deref(), Some("added Ship"));
+    }
+
+    // FR-AUTO-016, FR-AUTO-055 (DR-0066): two devices that change one
+    // checklist of the page offline, each running its automations inside
+    // its writes, end at one document once each holds the other's updates,
+    // running nothing on the merge; the stored updates replayed in another
+    // order, and twice, give that document and run nothing.
+    #[test]
+    fn entries_changed_offline_on_two_devices_converge_and_replay() {
+        let mut left = checklist_device(&three_entries(), &[("a1", progress())]);
+        let saved = left.encode_state();
+        let mut right = CrdtDocument::restore(&saved, &[]).unwrap();
+        right.enable_update_recording();
+        left.set_block_fields("e1", &json!({ "checked": true }))
+            .unwrap();
+        assert_eq!(left.run_triggered_automations(NOW).len(), 1);
+        let from_left = left.take_recorded_update().unwrap();
+        right
+            .add_block(&entry("e4", "Review", false), None, Some("list"))
+            .unwrap();
+        right.remove_block_trees(&["e2".to_owned()]).unwrap();
+        assert_eq!(right.run_triggered_automations(NOW).len(), 1);
+        let from_right = right.take_recorded_update().unwrap();
+
+        left.apply_update(&from_right).unwrap();
+        right.apply_update(&from_left).unwrap();
+        for copy in [&mut left, &mut right] {
+            assert_eq!(copy.take_local_changes(), LocalChanges::default());
+            assert!(copy.run_triggered_automations(NOW).is_empty());
+        }
+        assert_eq!(left.snapshot().unwrap(), right.snapshot().unwrap());
+        assert_eq!(inside_ids(&left, "list"), ["e1", "e3", "e4"]);
+
+        let a_year_later = NOW + 365 * 24 * 60 * 60 * 1000;
+        let mut replayed =
+            CrdtDocument::restore(&saved, &[from_right.clone(), from_left.clone(), from_right.clone()])
+                .unwrap();
+        replayed.enable_update_recording();
+        let mut merged = CrdtDocument::new();
+        merged.enable_update_recording();
+        for update in [&from_left, &saved, &from_right, &from_left] {
+            merged.apply_update(update).unwrap();
+        }
+        for copy in [&mut replayed, &mut merged] {
+            assert_eq!(copy.take_local_changes(), LocalChanges::default());
+            assert!(copy.run_triggered_automations(a_year_later).is_empty());
+            assert_eq!(copy.snapshot().unwrap(), left.snapshot().unwrap());
+        }
     }
 }
