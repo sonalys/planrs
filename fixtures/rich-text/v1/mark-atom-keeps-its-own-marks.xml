@@ -1,0 +1,1 @@
+<rich-text v="1"><p><link href="h">x</link><mention label="M" user="u1"/> <b>a<mention label="N" user="u2"/>b</b><b>c<ref doc="d1" label="R"/></b> <i>d<br/>e<br/></i></p></rich-text>

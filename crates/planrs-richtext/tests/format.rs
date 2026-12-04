@@ -614,6 +614,36 @@ fn names_json_lists_the_vocabulary() {
         names["markOrder"],
         json!(["link", "color", "b", "i", "u", "s", "code"])
     );
+    // Every element says what it is, so `br`, `mention`, `ref`, and
+    // `widget` are told apart.
+    let kinds: Vec<(&str, &str)> = [
+        ("p", "block"),
+        ("hr", "block"),
+        ("li", "list-item"),
+        ("br", "inline"),
+        ("mention", "atom"),
+        ("ref", "atom"),
+        ("widget", "container"),
+        ("doc", "container"),
+    ]
+    .into();
+    for (name, kind) in kinds {
+        assert_eq!(names["elements"][name]["kind"], kind, "{name}");
+    }
+    assert_eq!(
+        names["roots"]["text:body"]["holds"],
+        json!(["section", "widget"])
+    );
+    assert_eq!(names["roots"]["text:labels"]["holds"], json!(["label"]));
+    assert_eq!(
+        names["holdsMeans"]["blocks"],
+        "elements of kind block; never li"
+    );
+    assert_eq!(names["depth"]["body"], 99);
+    assert_eq!(names["depth"]["label"], 98);
+    for key in ["order", "escapes", "forbidden", "contentRules", "integers"] {
+        assert!(!names[key].is_null(), "{key}");
+    }
     // FR-COLLAB-069: `ref` names a property by its id, and the value inside
     // it by an optional `path`, an empty one absent.
     let reference = &names["elements"]["ref"]["attributes"];
@@ -699,7 +729,7 @@ fn names_outside_plain_ascii_are_escaped_and_never_dropped() {
     assert_eq!(
         xml,
         doc(concat!(
-            r#"<p><_-b--aB3_2B_2Fx_3DQ k_2B="v">x<_62 data_3Ax="1"/></_-b--aB3_2B_2Fx_3DQ>"#,
+            r#"<p><_-b--aB3_2B_2Fx_3DQ k_2B="v">x</_-b--aB3_2B_2Fx_3DQ><_62 data_3Ax="1"/>"#,
             "<my_5Fname>y</my_5Fname><_E6_97_A5_E6_9C_AC _=\"e\"/><_/><_39lives/><userMention/>",
             "<_->z</_-></p>",
         ))
@@ -792,7 +822,7 @@ fn an_empty_optional_string_is_absent_and_integers_are_whole() {
     assert_eq!(
         xml,
         doc(
-            r#"<pre>x</pre><p><link href="h">l<ref doc="d" label=""/></link></p><h level="2">t</h>"#
+            r#"<pre>x</pre><p><link href="h">l</link><ref doc="d" label=""/></p><h level="2">t</h>"#
         )
     );
     assert!(!is_canonical_v1(&stored, Scope::Value));

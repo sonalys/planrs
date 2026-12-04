@@ -1,0 +1,1 @@
+<rich-text v="1"><p>a<br>x</br>b<mention label="M" user="u1">y</mention><ref doc="d1" label="R"><b>z</b></ref></p><hr><p>in hr</p></hr></rich-text>

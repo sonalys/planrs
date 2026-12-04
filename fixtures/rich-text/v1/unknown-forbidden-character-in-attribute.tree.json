@@ -1,0 +1,17 @@
+[
+  {
+    "attrs": {
+      "future": "ab"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "t"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

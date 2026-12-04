@@ -1,0 +1,47 @@
+[
+  {
+    "attrs": {
+      "id": "s1",
+      "kind": "text"
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "a"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "section"
+  },
+  {
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "b"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "doc"
+  },
+  {
+    "attrs": {
+      "id": "w1",
+      "kind": "table"
+    },
+    "element": "widget"
+  }
+]

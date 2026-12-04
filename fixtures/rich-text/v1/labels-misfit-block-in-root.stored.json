@@ -1,0 +1,25 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "loose"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "id": "e1"
+    },
+    "children": [
+      {
+        "element": "doc"
+      }
+    ],
+    "element": "label"
+  }
+]

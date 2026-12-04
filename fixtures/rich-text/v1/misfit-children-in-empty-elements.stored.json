@@ -1,0 +1,85 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "x"
+              }
+            ]
+          }
+        ],
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "insert": "b"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "label": "M",
+          "user": "u1"
+        },
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "y"
+              }
+            ]
+          }
+        ],
+        "element": "mention"
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "R"
+        },
+        "children": [
+          {
+            "text": [
+              {
+                "attributes": {
+                  "b": {}
+                },
+                "insert": "z"
+              }
+            ]
+          }
+        ],
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "in hr"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "hr"
+  }
+]

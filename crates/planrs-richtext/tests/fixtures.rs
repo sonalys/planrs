@@ -13,11 +13,13 @@
 //! `<name>.stored.json` (the Yjs tree as stored). `names.json` is the
 //! vocabulary ([`names_json`]).
 //!
-//! A fixture's name says how it is checked: one whose first word is `body`
-//! or `labels` is a page's body root or labels root, any other a value; one
-//! named with the word `unknown` or `misfit` holds content the format does
-//! not list or breaks a content rule, and is not canonical; one whose first
-//! word is `literal` is not rich text.
+//! `<name>.meta.json` states how the fixture is checked, never its name:
+//! `input` (`xml` or `stored`), `scope` (`value`, `body`, or `labels`: where
+//! its tree lies, for `is_canonical_v1`), `limits` (`value`, `body`, or
+//! `label`: what holds the input, nothing, a body's `section`, or a label's
+//! `doc`, and so how deep it may nest), `richText` (whether the input is
+//! rich text rather than literal text), and `canonical` (whether its tree
+//! is canonical v1).
 //!
 //! The files are written by this crate, never by hand:
 //! `UPDATE_RICHTEXT_FIXTURES=1 scripts/cargo test -p planrs-richtext --test fixtures`
@@ -33,8 +35,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use planrs_richtext::{
-    Limits, Node, Parsed, Reference, Scope, conform, from_pm_json, from_stored_json,
-    is_canonical_v1, literal, names_json, parse, references, serialize, to_pm_json, to_stored_json,
+    Limits, MAX_FIELD_BYTES, MAX_TYPE_DEPTH, Node, Parsed, Reference, Scope, conform, from_pm_json,
+    from_stored_json, is_canonical_v1, literal, names_json, parse, references, serialize,
+    to_pm_json, to_stored_json,
 };
 use serde::Deserialize as _;
 use serde_json::{Value, json};
@@ -98,9 +101,150 @@ enum Input {
     Stored(Value),
 }
 
+impl Input {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Xml(_) => "xml",
+            Self::Stored(_) => "stored",
+        }
+    }
+}
+
+/// How deep an input may nest, by what holds it: nothing (a root's own
+/// tree), a body's `section`, or a label's `label` and `doc`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Room {
+    Value,
+    Body,
+    Label,
+}
+
+impl Room {
+    fn limits(self) -> Limits {
+        match self {
+            Self::Value => Limits {
+                max_bytes: MAX_FIELD_BYTES,
+                max_depth: MAX_TYPE_DEPTH,
+            },
+            Self::Body => Limits::BODY,
+            Self::Label => Limits::LABEL,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Value => "value",
+            Self::Body => "body",
+            Self::Label => "label",
+        }
+    }
+}
+
+fn scope_name(scope: Scope) -> &'static str {
+    match scope {
+        Scope::Value => "value",
+        Scope::Body => "body",
+        Scope::Labels => "labels",
+    }
+}
+
+/// How a fixture is checked, as its `<name>.meta.json` states it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Meta {
+    /// Where its tree lies, for `is_canonical_v1`.
+    scope: Scope,
+    /// The limits its input is read under.
+    room: Room,
+    /// Whether the input is rich text (otherwise literal text).
+    rich_text: bool,
+    /// Whether its tree is canonical v1.
+    canonical: bool,
+}
+
+impl Meta {
+    /// A value held by a body's section, rich text, canonical.
+    const VALUE: Self = Self {
+        scope: Scope::Value,
+        room: Room::Body,
+        rich_text: true,
+        canonical: true,
+    };
+
+    fn json(self, input: &Input) -> Value {
+        json!({
+            "input": input.kind(),
+            "scope": scope_name(self.scope),
+            "limits": self.room.name(),
+            "richText": self.rich_text,
+            "canonical": self.canonical,
+        })
+    }
+
+    /// The metadata a `<name>.meta.json` states, and its input's kind.
+    fn read(value: &Value) -> (Self, String) {
+        let text = |key: &str| value[key].as_str().or_fail(key).to_owned();
+        let flag = |key: &str| value[key].as_bool().or_fail(key);
+        let scope = match text("scope").as_str() {
+            "value" => Scope::Value,
+            "body" => Scope::Body,
+            "labels" => Scope::Labels,
+            other => panic!("scope {other}"),
+        };
+        let room = match text("limits").as_str() {
+            "value" => Room::Value,
+            "body" => Room::Body,
+            "label" => Room::Label,
+            other => panic!("limits {other}"),
+        };
+        let meta = Self {
+            scope,
+            room,
+            rich_text: flag("richText"),
+            canonical: flag("canonical"),
+        };
+        (meta, text("input"))
+    }
+}
+
 struct Fixture {
     name: String,
     input: Input,
+    meta: Meta,
+}
+
+impl Fixture {
+    /// A page's body root: `section` and `widget` at the top.
+    fn body(mut self) -> Self {
+        self.meta.scope = Scope::Body;
+        self.meta.room = Room::Value;
+        self
+    }
+
+    /// A page's labels root: `label` at the top.
+    fn labels(mut self) -> Self {
+        self.meta.scope = Scope::Labels;
+        self.meta.room = Room::Value;
+        self
+    }
+
+    /// A value held by a label's `doc`.
+    fn in_label(mut self) -> Self {
+        self.meta.room = Room::Label;
+        self
+    }
+
+    /// Not rich text: it reads as literal text.
+    fn literal(mut self) -> Self {
+        self.meta.rich_text = false;
+        self
+    }
+
+    /// Holding content the format does not list, or breaking a content
+    /// rule: not canonical.
+    fn not_canonical(mut self) -> Self {
+        self.meta.canonical = false;
+        self
+    }
 }
 
 /// A value: `inner` in a `<rich-text v="1">` document.
@@ -113,6 +257,7 @@ fn raw(name: &str, text: &str) -> Fixture {
     Fixture {
         name: name.to_owned(),
         input: Input::Xml(text.to_owned()),
+        meta: Meta::VALUE,
     }
 }
 
@@ -121,6 +266,7 @@ fn stored(name: &str, tree: Value) -> Fixture {
     Fixture {
         name: name.to_owned(),
         input: Input::Stored(tree),
+        meta: Meta::VALUE,
     }
 }
 
@@ -265,6 +411,17 @@ fn definitions() -> Vec<Fixture> {
             "mark-across-inline",
             r#"<p><b>a<br/>b<mention label="M" user="u1"/>c<ref doc="d1" label="R"/>d</b></p>"#,
         ),
+        // An atom keeps the marks it was stored with (none: marks are
+        // attributes of text), never those of the text before it: it is
+        // spelled outside every mark, and only a `br` keeps a mark open.
+        value(
+            "mark-atom-keeps-its-own-marks",
+            concat!(
+                r#"<p><link href="h">x</link><mention label="M" user="u1"/> "#,
+                r#"<b>a<mention label="N" user="u2"/>b</b><b>c<ref doc="d1" label="R"/></b> "#,
+                r#"<i>d<br/>e<br/></i></p>"#,
+            ),
+        ),
         // Content rules, kept.
         value(
             "content-code-excludes-marks",
@@ -274,25 +431,25 @@ fn definitions() -> Vec<Fixture> {
         value(
             "misfit-code-with-marks",
             "<p><b><code>x</code></b> <code><i>y</i></code></p>",
-        ),
+        ).not_canonical(),
         value(
             "misfit-list-item-without-paragraph",
             r#"<ul><li><h level="1">t</h></li><li><quote><p>q</p></quote></li><li/></ul>"#,
-        ),
-        value("misfit-pre-marked", "<pre>a<b>x</b></pre>"),
+        ).not_canonical(),
+        value("misfit-pre-marked", "<pre>a<b>x</b></pre>").not_canonical(),
         value(
             "misfit-inline-between-blocks",
             r#"loose <b>text</b><p>a</p><mention label="A" user="u1"/>"#,
-        ),
+        ).not_canonical(),
         value(
             "misfit-block-in-list",
             "<ul><p>x</p><li><p>y</p></li><hr/></ul>",
-        ),
-        value("misfit-li-outside-list", "<li><p>x</p><p>y</p></li>"),
+        ).not_canonical(),
+        value("misfit-li-outside-list", "<li><p>x</p><p>y</p></li>").not_canonical(),
         value(
             "misfit-whitespace-run-between-blocks",
             "<p>a</p>&#x20;&#x9;<p>b</p>",
-        ),
+        ).not_canonical(),
         // A page's body and labels roots.
         value(
             "body-sections-and-widgets",
@@ -302,19 +459,19 @@ fn definitions() -> Vec<Fixture> {
                 r#"<section id="s2" kind="heading"><h level="2">Title</h></section>"#,
                 r#"<widget id="w2" kind="table"/><section id="s3" kind="text"/>"#,
             ),
-        ),
+        ).body(),
         value(
             "body-defaults-left-out",
             r#"<section id="s1"><p>a</p></section><widget id="w1"/>"#,
-        ),
+        ).body(),
         value(
             "body-misfit-heading-section",
             r#"<section id="s1" kind="heading"><p>not a heading</p></section><section id="s2" kind="heading"><h level="1">a</h><h level="1">b</h></section>"#,
-        ),
+        ).body().not_canonical(),
         value(
             "labels-label",
             r#"<label id="e1"><doc><p>Buy <b>milk</b></p></doc></label><label id="e2"><doc/></label>"#,
-        ),
+        ).labels(),
         // Escapes, references, and characters XML forbids.
         value(
             "escape-text",
@@ -349,42 +506,49 @@ fn definitions() -> Vec<Fixture> {
         // Deep nesting that is allowed.
         value("nesting-quotes-deepest", &quotes(DEEPEST_QUOTES)),
         value("nesting-lists-deep", &nested_lists),
-        value("nesting-unknown-marks", &nested_marks),
+        value("nesting-unknown-marks", &nested_marks).not_canonical(),
         // Content another client may store: kept and spelled, never
         // canonical.
         value(
             "unknown-element",
             "<p>a<aside>inline <b>bold</b></aside>z</p><figure><p>x</p></figure><x-y/>",
-        ),
+        ).not_canonical(),
         value(
             "unknown-attribute",
             r#"<p data-x="y" future="1">a</p><h future="2" level="2">t</h><p><mention label="A" note="n" user="u1"/></p>"#,
-        ),
+        ).not_canonical(),
         value(
             "unknown-names-escaped",
             r#"<_62>an element named b</_62><_C3_A9t_C3_A9 _2Bplus="y" _78mlns="x">été</_C3_A9t_C3_A9><_/>"#,
-        ),
+        ).not_canonical(),
         value(
             "unknown-mark-object",
             r#"<p><_-sup>2</_-sup> <_-hl color="red" x="1">h</_-hl></p>"#,
-        ),
+        ).not_canonical(),
         value(
             "unknown-mark-json",
             r#"<p><_--k json="true">t</_--k><_--n json="[1,{&quot;a&quot;:null}]">n</_--n><_--o json="{&quot;n&quot;:2}">o</_--o></p>"#,
-        ),
+        ).not_canonical(),
         value(
             "unknown-mark-json-forbidden",
             r#"<p><_--k json="&quot;a\ufffeb\uffff&quot;">x</_--k></p>"#,
-        ),
+        ).not_canonical(),
+        // A `json` attribute's keys in the order of their bytes, whatever
+        // order the input wrote them in.
+        value(
+            "unknown-mark-json-unsorted-keys",
+            r#"<p><_--o json="{&quot;b&quot;:1,&quot;a&quot;:{&quot;d&quot;:[2,{&quot;z&quot;:0,&quot;y&quot;:1}],&quot;c&quot;:3},&quot;B&quot;:null}">o</_--o></p>"#,
+        )
+        .not_canonical(),
         // A `b--XXXXXXXX` key, what the binding writes for overlapping marks.
         value(
             "unknown-mark-suffixed",
             r#"<p><_-b--aB3_2B_2Fx_3DQ>bold by a suffixed key</_-b--aB3_2B_2Fx_3DQ> <_-link--Zz9 href="h">a link</_-link--Zz9></p>"#,
-        ),
+        ).not_canonical(),
         value(
             "unknown-in-list",
             r#"<ul><figure future="3">loose</figure><li><p>x</p></li></ul>"#,
-        ),
+        ).not_canonical(),
         // Tolerated inputs: what readers accept and writers never produce.
         value(
             "tolerated-defaults-left-out",
@@ -478,50 +642,249 @@ fn definitions() -> Vec<Fixture> {
                 { "insert": "b", "attributes": { "b--XXXXXXXX": {} } },
                 { "insert": "l", "attributes": { "link--Zz9": { "href": "h", "title": null } } },
             ] }] }]),
-        ),
+        ).not_canonical(),
         // Not rich text: literal text, as a writer stores it.
         raw(
             "literal-plain-text",
             "just text\nwith two lines & <angle> brackets",
-        ),
-        raw("literal-html", "<p>Some <b>HTML</b></p>"),
+        ).literal(),
+        raw("literal-html", "<p>Some <b>HTML</b></p>").literal(),
         raw(
             "literal-other-version",
             r#"<rich-text v="2"><p>x</p></rich-text>"#,
-        ),
+        ).literal(),
         raw(
             "literal-extra-root-attribute",
             r#"<rich-text v="1" x="y"><p>x</p></rich-text>"#,
-        ),
+        ).literal(),
         raw(
             "literal-unclosed",
             r#"<rich-text v="1"><p>open</rich-text>"#,
-        ),
+        ).literal(),
         raw(
             "literal-comment",
             r#"<rich-text v="1"><!-- c --><p>x</p></rich-text>"#,
-        ),
+        ).literal(),
         raw(
             "literal-cdata",
             r#"<rich-text v="1"><p><![CDATA[x]]></p></rich-text>"#,
-        ),
+        ).literal(),
         raw(
             "literal-bad-entity",
             r#"<rich-text v="1"><p>&nbsp;</p></rich-text>"#,
-        ),
+        ).literal(),
         raw(
             "literal-forbidden-reference",
             r#"<rich-text v="1"><p>a&#x1;b</p></rich-text>"#,
-        ),
+        ).literal(),
         raw(
             "literal-forbidden-character",
             "<rich-text v=\"1\"><p>a\u{1}b</p></rich-text>",
-        ),
+        ).literal(),
         raw(
             "literal-name-not-canonical",
             r#"<rich-text v="1"><_70>x</_70></rich-text>"#,
+        ).literal(),
+        value("literal-too-deep", &quotes(DEEPEST_QUOTES + 1)).literal(),
+        // Added after package 2's review.
+        // A `path` at the segment limit, past it, and ending in a lone `~`.
+        value(
+            "atom-ref-path-limits",
+            &format!(
+                r#"<p><ref doc="d1" label="32" path="{}" property="p1"/><ref doc="d1" label="33" path="{}" property="p1"/><ref doc="d1" label="Tilde" path="/a~" property="p1"/></p>"#,
+                "/k".repeat(32),
+                "/k".repeat(33),
+            ),
         ),
-        value("literal-too-deep", &quotes(DEEPEST_QUOTES + 1)),
+        // Required attributes missing or empty.
+        value(
+            "misfit-mention-without-user",
+            r#"<p><mention label="A"/><mention label="B" user=""/></p>"#,
+        )
+        .not_canonical(),
+        value(
+            "misfit-ref-without-doc",
+            r#"<p><ref label="A"/><ref doc="" label="B" property="p1"/></p>"#,
+        )
+        .not_canonical(),
+        value(
+            "body-misfit-without-ids",
+            r#"<section kind="text"><p>a</p></section><section id="" kind="text"/><widget kind="table"/>"#,
+        )
+        .body()
+        .not_canonical(),
+        value(
+            "labels-misfit-without-id",
+            r#"<label><doc><p>x</p></doc></label><label id=""><doc/></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        // Body and labels roots holding what they may not.
+        value("labels-misfit-label-without-doc", r#"<label id="e1"/>"#)
+            .labels()
+            .not_canonical(),
+        value(
+            "labels-misfit-label-with-two-docs",
+            r#"<label id="e1"><doc><p>a</p></doc><doc><p>b</p></doc></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        value(
+            "labels-misfit-doc-with-attribute",
+            r#"<label id="e1"><doc x="1"><p>a</p></doc></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        value(
+            "labels-misfit-block-in-root",
+            r#"<p>loose</p><label id="e1"><doc/></label>"#,
+        )
+        .labels()
+        .not_canonical(),
+        value(
+            "body-misfit-widget-with-children",
+            r#"<widget id="w1" kind="table"><p>x</p></widget>"#,
+        )
+        .body()
+        .not_canonical(),
+        value(
+            "body-misfit-block-in-root",
+            r#"<p>loose</p><section id="s1" kind="text"/>"#,
+        )
+        .body()
+        .not_canonical(),
+        // Content rules broken.
+        value(
+            "misfit-container-in-value",
+            r#"<section id="s1" kind="text"><p>a</p></section><doc><p>b</p></doc><widget id="w1" kind="table"/>"#,
+        )
+        .not_canonical(),
+        value(
+            "misfit-block-in-paragraph",
+            "<p>a<p>b</p></p><p><ul><li><p>x</p></li></ul></p>",
+        )
+        .not_canonical(),
+        value(
+            "misfit-children-in-empty-elements",
+            r#"<p>a<br>x</br>b<mention label="M" user="u1">y</mention><ref doc="d1" label="R"><b>z</b></ref></p><hr><p>in hr</p></hr>"#,
+        )
+        .not_canonical(),
+        value(
+            "misfit-element-in-pre",
+            r#"<pre>a<br/>b<mention label="M" user="u1"/></pre>"#,
+        )
+        .not_canonical(),
+        // Order: the format's marks first, then the others by the bytes of
+        // their stored key, whatever prefix spells them; attributes by the
+        // bytes of their stored name, not of their spelling.
+        value(
+            "unknown-marks-out-of-order",
+            "<p><_-zz><_-aa><s><b>x</b></s></_-aa></_-zz> <_-_C3_A9><_-b2>y</_-b2></_-_C3_A9></p>",
+        )
+        .not_canonical(),
+        value(
+            "unknown-marks-mixed-prefixes",
+            r#"<p><_--n json="1"><i><_-m a="1"><link href="h">x</link></_-m></i></_--n></p>"#,
+        )
+        .not_canonical(),
+        value(
+            "unknown-attribute-order-by-stored-bytes",
+            r#"<p A="1" b="2" _C3_A9="3" _2Dx="4">t</p>"#,
+        )
+        .not_canonical(),
+        // Name escapes: a leading digit or `-`, `_` itself, `XML` in upper
+        // case, an empty mark key, and a mark key starting with `-`.
+        value(
+            "unknown-names-escaped-more",
+            r#"<p><_-_2Dk>dash key</_-_2Dk> <_->empty key</_-></p><_39x/><_2Dx/><a_5Fb/><_5Fx/><_58MLthing _58mLns="1"/>"#,
+        )
+        .not_canonical(),
+        raw(
+            "literal-name-lower-case-hex",
+            r#"<rich-text v="1"><a_5fb/></rich-text>"#,
+        )
+        .literal(),
+        // Integers: leading zeros read; a sign, a space, or a value past the
+        // maximum reads as the default.
+        value(
+            "tolerated-integer-spellings",
+            r#"<h level="02">a</h><h level="+2">b</h><h level=" 2">c</h><ol start="00"><li><p>x</p></li></ol><ol start="9007199254740992"><li><p>y</p></li></ol>"#,
+        ),
+        // Whitespace: kept in an element the format does not list, not
+        // read where a `section`, a `label`, a `doc`, or a list holds
+        // blocks.
+        value(
+            "unknown-element-whitespace",
+            "<figure>  <p>x</p>\n</figure><p>a<aside> b </aside></p>",
+        )
+        .not_canonical(),
+        value(
+            "body-whitespace-formatting",
+            "\n<section id=\"s1\" kind=\"text\">\n  <p>a</p>\n</section>\n<widget id=\"w1\" kind=\"checklist\"/>\n",
+        )
+        .body(),
+        value(
+            "labels-whitespace-formatting",
+            "\n<label id=\"e1\">\n  <doc>\n    <p>a</p>\n  </doc>\n</label>\n",
+        )
+        .labels(),
+        value(
+            "whitespace-in-list",
+            "<ol start=\"1\">\n  <li>\n    <p>a</p>\n  </li>\n</ol>",
+        ),
+        // Inputs that are not rich text.
+        raw(
+            "literal-xml-declaration",
+            r#"<?xml version="1.0"?><rich-text v="1"><p>x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-processing-instruction",
+            r#"<rich-text v="1"><?pi x?><p>x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-doctype",
+            r#"<!DOCTYPE rich-text><rich-text v="1"><p>x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-text-after-root",
+            r#"<rich-text v="1"><p>x</p></rich-text>tail"#,
+        )
+        .literal(),
+        raw(
+            "literal-duplicate-attribute",
+            r#"<rich-text v="1"><p align="center" align="right">x</p></rich-text>"#,
+        )
+        .literal(),
+        raw(
+            "literal-surrogate-reference",
+            r#"<rich-text v="1"><p>&#xD800;</p></rich-text>"#,
+        )
+        .literal(),
+        raw("literal-empty-string", "").literal(),
+        // Depth: the label's limit, and too deep only as it reads (text
+        // loose in a list reads two levels deeper, as an item's paragraph).
+        value("nesting-quotes-deepest-in-label", &quotes(DEEPEST_QUOTES - 1)).in_label(),
+        value("literal-too-deep-in-label", &quotes(DEEPEST_QUOTES)).in_label().literal(),
+        value(
+            "literal-too-deep-as-it-reads",
+            &format!(
+                "{}<ul>loose</ul>{}",
+                "<quote>".repeat(DEEPEST_QUOTES - 1),
+                "</quote>".repeat(DEEPEST_QUOTES - 1)
+            ),
+        )
+        .literal(),
+        // An empty `href` is a link to nothing, kept as written.
+        value("mark-link-empty-href", r#"<p><link href="">x</link></p>"#),
+        // A character XML forbids in an attribute the format does not list.
+        stored(
+            "unknown-forbidden-character-in-attribute",
+            json!([{ "element": "p", "attrs": { "future": "a\u{1}b" }, "children": [{ "text": [{ "insert": "t" }] }] }]),
+        )
+        .not_canonical(),
     ]
 }
 
@@ -561,8 +924,8 @@ fn read_json(text: &str) -> Value {
 
 /// What a string reads as: the parsed tree, or the value of the literal
 /// text when it is not rich text.
-fn read_text(text: &str) -> Vec<Node> {
-    match parse(text, Limits::BODY) {
+fn read_text(text: &str, limits: Limits) -> Vec<Node> {
+    match parse(text, limits) {
         Ok(Parsed::RichText(nodes)) => nodes,
         Ok(Parsed::Literal(text)) => literal(&text),
         Err(too_large) => panic!("a fixture is refused: {too_large:?}"),
@@ -574,12 +937,12 @@ fn read_text(text: &str) -> Vec<Node> {
 /// spelling reads as (a known value of the wrong type as its default, a
 /// mark complete, adjacent and empty texts merged and dropped, characters
 /// XML forbids left out).
-fn read(input: &Input) -> Vec<Node> {
+fn read(input: &Input, limits: Limits) -> Vec<Node> {
     match input {
-        Input::Xml(text) => read_text(text),
+        Input::Xml(text) => read_text(text, limits),
         Input::Stored(tree) => {
             let stored = from_stored_json(tree).or_fail("a stored tree");
-            match parse(&serialize(&stored), Limits::BODY) {
+            match parse(&serialize(&stored), limits) {
                 Ok(Parsed::RichText(nodes)) => nodes,
                 other => panic!("a stored fixture reads as rich text: {other:?}"),
             }
@@ -592,7 +955,11 @@ fn generated() -> BTreeMap<String, Vec<u8>> {
     let mut files = BTreeMap::new();
     for fixture in definitions() {
         let name = &fixture.name;
-        let tree = read(&fixture.input);
+        let tree = read(&fixture.input, fixture.meta.room.limits());
+        files.insert(
+            format!("{name}.meta.json"),
+            json_text(&fixture.meta.json(&fixture.input)).into_bytes(),
+        );
         match &fixture.input {
             Input::Xml(text) => {
                 files.insert(format!("{name}.xml"), text.clone().into_bytes());
@@ -672,9 +1039,11 @@ fn on_disk() -> BTreeMap<String, Vec<u8>> {
     files
 }
 
-/// A fixture as frozen: its input and its outputs, read from its files.
+/// A fixture as frozen: its metadata, its input, and its outputs, read
+/// from its files.
 struct Frozen {
     name: String,
+    meta: Meta,
     input: Input,
     tree: Value,
     canonical: String,
@@ -682,26 +1051,12 @@ struct Frozen {
 }
 
 impl Frozen {
-    /// Where the fixture's tree lies, by its name's first word.
-    fn scope(&self) -> Scope {
-        match self.name.split('-').next() {
-            Some("body") => Scope::Body,
-            Some("labels") => Scope::Labels,
-            _ => Scope::Value,
-        }
-    }
-
-    /// Whether its tree is canonical: not when its name holds the word
-    /// `unknown` or `misfit`.
-    fn canonical_expected(&self) -> bool {
-        !self
-            .name
-            .split('-')
-            .any(|word| matches!(word, "unknown" | "misfit"))
+    fn limits(&self) -> Limits {
+        self.meta.room.limits()
     }
 }
 
-/// Every fixture in the directory, by its `.tree.json`.
+/// Every fixture in the directory, by its `.meta.json`.
 fn frozen() -> Vec<Frozen> {
     let files = on_disk();
     let text = |name: &str| {
@@ -715,17 +1070,23 @@ fn frozen() -> Vec<Frozen> {
     };
     let found: Vec<Frozen> = files
         .keys()
-        .filter_map(|file| file.strip_suffix(".tree.json"))
+        .filter_map(|file| file.strip_suffix(".meta.json"))
         .map(|name| {
+            let (meta, kind) = Meta::read(&read_json(&text(&format!("{name}.meta.json"))));
             let xml = format!("{name}.xml");
             let stored = format!("{name}.input.json");
-            let input = match (files.contains_key(&xml), files.contains_key(&stored)) {
-                (true, false) => Input::Xml(text(&xml)),
-                (false, true) => Input::Stored(read_json(&text(&stored))),
-                _ => panic!("{name} has no input, or two"),
+            let input = match (
+                kind.as_str(),
+                files.contains_key(&xml),
+                files.contains_key(&stored),
+            ) {
+                ("xml", true, false) => Input::Xml(text(&xml)),
+                ("stored", false, true) => Input::Stored(read_json(&text(&stored))),
+                _ => panic!("{name}: its input is not the one its metadata names"),
             };
             Frozen {
                 name: name.to_owned(),
+                meta,
                 input,
                 tree: read_json(&text(&format!("{name}.tree.json"))),
                 canonical: text(&format!("{name}.canonical.xml")),
@@ -744,24 +1105,23 @@ fn golden(fixture: &Frozen) -> Vec<Node> {
 
 #[test]
 fn every_fixture_reads_as_its_tree() {
-    // DR-0068 (i): a fixture's `.tree.json` is what its input reads as; only
-    // the `literal` fixtures are not rich text.
+    // DR-0068 (i): a fixture's `.tree.json` is what its input reads as,
+    // under the limits its metadata names, and the input is rich text
+    // exactly when its metadata says so.
     for fixture in frozen() {
         let name = &fixture.name;
-        let tree = read(&fixture.input);
+        let tree = read(&fixture.input, fixture.limits());
         assert_eq!(
             serde_json::to_value(&tree).or_fail("JSON"),
             fixture.tree,
             "{name}"
         );
         assert_eq!(golden(&fixture), tree, "{name}");
-        if let Input::Xml(text) = &fixture.input {
-            assert_eq!(
-                matches!(parse(text, Limits::BODY), Ok(Parsed::Literal(_))),
-                name.starts_with("literal-"),
-                "{name}: rich text or literal"
-            );
-        }
+        let rich_text = match &fixture.input {
+            Input::Xml(text) => matches!(parse(text, fixture.limits()), Ok(Parsed::RichText(_))),
+            Input::Stored(_) => true,
+        };
+        assert_eq!(rich_text, fixture.meta.rich_text, "{name}: richText");
     }
 }
 
@@ -773,7 +1133,7 @@ fn every_fixture_spells_its_canonical_form_and_reads_it_back() {
         let name = &fixture.name;
         let tree = golden(&fixture);
         assert_eq!(serialize(&tree), fixture.canonical, "{name}");
-        let back = read_text(&fixture.canonical);
+        let back = read_text(&fixture.canonical, fixture.limits());
         assert_eq!(back, tree, "{name}: the canonical form reads as the tree");
         assert_eq!(serialize(&back), fixture.canonical, "{name}");
     }
@@ -797,21 +1157,21 @@ fn every_fixture_is_its_stored_json_and_back() {
 
 #[test]
 fn the_canonical_fixtures_are_canonical_v1() {
-    // DR-0068 (b), (i): the validator holds for every fixture but those
-    // holding content the format does not list or breaking a content rule;
-    // what they conform to holds it.
+    // DR-0068 (b), (i): the validator, in the scope the metadata names,
+    // holds exactly for the fixtures it calls canonical; what a value
+    // conforms to holds it.
     for fixture in frozen() {
         let name = &fixture.name;
         let tree = golden(&fixture);
         assert_eq!(
-            is_canonical_v1(&tree, fixture.scope()),
-            fixture.canonical_expected(),
+            is_canonical_v1(&tree, fixture.meta.scope),
+            fixture.meta.canonical,
             "{name}: is_canonical_v1"
         );
-        if fixture.scope() == Scope::Value {
+        if fixture.meta.scope == Scope::Value {
             let conformed = conform(&tree);
             assert!(is_canonical_v1(&conformed, Scope::Value), "{name}");
-            if fixture.canonical_expected() {
+            if fixture.meta.canonical {
                 assert_eq!(conformed, tree, "{name}: conform keeps a canonical value");
             }
         }
@@ -823,12 +1183,12 @@ fn every_value_fixture_reads_back_from_its_pm_json() {
     // DR-0068 (b): the editor's JSON of a value reads back as what the value
     // conforms to.
     for fixture in frozen() {
-        if fixture.scope() != Scope::Value {
+        if fixture.meta.scope != Scope::Value {
             continue;
         }
         let tree = golden(&fixture);
         assert_eq!(
-            from_pm_json(&to_pm_json(&tree), Limits::BODY),
+            from_pm_json(&to_pm_json(&tree), fixture.limits()),
             Ok(conform(&tree)),
             "{}",
             fixture.name
@@ -875,6 +1235,14 @@ fn the_ref_fixtures_carry_their_paths() {
     assert_eq!(
         references(&by_name["tolerated-ref-path-empty"]),
         vec![reference("p1", None, None)]
+    );
+    // 32 segments name a value; 33, or a `~` at the end, name none.
+    assert_eq!(
+        references(&by_name["atom-ref-path-limits"])
+            .iter()
+            .map(|reference| reference.keys().map(|keys| keys.len()))
+            .collect::<Vec<_>>(),
+        vec![Some(32), None, None]
     );
     let without_property = references(&by_name["atom-ref-path-without-property"]);
     assert_eq!(without_property.len(), 1);

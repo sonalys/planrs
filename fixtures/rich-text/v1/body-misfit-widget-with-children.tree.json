@@ -1,0 +1,23 @@
+[
+  {
+    "attrs": {
+      "id": "w1",
+      "kind": "table"
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "x"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "widget"
+  }
+]

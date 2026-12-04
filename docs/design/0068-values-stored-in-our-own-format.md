@@ -258,8 +258,18 @@ Settled with package 1 (the crate `planrs-richtext`):
   start tag's name as written.
 - **Spelling.** An element with no children is written `<x/>`, and the
   empty value `<rich-text v="1"/>`; the root holds `v="1"` and nothing
-  else. A mark stays open across an element with nothing inside, so a mark
-  over runs that elements part is spelled once. An attribute the format
+  else. Marks are attributes of text and an element holds none, so an atom
+  keeps the marks it was stored with (none), never those of the text
+  before it: every element, an atom included, is spelled outside every
+  mark, and an element spelled inside a mark element reads as holding no
+  mark. Only a `br`, a line break in the text, keeps the marks open, so a
+  mark over many lines is spelled once; the re-spelling around any other
+  element is charged to the mark budget like any text's marks (below), so
+  it stays bounded. (Settled after package 2's review: until then a mark
+  stayed open across any element with nothing inside, which spelled a
+  trailing atom inside the mark before it.) A `json` attribute is the
+  value's compact JSON with the keys of each object in the order of their
+  bytes, whatever order the value's map keeps. An attribute the format
   lists is spelled as it reads: one of the wrong type as its default (an
   always-stored one) or not at all (an optional one), so a no-op round trip
   never turns `level: "2"` into 2 or `user: 5` into a mention, and handing
@@ -642,6 +652,16 @@ them, unread; a root costs memory, not correctness.
   where conformance is first tested, it also fails when an entry present on
   `main` changed or went: the manifest is append-only against `main`.
   Before that, fixtures may change as the adapter is made to conform.
+  The append-only check is written and tested ahead of package 5, which
+  only enables it (`append_only=1`): the base ref is resolved explicitly
+  and a missing one fails rather than passes; a version directory the
+  base lacks (`git cat-file -e`) is new and has nothing frozen, while one
+  the base holds without a readable manifest fails; each entry of the
+  base's manifest must be in the manifest unchanged, but for
+  `names.json`, which grows with the vocabulary: it is checked by its
+  structure, every key the base lists present and every value equal, the
+  base's `markOrder` kept in its order. Already now the check fails when a
+  file under `fixtures/rich-text/` is untracked.
 - The serializer's canonical form round-trips: canonical → tree →
   canonical is the identity, for every fixture, and tree → canonical →
   tree is the identity for every tree the parser gives; a fixture's
@@ -662,11 +682,13 @@ Settled with package 2 (the fixtures):
   texts merged, the forbidden characters left out); the raw stored tree is
   only in the input. An input that is not rich text reads as the value a
   writer stores for literal text.
-- **The name says how a fixture is checked.** A first word `body` or
-  `labels` is a page's body or labels root, any other a value; the word
-  `unknown` or `misfit` (content the format does not list, a content rule
-  broken) marks a tree `is_canonical_v1` refuses, every other is canonical;
-  a first word `literal` is not rich text.
+- **Each fixture states how it is checked**, in `<name>.meta.json`, never
+  by its name: `input` (`xml` or `stored`), `scope` (`value`, `body`, or
+  `labels`: where its tree lies, for `is_canonical_v1`), `limits` (`value`,
+  `body`, or `label`: what holds the input, nothing, a body's `section`, or
+  a label's `doc`, and so how deep it may nest), `richText` (whether the
+  input is rich text rather than literal text), and `canonical` (whether
+  its tree is canonical v1).
 - **Written by the crate, never by hand.**
   `UPDATE_RICHTEXT_FIXTURES=1 scripts/cargo test -p planrs-richtext --test fixtures`
   writes every file, `names.json`, and `MANIFEST.sha256` (in `sha256sum`'s
