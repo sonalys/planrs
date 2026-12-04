@@ -551,7 +551,11 @@ fn diff_inline(
             }),
         }
     }
-    let (prefix, suffix) = common_ends(&units, &fresh, |a, b| a.content == b.content);
+    // A character of an element the format does not list reads without
+    // marks, so it matches only a character without marks.
+    let (prefix, suffix) = common_ends(&units, &fresh, |a, b| {
+        a.content == b.content && (a.owner.is_none() || b.marks.is_none_or(Marks::is_empty))
+    });
     let mut old_from = prefix;
     let mut old_to = units.len() - suffix;
     let mut new_from = prefix;
@@ -576,7 +580,10 @@ fn diff_inline(
                     .get(new_from..new_to)
                     .unwrap_or(&[])
                     .iter()
-                    .all(|unit| matches!(unit.content, Content::Char(c) if c != '\n'))
+                    .all(|unit| {
+                        matches!(unit.content, Content::Char(c) if c != '\n')
+                            && unit.marks.is_none_or(Marks::is_empty)
+                    })
         });
         if let Some(owner) = inside {
             let inner = child_path(path, owner.pos);
@@ -699,24 +706,38 @@ fn formats<'o, 'n>(
 }
 
 /// What to set and remove so stored marks read as `wanted`; a key the
-/// format does not list is left as it is.
+/// format does not list is left as it is. Removing one mark can show
+/// another it hid (`code` hides every other, a suffixed key stands in for
+/// its mark), so the changes are checked against what they leave until it
+/// reads as wanted. Nothing changes when it already does.
 fn mark_changes(stored: &Marks, wanted: &Marks) -> MarkChanges {
-    let read = conform_marks(stored);
     let mut changes = MarkChanges::new();
-    for mark in MARK_ORDER {
-        match (read.get(mark), wanted.get(mark)) {
-            (now, then) if now == then => {}
-            (_, Some(value)) => {
-                changes.insert(mark.to_owned(), Some(value.clone()));
-            }
-            (Some(_), None) => {
-                for key in stored.keys() {
-                    if vocab::mark_base(key) == Some(mark) {
-                        changes.insert(key.clone(), None);
+    let mut after = stored.clone();
+    for _ in 0..=MARK_ORDER.len() {
+        let read = conform_marks(&after);
+        if &read == wanted {
+            break;
+        }
+        for mark in MARK_ORDER {
+            match (read.get(mark), wanted.get(mark)) {
+                (now, then) if now == then => {}
+                (_, Some(value)) => {
+                    changes.insert(mark.to_owned(), Some(value.clone()));
+                    after.insert(mark.to_owned(), value.clone());
+                }
+                (Some(_), None) => {
+                    let keys: Vec<String> = after
+                        .keys()
+                        .filter(|key| vocab::mark_base(key) == Some(mark))
+                        .cloned()
+                        .collect();
+                    for key in keys {
+                        after.remove(&key);
+                        changes.insert(key, None);
                     }
                 }
+                (None, None) => {}
             }
-            (None, None) => {}
         }
     }
     changes

@@ -276,6 +276,8 @@ fn malformed_documents_read_whole_as_literal_text() {
         "<b><i>x</b></i>",
         "<p>x</p></rich-text><p>",
         "<1p>x</1p>",
+        "<p><mark:>x</mark:></p>",
+        "<p><mark:/></p>",
         "</p>",
     ] {
         let xml = doc(inner);

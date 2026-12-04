@@ -240,6 +240,9 @@ impl<'a> Parser<'a> {
             } else if rest.starts_with('<') {
                 self.at += 1;
                 let tag = self.start_tag()?;
+                if tag.name == MARK_PREFIX {
+                    return Err(Malformed);
+                }
                 if let Some(key) = mark_key(&tag.name) {
                     if tag.empty {
                         continue;

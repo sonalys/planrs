@@ -24,9 +24,12 @@ pub enum Scope {
 /// does not list becomes its text, an attribute or a mark it does not list
 /// is dropped, a known attribute or mark of the wrong type reads as its
 /// default, `<mark>--<suffix>` reads as `<mark>`, inline nodes between
-/// blocks become a paragraph, and the content rules hold. The result is
-/// canonical ([`is_canonical_v1`]) and reads as the same plain text,
-/// mentions, and references.
+/// blocks become a paragraph, a block other than a `li` in a list reads as
+/// its text, and the content rules hold. The result is canonical
+/// ([`is_canonical_v1`]) and reads as the same mentions and references,
+/// and as the same plain text but where a list item does not start with a
+/// paragraph, a heading, or a code block: the empty paragraph it is given
+/// reads as one more line.
 pub fn conform(nodes: &[Node]) -> Vec<Node> {
     conform_blocks(nodes, 0)
 }
@@ -117,11 +120,25 @@ pub(crate) fn conform_item_unit(unit: &Unit<'_>, depth: usize) -> Option<Node> {
     {
         return Some(conform_item(element, depth));
     }
-    let blocks = conform_unit(unit, depth)?;
+    let block = conform_unit(unit, depth)?;
+    if block.name() == Some("p") {
+        return Some(Node::element("li", Attrs::new(), vec![block]));
+    }
+    // Any other block cannot stand in a list: there it reads as its text,
+    // or as nothing when it holds none.
+    let leaves = read::leaves(std::slice::from_ref(&block));
+    if leaves.is_empty() {
+        return None;
+    }
+    let text: Vec<&str> = leaves.iter().map(|leaf| leaf.text.as_str()).collect();
     Some(Node::element(
         "li",
         Attrs::new(),
-        first_paragraph(vec![blocks]),
+        vec![paragraph(text_nodes(
+            &text.join("\n"),
+            &Marks::new(),
+            false,
+        ))],
     ))
 }
 
@@ -133,10 +150,30 @@ fn conform_item(item: &Element, depth: usize) -> Node {
     )
 }
 
-/// Blocks that start with a `p`, as a list item's do.
+/// Blocks that start with a `p`, as a list item's do: a heading or a code
+/// block first becomes a paragraph of the same text; before anything else
+/// an empty paragraph is added.
 fn first_paragraph(mut blocks: Vec<Node>) -> Vec<Node> {
-    if blocks.first().and_then(Node::name) != Some("p") {
+    let Some(Node::Element(first)) = blocks.first_mut() else {
         blocks.insert(0, paragraph(Vec::new()));
+        return blocks;
+    };
+    match first.name.as_str() {
+        "p" => {}
+        "h" => {
+            "p".clone_into(&mut first.name);
+            first.attrs.remove("level");
+        }
+        "pre" => {
+            let mut text = String::new();
+            inline_text(&first.children, 0, &mut text);
+            *first = Element {
+                name: "p".to_owned(),
+                attrs: Attrs::new(),
+                children: text_nodes(&text, &Marks::new(), false),
+            };
+        }
+        _ => blocks.insert(0, paragraph(Vec::new())),
     }
     blocks
 }
