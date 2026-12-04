@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::*;
 use crate::crdt::{EMPTY_UPDATE, PROPERTIES_SECTION, UpdateRecorder};
 use serde_json::json;
-use yrs::{DeepObservable, WriteTxn, updates::decoder::Decode};
+use yrs::{
+    ArrayPrelim, DeepObservable, MapPrelim, MapRef, TextPrelim, WriteTxn, updates::decoder::Decode,
+};
 
 const PAGE: &str = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
 
@@ -836,6 +838,30 @@ fn random_any(rng: &mut Rng, depth: u32) -> Any {
     }
 }
 
+/// A shared type under `key` of `root`: a map, a list, or a text, holding
+/// what a names entry or a value could.
+fn insert_shared_type(document: &CrdtDocument, root: &MapRef, key: &str, rng: &mut Rng) {
+    let mut txn = document.doc.transact_mut();
+    match rng.below(3) {
+        0 => {
+            root.insert(
+                &mut txn,
+                key,
+                MapPrelim::from([
+                    ("name".to_owned(), random_any(rng, 0)),
+                    ("created".to_owned(), random_any(rng, 0)),
+                ]),
+            );
+        }
+        1 => {
+            root.insert(&mut txn, key, ArrayPrelim::from(vec![random_any(rng, 1)]));
+        }
+        _ => {
+            root.insert(&mut txn, key, TextPrelim::new("Status"));
+        }
+    }
+}
+
 // FR-COLLAB-067, FR-COLLAB-074: whatever the names root holds, reading and
 // writing by id never stop the core.
 #[test]
@@ -849,14 +875,17 @@ fn a_seeded_generator_of_names_entries_never_stops_the_core() {
             ids.push(format!("0190a000-0000-7000-8000-{index:012x}"));
         }
         for id in &ids {
-            if rng.below(4) != 0 {
-                write_names_entry(&document, id, random_any(&mut rng, 2));
-            }
-            if rng.below(4) != 0 {
-                let value = random_any(&mut rng, 2);
-                document
-                    .properties
-                    .insert(&mut document.doc.transact_mut(), id.as_str(), value);
+            for root in [&document.property_names, &document.properties] {
+                match rng.below(8) {
+                    0 | 1 => {}
+                    // A shared type nested in the root, as a trusted merge
+                    // can leave one.
+                    2 => insert_shared_type(&document, root, id, &mut rng),
+                    _ => {
+                        let value = random_any(&mut rng, 2);
+                        root.insert(&mut document.doc.transact_mut(), id.as_str(), value);
+                    }
+                }
             }
         }
         let listed = document.properties_by_id().unwrap();
@@ -1149,4 +1178,135 @@ fn a_names_root_change_is_a_change_of_the_properties() {
     assert!(server.take_properties_changed());
     assert_eq!(server.take_section_changes(), [PROPERTIES_SECTION]);
     assert_eq!(listed_one(&server).name, "State");
+}
+
+// FR-COLLAB-074: a `created` stored as a BigInt (what a Yjs client writes
+// for `5n`) is decoded by Yrs as an integer: it reads as its number when a
+// JavaScript number holds it exactly, and as absent when none does.
+#[test]
+fn a_created_stored_as_a_bigint_reads_as_its_number_only_when_a_number_holds_it() {
+    let id = "0190a000-0000-7000-8000-000000000001";
+    let big = 2_i64.pow(60) + 1;
+    let writer = CrdtDocument::new();
+    write_names_entry(
+        &writer,
+        id,
+        Any::from(HashMap::from([
+            ("name".to_owned(), Any::from("A")),
+            ("created".to_owned(), Any::from(big)),
+        ])),
+    );
+    write_value(&writer, id, &json!("v"));
+    let state = writer.encode_state();
+    // lib0's BigInt: tag 122, then the integer's 8 bytes, big-endian.
+    let mut stored = vec![122];
+    stored.extend(big.to_be_bytes());
+    let at = state
+        .windows(stored.len())
+        .position(|window| window == stored.as_slice())
+        .unwrap();
+    let read = |state: &[u8]| {
+        let mut reader = CrdtDocument::new();
+        reader.merge_trusted_update(state).unwrap();
+        listed_one(&reader).created
+    };
+    assert_eq!(read(&state), None);
+    let mut small = state;
+    small[at + 1..at + 9].copy_from_slice(&5_i64.to_be_bytes());
+    assert_eq!(read(&small), Some(5.0));
+}
+
+/// Merges the states of `copies` into each.
+fn sync_all(copies: &mut [CrdtDocument]) {
+    let states: Vec<Vec<u8>> = copies.iter().map(CrdtDocument::encode_state).collect();
+    for copy in copies.iter_mut() {
+        for state in &states {
+            copy.apply_update(state).unwrap();
+        }
+    }
+}
+
+/// A page holding "Status" (`"Open"`), its id, and three devices on it
+/// with the client ids `clients`: the first removes it, the second renames
+/// it "State", the third sets its value to `"Done"`; then all merge.
+fn removal_against_a_rename_and_a_value_edit_from_two_devices(
+    clients: [u64; 3],
+) -> Vec<CrdtDocument> {
+    let mut base = CrdtDocument::with_client_id(100);
+    let id = base
+        .create_property(PAGE, "Status", &json!("Open"), 1)
+        .unwrap();
+    let mut copies: Vec<CrdtDocument> = clients
+        .iter()
+        .map(|client| copy_as(&base, *client))
+        .collect();
+    copies[0].remove_property_by_id(&id).unwrap();
+    copies[1].rename_property(&id, "State").unwrap();
+    copies[2].set_property_value(&id, &json!("Done")).unwrap();
+    sync_all(&mut copies);
+    copies
+}
+
+// FR-COLLAB-071, FR-COLLAB-073: a removal that meets a rename from one
+// device and a value edit from another loses when Yjs orders the rename
+// after the tombstone (the renamer's client id the larger): the value edit
+// keeps a value under the id, and the rename a names entry. Whose client
+// id the editor has does not matter.
+#[test]
+fn a_removal_meeting_a_rename_and_a_value_edit_from_two_devices_follows_the_renamers_order() {
+    for clients in [[3, 2, 1], [3, 1, 2], [2, 1, 3]] {
+        for copy in removal_against_a_rename_and_a_value_edit_from_two_devices(clients) {
+            assert!(listed(&copy).is_empty(), "{clients:?}");
+        }
+    }
+    for clients in [[1, 3, 2], [2, 3, 1], [1, 2, 3]] {
+        for copy in removal_against_a_rename_and_a_value_edit_from_two_devices(clients) {
+            let back = listed_one(&copy);
+            assert_eq!(
+                (back.name.as_str(), back.value),
+                ("State", json!("Done")),
+                "{clients:?}"
+            );
+        }
+    }
+}
+
+/// Device `remover` creates "Status" and removes it; device `creator`,
+/// which saw neither, creates "Status" under the same derived id; then both
+/// merge.
+fn create_against_a_removal(remover: u64, creator: u64) -> [CrdtDocument; 2] {
+    let base = CrdtDocument::new();
+    let mut removing = copy_as(&base, remover);
+    let mut creating = copy_as(&base, creator);
+    let id = removing
+        .create_property(PAGE, "Status", &json!("first"), 1)
+        .unwrap();
+    removing.remove_property_by_id(&id).unwrap();
+    let again = creating
+        .create_property(PAGE, "Status", &json!("second"), 2)
+        .unwrap();
+    assert_eq!(id, again);
+    sync(&mut removing, &mut creating);
+    [removing, creating]
+}
+
+// FR-COLLAB-066, FR-COLLAB-071, FR-PROP-089, FR-PROP-098: a create that
+// meets a removal of the same derived id, made by a device that had not
+// seen it, follows Yjs's order of the two names entries: the creator's
+// client id the larger, its entry lands after the tombstone and its
+// property is read, with its value (the removal deleted only the value it
+// had seen); the smaller, the tombstone stands and its value alone is not
+// read.
+#[test]
+fn a_create_meeting_a_concurrent_removal_follows_client_order() {
+    for copy in create_against_a_removal(1, 2) {
+        let merged = listed_one(&copy);
+        assert_eq!(
+            (merged.name.as_str(), merged.created, merged.value),
+            ("Status", Some(2.0), json!("second"))
+        );
+    }
+    for copy in create_against_a_removal(2, 1) {
+        assert!(listed(&copy).is_empty());
+    }
 }
