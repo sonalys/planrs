@@ -243,7 +243,7 @@ export function pageBlockIndex(
  * name is kept. Deeper in the value the name is stored as any other.
  */
 function writableRecord<T extends Record<string, unknown>>(record: T): T {
-  if (Object.hasOwn(record, 'constructor')) delete record.constructor
+  if (Object.hasOwn(record, 'constructor')) Reflect.deleteProperty(record, 'constructor')
   return record
 }
 
