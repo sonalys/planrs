@@ -966,6 +966,27 @@ mod tests {
         );
     }
 
+    // FR-AUTO-104: after a number, the number helpers with their types;
+    // after text, none.
+    #[test]
+    fn number_helpers_are_offered_after_a_number() {
+        let offered = at_end("(progress + 1).", None);
+        let labels = labels(&offered);
+        for label in ["floor", "ceil", "abs", "clamp", "mod", "round"] {
+            assert!(labels.contains(&label), "{label}: {labels:?}");
+        }
+        assert_eq!(find(&offered, "floor").detail, "→ a whole number");
+        assert_eq!(
+            find(&offered, "clamp").detail,
+            "a number, a number → a number"
+        );
+        assert_eq!(find(&offered, "clamp").insert, "clamp(");
+        let text = at_end("status.", None);
+        for label in ["floor", "ceil", "abs", "clamp", "mod"] {
+            assert!(!text.iter().any(|offer| offer.label == label), "{label}");
+        }
+    }
+
     #[test]
     fn at_the_top_names_then_functions_matching_the_fragment() {
         let offered = at_end("1 + pro", None);

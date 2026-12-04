@@ -2239,6 +2239,49 @@ mod tests {
         );
     }
 
+    // FR-AUTO-104: the number helpers keep a whole number whole where they
+    // may, and refuse what is no number; `abs` of a duration and the
+    // one-number `round` are as they were.
+    #[test]
+    fn number_helpers_are_typed() {
+        for (expression, ty) in [
+            ("floor(2.5)", Type::Integer),
+            ("ceil(progress)", Type::Integer),
+            ("abs(-3)", Type::Integer),
+            ("abs(score)", Type::Float),
+            ("abs(now - due)", Type::Duration),
+            ("clamp(progress, 0, 100)", Type::Integer),
+            ("clamp(score, 0, 1)", Type::Float),
+            ("round(score, 2)", Type::Float),
+            ("progress.round(-1)", Type::Float),
+            ("round(score)", Type::Integer),
+            ("mod(progress, 7)", Type::Integer),
+            ("mod(score, 2)", Type::Float),
+        ] {
+            assert_eq!(clean(expression), ty, "{expression}");
+        }
+        assert_eq!(stored("clamp(progress, 0, 30)"), json!(30));
+        assert_eq!(stored("mod(-progress, 7)"), json!(2));
+        assert_eq!(stored("round(score * 1.01, 1)"), json!(2.5));
+        assert_eq!(
+            only("floor(status)", None).message,
+            "‘floor’ takes a number; got text"
+        );
+        assert_eq!(
+            only("abs(status)", None).message,
+            "‘abs’ takes a duration or a number; got text"
+        );
+        assert_eq!(
+            only("round(score, 1.5)", None).message,
+            "‘round’ takes a number or a time, a duration or a duration, a duration or a \
+             number, a whole number; got a number, a number"
+        );
+        assert_eq!(
+            only("clamp(progress, 0)", None).message,
+            "‘clamp’ takes a number, a number, a number; got a whole number, a whole number"
+        );
+    }
+
     // FR-AUTO-073: a lambda anywhere but as what a list function is given,
     // one that reads the list it goes through, one whose body gives the
     // wrong type, or one with the wrong parameters is refused, at the

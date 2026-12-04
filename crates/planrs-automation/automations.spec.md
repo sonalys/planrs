@@ -261,6 +261,18 @@ and loses, is
   spreadsheet's PERCENTILE.INC does, `p` beyond 0–100 counting as the
   nearer end and a `p` that is no finite number giving nothing; items are
   read, skipped, and an empty list gives nothing as `FR-AUTO-102` says.
+- **FR-AUTO-104** The system shall give an expression `floor(x)` and
+  `ceil(x)` (a whole number; nothing for a number no whole number holds),
+  `abs(x)` of a number (a whole number staying whole; nothing for the
+  smallest whole number; a duration's `abs` as before), `clamp(x, low,
+  high)` (the bounds in either order meaning the range between them),
+  `round(x, digits)` (a number rounded to that many decimals of how it is
+  written, halves away from zero, negative digits rounding to tens and
+  hundreds, digits held to −15…15), and `mod(a, b)` (what is left with the
+  divisor's sign: `mod(-1, 7)` is 6; nothing for a divisor of 0); a whole
+  number shall stay whole where all the arguments are whole (`clamp`,
+  `mod`), a number not there shall count as 0, and a result no whole or
+  finite number holds shall be nothing rather than a failure of the run.
 
 ### The automations page and editor
 
@@ -912,6 +924,13 @@ and loses, is
   not there, and not finite, by a lambda, items skipped, empty lists);
   `medians_and_percentiles_are_typed` in `src/dsl/service/check.rs`;
   `medians_and_percentiles_are_offered_with_their_types` in
+  `src/dsl/service/complete.rs`.
+- `FR-AUTO-104` — `number_helpers` in `src/dsl/service/numbers.rs` (each
+  helper, whole and fraction, nothing, extremes, the halves and the
+  decimals as written, digits held, Rhai's own `floor` and `abs` shadowed,
+  the duration's `abs` and the one-number `round` kept);
+  `number_helpers_are_typed` in `src/dsl/service/check.rs`;
+  `number_helpers_are_offered_after_a_number` in
   `src/dsl/service/complete.rs`.
 - `FR-AUTO-076`, `FR-AUTO-077` —
   `a_value_inside_a_dictionary_is_read_watched_and_written_there` in
