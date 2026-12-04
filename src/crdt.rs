@@ -262,7 +262,19 @@ fn rich_text_to_plain(html: &str) -> String {
                 .next()
                 .is_some_and(|next| next.is_ascii_alphabetic() || matches!(next, '/' | '!' | '?'));
             if opens_tag {
-                rest = tag_end(rest).map_or("", |end| &rest[end..]);
+                let end = tag_end(rest);
+                // A line break, and the end of a block between content, is
+                // a new line, so the words on either side stay apart.
+                match line_break(end.map_or(rest, |end| &rest[..end])) {
+                    Some(LineBreak::Always) => text.push('\n'),
+                    Some(LineBreak::BetweenContent)
+                        if !text.is_empty() && !text.ends_with('\n') =>
+                    {
+                        text.push('\n');
+                    }
+                    _ => {}
+                }
+                rest = end.map_or("", |end| &rest[end..]);
             } else {
                 text.push('<');
                 rest = &rest[1..];
@@ -277,6 +289,32 @@ fn rich_text_to_plain(html: &str) -> String {
     }
     text.push_str(rest);
     text.trim().to_owned()
+}
+
+/// How a tag of rich text breaks the line it is in.
+enum LineBreak {
+    /// A `<br>`: a new line, wherever it is.
+    Always,
+    /// The end of a block (`</p>`, `</li>`, ...): a new line when content
+    /// came before it.
+    BetweenContent,
+}
+
+/// How the tag `tag` (from its `<` to its `>`) breaks the line, if it does.
+fn line_break(tag: &str) -> Option<LineBreak> {
+    let closing = tag[1..].starts_with('/');
+    let name: String = tag[1..]
+        .trim_start_matches('/')
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .map(|character| character.to_ascii_lowercase())
+        .collect();
+    match name.as_str() {
+        "br" => Some(LineBreak::Always),
+        "p" | "div" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre"
+        | "tr" => closing.then_some(LineBreak::BetweenContent),
+        _ => None,
+    }
 }
 
 /// Where the tag `html` starts with ends: past its `>`, a `>` inside a
@@ -324,8 +362,8 @@ fn character_reference(html: &str) -> Option<(char, usize)> {
     (character != '\0').then_some((character, end + 1))
 }
 
-/// Plain text as rich text that shows it (FR-AUTO-040): `&`, `<`, `>`, and
-/// `"` escaped, as the page's own labels are.
+/// Plain text as rich text that shows it (FR-AUTO-040): `&`, `<`, `>`, `"`,
+/// and `'` escaped, so it is text wherever it is put.
 fn plain_to_rich_text(text: &str) -> String {
     let mut html = String::with_capacity(text.len());
     for character in text.chars() {
@@ -334,6 +372,7 @@ fn plain_to_rich_text(text: &str) -> String {
             '<' => html.push_str("&lt;"),
             '>' => html.push_str("&gt;"),
             '"' => html.push_str("&quot;"),
+            '\'' => html.push_str("&#39;"),
             _ => html.push(character),
         }
     }
@@ -4724,27 +4763,58 @@ fn mentioned_in_text(value: &Any, members: &mut BTreeSet<String>) {
 /// The attribute an HTML mention names a member by.
 const USER_MENTION_HTML_ATTRIBUTE: &str = "data-user-id=";
 
-/// Adds to `members` the id of every `data-user-id` attribute of `html`,
-/// quoted with `"` or `'`.
+/// Adds to `members` the id of every `data-user-id` attribute of a tag of
+/// `html`, quoted with `"` or `'`; the same characters in its text, or in a
+/// comment, mention nobody (FR-COLLAB-039).
 fn mentioned_in_html(html: &str, members: &mut BTreeSet<String>) {
     let mut rest = html;
-    while let Some(at) = rest.find(USER_MENTION_HTML_ATTRIBUTE) {
-        rest = &rest[at + USER_MENTION_HTML_ATTRIBUTE.len()..];
-        let Some(quote) = rest
+    while let Some(start) = rest.find('<') {
+        rest = &rest[start..];
+        if let Some(comment) = rest.strip_prefix("<!--") {
+            rest = comment.find("-->").map_or("", |end| &comment[end + 3..]);
+            continue;
+        }
+        if !rest[1..]
+            .chars()
+            .next()
+            .is_some_and(|next| next.is_ascii_alphabetic())
+        {
+            rest = &rest[1..];
+            continue;
+        }
+        let Some(end) = tag_end(rest) else {
+            break;
+        };
+        mentioned_in_tag(&rest[..end], members);
+        rest = &rest[end..];
+    }
+}
+
+/// Adds to `members` the id of every `data-user-id` attribute of the tag
+/// `tag`: one that follows a space, its value quoted.
+fn mentioned_in_tag(tag: &str, members: &mut BTreeSet<String>) {
+    let mut from = 0;
+    while let Some(at) = tag[from..].find(USER_MENTION_HTML_ATTRIBUTE) {
+        let at = from + at;
+        from = at + USER_MENTION_HTML_ATTRIBUTE.len();
+        if !tag[..at].ends_with(char::is_whitespace) {
+            continue;
+        }
+        let Some(quote) = tag[from..]
             .chars()
             .next()
             .filter(|quote| matches!(quote, '"' | '\''))
         else {
             continue;
         };
-        let value = &rest[quote.len_utf8()..];
+        let value = &tag[from + 1..];
         let Some(end) = value.find(quote) else {
             break;
         };
         if end > 0 {
             members.insert(value[..end].to_owned());
         }
-        rest = &value[end + quote.len_utf8()..];
+        from += end + 2;
     }
 }
 
@@ -9535,6 +9605,78 @@ mod tests {
             automation_field_value("note", json!("<b>x</b>")),
             Some(json!("<b>x</b>"))
         );
+    }
+
+    // FR-AUTO-040, FR-COLLAB-039 (DR-0067): a line break and the end of a
+    // block between content read as a new line; plain text written back is
+    // escaped, `'` too; a mention is read only from a tag, never from text
+    // that spells one; arbitrary text never stops either.
+    #[test]
+    fn rich_text_breaks_lines_and_mentions_only_in_tags() {
+        for (html, text) in [
+            ("<p>Plan</p><p>Ship</p>", "Plan\nShip"),
+            ("Plan<br>Ship<br/>", "Plan\nShip"),
+            ("<ul><li>a</li><li>b</li></ul>", "a\nb"),
+            ("a<br><br>b", "a\n\nb"),
+            ("<p></p><p>x</p>", "x"),
+        ] {
+            assert_eq!(rich_text_to_plain(html), text, "{html}");
+        }
+        assert_eq!(plain_to_rich_text("it's"), "it&#39;s");
+        for text in ["it's", "a\nb", "<'\"&>"] {
+            assert_eq!(rich_text_to_plain(&plain_to_rich_text(text)), text);
+        }
+        let mentioned = |html: &str| {
+            let mut members = BTreeSet::new();
+            mentioned_in_html(html, &mut members);
+            members.into_iter().collect::<Vec<_>>()
+        };
+        assert_eq!(
+            mentioned(r#"<span data-type="mention" data-user-id='u1'>@A</span>"#),
+            ["u1"]
+        );
+        assert!(mentioned("data-user-id='x' as text").is_empty());
+        assert!(mentioned(&plain_to_rich_text("<b data-user-id='x'>")).is_empty());
+        assert!(mentioned("<!-- <b data-user-id='x'> -->").is_empty());
+        assert!(mentioned(r#"<b title="data-user-id='x'">"#).is_empty());
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let pieces = [
+            "<",
+            ">",
+            "</p>",
+            "<br>",
+            "'",
+            "\"",
+            "&",
+            "&#",
+            ";",
+            "data-user-id=",
+            "é",
+            "✓",
+            "\u{0}",
+            "<!--",
+            "-->",
+            " ",
+            "a",
+        ];
+        for _ in 0..2_000 {
+            let mut html = String::new();
+            for _ in 0..(seed % 24) {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let piece = pieces[usize::try_from(seed % pieces.len() as u64).unwrap()];
+                html.push_str(piece);
+                if seed % 5 == 0 {
+                    html.push(
+                        char::from_u32(u32::try_from(seed % 0x11_0000).unwrap()).unwrap_or('x'),
+                    );
+                }
+            }
+            let _ = rich_text_to_plain(&html);
+            let _ = mentioned(&html);
+            assert_eq!(rich_text_to_plain(&plain_to_rich_text(&html)), html.trim());
+        }
     }
 
     // FR-AUTO-040, FR-AUTO-085 (DR-0066): a run reads an entry's label as the
