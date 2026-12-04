@@ -1,14 +1,32 @@
 import { render, screen, within } from '@testing-library/svelte'
 import { page, userEvent } from 'vitest/browser'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { pageVariables } from '@/lib/app/automationValues.svelte'
+import { type PageBlock, pageVariables } from '@/lib/app/automationValues.svelte'
 import { pageDocumentState } from '@/lib/app/pageDocument.svelte'
 import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
 import { pageSectionsState } from '@/lib/app/pageSections.svelte'
 import { routingState } from '@/lib/app/routing.svelte'
+import { loadEntryChecklistPreview, loadTablePreview } from '@/lib/components/view/viewPreviews'
 import { type AutomationHandle, type PageVariable, variableDescription, variableKey } from '@/lib/models/automations'
 import { newDocumentId, newSectionId } from '@/lib/models/ids'
+import type { CoreBlock, PageSectionEntry, TableSectionConfig } from '@/lib/models/types'
 import ValueTreePicker from './ValueTreePicker.svelte'
+
+// A checklist's own entries are read as a view reads them; a table's cells,
+// documents of their own, are given here.
+vi.mock('@/lib/components/view/viewPreviews', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/components/view/viewPreviews')>()
+  return {
+    ...original,
+    loadEntryChecklistPreview: vi.fn(original.loadEntryChecklistPreview),
+    loadTablePreview: vi.fn(async (table: TableSectionConfig) => ({
+      columns: table.columns.map((column) => column.name),
+      rows: table.rows.map((row) => table.columns.map((column) => `${column.name} of ${row.$ref}`)),
+      rowIds: table.rows.map((row) => row.$ref),
+      columnIds: table.columns.map((column) => column.id),
+    })),
+  }
+})
 
 /*
  * FR-AUTO-051, FR-AUTO-057, FR-AUTO-080, FR-AUTO-090, FR-AUTO-093–097: the
@@ -334,5 +352,232 @@ describe('ValueTreePicker', () => {
     expect(shown()).toEqual(['This page', 'Properties', 'Checklist: Checklist 1', 'Entry 1', 'checked', 'label'])
     expect(document.activeElement).toBe(item('checked'))
     expect(text(preview())).toMatch(/Now\s*false/)
+  })
+
+  // FR-AUTO-098: the checklist or table holding the node in focus, drawn as
+  // a view's preview draws it, with the part in focus marked.
+  describe('the block holding the node in focus', () => {
+    const PAGE = newDocumentId()
+    const COUNT = 30
+    const entryBlocks: CoreBlock[] = Array.from({ length: COUNT }, (_, index) => ({
+      id: `e${index + 1}`,
+      type: 'entry',
+      parent: 'b1',
+      label: `Task ${index + 1}`,
+      checked: index % 2 === 0,
+    }))
+    const blocks: Record<string, PageSectionEntry> = {
+      b1: { id: 'b1', type: 'checklist' } as PageSectionEntry,
+      b2: {
+        id: 'b2',
+        type: 'table',
+        table: {
+          columns: [
+            { id: 'ca', name: 'Name', type: 'string' },
+            { id: 'cb', name: 'Owner', type: 'string' },
+          ],
+          rows: [{ $ref: 'r1' }, { $ref: 'r2' }],
+          cells: {},
+        },
+      } as unknown as PageSectionEntry,
+    }
+    const blockOf = (id: string): PageBlock | null =>
+      blocks[id] ? { pageId: PAGE, block: blocks[id], inside: id === 'b1' ? entryBlocks : [] } : null
+
+    const drawnVariables: PageVariable[] = [
+      status,
+      placed(
+        {
+          kind: 'list',
+          block: 'b1',
+          in_page: true,
+          fields: { checked: { name: 'checked', type: 'boolean' } },
+          source: { kind: 'checklist', label: 'Tasks', block: 'b1' },
+        },
+        [],
+        'Checklist: Tasks',
+        { place: { block: 'b1' } },
+      ),
+      ...entryBlocks.flatMap((block, index) => {
+        const name = `Entry ${index + 1}`
+        const place = { block: 'b1', entry: block.id }
+        return [
+          placed(
+            {
+              kind: 'object',
+              fields: { checked: { name: 'checked', block: block.id, type: 'boolean' } },
+              source: { kind: 'entry', label: `Tasks › ${name}`, block: 'b1' },
+            },
+            ['Checklist: Tasks'],
+            name,
+            { preview: `Task ${index + 1}`, place },
+          ),
+          placed(
+            {
+              kind: 'property',
+              name: 'checked',
+              block: block.id,
+              type: 'boolean',
+              source: { kind: 'entry', label: `Tasks › ${name} › checked`, block: 'b1' },
+            },
+            ['Checklist: Tasks', name],
+            'checked',
+            { value: String(block.checked), place: { ...place, field: 'checked' } },
+          ),
+        ]
+      }),
+      placed(
+        {
+          kind: 'list',
+          block: 'b2',
+          fields: { name: { name: 'title', type: 'string' } },
+          source: { kind: 'table', label: 'Plan', block: 'b2' },
+        },
+        [],
+        'Table: Plan',
+        { place: { block: 'b2' } },
+      ),
+      ...['r1', 'r2'].flatMap((row, index) => {
+        const name = `Row ${index + 1}`
+        return [
+          placed(
+            {
+              kind: 'object',
+              fields: { name: { name: 'title', document: row, type: 'string' } },
+              source: { kind: 'row', label: `Plan › ${name}`, block: 'b2' },
+            },
+            ['Table: Plan'],
+            name,
+            { place: { block: 'b2', row } },
+          ),
+          ...[
+            ['ca', 'Name', 'title'],
+            ['cb', 'Owner', 'Owner'],
+          ].map(([column, label, property]) =>
+            placed(
+              {
+                kind: 'property',
+                name: property,
+                document: row,
+                type: 'string',
+                source: { kind: 'cell', label: `Plan › ${name} › ${label}`, block: 'b2' },
+              },
+              ['Table: Plan', name],
+              label,
+              { value: `${label} of ${row}`, place: { block: 'b2', row, column } },
+            ),
+          ),
+        ]
+      }),
+    ]
+
+    function drawn(): HTMLElement | null {
+      return dialog().querySelector<HTMLElement>('.value-tree-drawn')
+    }
+
+    function marked(): Element[] {
+      return Array.from(drawn()?.querySelectorAll('[data-marked]') ?? [])
+    }
+
+    function entryItem(n: number): HTMLElement {
+      return within(tree()).getByRole('treeitem', { name: new RegExp(`^Entry ${n} `) })
+    }
+
+    /** Whether `part` lies wholly in what `container` shows. */
+    function inSight(part: Element, container: Element): boolean {
+      const outer = container.getBoundingClientRect()
+      const inner = part.getBoundingClientRect()
+      return inner.top >= outer.top && inner.bottom <= outer.bottom && inner.left >= outer.left && inner.right <= outer.right
+    }
+
+    afterEach(() => {
+      vi.mocked(loadEntryChecklistPreview).mockClear()
+      vi.mocked(loadTablePreview).mockClear()
+    })
+
+    it('draws a checklist with its entries, an entry’s tick marked and in sight', async () => {
+      render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
+      await open()
+      const height = dialog().getBoundingClientRect().height
+      // "This page" and a property draw no block.
+      await userEvent.click(item('This page'))
+      expect(drawn()).toBeNull()
+      await userEvent.click(item('Checklist: Tasks'))
+      await expect.poll(() => drawn()?.querySelectorAll('.view-block-entry').length).toBe(COUNT)
+      expect(text(drawn() as HTMLElement)).toMatch(/Checklist\s*30 entries/)
+      expect(marked()).toEqual([])
+      // The block is a picture: inert, and not read twice by assistive
+      // technology; the details stay the tree item's description.
+      expect(drawn()).toHaveAttribute('inert')
+      expect(drawn()).toHaveAttribute('aria-hidden', 'true')
+      expect(item('Checklist: Tasks')).toHaveAccessibleDescription(/Type\s*list of/)
+      // The last entry's tick, far down the drawn list, marked and in sight.
+      await userEvent.keyboard('{ArrowRight}')
+      await userEvent.click(entryItem(COUNT))
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+      expect(document.activeElement).toBe(within(tree()).getAllByRole('treeitem', { name: /^checked/ }).at(-1))
+      const last = drawn()?.querySelectorAll('.view-block-entry')[COUNT - 1]
+      expect(marked()).toEqual([last?.querySelector('.view-block-check')])
+      await expect.poll(() => inSight(marked()[0], drawn() as HTMLElement)).toBe(true)
+      // The dialog keeps its height whatever the node in focus draws.
+      expect(dialog().getBoundingClientRect().height).toBe(height)
+    })
+
+    it('keeps one drawn checklist while moving between its entries, reading it once', async () => {
+      render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Checklist: Tasks'))
+      await userEvent.keyboard('{ArrowRight}{ArrowDown}')
+      expect(document.activeElement).toBe(entryItem(1))
+      await expect.poll(() => drawn()?.querySelectorAll('.view-block-entry').length).toBe(COUNT)
+      const block = drawn()
+      const entries = Array.from(block?.querySelectorAll('.view-block-entry') ?? [])
+      expect(marked()).toEqual([entries[0]])
+      await userEvent.keyboard('{ArrowDown}{ArrowDown}')
+      expect(document.activeElement).toBe(entryItem(3))
+      expect(marked()).toEqual([entries[2]])
+      expect(drawn()).toBe(block)
+      expect(Array.from(drawn()?.querySelectorAll('.view-block-entry') ?? [])).toEqual(entries)
+      expect(loadEntryChecklistPreview).toHaveBeenCalledTimes(1)
+    })
+
+    it('marks a table’s row and its cell', async () => {
+      render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Table: Plan'))
+      await userEvent.keyboard('{ArrowRight}{ArrowDown}{ArrowDown}')
+      expect(document.activeElement).toBe(item('Row 2'))
+      await expect.poll(() => drawn()?.querySelectorAll('tbody tr').length).toBe(2)
+      const rows = drawn()?.querySelectorAll('tbody tr') ?? []
+      expect(marked()).toEqual([rows[1]])
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}{ArrowDown}')
+      expect(document.activeElement).toBe(item('Owner'))
+      expect(marked()).toEqual([rows[1].querySelectorAll('td')[1]])
+      expect(marked()[0]).toHaveTextContent('Owner of r2')
+      expect(loadTablePreview).toHaveBeenCalledTimes(1)
+    })
+
+    it('never takes the focus into the drawn block', async () => {
+      render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Table: Plan'))
+      await expect.poll(() => drawn()?.querySelectorAll('tbody tr').length).toBe(2)
+      for (let press = 0; press < 6; press += 1) {
+        await userEvent.keyboard('{Tab}')
+        expect(drawn()?.contains(document.activeElement)).toBe(false)
+      }
+      // A press on it does nothing either.
+      expect(drawn()?.inert).toBe(true)
+    })
+
+    it('draws no block for a property', async () => {
+      render(ValueTreePicker, { variables: drawnVariables, blockOf, onpick: vi.fn() })
+      await open()
+      await userEvent.click(item('Properties'))
+      expect(drawn()).toBeNull()
+      await userEvent.keyboard('{ArrowRight}{ArrowRight}')
+      expect(document.activeElement).toBe(item('Status'))
+      expect(drawn()).toBeNull()
+    })
   })
 })

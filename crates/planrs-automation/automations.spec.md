@@ -722,7 +722,9 @@ and loses, is
   checklist drawn with its entries; an entry's tick marked and scrolled
   into sight; moving between the entries of one checklist keeps one drawn
   block and reads it once; a table's row and cell marked; Tab never lands
-  in the drawn block; a property draws no block).
+  in the drawn block; a property draws no block; the dialog's height the
+  same whatever is drawn), with where each value lies in its block in
+  `automationValues.svelte.test.ts`.
 - `FR-AUTO-055` — `replaying_the_updates_gives_what_the_automation_wrote_then`
   in `src/crdt.rs` (the stored updates read back a year later, in another
   order, and twice), with `an_update_from_elsewhere_runs_no_automation`.

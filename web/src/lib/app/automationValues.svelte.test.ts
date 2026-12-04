@@ -3,7 +3,7 @@ import type { PageVariable } from '@/lib/models/automations'
 import { type DocumentId, newColumnId, newDocumentId, newSectionId } from '@/lib/models/ids'
 import type { CoreBlock, PageSectionEntry } from '@/lib/models/types'
 import { type ValueNode, valueTree } from '@/lib/models/valueTree'
-import { listMembers, pageVariables } from './automationValues.svelte'
+import { listMembers, pageBlock, pageVariables } from './automationValues.svelte'
 import { seedBlockChecklistEntry } from './blockChecklists.svelte'
 import { pageDocumentState } from './pageDocument.svelte'
 import { pagePropertiesState } from './pageProperties.svelte'
@@ -143,6 +143,12 @@ describe('the page values an automation may use', () => {
     expect(Object.keys(listMembers(handle)?.[0] ?? {})).toEqual(['name', 'contact'])
     const [city] = nodesAt(variables, ['Table: Table 1', 'Row 1', 'Contact'])
     expect(city.value).toBe('Porto')
+    // FR-AUTO-098: where each lies in its table, for the picker to mark.
+    const block = pageSectionsState.pageSections[0].id
+    expect(top?.variable?.place).toEqual({ block })
+    expect(table[0].variable?.place).toEqual({ block, row })
+    expect(cells[1].variable?.place).toEqual({ block, row, column: info })
+    expect(city.variable?.place).toEqual({ block, row, column: info })
     expect(city.variable?.handle).toMatchObject({
       name: 'Info',
       path: ['contact', 'city'],
@@ -250,6 +256,19 @@ describe('the page values an automation may use', () => {
       type: 'boolean',
       source: { kind: 'entry', label: 'Checklist 1 › Entry 1 › checked', block: checklist },
     })
+    // FR-AUTO-098: where each lies in its checklist, its entry by its block.
+    expect(top?.variable?.place).toEqual({ block: checklist })
+    expect(entries[0].variable?.place).toEqual({ block: checklist, entry: own })
+    expect(entries[1].variable?.place).toEqual({ block: checklist, entry: pointing })
+    expect([checkedField.variable?.place, labelField.variable?.place]).toEqual([
+      { block: checklist, entry: own, field: 'checked' },
+      { block: checklist, entry: own, field: 'label' },
+    ])
+    expect(pageBlock(checklist)).toMatchObject({
+      block: { id: checklist, type: 'checklist' },
+      inside: pageDocumentState.snapshot.inside?.[checklist],
+    })
+    expect(pageBlock('no-such-block')).toBeNull()
     expect(checkedField.variable?.key).not.toBe(
       nodesAt(variables, ['Checklist: Checklist 1', 'Entry 2'])[0].variable?.key,
     )

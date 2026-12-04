@@ -3,6 +3,7 @@
   import ExpressionField from './ExpressionField.svelte'
   import ScheduleField from './ScheduleField.svelte'
   import ValueTreePicker from './ValueTreePicker.svelte'
+  import { pageBlock } from '@/lib/app/automationValues.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
   import Select from '@/lib/forms/Select.svelte'
   import {
@@ -351,6 +352,7 @@
                 ),
             )}
             disabled={!canEdit}
+            blockOf={pageBlock}
             current={variableKey(variable.handle)}
             onpick={(key) => {
               // Another value under the same name: what names it stays.
@@ -397,6 +399,7 @@
       <ValueTreePicker
         variables={addable}
         disabled={!canEdit}
+        blockOf={pageBlock}
         onpick={addPageVariable}
         triggerClass="secondary small automation-add"
       />

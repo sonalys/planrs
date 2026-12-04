@@ -9123,7 +9123,8 @@ button.automation-add:hover:not(:disabled) {
   gap: 10px;
   box-sizing: border-box;
   width: min(760px, calc(100% - 32px));
-  max-height: min(82vh, 640px);
+  /* FR-AUTO-098: one height whatever the node in focus draws. */
+  height: min(82vh, 640px);
   padding: 14px 16px 16px;
   overflow: hidden;
   border: 1px solid var(--border);
@@ -9161,10 +9162,11 @@ button.automation-add:hover:not(:disabled) {
 }
 
 /* Side by side where there is room; the preview under the tree where
-   there is not. */
+   there is not, each with half the height, so neither moves as the other
+   changes. */
 .value-tree-panes {
   display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
   gap: 10px;
   height: 100%;
 }
@@ -9268,7 +9270,6 @@ button.automation-add:hover:not(:disabled) {
 .value-tree-preview {
   display: flex;
   flex-direction: column;
-  align-items: flex-start;
   gap: 8px;
   min-height: 0;
   padding: 10px 12px;
@@ -9276,6 +9277,53 @@ button.automation-add:hover:not(:disabled) {
   overscroll-behavior: contain;
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+
+/* What the node in focus is; it scrolls apart from the block drawn under
+   it, and leaves that block at least half the pane. */
+.value-tree-details {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.value-tree-details:not(:only-child) {
+  max-height: 50%;
+}
+
+/* FR-AUTO-098: the checklist or table holding the node in focus, drawn as a
+   view's preview draws it; a picture, never a control (it is inert), so
+   it is not dimmed as an inactive part would be. */
+.value-tree-drawn {
+  position: relative;
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 96px;
+  padding: 8px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: 6px;
+  background: var(--hover);
+  cursor: default;
+  user-select: none;
+}
+
+/* A table as wide as its columns need, scrolled sideways to a cell. */
+.value-tree-drawn .view-block-grid {
+  width: max-content;
+  min-width: 100%;
+  table-layout: auto;
+}
+
+.value-tree-drawn .view-block-grid :is(th, td) {
+  max-width: 14em;
 }
 
 .value-tree-where {
