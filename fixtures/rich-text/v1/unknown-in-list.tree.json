@@ -1,0 +1,39 @@
+[
+  {
+    "children": [
+      {
+        "attrs": {
+          "future": "3"
+        },
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "loose"
+              }
+            ]
+          }
+        ],
+        "element": "figure"
+      },
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "x"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "li"
+      }
+    ],
+    "element": "ul"
+  }
+]

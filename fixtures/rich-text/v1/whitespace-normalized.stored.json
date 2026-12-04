@@ -1,0 +1,26 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a\nb\nc"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "attrs": {
+          "label": "x y z w",
+          "user": "u1"
+        },
+        "element": "mention"
+      }
+    ],
+    "element": "p"
+  }
+]

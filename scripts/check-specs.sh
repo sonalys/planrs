@@ -153,6 +153,11 @@ done < <(
     | sort
 )
 
+# The frozen rich-text fixtures match their hash manifests (DR-0068 (i)).
+if ! bash scripts/check-fixtures.sh; then
+  error "the rich-text fixtures disagree with their hash manifest"
+fi
+
 if ((fail)); then
   printf 'spec-check: failed\n' >&2
   exit 1

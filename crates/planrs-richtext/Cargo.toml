@@ -14,5 +14,11 @@ publish.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# The fixtures' tests (`tests/fixtures.rs`): the deepest fixtures nest past
+# serde_json's default depth, and the manifest holds SHA-256 hashes.
+[dev-dependencies]
+serde_json = { workspace = true, features = ["unbounded_depth"] }
+sha2.workspace = true
+
 [lints]
 workspace = true

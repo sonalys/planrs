@@ -5,7 +5,7 @@ use planrs_richtext::{
     Limits, Node, Parsed, PmError, Reference, conform, from_pm_json, from_pm_json_str, literal,
     mentions, parse, plain_text, references, serialize, to_pm_json,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn tree(inner: &str) -> Vec<Node> {
     match parse(
@@ -97,21 +97,142 @@ fn references_carry_page_block_and_property() {
             Reference {
                 doc: "d1".into(),
                 section: None,
-                property: None
+                property: None,
+                path: None
             },
             Reference {
                 doc: "d2".into(),
                 section: Some("s1".into()),
-                property: None
+                property: None,
+                path: None
             },
             Reference {
                 doc: "d3".into(),
                 section: None,
-                property: Some("Status".into())
+                property: Some("Status".into()),
+                path: None
             },
         ]
     );
     assert_eq!(references(&conform(&nodes)), references(&nodes));
+}
+
+fn reference(property: Option<&str>, path: Option<&str>) -> Reference {
+    Reference {
+        doc: "d".into(),
+        section: None,
+        property: property.map(Into::into),
+        path: path.map(Into::into),
+    }
+}
+
+#[test]
+fn references_carry_each_distinct_path_once() {
+    // FR-COLLAB-077: two refs to two keys of one property are two
+    // references, two to one key are one, and the whole property is a
+    // third.
+    let nodes = tree(concat!(
+        r#"<p><ref doc="d" label="A" path="/a" property="p1"/>"#,
+        r#"<ref doc="d" label="B" path="/b" property="p1"/>"#,
+        r#"<ref doc="d" label="A again" path="/a" property="p1"/></p>"#,
+        r#"<p><ref doc="d" label="Whole" property="p1"/>"#,
+        r#"<ref doc="d" label="Empty is absent" path="" property="p1"/></p>"#,
+    ));
+    assert_eq!(
+        references(&nodes),
+        vec![
+            reference(Some("p1"), Some("/a")),
+            reference(Some("p1"), Some("/b")),
+            reference(Some("p1"), None),
+        ]
+    );
+    assert_eq!(references(&conform(&nodes)), references(&nodes));
+}
+
+#[test]
+fn a_path_is_read_only_beside_a_property() {
+    // FR-COLLAB-078: a `path` without a `property` is ignored; the `ref`
+    // reads as a reference to its page or block.
+    let nodes = tree(concat!(
+        r#"<p><ref doc="d" label="Page" path="/a"/>"#,
+        r#"<ref doc="d" label="Page again"/></p>"#,
+    ));
+    assert_eq!(references(&nodes), vec![reference(None, None)]);
+    assert_eq!(reference(None, None).keys(), Some(vec![]));
+}
+
+#[test]
+fn a_path_names_dictionary_keys_or_no_value() {
+    // DR-0068 (l): a JSON Pointer of dictionary keys; a malformed one
+    // names no value, and the reference reads as missing.
+    let keys = |path: &str| reference(Some("p"), Some(path)).keys();
+    let owned = |keys: &[&str]| Some(keys.iter().map(|key| (*key).to_owned()).collect());
+    assert_eq!(reference(Some("p"), None).keys(), Some(vec![]));
+    assert_eq!(keys("/a"), owned(&["a"]));
+    assert_eq!(keys("/a/b c"), owned(&["a", "b c"]));
+    assert_eq!(keys("/a~1b/~0~01"), owned(&["a/b", "~~1"]));
+    assert_eq!(keys("/"), owned(&[""]));
+    assert_eq!(keys("//"), owned(&["", ""]));
+    // Malformed: no leading `/`, a `~` not followed by `0` or `1` (a `~i`
+    // segment included), a `~` at the end, more than 32 segments.
+    for malformed in ["a", "a/b", "/~2", "/~i", "/a/~i/b", "/a~", "~0"] {
+        assert_eq!(keys(malformed), None, "{malformed}");
+    }
+    assert_eq!(planrs_richtext::MAX_PATH_SEGMENTS, 32);
+    assert_eq!(keys(&"/k".repeat(32)).map(|keys| keys.len()), Some(32));
+    assert_eq!(keys(&"/k".repeat(33)), None);
+}
+
+#[test]
+fn a_path_is_stored_as_written_and_spelled_in_every_form() {
+    // FR-COLLAB-069: `path` is an optional string attribute of `ref`, an
+    // empty one absent; it is canonical, spelled in the XML, and carried by
+    // ProseMirror JSON and the stored shape both ways.
+    let xml = r#"<rich-text v="1"><p><ref doc="d" label="L" path="/a~1b/c" property="p"/></p></rich-text>"#;
+    let nodes = tree(r#"<p><ref property="p" path="/a~1b/c" doc="d" label="L"/></p>"#);
+    assert_eq!(serialize(&nodes), xml);
+    assert!(planrs_richtext::is_canonical_v1(
+        &nodes,
+        planrs_richtext::Scope::Value
+    ));
+    assert_eq!(conform(&nodes), nodes);
+    let pm = to_pm_json(&nodes);
+    assert_eq!(
+        pm["content"][0]["content"][0],
+        json!({ "type": "ref", "attrs": {
+            "doc": "d", "section": null, "property": "p", "path": "/a~1b/c", "label": "L"
+        } })
+    );
+    assert_eq!(from_pm_json(&pm, Limits::BODY), Ok(nodes.clone()));
+    let stored = planrs_richtext::to_stored_json(&nodes);
+    assert_eq!(
+        stored[0]["children"][0],
+        json!({ "element": "ref", "attrs": {
+            "doc": "d", "label": "L", "path": "/a~1b/c", "property": "p"
+        } })
+    );
+    assert_eq!(planrs_richtext::from_stored_json(&stored), Ok(nodes));
+    // A malformed path is stored as written: it reads as missing, not as
+    // another path.
+    let malformed = tree(r#"<p><ref doc="d" label="" path="a~2" property="p"/></p>"#);
+    assert_eq!(
+        references(&malformed),
+        vec![reference(Some("p"), Some("a~2"))]
+    );
+    assert!(planrs_richtext::is_canonical_v1(
+        &malformed,
+        planrs_richtext::Scope::Value
+    ));
+    // An empty path is absent: not stored, spelled, or given to the editor.
+    let empty = tree(r#"<p><ref doc="d" label="" path="" property="p"/></p>"#);
+    assert_eq!(
+        serialize(&empty),
+        r#"<rich-text v="1"><p><ref doc="d" label="" property="p"/></p></rich-text>"#
+    );
+    assert_eq!(
+        to_pm_json(&empty)["content"][0]["content"][0]["attrs"]["path"],
+        Value::Null
+    );
 }
 
 #[test]
@@ -144,7 +265,7 @@ fn pm_json_uses_the_format_names_and_declares_every_attribute() {
             { "type": "p", "attrs": { "align": null }, "content": [
                 { "type": "mention", "attrs": { "user": "u1", "label": "Ann" } },
                 { "type": "br" },
-                { "type": "ref", "attrs": { "doc": "d", "section": "s", "property": null, "label": "P" } },
+                { "type": "ref", "attrs": { "doc": "d", "section": "s", "property": null, "path": null, "label": "P" } },
             ] },
             { "type": "ol", "attrs": { "start": 1, "type": "a" }, "content": [
                 { "type": "li", "content": [{ "type": "p", "attrs": { "align": null }, "content": [{ "type": "text", "text": "x" }] }] },

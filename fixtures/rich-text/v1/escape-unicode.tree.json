@@ -1,0 +1,39 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "é 😀 Zoë عربى 中文"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "link": {
+                "href": "https://x/😀",
+                "title": null
+              }
+            },
+            "insert": "l"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "label": "Zoë 😀",
+          "user": "u1"
+        },
+        "element": "mention"
+      }
+    ],
+    "element": "p"
+  }
+]

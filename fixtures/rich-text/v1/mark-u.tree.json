@@ -1,0 +1,23 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a "
+          },
+          {
+            "attributes": {
+              "u": {}
+            },
+            "insert": "underlined"
+          },
+          {
+            "insert": " z"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

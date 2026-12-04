@@ -1,0 +1,44 @@
+[
+  {
+    "children": [
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": ""
+        },
+        "element": "ref"
+      },
+      {
+        "text": [
+          {
+            "insert": " "
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "Plan",
+          "section": "b1"
+        },
+        "element": "ref"
+      },
+      {
+        "text": [
+          {
+            "insert": " "
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "Status",
+          "property": "p1"
+        },
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  }
+]

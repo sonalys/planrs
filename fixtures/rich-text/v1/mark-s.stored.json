@@ -1,0 +1,23 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a "
+          },
+          {
+            "attributes": {
+              "s": {}
+            },
+            "insert": "struck"
+          },
+          {
+            "insert": " z"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

@@ -1,0 +1,33 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "an element named b"
+          }
+        ]
+      }
+    ],
+    "element": "b"
+  },
+  {
+    "attrs": {
+      "+plus": "y",
+      "xmlns": "x"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "été"
+          }
+        ]
+      }
+    ],
+    "element": "été"
+  },
+  {
+    "element": ""
+  }
+]

@@ -1,0 +1,32 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "let x = 1;\n  indented <tag>"
+          }
+        ]
+      }
+    ],
+    "element": "pre"
+  },
+  {
+    "attrs": {
+      "lang": "rust"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "fn main() {}"
+          }
+        ]
+      }
+    ],
+    "element": "pre"
+  },
+  {
+    "element": "pre"
+  }
+]

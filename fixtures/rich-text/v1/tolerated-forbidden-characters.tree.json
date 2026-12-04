@@ -1,0 +1,21 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "abc"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "label": "L",
+          "user": "u1"
+        },
+        "element": "mention"
+      }
+    ],
+    "element": "p"
+  }
+]

@@ -1,0 +1,34 @@
+[
+  {
+    "text": [
+      {
+        "insert": "loose "
+      },
+      {
+        "attributes": {
+          "b": {}
+        },
+        "insert": "text"
+      }
+    ]
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "label": "A",
+      "user": "u1"
+    },
+    "element": "mention"
+  }
+]

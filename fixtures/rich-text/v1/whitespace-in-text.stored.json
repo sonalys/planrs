@@ -1,0 +1,53 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "  two  spaces\tand a tab  "
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": " "
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "level": 1
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": " lead"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "\n  code\n"
+          }
+        ]
+      }
+    ],
+    "element": "pre"
+  }
+]

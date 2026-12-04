@@ -1,0 +1,33 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "text": [
+      {
+        "insert": " \t"
+      }
+    ]
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "b"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

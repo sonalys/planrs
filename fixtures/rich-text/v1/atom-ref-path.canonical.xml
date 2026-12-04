@@ -1,0 +1,1 @@
+<rich-text v="1"><p><ref doc="d1" label="Address" property="p1"/> <ref doc="d1" label="City" path="/address/city" property="p1"/> <ref doc="d1" label="Block" path="/k" property="p2" section="b1"/></p></rich-text>

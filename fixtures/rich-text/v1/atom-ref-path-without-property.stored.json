@@ -1,0 +1,15 @@
+[
+  {
+    "children": [
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": "Page",
+          "path": "/a"
+        },
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  }
+]

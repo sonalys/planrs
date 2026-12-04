@@ -614,6 +614,24 @@ fn names_json_lists_the_vocabulary() {
         names["markOrder"],
         json!(["link", "color", "b", "i", "u", "s", "code"])
     );
+    // FR-COLLAB-069: `ref` names a property by its id, and the value inside
+    // it by an optional `path`, an empty one absent.
+    let reference = &names["elements"]["ref"]["attributes"];
+    assert!(
+        reference["property"]["holds"]
+            .as_str()
+            .is_some_and(|holds| holds.starts_with("a property id"))
+    );
+    assert_eq!(reference["path"]["type"], "string");
+    assert_eq!(reference["path"]["required"], false);
+    assert_eq!(reference["path"]["alwaysStored"], false);
+    assert_eq!(reference["path"]["emptyIsAbsent"], true);
+    assert_eq!(reference["path"]["maxSegments"], 32);
+    assert!(
+        reference["path"]["holds"]
+            .as_str()
+            .is_some_and(|holds| holds.starts_with("a JSON Pointer (RFC 6901)"))
+    );
     let elements: Vec<&String> = names["elements"]
         .as_object()
         .map_or_else(Vec::new, |o| o.keys().collect());
@@ -786,7 +804,8 @@ fn an_empty_optional_string_is_absent_and_integers_are_whole() {
         vec![planrs_richtext::Reference {
             doc: "d".into(),
             section: None,
-            property: None
+            property: None,
+            path: None
         }]
     );
     let names = names_json();

@@ -1,0 +1,1 @@
+<rich-text v="1"><section id="s1" kind="text"><p>a</p><ul><li><p>b</p></li></ul></section><widget id="w1" kind="checklist"/><section id="s2" kind="heading"><h level="2">Title</h></section><widget id="w2" kind="table"/><section id="s3" kind="text"/></rich-text>

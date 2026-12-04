@@ -1,0 +1,28 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b--aB3+/x=Q": {}
+            },
+            "insert": "bold by a suffixed key"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "link--Zz9": {
+                "href": "h"
+              }
+            },
+            "insert": "a link"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

@@ -1,0 +1,27 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "link": {
+                "href": "a&b\"c<d>e'f",
+                "title": "tab\tline\ncr\rend"
+              }
+            },
+            "insert": "x"
+          }
+        ]
+      },
+      {
+        "attrs": {
+          "label": "single \"quoted\"",
+          "user": "u1"
+        },
+        "element": "mention"
+      }
+    ],
+    "element": "p"
+  }
+]

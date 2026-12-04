@@ -1,0 +1,61 @@
+[
+  {
+    "attrs": {
+      "level": 1
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "t"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "attrs": {
+      "start": 1
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "x"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          }
+        ],
+        "element": "li"
+      }
+    ],
+    "element": "ol"
+  },
+  {
+    "children": [
+      {
+        "attrs": {
+          "label": "",
+          "user": "u1"
+        },
+        "element": "mention"
+      },
+      {
+        "attrs": {
+          "doc": "d1",
+          "label": ""
+        },
+        "element": "ref"
+      }
+    ],
+    "element": "p"
+  }
+]

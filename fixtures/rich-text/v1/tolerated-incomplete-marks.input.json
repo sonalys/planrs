@@ -1,0 +1,44 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "link": {
+                "href": "h"
+              }
+            },
+            "insert": "l"
+          },
+          {
+            "attributes": {
+              "color": {
+                "extra": "1",
+                "value": "#abcdef"
+              }
+            },
+            "insert": "c"
+          },
+          {
+            "attributes": {
+              "b": {
+                "x": 1
+              }
+            },
+            "insert": "b"
+          },
+          {
+            "attributes": {
+              "link": {
+                "title": "no href"
+              }
+            },
+            "insert": "n"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

@@ -1,0 +1,2 @@
+<rich-text v="1"><pre>let x = 1;
+  indented &lt;tag&gt;</pre><pre lang="rust">fn main() {}</pre><pre/></rich-text>

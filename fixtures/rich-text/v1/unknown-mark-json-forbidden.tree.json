@@ -1,0 +1,17 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "k": "a￾b￿"
+            },
+            "insert": "x"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

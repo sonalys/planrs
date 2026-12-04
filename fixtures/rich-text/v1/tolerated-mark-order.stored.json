@@ -1,0 +1,35 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b": {},
+              "link": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "x"
+          },
+          {
+            "attributes": {
+              "b": {},
+              "i": {}
+            },
+            "insert": "y"
+          },
+          {
+            "attributes": {
+              "i": {},
+              "s": {}
+            },
+            "insert": "z"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

@@ -140,6 +140,19 @@ fn inline(rng: &mut Rng, depth: usize) -> Vec<Node> {
                 if rng.chance(30) {
                     pairs.push(("section", json!("s1")));
                 }
+                if rng.chance(30) {
+                    pairs.push(("property", json!(*rng.pick(&["p1", "p2", ""]))));
+                }
+                if rng.chance(30) {
+                    let paths = [
+                        json!("/a"),
+                        json!("/a~1b"),
+                        json!("a~2"),
+                        json!(""),
+                        json!(7),
+                    ];
+                    pairs.push(("path", rng.pick(&paths).clone()));
+                }
                 Node::element("ref", attrs(&pairs), vec![])
             }
             _ if depth < 4 => Node::element(

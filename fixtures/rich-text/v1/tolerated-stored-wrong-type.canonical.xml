@@ -1,0 +1,1 @@
+<rich-text v="1"><h level="1">a string</h><h level="2">a float</h><ol start="1"><li><p>x</p></li></ol><p><ref doc="d1" label="" property="p1"/></p></rich-text>

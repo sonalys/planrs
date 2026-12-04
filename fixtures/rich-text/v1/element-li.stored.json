@@ -1,0 +1,118 @@
+[
+  {
+    "children": [
+      {
+        "children": [
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "first"
+                  }
+                ]
+              }
+            ],
+            "element": "p"
+          },
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "text": [
+                          {
+                            "insert": "nested"
+                          }
+                        ]
+                      }
+                    ],
+                    "element": "p"
+                  }
+                ],
+                "element": "li"
+              }
+            ],
+            "element": "ul"
+          },
+          {
+            "children": [
+              {
+                "children": [
+                  {
+                    "text": [
+                      {
+                        "insert": "q"
+                      }
+                    ]
+                  }
+                ],
+                "element": "p"
+              }
+            ],
+            "element": "quote"
+          },
+          {
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "c"
+                  }
+                ]
+              }
+            ],
+            "element": "pre"
+          },
+          {
+            "attrs": {
+              "level": 2
+            },
+            "children": [
+              {
+                "text": [
+                  {
+                    "insert": "h"
+                  }
+                ]
+              }
+            ],
+            "element": "h"
+          },
+          {
+            "element": "hr"
+          },
+          {
+            "attrs": {
+              "start": 1
+            },
+            "children": [
+              {
+                "children": [
+                  {
+                    "children": [
+                      {
+                        "text": [
+                          {
+                            "insert": "o"
+                          }
+                        ]
+                      }
+                    ],
+                    "element": "p"
+                  }
+                ],
+                "element": "li"
+              }
+            ],
+            "element": "ol"
+          }
+        ],
+        "element": "li"
+      }
+    ],
+    "element": "ul"
+  }
+]

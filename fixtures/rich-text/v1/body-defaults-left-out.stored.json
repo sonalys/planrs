@@ -1,0 +1,30 @@
+[
+  {
+    "attrs": {
+      "id": "s1",
+      "kind": "text"
+    },
+    "children": [
+      {
+        "children": [
+          {
+            "text": [
+              {
+                "insert": "a"
+              }
+            ]
+          }
+        ],
+        "element": "p"
+      }
+    ],
+    "element": "section"
+  },
+  {
+    "attrs": {
+      "id": "w1",
+      "kind": "checklist"
+    },
+    "element": "widget"
+  }
+]

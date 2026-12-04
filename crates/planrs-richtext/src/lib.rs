@@ -44,7 +44,7 @@ pub use pm::{PmError, from_pm_json, from_pm_json_str, to_pm_json};
 pub use read::{Reference, literal, mentions, plain_text, references};
 pub use stored::{StoredError, from_stored_json, to_stored_json};
 pub use tree::{Attrs, Element, Marks, Node, Run, Text, depth, normalize};
-pub use vocab::{MARK_ORDER, names_json};
+pub use vocab::{MARK_ORDER, MAX_PATH_SEGMENTS, names_json};
 pub use xml::{MARK_COPY_FACTOR, MARK_OVERHEAD, Parsed, TooLarge, parse, parse_work, serialize};
 
 /// How large a value written as text may be (`MAX_FIELD_BYTES` in

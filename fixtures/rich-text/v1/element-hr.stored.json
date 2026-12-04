@@ -1,0 +1,29 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "above"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "element": "hr"
+  },
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "below"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

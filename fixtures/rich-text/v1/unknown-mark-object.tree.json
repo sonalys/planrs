@@ -1,0 +1,29 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "sup": {}
+            },
+            "insert": "2"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "hl": {
+                "color": "red",
+                "x": "1"
+              }
+            },
+            "insert": "h"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

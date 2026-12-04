@@ -1,0 +1,14 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "<rich-text v=\"1\"><p>open</rich-text>"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

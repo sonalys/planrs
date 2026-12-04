@@ -1,0 +1,32 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "link": {
+                "href": "https://example.com/a?b=1&c=2",
+                "title": null
+              }
+            },
+            "insert": "no title"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "link": {
+                "href": "/p/d1",
+                "title": "Page"
+              }
+            },
+            "insert": "titled"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

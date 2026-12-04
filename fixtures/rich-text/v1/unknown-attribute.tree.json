@@ -1,0 +1,47 @@
+[
+  {
+    "attrs": {
+      "data-x": "y",
+      "future": "1"
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "future": "2",
+      "level": 2
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "t"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  },
+  {
+    "children": [
+      {
+        "attrs": {
+          "label": "A",
+          "note": "n",
+          "user": "u1"
+        },
+        "element": "mention"
+      }
+    ],
+    "element": "p"
+  }
+]

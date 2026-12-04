@@ -1,0 +1,26 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "b--XXXXXXXX": {}
+            },
+            "insert": "b"
+          },
+          {
+            "attributes": {
+              "link--Zz9": {
+                "href": "h",
+                "title": null
+              }
+            },
+            "insert": "l"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

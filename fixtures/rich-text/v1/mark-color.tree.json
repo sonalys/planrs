@@ -1,0 +1,30 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "attributes": {
+              "color": {
+                "value": "#1a2B3c"
+              }
+            },
+            "insert": "mixed case"
+          },
+          {
+            "insert": " "
+          },
+          {
+            "attributes": {
+              "color": {
+                "value": "#FF0000"
+              }
+            },
+            "insert": "red"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  }
+]

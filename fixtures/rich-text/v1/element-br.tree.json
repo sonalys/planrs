@@ -1,0 +1,62 @@
+[
+  {
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "a"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "insert": "b"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "insert": "c"
+          }
+        ]
+      }
+    ],
+    "element": "p"
+  },
+  {
+    "attrs": {
+      "level": 1
+    },
+    "children": [
+      {
+        "text": [
+          {
+            "insert": "t"
+          }
+        ]
+      },
+      {
+        "element": "br"
+      },
+      {
+        "text": [
+          {
+            "insert": "u"
+          }
+        ]
+      }
+    ],
+    "element": "h"
+  }
+]
