@@ -2,8 +2,11 @@
 //! performed on a tree.
 //!
 //! An [`Edit`] addresses an element by a [`Path`] of positions from the
-//! value's top, and a place among its children by position: a run's
-//! characters count one by one and an element as one, as Yjs counts them.
+//! value's top, and a place among its children by position: a run counts
+//! its UTF-8 bytes, the offset unit of the core's Yrs documents
+//! (`OffsetKind::Bytes`), and an element counts one. The bridge to Yrs
+//! finds the Yjs text a position lies in by walking the children; no
+//! position falls inside a character.
 //! The edits of one diff are performed in order; each one's positions hold
 //! in the tree the edits before it left.
 
@@ -62,7 +65,8 @@ pub enum Edit {
 pub enum ApplyError {
     /// No element lies at a path.
     NoSuchElement,
-    /// A position lies past the end of an element's children.
+    /// A position lies past the end of an element's children, or inside
+    /// a character.
     OutOfRange,
 }
 
@@ -431,6 +435,10 @@ enum Content {
 /// A position of a stored text block, as it reads.
 struct OldUnit<'a> {
     pos: usize,
+    /// The bytes it takes: among the block's children for a character of
+    /// the block's own runs, inside its owner for a character of an
+    /// element the format does not list; an atom takes one.
+    size: usize,
     content: Content,
     /// The marks of a character of a run of the block itself.
     marks: Option<&'a Marks>,
@@ -470,11 +478,12 @@ fn diff_inline(
                 for c in text.text.chars() {
                     units.push(OldUnit {
                         pos,
+                        size: c.len_utf8(),
                         content: Content::Char(c),
                         marks: Some(&text.marks),
                         owner: None,
                     });
-                    pos += 1;
+                    pos += c.len_utf8();
                 }
             }
             Node::Element(element) => {
@@ -488,6 +497,7 @@ fn diff_inline(
                 if let (false, [atom @ Node::Element(_)]) = (pre, read.as_slice()) {
                     units.push(OldUnit {
                         pos,
+                        size: 1,
                         content: Content::Atom(spell(std::slice::from_ref(atom))),
                         marks: None,
                         owner: None,
@@ -500,6 +510,7 @@ fn diff_inline(
                                 for c in text.text.chars() {
                                     units.push(OldUnit {
                                         pos,
+                                        size: c.len_utf8(),
                                         content: Content::Char(c),
                                         marks: None,
                                         owner: Some(owners.len()),
@@ -508,6 +519,7 @@ fn diff_inline(
                             }
                             Node::Element(_) => units.push(OldUnit {
                                 pos,
+                                size: 1,
                                 content: Content::Atom(spell(std::slice::from_ref(part))),
                                 marks: None,
                                 owner: Some(owners.len()),
@@ -587,12 +599,20 @@ fn diff_inline(
         });
         if let Some(owner) = inside {
             let inner = child_path(path, owner.pos);
-            let at = old_from - owner.first;
+            let bytes = |from: usize, to: usize| -> usize {
+                units
+                    .get(from..to)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|unit| unit.size)
+                    .sum()
+            };
+            let at = bytes(owner.first, old_from);
             if old_to > old_from {
                 middle.push(Edit::Delete {
                     parent: inner.clone(),
                     at,
-                    len: old_to - old_from,
+                    len: bytes(old_from, old_to),
                 });
             }
             let nodes = runs(fresh.get(new_from..new_to).unwrap_or(&[]));
@@ -624,7 +644,9 @@ fn diff_inline(
             old_to = end;
             let at = units.get(old_from).map_or(total, |unit| unit.pos);
             let until = if old_to > old_from {
-                units.get(old_to - 1).map_or(at, |unit| unit.pos + 1)
+                units.get(old_to - 1).map_or(at, |unit| {
+                    unit.pos + if unit.owner.is_some() { 1 } else { unit.size }
+                })
             } else {
                 at
             };
@@ -691,13 +713,13 @@ fn formats<'o, 'n>(
             && *at + *len == old.pos
             && *marks == changes
         {
-            *len += 1;
+            *len += old.size;
             continue;
         }
         out.push(Edit::Format {
             parent: path.to_vec(),
             at: old.pos,
-            len: 1,
+            len: old.size,
             marks: changes,
         });
     }
@@ -750,6 +772,8 @@ fn mark_changes(stored: &Marks, wanted: &Marks) -> MarkChanges {
 /// reads as.
 struct PlainUnit {
     pos: usize,
+    /// The bytes it takes among the block's children.
+    size: usize,
     from: usize,
     len: usize,
     kind: PlainKind,
@@ -791,14 +815,15 @@ fn plain_units(element: &Element) -> Vec<PlainUnit> {
     for (child, node) in element.children.iter().enumerate() {
         match node {
             Node::Text(text) => {
-                for _ in text.text.chars() {
+                for c in text.text.chars() {
                     units.push(PlainUnit {
                         pos,
+                        size: c.len_utf8(),
                         from,
                         len: 1,
                         kind: PlainKind::Char { child },
                     });
-                    pos += 1;
+                    pos += c.len_utf8();
                     from += 1;
                 }
             }
@@ -813,6 +838,7 @@ fn plain_units(element: &Element) -> Vec<PlainUnit> {
                         .all(|node| matches!(node, Node::Text(_)));
                 units.push(PlainUnit {
                     pos,
+                    size: 1,
                     from,
                     len,
                     kind: if only_runs {
@@ -841,12 +867,19 @@ fn marks_before(element: &Element, units: &[PlainUnit], index: usize) -> Marks {
     }
 }
 
-/// The marks of the character before offset `at` of runs.
+/// The byte offset of character `chars` of a text.
+fn byte_at(text: &str, chars: usize) -> usize {
+    text.char_indices()
+        .nth(chars)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// The marks of the character before byte `at` of runs.
 fn marks_in_runs(children: &[Node], at: usize) -> Marks {
     let mut seen = 0;
     for node in children {
         if let Node::Text(text) = node {
-            seen += text.text.chars().count();
+            seen += text.text.len();
             if at > 0 && seen >= at {
                 return conform_marks(&text.marks);
             }
@@ -878,20 +911,24 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
         && !middle.contains('\n')
     {
         let inner = child_path(&path, unit.pos);
-        let at = from - unit.from;
+        let Some(Node::Element(owner)) = element.children.get(child) else {
+            return Vec::new();
+        };
+        // The owner holds only runs: a character offset of its text is a
+        // byte offset among its children.
+        let mut text = String::new();
+        inline_text(&owner.children, 1, &mut text);
+        let at = byte_at(&text, from - unit.from);
         let mut edits = Vec::new();
         if to > from {
             edits.push(Edit::Delete {
                 parent: inner.clone(),
                 at,
-                len: to - from,
+                len: byte_at(&text, to - unit.from) - at,
             });
         }
         if !middle.is_empty() {
-            let marks = match element.children.get(child) {
-                Some(Node::Element(owner)) => marks_in_runs(&owner.children, at),
-                _ => Marks::new(),
-            };
+            let marks = marks_in_runs(&owner.children, at);
             edits.push(Edit::Insert {
                 parent: inner,
                 at,
@@ -936,7 +973,7 @@ fn edit_leaf(leaf: &Leaf<'_>, from: usize, to: usize, middle: &str) -> Vec<Edit>
     let until = removed
         .last()
         .and_then(|index| units.get(*index))
-        .map_or(at, |unit| unit.pos + 1);
+        .map_or(at, |unit| unit.pos + unit.size);
     let text = format!(
         "{}{middle}{}",
         chars_between(&chars, start, from),
@@ -1163,11 +1200,7 @@ fn slice(nodes: &[Node], from: usize, to: usize) -> Vec<Node> {
         if start < end {
             match node {
                 Node::Text(text) => out.push(Node::marked(
-                    text.text
-                        .chars()
-                        .skip(start - at)
-                        .take(end - start)
-                        .collect::<String>(),
+                    text.text.get(start - at..end - at).unwrap_or(""),
                     text.marks.clone(),
                 )),
                 Node::Element(_) => out.push(node.clone()),
@@ -1246,11 +1279,10 @@ fn split(children: &mut Vec<Node>, pos: usize) -> Result<usize, ApplyError> {
             let Node::Text(text) = node else {
                 return Err(ApplyError::OutOfRange);
             };
-            let byte = text
-                .text
-                .char_indices()
-                .nth(pos - at)
-                .map_or(text.text.len(), |(byte, _)| byte);
+            let byte = pos - at;
+            if !text.text.is_char_boundary(byte) {
+                return Err(ApplyError::OutOfRange);
+            }
             let tail = Text {
                 text: text.text.split_off(byte),
                 marks: text.marks.clone(),

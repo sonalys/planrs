@@ -2,8 +2,8 @@
 //! the validator (DR-0068 (a), (b), (g)).
 
 use planrs_richtext::{
-    Limits, MAX_FIELD_BYTES, MAX_MARK_NESTING, Node, Parsed, Scope, TooLarge, conform, depth,
-    from_stored_json, is_canonical_v1, names_json, parse, serialize, to_stored_json,
+    Attrs, Limits, MAX_FIELD_BYTES, MAX_MARK_NESTING, Node, Parsed, Scope, TooLarge, conform,
+    depth, from_stored_json, is_canonical_v1, names_json, parse, serialize, to_stored_json,
 };
 use serde_json::{Value, json};
 
@@ -192,10 +192,7 @@ fn whitespace_between_blocks_is_formatting_and_text_keeps_its_own() {
     );
     // A stored run of only whitespace between blocks is spelled so that it
     // is read back.
-    let stored = vec![
-        Node::text("  "),
-        Node::element("hr", Default::default(), vec![]),
-    ];
+    let stored = vec![Node::text("  "), Node::element("hr", Attrs::new(), vec![])];
     let xml = serialize(&stored);
     assert_eq!(xml, doc("&#x20;&#x20;<hr/>"));
     assert_eq!(tree(&xml), stored);
@@ -227,7 +224,7 @@ fn unknown_content_is_kept_by_parse_and_serialize() {
     // as a mark the format does not list.
     let suffixed = vec![Node::element(
         "p",
-        Default::default(),
+        Attrs::new(),
         vec![Node::marked("x", [("b--abc".to_owned(), json!({}))].into())],
     )];
     let xml = serialize(&suffixed);
@@ -336,8 +333,15 @@ fn a_document_deeper_than_its_place_allows_is_literal_text() {
 #[test]
 fn marks_nest_only_so_deep_around_one_text() {
     let nested = |levels: usize| {
-        let open: String = (0..levels).map(|n| format!("<mark:m{n}>")).collect();
-        let close: String = (0..levels).rev().map(|n| format!("</mark:m{n}>")).collect();
+        let open = (0..levels)
+            .map(|n| format!("<mark:m{n}>"))
+            .collect::<Vec<_>>()
+            .concat();
+        let close = (0..levels)
+            .rev()
+            .map(|n| format!("</mark:m{n}>"))
+            .collect::<Vec<_>>()
+            .concat();
         doc(&format!("<p>{open}x{close}</p>"))
     };
     assert!(!literal(&nested(MAX_MARK_NESTING)));
@@ -448,7 +452,7 @@ fn the_validator_checks_bodies_and_labels() {
     );
     let body = vec![
         section("text", "<p>a</p><p>b</p>"),
-        widget.clone(),
+        widget,
         section("heading", "<h level=\"2\">t</h>"),
     ];
     assert!(is_canonical_v1(&body, Scope::Body));
@@ -468,7 +472,7 @@ fn the_validator_checks_bodies_and_labels() {
     let label = |children: Vec<Node>| {
         Node::element("label", [("id".to_owned(), json!("e1"))].into(), children)
     };
-    let doc_node = Node::element("doc", Default::default(), tree(&doc("<p>x</p>")));
+    let doc_node = Node::element("doc", Attrs::new(), tree(&doc("<p>x</p>")));
     assert!(is_canonical_v1(
         &[label(vec![doc_node.clone()])],
         Scope::Labels
@@ -522,14 +526,29 @@ fn names_json_lists_the_vocabulary() {
     );
     let elements: Vec<&String> = names["elements"]
         .as_object()
-        .map(|o| o.keys().collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |o| o.keys().collect());
     let marks: Vec<&String> = names["marks"]
         .as_object()
-        .map(|o| o.keys().collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |o| o.keys().collect());
     assert!(
         elements.iter().all(|name| !marks.contains(name)),
         "names and mark keys are disjoint"
     );
+}
+
+#[test]
+fn emoji_and_combining_characters_are_kept_in_text_attributes_and_marks() {
+    let inner = r#"<p><link href="https://x/😀"><b>e&#x301;😀</b></link><mention label="Zoë 😀" user="u"/></p>"#;
+    let nodes = tree(&doc(inner));
+    assert_eq!(
+        json!(nodes),
+        json!([{ "element": "p", "children": [
+            { "text": "e\u{301}😀", "marks": { "link": { "href": "https://x/😀", "title": null }, "b": {} } },
+            { "element": "mention", "attrs": { "label": "Zoë 😀", "user": "u" } },
+        ] }])
+    );
+    assert_eq!(tree(&serialize(&nodes)), nodes);
+    // A run takes its UTF-8 bytes as positions.
+    assert_eq!(Node::text("e\u{301}😀").width(), 7);
+    assert_eq!(planrs_richtext::width(&nodes), 1);
 }

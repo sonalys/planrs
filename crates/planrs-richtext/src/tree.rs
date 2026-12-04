@@ -18,8 +18,9 @@ pub type Marks = BTreeMap<String, Value>;
 /// One node of a rich-text value: an element, or a run of text with its
 /// marks. A value is a sequence of nodes.
 ///
-/// Positions count a run's characters (Unicode scalar values) one by one
-/// and an element as one, as Yjs counts an element's children.
+/// Positions count a run's UTF-8 bytes, the offset unit of the core's Yrs
+/// documents (`OffsetKind::Bytes`), and an element as one. A run never
+/// splits inside a character.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Node {
@@ -76,7 +77,7 @@ impl Node {
     pub fn width(&self) -> usize {
         match self {
             Self::Element(_) => 1,
-            Self::Text(text) => text.text.chars().count(),
+            Self::Text(text) => text.text.len(),
         }
     }
 

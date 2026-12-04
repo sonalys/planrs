@@ -60,6 +60,20 @@ pub fn parse(input: &str, limits: Limits) -> Result<Parsed, TooLarge> {
         .map_or(Parsed::Literal, Parsed::RichText))
 }
 
+/// How much work the parser does on an input, counted as the parser
+/// counts it; zero for input over the size limit. For the test that
+/// parsing is linear in its input (NFR-RELIABILITY-032), not an API.
+#[doc(hidden)]
+pub fn parse_work(input: &str, limits: Limits) -> usize {
+    if input.len() > limits.max_bytes {
+        return 0;
+    }
+    let mut parser = Parser::new(input, limits.max_depth);
+    // Only the work matters here, not what the input reads as.
+    let _ = parser.run();
+    parser.work
+}
+
 /// The XML text form of a value: canonical when the value is.
 pub fn serialize(nodes: &[Node]) -> String {
     let mut out = String::from("<rich-text v=\"1\"");
@@ -144,6 +158,11 @@ struct Parser<'a> {
     input: &'a str,
     at: usize,
     max_depth: usize,
+    /// A count of the parser's work, for the test that it is linear in the
+    /// input (NFR-RELIABILITY-032): every token, every byte passed over,
+    /// every frame of the stack looked at, every mark copied onto a run,
+    /// and every attribute typed.
+    work: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -152,6 +171,7 @@ impl<'a> Parser<'a> {
             input: input.trim_matches(is_xml_whitespace),
             at: 0,
             max_depth,
+            work: 0,
         }
     }
 
@@ -159,7 +179,7 @@ impl<'a> Parser<'a> {
         self.input.get(self.at..).unwrap_or("")
     }
 
-    fn run(mut self) -> Result<Vec<Node>, Malformed> {
+    fn run(&mut self) -> Result<Vec<Node>, Malformed> {
         if !self.rest().starts_with('<') {
             return Err(Malformed);
         }
@@ -189,7 +209,10 @@ impl<'a> Parser<'a> {
         let mut marks = Marks::new();
         let mut elements = 0usize;
         let mut nested_marks = 0usize;
+        let mut counted = self.at;
         loop {
+            self.work += 1 + self.at.saturating_sub(counted);
+            counted = self.at;
             let rest = self.rest();
             if rest.is_empty() {
                 return Err(Malformed);
@@ -227,6 +250,7 @@ impl<'a> Parser<'a> {
                             };
                         }
                         elements = elements.saturating_sub(1);
+                        self.work += nested_marks + 1;
                         push_child(
                             &mut stack,
                             Node::Element(Element {
@@ -262,8 +286,10 @@ impl<'a> Parser<'a> {
                     if elements + 1 > self.max_depth {
                         return Err(Malformed);
                     }
+                    self.work += tag.attrs.len() + 1;
                     let attrs = typed_attrs(&tag.name, tag.attrs);
                     if tag.empty {
+                        self.work += nested_marks + 1;
                         push_child(
                             &mut stack,
                             Node::Element(Element {
@@ -286,6 +312,7 @@ impl<'a> Parser<'a> {
                 let length = rest.find('<').unwrap_or(rest.len());
                 let raw = rest.get(..length).unwrap_or("");
                 self.at += length;
+                self.work += nested_marks + 1;
                 if innermost_holds_blocks(&stack) && raw.chars().all(is_xml_whitespace) {
                     continue;
                 }
@@ -296,6 +323,7 @@ impl<'a> Parser<'a> {
                 if elements + 1 > self.max_depth {
                     return Err(Malformed);
                 }
+                self.work += nested_marks + 1 + marks.len();
                 push_child(
                     &mut stack,
                     Node::Text(Text {
@@ -475,7 +503,11 @@ fn decode(raw: &str) -> Result<String, Malformed> {
     while let Some(amp) = rest.find('&') {
         out.push_str(rest.get(..amp).unwrap_or(""));
         let after = rest.get(amp + 1..).unwrap_or("");
-        let end = after.find(';').filter(|end| *end <= 10).ok_or(Malformed)?;
+        let end = after
+            .bytes()
+            .take(11)
+            .position(|byte| byte == b';')
+            .ok_or(Malformed)?;
         let entity = after.get(..end).unwrap_or("");
         let c = match entity {
             "amp" => '&',

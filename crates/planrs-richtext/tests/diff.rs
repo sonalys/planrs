@@ -2,8 +2,8 @@
 //! edits performed (DR-0068 (f), (g)).
 
 use planrs_richtext::{
-    Edit, Limits, MAX_EDITS, Node, Parsed, apply, conform, diff_plain, diff_rich, mentions,
-    normalize, parse, plain_text, serialize,
+    ApplyError, Edit, Limits, MAX_EDITS, Node, Parsed, apply, conform, diff_plain, diff_rich,
+    mentions, normalize, parse, plain_text, serialize,
 };
 use serde_json::json;
 
@@ -20,7 +20,7 @@ fn tree(inner: &str) -> Vec<Node> {
 
 fn applied(old: &[Node], edits: &[Edit]) -> Vec<Node> {
     let mut result = old.to_vec();
-    apply(&mut result, edits).expect("the edits fit the tree");
+    assert_eq!(apply(&mut result, edits), Ok(()), "the edits fit the tree");
     normalize(&mut result);
     result
 }
@@ -216,7 +216,7 @@ fn unknown_content_is_matched_by_its_text_and_kept() {
     assert_eq!(diff_rich(&old, &conform(&old)), vec![]);
     assert_eq!(diff_plain(&old, &plain_text(&old)), vec![]);
     // An edit of its text is made inside it.
-    let (edits, result) = rich(stored, r#"<p>a2bXcd</p><p>x</p>"#);
+    let (edits, result) = rich(stored, "<p>a2bXcd</p><p>x</p>");
     assert_eq!(edits, vec![insert(&[0, 2], 1, vec![Node::text("X")])]);
     assert_eq!(
         result,
@@ -239,8 +239,14 @@ fn a_diff_past_the_edit_cap_replaces_the_middle() {
     // NFR-RELIABILITY-039: beyond 1,000 edits, the part between the common
     // start and end is one removal and one insertion.
     let count = MAX_EDITS;
-    let old: String = (0..count).map(|n| format!("<p>old {n}</p>")).collect();
-    let new: String = (0..count).map(|n| format!("<p>new {n}</p>")).collect();
+    let old = (0..count)
+        .map(|n| format!("<p>old {n}</p>"))
+        .collect::<Vec<_>>()
+        .concat();
+    let new = (0..count)
+        .map(|n| format!("<p>new {n}</p>"))
+        .collect::<Vec<_>>()
+        .concat();
     let (edits, _) = rich(
         &format!("<p>first</p>{old}<p>last</p>"),
         &format!("<p>first</p>{new}<p>last</p>"),
@@ -352,4 +358,78 @@ fn edits_that_do_not_fit_are_refused() {
     assert!(apply(&mut nodes, &[delete(&[0], 0, 5)]).is_err());
     assert!(apply(&mut nodes, &[insert(&[0], 9, vec![])]).is_err());
     assert_eq!(nodes, tree("<p>a</p>"));
+}
+
+#[test]
+fn positions_count_utf8_bytes_of_runs_and_one_per_element() {
+    // The core's Yrs documents count text in UTF-8 bytes (OffsetKind::Bytes):
+    // an emoji, a surrogate pair in UTF-16, is 4; a combining acute accent
+    // is 2; an element is 1.
+    let (edits, _) = rich("<p>a😀b</p>", "<p>a😀Xb</p>");
+    assert_eq!(edits, vec![insert(&[0], 5, vec![Node::text("X")])]);
+    let (edits, _) = rich("<p>a😀b</p>", "<p>ab</p>");
+    assert_eq!(edits, vec![delete(&[0], 1, 4)]);
+    let (edits, result) = rich("<p>😀e\u{301}x</p>", "<p><b>😀e\u{301}</b>x</p>");
+    assert_eq!(
+        edits,
+        vec![Edit::Format {
+            parent: vec![0],
+            at: 0,
+            len: 7,
+            marks: [("b".to_owned(), Some(json!({})))].into(),
+        }]
+    );
+    assert_eq!(result, doc("<p><b>😀e\u{301}</b>x</p>"));
+    // Only the combining mark that changed is replaced.
+    let (edits, _) = rich("<p>e\u{301}</p>", "<p>e\u{300}</p>");
+    assert_eq!(
+        edits,
+        vec![
+            delete(&[0], 1, 2),
+            insert(&[0], 1, vec![Node::text("\u{300}")])
+        ]
+    );
+    let (edits, _) = rich(
+        r#"<p>😀<mention label="A" user="u"/>x</p>"#,
+        r#"<p>😀<mention label="A" user="u"/>xy</p>"#,
+    );
+    assert_eq!(edits, vec![insert(&[0], 6, vec![Node::text("y")])]);
+}
+
+#[test]
+fn plain_diffs_count_utf8_bytes_too() {
+    let (edits, _) = plain("<p>he<b>😀</b>y</p>", "he😀😀y");
+    assert_eq!(
+        edits,
+        vec![insert(
+            &[0],
+            6,
+            vec![Node::marked("😀", [("b".to_owned(), json!({}))].into())]
+        )]
+    );
+    let (edits, result) = plain(r#"<p>😀<mention label="A" user="u"/>!</p>"#, "😀@B!");
+    assert_eq!(
+        edits,
+        vec![delete(&[0], 4, 1), insert(&[0], 4, vec![Node::text("@B")])]
+    );
+    assert_eq!(mentions(&result), Vec::<String>::new());
+    let (edits, _) = plain("<p>x<aside>😀a</aside></p>", "x😀ba");
+    assert_eq!(edits, vec![insert(&[0, 1], 4, vec![Node::text("b")])]);
+    let (_, result) = plain("<p>a😀</p><p>e\u{301}b</p>", "a😀e\u{301}b");
+    assert_eq!(serialize(&result), doc("<p>a😀e\u{301}b</p>"));
+}
+
+#[test]
+fn a_position_inside_a_character_is_refused() {
+    let mut nodes = tree("<p>😀</p>");
+    assert_eq!(
+        apply(&mut nodes, &[insert(&[0], 2, vec![Node::text("x")])]),
+        Err(ApplyError::OutOfRange)
+    );
+    assert_eq!(
+        apply(&mut nodes, &[delete(&[0], 0, 3)]),
+        Err(ApplyError::OutOfRange)
+    );
+    assert_eq!(apply(&mut nodes, &[delete(&[0], 0, 4)]), Ok(()));
+    assert_eq!(serialize(&nodes), doc("<p/>"));
 }

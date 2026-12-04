@@ -226,9 +226,10 @@ fn merged(nodes: &[Node]) -> Vec<Node> {
 }
 
 fn check<T: std::fmt::Debug>(what: &str, input: &T, test: impl FnOnce()) {
-    if catch_unwind(AssertUnwindSafe(test)).is_err() {
-        panic!("{what} failed for {input:?}");
-    }
+    assert!(
+        catch_unwind(AssertUnwindSafe(test)).is_ok(),
+        "{what} failed for {input:?}"
+    );
 }
 
 /// A list item that does not start with a paragraph, which conform gives
@@ -261,7 +262,9 @@ fn reads_consistently(nodes: &[Node]) {
     assert_eq!(mentions(&conformed), mentions(nodes), "mentions");
     assert_eq!(references(&conformed), references(nodes), "references");
     assert_eq!(from_pm_json(&to_pm_json(nodes)), Ok(conformed), "pm json");
-    let stored = from_stored_json(&to_stored_json(nodes)).expect("stored shape");
+    let Ok(stored) = from_stored_json(&to_stored_json(nodes)) else {
+        panic!("the stored shape reads back");
+    };
     assert_eq!(merged(&stored), merged(nodes), "stored shape");
 }
 
@@ -381,7 +384,7 @@ fn the_rich_diff_applied_gives_the_new_value() {
             // Over a canonical value, the result is the new value exactly.
             let canonical = conform(&old);
             let edits = diff_rich(&canonical, &new);
-            let mut result = canonical.clone();
+            let mut result = canonical;
             apply(&mut result, &edits).expect("the edits fit the tree");
             normalize(&mut result);
             assert_eq!(result, conform(&new), "{edits:?}");
