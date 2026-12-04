@@ -5479,7 +5479,8 @@ progress.image-upload-spinner:indeterminate::-moz-progress-bar {
   }
 }
 
-.rich-text-content .user-mention {
+.rich-text-content .user-mention,
+.expression-text .user-mention {
   padding: 0 3px;
   border-radius: 3px;
   background: var(--accent-soft);
@@ -9016,8 +9017,7 @@ button.automation-add:hover:not(:disabled) {
 }
 
 .automation-code,
-.expression-text,
-.expression-backdrop {
+.expression-text {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
@@ -9421,8 +9421,9 @@ button.automation-add:hover:not(:disabled) {
   }
 }
 
-/* The expression field (FR-AUTO-047–FR-AUTO-049): a text field over a
-   layer of the same text, where what the checker marks is underlined. */
+/* The expression field (FR-AUTO-047–FR-AUTO-049, DR-0069): a small editor
+   of the expression's text and user mentions, where what the checker marks
+   is underlined. A reader's field is a static line of the same. */
 
 .expression-field {
   display: flex;
@@ -9432,17 +9433,17 @@ button.automation-add:hover:not(:disabled) {
   min-width: 0;
 }
 
+/* Floats the suggestions under the field it completes, over what follows. */
 .expression-input {
-  display: grid;
+  position: relative;
   min-width: 0;
 }
 
-.expression-input > :is(pre, textarea) {
-  grid-area: 1 / 1;
+.expression-editor[hidden] {
+  display: none;
 }
 
-.expression-text,
-.expression-backdrop {
+.expression-text {
   box-sizing: border-box;
   width: 100%;
   min-height: 34px;
@@ -9450,58 +9451,47 @@ button.automation-add:hover:not(:disabled) {
   padding: 7px 9px;
   border: 1px solid var(--border);
   border-radius: 5px;
+  background: var(--page);
+  color: var(--text);
   font-size: 13px;
   line-height: 1.45;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.expression-backdrop {
-  overflow: hidden;
-  border-color: transparent;
-  background: var(--page);
-  color: transparent;
+.expression-text:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.expression-text p {
+  margin: 0;
+}
+
+.expression-text.is-empty::before {
+  content: attr(data-placeholder);
+  float: inline-start;
+  height: 0;
+  color: var(--muted);
   pointer-events: none;
 }
 
-.expression-text {
-  height: 100%;
-  overflow: hidden;
+.expression-static[aria-disabled="true"] {
   background: transparent;
-  color: var(--text);
-  resize: none;
 }
 
 .expression-field.invalid .expression-text {
   border-color: var(--bad);
 }
 
-/* Not colour alone: a wavy line under what is wrong, and its message
-   below the field (highlight-text-ranges). */
-::highlight(automation-error) {
-  text-decoration: underline wavy var(--bad);
-}
-
-::highlight(automation-warning) {
-  text-decoration: underline dotted var(--muted);
-}
-
-.expression-mark {
-  background: none;
-  color: transparent;
-}
-
-.expression-mark.error {
-  text-decoration: underline wavy var(--bad);
-}
-
+/* Not colour alone: a wavy line under what is wrong, text or a mention,
+   and its message below the field. An error is read after a warning. */
 .expression-mark.warning {
   text-decoration: underline dotted var(--muted);
 }
 
-/* Floats under the field it completes, over what follows. */
-.expression-input {
-  position: relative;
+.expression-mark.error {
+  text-decoration: underline wavy var(--bad);
 }
 
 .expression-popup {

@@ -1,6 +1,10 @@
 import { fireEvent, render, screen, within } from '@testing-library/svelte'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Checked, Completion, DslType } from '@/lib/models/automations'
+import type { Checked, Completion, Diagnostic, DslType } from '@/lib/models/automations'
+import { userCall } from '@/lib/models/expressionDocument'
+import { userId } from '@/lib/models/ids'
+import type { MentionUser } from '@/lib/models/users'
+import { loadedExpressionField, writeExpression } from '@/test/expressionField'
 import ExpressionField from './ExpressionField.svelte'
 
 /*
@@ -9,9 +13,21 @@ import ExpressionField from './ExpressionField.svelte'
  * Escape closes the list and nothing else); once the writer pauses or
  * leaves the field, each problem is marked where it is and said below the
  * field, and the type the expression gives is shown.
+ *
+ * DR-0069: `@` lists the users, the writer first, and picking one writes
+ * `user("<id>")` (FR-AUTO-109); a stored `user("<id>")` shows as a mention
+ * with the user's current name, or `@unknown user`, and a rename changes the
+ * mention and not the expression; a problem on a mention marks the mention
+ * (FR-AUTO-110). Caret, keys, paste, and undo in Chromium:
+ * `ExpressionField.browser.test.ts`.
  */
 
 const env: Record<string, DslType> = { status: { type: 'string' } }
+
+const ADA = userId('0b7e3f4a-9c2d-4e1f-8a6b-5c4d3e2f1a0b')
+const BOB = userId('1c8f4a5b-0d3e-4f2a-9b7c-6d5e4f3a2b1c')
+const ada: MentionUser = { id: ADA, username: 'ada_l', first_name: 'Ada', last_name: 'Lovelace' }
+const bob: MentionUser = { id: BOB, username: 'bob' }
 
 const completions: Completion[] = [
   { label: 'contains', kind: 'function', detail: 'text → a boolean', info: 'Whether it holds the text.', insert: 'contains(', from: 7, to: 7 },
@@ -19,19 +35,23 @@ const completions: Completion[] = [
 ]
 
 function checked(expression: string): Checked {
-  return expression.includes('nope')
-    ? {
-        type: { type: 'any' },
-        type_name: 'anything',
-        understood: true,
-        diagnostics: [
-          { from: 0, to: 4, severity: 'error', message: '‘nope’ is not a value of this automation' },
-        ],
-      }
+  const diagnostics: Diagnostic[] = []
+  const nope = expression.indexOf('nope')
+  if (nope >= 0) {
+    diagnostics.push({ from: nope, to: nope + 4, severity: 'error', message: '‘nope’ is not a value of this automation' })
+  }
+  const at = expression.indexOf('@')
+  if (at >= 0) diagnostics.push({ from: at, to: at + 1, severity: 'error', message: '‘@’ is no expression' })
+  const user = expression.indexOf('user(')
+  if (user >= 0 && expression.includes('owner + ')) {
+    diagnostics.push({ from: user, to: user + userCall(ADA).length, severity: 'error', message: 'a user cannot be added' })
+  }
+  return diagnostics.length > 0
+    ? { type: { type: 'any' }, type_name: 'anything', understood: true, diagnostics }
     : { type: { type: 'boolean' }, type_name: 'a boolean', understood: true, diagnostics: [] }
 }
 
-function setup(value = '') {
+function setup(value = '', props: Record<string, unknown> = {}) {
   const onchange = vi.fn()
   const check = vi.fn((expression: string) => checked(expression))
   const complete = vi.fn((expression: string) => (expression.endsWith('.') ? completions : []))
@@ -43,17 +63,23 @@ function setup(value = '') {
     check,
     complete,
     onchange,
+    ...props,
   })
-  const field = screen.getByRole('textbox', { name: 'If 1' }) as HTMLTextAreaElement
-  return { onchange, check, complete, field, ...view }
+  return { onchange, check, complete, ...view }
 }
 
-async function type(view: ReturnType<typeof setup>, value: string): Promise<void> {
-  await fireEvent.input(view.field, { target: { value } })
+async function loaded(view: ReturnType<typeof setup>) {
+  const field = await loadedExpressionField('If 1')
+  return { ...view, field }
+}
+
+type Loaded = Awaited<ReturnType<typeof loaded>>
+
+async function type(view: Loaded, value: string): Promise<void> {
+  await writeExpression(view.field, value)
   // The owner keeps the value; hand it back as the page does.
   await view.rerender({ value })
-  view.field.setSelectionRange(value.length, value.length)
-  await Promise.resolve()
+  await vi.advanceTimersByTimeAsync(0)
 }
 
 describe('ExpressionField', () => {
@@ -64,10 +90,10 @@ describe('ExpressionField', () => {
     vi.useRealTimers()
   })
 
+  // FR-AUTO-049
   it('lists what can be written and writes the chosen one', async () => {
-    const view = setup()
+    const view = await loaded(setup())
     await type(view, 'status.')
-    await vi.advanceTimersByTimeAsync(0)
     const list = screen.getByRole('listbox', { name: 'Suggestions' })
     const options = within(list).getAllByRole('option')
     expect(options.map((option) => option.textContent?.replace(/\s+/g, ' ').trim())).toEqual([
@@ -76,6 +102,7 @@ describe('ExpressionField', () => {
     ])
     expect(options[0]).toHaveAttribute('aria-selected', 'true')
     expect(view.field).toHaveAttribute('aria-activedescendant', options[0].id)
+    expect(view.field).toHaveAttribute('aria-controls', list.id)
     expect(screen.getByText('Whether it holds the text.')).toBeInTheDocument()
 
     await fireEvent.keyDown(view.field, { key: 'ArrowDown' })
@@ -84,10 +111,10 @@ describe('ExpressionField', () => {
     expect(view.onchange).toHaveBeenLastCalledWith('status.lower()')
   })
 
+  // FR-AUTO-049
   it('closes the list with Escape and keeps the key from the dialog', async () => {
-    const view = setup()
+    const view = await loaded(setup())
     await type(view, 'status.')
-    await vi.advanceTimersByTimeAsync(0)
     expect(screen.getByRole('listbox')).toBeInTheDocument()
     // A prevented Escape is no request to close the dialog around it.
     expect(await fireEvent.keyDown(view.field, { key: 'Escape' })).toBe(false)
@@ -96,29 +123,30 @@ describe('ExpressionField', () => {
     expect(await fireEvent.keyDown(view.field, { key: 'Escape' })).toBe(true)
   })
 
+  // FR-AUTO-049
   it('marks and says a problem once the writer pauses, not at every key', async () => {
-    const view = setup()
+    const view = await loaded(setup())
     await type(view, 'nope == 1')
     expect(view.field).toHaveAttribute('aria-invalid', 'false')
     expect(screen.queryByText(/is not a value/)).toBeNull()
+    expect(view.field.getAttribute('aria-describedby')).not.toContain('findings')
     await vi.advanceTimersByTimeAsync(600)
     expect(view.field).toHaveAttribute('aria-invalid', 'true')
     const finding = screen.getByText('‘nope’ is not a value of this automation')
     expect(view.field.getAttribute('aria-describedby')).toContain(finding.closest('ul')?.id)
-    // Where it is: the name, underlined on the layer behind the field.
-    const mark = view.container.querySelector('mark.expression-mark.error')
+    // Where it is: the name, underlined in the field.
+    const mark = view.field.querySelector('.expression-mark.error')
     expect(mark).toHaveTextContent('nope')
   })
 
-  // The list opens on a word or after a `.`, never on an empty place,
-  // where Enter and Tab stay the field's own.
+  // FR-AUTO-049: the list opens on a word or after a `.`, never on an
+  // empty place, where Enter and Tab stay the field's own.
   it('opens no list where nothing is being written', async () => {
-    const view = setup()
+    const view = await loaded(setup())
     view.complete.mockImplementation(() => completions.map((entry) => ({ ...entry, from: 18, to: 18 })))
     await fireEvent.focus(view.field)
     expect(screen.queryByRole('listbox')).toBeNull()
     await type(view, 'status == "Done" ')
-    await vi.advanceTimersByTimeAsync(0)
     expect(screen.queryByRole('listbox')).toBeNull()
     expect(await fireEvent.keyDown(view.field, { key: 'Tab' })).toBe(true)
     expect(view.onchange).toHaveBeenLastCalledWith('status == "Done" ')
@@ -127,8 +155,9 @@ describe('ExpressionField', () => {
     expect(screen.getByRole('listbox')).toBeInTheDocument()
   })
 
+  // FR-AUTO-049
   it('says nothing of a sound expression, and shows a save\'s problems', async () => {
-    const view = setup('status.contains("x")')
+    const view = await loaded(setup('status.contains("x")'))
     expect(view.container.querySelector('.expression-findings')?.textContent?.trim()).toBe('')
     expect(view.container.querySelector('.expression-type')?.textContent?.trim()).toBe('')
     expect(view.field).toHaveAttribute('aria-invalid', 'false')
@@ -137,10 +166,76 @@ describe('ExpressionField', () => {
     expect(screen.getByText('is empty')).toBeInTheDocument()
   })
 
+  // FR-AUTO-049
   it('shows problems at once on leaving the field', async () => {
-    const view = setup()
+    const view = await loaded(setup())
     await type(view, 'nope')
     await fireEvent.blur(view.field)
     expect(screen.getByText('‘nope’ is not a value of this automation')).toBeInTheDocument()
+  })
+
+  // FR-AUTO-110
+  it('shows a stored user as a mention with their current name, and a rename changes only the mention', async () => {
+    const value = `owner == ${userCall(ADA)}`
+    const view = setup(value, { users: [ada] })
+    // The static line, before the editor is loaded, already draws it.
+    expect(screen.getByRole('textbox', { name: 'If 1' })).toHaveTextContent('owner == @ada_l')
+    const { field } = await loaded(view)
+    expect(field).toHaveTextContent('owner == @ada_l')
+    expect(field.querySelector('.user-mention')).toHaveAttribute('data-user-id', ADA)
+
+    await view.rerender({ users: [{ ...ada, username: 'ada' }] })
+    expect(field).toHaveTextContent('owner == @ada')
+    expect(field).not.toHaveTextContent('@ada_l')
+    expect(view.onchange).not.toHaveBeenCalled()
+  })
+
+  // FR-AUTO-110
+  it('shows an id no user has as an unknown user, to a reader too', async () => {
+    const value = `owner == ${userCall(BOB)}`
+    const reader = setup(value, { users: [ada], disabled: true })
+    const line = screen.getByRole('textbox', { name: 'If 1' })
+    expect(line).toHaveTextContent('owner == @unknown user')
+    expect(line).toHaveAttribute('aria-disabled', 'true')
+    expect(reader.container.querySelector('.ProseMirror')).toBeNull()
+    reader.unmount()
+
+    const { field } = await loaded(setup(value, { users: [ada] }))
+    expect(field).toHaveTextContent('owner == @unknown user')
+  })
+
+  // FR-AUTO-049, FR-AUTO-110: a problem over `user("<id>")` marks the
+  // mention, and one after it marks the right text.
+  it('marks a problem on a mention and after it', async () => {
+    const value = `owner + ${userCall(ADA)} && nope`
+    const { field } = await loaded(setup(value, { users: [ada] }))
+    const mention = field.querySelector('.user-mention')
+    expect(mention).toHaveClass('expression-mark', 'error')
+    const marks = [...field.querySelectorAll('.expression-mark.error')].filter((mark) => mark !== mention)
+    expect(marks.map((mark) => mark.textContent)).toEqual(['nope'])
+  })
+
+  // FR-AUTO-109
+  it('lists the users after @, the writer first, and writes the one picked by their id', async () => {
+    const view = await loaded(setup('', { users: [ada, bob], currentUser: bob }))
+    await type(view, 'owner == @')
+    const list = screen.getByRole('listbox', { name: 'Users' })
+    expect(within(list).getAllByRole('option')).toEqual([
+      within(list).getByRole('option', { name: '@bob you' }),
+      within(list).getByRole('option', { name: 'Ada Lovelace @ada_l' }),
+    ])
+    // What is typed after the @ narrows it.
+    await type(view, 'owner == @lov')
+    const options = within(screen.getByRole('listbox', { name: 'Users' })).getAllByRole('option')
+    expect(options).toHaveLength(1)
+    // While a user is picked, `@lov` is no problem.
+    await vi.advanceTimersByTimeAsync(600)
+    expect(screen.queryByText('‘@’ is no expression')).toBeNull()
+    expect(view.field).toHaveAttribute('aria-invalid', 'false')
+
+    await fireEvent.keyDown(view.field, { key: 'Enter' })
+    expect(view.onchange).toHaveBeenLastCalledWith(`owner == ${userCall(ADA)}`)
+    expect(screen.queryByRole('listbox')).toBeNull()
+    expect(view.field).toHaveTextContent('owner == @ada_l')
   })
 })

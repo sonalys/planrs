@@ -4,6 +4,7 @@
   import ScheduleField from './ScheduleField.svelte'
   import ValueTreePicker from './ValueTreePicker.svelte'
   import { referenceDisplayAccess } from '@/lib/app/access.svelte'
+  import { authState } from '@/lib/app/auth.svelte'
   import { pageBlock } from '@/lib/app/automationValues.svelte'
   import { pagePropertiesState } from '@/lib/app/pageProperties.svelte'
   import { referencesState } from '@/lib/app/references.svelte'
@@ -516,6 +517,8 @@
             placeholder="task.checked && status != &quot;Done&quot;"
             disabled={!canEdit}
             problems={partProblems('condition', index)}
+            users={valueLook.users}
+            currentUser={authState.currentUserSummary}
             {check}
             {complete}
             onchange={(next) => (edited.conditions[index] = next)}
@@ -566,6 +569,8 @@
                 placeholder="tasks.filter(|t| !t.checked)"
                 disabled={!canEdit}
                 problems={partProblems('action', index)}
+                users={valueLook.users}
+                currentUser={authState.currentUserSummary}
                 {check}
                 {complete}
                 onchange={(next) => (action.list = next)}
@@ -607,6 +612,8 @@
                     ariaLabel={`${label}: expression`}
                     placeholder={`!${action.item || 'item'}.checked`}
                     disabled={!canEdit}
+                    users={valueLook.users}
+                    currentUser={authState.currentUserSummary}
                     {check}
                     {complete}
                     onchange={(next) => (write.value = next)}
@@ -663,6 +670,8 @@
             placeholder={action.kind === 'set' ? 'count + 1' : 'today'}
             disabled={!canEdit}
             problems={partProblems('action', index)}
+            users={valueLook.users}
+            currentUser={authState.currentUserSummary}
             {check}
             {complete}
             onchange={(next) => (action.value = next)}
