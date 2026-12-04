@@ -202,9 +202,12 @@ Rules that make this a format and not a description of Tiptap:
   `MAX_TYPE_DEPTH` less the depth of the containers above the value (one
   for a body's `section`, two for a label's `label` and `doc`), so a parsed
   value always fits where it is written. Input over `MAX_FIELD_BYTES` is
-  refused: the write fails and nothing is stored, as markup or as text. The
-  parser never panics, never recurses, and runs in time linear in its
-  input.
+  refused: the write fails and nothing is stored, as markup or as text; so
+  is a well-formed document whose value is past the mark budget or whose
+  canonical form is over `MAX_FIELD_BYTES` (both below), which is never read
+  as literal text. The parser never panics and never recurses; its time is
+  linear in its input and in the value it reads, which the mark budget
+  bounds by a fixed multiple of the size limit.
 
 Settled with package 1 (the crate `planrs-richtext`):
 
@@ -227,15 +230,21 @@ Settled with package 1 (the crate `planrs-richtext`):
   changes nothing.
 - **Names are ASCII and escaped one way.** A name (of an element, an
   attribute, or a mark key) is spelled as it is when it holds only ASCII
-  letters, digits, and `-` and starts with a letter; any other byte of its
-  UTF-8 is `_` and two upper-case hex digits (`_2B` for `+`, `_5F` for `_`),
-  a leading digit or `-` included, and the empty name is `_`. An element
-  named like a mark has its first byte escaped (`_62` is an element `b`). A
-  mark key the format does not list, a suffixed one too, is `_-` and its
-  escaped bytes (y-tiptap's `b--aB3+/x=Q` is `<_-b--aB3_2B_2Fx_3DQ>`), which
-  no element name spells. No name holds a colon, so a namespace-aware
-  parser reads the form; nothing stored is dropped or unwrapped when
-  spelled.
+  letters, digits, and `-`, starts with a letter, and does not start with
+  `xml` in any case; any other byte of its UTF-8 is `_` and two upper-case
+  hex digits (`_2B` for `+`, `_5F` for `_`), a leading digit or `-`
+  included, and the empty name is `_`. An element named like a mark, and a
+  name starting with `xml` (`xmlns` too), has its first byte escaped (`_62`
+  is an element `b`, `_78mlns` an attribute `xmlns`). A mark key the format
+  does not list, a suffixed one too, is `_-` and its escaped bytes when its
+  value is an object of strings (y-tiptap's `b--aB3+/x=Q` is
+  `<_-b--aB3_2B_2Fx_3DQ>`), and `_--` and its escaped bytes with the value's
+  JSON as the one attribute `json` otherwise (`<_--k json="true">`), so it
+  reads back as stored; neither prefix is any element's spelling. No name
+  holds a colon, so a namespace-aware parser reads the form; nothing stored
+  is dropped or unwrapped when spelled. Only a name's canonical spelling is
+  read (`<_70>`, `<_-b>`, `_61lign` are malformed), and an end tag is its
+  start tag's name as written.
 - **Spelling.** An element with no children is written `<x/>`, and the
   empty value `<rich-text v="1"/>`; the root holds `v="1"` and nothing
   else. A mark stays open across an element with nothing inside, so a mark
@@ -244,8 +253,13 @@ Settled with package 1 (the crate `planrs-richtext`):
   always-stored one) or not at all (an optional one), so a no-op round trip
   never turns `level: "2"` into 2 or `user: 5` into a mention, and handing
   back what was read writes nothing. A known mark is spelled as it reads,
-  or not at all; any other attribute or mark as stored, a value of a type
-  the vocabulary does not pin as its JSON, read back as a string.
+  or not at all; any other attribute as stored (a value that is not a
+  string as its JSON, read back as a string), and any other mark as stored
+  (above). The parser reads the same way: a known attribute or mark as it
+  reads, and runs with equal marks as one run. So a value spells back as
+  itself: `parse(serialize(t))` is `t` for every value `parse` or
+  `from_pm_json` accepts, and `from_pm_json` gives what its JSON's XML
+  spelling reads as, under the same limits.
 - **XML any parser reads.** Text escapes `&`, `<`, `>`, `"`, and a carriage
   return (`&#xD;`); an attribute value also a tab (`&#x9;`) and a line break
   (`&#xA;`), which XML would read as spaces. The characters XML 1.0 forbids
@@ -255,8 +269,13 @@ Settled with package 1 (the crate `planrs-richtext`):
   as literal text without it.
 - **What the parser reads.** Elements, attributes in double or single
   quotes, text, the five named character references, and decimal and hex
-  numeric ones; a comment, CDATA, a processing instruction, or a
-  declaration is malformed. XML whitespace around the root is allowed. Text
+  numeric ones with any number of leading zeros (the value checked); a
+  comment, CDATA, a processing instruction, or a declaration is malformed.
+  Input is normalized as XML normalizes it, so this parser and any XML
+  parser agree: a carriage return in text, with the line break after it,
+  is a line break, and a tab, line break, or carriage return in an
+  attribute value is a space (references are not normalized). XML
+  whitespace around the root is allowed. Text
   of only spaces, tabs, and line breaks in an element that holds blocks is
   formatting and is not read; a stored run of only whitespace there is
   spelled as character references (`&#x20;`), which are read.
@@ -279,12 +298,17 @@ Settled with package 1 (the crate `planrs-richtext`):
   for XML, an error for ProseMirror JSON) when it is deeper than that as
   written or as `conform` reads it (text loose in a list reads two levels
   deeper, as a list item's paragraph). Mark elements are no level of the
-  stored tree; they nest at most 64 deep around one text.
-- **A mark budget.** The mark values a parsed value's runs carry, all told,
-  may be at most 16 times the input plus 64 KiB (each run is charged the
-  bytes of the mark tags that cover it); past that the input reads as
-  literal text, so parsing, the canonical form, and every reader stay
-  linear in the input.
+  stored tree, and their nesting has no limit of its own: the mark budget
+  bounds what marks cost, so a run with any number of marks reads back.
+- **A mark budget.** The marks a value's runs carry, all told, may be at
+  most 16 times the size limit: each run is charged the bytes of its marks'
+  keys and values plus 16 for each mark, counted on the value read, not on
+  how it was written, so a value and its canonical form are charged alike.
+  A well-formed input past the budget is refused (the parser stops copying
+  marks there and only checks the rest), and so is one whose canonical form
+  is over the size limit. Every reader of a parsed value (its ProseMirror
+  JSON included, which repeats a mark on each run) stays within a fixed
+  multiple of the size limit.
 - **Plain text.** Blocks are separated by one line break, so an empty `p` is
   an empty line; `hr` reads as nothing; inline nodes between blocks read as
   a paragraph of their own, and as nothing when they hold no character; an
@@ -303,21 +327,47 @@ Settled with package 1 (the crate `planrs-richtext`):
 - **Diff.** Inserted characters take the marks of the character before them
   in the same block (none at its start or in a `pre`). Mark changes are
   worked out once per span of characters that share their stored and new
-  marks; they leave unknown keys alone and remove every key that reads as a
-  removed mark (its suffixed keys, and one a removed `code` was hiding). An
-  inline unknown element is edited inside when the change lies wholly in
-  its runs, and replaced across its edge. An unknown block is never removed
-  by a diff that keeps a block in its place: one holding only runs takes
-  one line of plain text inside; a line break keeps it with the text before
-  the break and puts what follows in a new `p` after it; emptying leaves it
-  empty, with the empty line as a `p` after it; any other block in its
-  place empties it and follows it. A plain-text change across blocks
-  removes the blocks it covers and keeps an ancestor of the last block that
-  holds more after it, with what it held before that block removed, so a
-  list item may be left without its first paragraph; readers tolerate it.
+  marks, each stored run read once however many spans it meets; they leave
+  unknown keys alone and remove every key that reads as a removed mark (its
+  suffixed keys, and one a removed `code` was hiding); with `code` wanted,
+  the marks that showed are removed, so the write is canonical. An inline
+  unknown element is edited inside when the change lies wholly in its runs,
+  and replaced across its edge. An unknown block is never removed by a
+  diff: one holding only runs takes one line of plain text inside; a line
+  break keeps it with the text before the break and puts what follows in a
+  new `p` after it; emptying leaves it empty, with the empty line as a `p`
+  after it; any other block in its place, a rewrite by the plain diff, and
+  a range the diff removes (the extra blocks of a gap, the middle of a
+  capped diff, the blocks a plain-text join covers) empty it and keep it,
+  a new block following it. Only an unknown block nested in a known block
+  the diff removes goes with that block. A plain-text change across blocks
+  removes the known blocks it covers and keeps an ancestor of the last
+  block that holds more after it, with what it held before that block
+  removed, so a list item may be left without its first paragraph; readers
+  tolerate it. A diff that cannot be addressed in the tree is an error,
+  never a shortened list of edits.
 - **Diff cost.** Myers' trace keeps O(D²) memory, at most about 8 MB at the
   1,000-edit cap, and the alignment takes O((N + M)·D) comparisons; the
-  rest of a diff is linear in the values it reads.
+  rest of a diff is linear in the values it reads: each parent's spans are
+  read once, as far as the changes need, a child is found by binary search,
+  and formatting is performed a text at a time.
+- **Notes for the bridge to Yrs.** A Yjs embed is one position of its
+  text, and `from_stored_json` skips embeds, so a text holding one reads
+  with offsets short of Yrs's: the bridge treats such a text as a misfit
+  rather than diff it. The diff runs on the tree as stored: normalizing
+  first (merging adjacent texts or runs) would move child indexes and
+  offsets away from Yrs's. An `InsertText` is performed with
+  `insert_with_attributes`, its marks given whole and every mark around it
+  that it lacks given as `null`, so it takes exactly its marks, not its
+  neighbour's. `apply` performs edits one by one, and an error part way
+  leaves the earlier ones done: the bridge performs a diff in one
+  transaction and drops it on error. A plain-text write may add a `p` (or a
+  `li` and its `p`) beside an unknown block or in a list, one or two levels
+  deeper than what it replaces: at the deepest level a foreign tree
+  reaches, the bridge checks the depth of what it inserts and refuses the
+  write rather than send an update the server would refuse. Block keys
+  (each block's canonical spelling) are compared as strings; for large
+  values the bridge may intern them.
 
 ### (c) Editors are adapters
 
@@ -484,7 +534,8 @@ binding and is not diffed.
 Following DR-0067: planrs's writers never store a name the vocabulary
 lacks (b), but another client may. What is already stored is kept: an
 element, attribute, or mark key the vocabulary lacks is never removed or
-renamed by a core write that does not remove the block holding it. An
+renamed by a core write that does not remove the block holding it, and a
+diff never removes an unknown block: it empties it and keeps it (b). An
 unknown element reads as its text, and a diff matches it by that text, so a
 writer who hands back what it read leaves it as stored, and an edit of that
 text is made inside it. An unknown attribute and an unknown mark key are
@@ -552,7 +603,10 @@ them, unread; a root costs memory, not correctness.
   `main` changed or went: the manifest is append-only against `main`.
   Before that, fixtures may change as the adapter is made to conform.
 - The serializer's canonical form round-trips: canonical → tree →
-  canonical is the identity, for every fixture.
+  canonical is the identity, for every fixture, and tree → canonical →
+  tree is the identity for every tree the parser gives; a fixture's
+  `.tree.json` is what its input reads as (a known value of the wrong type
+  read as its default, runs with equal marks merged).
 - **The format is additive-only.** A new element, attribute, or mark is
   added to `names.json` with fixtures of its own; changing or removing what
   a name means takes a new version directory (`v2/`), a
@@ -604,9 +658,10 @@ DR-0060 stage 3 (table rows and cells) builds on:
   deletes and reinserts an item's content.
 - **Diffs are bounded**: the shortest edit script stops at 1,000 edits, so
   a diff's memory stays O(D²), at most about 8 MB, and its time
-  O((N + M)·D), whatever the value; marks are worked out once per run, and
-  a parsed value carries at most 16 times its input plus 64 KiB of marks,
-  so a diff's cost is bounded by what it reads (package 1, (b)).
+  O((N + M)·D), whatever the value; marks are worked out once per run, a
+  parsed value carries at most 16 times the size limit of marks, and edits
+  are addressed and performed in work linear in what they touch, so a
+  diff's cost is bounded by what it reads (package 1, (b)).
 - **Per-update composition stays cheap**: `get_properties` runs after every
   applied update (`src/workspace_core.rs:134-165`), so composition is per
   changed prefix (an update recomposes only the properties whose paths it

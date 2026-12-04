@@ -10,7 +10,9 @@
 //!   `<rich-text v="1">…</rich-text>`, a 1:1 spelling of the tree. The
 //!   parser is total, bounded, all-or-nothing, and never recurses: anything
 //!   that is not such a document, or is malformed or too deep, reads whole
-//!   as literal text;
+//!   as literal text, and a well-formed one past the mark budget or whose
+//!   canonical form is past the size limit is refused; what it reads spells
+//!   back as itself;
 //! - [`conform`], what an input reads as in the format (an unknown element
 //!   becomes its text, an unknown attribute or mark is dropped, a value of
 //!   the wrong type reads as its default), and [`is_canonical_v1`], the
