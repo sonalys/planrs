@@ -721,6 +721,13 @@ uses other documents runs beside the write, is
 
 ## Open questions
 
+- Gaining or losing an entry or a row as a trigger (DR-0065, step 5) is
+  not built: only the device that changed a checklist's or a table's
+  members may run it, and the device tells its own changes from others'
+  only for property writes (`takeLocalChanges`). The core would record a
+  local transaction's membership changes too (a checklist's annotations,
+  a table's rows) before such a trigger is offered.
+
 - Should a scheduled automation keep running after its author leaves the
   workspace, under another member, or under the page's owner? Today it
   fails (`FR-AUTO-022`) until a writer changes its definition, or turns it

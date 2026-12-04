@@ -82,8 +82,9 @@ out lambdas. Lifting it must not let an expression run indefinitely.
   the server or the core); schedules still use only the page's own
   properties.
 - **Follow-up** — gains and loses an entry or a row as triggers (step 5)
-  need device hooks where membership changes; `sort_by` and per-field
-  aggregation helpers may come later.
+  need the core to record a local transaction's membership changes, as it
+  records its property writes, so only the device that made the change
+  runs them; `sort_by` and per-field aggregation helpers may come later.
 
 ## Alternatives considered
 
