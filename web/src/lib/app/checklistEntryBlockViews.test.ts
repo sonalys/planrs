@@ -33,6 +33,8 @@ const fake = vi.hoisted(() => {
     }) => void
   }
   const sockets: FakeSocket[] = []
+  /** When set, access is decided by the real model, not as readable. */
+  const access = { real: false }
   class FakeSocket {
     closed = false
     constructor(
@@ -53,7 +55,7 @@ const fake = vi.hoisted(() => {
       return new Promise(() => {})
     }
   }
-  return { sockets, FakeSocket }
+  return { sockets, FakeSocket, access }
 })
 
 vi.mock('@/lib/api/socket', async (importOriginal) => ({
@@ -61,17 +63,32 @@ vi.mock('@/lib/api/socket', async (importOriginal) => ({
   DocumentSocket: fake.FakeSocket,
 }))
 // The viewed page and the page an entry points at are readable; the test
-// has no access snapshot for them.
-vi.mock('@/lib/models/referenceAccess', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@/lib/models/referenceAccess')>()),
-  referenceAccessKind: () => 'readable',
+// has no access snapshot for them. A test that sets `fake.access.real`
+// decides access with the real model.
+vi.mock('@/lib/models/referenceAccess', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@/lib/models/referenceAccess')>()
+  return {
+    ...original,
+    referenceAccessKind: (...args: Parameters<typeof original.referenceAccessKind>) =>
+      fake.access.real ? original.referenceAccessKind(...args) : 'readable',
+  }
+})
+// A page's state read on its own never answers: an entry's values come
+// from its subscription.
+vi.mock('@/lib/api/documentSockets', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/api/documentSockets')>()),
+  readPageState: () => new Promise(() => {}),
 }))
 
 const { pageDocumentState, refreshSnapshot } = await import(
   './pageDocument.svelte'
 )
 const { routingState } = await import('./routing.svelte')
-const { accessState } = await import('./access.svelte')
+const { accessState, resetReferenceAccessOnChange } = await import('./access.svelte')
+const { authState } = await import('./auth.svelte')
+const { connectionState, workspace } = await import('./connection.svelte')
+const { documentsState } = await import('./documents.svelte')
+const { REDACTED_REFERENCE } = await import('@/lib/models/references')
 const { retainViewSource } = await import('./viewSources.svelte')
 const { resolveViewTarget } = await import('./viewSource.svelte')
 const { pageSectionsState } = await import('./pageSections.svelte')
@@ -118,7 +135,89 @@ beforeAll(() => initWasm())
 
 beforeEach(() => {
   fake.sockets.length = 0
+  fake.access.real = false
   accessState.pageCanWrite = true
+})
+
+/**
+ * Open a page holding the checklist block `list` whose entries are
+ * `entries`, as the device that holds it does.
+ */
+function openEntryPage(entries: Array<{ block: Record<string, unknown> }>): WasmCrdtDocument {
+  const document = new WasmCrdtDocument()
+  document.defineShape('page', JSON.stringify(PAGE_TEMPLATE_SECTIONS))
+  document.insertPageBlock(0, JSON.stringify({ id: 'list', type: 'checklist' }))
+  document.addBlocks(JSON.stringify(entries.map(({ block }) => ({ block, parent: 'list' }))))
+  routingState.selectedId = newDocumentId()
+  pageDocumentState.crdt = document
+  pageDocumentState.socket = { sendUpdate: () => {} } as unknown as DocumentSocket
+  refreshSnapshot()
+  return document
+}
+
+describe('an entry whose page the device knows nothing of yet', () => {
+  // FR-CHECK-064, FR-CHECK-065: access the device does not know is no
+  // denial: the page is asked for, the entry shows as not loaded, and it is
+  // decided again once the device knows.
+  it('an entry whose page\'s access is not known yet', async () => {
+    fake.access.real = true
+    const unknown = newDocumentId()
+    const me = newDocumentId()
+    authState.session = { user_id: me, role: 'member' } as never
+    // The member may read the page, once the device knows it is there.
+    accessState.accessRelations = [
+      { subject_id: me, object_type: 'document', object_id: unknown, relation: 'viewer' },
+    ] as typeof accessState.accessRelations
+    connectionState.networkOnline = true
+    documentsState.documents = []
+    accessState.accessControl = null
+    accessState.hydratedDocuments = {}
+    accessState.deniedReferenceIds = {}
+    resetReferenceAccessOnChange()
+    let answer: (found: { document: unknown; fromServer: boolean }) => void = () => {}
+    const lookup = vi
+      .spyOn(workspace, 'lookupDocument')
+      .mockImplementation(() => new Promise((resolve) => (answer = resolve as typeof answer)))
+    openEntryPage([
+      { block: { id: 'e1', type: 'entry', page: { $ref: unknown, label: 'title', done: 'done' } } },
+    ])
+    const row = () => {
+      const item = blockChecklistItems('list')[0]
+      return { label: item?.label, loaded: item?.loaded }
+    }
+
+    syncBlockChecklists()
+    // Asked for, not subscribed to, and not redacted.
+    expect(lookup).toHaveBeenCalledWith(unknown)
+    expect(fake.sockets.some((socket) => socket.documentId === unknown)).toBe(false)
+    expect(row()).toEqual({ label: '', loaded: false })
+    expect(row().label).not.toBe(REDACTED_REFERENCE)
+
+    // The server says what it is: the device may read it, and the entry
+    // reads it by a subscription of its own.
+    answer({
+      document: {
+        id: unknown,
+        created_at: '',
+        updated_at: '',
+        deleted_at: null,
+        properties: { content_type: 'page', title: 'Found' },
+      },
+      fromServer: true,
+    })
+    await vi.waitFor(() => expect(accessState.hydratedDocuments[unknown]).toBeDefined())
+    syncBlockChecklists()
+    socketOf(unknown, 'sections').handlers.onSectionEvent?.({
+      section: 'properties',
+      present: true,
+      value: { title: 'Found', done: { type: 'boolean', value: false } },
+    })
+    await vi.waitFor(() => expect(row()).toEqual({ label: 'Found', loaded: true }))
+    lookup.mockRestore()
+    authState.session = null
+    accessState.accessRelations = []
+    accessState.hydratedDocuments = {}
+  })
 })
 
 describe('a view of a checklist whose entries are blocks of its page', () => {

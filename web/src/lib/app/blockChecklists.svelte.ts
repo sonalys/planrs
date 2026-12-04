@@ -44,7 +44,12 @@ import {
   type PageSectionEntry,
   type ReferenceAnnotation,
 } from '@/lib/models/types'
-import { canReadReference } from './access.svelte'
+import {
+  accessState,
+  canReadReference,
+  ensureReferenceMetadata,
+  referenceAccess,
+} from './access.svelte'
 import { canvasSectionEntry } from './canvasSections.svelte'
 import { connectionState } from './connection.svelte'
 import { noticesState } from './notices.svelte'
@@ -298,6 +303,24 @@ function queueBlockChecklistRefresh(key: string): void {
 const NONE: ReadonlySet<DocumentId> = new Set()
 
 /**
+ * FR-CHECK-064, FR-CHECK-065: what the device knows of its access to the
+ * document `id` an entry shows, placed under `parentId` when it is a part of
+ * a list: `read` when it may read it (or cannot tell, the core being
+ * unavailable), `denied` when its access model or the server says no, and
+ * `unknown` when it has no metadata for it yet, which is no denial.
+ */
+function entryAccess(
+  id: DocumentId,
+  parentId: DocumentId | undefined,
+): 'read' | 'denied' | 'unknown' {
+  if (canReadReference(id, parentId)) return 'read'
+  return referenceAccess(id, parentId) === 'unknown' &&
+    accessState.deniedReferenceIds[id] !== true
+    ? 'unknown'
+    : 'denied'
+}
+
+/**
  * FR-CHECK-064: the unanswered entries to show as not available offline. Only
  * while the network is offline: an entry the server is slow to answer, or
  * that waits for a dropped connection to come back, shows as not loaded.
@@ -375,7 +398,15 @@ function syncBlockChecklistItemSockets(
   for (const annotation of annotations) {
     const id = annotation.$ref
     if (sockets.has(id)) continue
-    if (!canReadReference(id, sourceId)) {
+    const access = entryAccess(id, sourceId)
+    if (access === 'unknown') {
+      // FR-CHECK-064: ask the server what it is; the entry shows as not
+      // loaded meanwhile, and the block is synced again once the device
+      // knows (`syncBlockChecklists` tracks the access it decides).
+      ensureReferenceMetadata(id)
+      continue
+    }
+    if (access === 'denied') {
       redacted.add(id)
       values.set(id, {})
       continue
@@ -1282,9 +1313,11 @@ export function syncBlockChecklists() {
   for (const state of Object.values(entryChecklistsState.checklists)) {
     const key = blockChecklistKey(state.sourceId, state.section)
     wanted.add(key)
-    untrack(() =>
-      watchEntryPages(key, checklistEntryPages(state.entries?.blocks ?? [])),
-    )
+    const pages = checklistEntryPages(state.entries?.blocks ?? [])
+    // FR-CHECK-064: tracked, so a page whose access the device learns (its
+    // metadata arrives, or the access model is rebuilt) is decided again.
+    for (const page of pages) entryAccess(page.$ref, undefined)
+    untrack(() => watchEntryPages(key, pages))
   }
   const stale = [
     ...new Set([

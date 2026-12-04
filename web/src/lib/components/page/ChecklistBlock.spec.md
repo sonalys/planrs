@@ -856,8 +856,9 @@ remain references.
   `checklistEntryBlockViews.test.ts` ("an entry whose page's access is not
   known yet") shows an entry pointing at such a page as not loaded and not
   redacted, asks for that page's access, and shows its values once the
-  access is known (`syncBlockChecklistItemSockets` in
-  `blockChecklists.svelte.ts`, `referenceAccessKind` in `access.svelte.ts`).
+  access is known, deciding access with the real model (`entryAccess` and
+  `syncBlockChecklistItemSockets` in `blockChecklists.svelte.ts`,
+  `ensureReferenceMetadata` in `access.svelte.ts`).
 - `FR-CHECK-073` — `checklistView.test.ts` ("shows an entry field of another
   type as its zero value"); `blockFields.test.ts` reads entries whose fields
   hold arbitrary values (a seeded generator, `web/src/test/arbitraryJson.ts`)
