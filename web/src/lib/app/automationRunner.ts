@@ -160,12 +160,50 @@ function mayRun(
   for (const slot of read) {
     if (slot.document && !canReadReference(slot.document as DocumentId)) return false
   }
+  const written: Slot[] = []
   for (const action of automation.then ?? []) {
-    for (const slot of slotsAt(context, action.handle)) {
-      if (!slot.document ? !pageWritable : !canWriteLocally(slot.document as DocumentId)) return false
+    if (action.kind !== 'for_each') {
+      written.push(...slotsAt(context, action.handle))
+      continue
+    }
+    // FR-AUTO-083: a For each may write in any item of its list.
+    const list = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(action.list)?.[1] ?? ''
+    for (const write of action.then) {
+      const [name, field] = write.handle.split('.', 2).map((part) => part.trim())
+      if (name === action.item.trim() && field !== undefined)
+        written.push(...(members[list] ?? []).flatMap((member) => (member[field] ? [member[field]] : [])))
+      else written.push(...slotsAt(context, write.handle))
     }
   }
+  for (const slot of written) {
+    if (!slot.document ? !pageWritable : !canWriteLocally(slot.document as DocumentId)) return false
+  }
   return true
+}
+
+/**
+ * How a write is told in a notice: by the variable it is, or, for an item
+ * of a list a For each wrote, the list, the item's place, and its field
+ * (FR-AUTO-054: by place, never by what it holds).
+ */
+function writeLabel(
+  automation: Automation,
+  members: Record<string, Array<Record<string, Slot>>>,
+  write: Write,
+): string {
+  for (const [name, list] of Object.entries(members)) {
+    const handle = automation.context?.[name]
+    if (handle?.kind !== 'list') continue
+    for (const [index, member] of list.entries()) {
+      const field = Object.entries(member).find(
+        ([, slot]) => slot.document === write.document && slot.name === write.property,
+      )?.[0]
+      if (field === undefined) continue
+      const place = handle.source?.kind === 'table' ? 'Row' : 'Entry'
+      return `${handle.source?.label ?? name} › ${place} ${index + 1} › ${handle.source?.fields?.[field] ?? field}`
+    }
+  }
+  return locationLabels(automation, [write])[0]
 }
 
 async function run(
@@ -230,7 +268,9 @@ async function run(
       if (await writeDocument(pageId, document, writes)) written.push(...writes)
     }
     if (written.length > 0) {
-      showNotice(`Automation “${name}” changed ${locationLabels(automation, written).join(', ')}`)
+      showNotice(
+        `Automation “${name}” changed ${written.map((write) => writeLabel(automation, members, write)).join(', ')}`,
+      )
     }
   } catch (error) {
     showError(`Automation “${name}” failed: ${errorText(error)}`)

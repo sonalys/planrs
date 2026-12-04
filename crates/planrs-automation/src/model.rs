@@ -424,22 +424,47 @@ pub enum Action {
     Set { handle: String, value: String },
     /// Adds the expression's value at the end of the list the handle holds.
     Append { handle: String, value: String },
+    /// Writes in each item of a list (DR-0065): `list` is a list variable,
+    /// or what `filter` keeps of it; `then` sets or adds to the item's
+    /// fields (`<item>.checked`) or other values, its values reading the
+    /// item by the name `item`. Items in the list's order; no For each
+    /// inside another.
+    ForEach {
+        list: String,
+        item: String,
+        then: Vec<Self>,
+    },
 }
 
 impl Action {
-    /// The handle the action writes.
+    /// The handle a set or an addition writes; none for a For each.
     #[must_use]
-    pub fn handle(&self) -> &str {
+    pub fn handle(&self) -> Option<&str> {
         match self {
-            Self::Set { handle, .. } | Self::Append { handle, .. } => handle,
+            Self::Set { handle, .. } | Self::Append { handle, .. } => Some(handle),
+            Self::ForEach { .. } => None,
         }
     }
 
-    /// The expression of the value it writes.
+    /// The expression of the value a set or an addition writes; none for a
+    /// For each.
     #[must_use]
-    pub fn value(&self) -> &str {
+    pub fn value(&self) -> Option<&str> {
         match self {
-            Self::Set { value, .. } | Self::Append { value, .. } => value,
+            Self::Set { value, .. } | Self::Append { value, .. } => Some(value),
+            Self::ForEach { .. } => None,
+        }
+    }
+
+    /// Every text the action holds: handles, expressions, and a For each's
+    /// list, item, and actions.
+    pub(crate) fn texts(&self) -> Vec<&str> {
+        match self {
+            Self::Set { handle, value } | Self::Append { handle, value } => vec![handle, value],
+            Self::ForEach { list, item, then } => [list.as_str(), item.as_str()]
+                .into_iter()
+                .chain(then.iter().flat_map(Self::texts))
+                .collect(),
         }
     }
 }

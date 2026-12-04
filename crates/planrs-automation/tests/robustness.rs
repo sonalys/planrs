@@ -457,7 +457,17 @@ fn base(expression: &str, when: &Value) -> Value {
         "if": [expression],
         "then": [
             { "kind": "set", "handle": "status", "value": expression },
-            { "kind": "set", "handle": "email", "value": expression }
+            { "kind": "set", "handle": "email", "value": expression },
+            // DR-0065: a write in each item the expression's filter keeps.
+            {
+                "kind": "for_each",
+                "list": "tasks.filter(|t| !t.checked)",
+                "item": "task_item",
+                "then": [
+                    { "kind": "set", "handle": "task_item.label", "value": expression },
+                    { "kind": "append", "handle": "tags", "value": "task_item.label" }
+                ]
+            }
         ]
     })
 }

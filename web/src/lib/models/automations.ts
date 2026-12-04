@@ -81,12 +81,26 @@ export type ScheduleTrigger = { kind: 'schedule' } & (
 
 type AutomationTrigger = { kind: ChangeKind; handle: string } | ScheduleTrigger
 
-interface AutomationAction {
+interface AutomationWrite {
   kind: 'set' | 'append'
   handle: string
   /** A Rhai expression. */
   value: string
 }
+
+/**
+ * Writes in each item of a list (DR-0065, FR-AUTO-083): `list` is a list
+ * variable or what `filter` keeps of it; `then` writes the item's fields
+ * (`task.checked`) or other values, its values reading the item.
+ */
+interface AutomationForEach {
+  kind: 'for_each'
+  list: string
+  item: string
+  then: AutomationWrite[]
+}
+
+type AutomationAction = AutomationWrite | AutomationForEach
 
 export interface Automation {
   name: string
@@ -549,13 +563,26 @@ export type ScheduleBlock = { kind: 'schedule' } & (
 
 type TriggerBlock = { kind: ChangeKind; target: string } | ScheduleBlock
 
-export interface ActionBlock {
+export interface WriteBlock {
   kind: 'set' | 'append'
   /** The path of the value it writes: `status`, `task.checked`. */
   target: string
   /** An expression of the DSL. */
   value: string
 }
+
+/** A For each as the editor holds it (FR-AUTO-083). */
+export interface ForEachBlock {
+  kind: 'for_each'
+  /** The list it goes through: a list variable, or what `filter` keeps. */
+  list: string
+  /** The name its writes call the item by. */
+  item: string
+  /** What it writes in each item; stored as its `then`. */
+  writes: WriteBlock[]
+}
+
+export type ActionBlock = WriteBlock | ForEachBlock
 
 interface DraftVariable {
   name: string
@@ -700,10 +727,61 @@ export function renameVariable(draft: AutomationDraft, index: number, next: stri
   for (const trigger of draft.when) if (trigger.kind !== 'schedule') trigger.target = path(trigger.target)
   draft.conditions = draft.conditions.map((condition) => renameInExpression(condition, old, name))
   for (const action of draft.actions) {
+    if (action.kind === 'for_each') {
+      action.list = renameInExpression(action.list, old, name)
+      // The item's own fields keep its name.
+      for (const write of action.writes) {
+        if (write.target !== action.item && !write.target.startsWith(`${action.item}.`))
+          write.target = path(write.target)
+        write.value = renameInExpression(write.value, old, name)
+      }
+      continue
+    }
     action.target = path(action.target)
     action.value = renameInExpression(action.value, old, name)
   }
   return null
+}
+
+/** The list variable a For each's list starts from, when it names one. */
+function eachList(draft: AutomationDraft, each: ForEachBlock): Extract<AutomationHandle, { kind: 'list' }> | null {
+  const root = /^\s*([A-Za-z_][A-Za-z0-9_]*)/.exec(each.list)?.[1]
+  const handle = root ? draftContext(draft)[root] : undefined
+  return handle?.kind === 'list' ? handle : null
+}
+
+/**
+ * The names a For each's writes may use (FR-AUTO-083): the draft's, and
+ * the item, an object of the list's fields.
+ */
+export function forEachEnv(draft: AutomationDraft, each: ForEachBlock): Record<string, DslType> {
+  const env = draftEnv(draft)
+  const list = eachList(draft, each)
+  const item = each.item.trim()
+  if (item !== '') {
+    const type = list ? handleType(list) : null
+    env[item] = type?.type === 'list' && type.item ? type.item : { type: 'any' }
+  }
+  return env
+}
+
+/**
+ * What a For each's writes may write (FR-AUTO-083): the item's fields,
+ * then each single value of the draft.
+ */
+export function forEachPaths(draft: AutomationDraft, each: ForEachBlock): PathOption[] {
+  const list = eachList(draft, each)
+  const item = each.item.trim()
+  const fields: PathOption[] =
+    list && item !== ''
+      ? Object.entries(list.fields).map(([field, slot]) => ({
+          path: `${item}.${field}`,
+          label: `${item} › ${list.source?.fields?.[field] ?? field}`,
+          type: slotType(slot),
+          single: true,
+        }))
+      : []
+  return [...fields, ...draftPaths(draft).filter((entry) => entry.single)]
 }
 
 /** The context a draft's variables make, by name; a later name wins. */
@@ -770,8 +848,15 @@ export function changeKinds(
 }
 
 /** The type an action's value must give: the target's, or a list's items'. */
-export function actionExpectedType(draft: AutomationDraft, action: ActionBlock): DslType | null {
-  const target = draftPaths(draft).find((entry) => entry.path === action.target && entry.single)
+export function actionExpectedType(
+  draft: AutomationDraft,
+  action: ActionBlock,
+  each?: ForEachBlock,
+): DslType | null {
+  // A For each writes nothing itself: its writes have their types.
+  if (action.kind === 'for_each') return null
+  const paths = each ? forEachPaths(draft, each) : draftPaths(draft)
+  const target = paths.find((entry) => entry.path === action.target && entry.single)
   if (!target || target.type.type === 'any') return null
   if (action.kind === 'set') {
     // Links, colours, pages, members, places, and dictionaries are written
@@ -1099,11 +1184,21 @@ export function draftFromAutomation(id: string, automation: Automation): Automat
         : { kind: trigger.kind, target: trigger.handle },
     ),
     conditions: [...(automation.if ?? [])],
-    actions: (automation.then ?? []).map((action) => ({
-      kind: action.kind,
-      target: action.handle,
-      value: action.value,
-    })),
+    actions: (automation.then ?? []).map(
+      (action): ActionBlock =>
+        action.kind === 'for_each'
+          ? {
+              kind: 'for_each',
+              list: action.list,
+              item: action.item,
+              writes: action.then.map((write) => ({
+                kind: write.kind,
+                target: write.handle,
+                value: write.value,
+              })),
+            }
+          : { kind: action.kind, target: action.handle, value: action.value },
+    ),
   }
 }
 
@@ -1120,11 +1215,22 @@ export function automationFromDraft(draft: AutomationDraft): Automation {
     ),
     if: draft.conditions.map((condition) => condition.trim()),
     // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
-    then: draft.actions.map((action) => ({
-      kind: action.kind,
-      handle: action.target,
-      value: action.value.trim(),
-    })),
+    then: draft.actions.map(
+      (action): AutomationAction =>
+        action.kind === 'for_each'
+          ? {
+              kind: 'for_each',
+              list: action.list.trim(),
+              item: action.item.trim(),
+              // biome-ignore lint/suspicious/noThenProperty: a For each's stored THEN list (DR-0065); an array is no thenable.
+              then: action.writes.map((write) => ({
+                kind: write.kind,
+                handle: write.target,
+                value: write.value.trim(),
+              })),
+            }
+          : { kind: action.kind, handle: action.target, value: action.value.trim() },
+    ),
   }
 }
 

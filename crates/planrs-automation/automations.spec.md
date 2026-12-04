@@ -388,6 +388,15 @@ uses other documents runs beside the write, is
   row of a list an automation watches (the list, or that field of it), the
   system shall run the automation on that device, as for a value of
   another document (`FR-AUTO-044`), reading `old` as each member was.
+- **FR-AUTO-083** The system shall let a writer write in each item of a
+  list with For each: it goes through a list variable or what `filter`
+  keeps of it, names the item, and sets or adds to the item's fields or the
+  automation's single values, its values reading the item; each item it
+  keeps is written in its own document, in the list's order, and the run
+  writes nothing when any write fails. A For each that goes through
+  anything else (a `map` gives values, not the list's items), holds
+  another, or calls its item by a name the automation has, shall be
+  refused.
 
 ### The expression language
 
@@ -646,6 +655,17 @@ uses other documents runs beside the write, is
   any entry fires it, a new label does not, `old` as each was);
   `a_list_overlaps_each_of_its_entries` for the loop rule. Running app: an
   automation counting a checklist's ticked entries runs when one is ticked.
+- `FR-AUTO-083` — `for_each_writes_in_each_item_it_keeps`,
+  `a_for_each_goes_through_a_list_and_writes_its_items` in `src/lib.rs`
+  (only kept items, each in its document, appends building on each other,
+  the listing; what it goes through, its item's name, its writes' targets
+  and types, no For each inside, watching what it writes refused);
+  `a_for_each_writing_what_another_watches_is_named_by_its_write`;
+  `For each` in `web/src/lib/models/automations.test.ts` (the item's
+  fields offered and typed, stored and read back, renamed, checked by the
+  core). Running app: a For each over a checklist's open entries ticks
+  them when a property changes; with another automation watching the
+  ticks, the editor says so as it is built.
 - `NFR-AUTO-002` — `crates/planrs-automation/tests/robustness.rs`: seeded
   rounds of hostile and mutated expressions, lambdas among them, and definitions with values inside dictionaries (checked, completed at any
   place, run with extreme times and values) and definitions and schedules

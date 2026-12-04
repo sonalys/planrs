@@ -9,7 +9,7 @@ use serde::Serialize;
 
 use crate::dsl::Type;
 use crate::engine::{self, Bindings};
-use crate::model::{Action, Automation, Location, Part, Trigger};
+use crate::model::{Action, Automation, Location, Part, Trigger, split_path};
 
 /// The most handles, triggers, conditions, and actions one automation holds.
 pub const MAX_HANDLES: usize = 32;
@@ -115,7 +115,105 @@ fn holds_nul(automation: &Automation) -> bool {
         || automation
             .then
             .iter()
-            .any(|action| nul(action.handle()) || nul(action.value()))
+            .any(|action| action.texts().into_iter().any(nul))
+}
+
+/// The list variable a For each goes through (DR-0065): its name and its
+/// handle, when `list` is one, or what `filter` keeps of one.
+fn each_list<'a>(automation: &'a Automation, list: &str) -> Option<(String, &'a crate::Handle)> {
+    let root = crate::dsl::filtered_list(list)?;
+    let handle = automation.context.get(&root)?;
+    matches!(handle, crate::Handle::List { .. }).then_some((root, handle))
+}
+
+/// Where an action writes (DR-0065): its value, or, in a For each, each
+/// item's field (as the list's) and each other value.
+fn written(automation: &Automation, action: &Action) -> Vec<Location> {
+    match action {
+        Action::Set { handle, .. } | Action::Append { handle, .. } => automation
+            .slot_at(handle)
+            .map_or_default(|slot| vec![slot.location()]),
+        Action::ForEach { list, item, then } => {
+            let list = each_list(automation, list);
+            then.iter()
+                .flat_map(|inner| {
+                    let Some(handle) = inner.handle() else {
+                        return Vec::new();
+                    };
+                    match (split_path(handle), &list) {
+                        ((name, Some(field)), Some((_, list))) if name == item => {
+                            list.list_locations(Some(field)).unwrap_or_default()
+                        }
+                        _ => written(automation, inner),
+                    }
+                })
+                .collect()
+        }
+    }
+}
+
+/// What an action is called in a message: the value it writes, or the
+/// list a For each goes through.
+fn action_target(action: &Action) -> &str {
+    match action {
+        Action::Set { handle, .. } | Action::Append { handle, .. } => handle,
+        Action::ForEach { list, .. } => list,
+    }
+}
+
+/// What the value of a set or an addition to a value of type `ty` must
+/// give: the type for a set, the type of its items for an addition; none
+/// where the write decides (FR-AUTO-018). An addition to no list is an
+/// error.
+fn expected_value(action: &Action, handle: &str, ty: Type) -> Result<Option<Type>, String> {
+    Ok(match (action, ty) {
+        // A link, a colour, a page, a member, a place, and a dictionary
+        // are written as text or as an object: the write decides whether
+        // the value fits (FR-AUTO-018), not the checker.
+        (_, Type::Any)
+        | (
+            Action::Set { .. },
+            Type::Url | Type::Color | Type::Reference | Type::User | Type::Coordinates | Type::Dict,
+        ) => None,
+        (Action::Append { .. }, Type::List { item }) => item.map(|item| *item),
+        (Action::Append { .. }, ty) => {
+            return Err(format!(
+                "adds to '{handle}', which holds {} and not a list",
+                ty.name()
+            ));
+        }
+        (_, ty) => Some(ty),
+    })
+}
+
+/// Problems of one expression: Rhai the engine compiles against
+/// `bindings`, and, as far as the DSL's checker reads it, of the type its
+/// place needs (DR-0063).
+fn check_expression(
+    bindings: &Bindings,
+    env: &crate::dsl::Env,
+    part: Part,
+    expression: &str,
+    expected: Option<&Type>,
+) -> Vec<Problem> {
+    if expression.trim().is_empty() {
+        return vec![Problem::new(part, "is empty")];
+    }
+    if expression.len() > MAX_EXPRESSION_BYTES {
+        return vec![Problem::new(
+            part,
+            format!("an expression holds at most {MAX_EXPRESSION_BYTES} bytes"),
+        )];
+    }
+    if let Err(error) = engine::compile(bindings, expression) {
+        return vec![Problem::new(part, error)];
+    }
+    crate::dsl::check(expression, env, expected)
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.severity == crate::dsl::Severity::Error)
+        .map(|diagnostic| Problem::new(part, diagnostic.message))
+        .collect()
 }
 
 /// The values a trigger watches; none for a schedule or a handle the
@@ -208,26 +306,43 @@ pub fn conflicts(
         }
     }
     for (index, action) in automation.then.iter().enumerate() {
-        let Some(location) = automation
-            .slot_at(action.handle())
-            .map(|slot| slot.location())
-        else {
-            continue;
-        };
-        if let Some((other, _)) = others.iter().find(|(_, analysis)| {
-            analysis
-                .watches
+        // A For each's writes each by its target, in each item.
+        let writes: Vec<(String, Vec<Location>)> = match action {
+            Action::ForEach { list, item, then } => then
                 .iter()
-                .any(|watched| watched.overlaps(&location))
-        }) {
-            problems.push(Problem::new(
-                Part::Action(index),
-                format!(
-                    "writes '{}', which {} watches: one automation would run another",
-                    action.handle(),
-                    name(other)
-                ),
-            ));
+                .map(|inner| {
+                    let only = Action::ForEach {
+                        list: list.clone(),
+                        item: item.clone(),
+                        then: vec![inner.clone()],
+                    };
+                    (
+                        format!("'{}' in each item", inner.handle().unwrap_or_default()),
+                        written(automation, &only),
+                    )
+                })
+                .collect(),
+            _ => vec![(
+                format!("'{}'", action_target(action)),
+                written(automation, action),
+            )],
+        };
+        for (target, locations) in writes {
+            if let Some((other, _)) = others.iter().find(|(_, analysis)| {
+                analysis
+                    .watches
+                    .iter()
+                    .any(|watched| locations.iter().any(|location| watched.overlaps(location)))
+            }) {
+                problems.push(Problem::new(
+                    Part::Action(index),
+                    format!(
+                        "writes {target}, which {} watches: one automation would run another",
+                        name(other)
+                    ),
+                ));
+                break;
+            }
         }
     }
     problems
@@ -440,32 +555,12 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
         }
     }
 
-    let bindings = Bindings::names(automation.context.keys().map(String::as_str));
+    let mut bindings = Bindings::names(automation.context.keys().map(String::as_str));
     let env = automation.env();
-    // An expression must be Rhai the engine compiles, and, as far as the
-    // DSL's checker reads it, give the type its place needs (DR-0063).
-    let check_expression = |part: Part, expression: &str, expected: Option<&Type>| {
-        if expression.trim().is_empty() {
-            return vec![Problem::new(part, "is empty")];
-        }
-        if expression.len() > MAX_EXPRESSION_BYTES {
-            return vec![Problem::new(
-                part,
-                format!("an expression holds at most {MAX_EXPRESSION_BYTES} bytes"),
-            )];
-        }
-        if let Err(error) = engine::compile(&bindings, expression) {
-            return vec![Problem::new(part, error)];
-        }
-        crate::dsl::check(expression, &env, expected)
-            .diagnostics
-            .into_iter()
-            .filter(|diagnostic| diagnostic.severity == crate::dsl::Severity::Error)
-            .map(|diagnostic| Problem::new(part, diagnostic.message))
-            .collect()
-    };
     for (index, condition) in automation.conditions.iter().enumerate() {
         problems.extend(check_expression(
+            &bindings,
+            &env,
             Part::Condition(index),
             condition,
             Some(&Type::Boolean),
@@ -473,52 +568,46 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
     }
     for (index, action) in automation.then.iter().enumerate() {
         let part = Part::Action(index);
-        let Some(slot) = automation.slot_at(action.handle()) else {
-            problems.extend(check_expression(part, action.value(), None));
+        let (handle, value) = match action {
+            Action::Set { handle, value } | Action::Append { handle, value } => (handle, value),
+            Action::ForEach { list, item, then } => {
+                problems.extend(check_for_each(
+                    automation,
+                    &mut bindings,
+                    &env,
+                    part,
+                    (list, item, then),
+                ));
+                analysis.writes.extend(written(automation, action));
+                continue;
+            }
+        };
+        let Some(slot) = automation.slot_at(handle) else {
+            problems.extend(check_expression(&bindings, &env, part, value, None));
             problems.push(Problem::new(
                 part,
                 format!(
-                    "{} '{}', which the context does not name as one value",
-                    match action {
-                        Action::Set { .. } => "sets",
-                        Action::Append { .. } => "adds to",
+                    "{} '{handle}', which the context does not name as one value",
+                    if matches!(action, Action::Set { .. }) {
+                        "sets"
+                    } else {
+                        "adds to"
                     },
-                    action.handle()
                 ),
             ));
             continue;
         };
-        // What the value must be: the target's type for a set, the type of
-        // its items for an addition to a list.
-        let expected = match (action, slot.ty()) {
-            // A link, a colour, a page, a member, a place, and a dictionary
-            // are written as text or as an object: the write decides
-            // whether the value fits (FR-AUTO-018), not the checker.
-            (Action::Set { .. } | Action::Append { .. }, Type::Any)
-            | (
-                Action::Set { .. },
-                Type::Url
-                | Type::Color
-                | Type::Reference
-                | Type::User
-                | Type::Coordinates
-                | Type::Dict,
-            ) => None,
-            (Action::Set { .. }, ty) => Some(ty),
-            (Action::Append { .. }, Type::List { item }) => item.map(|item| *item),
-            (Action::Append { .. }, ty) => {
-                problems.push(Problem::new(
-                    part,
-                    format!(
-                        "adds to '{}', which holds {} and not a list",
-                        action.handle(),
-                        ty.name()
-                    ),
-                ));
-                None
-            }
-        };
-        problems.extend(check_expression(part, action.value(), expected.as_ref()));
+        let expected = expected_value(action, handle, slot.ty()).unwrap_or_else(|problem| {
+            problems.push(Problem::new(part, problem));
+            None
+        });
+        problems.extend(check_expression(
+            &bindings,
+            &env,
+            part,
+            value,
+            expected.as_ref(),
+        ));
         analysis.writes.insert(slot.location());
     }
 
@@ -527,4 +616,103 @@ pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {
     } else {
         Err(problems)
     }
+}
+
+/// FR-AUTO-083 (DR-0065): a For each goes through a list of the automation,
+/// or what `filter` keeps of it; calls its item a name of its own; and
+/// sets or adds to the item's fields or the context's single values, each
+/// value typed with the item in scope. It holds no For each.
+fn check_for_each(
+    automation: &Automation,
+    bindings: &mut Bindings,
+    env: &crate::dsl::Env,
+    part: Part,
+    (list, item, then): (&str, &str, &[Action]),
+) -> Vec<Problem> {
+    let mut problems = Vec::new();
+    let Some((_, crate::Handle::List { fields, .. })) = each_list(automation, list) else {
+        problems.extend(check_expression(bindings, env, part, list, None));
+        problems.push(Problem::new(
+            part,
+            format!(
+                "goes through '{}', which is no list of this automation or what filter keeps of one",
+                list.trim()
+            ),
+        ));
+        return problems;
+    };
+    problems.extend(check_expression(bindings, env, part, list, None));
+    let item = item.trim();
+    if !is_identifier(item) {
+        problems.push(Problem::new(
+            part,
+            format!("'{item}' is no name for the item: letters, digits, and _, not first a digit"),
+        ));
+        return problems;
+    }
+    if RESERVED_NAMES.contains(&item)
+        || !engine::usable_name(item)
+        || automation.context.contains_key(item)
+    {
+        problems.push(Problem::new(
+            part,
+            format!("'{item}' is a name this automation has; call the item something else"),
+        ));
+        return problems;
+    }
+    if then.is_empty() {
+        problems.push(Problem::new(part, "writes nothing in each item"));
+    } else if then.len() > MAX_ACTIONS {
+        problems.push(Problem::new(
+            part,
+            format!("writes at most {MAX_ACTIONS} values in each item"),
+        ));
+    }
+    let mut env = env.clone();
+    env.insert(
+        item.to_owned(),
+        Type::Record {
+            fields: fields
+                .iter()
+                .map(|(name, slot)| (name.clone(), slot.ty()))
+                .collect(),
+        },
+    );
+    for (step, inner) in then.iter().enumerate() {
+        let at = |message: String| Problem::new(part, format!("in each item, {message}"));
+        let (handle, value) = match inner {
+            Action::Set { handle, value } | Action::Append { handle, value } => (handle, value),
+            Action::ForEach { .. } => {
+                problems.push(at(format!(
+                    "write {} is a For each: one cannot hold another",
+                    step + 1
+                )));
+                continue;
+            }
+        };
+        let target = match split_path(handle) {
+            (name, field) if name == item => field
+                .and_then(|field| fields.get(field))
+                .map(crate::model::Slot::ty),
+            _ => automation.slot_at(handle).map(|slot| slot.ty()),
+        };
+        let Some(ty) = target else {
+            problems.push(at(format!(
+                "'{handle}' is neither a field of '{item}' nor one value of this automation"
+            )));
+            continue;
+        };
+        let expected = match expected_value(inner, handle, ty) {
+            Ok(expected) => expected,
+            Err(problem) => {
+                problems.push(at(problem));
+                None
+            }
+        };
+        let found = bindings.with_name(item, |bindings| {
+            check_expression(bindings, &env, part, value, expected.as_ref())
+        });
+        problems.extend(found.into_iter().map(|problem| at(problem.message)));
+    }
+    problems
 }

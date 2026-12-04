@@ -30,6 +30,8 @@ import {
   draftFromAutomation,
   draftPaths,
   draftReport,
+  forEachEnv,
+  forEachPaths,
   handleNameFor,
   handleType,
   identifierFor,
@@ -89,6 +91,16 @@ const log: AutomationHandle = {
   type: 'list',
   item_type: 'date',
   source: { kind: 'property', label: 'Log' },
+}
+/** A checklist whole: its entries, looked up when it runs (DR-0065). */
+const launch: AutomationHandle = {
+  kind: 'list',
+  block: 'b1',
+  fields: {
+    checked: { name: 'done', type: 'boolean' },
+    label: { name: 'title', type: 'string' },
+  },
+  source: { kind: 'checklist', label: 'Launch', block: 'b1', fields: { checked: 'ticked', label: 'label' } },
 }
 /** A checklist entry: its tick and its label, in the entry's document. */
 const task: AutomationHandle = {
@@ -376,6 +388,93 @@ describe('automation variables and drafts', () => {
       ],
     )
     expect(diagnosticSegments('', [])).toEqual([])
+  })
+})
+
+describe('For each', () => {
+  /** Ticks every open entry of the checklist and logs it. */
+  function closeOpen(): AutomationDraft {
+    const draft = newAutomationDraft('a4')
+    draft.name = 'Close open tasks'
+    addVariable(draft, variable(launch))
+    renameVariable(draft, 0, 'tasks')
+    addVariable(draft, variable(status))
+    draft.when = [{ kind: 'changed', target: 'status' }]
+    draft.actions = [
+      {
+        kind: 'for_each',
+        list: 'tasks.filter(|t| !t.checked)',
+        item: 'task',
+        writes: [
+          { kind: 'set', target: 'task.checked', value: 'true' },
+          { kind: 'set', target: 'task.label', value: 'task.label + " (" + status + ")"' },
+        ],
+      },
+    ]
+    return draft
+  }
+
+  // FR-AUTO-081, FR-AUTO-083: a list's type, and a For each's item with
+  // its fields, offered where its writes are written.
+  it('gives the writes of a For each its item', () => {
+    const draft = closeOpen()
+    const [each] = draft.actions
+    if (each.kind !== 'for_each') throw new Error('no For each')
+    expect(typeLabel(handleType(launch))).toBe('list of { checked: yes or no, label: text }')
+    expect(forEachPaths(draft, each).map((entry) => entry.path)).toEqual([
+      'task.checked',
+      'task.label',
+      'status',
+    ])
+    expect(forEachEnv(draft, each).task).toEqual({
+      type: 'record',
+      fields: { checked: { type: 'boolean' }, label: { type: 'string' } },
+    })
+    expect(actionExpectedType(draft, each.writes[0], each)).toEqual({ type: 'boolean' })
+    // A list and its fields are watched, never written whole.
+    expect(draftPaths(draft).filter((entry) => entry.path.startsWith('tasks'))).toMatchObject([
+      { path: 'tasks', single: false },
+      { path: 'tasks.checked', single: false },
+      { path: 'tasks.label', single: false },
+    ])
+  })
+
+  // FR-AUTO-083, FR-AUTO-052: stored as the core reads it, read back, and
+  // renamed with the values it uses; the core accepts it and lists it.
+  it('is stored, renamed, and checked by the core', () => {
+    const draft = closeOpen()
+    const automation = automationFromDraft(draft)
+    expect(automation.then[0]).toEqual({
+      kind: 'for_each',
+      list: 'tasks.filter(|t| !t.checked)',
+      item: 'task',
+      // biome-ignore lint/suspicious/noThenProperty: a For each's stored THEN list (DR-0065); an array is no thenable.
+      then: [
+        { kind: 'set', handle: 'task.checked', value: 'true' },
+        { kind: 'set', handle: 'task.label', value: 'task.label + " (" + status + ")"' },
+      ],
+    })
+    expect(draftFromAutomation('a4', automation).actions).toEqual(draft.actions)
+    const report = analyze(draft)
+    expect(report.problems).toEqual([])
+    expect(report.listing).toContain('for task in tasks.filter(|t| !t.checked) {')
+    expect(report.analysis?.lists).toEqual(['b1'])
+
+    renameVariable(draft, 0, 'todo')
+    renameVariable(draft, 1, 'state')
+    const [each] = draft.actions
+    if (each.kind !== 'for_each') throw new Error('no For each')
+    expect(each.list).toBe('todo.filter(|t| !t.checked)')
+    expect(each.writes[1]).toEqual({
+      kind: 'set',
+      target: 'task.label',
+      value: 'task.label + " (" + state + ")"',
+    })
+    // A write of the wrong type in an item is the For each's problem.
+    each.writes[0].value = '"yes"'
+    expect(analyze(draft).problems).toMatchObject([
+      { part: 'action', index: 0, message: 'in each item, This gives text; yes or no is needed' },
+    ])
   })
 })
 

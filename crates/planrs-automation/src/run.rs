@@ -182,6 +182,15 @@ pub enum Outcome {
     Ran { writes: Vec<Write> },
 }
 
+/// One write a run asks for: where, whether it adds to a list, and the
+/// value.
+struct Planned {
+    part: Part,
+    slot: Slot,
+    append: bool,
+    value: Value,
+}
+
 /// Why an automation could not run. Nothing is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Failure {
@@ -322,38 +331,118 @@ pub fn run_with(
     };
     let mut bindings = Bindings::values(handles, now, &fired.script_value(), (old, old_type))
         .map_err(|error| Failure::one(Part::Definition, error))?;
-    let mut evaluate = |part: Part, expression: &str| {
-        engine::compile(&bindings, expression)
-            .and_then(|ast| engine::evaluate(&mut bindings, &ast))
-            .map_err(|error| Failure::one(part, error))
+    let compile = |bindings: &Bindings, part: Part, expression: &str| {
+        engine::compile(bindings, expression).map_err(|error| Failure::one(part, error))
     };
 
     for (index, condition) in automation.conditions.iter().enumerate() {
-        match evaluate(Part::Condition(index), condition)? {
+        let part = Part::Condition(index);
+        let ast = compile(&bindings, part, condition)?;
+        match engine::evaluate(&mut bindings, &ast).map_err(|error| Failure::one(part, error))? {
             Value::Bool(true) => {}
             Value::Bool(false) => return Ok(Outcome::Skipped { condition: index }),
             other => {
-                return Err(Failure::one(
-                    Part::Condition(index),
-                    format!("is {other}, not true or false"),
-                ));
+                return Err(Failure::one(part, format!("is {other}, not true or false")));
             }
         }
     }
 
-    let mut values: Vec<Value> = Vec::with_capacity(automation.then.len());
+    // Every write the actions ask for, in order, each value read from what
+    // was stored when the run started; a For each asks for its writes item
+    // by item (DR-0065).
+    let mut planned: Vec<Planned> = Vec::new();
     for (index, action) in automation.then.iter().enumerate() {
-        values.push(evaluate(Part::Action(index), action.value())?);
+        let part = Part::Action(index);
+        match action {
+            Action::Set { handle, value } | Action::Append { handle, value } => {
+                let ast = compile(&bindings, part, value)?;
+                let value = engine::evaluate(&mut bindings, &ast)
+                    .map_err(|error| Failure::one(part, error))?;
+                let Some(slot) = automation.slot_at(handle) else {
+                    return Err(Failure::one(part, "names no value"));
+                };
+                planned.push(Planned {
+                    part,
+                    slot,
+                    append: matches!(action, Action::Append { .. }),
+                    value,
+                });
+            }
+            Action::ForEach { list, item, then } => {
+                let fail = |error: String| Failure::one(part, error);
+                let root = crate::dsl::filtered_list(list)
+                    .ok_or_else(|| fail("goes through no list".to_owned()))?;
+                let Some(Handle::List { fields, .. }) = automation.context.get(&root) else {
+                    return Err(fail(format!("'{root}' is no list")));
+                };
+                let item_type = crate::dsl::Type::Record {
+                    fields: fields
+                        .iter()
+                        .map(|(name, slot)| (name.clone(), slot.ty()))
+                        .collect(),
+                };
+                let list_type = crate::dsl::Type::List {
+                    item: Some(Box::new(item_type.clone())),
+                };
+                let kept_ast = compile(&bindings, part, list)?;
+                let asts = bindings.with_name(item, |bindings| {
+                    then.iter()
+                        .map(|inner| compile(bindings, part, inner.value().unwrap_or_default()))
+                        .collect::<Result<Vec<_>, _>>()
+                })?;
+                for (number, member) in members.get(&root).into_iter().flatten().enumerate() {
+                    let at = |error: String| fail(format!("item {}: {error}", number + 1));
+                    let entry = object(member, &read);
+                    // The list narrowed to this item: kept when what
+                    // `filter` keeps of it is not empty.
+                    let kept = bindings
+                        .with(
+                            &root,
+                            &Value::Array(vec![entry.clone()]),
+                            &list_type,
+                            |bindings| engine::evaluate(bindings, &kept_ast),
+                        )
+                        .map_err(at)?;
+                    if !matches!(&kept, Value::Array(items) if !items.is_empty()) {
+                        continue;
+                    }
+                    let values = bindings
+                        .with(item, &entry, &item_type, |bindings| {
+                            asts.iter()
+                                .map(|ast| engine::evaluate(bindings, ast))
+                                .collect::<Result<Vec<_>, _>>()
+                        })
+                        .map_err(at)?;
+                    for (inner, value) in then.iter().zip(values) {
+                        let handle = inner.handle().unwrap_or_default();
+                        let slot = match split_path(handle) {
+                            (name, Some(field)) if name == item => member.get(field).cloned(),
+                            _ => automation.slot_at(handle),
+                        }
+                        .ok_or_else(|| at(format!("'{handle}' names no value")))?;
+                        planned.push(Planned {
+                            part,
+                            slot,
+                            append: matches!(inner, Action::Append { .. }),
+                            value,
+                        });
+                    }
+                }
+            }
+        }
     }
 
     // The writes build on each other: the second append to a list adds to
     // what the first left.
     let mut working: BTreeMap<Location, Option<Value>> = BTreeMap::new();
     let mut order: Vec<Location> = Vec::new();
-    for (index, (action, value)) in automation.then.iter().zip(values).enumerate() {
-        let Some(slot) = automation.slot_at(action.handle()) else {
-            return Err(Failure::one(Part::Action(index), "names no value"));
-        };
+    for Planned {
+        part,
+        slot,
+        append,
+        value,
+    } in planned
+    {
         // The property is written whole: a value inside it is replaced
         // there, the dictionaries on the way kept (DR-0065).
         let location = slot.location();
@@ -367,17 +456,13 @@ pub fn run_with(
             .path
             .is_empty()
             .then_some(location.property.as_str());
-        let next = match action {
-            Action::Set { .. } => values::stored_value(property, at, value),
-            Action::Append { .. } => values::appended_value(at, value).map(Some),
+        let next = if append {
+            values::appended_value(at, value).map(Some)
+        } else {
+            values::stored_value(property, at, value)
         }
         .and_then(|entry| values::with_value_at(current.as_ref(), &location.path, entry))
-        .map_err(|error| {
-            Failure::one(
-                Part::Action(index),
-                format!("'{}' {error}", location.label()),
-            )
-        })?;
+        .map_err(|error| Failure::one(part, format!("'{}' {error}", location.label())))?;
         if !order.contains(&whole) {
             order.push(whole.clone());
         }

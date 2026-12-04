@@ -8838,6 +8838,47 @@ button.automation-weekdays-preset {
   margin-block-start: 3px;
 }
 
+/* A For each (FR-AUTO-083): what it goes through on its first line, its
+   writes below it, set in by a rule as code is, not in a box. */
+fieldset.automation-for-each {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.automation-for-each-legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.automation-row.automation-for-each-head {
+  display: grid;
+  grid-template-columns: minmax(6em, 11em) auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.automation-for-each-head > .muted,
+.automation-for-each-head > .icon-button {
+  align-self: center;
+}
+
+.automation-for-each-writes {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-inline-size: 0;
+  margin-inline-start: 8px;
+  padding-inline-start: 16px;
+  border-inline-start: 2px solid var(--border);
+}
+
 /* Between two rows of a section: how they go together, on a rule that
    runs to the end of the column. */
 .automation-join {

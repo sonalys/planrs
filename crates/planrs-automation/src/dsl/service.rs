@@ -26,4 +26,5 @@ pub use catalog::{Function, functions};
 pub use check::check;
 pub use complete::complete;
 pub use functions::register;
+pub use parser::filtered_list;
 pub use times::{from_script, time_package, time_value, to_script};

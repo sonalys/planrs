@@ -141,6 +141,34 @@ impl Bindings {
         scope.push_constant_dynamic(TIME, crate::dsl::time_package(now));
         Ok(Self { scope })
     }
+
+    /// Runs `body` with `name` bound to `value` (read as `ty`), hiding a
+    /// value of that name, and unbinds it after: a For each's item, or its
+    /// list narrowed to one item (DR-0065).
+    pub(crate) fn with<T>(
+        &mut self,
+        name: &str,
+        value: &Value,
+        ty: &Type,
+        body: impl FnOnce(&mut Self) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let size = self.scope.len();
+        self.scope
+            .push_constant_dynamic(name.to_owned(), crate::dsl::to_script(value, ty)?);
+        let result = body(self);
+        self.scope.rewind(size);
+        result
+    }
+
+    /// The same as [`Self::with`] for compiling: `name` bound to `()`.
+    pub(crate) fn with_name<T>(&mut self, name: &str, body: impl FnOnce(&Self) -> T) -> T {
+        let size = self.scope.len();
+        self.scope
+            .push_constant_dynamic(name.to_owned(), Dynamic::UNIT);
+        let result = body(self);
+        self.scope.rewind(size);
+        result
+    }
 }
 
 /// Compiles one expression against `bindings`, refusing anything that is not
