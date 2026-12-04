@@ -8,7 +8,7 @@ use super::check::{
     LIST_FUNCTIONS, Of, TIME, Typed, builtin, fits, fits_param, members as time_members, result,
     type_of,
 };
-use super::scan::{Place, place, value_chip};
+use super::scan::{Place, column_chip, place, value_chip};
 use super::tokens::{Chars, is_name_char};
 use crate::dsl::{Completion, CompletionKind, Env, Type};
 use crate::engine;
@@ -197,7 +197,8 @@ fn field_names(chars: &[char], start: usize, expected: Option<&Type>) -> Option<
     Some(
         fields
             .iter()
-            .filter(|(name, _)| !written.contains(*name))
+            // A column is picked with `#` (DR-0070), never offered by its id.
+            .filter(|(name, _)| !written.contains(*name) && column_chip(name).is_none())
             .map(|(name, ty)| Offer {
                 label: name.clone(),
                 kind: CompletionKind::Field,
@@ -502,7 +503,11 @@ fn members(receiver: &Typed) -> Vec<Offer> {
     }
     let mut offers = Vec::new();
     if let Type::Record { fields } = &receiver.ty {
-        for (name, ty) in fields {
+        // A column is picked with `#` (DR-0070), never offered by its id.
+        for (name, ty) in fields
+            .iter()
+            .filter(|(name, _)| column_chip(name).is_none())
+        {
             offers.push(Offer {
                 label: name.clone(),
                 kind: CompletionKind::Field,
@@ -1229,7 +1234,23 @@ mod tests {
         let starts = find(&offered, "starts_with");
         let end = typing.encode_utf16().count();
         assert_eq!((starts.from, starts.to), (end - 2, end));
-        assert_eq!(labels(&at(&format!("{rows}.map(|r| r.")))[0], column);
+        // A row's column is picked with `#` (package 3), never offered by
+        // its id, after a `.` or as an object's key.
+        let offered = at(&format!("{rows}.map(|r| r."));
+        assert!(
+            !labels(&offered).contains(&column),
+            "{:?}",
+            labels(&offered)
+        );
+        find(&offered, "is_set");
+        let mut keyed = env.clone();
+        let row = Type::Record {
+            fields: BTreeMap::from([(column.to_owned(), Type::Integer)]),
+        };
+        keyed.insert("r".to_owned(), row.clone());
+        let literal = "#{ ";
+        let keys = complete(literal, literal.len(), &keyed, Some(&row));
+        assert!(!labels(&keys).contains(&column), "{:?}", labels(&keys));
         // A chip is picked with `#`, never offered by its ids.
         assert!(
             !labels(&at("v_"))

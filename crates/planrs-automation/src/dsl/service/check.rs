@@ -23,6 +23,14 @@ use crate::engine::{self, Bindings};
 
 const NOT_CHECKED: &str = "Not type-checked: this uses Rhai beyond what the checker reads";
 
+/// What a chip written where a name is is told (DR-0070); never its ids.
+const AS_NAME: &str = "A value picked with # is no name";
+
+/// Whether `name` is a chip, of a value or of a column (DR-0070).
+fn is_chip(name: &str) -> bool {
+    value_chip(name).is_some() || column_chip(name).is_some()
+}
+
 /// What a chip whose value the documents no longer hold is told
 /// (FR-AUTO-112, DR-0070).
 const MISSING: &str = "This value is missing: it is no longer there, or not loaded here; \
@@ -603,7 +611,14 @@ impl<'a> Checker<'a> {
                 let mut fields = BTreeMap::new();
                 for (key, value) in entries {
                     let ty = self.expr(value).ty;
-                    if fields.insert(key.text.clone(), ty).is_some() {
+                    if is_chip(&key.text) {
+                        self.report(
+                            key.from,
+                            key.to,
+                            Severity::Error,
+                            format!("{AS_NAME}: write a name for the key"),
+                        );
+                    } else if fields.insert(key.text.clone(), ty).is_some() {
                         self.report(
                             key.from,
                             key.to,
@@ -666,6 +681,7 @@ impl<'a> Checker<'a> {
                             }
                             if chosen.id == OLD_AT {
                                 return Typed::plain(self.old_value(
+                                    function,
                                     arg_exprs,
                                     &args,
                                     *method,
@@ -804,10 +820,12 @@ impl<'a> Checker<'a> {
 
     /// FR-AUTO-113 (DR-0070): `old(<chip>)` is the value a chip names as
     /// it was before the change that runs the automation, of the chip's
-    /// type; anything else in its brackets is refused there, and a call
-    /// after a `.` at the call.
+    /// type, written right inside its brackets as the scanner reads it;
+    /// anything else in its brackets is refused there, and a call after a
+    /// `.` at the call.
     fn old_value(
         &mut self,
+        function: &Ident,
         args: &[Expr],
         typed: &[Typed],
         method: bool,
@@ -830,7 +848,12 @@ impl<'a> Checker<'a> {
                     ..
                 }),
                 Some(typed),
-            ) if value_chip(&name.text).is_some() => typed.ty.clone(),
+            ) if value_chip(&name.text).is_some()
+                && function.to + 1 == name.from
+                && name.to + 1 == call.1 =>
+            {
+                typed.ty.clone()
+            }
             (Some(arg), _) => {
                 self.report(arg.from, arg.to, Severity::Error, PICK.to_owned());
                 Type::Any
@@ -889,11 +912,15 @@ impl<'a> Checker<'a> {
             // A dictionary's keys and a place's parts are not known here.
             Type::Any | Type::Dict | Type::Coordinates => {}
             other => {
-                let message = format!(
-                    "{} has no field ‘{}’",
-                    capitalized(&other.name()),
-                    field.text
-                );
+                let message = if column_chip(&field.text).is_some() {
+                    MISSING.to_owned()
+                } else {
+                    format!(
+                        "{} has no field ‘{}’",
+                        capitalized(&other.name()),
+                        field.text
+                    )
+                };
                 self.report(field.from, field.to, Severity::Error, message);
             }
         }
@@ -920,6 +947,11 @@ impl<'a> Checker<'a> {
                     "The time package has no ‘{member}’; it has {}",
                     names.join(", ")
                 ),
+            )
+        } else if is_chip(name) {
+            (
+                Severity::Error,
+                format!("{AS_NAME}: it is called as no function"),
             )
         } else if !self.ask_engine {
             return;
@@ -1172,12 +1204,17 @@ impl<'a> Checker<'a> {
     ) -> Type {
         let mut env = self.env.clone();
         for (param, ty) in params {
-            if param.text == TIME
+            if is_chip(&param.text) {
+                self.report(
+                    param.from,
+                    param.to,
+                    Severity::Error,
+                    format!("{AS_NAME}: call the item something else"),
+                );
+            } else if param.text == TIME
                 || param.text == engine::OLD
                 || builtin(&param.text).is_some()
                 || self.env.contains_key(&param.text)
-                || value_chip(&param.text).is_some()
-                || column_chip(&param.text).is_some()
             {
                 self.report(
                     param.from,
@@ -1850,13 +1887,73 @@ mod tests {
                 "old( takes a value picked with #, written by itself, not after a ‘.’"
             )]
         );
-        // A function's parameter is never named as a chip.
+        // A function's parameter is never named as a chip, told without
+        // its ids.
         let shadow = format!("tags.map(|{STATUS_CHIP}| 1)");
-        assert!(
-            check(&shadow, &env, None).diagnostics[0]
-                .message
-                .contains("call the item something else")
+        assert_eq!(
+            check(&shadow, &env, None).diagnostics[0].message,
+            "A value picked with # is no name: call the item something else"
         );
+        // `old` given a chip with anything around it, as the scanner reads
+        // no chip there; given nothing, or more; given a missing chip.
+        for expression in [
+            format!("old( {STATUS_CHIP} )"),
+            format!("old ({STATUS_CHIP})"),
+        ] {
+            let (from, to) = span(&expression, STATUS_CHIP);
+            assert_eq!(
+                check(&expression, &env, None).diagnostics,
+                [error(from, to, pick)],
+                "{expression}"
+            );
+        }
+        let commented = format!("old/* c */({STATUS_CHIP})");
+        assert!(!check(&commented, &env, None).diagnostics.is_empty());
+        for expression in ["old()".to_owned(), format!("old({STATUS_CHIP}, 1)")] {
+            let found = check(&expression, &env, None);
+            assert_eq!(found.diagnostics.len(), 1, "{expression}");
+            assert_eq!(found.diagnostics[0].severity, Severity::Error);
+        }
+        let expression = format!("old({gone})");
+        assert_eq!(
+            check(&expression, &env, None).diagnostics,
+            [error(4, 4 + gone.len(), MISSING)]
+        );
+        // A chip of another document, typed as the documents give it.
+        let elsewhere = "v_0190a000_0000_7000_8000_0000000d0c22_blk_\
+                         0190a000_0000_7000_8000_0000000b10c9_f_checked";
+        let mut other = env.clone();
+        other.insert(elsewhere.to_owned(), Type::Boolean);
+        let found = check(&format!("{elsewhere} && !old({elsewhere})"), &other, None);
+        assert_eq!((found.ty, found.diagnostics), (Type::Boolean, Vec::new()));
+        // A chip where a name is: a key, a function, a field of no row; told
+        // without its ids.
+        for (expression, part, message) in [
+            (
+                format!("#{{ {STATUS_CHIP}: 1 }}"),
+                STATUS_CHIP,
+                "A value picked with # is no name: write a name for the key",
+            ),
+            (
+                format!("{STATUS_CHIP}(1)"),
+                STATUS_CHIP,
+                "A value picked with # is no name: it is called as no function",
+            ),
+            (format!("status.{column}"), column, MISSING),
+        ] {
+            let found = check(&expression, &env, None);
+            let (from, to) = span(&expression, part);
+            assert!(
+                found.diagnostics.contains(&error(from, to, message)),
+                "{expression}: {found:?}"
+            );
+            for diagnostic in &found.diagnostics {
+                assert!(
+                    !diagnostic.message.contains("0190a000"),
+                    "{expression}: {diagnostic:?}"
+                );
+            }
+        }
         // Run as written, `old` gives nothing.
         assert_eq!(stored(&format!("old({STATUS_CHIP})")), Value::Null);
     }
