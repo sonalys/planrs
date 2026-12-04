@@ -272,16 +272,33 @@ fn walk(chars: &Chars, mut found: impl FnMut(CallKind, usize, usize, Option<Stri
     }
 }
 
-/// The bytes `expression` counts toward its limit (FR-AUTO-122): each chip
-/// [`CHIP_BYTES`], whatever its address, and everything else its own.
+/// The bytes `expression`, whose calls [`scan`] gives as `calls`, counts
+/// toward its limit (FR-AUTO-122): each chip whose address holds at most
+/// [`MAX_ADDRESS_BYTES`] counts [`CHIP_BYTES`], and everything else its
+/// own, a chip of a longer address too.
 #[must_use]
-pub fn counted_bytes(expression: &str) -> usize {
-    scan(expression)
+pub fn counted_bytes(expression: &str, calls: &[Call]) -> usize {
+    calls
         .iter()
-        .filter(|call| call.is_chip())
+        .filter(|call| {
+            call.address
+                .as_ref()
+                .is_some_and(|address| address.len() <= MAX_ADDRESS_BYTES)
+        })
         .fold(expression.len(), |counted, chip| {
             counted.saturating_sub(chip.bytes.len()) + CHIP_BYTES
         })
+}
+
+/// Whether a chip of `calls` has an address longer than
+/// [`MAX_ADDRESS_BYTES`] (FR-AUTO-122).
+#[must_use]
+pub fn holds_a_long_address(calls: &[Call]) -> bool {
+    calls.iter().any(|call| {
+        call.address
+            .as_ref()
+            .is_some_and(|address| address.len() > MAX_ADDRESS_BYTES)
+    })
 }
 
 /// Past the spaces and comments from `index`, and whether the last comment
@@ -339,8 +356,8 @@ fn literal(chars: &Chars, mut index: usize, quote: char) -> (usize, bool) {
     }
 }
 
-/// Past what a `#` at `index` starts: a raw string (`#"…"#`, its `#`s
-/// counted), an object's `#{` (a brace opened), or the `#` alone; and
+/// Past what a run of `#`s at `index` starts: a raw string (`#"…"#`, its
+/// `#`s counted), an object's `#{` (a brace opened), or the run alone; and
 /// whether a raw string ended before the end of the text.
 fn hash(chars: &Chars, index: usize, braces: &mut usize) -> (usize, bool) {
     let mut quote = index;
@@ -363,11 +380,13 @@ fn hash(chars: &Chars, index: usize, braces: &mut usize) -> (usize, bool) {
         }
         return (at, false);
     }
-    if hashes == 1 && chars.get(index + 1) == Some('{') {
+    // No raw string: the whole run at once, so a long run of `#`s is read
+    // once (Rhai refuses `##x`); a `{` after it opens an object.
+    if chars.get(quote) == Some('{') {
         *braces += 1;
-        return (index + 2, true);
+        return (quote + 1, true);
     }
-    (index + 1, true)
+    (quote, true)
 }
 
 /// The address of a chip whose `(` is at `open` and the index of its `)`:
@@ -377,12 +396,18 @@ fn chip(chars: &Chars, open: usize) -> Option<(String, usize)> {
     if chars.get(start) != Some('"') {
         return None;
     }
+    // Its closing quote on this line, read once, before its escapes are.
+    let mut at = start + 1;
+    loop {
+        match chars.get(at)? {
+            '\n' => return None,
+            '\\' => at += 2,
+            '"' => break,
+            _ => at += 1,
+        }
+    }
     let (address, close) = string(chars, start)?;
-    let one_line = chars
-        .chars
-        .get(start..close)
-        .is_some_and(|literal| !literal.contains(&'\n'));
-    (one_line && chars.get(close) == Some(')')).then_some((address, close))
+    (chars.get(close) == Some(')')).then_some((address, close))
 }
 
 #[cfg(test)]
@@ -431,17 +456,51 @@ mod tests {
     // is no chip counts as written.
     #[test]
     fn a_chip_counts_sixteen_bytes() {
+        let counted = |text: &str| counted_bytes(text, &scan(text));
         let long = "a".repeat(3_000);
-        assert_eq!(counted_bytes(&format!("value(\"{long}\")")), CHIP_BYTES);
+        assert_eq!(counted(&format!("value(\"{long}\")")), CHIP_BYTES);
         assert_eq!(
-            counted_bytes(&format!("old(\"{long}\") == value(\"x\") + 1")),
+            counted(&format!("old(\"{long}\") == value(\"x\") + 1")),
             CHIP_BYTES + " == ".len() + CHIP_BYTES + " + 1".len()
         );
         let stray = format!("value (\"{long}\")");
-        assert_eq!(counted_bytes(&stray), stray.len());
+        assert_eq!(counted(&stray), stray.len());
         let text = "\"value(\\\"x\\\")\"";
-        assert_eq!(counted_bytes(text), text.len());
-        assert_eq!(counted_bytes(""), 0);
+        assert_eq!(counted(text), text.len());
+        assert_eq!(counted(""), 0);
+        // A chip past the address's cap counts as written, and is told.
+        let at_cap = format!("value(\"{}\")", "a".repeat(MAX_ADDRESS_BYTES));
+        assert_eq!(counted(&at_cap), CHIP_BYTES);
+        assert!(!holds_a_long_address(&scan(&at_cap)));
+        let past = format!("value(\"{}\") + 1", "a".repeat(MAX_ADDRESS_BYTES + 1));
+        assert_eq!(counted(&past), past.len());
+        assert!(holds_a_long_address(&scan(&past)));
+    }
+
+    // NFR-AUTO-002: a run of `#`s, followed by anything, is read once.
+    #[test]
+    fn a_run_of_hashes_is_read_once() {
+        for text in [
+            "#".repeat(200_000),
+            "#".repeat(200_000) + "x",
+            "#".repeat(200_000) + "{",
+            "##x".repeat(70_000),
+        ] {
+            let started = std::time::Instant::now();
+            let _ = scan(&text);
+            let _ = place(&Chars::new(&text));
+            assert!(started.elapsed().as_secs() < 2, "{}", text.len());
+        }
+        // A run before a brace opens an object; before a quote, a raw string.
+        assert_eq!(
+            place(&Chars::new("`${ ##{ a: 1 } ")),
+            Place::Interpolation {
+                template: 0,
+                code: 3
+            }
+        );
+        assert_eq!(scan("## value(\"a\")").len(), 1);
+        assert_eq!(scan("##\"value(\"a\")\"## + 1").len(), 0);
     }
 
     // FR-AUTO-119: the completer reads a template's `${…}` as code, and
@@ -557,7 +616,7 @@ mod tests {
                 assert!(text.get(call.bytes.clone()).is_some(), "{text:?}");
                 last = call.to;
             }
-            let _ = counted_bytes(&text);
+            let _ = counted_bytes(&text, &scan(&text));
         }
         // Deep and long.
         for text in [

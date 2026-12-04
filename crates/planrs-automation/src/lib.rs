@@ -18,7 +18,7 @@ mod values;
 
 pub use analysis::{
     Analysis, MAX_ACTIONS, MAX_CONDITIONS, MAX_EXPRESSION_BYTES, MAX_HANDLES, MAX_NAME_BYTES,
-    MAX_TRIGGERS, Problem, analyze, conflicts,
+    MAX_TRIGGERS, MAX_WRITTEN_EXPRESSION_BYTES, Problem, analyze, conflicts,
 };
 pub use engine::{MAX_OPERATIONS, MAX_RUN_OPERATIONS};
 pub use listing::listing;
@@ -353,13 +353,26 @@ mod tests {
                 "an expression holds at most 2048 bytes, each value picked counting 16"
             )
         );
-        let problems = with(format!("value({:?}) != \"Done\"", address(5_000))).unwrap_err();
+        // Past the cap, refused, also in Rhai the checker does not read.
+        for condition in [
+            format!("value({:?}) != \"Done\"", address(5_000)),
+            format!("value({:?}).len() % 2 == 0", address(5_000)),
+        ] {
+            let problems = with(condition).unwrap_err();
+            assert_eq!(
+                (problems[0].part, problems[0].message.as_str()),
+                (
+                    Part::Condition(0),
+                    "A value's address holds at most 4096 bytes: type # and pick a value"
+                )
+            );
+        }
+        // Past the written ceiling, refused before it is read.
+        let written = format!("{} == \"\"", "#".repeat(MAX_WRITTEN_EXPRESSION_BYTES));
+        let problems = with(written).unwrap_err();
         assert_eq!(
-            (problems[0].part, problems[0].message.as_str()),
-            (
-                Part::Condition(0),
-                "A value's address holds at most 4096 bytes: type # and pick a value"
-            )
+            problems[0].message,
+            "an expression holds at most 65536 bytes as written, the values picked in it included"
         );
     }
 

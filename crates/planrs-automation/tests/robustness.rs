@@ -846,11 +846,12 @@ fn no_expression_stops_the_language_service_or_a_run() {
             || format!("scan {expression:?}"),
             || {
                 let length = expression.encode_utf16().count();
-                for call in dsl::scan(&expression) {
+                let calls = dsl::scan(&expression);
+                for call in &calls {
                     assert!(call.from < call.to && call.to <= length);
-                    assert!(expression.get(call.bytes).is_some());
+                    assert!(expression.get(call.bytes.clone()).is_some());
                 }
-                let _ = dsl::counted_bytes(&expression);
+                let _ = dsl::counted_bytes(&expression, &calls);
             },
         );
         let length = expression.encode_utf16().count();

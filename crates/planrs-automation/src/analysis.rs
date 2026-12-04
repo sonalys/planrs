@@ -20,6 +20,11 @@ pub const MAX_ACTIONS: usize = 16;
 /// an expression counts as [`crate::dsl::CHIP_BYTES`] (DR-0070).
 pub const MAX_NAME_BYTES: usize = 200;
 pub const MAX_EXPRESSION_BYTES: usize = 2_048;
+/// The longest expression as written, its chips' addresses included
+/// (DR-0070): read before anything scans it. Room for the counted limit and
+/// a dozen chips of the longest address, or a few hundred of the usual ones
+/// (a few hundred bytes each).
+pub const MAX_WRITTEN_EXPRESSION_BYTES: usize = 65_536;
 
 /// Properties an automation may not touch: they are not content (FR-DOC-001).
 const STRUCTURAL_PROPERTIES: [&str; 4] = ["content_type", "folder", "parent", "source"];
@@ -214,9 +219,30 @@ fn check_expression(
     if expression.trim().is_empty() {
         return vec![Problem::new(part, "is empty")];
     }
-    // FR-AUTO-122 (DR-0070): a value written in place counts as
-    // `CHIP_BYTES`, whatever its address; the checker caps the address.
-    if crate::dsl::counted_bytes(expression) > MAX_EXPRESSION_BYTES {
+    // FR-AUTO-122 (DR-0070): an expression is measured as written before
+    // anything scans it; then a chip's address is capped, also where the
+    // checker does not read the expression, and a chip within the cap
+    // counts as `CHIP_BYTES`.
+    if expression.len() > MAX_WRITTEN_EXPRESSION_BYTES {
+        return vec![Problem::new(
+            part,
+            format!(
+                "an expression holds at most {MAX_WRITTEN_EXPRESSION_BYTES} bytes as written, \
+                 the values picked in it included"
+            ),
+        )];
+    }
+    let calls = crate::dsl::scan(expression);
+    if crate::dsl::holds_a_long_address(&calls) {
+        return vec![Problem::new(
+            part,
+            format!(
+                "A value's address holds at most {} bytes: type # and pick a value",
+                crate::dsl::MAX_ADDRESS_BYTES
+            ),
+        )];
+    }
+    if crate::dsl::counted_bytes(expression, &calls) > MAX_EXPRESSION_BYTES {
         return vec![Problem::new(
             part,
             format!(

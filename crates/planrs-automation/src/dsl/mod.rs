@@ -196,6 +196,6 @@ mod service;
 
 pub use service::{
     CHIP_BYTES, Call, CallKind, Function, MAX_ADDRESS_BYTES, check, complete, counted_bytes,
-    filtered_list, from_script, functions, register, scan, time_package, time_value, to_run,
-    to_script,
+    filtered_list, from_script, functions, holds_a_long_address, register, scan, time_package,
+    time_value, to_run, to_script,
 };

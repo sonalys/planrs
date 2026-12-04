@@ -33,5 +33,7 @@ pub use check::{check, to_run};
 pub use complete::complete;
 pub use functions::register;
 pub use parser::filtered_list;
-pub use scan::{CHIP_BYTES, Call, CallKind, MAX_ADDRESS_BYTES, counted_bytes, scan};
+pub use scan::{
+    CHIP_BYTES, Call, CallKind, MAX_ADDRESS_BYTES, counted_bytes, holds_a_long_address, scan,
+};
 pub use times::{from_script, time_package, time_value, to_script};
