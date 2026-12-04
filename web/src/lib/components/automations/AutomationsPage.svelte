@@ -1,7 +1,6 @@
 <script lang="ts">
   import AutomationEditor from './AutomationEditor.svelte'
   import Icon from '@/lib/components/common/Icon.svelte'
-  import { modalDialog } from '@/lib/components/common/modalDialog'
   import {
     type AutomationDraft,
     type AutomationReport,
@@ -19,6 +18,10 @@
     pageTitle: string
     automations: PageAutomation[]
     draft: AutomationDraft | null
+    /** The draft as it was left with unsaved changes (FR-AUTO-035). */
+    restored?: AutomationDraft | null
+    /** Whether an automation of the list has changes that are not saved. */
+    unsaved?: (id: string) => boolean
     creating: boolean
     canEdit: boolean
     /** The variables of the page an automation may use (FR-AUTO-040). */
@@ -35,10 +38,14 @@
     analyze: (draft: AutomationDraft) => AutomationReport
     /** Whether the editor holds unsaved changes. */
     ondirty?: (dirty: boolean) => void
+    onchange?: (edited: AutomationDraft | null) => void
     onclose: () => void
+    /** Back to the list, keeping what the editor holds (FR-AUTO-035). */
+    onlist: () => void
     onnew: () => void
     onedit: (id: string) => void
-    ontoggle: (id: string, enabled: boolean) => void
+    /** Turns one on or off; `false` when it was refused (FR-AUTO-064). */
+    ontoggle: (id: string, enabled: boolean) => boolean
     onremove: (id: string) => void
     onsave: (draft: AutomationDraft) => boolean
     oncancel: () => void
@@ -48,6 +55,8 @@
     pageTitle,
     automations,
     draft,
+    restored = null,
+    unsaved,
     creating,
     canEdit,
     variables,
@@ -56,7 +65,9 @@
     serverStatus,
     analyze,
     ondirty,
+    onchange,
     onclose,
+    onlist,
     onnew,
     onedit,
     ontoggle,
@@ -74,38 +85,64 @@
     if (result?.result === 'skipped') return `Last run ${when}: a condition did not hold`
     return `Last run ${when}`
   }
+
+  let heading = $state<HTMLElement | null>(null)
+  // A new place: its heading takes the focus, so the keyboard and a screen
+  // reader start there; a writer's editor focuses its first field instead.
+  $effect(() => {
+    if (!draft || !canEdit) heading?.focus()
+  })
 </script>
 
-<dialog
-  class="access-dialog automations-dialog"
-  aria-labelledby={`${uid}-title`}
-  use:modalDialog={onclose}
->
-  <div class="access-header">
+<!-- FR-AUTO-060: a page of its own in the page column, not a dialog. -->
+<section class="settings-page automations-page" aria-labelledby={`${uid}-title`}>
+  <header class="settings-header">
+    <!-- One title: the list's, or the automation's being edited. -->
     <div>
-      <h1 id={`${uid}-title`} class="automations-title">Automations of “{pageTitle}”</h1>
+      <h1 id={`${uid}-title`} tabindex="-1" bind:this={heading}>
+        {#if !draft}
+          Automations
+        {:else if creating}
+          New automation
+        {:else}
+          {draft.name.trim() || 'Unnamed automation'}
+        {/if}
+      </h1>
       <p class="muted small">
-        When something happens, if every condition holds, then write. A change runs the
-        automations that watch it on the device that makes it, offline too; schedules run
-        on the server.
+        {#if draft}
+          An automation of “{pageTitle}”.
+        {:else}
+          Of “{pageTitle}”. When something happens, if every condition holds, then write. A
+          change runs the automations that watch it on the device that makes it, offline
+          too; schedules run on the server.
+        {/if}
       </p>
     </div>
-    <button class="drawer-close" aria-label="Close automations" onclick={onclose}>
-      <Icon name="close" size={18} />
+    <button
+      type="button"
+      class="settings-back"
+      aria-label={draft ? 'Back to the automations' : 'Back to the page'}
+      title={draft ? 'Back to the automations' : 'Back to the page'}
+      onclick={draft ? onlist : onclose}
+    >
+      <Icon name="arrow-left" />
+      <span>Back</span>
     </button>
-  </div>
-  <div class="access-body">
+  </header>
+  <div class="automations-page-content">
     {#if draft}
       {#key draft.id}
         <AutomationEditor
           {draft}
-          {creating}
+          {restored}
+          labelledby={`${uid}-title`}
           {variables}
           {check}
           {complete}
           {canEdit}
           {analyze}
           {ondirty}
+          {onchange}
           {onsave}
           {oncancel}
         />
@@ -121,9 +158,13 @@
             <li class="access-row automation-entry">
               <div class="automation-entry-text">
                 <strong>{entry.automation.name || 'Unnamed automation'}</strong>
+                {#if unsaved?.(entry.id)}
+                  <span class="small automation-entry-unsaved">Has changes you did not save</span>
+                {/if}
                 <span class="muted small">
                   {#if !analysis}
-                    This version cannot run it.
+                    Cannot run: {entry.report.problems[0]?.message ??
+                      'this version does not understand it'}
                   {:else if analysis.runs_offline}
                     Runs offline · watches {locationLabels(entry.automation, analysis.watches).join(', ')}
                   {:else}
@@ -147,7 +188,11 @@
                     type="checkbox"
                     checked={entry.automation.enabled !== false}
                     disabled={!canEdit || !analysis}
-                    onchange={(event) => ontoggle(entry.id, event.currentTarget.checked)}
+                    onchange={(event) => {
+                      const box = event.currentTarget
+                      // Refused: it shows what the page still holds.
+                      if (!ontoggle(entry.id, box.checked)) box.checked = !box.checked
+                    }}
                   />
                   <label for={`${uid}-enabled-${entry.id}`}>Enabled</label>
                 </span>
@@ -176,15 +221,15 @@
     {/if}
   </div>
   {#if !draft}
-    <div class="access-footer">
+    <div class="automations-page-footer">
       <span class="muted small">
         {canEdit ? 'Automations are part of this page.' : 'You can view these automations.'}
       </span>
       {#if canEdit}
-        <!-- dialog: focus starts on the primary action. -->
-        <!-- svelte-ignore a11y_autofocus -->
-        <button type="button" autofocus onclick={onnew}>New automation</button>
+        <button type="button" onclick={onnew}>
+          {unsaved?.('new') ? 'Continue the new automation' : 'New automation'}
+        </button>
       {/if}
     </div>
   {/if}
-</dialog>
+</section>

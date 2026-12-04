@@ -40,6 +40,12 @@ export class WasmCrdtDocument {
     applyAutomationWrites(writes_json: string): Uint8Array;
     applyUpdate(update: Uint8Array | number[]): void;
     /**
+     * FR-AUTO-064: the problems `{ part, index?, message }` that keep
+     * an automation from sitting beside the page's others, as JSON;
+     * none for a value that is no automation (its own analysis says why).
+     */
+    automationConflicts(id: string, value_json: string): string;
+    /**
      * The automations this document holds, as a JSON object from id to
      * definition (DR-0062).
      */
@@ -281,6 +287,7 @@ export interface InitOutput {
     readonly wasmcrdtdocument_addBlocks: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_applyAutomationWrites: (a: number, b: number, c: number, d: number) => void;
     readonly wasmcrdtdocument_applyUpdate: (a: number, b: number, c: number, d: number) => void;
+    readonly wasmcrdtdocument_automationConflicts: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_automations: (a: number, b: number) => void;
     readonly wasmcrdtdocument_defineShape: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly wasmcrdtdocument_encodeState: (a: number, b: number) => void;

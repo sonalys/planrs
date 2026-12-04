@@ -18,7 +18,7 @@ import {
   variableDescription,
   variableKey,
 } from '@/lib/models/automations'
-import AutomationsDialog from './AutomationsDialog.svelte'
+import AutomationsPage from './AutomationsPage.svelte'
 
 /*
  * Requirements (DR-0062, DR-0063): the page's automations are listed with
@@ -119,15 +119,17 @@ function entries(): PageAutomation[] {
 function setup(overrides: Record<string, unknown> = {}) {
   const handlers = {
     onclose: vi.fn(),
+    onlist: vi.fn(),
     onnew: vi.fn(),
     onedit: vi.fn(),
-    ontoggle: vi.fn(),
+    ontoggle: vi.fn((_id: string, _enabled: boolean) => true),
     onremove: vi.fn(),
     onsave: vi.fn((_draft: AutomationDraft) => true),
     oncancel: vi.fn(),
     ondirty: vi.fn(),
+    onchange: vi.fn(),
   }
-  const view = render(AutomationsDialog, {
+  const view = render(AutomationsPage, {
     pageTitle: 'Launch plan',
     automations: entries(),
     draft: null,
@@ -159,12 +161,13 @@ async function pick(group: string, name: string): Promise<void> {
   await fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}`) }))
 }
 
-describe('AutomationsDialog', () => {
+describe('AutomationsPage', () => {
   // FR-AUTO-030
   it('lists each automation with where it runs and what it touches', async () => {
     const { ontoggle, onedit, onremove, onnew } = setup()
-    const dialog = screen.getByRole('dialog', { name: 'Automations of “Launch plan”' })
-    expect(dialog).toHaveAttribute('open')
+    expect(screen.getByRole('region', { name: 'Automations' })).toHaveTextContent(
+      'Of “Launch plan”.',
+    )
     const items = within(screen.getByRole('list', { name: 'Automations' })).getAllByRole('listitem')
     expect(items[0]).toHaveTextContent('Mark done')
     expect(items[0]).toHaveTextContent('Runs offline · watches Launch › Write spec › ticked')
@@ -175,6 +178,13 @@ describe('AutomationsDialog', () => {
 
     await fireEvent.click(within(items[1]).getByRole('checkbox', { name: 'Enabled' }))
     expect(ontoggle).toHaveBeenCalledWith('a2', true)
+    expect(within(items[1]).getByRole('checkbox', { name: 'Enabled' })).toBeChecked()
+    // FR-AUTO-064: a change the page refuses leaves the box showing what the
+    // page holds.
+    ontoggle.mockReturnValueOnce(false)
+    await fireEvent.click(within(items[1]).getByRole('checkbox', { name: 'Enabled' }))
+    expect(ontoggle).toHaveBeenLastCalledWith('a2', false)
+    expect(within(items[1]).getByRole('checkbox', { name: 'Enabled' })).toBeChecked()
     await fireEvent.click(within(items[0]).getByRole('button', { name: 'Edit' }))
     expect(onedit).toHaveBeenCalledWith('a1')
     await fireEvent.click(within(items[0]).getByRole('button', { name: 'Delete “Mark done”' }))
@@ -268,15 +278,74 @@ describe('AutomationsDialog', () => {
     expect(onsave).not.toHaveBeenCalled()
   })
 
-  // dialog: an editor with unsaved changes says so, so closing can ask first.
-  it('tells whether the editor holds unsaved changes', async () => {
-    const { ondirty } = setup({ draft: draftFromAutomation('a1', markDone) })
+  // FR-AUTO-035: the editor hands what it holds at every change, so it can
+  // be kept when the member goes elsewhere.
+  it('tells what the editor holds that is not saved', async () => {
+    const { ondirty, onchange } = setup({ draft: draftFromAutomation('a1', markDone) })
     expect(ondirty).toHaveBeenLastCalledWith(false)
+    // A fresh editor drops nothing kept elsewhere.
+    expect(onchange).not.toHaveBeenCalled()
     expect(document.activeElement).toBe(screen.getByRole('textbox', { name: 'Name' }))
     await fireEvent.input(screen.getByRole('textbox', { name: 'Name' }), {
       target: { value: 'Renamed' },
     })
     expect(ondirty).toHaveBeenLastCalledWith(true)
+    expect(onchange).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'a1', name: 'Renamed' }))
+    await fireEvent.input(screen.getByRole('textbox', { name: 'Name' }), {
+      target: { value: markDone.name },
+    })
+    expect(onchange).toHaveBeenLastCalledWith(null)
+  })
+
+  // FR-AUTO-035: an editor opened again starts from what was left unsaved,
+  // and the list marks the automations left so.
+  it('starts from the changes that were left unsaved', async () => {
+    const draft = draftFromAutomation('a1', markDone)
+    const editor = setup({ draft, restored: { ...draft, name: 'Left unsaved' } })
+    expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('Left unsaved')
+    expect(editor.ondirty).toHaveBeenLastCalledWith(true)
+    expect(screen.getByText(/changes you had not saved/)).toBeInTheDocument()
+    editor.unmount()
+
+    setup({ unsaved: (id: string) => id === 'a1' || id === 'new' })
+    expect(screen.getAllByText('Has changes you did not save')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Continue the new automation' })).toBeInTheDocument()
+  })
+
+  // FR-AUTO-064: what would make one automation run another is said next
+  // to its part as the writer builds it, before any save; other problems
+  // wait for a save.
+  it('says at once what would make one automation run another', () => {
+    const live = (draft: AutomationDraft): AutomationReport => {
+      const report = analyze(draft)
+      return {
+        ...report,
+        problems: [
+          ...report.problems,
+          {
+            part: 'trigger',
+            index: 0,
+            message: "watches 'task.checked', which “Other” writes",
+            live: true,
+          },
+          { part: 'action', index: 0, message: 'not yet said' },
+        ],
+      }
+    }
+    setup({ draft: draftFromAutomation('a1', markDone), analyze: live })
+    expect(screen.getByText(/which “Other” writes/)).toBeInTheDocument()
+    expect(screen.queryByText('not yet said')).toBeNull()
+  })
+
+  // FR-AUTO-060: a page with a heading that takes the focus and a way back.
+  it('is a page whose heading takes the focus, with a way back', async () => {
+    const { onclose } = setup()
+    const heading = screen.getByRole('heading', { name: 'Automations', level: 1 })
+    expect(document.activeElement).toBe(heading)
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('region', { name: 'Automations' })).toBeInTheDocument()
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to the page' }))
+    expect(onclose).toHaveBeenCalledOnce()
   })
 
   // FR-AUTO-033
@@ -294,7 +363,7 @@ describe('AutomationsDialog', () => {
     expect(screen.queryByRole('button', { name: 'Save automation' })).toBeNull()
     expect(screen.getByRole('textbox', { name: 'Name' })).toBeDisabled()
     expect(screen.getByRole('textbox', { name: 'If 1' })).toBeDisabled()
-    await fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }))
     expect(oncancel).toHaveBeenCalledOnce()
   })
 })

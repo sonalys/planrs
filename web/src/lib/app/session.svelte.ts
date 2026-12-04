@@ -1,4 +1,5 @@
 import { api } from '@/lib/api/client'
+import { releaseUnloadGuard } from '@/lib/utils/unloadGuard'
 import { graphqlMe } from '@/lib/api/graphql'
 import {
   clearDeviceData,
@@ -117,6 +118,7 @@ export function adoptSignOutFromAddress(): void {
 
 /** The sign-in screen at the app's start route, without automatic single sign-on. */
 function reloadToSignIn(): void {
+  releaseUnloadGuard()
   location.replace(signedOutUrl(location.pathname))
 }
 
@@ -236,6 +238,7 @@ export async function confirmSignedInAccount(
 async function openAccountOnClearedDevice(account: DeviceOwner): Promise<void> {
   await clearDeviceData()
   acceptAccount(account)
+  releaseUnloadGuard()
   location.reload()
 }
 
@@ -503,6 +506,7 @@ export function watchSignOutInOtherTabs(): () => void {
     const account = accountIdIn(event.newValue)
     if (!member || account === null || account === member.user_id) return
     stopDeviceWrites()
+    releaseUnloadGuard()
     location.reload()
   }
   window.addEventListener('storage', listener)

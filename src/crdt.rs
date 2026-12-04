@@ -1857,6 +1857,17 @@ impl CrdtDocument {
                     .join("; "),
             )
         })?;
+        // FR-AUTO-064: no automation of the page watches what another writes.
+        let conflicts = self.automation_conflicts(id, &automation);
+        if !conflicts.is_empty() {
+            return Err(CrdtError::InvalidAutomation(
+                conflicts
+                    .iter()
+                    .map(|problem| problem.message.as_str())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ));
+        }
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("automation '{id}'"))?;
         let mut txn = self.doc.transact_mut();
@@ -1869,6 +1880,25 @@ impl CrdtDocument {
         }
         self.automations.try_update(&mut txn, id, value);
         Ok(())
+    }
+
+    /// FR-AUTO-064: what keeps `automation`, stored under `id`, from sitting
+    /// beside the document's other automations.
+    pub fn automation_conflicts(
+        &self,
+        id: &str,
+        automation: &planrs_automation::Automation,
+    ) -> Vec<planrs_automation::Problem> {
+        let others: Vec<(String, planrs_automation::Automation)> = self
+            .automations()
+            .into_iter()
+            .filter_map(|(other, value)| {
+                planrs_automation::parse(&value)
+                    .ok()
+                    .map(|parsed| (other, parsed))
+            })
+            .collect();
+        planrs_automation::conflicts(id, automation, &others)
     }
 
     /// Removes an automation. `false` when there was none by that id.
@@ -3015,6 +3045,17 @@ mod wasm {
                 .set_automation(id, &serde_json::from_str(value_json).map_err(js_error)?)
                 .map_err(js_error)?;
             self.take_update()
+        }
+
+        /// FR-AUTO-064: the problems `{ part, index?, message }` that keep
+        /// an automation from sitting beside the page's others, as JSON;
+        /// none for a value that is no automation (its own analysis says why).
+        #[wasm_bindgen(js_name = automationConflicts)]
+        pub fn automation_conflicts(&self, id: &str, value_json: &str) -> Result<String, JsValue> {
+            let value: serde_json::Value = serde_json::from_str(value_json).map_err(js_error)?;
+            let problems = planrs_automation::parse(&value)
+                .map_or_default(|automation| self.document.automation_conflicts(id, &automation));
+            serde_json::to_string(&problems).map_err(js_error)
         }
 
         /// Removes an automation.
@@ -6020,10 +6061,89 @@ mod tests {
     }
 
     /// A document holding automations: `mark_done` watches Progress and
-    /// sets Status; `flag_status` watches Status and sets Flag.
+    /// sets Status; `flag_status` watches Status and sets Flag. One device
+    /// refuses the second beside the first (FR-AUTO-064), so each is saved on
+    /// a device of its own, offline, and the two merge: what one automation
+    /// writes must still run no other (FR-AUTO-013).
     fn automated_document() -> CrdtDocument {
         let mut document = CrdtDocument::new();
         document.enable_update_recording();
+        let mut mine = CrdtDocument::new();
+        mine.set_automation(
+            "a1",
+            &json!({
+                "name": "Mark done",
+                "context": {
+                    "progress": { "kind": "property", "name": "Progress" },
+                    "status": { "kind": "property", "name": "Status" }
+                },
+                "when": [{ "kind": "changed", "handle": "progress" }],
+                "if": ["progress >= 100"],
+                "then": [{ "kind": "set", "handle": "status", "value": "\"Done\"" }]
+            }),
+        )
+        .unwrap();
+        let mut elsewhere = CrdtDocument::new();
+        elsewhere.set_automation("a2", &flag_status()).unwrap();
+        document.apply_update(&mine.encode_state()).unwrap();
+        document.apply_update(&elsewhere.encode_state()).unwrap();
+        document.take_recorded_update().unwrap();
+        document
+    }
+
+    fn flag_status() -> Value {
+        json!({
+            "name": "Flag status",
+            "context": {
+                "status": { "kind": "property", "name": "Status" },
+                "flag": { "kind": "property", "name": "Flag" }
+            },
+            "when": [{ "kind": "changed", "handle": "status" }],
+            "then": [{ "kind": "set", "handle": "flag", "value": "true" }]
+        })
+    }
+
+    // FR-AUTO-063: an automation stored before the rule, which watches what
+    // it writes, still runs once per change, its own write runs nothing
+    // (FR-AUTO-013), and it can be turned off.
+    #[test]
+    fn a_stored_automation_that_watches_what_it_writes_still_runs() {
+        let mut document = CrdtDocument::new();
+        let looping = json!({
+            "name": "Count",
+            "context": { "n": { "kind": "property", "name": "N", "type": "integer" } },
+            "when": [{ "kind": "changed", "handle": "n" }],
+            "then": [{ "kind": "set", "handle": "n", "value": "n + 1" }]
+        });
+        assert!(document.set_automation("a1", &looping).is_err());
+        {
+            let mut txn = document.doc.transact_mut();
+            document
+                .automations
+                .try_update(&mut txn, "a1", json_to_any(&looping).unwrap());
+        }
+        document
+            .set_property("N", &json!({ "type": "integer", "value": 1 }))
+            .unwrap();
+        let runs = document.run_triggered_automations(NOW);
+        assert_eq!(runs.len(), 1);
+        assert!(matches!(runs[0].result, AutomationResult::Ran { .. }));
+        assert_eq!(
+            property(&document, "N"),
+            Some(json!({ "type": "integer", "value": 2 }))
+        );
+        assert!(document.run_triggered_automations(NOW).is_empty());
+        let mut off = looping;
+        off["enabled"] = json!(false);
+        document.set_automation("a1", &off).unwrap();
+    }
+
+    // FR-AUTO-063, FR-AUTO-064: the document refuses an automation that
+    // watches what it writes or what another enabled one writes; a disabled
+    // one is kept, and enabling it is refused while the other is on.
+    #[test]
+    fn an_automation_that_would_run_another_is_refused() {
+        let mut document = CrdtDocument::new();
         document
             .set_automation(
                 "a1",
@@ -6034,27 +6154,29 @@ mod tests {
                         "status": { "kind": "property", "name": "Status" }
                     },
                     "when": [{ "kind": "changed", "handle": "progress" }],
-                    "if": ["progress >= 100"],
                     "then": [{ "kind": "set", "handle": "status", "value": "\"Done\"" }]
                 }),
             )
             .unwrap();
-        document
-            .set_automation(
-                "a2",
-                &json!({
-                    "name": "Flag status",
-                    "context": {
-                        "status": { "kind": "property", "name": "Status" },
-                        "flag": { "kind": "property", "name": "Flag" }
-                    },
-                    "when": [{ "kind": "changed", "handle": "status" }],
-                    "then": [{ "kind": "set", "handle": "flag", "value": "true" }]
-                }),
-            )
-            .unwrap();
-        document.take_recorded_update().unwrap();
-        document
+        let refused = document.set_automation("a2", &flag_status()).unwrap_err();
+        assert!(
+            refused.to_string().contains("“Mark done” writes"),
+            "{refused}"
+        );
+        assert_eq!(document.automations().len(), 1);
+
+        let mut off = flag_status();
+        off["enabled"] = json!(false);
+        document.set_automation("a2", &off).unwrap();
+        assert!(document.set_automation("a2", &flag_status()).is_err());
+
+        let mut itself = flag_status();
+        itself["then"] = json!([{ "kind": "set", "handle": "status", "value": "\"x\"" }]);
+        let refused = document.set_automation("a3", &itself).unwrap_err();
+        assert!(
+            refused.to_string().contains("it would run itself"),
+            "{refused}"
+        );
     }
 
     fn property(document: &CrdtDocument, name: &str) -> Option<Value> {
@@ -6302,8 +6424,11 @@ mod tests {
     fn two_writers_change_two_automations_and_both_stay() {
         let mut left = automated_document();
         let mut right = CrdtDocument::restore(&left.encode_state(), &[]).unwrap();
+        // Each turns its own off, which the other being on does not refuse
+        // (FR-AUTO-064).
         let mut renamed = left.automations()[0].1.clone();
         renamed["name"] = json!("Mark done, renamed");
+        renamed["enabled"] = json!(false);
         left.set_automation("a1", &renamed).unwrap();
         let mut disabled = right.automations()[1].1.clone();
         disabled["enabled"] = json!(false);
@@ -6337,25 +6462,23 @@ mod tests {
                     "name": "Half",
                     "context": {
                         "x": { "kind": "property", "name": "X" },
+                        "y": { "kind": "property", "name": "Y" },
                         "title": { "kind": "property", "name": "title" }
                     },
-                    "when": [{ "kind": "changed", "handle": "x" }],
+                    "when": [{ "kind": "changed", "handle": "y" }],
                     "then": [
-                        { "kind": "set", "handle": "x", "value": "x + 1" },
+                        { "kind": "set", "handle": "x", "value": "y + 1" },
                         { "kind": "set", "handle": "title", "value": "3" }
                     ]
                 }),
             )
             .unwrap();
         document
-            .set_property("X", &json!({ "type": "integer", "value": 1 }))
+            .set_property("Y", &json!({ "type": "integer", "value": 1 }))
             .unwrap();
         let runs = document.run_triggered_automations(NOW);
         assert!(matches!(runs[0].result, AutomationResult::Failed { .. }));
-        assert_eq!(
-            property(&document, "X"),
-            Some(json!({ "type": "integer", "value": 1 }))
-        );
+        assert_eq!(property(&document, "X"), None);
     }
 
     // FR-AUTO-020: a scheduled run writes once, under the copy that runs
@@ -6363,7 +6486,10 @@ mod tests {
     #[test]
     fn a_scheduled_run_writes_and_triggers_nothing() {
         let mut document = automated_document();
-        document
+        // `a2` watches the Status this writes: saved on a device of its own
+        // and merged, as `automated_document` does (FR-AUTO-064).
+        let mut elsewhere = CrdtDocument::new();
+        elsewhere
             .set_automation(
                 "a3",
                 &json!({
@@ -6380,6 +6506,7 @@ mod tests {
                 }),
             )
             .unwrap();
+        document.apply_update(&elsewhere.encode_state()).unwrap();
         let run = document.run_scheduled_automation("a3", NOW).unwrap();
         assert_eq!(
             run.result,

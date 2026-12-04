@@ -107,6 +107,121 @@ fn holds_nul(automation: &Automation) -> bool {
             .any(|action| nul(action.handle()) || nul(action.value()))
 }
 
+/// The values a trigger watches; none for a schedule or a handle the
+/// context does not name.
+fn watched(automation: &Automation, trigger: &Trigger) -> Vec<Location> {
+    match trigger {
+        Trigger::Changed { handle } => automation
+            .slots_at(handle)
+            .unwrap_or_default()
+            .iter()
+            .map(crate::model::Slot::location)
+            .collect(),
+        Trigger::Added { handle } | Trigger::Removed { handle } => automation
+            .slot_at(handle)
+            .map_or_default(|slot| vec![slot.location()]),
+        Trigger::Schedule { .. } => Vec::new(),
+    }
+}
+
+fn trigger_handle(trigger: &Trigger) -> &str {
+    match trigger {
+        Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle } => {
+            handle
+        }
+        Trigger::Schedule { .. } => "",
+    }
+}
+
+/// FR-AUTO-063, FR-AUTO-064: what keeps `automation` (stored under `id`)
+/// from being saved beside the other automations of its document: a trigger
+/// that watches a value it writes itself, or one another enabled automation
+/// writes, or an action that writes a value another enabled automation
+/// watches. A disabled automation, or one that cannot run, writes and
+/// watches nothing, so it conflicts with none.
+#[must_use]
+pub fn conflicts(
+    id: &str,
+    automation: &Automation,
+    others: &[(String, Automation)],
+) -> Vec<Problem> {
+    if !automation.enabled {
+        return Vec::new();
+    }
+    let others: Vec<(&Automation, Analysis)> = others
+        .iter()
+        .filter(|(other_id, other)| other_id != id && other.enabled)
+        .filter_map(|(_, other)| analyze(other).ok().map(|analysis| (other, analysis)))
+        .collect();
+    let name = |other: &Automation| {
+        let name = other.name.trim();
+        if name.is_empty() {
+            "another automation".to_owned()
+        } else {
+            format!("“{name}”")
+        }
+    };
+    let mut problems = Vec::new();
+    // FR-AUTO-063: it never watches a value it writes itself. Checked when
+    // it is saved, not when it runs: one stored before keeps running, and
+    // what it writes triggers nothing (FR-AUTO-013).
+    if let Ok(own) = analyze(automation) {
+        for (index, trigger) in automation.when.iter().enumerate() {
+            if watched(automation, trigger)
+                .iter()
+                .any(|location| own.writes.contains(location))
+            {
+                problems.push(Problem::new(
+                    Part::Trigger(index),
+                    format!(
+                        "watches '{}', which this automation writes: it would run itself",
+                        trigger_handle(trigger)
+                    ),
+                ));
+            }
+        }
+    }
+    for (index, trigger) in automation.when.iter().enumerate() {
+        let watches = watched(automation, trigger);
+        if let Some((other, _)) = others.iter().find(|(_, analysis)| {
+            watches
+                .iter()
+                .any(|location| analysis.writes.contains(location))
+        }) {
+            problems.push(Problem::new(
+                Part::Trigger(index),
+                format!(
+                    "watches '{}', which {} writes: one automation would run another",
+                    trigger_handle(trigger),
+                    name(other)
+                ),
+            ));
+        }
+    }
+    for (index, action) in automation.then.iter().enumerate() {
+        let Some(location) = automation
+            .slot_at(action.handle())
+            .map(|slot| slot.location())
+        else {
+            continue;
+        };
+        if let Some((other, _)) = others
+            .iter()
+            .find(|(_, analysis)| analysis.watches.contains(&location))
+        {
+            problems.push(Problem::new(
+                Part::Action(index),
+                format!(
+                    "writes '{}', which {} watches: one automation would run another",
+                    action.handle(),
+                    name(other)
+                ),
+            ));
+        }
+    }
+    problems
+}
+
 /// Checks `automation` and tells what it does; every problem found is
 /// returned, not only the first.
 pub fn analyze(automation: &Automation) -> Result<Analysis, Vec<Problem>> {

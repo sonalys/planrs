@@ -97,7 +97,14 @@ export type AutomationPart =
   | { part: 'definition' }
   | { part: 'context' | 'trigger' | 'condition' | 'action'; index: number }
 
-export type AutomationProblem = AutomationPart & { message: string }
+export type AutomationProblem = AutomationPart & {
+  message: string
+  /**
+   * Shown as the writer builds the automation, not only once a save is
+   * tried: it keeps one automation from running another (FR-AUTO-064).
+   */
+  live?: boolean
+}
 
 /** What the core says of an automation without running it (FR-AUTO-004–008). */
 export interface AutomationReport {

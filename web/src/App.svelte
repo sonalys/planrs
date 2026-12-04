@@ -5,6 +5,7 @@
   import AppTopbar from './lib/components/app/AppTopbar.svelte'
   import PageView from './lib/components/app/PageView.svelte'
   import WindowEvents from './lib/components/app/WindowEvents.svelte'
+  import AutomationsPage from './lib/components/automations/AutomationsPage.svelte'
   import InvitationScreen from './lib/components/auth/InvitationScreen.svelte'
   import OtherAccountScreen from './lib/components/auth/OtherAccountScreen.svelte'
   import SettingsPage from './lib/components/auth/SettingsPage.svelte'
@@ -23,6 +24,27 @@
     resetReferenceAccessOnChange,
   } from './lib/app/access.svelte'
   import { keepArrangeModeValid } from './lib/app/arrange.svelte'
+  import {
+    automationsShown,
+    automationsState,
+    canEditAutomations,
+    checkExpressionOf,
+    closeAutomations,
+    closeEditor,
+    completeExpressionOf,
+    editAutomation,
+    hasUnsavedChanges,
+    keepUnsaved,
+    keptDraft,
+    newAutomation,
+    pageAutomations,
+    removeAutomation,
+    reportForDraft,
+    saveDraft,
+    setAutomationEnabled,
+    showAutomationList,
+  } from './lib/app/automations.svelte'
+  import { pageVariables } from './lib/app/automationValues.svelte'
   import {
     authState,
     joinWithInvitation,
@@ -343,6 +365,31 @@
         onopenfolder={openFolder}
         onopenpage={(id) => void openDocumentReference(id)}
         onkeydown={handleFolderDocumentKeydown}
+      />
+    {:else if automationsShown()}
+      <!-- FR-AUTO-060: the page's automations take the page's place. -->
+      <AutomationsPage
+        pageTitle={pageTitle(routingState.selectedId) || 'Untitled'}
+        automations={pageAutomations()}
+        draft={automationsState.draft}
+        restored={keptDraft()}
+        unsaved={hasUnsavedChanges}
+        creating={automationsState.creating}
+        canEdit={canEditAutomations()}
+        variables={pageVariables()}
+        check={checkExpressionOf}
+        complete={completeExpressionOf}
+        serverStatus={automationsState.serverStatus}
+        analyze={reportForDraft}
+        onchange={keepUnsaved}
+        onclose={closeAutomations}
+        onlist={showAutomationList}
+        onnew={newAutomation}
+        onedit={editAutomation}
+        ontoggle={setAutomationEnabled}
+        onremove={(id) => void removeAutomation(id)}
+        onsave={saveDraft}
+        oncancel={closeEditor}
       />
     {:else}
       <PageView pageId={routingState.selectedId} />

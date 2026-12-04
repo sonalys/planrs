@@ -1,4 +1,5 @@
 import * as Y from 'yjs'
+import { releaseUnloadGuard } from '@/lib/utils/unloadGuard'
 import { tryDocumentId } from '@/lib/models/ids'
 import type { DocumentId } from '@/lib/models/ids'
 import type { AccessRelation, Snapshot } from '@/lib/models/types'
@@ -149,6 +150,7 @@ function reloadForWireMismatch(): void {
     // already, and could reload in a loop: stay offline instead.
     return
   }
+  releaseUnloadGuard()
   reloadApp()
 }
 
