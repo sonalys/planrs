@@ -11,8 +11,7 @@ use crate::update_skim;
 use crate::update_skim::{MAX_TYPE_DEPTH, SkimError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(not(target_arch = "wasm32"))]
-use yrs::types::Event;
+use yrs::types::{EntryChange, Event};
 use yrs::{
     Any, Array, ArrayRef, DeepObservable, Doc, Map, MapRef, Number, ReadTxn, StateVector, Transact,
     Update, WriteTxn, types::ToJson, updates::decoder::Decode,
@@ -770,6 +769,299 @@ pub enum AutomationResult {
     Failed { message: String },
 }
 
+/// An entry block inside another, as a list of the page reads it
+/// (DR-0066): its id, and the page it points at (`{ $ref, label, done }`,
+/// as stored) when it points at one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EntryBlock {
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<Value>,
+}
+
+/// The entry blocks inside each shown block that holds any, in display
+/// order (DR-0066).
+type EntriesView = BTreeMap<String, Vec<EntryBlock>>;
+
+/// What a device's own writes changed (DR-0066, FR-AUTO-087): each property
+/// and each field of a block with its value before the first change (`None`:
+/// there was none), and, for each block whose entries changed (an entry
+/// added, removed, moved in or out, or reordered, or pointed elsewhere), the
+/// entries it held before. What an update from elsewhere changed, and what
+/// an automation wrote, is never here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct LocalChanges {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, Option<Value>>,
+    /// By block, then field.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
+    /// By the block the entries lie inside.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub inside: BTreeMap<String, Vec<EntryBlock>>,
+    /// The automations of the document these changes may fire that the core
+    /// left to the device: they use another document (FR-AUTO-044).
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub automations: BTreeSet<String>,
+}
+
+impl LocalChanges {
+    /// Whether no value and no block's entries changed.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.properties.is_empty() && self.fields.is_empty() && self.inside.is_empty()
+    }
+
+    /// Adds `later`, keeping for each value, and each block's entries, what
+    /// it was before the first change.
+    pub fn merge(&mut self, later: Self) {
+        for (name, before) in later.properties {
+            self.properties.entry(name).or_insert(before);
+        }
+        for (block, fields) in later.fields {
+            let held = self.fields.entry(block).or_default();
+            for (field, before) in fields {
+                held.entry(field).or_insert(before);
+            }
+        }
+        for (block, before) in later.inside {
+            self.inside.entry(block).or_insert(before);
+        }
+        self.automations.extend(later.automations);
+    }
+
+    /// Whether these changes reach the value `slot` names: a property of
+    /// the document or a field of one of its blocks.
+    fn touch(&self, slot: &planrs_automation::Slot) -> bool {
+        let location = slot.location();
+        match (&location.document, &location.block) {
+            (None, None) => self.properties.contains_key(&location.property),
+            (None, Some(block)) => self
+                .fields
+                .get(block)
+                .is_some_and(|fields| fields.contains_key(&location.property)),
+            (Some(_), _) => false,
+        }
+    }
+}
+
+/// What the transactions since it was last read changed (DR-0066), as the
+/// document's observers saw each: a property's and a block's field's first
+/// value before, and whether a block was added, removed, changed, or moved.
+#[derive(Debug, Default)]
+struct Tracked {
+    properties: BTreeMap<String, Option<Value>>,
+    fields: BTreeMap<String, BTreeMap<String, Option<Value>>>,
+    moved: bool,
+}
+
+/// The value a map entry held before a change, as JSON; `None` when it
+/// was added.
+fn value_before(change: &EntryChange) -> Option<Value> {
+    match change {
+        EntryChange::Inserted(_) => None,
+        EntryChange::Updated(old, _) | EntryChange::Removed(old) => match old {
+            yrs::Out::Any(value) => any_to_json(value.clone()).ok(),
+            _ => None,
+        },
+    }
+}
+
+/// Where the field a list names is in `entry` (DR-0066): an entry of the
+/// page's own field of its block; for one that points at a page, its tick
+/// that page's `done` property and its label that page's `label` property
+/// (`done` and `title` when the entry does not say).
+fn entry_slot(slot: &planrs_automation::Slot, entry: &EntryBlock) -> planrs_automation::Slot {
+    let field = slot.name.trim();
+    let named = |page: &Value, key: &str, default: &str| {
+        page.get(key)
+            .and_then(Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or(default)
+            .to_owned()
+    };
+    let pointed = entry.page.as_ref().and_then(|page| {
+        let document = page.get("$ref")?.as_str()?.to_owned();
+        let property = match field {
+            "checked" => named(page, "done", "done"),
+            "label" => named(page, "label", "title"),
+            _ => return None,
+        };
+        Some((document, property))
+    });
+    match pointed {
+        Some((document, name)) => planrs_automation::Slot {
+            name,
+            document: Some(document),
+            block: None,
+            ..slot.clone()
+        },
+        None => planrs_automation::Slot {
+            name: field.to_owned(),
+            document: None,
+            block: Some(entry.id.clone()),
+            path: Vec::new(),
+            ..slot.clone()
+        },
+    }
+}
+
+/// The members of `automation`'s lists of the page (DR-0066): now, the
+/// entries `view` holds inside each list's block, and before the change,
+/// those `inside` says the block held, or those it holds now.
+fn page_list_members(
+    automation: &planrs_automation::Automation,
+    view: &EntriesView,
+    inside: &BTreeMap<String, Vec<EntryBlock>>,
+) -> (planrs_automation::Members, planrs_automation::Members) {
+    let mut now = planrs_automation::Members::new();
+    let mut before = planrs_automation::Members::new();
+    for (name, handle) in &automation.context {
+        let planrs_automation::Handle::List {
+            block,
+            in_page: true,
+            fields,
+            ..
+        } = handle
+        else {
+            continue;
+        };
+        let block = block.trim();
+        let held = view.get(block).map_or(&[][..], Vec::as_slice);
+        let was = inside.get(block).map_or(held, Vec::as_slice);
+        let members = |entries: &[EntryBlock]| {
+            entries
+                .iter()
+                .map(|entry| {
+                    fields
+                        .iter()
+                        .map(|(field, slot)| (field.clone(), entry_slot(slot, entry)))
+                        .collect()
+                })
+                .collect()
+        };
+        now.insert(name.clone(), members(held));
+        before.insert(name.clone(), members(was));
+    }
+    (now, before)
+}
+
+/// Whether a member of these lists points at a page: its values are
+/// another document's.
+fn points_at_pages(members: &planrs_automation::Members) -> bool {
+    members
+        .values()
+        .flatten()
+        .any(|member| member.values().any(|slot| slot.document.is_some()))
+}
+
+/// Whether `changes` reach a value a trigger of `automation` watches,
+/// `members` and `before` holding its lists of the page now and before:
+/// for an automation the core leaves to the device (FR-AUTO-044).
+fn touched_by(
+    automation: &planrs_automation::Automation,
+    changes: &LocalChanges,
+    members: &planrs_automation::Members,
+    before: &planrs_automation::Members,
+) -> bool {
+    use planrs_automation::{Handle, Trigger};
+    automation.when.iter().any(|trigger| {
+        let (Trigger::Changed { handle } | Trigger::Added { handle } | Trigger::Removed { handle }) =
+            trigger
+        else {
+            return false;
+        };
+        let (name, field) = planrs_automation::split_path(handle);
+        match automation.context.get(name) {
+            Some(Handle::List {
+                block,
+                in_page: true,
+                ..
+            }) => {
+                changes.inside.contains_key(block.trim())
+                    || [members, before]
+                        .iter()
+                        .filter_map(|lists| lists.get(name))
+                        .flatten()
+                        .flat_map(|member| {
+                            member
+                                .iter()
+                                .filter(|(key, _)| field.is_none_or(|field| field == *key))
+                        })
+                        .any(|(_, slot)| changes.touch(slot))
+            }
+            Some(Handle::List { .. }) | None => false,
+            Some(_) => automation
+                .slots_at(handle)
+                .is_some_and(|slots| slots.iter().any(|slot| changes.touch(slot))),
+        }
+    })
+}
+
+/// How a run's write is told (FR-AUTO-015, FR-AUTO-054): a property by its
+/// name; a field of a block by the variable that names it, or the list,
+/// the entry's place, and the field, never by what it holds.
+fn written_label(
+    automation: &planrs_automation::Automation,
+    members: &planrs_automation::Members,
+    write: &planrs_automation::Write,
+) -> String {
+    use planrs_automation::Handle;
+    let Some(block) = write.block.as_deref() else {
+        return write.property.clone();
+    };
+    let source = |handle: &Handle| {
+        let (Handle::Property { source, .. }
+        | Handle::Object { source, .. }
+        | Handle::List { source, .. }) = handle;
+        source.clone()
+    };
+    let field_label = |handle: &Handle, field: &str| {
+        source(handle)
+            .and_then(|source| source.get("fields")?.get(field)?.as_str().map(str::to_owned))
+            .unwrap_or_else(|| field.to_owned())
+    };
+    let names = |slot: &planrs_automation::Slot| {
+        slot.block.as_deref().map(str::trim) == Some(block) && slot.name.trim() == write.property
+    };
+    for (name, list) in members {
+        let Some(handle) = automation.context.get(name) else {
+            continue;
+        };
+        for (index, member) in list.iter().enumerate() {
+            if let Some((field, _)) = member.iter().find(|(_, slot)| names(slot)) {
+                let label = handle.label().unwrap_or(name);
+                return format!(
+                    "{label} › Entry {} › {}",
+                    index + 1,
+                    field_label(handle, field)
+                );
+            }
+        }
+    }
+    for (name, handle) in &automation.context {
+        for (field, slot) in handle.slots() {
+            if names(&slot) {
+                let label = handle.label().unwrap_or(name);
+                return field.map_or_else(
+                    || label.to_owned(),
+                    |field| format!("{label} › {}", field_label(handle, field)),
+                );
+            }
+        }
+    }
+    write.property.clone()
+}
+
+/// What a run reads and the members of its lists, as they are and as they
+/// were before the change that fired it.
+struct RunInputs {
+    stored: BTreeMap<planrs_automation::Location, Value>,
+    previous: BTreeMap<planrs_automation::Location, Option<Value>>,
+    members: planrs_automation::Members,
+    before: planrs_automation::Members,
+}
+
 pub struct CrdtDocument {
     doc: Doc,
     shape: MapRef,
@@ -792,11 +1084,21 @@ pub struct CrdtDocument {
     /// the scheduled ones (DR-0062).
     #[cfg(not(target_arch = "wasm32"))]
     automations_changed: Arc<AtomicBool>,
-    /// The properties this copy's own writes changed since automations last
-    /// ran for them (FR-AUTO-010). Only [`Self::set_property`] and
-    /// [`Self::remove_property`] add to it: an update merged from elsewhere
-    /// runs nothing here, since the device that made it already ran them.
-    touched_properties: BTreeMap<String, Option<Value>>,
+    /// What the transactions since it was last read changed, as the
+    /// observers of the properties, the blocks' fields, and the blocks saw
+    /// it (DR-0066). A local write leaves it there to be taken in as this
+    /// copy's own ([`Self::absorb_local_changes`]); an update merged from
+    /// elsewhere, and what an automation writes, is forgotten
+    /// ([`Self::forget_tracked`]).
+    tracked: Arc<Mutex<Tracked>>,
+    /// What this copy's own writes changed since it was last taken
+    /// (FR-AUTO-010, FR-AUTO-087): the device that made a change runs what
+    /// it fires; an update merged from elsewhere runs nothing here.
+    local_changes: LocalChanges,
+    /// The entries inside each block when the local changes were last
+    /// taken in, which a local write's are compared to (DR-0066); `None`
+    /// on a copy that does not record its own edits (the server's).
+    entries_view: Option<EntriesView>,
     /// Set whenever a structural root (shape, sections, properties, page
     /// layout, blocks' fields) changes. Rich-text fragments are separate roots, so ordinary
     /// typing does not set it. Used to skip full snapshot validation on the
@@ -960,6 +1262,64 @@ impl CrdtDocument {
         shape.observe_deep("shape_cache", move |_txn, _events| {
             observed_shape.store(true, Ordering::Relaxed);
         });
+        // DR-0066: every value a transaction changes in the properties and
+        // the blocks' fields, with its first value before, and whether a
+        // block came, went, changed, or moved.
+        let tracked = Arc::new(Mutex::new(Tracked::default()));
+        let observed = tracked.clone();
+        properties.observe_deep("tracked_properties", move |txn, events| {
+            let mut tracked = lock(&observed);
+            for event in events.iter() {
+                let Event::Map(event) = event else {
+                    continue;
+                };
+                if !event.path().is_empty() {
+                    continue;
+                }
+                for (name, change) in event.keys(txn) {
+                    tracked
+                        .properties
+                        .entry(name.to_string())
+                        .or_insert_with(|| value_before(change));
+                }
+            }
+        });
+        let observed = tracked.clone();
+        fields.observe_deep("tracked_fields", move |txn, events| {
+            let mut tracked = lock(&observed);
+            for event in events.iter() {
+                let Event::Map(event) = event else {
+                    continue;
+                };
+                if !event.path().is_empty() {
+                    continue;
+                }
+                for (key, change) in event.keys(txn) {
+                    let Some((block, field)) = split_field_key(key) else {
+                        continue;
+                    };
+                    tracked
+                        .fields
+                        .entry(block.to_owned())
+                        .or_default()
+                        .entry(field.to_owned())
+                        .or_insert_with(|| value_before(change));
+                }
+            }
+        });
+        for (root, key) in [
+            (&page_blocks, "tracked_blocks"),
+            (&block_parents, "tracked_parents"),
+        ] {
+            let observed = tracked.clone();
+            root.observe_deep(key, move |_txn, _events| {
+                lock(&observed).moved = true;
+            });
+        }
+        let observed = tracked.clone();
+        page_block_order.observe_deep("tracked_order", move |_txn, _events| {
+            lock(&observed).moved = true;
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let section_changes = Arc::new(Mutex::new(BTreeSet::new()));
         #[cfg(not(target_arch = "wasm32"))]
@@ -1007,7 +1367,9 @@ impl CrdtDocument {
             automations,
             #[cfg(not(target_arch = "wasm32"))]
             automations_changed,
-            touched_properties: BTreeMap::new(),
+            tracked,
+            local_changes: LocalChanges::default(),
+            entries_view: None,
             structure_changed,
             shape_cache: Mutex::new(None),
             shape_stale,
@@ -1034,6 +1396,8 @@ impl CrdtDocument {
         document.structure_changed.store(false, Ordering::Relaxed);
         #[cfg(not(target_arch = "wasm32"))]
         document.take_section_changes();
+        // Its state is no write of this copy's.
+        document.forget_tracked();
         document
     }
 
@@ -1073,12 +1437,17 @@ impl CrdtDocument {
             #[cfg(target_arch = "wasm32")]
             let _ = pruned;
         }
+        // The stored updates are no write of this copy's (FR-AUTO-055).
+        let mut document = document;
+        document.forget_tracked();
         document.validate()?;
         Ok(document)
     }
 
     /// Starts recording local edits: from now on, the update each committed
     /// transaction makes is kept until [`Self::take_recorded_update`] (NFR-RELIABILITY-015).
+    /// A copy that records its own edits is a device's: from now on it also
+    /// tells how they change the entries inside a block (DR-0066).
     /// Doing it again changes nothing.
     pub fn enable_update_recording(&mut self) {
         if self.update_recorder.is_none() {
@@ -1086,6 +1455,146 @@ impl CrdtDocument {
             recorder.subscribe(&self.doc);
             self.update_recorder = Some(recorder);
         }
+        if self.entries_view.is_none() {
+            self.absorb_local_changes();
+            self.entries_view = Some(self.read_entries_view());
+        }
+    }
+
+    /// Takes in what the transactions since the last time changed as this
+    /// copy's own (FR-AUTO-087): each value's first value before, and, on a
+    /// copy that tells it, each block whose entries are not what they were,
+    /// with those it held.
+    fn absorb_local_changes(&mut self) {
+        let tracked = std::mem::take(&mut *lock(&self.tracked));
+        let mut later = LocalChanges {
+            properties: tracked.properties,
+            fields: tracked.fields,
+            ..LocalChanges::default()
+        };
+        if tracked.moved
+            && let Some(before) = self.entries_view.take()
+        {
+            let after = self.read_entries_view();
+            for block in before.keys().chain(after.keys()) {
+                let was = before.get(block);
+                if was != after.get(block) {
+                    later
+                        .inside
+                        .entry(block.clone())
+                        .or_insert_with(|| was.cloned().unwrap_or_default());
+                }
+            }
+            self.entries_view = Some(after);
+        }
+        self.local_changes.merge(later);
+    }
+
+    /// Forgets what the transactions since the last time changed: an update
+    /// from elsewhere, or what an automation wrote, which runs nothing here
+    /// (FR-AUTO-012, FR-AUTO-013). The entries each block holds are read
+    /// again when blocks moved, so a later local write is compared to them.
+    fn forget_tracked(&mut self) {
+        let moved = std::mem::take(&mut *lock(&self.tracked)).moved;
+        if moved && self.entries_view.is_some() {
+            self.entries_view = Some(self.read_entries_view());
+        }
+    }
+
+    /// What this copy's own writes changed since this was last asked
+    /// (FR-AUTO-087): each property and field of a block with its value
+    /// before, and each block whose entries changed with those it held. A
+    /// value written back to what it was, and entries put back as they
+    /// were, changed nothing (FR-AUTO-010).
+    pub fn take_local_changes(&mut self) -> LocalChanges {
+        self.absorb_local_changes();
+        let mut changes = std::mem::take(&mut self.local_changes);
+        self.prune_local_changes(&mut changes);
+        changes
+    }
+
+    /// Drops from `changes` what the document holds again as it was.
+    pub fn prune_local_changes(&self, changes: &mut LocalChanges) {
+        let txn = self.doc.transact();
+        let plain = |value: Option<yrs::Out>| match value {
+            Some(yrs::Out::Any(value)) => any_to_json(value).ok(),
+            _ => None,
+        };
+        changes
+            .properties
+            .retain(|name, before| plain(self.properties.get(&txn, name)) != *before);
+        changes.fields.retain(|block, fields| {
+            fields.retain(|field, before| {
+                plain(self.fields.get(&txn, &field_key(block, field))) != *before
+            });
+            !fields.is_empty()
+        });
+        if let Some(view) = &self.entries_view {
+            changes.inside.retain(|block, before| {
+                view.get(block)
+                    .map_or(!before.is_empty(), |now| now != before)
+            });
+        }
+    }
+
+    /// The entry blocks inside each shown block that holds any, in display
+    /// order, each with the page it points at (DR-0066): read from the
+    /// order, the blocks, and where each lies, without reading a block
+    /// whole.
+    fn read_entries_view(&self) -> EntriesView {
+        let txn = self.doc.transact();
+        let mut seen = std::collections::HashSet::new();
+        let shown: Vec<String> = self
+            .page_block_order
+            .iter(&txn)
+            .filter_map(|value| match value {
+                yrs::Out::Any(Any::String(id)) => Some(id.to_string()),
+                _ => None,
+            })
+            .filter(|id| self.page_blocks.get(&txn, id).is_some() && seen.insert(id.clone()))
+            .collect();
+        let parents = {
+            let ids: std::collections::HashSet<&str> = shown.iter().map(String::as_str).collect();
+            self.shown_block_parents(&txn, &ids)
+        };
+        let mut view = EntriesView::new();
+        for id in shown {
+            let Some(parent) = parents.get(&id) else {
+                continue;
+            };
+            let Some(yrs::Out::Any(Any::Map(record))) = self.page_blocks.get(&txn, &id) else {
+                continue;
+            };
+            if !matches!(record.get("type"), Some(Any::String(kind)) if &**kind == "entry") {
+                continue;
+            }
+            let page = record
+                .get("page")
+                .filter(|page| matches!(page, Any::Map(page) if matches!(page.get("$ref"), Some(Any::String(_)))))
+                .and_then(|page| any_to_json(page.clone()).ok());
+            view.entry(parent.clone())
+                .or_default()
+                .push(EntryBlock { id, page });
+        }
+        view
+    }
+
+    /// The type of the block `id` when the document shows it.
+    fn shown_block_type<T: ReadTxn>(&self, txn: &T, id: &str) -> Option<String> {
+        let yrs::Out::Any(record) = self.page_blocks.get(txn, id)? else {
+            return None;
+        };
+        let listed = self
+            .page_block_order
+            .iter(txn)
+            .any(|value| matches!(value, yrs::Out::Any(Any::String(other)) if &*other == id));
+        listed.then(|| match &record {
+            Any::Map(entries) => match entries.get("type") {
+                Some(Any::String(kind)) => kind.to_string(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        })
     }
 
     /// The updates recorded since recording started or was last taken or
@@ -1127,6 +1636,10 @@ impl CrdtDocument {
         recorder.subscribe_as(&self.doc, UpdateRecorder::EDIT_KEY);
         let result = edit(self);
         UpdateRecorder::unsubscribe(&self.doc, UpdateRecorder::EDIT_KEY);
+        // A server edit is no device's change: it runs no automation, and
+        // nothing of it is kept for one (DR-0066).
+        self.forget_tracked();
+        self.local_changes = LocalChanges::default();
         self.structure_changed.store(false, Ordering::Relaxed);
         if recorder.len() == 0 {
             return (result, None);
@@ -1231,27 +1744,11 @@ impl CrdtDocument {
         let value = json_to_any(value)?;
         check_js_integers(&value, &format!("property '{name}'"))?;
         // An unchanged value makes no update (NFR-RELIABILITY-021), and
-        // runs no automation (FR-AUTO-010).
-        let before = self.stored_property(name);
-        if self
-            .properties
-            .try_update(&mut self.doc.transact_mut(), name, value)
-        {
-            // The value before the first change is the old one (FR-AUTO-053).
-            self.touched_properties
-                .entry(name.to_owned())
-                .or_insert(before);
-        }
+        // runs no automation (FR-AUTO-010). A change is this copy's own,
+        // with the value before it (FR-AUTO-053).
+        self.properties
+            .try_update(&mut self.doc.transact_mut(), name, value);
         Ok(())
-    }
-
-    /// A property as stored, when there is one that is a plain value.
-    fn stored_property(&self, name: &str) -> Option<Value> {
-        let txn = self.doc.transact();
-        match self.properties.get(&txn, name)? {
-            yrs::Out::Any(value) => any_to_json(value).ok(),
-            _ => None,
-        }
     }
 
     pub fn remove_property(&mut self, name: &str) -> Result<(), CrdtError> {
@@ -1262,16 +1759,7 @@ impl CrdtDocument {
         if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
             return Err(CrdtError::StructuralProperty(name.to_string()));
         }
-        let before = self.stored_property(name);
-        if self
-            .properties
-            .remove(&mut self.doc.transact_mut(), name)
-            .is_some()
-        {
-            self.touched_properties
-                .entry(name.to_owned())
-                .or_insert(before);
-        }
+        self.properties.remove(&mut self.doc.transact_mut(), name);
         Ok(())
     }
 
@@ -2399,60 +2887,87 @@ impl CrdtDocument {
             .is_some()
     }
 
-    /// Runs the automations that watch a property this copy's own writes
-    /// changed since they last ran (FR-AUTO-010): each enabled automation,
-    /// in ascending order of id, once however many of its watched
-    /// properties changed, reading the document as the ones before it left
-    /// it. What they write runs no automation (FR-AUTO-013). `now` is
+    /// Runs the automations that watch a value this copy's own writes
+    /// changed since they last ran (FR-AUTO-010, FR-AUTO-087): each enabled
+    /// automation, in ascending order of id, once however many of its
+    /// watched values changed, reading the document as the ones before it
+    /// left it. What they write runs no automation (FR-AUTO-013). `now` is
     /// milliseconds since the Unix epoch.
     pub fn run_triggered_automations(&mut self, now: i64) -> Vec<AutomationRun> {
-        let touched = self.take_touched_properties();
-        self.run_automations_for(&touched, now)
+        let mut changes = self.take_local_changes();
+        self.run_automations_for(&mut changes, now)
     }
 
-    /// The properties this copy's own writes changed since this was last
-    /// asked (or the automations last ran). The device hands them to the
-    /// automations of other documents that watch them (FR-AUTO-044).
-    pub fn take_touched_properties(&mut self) -> BTreeMap<String, Option<Value>> {
-        std::mem::take(&mut self.touched_properties)
-    }
-
-    /// Runs the automations of this document that watch one of `touched`
-    /// and use no other document's values (those run beside the write, on
-    /// the device: FR-AUTO-044).
+    /// Runs, inside the write, the automations of this document that
+    /// `changes` fire and that use only this document (DR-0066): its
+    /// properties, its blocks' fields, and checklists of the page whose
+    /// entries are all the page's. The others it may fire use another
+    /// document and run beside the write, on the device (FR-AUTO-044): their
+    /// ids are added to `changes.automations`.
     pub fn run_automations_for(
         &mut self,
-        touched: &BTreeMap<String, Option<Value>>,
+        changes: &mut LocalChanges,
         now: i64,
     ) -> Vec<AutomationRun> {
-        if touched.is_empty() || self.automations.len(&self.doc.transact()) == 0 {
+        if changes.is_empty() || self.automations.len(&self.doc.transact()) == 0 {
             return Vec::new();
         }
+        // What is tracked from here on is what the automations write.
+        self.absorb_local_changes();
+        let mut view: Option<EntriesView> = None;
         let mut runs = Vec::new();
         for (id, value) in self.automations().into_iter().take(MAX_AUTOMATIONS) {
             let Ok(automation) = planrs_automation::parse(&value) else {
                 continue;
             };
-            if !automation.enabled || automation.uses_other_documents() {
+            if !automation.enabled {
+                continue;
+            }
+            let has_page_lists = automation
+                .context
+                .values()
+                .any(planrs_automation::Handle::is_list_in_page);
+            let (members, before) = if has_page_lists {
+                let view = view.get_or_insert_with(|| self.read_entries_view());
+                page_list_members(&automation, view, &changes.inside)
+            } else {
+                Default::default()
+            };
+            if automation.uses_other_documents()
+                || points_at_pages(&members)
+                || points_at_pages(&before)
+            {
+                if touched_by(&automation, changes, &members, &before) {
+                    changes.automations.insert(id);
+                }
                 continue;
             }
             // Each reads the document as the ones before it left it.
-            let Ok((stored, previous)) = self.automation_inputs(touched) else {
+            let Ok((stored, previous)) = self.automation_inputs(&automation, changes, &members)
+            else {
                 continue;
             };
-            if let Ok(Some(fired)) = planrs_automation::contained(|| {
-                planrs_automation::fired(&automation, &stored, &previous)
-            }) {
-                runs.push(self.run_automation(id, &automation, &fired, &stored, &previous, now));
+            let fired = planrs_automation::contained(|| {
+                planrs_automation::fired_in(&automation, &stored, &previous, &members, &before)
+            });
+            if let Ok(Some(fired)) = fired {
+                let inputs = RunInputs {
+                    stored,
+                    previous,
+                    members,
+                    before,
+                };
+                runs.push(self.run_automation(id, &automation, &fired, &inputs, now));
             }
         }
-        // What the automations wrote triggers nothing (FR-AUTO-013).
-        self.touched_properties.clear();
         runs
     }
 
     /// Runs one automation because its schedule came due (FR-AUTO-020): the
-    /// server's run. What it writes runs no other automation (FR-AUTO-013).
+    /// server's run, over the page's properties and its own blocks
+    /// (FR-AUTO-042). A checklist of the page holding an entry that points
+    /// at a page fails it, writing nothing (FR-AUTO-088). What it writes
+    /// runs no other automation (FR-AUTO-013).
     pub fn run_scheduled_automation(
         &mut self,
         id: &str,
@@ -2478,32 +2993,60 @@ impl CrdtDocument {
                 "automation '{id}' has no schedule"
             )));
         }
-        let touched = std::mem::take(&mut self.touched_properties);
-        let (stored, previous) = self.automation_inputs(&BTreeMap::new())?;
-        let run = self.run_automation(
+        // What this copy's own writes changed stays theirs.
+        self.absorb_local_changes();
+        let (members, _) =
+            page_list_members(&automation, &self.read_entries_view(), &BTreeMap::new());
+        if let Some(list) = members.iter().find_map(|(name, list)| {
+            list.iter()
+                .any(|member| member.values().any(|slot| slot.document.is_some()))
+                .then_some(name)
+        }) {
+            let label = automation
+                .context
+                .get(list)
+                .and_then(planrs_automation::Handle::label)
+                .unwrap_or(list);
+            return Ok(AutomationRun {
+                automation: id.to_owned(),
+                name: automation.name.trim().to_owned(),
+                result: AutomationResult::Failed {
+                    message: format!(
+                        "the checklist ‘{label}’ holds an entry that points at a page, and a schedule runs on this page alone"
+                    ),
+                },
+            });
+        }
+        let (stored, previous) =
+            self.automation_inputs(&automation, &LocalChanges::default(), &members)?;
+        let inputs = RunInputs {
+            stored,
+            previous,
+            before: members.clone(),
+            members,
+        };
+        Ok(self.run_automation(
             id.to_owned(),
             &automation,
             &planrs_automation::Fired::Schedule,
-            &stored,
-            &previous,
+            &inputs,
             now,
-        );
-        self.touched_properties = touched;
-        Ok(run)
+        ))
     }
 
-    /// Runs `automation` against the document's properties and writes what
-    /// it returns in one transaction; a write that cannot be stored writes
-    /// nothing of the run.
-    /// What a run reads: the document's properties as stored, and each
-    /// property a change touched as it was before.
+    /// What a run reads (DR-0066): the document's properties, and the
+    /// fields of every block the automation names and of every member of
+    /// its lists, as stored; with each property and field `changes` touched
+    /// as it was before.
     #[expect(
         clippy::type_complexity,
         reason = "the two maps a run takes, built in one place"
     )]
     fn automation_inputs(
         &self,
-        touched: &BTreeMap<String, Option<Value>>,
+        automation: &planrs_automation::Automation,
+        changes: &LocalChanges,
+        members: &planrs_automation::Members,
     ) -> Result<
         (
             BTreeMap<planrs_automation::Location, Value>,
@@ -2511,35 +3054,98 @@ impl CrdtDocument {
         ),
         CrdtError,
     > {
-        let here =
-            |property: &String| planrs_automation::Location::property(None, property.clone());
-        let stored = self
+        use planrs_automation::Location;
+        let mut stored: BTreeMap<Location, Value> = self
             .get_properties()?
-            .iter()
-            .map(|(property, value)| (here(property), value.clone()))
+            .into_iter()
+            .map(|(property, value)| (Location::property(None, property), value))
             .collect();
-        let previous = touched
-            .iter()
-            .map(|(property, before)| (here(property), before.clone()))
+        let blocks: BTreeSet<String> = automation
+            .context
+            .values()
+            .flat_map(|handle| handle.slots().into_iter().map(|(_, slot)| slot))
+            .chain(members.values().flatten().flat_map(|member| member.values().cloned()))
+            .filter_map(|slot| slot.location().block)
             .collect();
+        if !blocks.is_empty() {
+            let txn = self.doc.transact();
+            for (key, value) in self.fields.iter(&txn) {
+                let (Some((block, field)), yrs::Out::Any(value)) = (split_field_key(key), value)
+                else {
+                    continue;
+                };
+                if blocks.contains(block) {
+                    stored.insert(
+                        Location::field(block.to_owned(), field.to_owned()),
+                        any_to_json(value)?,
+                    );
+                }
+            }
+        }
+        let mut previous: BTreeMap<Location, Option<Value>> = changes
+            .properties
+            .iter()
+            .map(|(property, before)| (Location::property(None, property.clone()), before.clone()))
+            .collect();
+        for (block, fields) in &changes.fields {
+            for (field, before) in fields {
+                previous.insert(
+                    Location::field(block.clone(), field.clone()),
+                    before.clone(),
+                );
+            }
+        }
         Ok((stored, previous))
     }
 
+    /// Runs `automation` and writes what it returns in one transaction; a
+    /// write that cannot be made writes nothing of the run. A checklist of
+    /// the page the page no longer shows fails it (FR-AUTO-081).
     fn run_automation(
-        &self,
+        &mut self,
         id: String,
         automation: &planrs_automation::Automation,
         fired: &planrs_automation::Fired,
-        stored: &BTreeMap<planrs_automation::Location, Value>,
-        previous: &BTreeMap<planrs_automation::Location, Option<Value>>,
+        inputs: &RunInputs,
         now: i64,
     ) -> AutomationRun {
         let name = automation.name.trim().to_owned();
         let failed = |message: String| AutomationResult::Failed { message };
+        let gone = {
+            let txn = self.doc.transact();
+            automation.context.iter().find_map(|(variable, handle)| {
+                let planrs_automation::Handle::List {
+                    block,
+                    in_page: true,
+                    ..
+                } = handle
+                else {
+                    return None;
+                };
+                self.shown_block_type(&txn, block.trim())
+                    .is_none()
+                    .then(|| handle.label().unwrap_or(variable).to_owned())
+            })
+        };
+        if let Some(list) = gone {
+            return AutomationRun {
+                automation: id,
+                name,
+                result: failed(format!("its list ‘{list}’ is no longer on this page")),
+            };
+        }
         // NFR-AUTO-002: a panic computing it is a failed run; nothing was
         // written yet, so the document is as it was.
         let outcome = planrs_automation::contained(|| {
-            planrs_automation::run(automation, stored, previous, fired, now)
+            planrs_automation::run_in(
+                automation,
+                &inputs.stored,
+                &inputs.previous,
+                &inputs.members,
+                &inputs.before,
+                fired,
+                now,
+            )
         })
         .and_then(|outcome| outcome.map_err(|failure| failure.to_string()));
         let result = match outcome {
@@ -2549,7 +3155,13 @@ impl CrdtDocument {
             }
             Ok(planrs_automation::Outcome::Ran { writes }) => {
                 match self.write_automation_properties(&writes) {
-                    Ok(changed) => AutomationResult::Ran { changed },
+                    Ok(written) => AutomationResult::Ran {
+                        changed: written
+                            .into_iter()
+                            .filter_map(|index| writes.get(index))
+                            .map(|write| written_label(automation, &inputs.members, write))
+                            .collect(),
+                    },
                     Err(error) => failed(error.to_string()),
                 }
             }
@@ -2562,44 +3174,94 @@ impl CrdtDocument {
     }
 
     /// Writes what an automation run returned for this document, all or
-    /// nothing, and returns the properties whose value changed. The writes
-    /// run no automation (FR-AUTO-013). A write that names another
-    /// document is refused: each document is written by its own copy.
+    /// nothing, in one transaction, and returns the index of each write
+    /// that changed a value (FR-AUTO-084). Every write is checked first: one
+    /// that names another document, or a document and a block, a field of
+    /// a block the document does not show, a field its block's type does
+    /// not have or a value not of the field's kind, or that removes a
+    /// field, writes nothing. The writes run no automation (FR-AUTO-013).
     pub fn write_automation_properties(
-        &self,
+        &mut self,
         writes: &[planrs_automation::Write],
-    ) -> Result<Vec<String>, CrdtError> {
-        let mut values = Vec::with_capacity(writes.len());
-        for write in writes {
-            if write.document.is_some() {
-                return Err(CrdtError::InvalidAutomation(
-                    "a write of another document's value reached this one".into(),
-                ));
-            }
-            let name = write.property.trim();
-            if name.is_empty() {
-                return Err(CrdtError::EmptyName("property name"));
-            }
-            if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
-                return Err(CrdtError::StructuralProperty(name.to_string()));
-            }
-            let value = write.value.as_ref().map(json_to_any).transpose()?;
-            if let Some(value) = &value {
-                check_js_integers(value, &format!("property '{name}'"))?;
-            }
-            values.push((name, value));
+    ) -> Result<Vec<usize>, CrdtError> {
+        enum Planned<'a> {
+            Property(&'a str, Option<Any>),
+            Field(String, Any),
         }
-        let mut txn = self.doc.transact_mut();
+        let refused = |message: String| CrdtError::InvalidAutomation(message);
+        let mut planned = Vec::with_capacity(writes.len());
+        {
+            let txn = self.doc.transact();
+            for write in writes {
+                let name = write.property.trim();
+                match (&write.document, &write.block) {
+                    (Some(_), Some(_)) => {
+                        return Err(refused(format!(
+                            "the write of '{name}' names a document and a block"
+                        )));
+                    }
+                    (Some(_), None) => {
+                        return Err(refused(
+                            "a write of another document's value reached this one".into(),
+                        ));
+                    }
+                    (None, Some(block)) => {
+                        let block = block.trim();
+                        let Some(block_type) = self.shown_block_type(&txn, block) else {
+                            return Err(refused(format!(
+                                "'{name}' is a field of a block the page no longer shows"
+                            )));
+                        };
+                        let Some(value) = &write.value else {
+                            return Err(refused(format!(
+                                "'{name}' is a field of a block, which is set, never removed"
+                            )));
+                        };
+                        let (field, Some(value)) = field_write(&block_type, name, value)? else {
+                            return Err(refused(format!(
+                                "'{name}' is a field of a block, which is set, never removed"
+                            )));
+                        };
+                        planned.push(Planned::Field(field_key(block, &field), value));
+                    }
+                    (None, None) => {
+                        if name.is_empty() {
+                            return Err(CrdtError::EmptyName("property name"));
+                        }
+                        if STRUCTURAL_PROPERTY_KEYS.contains(&name) {
+                            return Err(CrdtError::StructuralProperty(name.to_string()));
+                        }
+                        let value = write.value.as_ref().map(json_to_any).transpose()?;
+                        if let Some(value) = &value {
+                            check_js_integers(value, &format!("property '{name}'"))?;
+                        }
+                        planned.push(Planned::Property(name, value));
+                    }
+                }
+            }
+        }
+        // What this copy's own writes changed before stays theirs; what the
+        // automation writes is forgotten below.
+        self.absorb_local_changes();
         let mut changed = Vec::new();
-        for (name, value) in values {
-            let wrote = match value {
-                Some(value) => self.properties.try_update(&mut txn, name, value),
-                None => self.properties.remove(&mut txn, name).is_some(),
-            };
-            if wrote {
-                changed.push(name.to_owned());
+        {
+            let mut txn = self.doc.transact_mut();
+            for (index, planned) in planned.into_iter().enumerate() {
+                let wrote = match planned {
+                    Planned::Property(name, Some(value)) => {
+                        self.properties.try_update(&mut txn, name, value)
+                    }
+                    Planned::Property(name, None) => {
+                        self.properties.remove(&mut txn, name).is_some()
+                    }
+                    Planned::Field(key, value) => self.fields.try_update(&mut txn, key, value),
+                };
+                if wrote {
+                    changed.push(index);
+                }
             }
         }
+        self.forget_tracked();
         Ok(changed)
     }
 
@@ -3223,6 +3885,8 @@ impl CrdtDocument {
             ));
         };
         drop(std::mem::ManuallyDrop::into_inner(txn));
+        // A client's update is no change of this copy's (FR-AUTO-012).
+        self.forget_tracked();
         let delta = applied?;
         // An update that depends on changes this document has never seen
         // cannot be integrated or validated. Yrs would park it and carry it
@@ -3263,6 +3927,9 @@ impl CrdtDocument {
         // The optimistic path avoids copying the whole document. Keep a
         // binary backup so a rejected structural update still leaves the
         // caller's document intact.
+        // What this copy's own writes changed so far stays theirs; what the
+        // update changes is no change of this copy's (FR-AUTO-012).
+        self.absorb_local_changes();
         let backup = self.encode_state();
         let before_shape = self.shape_snapshot()?;
         let recorded_count = self.update_recorder.as_ref().map(UpdateRecorder::len);
@@ -3287,7 +3954,12 @@ impl CrdtDocument {
             // its own state, so it needs no validation; rebuilding never
             // fails, and parked data stays parked as before.
             let recorder = self.update_recorder.take();
+            let local_changes = std::mem::take(&mut self.local_changes);
+            let entries_view = self.entries_view.take();
             *self = Self::rebuild(&backup);
+            // The backup is the document the changes and the view were of.
+            self.local_changes = local_changes;
+            self.entries_view = entries_view;
             if let Some(recorder) = recorder {
                 // The refused update is not a local edit: forget it, and
                 // record the rebuilt document's later edits.
@@ -3299,25 +3971,50 @@ impl CrdtDocument {
             }
             return Err(error);
         }
+        self.forget_tracked();
         Ok(())
     }
 
     /// Merges an update the log already holds, as `restore` replays a tail:
     /// it was validated when it was accepted. Merging one the document
-    /// already holds changes nothing.
+    /// already holds changes nothing, and it runs no automation
+    /// (FR-AUTO-055).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn merge_stored_update(&mut self, update_bytes: &[u8]) -> Result<(), CrdtError> {
-        self.apply_update_unchecked(update_bytes)
+        self.absorb_local_changes();
+        let merged = self.apply_update_unchecked(update_bytes);
+        self.forget_tracked();
+        merged
     }
 
     /// Merges an update that is part of the document whatever this copy
-    /// makes of it: one the server stored, or one the editor bound to this
-    /// copy already holds. Unlike [`Self::apply_update`] it keeps no copy of
-    /// the document to fall back to and validates nothing, so its cost is
-    /// the update's, not the document's. Returns whether the update changed
-    /// anything outside rich text (the shape, sections, properties, or page
-    /// blocks), which is when a reader of the snapshot has to read it again.
+    /// makes of it: one the server stored, or one another device made.
+    /// Unlike [`Self::apply_update`] it keeps no copy of the document to
+    /// fall back to and validates nothing, so its cost is the update's, not
+    /// the document's (on a device's copy, an update that moves blocks also
+    /// has the entries inside each block read again, DR-0066). It is no
+    /// change of this copy's and runs no automation (FR-AUTO-012). Returns
+    /// whether the update changed anything outside rich text (the shape,
+    /// sections, properties, or page blocks), which is when a reader of the
+    /// snapshot has to read it again.
     pub fn merge_trusted_update(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
+        self.absorb_local_changes();
+        let merged = self.merge_unchecked(update_bytes);
+        self.forget_tracked();
+        merged
+    }
+
+    /// Merges an update this device's page editor made and already holds
+    /// (DR-0066): a change of its own, its undo and redo included, as
+    /// [`Self::merge_trusted_update`] merges one, but kept as this copy's
+    /// own change, so the automations it fires run here (FR-AUTO-087).
+    pub fn merge_local_update(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
+        self.merge_unchecked(update_bytes)
+    }
+
+    /// Merges an update without checking it; whether it changed anything
+    /// outside rich text.
+    fn merge_unchecked(&mut self, update_bytes: &[u8]) -> Result<bool, CrdtError> {
         self.structure_changed.store(false, Ordering::Relaxed);
         let merged = self.apply_update_unchecked(update_bytes);
         #[cfg(not(target_arch = "wasm32"))]
@@ -3626,9 +4323,10 @@ mod wasm {
         document: CrdtDocument,
         /// The automation runs since `takeAutomationRuns` was last called.
         automation_runs: Vec<super::AutomationRun>,
-        /// The properties this copy's own writes changed since
-        /// `takeLocalChanges` was last called (FR-AUTO-044).
-        local_changes: BTreeMap<String, Option<serde_json::Value>>,
+        /// What this copy's own writes changed since `takeLocalChanges` was
+        /// last called, with the automations left to the device
+        /// (FR-AUTO-044, FR-AUTO-087).
+        local_changes: super::LocalChanges,
     }
 
     #[wasm_bindgen]
@@ -3640,7 +4338,7 @@ mod wasm {
             Self {
                 document,
                 automation_runs: Vec::new(),
-                local_changes: BTreeMap::new(),
+                local_changes: super::LocalChanges::default(),
             }
         }
 
@@ -3649,14 +4347,12 @@ mod wasm {
         /// automations they triggered wrote, in the same update
         /// (FR-AUTO-010, FR-AUTO-014).
         fn take_update(&mut self) -> Result<Vec<u8>, JsValue> {
-            let touched = self.document.take_touched_properties();
+            let mut changes = self.document.take_local_changes();
             let runs = self
                 .document
-                .run_automations_for(&touched, chrono::Utc::now().timestamp_millis());
+                .run_automations_for(&mut changes, chrono::Utc::now().timestamp_millis());
             self.automation_runs.extend(runs);
-            for (property, before) in touched {
-                self.local_changes.entry(property).or_insert(before);
-            }
+            self.local_changes.merge(changes);
             // A writer that never asks keeps only the latest runs.
             let excess = self
                 .automation_runs
@@ -3710,18 +4406,41 @@ mod wasm {
             serde_json::to_string(&std::mem::take(&mut self.automation_runs)).map_err(js_error)
         }
 
-        /// The properties this copy's own writes changed since the last
-        /// call, as a JSON object from the name to the value before the
-        /// change (`null`: none): what automations of other documents may
-        /// watch, and what they read as `old` (FR-AUTO-044, FR-AUTO-053).
+        /// What this copy's own writes changed since the last call, as JSON
+        /// (FR-AUTO-044, FR-AUTO-053, FR-AUTO-087): `{ properties?: { name:
+        /// before }, fields?: { block: { field: before } }, inside?: {
+        /// block: [{ id, page? }] }, automations?: [id] }`, each value before
+        /// the first change (`null`: none), `inside` the entries a block held
+        /// before its entries changed, `automations` those of this document
+        /// the changes may fire that use another document, left to the
+        /// device; `{}` when nothing changed. A value written back to what it
+        /// was is not there.
         #[wasm_bindgen(js_name = takeLocalChanges)]
         pub fn take_local_changes(&mut self) -> Result<String, JsValue> {
-            serde_json::to_string(&std::mem::take(&mut self.local_changes)).map_err(js_error)
+            let mut changes = std::mem::take(&mut self.local_changes);
+            self.document.prune_local_changes(&mut changes);
+            serde_json::to_string(&changes).map_err(js_error)
+        }
+
+        /// Merges an update the page's editor made and already holds, its
+        /// undo and redo included, as this copy's own change (DR-0066): the
+        /// automations it fires run, and the update of what they wrote is
+        /// returned for the caller to send after the editor's (the empty
+        /// update when they wrote nothing). Their runs and the change are
+        /// taken with `takeAutomationRuns` and `takeLocalChanges`.
+        #[wasm_bindgen(js_name = mergeLocalUpdate)]
+        pub fn merge_local_update(&mut self, update: &[u8]) -> Result<Vec<u8>, JsValue> {
+            self.document.merge_local_update(update).map_err(js_error)?;
+            // The editor holds the update and sends it.
+            self.document.clear_recorded_updates();
+            self.take_update()
         }
 
         /// Writes what an automation run returned for this document
-        /// (`[{ property, value }]`, `null` removing it), all or nothing,
-        /// running no automation (FR-AUTO-013, FR-AUTO-041).
+        /// (`[{ property, value }]`, `null` removing it; `{ block, property,
+        /// value }` a field of a block of the page, DR-0066), all or
+        /// nothing, running no automation (FR-AUTO-013, FR-AUTO-041,
+        /// FR-AUTO-084).
         #[wasm_bindgen(js_name = applyAutomationWrites)]
         pub fn apply_automation_writes(&mut self, writes_json: &str) -> Result<Vec<u8>, JsValue> {
             let writes: Vec<planrs_automation::Write> =
@@ -4256,8 +4975,9 @@ mod wasm {
     }
 
     /// Runs an automation against values gathered from the documents it
-    /// names (FR-AUTO-044): `stored_json` is `[{ document?, property, value,
-    /// changed?, old? }]` (`changed` with `old`, the value before the change
+    /// names (FR-AUTO-044): `stored_json` is `[{ document?, block?, property,
+    /// value, changed?, old? }]` (`block` with `property` a field of a block
+    /// of the automation's document, DR-0066; `changed` with `old`, the value before the change
     /// that fired it, `null` for none: FR-AUTO-053),
     /// `members_json` the members of its lists by the list's name, each a
     /// member's fields (`{ tasks: [{ checked: { name, document, type } }] }`,
@@ -4284,6 +5004,10 @@ mod wasm {
         struct Stored {
             #[serde(default)]
             document: Option<String>,
+            /// A block of the automation's document whose field `property`
+            /// is (DR-0066).
+            #[serde(default)]
+            block: Option<String>,
             property: String,
             value: serde_json::Value,
             #[serde(default)]
@@ -4298,7 +5022,10 @@ mod wasm {
         let mut values = BTreeMap::new();
         let mut previous = BTreeMap::new();
         for entry in stored {
-            let location = planrs_automation::Location::property(entry.document, entry.property);
+            let location = match entry.block {
+                Some(block) => planrs_automation::Location::field(block, entry.property),
+                None => planrs_automation::Location::property(entry.document, entry.property),
+            };
             if entry.changed {
                 previous.insert(
                     location.clone(),
@@ -7534,7 +8261,7 @@ mod tests {
         document
             .set_property("Status", &json!({ "type": "string", "value": "Draft" }))
             .unwrap();
-        document.take_touched_properties();
+        document.take_local_changes();
         document
             .set_automation(
                 "a1",
