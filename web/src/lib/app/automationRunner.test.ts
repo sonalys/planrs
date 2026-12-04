@@ -311,4 +311,88 @@ describe('the automations the device runs beside a write', () => {
     expect(device.runs).toBe(1)
     expect(property(elsewhere.documents.get(tally) as WasmCrdtDocument, 'Ticked')).toEqual(integer(21))
   })
+
+  // FR-AUTO-091, FR-AUTO-092 (DR-0067): the core names each block a
+  // checklist held before with its type then; only one that was an entry
+  // was a member, as the core reads it.
+  it('counts no block that was no entry among the members before', async () => {
+    const release = otherDocument({ title: 'Release', done: boolean(false) })
+    const page = openPage(
+      [
+        { block: { id: 'x1', type: 'poll' }, parent: 'list' },
+        own('e1', 'Plan', false),
+        { block: { id: 'v1', type: 'view', checked: true }, parent: 'list' },
+        pointing('e2', release),
+        own('e3', 'Ship', false),
+      ],
+      {
+        a1: {
+          name: 'Farewell',
+          enabled: true,
+          context: { tasks, note: { kind: 'property', name: 'Note', type: 'string' } },
+          when: [{ kind: 'removed', handle: 'tasks' }],
+          if: [],
+          // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+          then: [
+            {
+              kind: 'set',
+              handle: 'note',
+              // biome-ignore lint/suspicious/noTemplateCurlyInString: a Rhai template, not a JavaScript one.
+              value: '`${trigger.removed[0].label} of ${old.tasks.count()}, ${tasks.count()} left`',
+            },
+          ],
+        },
+      },
+    )
+
+    page.removeBlocks(JSON.stringify(['e3']))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([])
+    expect(device.runs).toBe(1)
+    expect(property(page, 'Note')).toEqual({ type: 'string', value: 'Ship of 3, 2 left' })
+  })
+
+  // FR-AUTO-054, FR-AUTO-091 (DR-0067): a notice names an entry by its
+  // place among the checklist's entries, as the picker numbers them: a
+  // block inside it that is no entry takes no number and is not written.
+  it('numbers only entries in the notice of a write', async () => {
+    const release = otherDocument({ title: 'Release', done: boolean(false) })
+    const page = openPage(
+      [
+        { block: { id: 'x1', type: 'poll' }, parent: 'list' },
+        own('e1', 'Plan', false),
+        { block: { id: 'v1', type: 'view' }, parent: 'list' },
+        pointing('e2', release),
+        own('e3', 'Ship', true),
+      ],
+      {
+        a1: {
+          name: 'Close all',
+          enabled: true,
+          context: { tasks, done: { kind: 'property', name: 'Done', type: 'boolean' } },
+          when: [{ kind: 'changed', handle: 'done' }],
+          if: ['done'],
+          // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+          then: [
+            {
+              kind: 'for_each',
+              list: 'tasks',
+              item: 'task',
+              // biome-ignore lint/suspicious/noThenProperty: the stored THEN list (DR-0062); an array is no thenable.
+              then: [{ kind: 'set', handle: 'task.checked', value: 'true' }],
+            },
+          ],
+        },
+      },
+    )
+
+    page.setProperty('Done', JSON.stringify(boolean(true)))
+    await reportPage(page)
+
+    expect(told.errors).toEqual([])
+    expect(told.notices).toEqual(['Automation “Close all” changed Tasks › Entry 1 › checked, Tasks › Entry 2 › checked'])
+    expect(JSON.parse(page.block('x1')).checked).toBeUndefined()
+    expect(JSON.parse(page.block('v1')).checked).toBeUndefined()
+  })
 })

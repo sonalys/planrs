@@ -134,14 +134,9 @@ function membersOf(
       // (FR-AUTO-091, FR-CHECK-074).
       const lying = crdt && shownType(block) === 'checklist' ? readBlocksInside(crdt, block) : []
       const held = lying.filter(isEntryBlock)
-      // The core names what a block held before by id and page only: a
-      // block that is no entry now, or that says it was another type, is
-      // left out.
-      const foreign = new Set(lying.filter((entry) => !isEntryBlock(entry)).map(({ id }) => id))
-      const was = inside[block]?.filter((entry) => {
-        const type = (entry as { type?: unknown }).type
-        return !foreign.has(entry.id) && (type === undefined || type === 'entry')
-      })
+      // The core names each block a block held before with its type then,
+      // and, as the core does, only one that was an entry was a member.
+      const was = inside[block]?.filter((entry) => (entry as { type?: unknown }).type === 'entry')
       members[name] = held.map((entry) => entryMember(handle.fields, entry))
       before[name] = (was ?? held).map((entry) => entryMember(handle.fields, entry))
       if (held.length > MAX_MEMBERS) problem ??= `its list ${label} holds more than ${MAX_MEMBERS} items`
@@ -176,18 +171,20 @@ function slotsWatched(automation: Automation, members: Members, path: string): S
   )
 }
 
-/** An automation to run, with the handle of the trigger that fired it. */
+/**
+ * An automation to run. The core tells the trigger a change fires from
+ * the changed values (FR-AUTO-056), so none is named here.
+ */
 interface Fired {
   id: string
   automation: Automation
-  handle: string
 }
 
 /**
  * The open page's automations that watch one of `properties` of
  * `document`, another document than the page: each that uses other
  * documents, a checklist of the page holding an entry that points at
- * `document` among them (DR-0066), with the handle that fired it.
+ * `document` among them (DR-0066).
  */
 function watching(document: string, properties: readonly string[]): Fired[] {
   const crdt = pageDocumentState.crdt
@@ -199,15 +196,14 @@ function watching(document: string, properties: readonly string[]): Fired[] {
     // A list that is gone watches nothing; one with too many items fires,
     // and its run says why.
     const { members } = membersOf(automation)
-    for (const trigger of automation.when ?? []) {
-      if (trigger.kind === 'schedule') continue
-      const watched = slotsWatched(automation, members, trigger.handle).some(
-        (slot) => slot.document === document && properties.includes(slot.name),
-      )
-      if (!watched) continue
-      fired.push({ id, automation, handle: trigger.handle })
-      break
-    }
+    const watched = (automation.when ?? []).some(
+      (trigger) =>
+        trigger.kind !== 'schedule' &&
+        slotsWatched(automation, members, trigger.handle).some(
+          (slot) => slot.document === document && properties.includes(slot.name),
+        ),
+    )
+    if (watched) fired.push({ id, automation })
   }
   return fired
 }
@@ -222,8 +218,7 @@ function leftToDevice(ids: readonly string[]): Fired[] {
   if (!crdt || ids.length === 0) return []
   return parseAutomations(crdt.automations()).flatMap(([id, automation]) => {
     if (!ids.includes(id) || automation.enabled === false) return []
-    const trigger = automation.when?.find((entry) => entry.kind !== 'schedule')
-    return trigger ? [{ id, automation, handle: trigger.handle }] : []
+    return automation.when?.some((entry) => entry.kind !== 'schedule') ? [{ id, automation }] : []
   })
 }
 
@@ -372,7 +367,6 @@ function writeLabel(automation: Automation, members: Members, write: Write): str
 async function run(
   pageId: string,
   automation: Automation,
-  handle: string,
   changed: { document: string; changes: LocalChanges },
 ): Promise<void> {
   const name = automation.name || 'An automation'
@@ -442,7 +436,8 @@ async function run(
         JSON.stringify(stored),
         JSON.stringify(members),
         JSON.stringify(membersBefore),
-        JSON.stringify({ kind: 'changed', handle }),
+        // The core tells the trigger fired from the changed values (FR-AUTO-056).
+        JSON.stringify({ kind: 'changed' }),
         Date.now(),
       ),
     ) as Report
@@ -505,8 +500,7 @@ export function runAutomationsWatching(document: string, changes: LocalChanges):
   // it wrote (FR-AUTO-010), and after every run a change before this one
   // started: two changes in a row never read the same values.
   queue = queue.then(async () => {
-    for (const { automation, handle } of fired)
-      await run(pageId, automation, handle, { document, changes })
+    for (const { automation } of fired) await run(pageId, automation, { document, changes })
   })
 }
 
