@@ -206,6 +206,62 @@ Rules that make this a format and not a description of Tiptap:
   parser never panics, never recurses, and runs in time linear in its
   input.
 
+Settled with package 1 (the crate `planrs-richtext`):
+
+- **Positions.** An edit addresses a place among an element's children by
+  position: a run counts its UTF-8 bytes, the offset unit of the core's Yrs
+  documents (`Doc::new()`, `OffsetKind::Bytes`), and an element counts one;
+  no position falls inside a character. A binding that counts UTF-16 (the
+  browser's Yjs) converts.
+- **Spelling.** A mark key the format does not list is spelled
+  `<mark:KEY …>` (a suffixed key too: `<mark:b--x1>`), never as an element;
+  a `mark:` tag without a key is malformed. An element with no children is
+  written `<x/>`, and the empty value `<rich-text v="1"/>`. The root holds
+  `v="1"` and nothing else. An attribute value of a type the vocabulary does
+  not pin is spelled as its JSON and reads back as a string.
+- **What the parser reads.** Elements, attributes in double or single
+  quotes, text, the five named character references, and decimal and hex
+  numeric ones; a comment, CDATA, a processing instruction, or a
+  declaration is malformed. XML whitespace around the root is allowed.
+  Text of only spaces, tabs, and line breaks in an element that holds
+  blocks is formatting and is not read; a stored run of only whitespace
+  there is spelled as character references (`&#x20;`), which are read.
+- **The tree keeps unknown content.** The parser and the ProseMirror
+  reader keep unknown names, attributes, and mark keys, so the XML spells a
+  stored tree 1:1; closing an input to the format (`conform`) is the first
+  step of every core write, and the diff conforms what it is handed.
+- **Depth.** An element at the top of a value is at depth 1 and its text at
+  depth 2 (a Yjs text is a shared type): a value held by a body's `section`
+  may reach `MAX_TYPE_DEPTH` − 1, one held by a label's `doc`
+  `MAX_TYPE_DEPTH` − 2. Mark elements are no level of the stored tree and do
+  not count; they nest at most 64 deep around one text, which keeps parsing
+  linear.
+- **Plain text.** Blocks are separated by one line break, so an empty `p` is
+  an empty line; `hr` reads as nothing; inline nodes between blocks read as
+  a paragraph of their own; an unknown element reads as its blocks' text
+  when it holds a block and as its inline text otherwise, and adds no line
+  when that text is empty.
+- **Mentions and references** are read from the `mention` and `ref` of a
+  `p`, an `h`, or the inline nodes between blocks, never from a `pre` or an
+  unknown element (both read as text), once each, in order; a `mention`
+  needs a non-empty `user`, a `ref` a non-empty `doc`.
+- **Conform's content rules.** A `li` outside a list is wrapped in a `ul`; a
+  block other than `li` in a list becomes a `li` of its text (nothing when it
+  has none); a list item that starts with an `h` or a `pre` starts with a `p`
+  of the same text instead, and one that starts with anything else gets an
+  empty `p` first, the one place where conform reads as one more line.
+- **Diff.** Inserted characters take the marks of the character before them
+  in the same block (none at its start or in a `pre`). An edit wholly inside
+  an unknown element that holds only runs is made inside it, as unmarked
+  text; one across its edge replaces the element whole. Mark changes leave
+  unknown keys alone and remove every key that reads as a removed mark (its
+  suffixed keys, and one a removed `code` was hiding). A plain-text change
+  across blocks keeps an ancestor of the last block that holds more after
+  it, with what it held before that block removed, so a list item may be
+  left without its first paragraph; readers tolerate it.
+- **Diff cost.** Myers' trace keeps O(D²) memory, at most about 8 MB at the
+  1,000-edit cap, and the alignment takes O((N + M)·D) comparisons.
+
 ### (c) Editors are adapters
 
 - **Tiptap is configured to conform**: its nodes and marks are renamed to
@@ -489,6 +545,9 @@ DR-0060 stage 3 (table rows and cells) builds on:
   that budget per item.
 - **Reorders move ids**: a move changes the order list only and never
   deletes and reinserts an item's content.
+- **Diffs are bounded**: the shortest edit script stops at 1,000 edits, so
+  a diff's memory stays O(D²), at most about 8 MB, and its time
+  O((N + M)·D), whatever the value (package 1, (b)).
 - **Per-update composition stays cheap**: `get_properties` runs after every
   applied update (`src/workspace_core.rs:134-165`), so composition is per
   changed prefix (an update recomposes only the properties whose paths it
