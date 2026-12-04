@@ -435,6 +435,41 @@ mod tests {
         );
     }
 
+    // FR-AUTO-084 (DR-0066): a block's field keeps its kind, the editor's
+    // first and else what it holds; it stores the bare value and is never
+    // removed.
+    #[test]
+    fn a_blocks_field_keeps_its_kind() {
+        use crate::ValueType;
+        let ok = |kind, current: Option<Value>, value: Value| {
+            field_value(kind, current.as_ref(), value.clone()) == Ok(value)
+        };
+        assert!(ok(Some(ValueType::Boolean), None, json!(true)));
+        assert!(ok(Some(ValueType::Integer), Some(json!("x")), json!(2)));
+        assert!(ok(Some(ValueType::Float), None, json!(2.5)));
+        assert!(ok(Some(ValueType::String), None, json!("<p>Hi</p>")));
+        assert!(ok(None, Some(json!(1)), json!(2)));
+        assert!(ok(None, Some(json!(1.5)), json!(2)));
+        assert!(ok(None, None, json!([1])));
+        assert!(ok(None, Some(Value::Null), json!("x")));
+        for (kind, current, value) in [
+            (Some(ValueType::Boolean), None, json!("yes")),
+            (Some(ValueType::Integer), None, json!(2.5)),
+            (Some(ValueType::String), Some(json!("a")), json!(1)),
+            (Some(ValueType::List), None, json!({})),
+            (None, Some(json!(true)), json!(1)),
+            (None, Some(json!(1)), json!(1.5)),
+            (None, Some(json!("a")), json!(false)),
+            (None, Some(json!(true)), Value::Null),
+            (None, None, json!(9_007_199_254_740_993_i64)),
+        ] {
+            assert!(
+                field_value(kind, current.as_ref(), value.clone()).is_err(),
+                "{kind:?} {current:?} {value}"
+            );
+        }
+    }
+
     #[test]
     fn a_write_keeps_the_type_the_value_fits() {
         let date = json!({ "type": "date", "value": "2026-01-01" });

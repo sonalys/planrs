@@ -26,9 +26,7 @@ pub use model::{
     Action, Automation, BLOCK_KEYS, Handle, Location, MAX_MEMBERS, Members, Part, Slot, Trigger,
     ValueType, split_path,
 };
-pub use run::{
-    Failure, Fired, Outcome, Write, fired, fired_in, fired_with, run, run_in, run_with,
-};
+pub use run::{Failure, Fired, Outcome, Write, fired, fired_in, fired_with, run, run_in, run_with};
 pub use schedule::{MAX_SCHEDULE_MINUTES, MIN_SCHEDULE_MINUTES, Schedule};
 
 /// NFR-AUTO-002: runs automation code that reads what a member wrote, and
@@ -1810,6 +1808,684 @@ mod tests {
              log.push(today);\n    \
              log.push(`done at ${progress}%`);\n\
              }\n"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The page's own blocks (DR-0066): an entry of the page is a field of a
+    // block of the page, a checklist of the page a list of its blocks.
+    // -----------------------------------------------------------------------
+
+    /// A field of a block of the page.
+    fn field(block: &str, name: &str) -> Location {
+        Location::field(block.to_owned(), name.to_owned())
+    }
+
+    /// An entry of the page as one variable: its tick and label, fields of
+    /// the entry's block, and a counter on the page.
+    fn page_entry_done() -> Automation {
+        automation(json!({
+            "name": "Count ticks",
+            "context": {
+                "task": {
+                    "kind": "object",
+                    "fields": {
+                        "checked": { "name": "checked", "block": "e1", "type": "boolean" },
+                        "label": { "name": "label", "block": "e1", "type": "string" }
+                    }
+                },
+                "count": { "kind": "property", "name": "Ticked", "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": "task.checked" }],
+            "if": ["task.checked"],
+            "then": [
+                { "kind": "set", "handle": "count", "value": "(count ?? 0) + 1" },
+                { "kind": "set", "handle": "task.label", "value": "task.label + \" (done)\"" }
+            ]
+        }))
+    }
+
+    /// A checklist of the page whole: its entries are blocks inside `c1`.
+    fn page_tasks() -> Automation {
+        automation(json!({
+            "name": "Progress",
+            "context": {
+                "tasks": {
+                    "kind": "list",
+                    "block": "c1",
+                    "in_page": true,
+                    "fields": {
+                        "checked": { "name": "checked", "type": "boolean" },
+                        "label": { "name": "label", "type": "string" }
+                    }
+                },
+                "progress": { "kind": "property", "name": "Progress", "type": "integer" }
+            },
+            "when": [{ "kind": "changed", "handle": "tasks" }],
+            "then": [{
+                "kind": "set",
+                "handle": "progress",
+                "value": "tasks.count(|t| t.checked) * 100 / max(tasks.count(), 1)"
+            }]
+        }))
+    }
+
+    /// The entries of a checklist of the page, as members of `list`: each
+    /// one's tick and label, fields of its block.
+    fn entries(list: &str, ids: &[&str]) -> Members {
+        let slot = |block: &str, name: &str, value_type: ValueType| Slot {
+            name: name.to_owned(),
+            document: None,
+            block: Some(block.to_owned()),
+            value_type: Some(value_type),
+            item_type: None,
+            path: Vec::new(),
+        };
+        Members::from([(
+            list.to_owned(),
+            ids.iter()
+                .map(|id| {
+                    BTreeMap::from([
+                        (
+                            "checked".to_owned(),
+                            slot(id, "checked", ValueType::Boolean),
+                        ),
+                        ("label".to_owned(), slot(id, "label", ValueType::String)),
+                    ])
+                })
+                .collect(),
+        )])
+    }
+
+    /// The fields of three entries as stored: Plan ticked, Build ticked,
+    /// Ship not.
+    fn entry_fields() -> BTreeMap<Location, Value> {
+        BTreeMap::from([
+            (field("e1", "checked"), json!(true)),
+            (field("e1", "label"), json!("Plan")),
+            (field("e1", "indent"), json!(0)),
+            (field("e2", "checked"), json!(true)),
+            (field("e2", "label"), json!("Build")),
+            (field("e3", "checked"), json!(false)),
+            (field("e3", "label"), json!("Ship")),
+        ])
+    }
+
+    // FR-AUTO-040, FR-AUTO-041 (DR-0066): an entry of the page is read and
+    // written as fields of its block, in the page; a write names the block,
+    // and stores the field's bare value.
+    #[test]
+    fn an_entry_of_the_page_is_read_and_written_as_fields_of_its_block() {
+        let automation = page_entry_done();
+        let analysis = analyze(&automation).unwrap();
+        assert_eq!(analysis.watches, [field("e1", "checked")].into());
+        assert_eq!(
+            analysis.writes,
+            [field("e1", "label"), here("Ticked")].into()
+        );
+        assert_eq!(analysis.blocks, ["e1".to_owned()].into());
+        assert!(analysis.documents.is_empty());
+        assert!(!automation.uses_other_documents());
+        assert!(listing(&automation).contains("checked: field(\"e1\", \"checked\")"));
+
+        let stored = entry_fields();
+        let previous = BTreeMap::from([(field("e1", "checked"), Some(json!(false)))]);
+        let fired_by = fired(&automation, &stored, &previous).unwrap();
+        // The same field of another block, or a property of that name, is
+        // another value.
+        for other in [field("e2", "checked"), here("checked")] {
+            let previous = BTreeMap::from([(other, Some(json!(false)))]);
+            assert_eq!(fired(&automation, &stored, &previous), None);
+        }
+        assert_eq!(
+            run(&automation, &stored, &previous, &fired_by, NOON_2026_12_03).unwrap(),
+            Outcome::Ran {
+                writes: vec![
+                    Write {
+                        document: None,
+                        block: None,
+                        property: "Ticked".into(),
+                        value: Some(json!({ "type": "integer", "value": 1 })),
+                    },
+                    Write {
+                        document: None,
+                        block: Some("e1".into()),
+                        property: "label".into(),
+                        value: Some(json!("Plan (done)")),
+                    },
+                ]
+            }
+        );
+        // A write's block reads back as stored.
+        let write: Write =
+            serde_json::from_value(json!({ "block": "e1", "property": "checked", "value": true }))
+                .unwrap();
+        assert_eq!(write.block.as_deref(), Some("e1"));
+    }
+
+    // FR-AUTO-084 (DR-0066): a write to a block's field keeps the field's
+    // kind: `()`, another kind, and an addition fail the run, which writes
+    // nothing; a value of its kind is stored bare.
+    #[test]
+    fn a_write_to_a_blocks_field_keeps_its_kind() {
+        let with = |value: &str, slot: Value| {
+            automation(json!({
+                "name": "Write",
+                "context": {
+                    "flag": { "kind": "property", "name": "Flag" },
+                    "target": slot,
+                    "note": { "kind": "property", "name": "Note" }
+                },
+                "when": [{ "kind": "changed", "handle": "flag" }],
+                "then": [
+                    { "kind": "set", "handle": "note", "value": "\"written\"" },
+                    { "kind": "set", "handle": "target", "value": value }
+                ]
+            }))
+        };
+        let untyped = json!({ "kind": "property", "name": "checked", "block": "e1" });
+        let fired_by = Fired::Changed {
+            handle: "flag".into(),
+        };
+        let fails = |automation: &Automation, stored: &BTreeMap<Location, Value>| {
+            run(automation, stored, &BTreeMap::new(), &fired_by, 0)
+                .unwrap_err()
+                .to_string()
+        };
+        let stored = entry_fields();
+        // `()` removes no field, and text is no tick: nothing is written,
+        // the note before it neither.
+        assert!(fails(&with("()", untyped.clone()), &stored).contains("() cannot remove"));
+        let wrong = fails(&with("\"yes\"", untyped.clone()), &stored);
+        assert!(wrong.contains("holds yes or no"), "{wrong}");
+        // The kind the editor saw counts before what is stored.
+        let typed =
+            json!({ "kind": "property", "name": "indent", "block": "e1", "type": "integer" });
+        let text = BTreeMap::from([(here("Flag"), json!("x"))]);
+        let wrong = fails(&with("flag", typed.clone()), &text);
+        assert!(wrong.contains("holds a whole number"), "{wrong}");
+        let Outcome::Ran { writes } =
+            run(&with("3", typed), &stored, &BTreeMap::new(), &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[1],
+            Write {
+                document: None,
+                block: Some("e1".into()),
+                property: "indent".into(),
+                value: Some(json!(3)),
+            }
+        );
+        // An addition is refused when saved, also in each item of a list
+        // of the page.
+        let mut adds = with("true", untyped);
+        adds.then[1] = Action::Append {
+            handle: "target".into(),
+            value: "true".into(),
+        };
+        let problems = analyze(&adds).unwrap_err();
+        assert_eq!(problems[0].part, Part::Action(1));
+        assert!(problems[0].message.contains("a field of a block"));
+        let mut each = page_tasks();
+        each.when = vec![Trigger::Changed {
+            handle: "progress".into(),
+        }];
+        each.then = vec![
+            serde_json::from_value(json!({
+                "kind": "for_each", "list": "tasks", "item": "task",
+                "then": [{ "kind": "append", "handle": "task.label", "value": "\"!\"" }]
+            }))
+            .unwrap(),
+        ];
+        assert!(
+            analyze(&each).unwrap_err()[0]
+                .message
+                .contains("a field of a block")
+        );
+    }
+
+    // FR-AUTO-089 (DR-0066): a block's field is named by its block alone:
+    // no document beside it, an id, no path inside it, and none of what a
+    // block holds besides its fields.
+    #[test]
+    fn a_blocks_field_is_named_by_its_block_alone() {
+        let refused = |handle: Value| {
+            let automation = automation(json!({
+                "name": "x",
+                "context": { "a": handle, "flag": { "kind": "property", "name": "Flag" } },
+                "when": [{ "kind": "changed", "handle": "flag" }],
+                "then": [{ "kind": "set", "handle": "flag", "value": "1" }]
+            }));
+            analyze(&automation)
+                .err()
+                .map(|problems| (problems[0].part, problems[0].message.clone()))
+        };
+        assert_eq!(
+            refused(json!({ "kind": "property", "name": "checked", "block": "e1" })),
+            None
+        );
+        for (handle, says) in [
+            (
+                json!({ "kind": "property", "name": "checked", "block": "e1", "document": "d1" }),
+                "a block and a document",
+            ),
+            (
+                json!({ "kind": "property", "name": "checked", "block": "  " }),
+                "a block with no id",
+            ),
+            (
+                json!({ "kind": "property", "name": "label", "block": "e1", "path": ["x"] }),
+                "holds no dictionary",
+            ),
+            (
+                json!({ "kind": "object", "fields": { "x": { "name": "page", "block": "e1" } } }),
+                "'page' is no field",
+            ),
+            (
+                json!({ "kind": "list", "block": "c1", "in_page": true, "fields": {
+                    "x": { "name": "checked", "block": "e1" } } }),
+                "each item is its own",
+            ),
+            (
+                json!({ "kind": "list", "block": "c1", "in_page": true, "fields": {
+                    "x": { "name": "label", "path": ["a"] } } }),
+                "holds no dictionary",
+            ),
+        ] {
+            let (part, message) = refused(handle.clone()).expect("refused");
+            assert_eq!(part, Part::Context(0), "{handle}");
+            assert!(message.contains(says), "{handle}: {message}");
+        }
+        for reserved in BLOCK_KEYS {
+            let (_, message) =
+                refused(json!({ "kind": "property", "name": reserved, "block": "e1" }))
+                    .expect("refused");
+            assert!(message.contains("no field of a block"), "{message}");
+        }
+    }
+
+    // FR-AUTO-081, FR-AUTO-085 (DR-0066): a checklist of the page whole
+    // fires when it reads otherwise: a field of an entry, an entry added
+    // or removed, or their order; `tasks.checked` when an entry's tick does,
+    // an entry added or removed counting; an entry when any of its fields
+    // does, or it is removed. What the list does not hold (an entry's
+    // indent) fires nothing.
+    #[test]
+    fn a_checklist_of_the_page_fires_on_what_it_reads() {
+        let whole = page_tasks();
+        let analysis = analyze(&whole).unwrap();
+        assert!(!whole.uses_other_documents());
+        assert!(analysis.runs_offline);
+        let mut ticks = page_tasks();
+        ticks.when = vec![Trigger::Changed {
+            handle: "tasks.checked".into(),
+        }];
+        let one = page_entry_done();
+        let mut entry = one.clone();
+        entry.when = vec![Trigger::Changed {
+            handle: "task".into(),
+        }];
+        let stored = entry_fields();
+        let fires = |automation: &Automation,
+                     previous: &[(Location, Option<Value>)],
+                     now: &[&str],
+                     was: &[&str],
+                     stored: &BTreeMap<Location, Value>| {
+            fired_in(
+                automation,
+                stored,
+                &previous.iter().cloned().collect(),
+                &entries("tasks", now),
+                &entries("tasks", was),
+            )
+            .is_some()
+        };
+        let all = ["e1", "e2", "e3"];
+        // Nothing changed: nothing fires.
+        assert!(!fires(&whole, &[], &all, &all, &stored));
+        // A tick: the list, its ticks, and the entry.
+        let ticked = [(field("e1", "checked"), Some(json!(false)))];
+        assert!(fires(&whole, &ticked, &all, &all, &stored));
+        assert!(fires(&ticks, &ticked, &all, &all, &stored));
+        assert!(fires(&entry, &ticked, &all, &all, &stored));
+        // A label: the list and the entry, not its ticks.
+        let relabelled = [(field("e1", "label"), Some(json!("Draft")))];
+        assert!(fires(&whole, &relabelled, &all, &all, &stored));
+        assert!(!fires(&ticks, &relabelled, &all, &all, &stored));
+        assert!(fires(&entry, &relabelled, &all, &all, &stored));
+        // The indent is none of their values.
+        let indented = [(field("e1", "indent"), Some(json!(1)))];
+        for automation in [&whole, &ticks, &entry] {
+            assert!(!fires(automation, &indented, &all, &all, &stored));
+        }
+        // An entry added: the list and its ticks, its first tick counting.
+        let added = [(field("e3", "checked"), None), (field("e3", "label"), None)];
+        assert!(fires(&whole, &added, &all, &["e1", "e2"], &stored));
+        assert!(fires(&ticks, &added, &all, &["e1", "e2"], &stored));
+        // An entry removed: its fields are gone with it, and were there.
+        let mut without_e1 = stored.clone();
+        without_e1.retain(|location, _| location.block.as_deref() != Some("e1"));
+        let removed = [
+            (field("e1", "checked"), Some(json!(true))),
+            (field("e1", "label"), Some(json!("Plan"))),
+            (field("e1", "indent"), Some(json!(0))),
+        ];
+        let rest = ["e2", "e3"];
+        assert!(fires(&whole, &removed, &rest, &all, &without_e1));
+        assert!(fires(&ticks, &removed, &rest, &all, &without_e1));
+        assert!(fires(&entry, &removed, &rest, &all, &without_e1));
+        // Reordered: the list whole only.
+        let reordered = ["e2", "e1", "e3"];
+        assert!(fires(&whole, &[], &reordered, &all, &stored));
+        assert!(!fires(&ticks, &[], &reordered, &all, &stored));
+        // An entry whose tick was not there when it was added reads none
+        // before or after: its ticks are as they were.
+        let mut unticked = stored.clone();
+        unticked.remove(&field("e3", "checked"));
+        assert!(!fires(&ticks, &added[1..], &all, &["e1", "e2"], &unticked));
+        // A list run reads its members as they are.
+        let fired_by = fired_in(
+            &whole,
+            &stored,
+            &ticked.iter().cloned().collect(),
+            &entries("tasks", &all),
+            &entries("tasks", &all),
+        )
+        .unwrap();
+        let Outcome::Ran { writes } = run_in(
+            &whole,
+            &stored,
+            &ticked.iter().cloned().collect(),
+            &entries("tasks", &all),
+            &entries("tasks", &all),
+            &fired_by,
+            0,
+        )
+        .unwrap() else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 66 }))
+        );
+    }
+
+    // FR-AUTO-086 (DR-0066): a checklist of the page gets and loses
+    // entries: `trigger.added` and `trigger.removed` hold each as an object
+    // of the list's fields, a removed one as it was; an entry moved within
+    // it is neither, and one moved to another checklist is removed from one
+    // and added to the other.
+    #[test]
+    fn a_checklist_of_the_page_gets_and_loses_entries() {
+        let automation = automation(json!({
+            "name": "Welcome",
+            "context": {
+                "tasks": {
+                    "kind": "list", "block": "c1", "in_page": true,
+                    "fields": {
+                        "checked": { "name": "checked", "type": "boolean" },
+                        "label": { "name": "label", "type": "string" }
+                    }
+                },
+                "later": {
+                    "kind": "list", "block": "c2", "in_page": true,
+                    "fields": {
+                        "checked": { "name": "checked", "type": "boolean" },
+                        "label": { "name": "label", "type": "string" }
+                    }
+                },
+                "note": { "kind": "property", "name": "Note", "type": "string" }
+            },
+            "when": [
+                { "kind": "added", "handle": "tasks" },
+                { "kind": "removed", "handle": "tasks" },
+                { "kind": "added", "handle": "later" }
+            ],
+            "then": [{
+                "kind": "set",
+                "handle": "note",
+                "value": "`${trigger.kind} ${trigger.handle} ${trigger.added.len()}/${trigger.removed.len()} ${(trigger.added + trigger.removed)[0].label}`"
+            }]
+        }));
+        let analysis = analyze(&automation).unwrap();
+        let membership = automation.context["tasks"].members_location().unwrap();
+        assert_eq!(membership.list.as_deref(), Some("c1"));
+        assert!(analysis.watches.contains(&membership));
+        let lists = |tasks: &[&str], later: &[&str]| {
+            let mut members = entries("tasks", tasks);
+            members.extend(entries("later", later));
+            members
+        };
+        let stored = entry_fields();
+        let fired_by =
+            |previous: BTreeMap<Location, Option<Value>>,
+             stored: &BTreeMap<Location, Value>,
+             now: Members,
+             was: Members| { fired_in(&automation, stored, &previous, &now, &was) };
+        // Added: the new entry, as it is.
+        let added = fired_by(
+            BTreeMap::from([(field("e3", "checked"), None), (field("e3", "label"), None)]),
+            &stored,
+            lists(&["e1", "e2", "e3"], &[]),
+            lists(&["e1", "e2"], &[]),
+        )
+        .unwrap();
+        assert_eq!(
+            added,
+            Fired::Added {
+                handle: "tasks".into(),
+                items: vec![json!({ "checked": false, "label": "Ship" })],
+            }
+        );
+        // Removed: the entry as it was, its fields gone with it.
+        let mut without_e2 = stored.clone();
+        without_e2.retain(|location, _| location.block.as_deref() != Some("e2"));
+        let previous = BTreeMap::from([
+            (field("e2", "checked"), Some(json!(true))),
+            (field("e2", "label"), Some(json!("Build"))),
+        ]);
+        let removed = fired_by(
+            previous.clone(),
+            &without_e2,
+            lists(&["e1", "e3"], &[]),
+            lists(&["e1", "e2", "e3"], &[]),
+        )
+        .unwrap();
+        assert_eq!(
+            removed,
+            Fired::Removed {
+                handle: "tasks".into(),
+                items: vec![json!({ "checked": true, "label": "Build" })],
+            }
+        );
+        let Outcome::Ran { writes } = run_in(
+            &automation,
+            &without_e2,
+            &previous,
+            &lists(&["e1", "e3"], &[]),
+            &lists(&["e1", "e2", "e3"], &[]),
+            &removed,
+            0,
+        )
+        .unwrap() else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "string", "value": "removed tasks 0/1 Build" }))
+        );
+        // Reordered: neither.
+        assert_eq!(
+            fired_by(
+                BTreeMap::new(),
+                &stored,
+                lists(&["e3", "e1", "e2"], &[]),
+                lists(&["e1", "e2", "e3"], &[]),
+            ),
+            None
+        );
+        // Moved to the other checklist: removed from one, added to the
+        // other, each trigger by itself.
+        let (now, was) = (
+            lists(&["e1", "e3"], &["e2"]),
+            lists(&["e1", "e2", "e3"], &[]),
+        );
+        assert!(matches!(
+            fired_by(BTreeMap::new(), &stored, now.clone(), was.clone()),
+            Some(Fired::Removed { handle, .. }) if handle == "tasks"
+        ));
+        let mut only_later = automation.clone();
+        only_later.when.drain(..2);
+        assert_eq!(
+            fired_in(&only_later, &stored, &BTreeMap::new(), &now, &was),
+            Some(Fired::Added {
+                handle: "later".into(),
+                items: vec![json!({ "checked": true, "label": "Build" })],
+            })
+        );
+        // A list of other pages gets and loses nothing here.
+        let mut other_pages = automation.clone();
+        if let Some(Handle::List { in_page, .. }) = other_pages.context.get_mut("tasks") {
+            *in_page = false;
+        }
+        assert_eq!(analyze(&other_pages).unwrap_err()[0].part, Part::Trigger(0));
+    }
+
+    // FR-AUTO-053, FR-AUTO-085 (DR-0066): `old` reads a list's members as
+    // the list held them before the change, each as it was.
+    #[test]
+    fn old_reads_the_members_a_list_held_before() {
+        let mut automation = page_tasks();
+        automation.then[0] = Action::Set {
+            handle: "progress".into(),
+            value: "old.tasks.len() * 100 + old.tasks.count(|t| t.checked) * 10 + tasks.len()"
+                .into(),
+        };
+        let mut stored = entry_fields();
+        stored.retain(|location, _| location.block.as_deref() != Some("e2"));
+        let previous = BTreeMap::from([
+            (field("e2", "checked"), Some(json!(true))),
+            (field("e2", "label"), Some(json!("Build"))),
+            (field("e3", "checked"), Some(json!(true))),
+        ]);
+        let (now, was) = (
+            entries("tasks", &["e1", "e3"]),
+            entries("tasks", &["e1", "e2", "e3"]),
+        );
+        let fired_by = fired_in(&automation, &stored, &previous, &now, &was).unwrap();
+        let Outcome::Ran { writes } =
+            run_in(&automation, &stored, &previous, &now, &was, &fired_by, 0).unwrap()
+        else {
+            panic!("did not run");
+        };
+        // Three before, all ticked (e3 then); two now.
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 332 }))
+        );
+    }
+
+    // FR-AUTO-079 (DR-0066): a block's field overlaps itself, and the same
+    // field of any list (whose members are not known before it runs);
+    // another block's, another field, a property, and a list's members
+    // overlap it not.
+    #[test]
+    fn a_blocks_field_overlaps_itself_and_its_lists() {
+        let in_list = |list: &str, property: &str| Location {
+            list: Some(list.to_owned()),
+            ..here(property)
+        };
+        let checked = field("e1", "checked");
+        assert!(checked.overlaps(&checked));
+        assert!(checked.overlaps(&in_list("c1", "checked")));
+        assert!(in_list("c1", "checked").overlaps(&checked));
+        for other in [
+            field("e2", "checked"),
+            field("e1", "label"),
+            here("checked"),
+            there("e1", "checked"),
+            in_list("c1", "label"),
+        ] {
+            assert!(!checked.overlaps(&other), "{other:?}");
+        }
+        assert!(!in_list("c1", "checked").overlaps(&here("checked")));
+        assert!(!in_list("c1", "checked").overlaps(&in_list("c2", "checked")));
+        let members = page_tasks().context["tasks"].members_location().unwrap();
+        assert!(!members.overlaps(&in_list("c1", "checked")));
+        assert!(!members.overlaps(&checked));
+
+        // Watching the list and another writing an entry of the page meet.
+        let mut writer = page_entry_done();
+        writer.when = vec![Trigger::Changed {
+            handle: "count".into(),
+        }];
+        writer.conditions.clear();
+        writer.then = vec![Action::Set {
+            handle: "task.checked".into(),
+            value: "true".into(),
+        }];
+        let problems = conflicts("a2", &page_tasks(), &[("a1".to_owned(), writer)]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].part, Part::Trigger(0));
+        // Watching for entries added, and writing their ticks, is no loop.
+        let mut ticks_new = page_tasks();
+        ticks_new.context.insert(
+            "reset".into(),
+            serde_json::from_value(json!({ "kind": "property", "name": "Reset" })).unwrap(),
+        );
+        ticks_new.when = vec![Trigger::Added {
+            handle: "tasks".into(),
+        }];
+        ticks_new.then = vec![
+            serde_json::from_value(json!({
+                "kind": "for_each", "list": "tasks", "item": "task",
+                "then": [{ "kind": "set", "handle": "task.checked", "value": "false" }]
+            }))
+            .unwrap(),
+        ];
+        assert!(analyze(&ticks_new).is_ok());
+        assert!(conflicts("a1", &ticks_new, &[]).is_empty());
+    }
+
+    // FR-AUTO-042 (DR-0066): a schedule may use the page's own entries and
+    // checklists, which the server reads in the page; not another page's.
+    #[test]
+    fn a_schedule_uses_the_pages_own_entries() {
+        for mut automation in [page_tasks(), page_entry_done()] {
+            automation.when = vec![Trigger::Schedule(Schedule::every(60))];
+            let analysis = analyze(&automation).unwrap();
+            assert!(analysis.needs_server);
+        }
+        let mut scheduled = page_tasks();
+        scheduled.when = vec![Trigger::Schedule(Schedule::every(60))];
+        let Outcome::Ran { writes } = run_with(
+            &scheduled,
+            &entry_fields(),
+            &BTreeMap::new(),
+            &entries("tasks", &["e1", "e2", "e3"]),
+            &Fired::Schedule,
+            0,
+        )
+        .unwrap() else {
+            panic!("did not run");
+        };
+        assert_eq!(
+            writes[0].value,
+            Some(json!({ "type": "integer", "value": 66 }))
+        );
+        // A list of other pages, or a value of another page, needs the
+        // device.
+        let mut other_pages = scheduled.clone();
+        if let Some(Handle::List { in_page, .. }) = other_pages.context.get_mut("tasks") {
+            *in_page = false;
+        }
+        assert!(other_pages.uses_other_documents());
+        assert!(
+            analyze(&other_pages).unwrap_err()[0]
+                .message
+                .contains("a schedule can use only")
         );
     }
 }

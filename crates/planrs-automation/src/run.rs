@@ -160,10 +160,14 @@ fn list_changed(
                     .collect::<BTreeMap<Location, Value>>()
             };
             let (after, before) = (read(now, false), read(was, true));
+            // A member that is not there reads nothing, as a field it lacks.
+            let at = |values: &BTreeMap<Location, Value>, location: &Location| {
+                values.get(location).cloned().unwrap_or(Value::Null)
+            };
             after
                 .keys()
                 .chain(before.keys())
-                .any(|location| after.get(location) != before.get(location))
+                .any(|location| at(&after, location) != at(&before, location))
         }
     }
 }

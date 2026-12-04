@@ -265,8 +265,15 @@ fn block_field_problems(part: Part, called: &str, slot: &crate::model::Slot) -> 
             format!("{called} names a block and a document: a block is this page's"),
         ));
     }
-    if slot.block.as_deref().is_some_and(|block| block.trim().is_empty()) {
-        problems.push(Problem::new(part, format!("{called} names a block with no id")));
+    if slot
+        .block
+        .as_deref()
+        .is_some_and(|block| block.trim().is_empty())
+    {
+        problems.push(Problem::new(
+            part,
+            format!("{called} names a block with no id"),
+        ));
     }
     if !slot.path.is_empty() {
         problems.push(Problem::new(
