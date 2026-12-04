@@ -24,9 +24,14 @@ import { richTextRoot } from './pageBody'
  * 5 would: a page editor bound to the body, whose y-tiptap undo manager also
  * holds the block roots (`RichTextEditor.svelte`, `addToScope(pageBlockTypes
  * (...))`), and label editors bound, through Tiptap's Collaboration
- * extension, to the `doc` element inside a `label` (DR-0068 (d)). Package 5
- * carries what it keeps into `checklistEntryBlocks.test.ts` and
- * `RichTextEditor.roots.collab.test.ts` (FR-CHECK-080, FR-CHECK-082).
+ * extension, to the `doc` element inside a `label` (DR-0068 (d)).
+ *
+ * This file is temporary. Package 5 moves its pins of library behaviour (an
+ * editor bound to a removed label stays dead; typing in a label is recorded
+ * by both managers; the stale step, and the older step the page's next undo
+ * takes with it; a lent manager destroyed with its editor) into
+ * `RichTextEditor.roots.collab.test.ts`, and deletes this file: the rest is
+ * covered by package 5's own tests (FR-CHECK-080, FR-CHECK-082).
  *
  * The four groups answer the spike's four questions: the scope, binding an
  * element, two undo managers over one label, and another replica's changes

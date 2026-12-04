@@ -1229,6 +1229,28 @@ is subject to this spike goes when package 5 accepts it.
   is removed and the removal undone they take nothing back
   (`ChecklistBlock.spec.md` states it beside the label requirements).
 
+Notes for package 5, which the spike does not test:
+
+- **Skipped typing leaves the page's redo stack.** Label typing the
+  predicate skips is no capture, so it never clears the page manager's redo
+  stack, as a captured step does (`UndoManager`'s capture). After a page
+  undo and some typing in a label, the page's next edit grows its undo stack
+  by one and shrinks its redo stack by one, which `trackHistory`
+  (`RichTextEditor.svelte`) reads as a redo, so the timeline gets no step
+  for that edit. This happens today too, label editors binding roots the
+  page's manager does not hold; package 5 handles it.
+- **A page step that changes only the labels root needs its own
+  `trackHistory`.** Adding or removing a `label` alone in the page editor's
+  transaction is no ProseMirror transaction of the page editor, so its
+  `onTransaction` never tells the timeline; the writer calls `trackHistory`
+  itself, as `writePageBlockValue` does after its block write.
+- **The spike's test file is temporary.** Package 5 moves its pins of
+  library behaviour (an editor bound to a removed label stays dead, typing
+  in a label recorded by both managers, the stale step and the older step
+  the page's next undo takes with it, a lent manager destroyed with its
+  editor) into `RichTextEditor.roots.collab.test.ts` and deletes
+  `labelsUndo.spike.test.ts`; the rest is covered by package 5's own tests.
+
 Row 5 keeps its scope: the predicate the page editor wraps around its
 manager's capture, the row keyed by its element, the core removing a label
 with its entry, and the re-add with the label are how it meets
