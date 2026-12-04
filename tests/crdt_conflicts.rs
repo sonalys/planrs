@@ -30,7 +30,9 @@
 
 use std::collections::BTreeMap;
 
-use planrs::crdt::{CrdtDocument, CrdtError, SectionType, SetSection};
+use planrs::crdt::{
+    CrdtDocument, CrdtError, PropertyById, SectionType, SetSection, derived_property_id,
+};
 use serde_json::{Value, json};
 
 const ITEM_A: &str = "0190a000-0000-7000-8000-000000000001";
@@ -1053,4 +1055,190 @@ fn conflicting_shapes_are_rejected_by_at_least_the_losing_replica() {
         right.snapshot().unwrap().shape == right_before.shape
             || right.snapshot().unwrap().shape == left_before.shape
     );
+}
+
+// Properties by id (DR-0068 (l)). Two devices' writes merge whatever the
+// order Yjs gives them; the outcomes that follow that order are in
+// `src/crdt/property_ids/tests.rs`.
+
+const PAGE: &str = "01a24223-0aeb-76e9-8b37-c011d5f64fcc";
+
+/// The properties a copy reads by id, by id.
+fn properties_by_id(document: &CrdtDocument) -> Vec<PropertyById> {
+    let mut read = document.properties_by_id().unwrap();
+    read.sort_by(|left, right| left.id.cmp(&right.id));
+    read
+}
+
+/// A page holding the property "Status" (`"Open"`), its id, and two
+/// devices on it.
+fn page_with_status() -> (String, CrdtDocument, CrdtDocument) {
+    let mut page = CrdtDocument::new();
+    let id = page
+        .create_property(PAGE, "Status", &json!("Open"), 1_000)
+        .unwrap();
+    (id, clone_document(&page), clone_document(&page))
+}
+
+// FR-PROP-089, FR-COLLAB-066
+#[test]
+fn two_devices_creating_one_name_at_once_hold_one_property() {
+    let page = CrdtDocument::new();
+    let mut left = clone_document(&page);
+    let mut right = clone_document(&page);
+    let from_left = left
+        .create_property(PAGE, "Status", &json!("left"), 10)
+        .unwrap();
+    let from_right = right
+        .create_property(PAGE, " Status", &json!("right"), 20)
+        .unwrap();
+    assert_eq!(from_left, from_right);
+    assert_eq!(from_left, derived_property_id(PAGE, "Status").unwrap());
+    sync(&mut left, &mut right);
+    assert_converged(&left, &right);
+    let merged = properties_by_id(&left);
+    assert_eq!(merged, properties_by_id(&right));
+    assert_eq!(merged.len(), 1);
+    // Name, creation time, and value are one device's.
+    assert_eq!(merged[0].name, "Status");
+    assert!(
+        (merged[0].created, &merged[0].value) == (Some(10.0), &json!("left"))
+            || (merged[0].created, &merged[0].value) == (Some(20.0), &json!("right")),
+        "{merged:?}"
+    );
+}
+
+// FR-PROP-088, FR-COLLAB-070
+#[test]
+fn a_rename_and_a_concurrent_value_edit_both_stay() {
+    let (id, mut renaming, mut editing) = page_with_status();
+    renaming.rename_property(&id, "State").unwrap();
+    editing.set_property_value(&id, &json!("Done")).unwrap();
+    sync(&mut renaming, &mut editing);
+    assert_converged(&renaming, &editing);
+    for copy in [&renaming, &editing] {
+        assert_eq!(
+            properties_by_id(copy),
+            [PropertyById {
+                id: id.clone(),
+                name: "State".into(),
+                created: Some(1_000.0),
+                value: json!("Done"),
+            }]
+        );
+        assert_eq!(
+            copy.project_by_name().unwrap(),
+            serde_json::Map::from_iter([("State".to_owned(), json!("Done"))])
+        );
+    }
+}
+
+// FR-COLLAB-071, FR-COLLAB-073: the value alone is not read.
+#[test]
+fn a_removal_meeting_a_concurrent_rename_keeps_the_property_removed() {
+    let (id, mut removing, mut renaming) = page_with_status();
+    removing.remove_property_by_id(&id).unwrap();
+    renaming.rename_property(&id, "State").unwrap();
+    sync(&mut removing, &mut renaming);
+    assert_converged(&removing, &renaming);
+    for copy in [&removing, &renaming] {
+        assert!(properties_by_id(copy).is_empty());
+        assert!(copy.project_by_name().unwrap().is_empty());
+    }
+}
+
+// FR-COLLAB-071, FR-COLLAB-073: the names entry alone is not read.
+#[test]
+fn a_removal_meeting_a_concurrent_value_edit_keeps_the_property_removed() {
+    let (id, mut removing, mut editing) = page_with_status();
+    removing.remove_property_by_id(&id).unwrap();
+    editing.set_property_value(&id, &json!("Done")).unwrap();
+    sync(&mut removing, &mut editing);
+    assert_converged(&removing, &editing);
+    for copy in [&removing, &editing] {
+        assert!(properties_by_id(copy).is_empty());
+        assert!(copy.project_by_name().unwrap().is_empty());
+    }
+}
+
+// FR-COLLAB-071, FR-COLLAB-073: a removal meeting a rename and a value edit
+// from one device stays removed, or the property comes back with that
+// device's name and value, by Yjs's order of the two devices; never a mix.
+#[test]
+fn a_removal_meeting_a_rename_and_a_value_edit_from_one_device_ends_one_of_two_ways() {
+    for _ in 0..8 {
+        let (id, mut removing, mut editing) = page_with_status();
+        removing.remove_property_by_id(&id).unwrap();
+        editing.rename_property(&id, "State").unwrap();
+        editing.set_property_value(&id, &json!("Done")).unwrap();
+        sync(&mut removing, &mut editing);
+        assert_converged(&removing, &editing);
+        let merged = properties_by_id(&removing);
+        assert_eq!(merged, properties_by_id(&editing));
+        assert!(
+            merged.is_empty()
+                || merged
+                    == [PropertyById {
+                        id: id.clone(),
+                        name: "State".into(),
+                        created: Some(1_000.0),
+                        value: json!("Done"),
+                    }],
+            "{merged:?}"
+        );
+    }
+}
+
+// FR-PROP-094: two ids carrying one name are both kept; the listing by name
+// reads the older on both devices.
+#[test]
+fn a_rename_onto_a_name_another_device_creates_keeps_both_properties() {
+    let mut page = CrdtDocument::new();
+    let state = page
+        .create_property(PAGE, "State", &json!("renamed"), 5)
+        .unwrap();
+    let mut renaming = clone_document(&page);
+    let mut creating = clone_document(&page);
+    renaming.rename_property(&state, "Status").unwrap();
+    let created = creating
+        .create_property(PAGE, "Status", &json!("created"), 50)
+        .unwrap();
+    assert_ne!(state, created);
+    sync(&mut renaming, &mut creating);
+    assert_converged(&renaming, &creating);
+    for copy in [&renaming, &creating] {
+        let read = properties_by_id(copy);
+        assert_eq!(read.len(), 2);
+        assert!(read.iter().all(|property| property.name == "Status"));
+        assert_eq!(
+            copy.project_by_name().unwrap(),
+            serde_json::Map::from_iter([("Status".to_owned(), json!("renamed"))])
+        );
+    }
+}
+
+// FR-PROP-098: a value written for a removed property, merged after the
+// name was created again, lands under the removed id and is never read.
+#[test]
+fn a_value_written_for_a_removed_property_never_lands_in_its_successor() {
+    let (id, mut removing, mut offline) = page_with_status();
+    removing.remove_property_by_id(&id).unwrap();
+    let again = removing
+        .create_property(PAGE, "Status", &json!("New"), 2_000)
+        .unwrap();
+    assert_ne!(again, id);
+    offline.set_property_value(&id, &json!("Late")).unwrap();
+    sync(&mut removing, &mut offline);
+    assert_converged(&removing, &offline);
+    for copy in [&removing, &offline] {
+        assert_eq!(
+            properties_by_id(copy),
+            [PropertyById {
+                id: again.clone(),
+                name: "Status".into(),
+                created: Some(2_000.0),
+                value: json!("New"),
+            }]
+        );
+    }
 }
